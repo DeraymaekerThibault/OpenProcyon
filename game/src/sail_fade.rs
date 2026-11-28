@@ -6,6 +6,12 @@
 //! A see-through sail is drawn twice: first a depth-only copy (`SailDepth`), then its colour, which then shows only the cloth nearest
 //! the camera. Blended alone, a billowed sail drew its far folds and back faces over its front in mesh order, as dark facets, and
 //! overlapping sails showed each other's triangles through the cloth.
+//! The sail copies are one-sided (back faces culled). The sail art is two layers: every cloth triangle has a twin at the same place
+//! wound the other way, and on the Procyon and pirate sails the two carry different art (the emblem on one side, plain cloth on the
+//! other). Imported double-sided (`tools/mdb_to_glb.py` marks every material so), both layers drew from both sides at the same depth,
+//! and which one showed changed with the draw order and the fade: the emblem came and went, and the cloth showed as a patchwork of
+//! triangles. One-sided, each side shows its own layer. PROVISIONAL: that retail culls the sails' back faces is read from the art
+//! (why else author a back layer), not decoded; a few edge triangles have no twin and show from their front only.
 //! A look that gives sails a material of its own (render/sails.rs) takes them out of this: only StandardMaterial sails fade here.
 use std::collections::HashMap;
 
@@ -14,7 +20,7 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
 use crate::Ship;
@@ -91,6 +97,13 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
     SailDepthMaterial { base, extension: SailDepth {} }
 }
 
+/// A ship's copy of an imported sail material: one-sided, so each layer of the two-layer sail art shows from its own side only.
+fn one_sided(mut sail: StandardMaterial) -> StandardMaterial {
+    sail.double_sided = false;
+    sail.cull_mode = Some(Face::Back);
+    sail
+}
+
 /// Solidity for a camera `dist` from a ship of bounding `radius`: 1 at `SOLID` radii and beyond, 0 at `CLEAR` and within.
 fn solidity(dist: f32, radius: f32) -> f32 {
     let r = radius.max(1.0);
@@ -137,7 +150,7 @@ fn adopt(
         let copy = match fade.copies.get(&id) {
             Some(copy) => copy.clone(),
             None => {
-                let Some(copy) = materials.get(&mat.0).cloned() else { continue };
+                let Some(copy) = materials.get(&mat.0).cloned().map(one_sided) else { continue };
                 fade.depths.insert(id, depth_materials.add(depth_material(&copy)));
                 let copy = materials.add(copy);
                 fade.copies.insert(id, copy.clone());
@@ -215,7 +228,9 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<StandardMaterial>().init_asset::<SailDepthMaterial>().add_systems(Update, (adopt, fade).chain());
         let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-        let sail = mats.add(StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), ..default() });
+        // as imported: double-sided (`tools/mdb_to_glb.py`)
+        let imported = StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), double_sided: true, cull_mode: None, ..default() };
+        let sail = mats.add(imported);
         let hull = mats.add(StandardMaterial::default());
         app.world_mut().spawn((crate::MainCamera, Camera3d::default(), GlobalTransform::default()));
         let near = app.world_mut().spawn((Ship::new(0, crate::Side::Player), Transform::from_xyz(0.0, 0.0, 1.0))).id();
@@ -237,6 +252,8 @@ mod tests {
         assert_eq!((sa.1, sa.2), (AlphaMode::Blend, CLOSE_ALPHA), "the camera on top of the ship: see-through");
         assert_eq!((sb.1, sb.2), (AlphaMode::Mask(0.5), 1.0), "far away: solid");
         assert_eq!(sh.0, hull.id(), "not a sail");
+        let copy = app.world().resource::<Assets<StandardMaterial>>().get(sa.0).unwrap();
+        assert_eq!((copy.cull_mode, copy.double_sided), (Some(Face::Back), false), "each layer of the sail art from its own side only");
         let depth = |app: &App, e: Entity| {
             let kids = app.world().get::<Children>(e).map(|c| c.to_vec()).unwrap_or_default();
             let copies: Vec<Entity> = kids.into_iter().filter(|k| app.world().get::<DepthCopy>(*k).is_some()).collect();
@@ -253,7 +270,8 @@ mod tests {
         assert_eq!(depth(&app, a), Visibility::Hidden);
         let dm = app.world().resource::<Assets<SailDepthMaterial>>().iter().next().unwrap().1;
         assert_eq!((dm.base.alpha_mode, dm.base.depth_bias, dm.base.base_color.alpha()), (AlphaMode::Blend, DEPTH_FIRST, 1.0));
+        assert_eq!(dm.base.cull_mode, Some(Face::Back), "the depth copy writes only the side that shows");
         let m = app.world().resource::<Assets<StandardMaterial>>().get(&sail).unwrap();
-        assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Blend, 0.75), "the imported material is unchanged");
+        assert_eq!((m.alpha_mode, m.base_color.alpha(), m.cull_mode), (AlphaMode::Blend, 0.75, None), "the imported material is unchanged");
     }
 }
