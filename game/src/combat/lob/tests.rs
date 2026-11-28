@@ -1,14 +1,4 @@
 #[test]
-fn a_ram_factor_follows_who_owns_the_struck_ship() {
-    // (victim human, rammer human): Easy 0.25 in / 3 out, Normal 0.5 / 2, Hard 1 / 1; computer against computer is x1.
-    for (d, inc, out) in [(0, 0.25, 3.0), (1, 0.5, 2.0), (2, 1.0, 1.0)] {
-        assert_eq!(ram_scale(true, false, d), inc);
-        assert_eq!(ram_scale(false, true, d), out);
-        assert_eq!(ram_scale(false, false, d), 1.0, "an allied computer ship or a rock rams like any computer");
-    }
-}
-
-#[test]
 fn a_gravity_well_pulls_hardest_at_half_its_radius_and_not_at_the_centre_or_rim() {
     let w = GravWell { radius: 40.0, magnitude: 40000.0, left: 17.0 };
     assert_eq!((w.force(0.0), w.force(40.0), w.force(55.0)), (0.0, 0.0, 0.0));
@@ -116,7 +106,7 @@ fn storm_wind_uses_weather_damage_and_respects_mission_protection() {
         app.world_mut().write_message(Strike { victim: p, damage: tables["wind"].clone(), section: k });
     }
     app.update();
-    let f = super::super::shells::side_damage_scale(false, true, crate::menu::difficulty(), false);
+    let f = crate::combat::difficulty::factor(app.world().resource::<crate::scenario::Difficulty>().0, false, false, true, false);
     let lost = before2 - app.world().get::<Health>(p).unwrap().sections[k];
     assert!(f < 1.0 && lost <= 21.0 * f + 3.0, "the human's ship takes the difficulty factor ({lost} lost, factor {f})");
 }

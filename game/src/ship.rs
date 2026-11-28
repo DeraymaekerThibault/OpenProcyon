@@ -723,9 +723,8 @@ pub struct FleetMember(pub crate::names::Owner, pub usize);
 /// (`commands::Players`), whatever its side, so a second human's ships count on any team. Without a table (unit tests, a battle
 /// before setup) the local fleet is the human's; a ship in no fleet counts when it is on the player's side. Allied computer fleets
 /// are not human. This is the "human player" question (the captain's repair docking and exploring, fire and ram damage scaling, the
-/// battle report); a human *captain* is a different one, the command ship only (`commands::Commander`, collision's `humans`). Not the
-/// alliance-table difficulty scaling of shells and blasts (`combat::shells::side_damage_scale`). MAINTAINER QUESTION: shells and
-/// blasts scale by alliance, fire and ramming by this ownership test; the original keys every hit on the owner (docs/re/movement.md).
+/// battle report, and through `combat::difficulty` the difficulty factor of every hit); a human *captain* is a different one, the
+/// command ship only (`commands::Commander`, collision's `humans`).
 pub fn is_human_ship(side: Side, member: Option<&FleetMember>, players: Option<&crate::commands::Players>, fleets: Option<&Fleets>) -> bool {
     match (member, players.filter(|p| !p.list.is_empty())) {
         (Some(m), Some(p)) => p.human_owner(&m.0),

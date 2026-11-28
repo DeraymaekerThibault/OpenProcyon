@@ -248,10 +248,9 @@ pub fn damage_fx(
 
 /// The rules' "Damage Group/Unit by X percent" (not yet measured): every section in order is hit once for
 /// round(its current hit points x `fraction`) through the normal hit routine (spill into neighbours of a section left at 0, core bleed
-/// through dead vital sections, the human's ships taking the difficulty factor: the hit carries no attacker, so computer ships take
-/// none). The core is never scaled directly: a fraction below 1 leaves it whole unless vital sections die.
-pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, humans_own_ship: bool, invuln: f32, difficulty: u8) {
-    let scale = super::shells::side_damage_scale(false, humans_own_ship, difficulty, false);
+/// through dead vital sections). `scale` is the difficulty factor (`combat::difficulty`): the hit carries no attacker, so only a human
+/// player's ships take it. The core is never scaled directly: a fraction below 1 leaves it whole unless vital sections die.
+pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32) {
     let mut rng = Rng::default();
     for k in 0..hp.sections.len() {
         let d = (hp.sections[k].round_ties_even() * fraction * scale).round_ties_even();
@@ -259,18 +258,11 @@ pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, humans_own_sh
     }
 }
 
-/// Damage factor on the human player's own ships per difficulty (Easy, Normal, Hard): shells of the other side and fire.
-pub(super) const INCOMING_BY_DIFFICULTY: [f32; 3] = [0.25, 0.5, 1.0];
-/// Damage factor of the player's shells on computer ships per difficulty (Easy, Normal, Hard).
-pub(super) const OUTGOING_BY_DIFFICULTY: [f32; 3] = [3.0, 2.0, 1.0];
-
 /// What a burning fire takes from its section on a fire tick. In the original a fire hurts its section through the ordinary hit
-/// routine, which scales by the victim's owner: on the human player's own ships by the incoming difficulty factor (Easy x0.25,
-/// Normal x0.5, Hard x1), on any other ship not at all (a fire has no attacker, and only the player's own hits are scaled up).
-/// Hit points are whole numbers, rounded to the nearest (half to even): a fire of 1.0 takes nothing on Normal (measured on the
-/// original: eight times of eight).
-pub fn fire_damage(intensity: f32, humans_own_ship: bool, difficulty: u8) -> f32 {
-    let scale = if humans_own_ship { INCOMING_BY_DIFFICULTY[difficulty.min(2) as usize] } else { 1.0 };
+/// routine, which scales by the victim's owner (`scale`, `combat::difficulty`: a fire has no attacker, so only a human player's ships
+/// take a factor, the incoming one). Hit points are whole numbers, rounded to the nearest (half to even): a fire of 1.0 takes nothing
+/// on Normal (measured on the original: eight times of eight).
+pub fn fire_damage(intensity: f32, scale: f32) -> f32 {
     (intensity * scale).round_ties_even()
 }
 
@@ -299,7 +291,8 @@ pub fn fires(
 ) {
     let dt = time.delta_secs();
     for (me, _, ship, mut hp, mut fires, posts, mission, member, boarding) in &mut ships {
-        let humans = crate::ship::is_human_ship(ship.side, member, players.as_deref(), fleets.as_deref());
+        let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
+        let scale = factors.scale(None, factors.human(mission.map(|m| &m.owner), member, ship.side), false);
         let fires = &mut *fires;
         if hp.destroyed {
             for f in fires.list.drain(..) {
@@ -329,7 +322,7 @@ pub fn fires(
             }
             let (core, secs) = (hp.core, hp.sections.clone());
             for f in fires.list.iter().filter(|f| f.state == FireState::Burning) {
-                let burn = fire_damage(f.intensity, humans, difficulty.0);
+                let burn = fire_damage(f.intensity, scale);
                 let was = hp.sections[f.sec];
                 hp.sections[f.sec] = (was - burn).max(0.0);
                 if was > 0.0 && hp.sections[f.sec] == 0.0 {

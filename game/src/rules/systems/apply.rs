@@ -38,8 +38,8 @@ pub(in crate::rules) struct FxEnv<'a, 'w, 's> {
     pub fxlib: Option<&'a crate::fx::FxLib>,
     pub sfx: Option<&'a mut Messages<crate::audio::Sfx>>,
     pub toggles: Option<&'a mut crate::panels::Toggles>,
-    /// The battle's difficulty (`scenario::Difficulty`), for damage the rules deal.
-    pub difficulty: u8,
+    /// The difficulty factor's inputs (`combat::difficulty`), for damage the rules deal.
+    pub difficulty: crate::combat::difficulty::Factors<'a>,
     /// The orbit camera (the campaign's; a skirmish has none).
     pub orbit: Option<&'a mut Orbit>,
     /// A mission is loaded (the campaign, a tutorial or a mod's mission); false in a skirmish.
@@ -57,6 +57,8 @@ pub(in crate::rules) struct FxParam<'w, 's> {
     pub mines: Mines<'w, 's>,
     pub dragons: Query<'w, 's, &'static mut crate::dragons::Dragon>,
     pub difficulty: Option<Res<'w, crate::scenario::Difficulty>>,
+    pub players: Option<Res<'w, crate::commands::Players>>,
+    pub fleets: Option<Res<'w, crate::ship::Fleets>>,
     pub dock: MessageWriter<'w, DockMsg>,
     pub board: MessageWriter<'w, crate::boarding::BoardMsg>,
     pub asteroids: MessageWriter<'w, crate::combat::AsteroidSetup>,
@@ -86,7 +88,7 @@ impl<'w, 's> FxParam<'w, 's> {
             fxlib: self.fxlib.as_deref(),
             sfx: self.sfx.as_deref_mut(),
             toggles: self.toggles.as_deref_mut(),
-            difficulty: self.difficulty.as_deref().copied().unwrap_or_default().0,
+            difficulty: crate::combat::difficulty::Factors::new(self.difficulty.as_deref().copied().unwrap_or_default().0, self.players.as_deref(), self.fleets.as_deref()),
             orbit,
             campaign,
             mines: Some(&mut self.mines),
@@ -387,9 +389,10 @@ pub(in crate::rules) fn apply(
             }
             Fx::Damage(u, p) => {
                 each_ship(ships, u, |s| {
-                    // only the human's own ships take the difficulty factor: an allied computer ship (mission 2's SS Coventry) takes it whole
-                    let human = s.ship.side == Side::Player && s.mission.owner == env.script.player();
-                    crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, human, s.mission.invuln, env.difficulty)
+                    // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
+                    // SS Coventry) takes the damage whole.
+                    let human = env.difficulty.human(Some(&s.mission.owner), None, s.ship.side);
+                    crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false))
                 })
             }
             // A skirmish's 'Hold position' is the captain's lock (the right-click menu's Hold): the ship stays where it is and still
