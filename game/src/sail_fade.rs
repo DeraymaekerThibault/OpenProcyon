@@ -1,7 +1,7 @@
 //! Sail opacity by camera distance (#704). The importer gives every sail material a fixed see-through alpha (`tools/mdb_to_glb.py`);
 //! in the original a ship's sails are solid at normal viewing distance and turn see-through only when the camera is close to that
 //! ship. Each ship gets its own copy of its sail materials (`SailFade`), faded from solid at `SOLID` bounding radii from the camera to
-//! the imported alpha at `CLEAR` radii; solid sails are drawn alpha-tested, so overlapping sails sort by depth and do not draw over
+//! `CLOSE_ALPHA` at `CLEAR` radii; solid sails are drawn alpha-tested, so overlapping sails sort by depth and do not draw over
 //! the sails in front of them. PROVISIONAL: the two distances are not decoded (the camera's nearest is 1.2 radii, `view::retail_zoom_limits`).
 //! A look that gives sails a material of its own (render/sails.rs) takes them out of this: only StandardMaterial sails fade here.
 use std::collections::HashMap;
@@ -14,14 +14,16 @@ use crate::combat::Library;
 
 /// Camera distance (in the ship's bounding radii) from which its sails are solid (PROVISIONAL).
 const SOLID: f32 = 2.5;
-/// Camera distance (in bounding radii) at and within which its sails have their imported see-through alpha (PROVISIONAL).
+/// Camera distance (in bounding radii) at and within which its sails are at `CLOSE_ALPHA` (PROVISIONAL).
 const CLEAR: f32 = 1.5;
+/// Sail opacity with the camera close to the ship (PROVISIONAL: by eye in play, more see-through than the importer's 0.75).
+const CLOSE_ALPHA: f32 = 0.5;
 
-/// A ship's own sail materials: (copy, imported alpha) per imported material, and its bounding radius.
+/// A ship's own sail materials: a copy per imported material, and its bounding radius.
 #[derive(Component)]
 struct SailFade {
     radius: f32,
-    copies: HashMap<AssetId<StandardMaterial>, (Handle<StandardMaterial>, f32)>,
+    copies: HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>,
     /// Solidity last written (see `solidity`), so unchanged frames touch no asset.
     shown: Option<f32>,
 }
@@ -36,14 +38,14 @@ fn solidity(dist: f32, radius: f32) -> f32 {
     ((dist / r - CLEAR) / (SOLID - CLEAR)).clamp(0.0, 1.0)
 }
 
-/// A sail material at `solidity` for an imported alpha of `imported`.
-fn apply(m: &mut StandardMaterial, imported: f32, solidity: f32) {
+/// A sail material at `solidity`.
+fn apply(m: &mut StandardMaterial, solidity: f32) {
     if solidity >= 1.0 {
         m.alpha_mode = AlphaMode::Mask(0.5);
         m.base_color.set_alpha(1.0);
     } else {
         m.alpha_mode = AlphaMode::Blend;
-        m.base_color.set_alpha(imported + (1.0 - imported) * solidity);
+        m.base_color.set_alpha(CLOSE_ALPHA + (1.0 - CLOSE_ALPHA) * solidity);
     }
 }
 
@@ -61,7 +63,9 @@ fn adopt(
         if !name.0.to_lowercase().contains("sail") {
             continue;
         }
-        let Some(imported) = materials.get(&mat.0).filter(|m| m.alpha_mode == AlphaMode::Blend).map(|m| m.base_color.alpha()) else { continue };
+        if !materials.get(&mat.0).is_some_and(|m| m.alpha_mode == AlphaMode::Blend) {
+            continue;
+        }
         let Some(ship) = parents.iter_ancestors(e).find(|a| ships.contains(*a)) else { continue };
         let Ok((sh, existing)) = ships.get_mut(ship) else { continue };
         let radius = lib.as_deref().and_then(|l| l.classes.get(sh.class)).map_or(1.0, |c| c.radius);
@@ -71,11 +75,11 @@ fn adopt(
         };
         let id = mat.0.id();
         let copy = match fade.copies.get(&id) {
-            Some((copy, _)) => copy.clone(),
+            Some(copy) => copy.clone(),
             None => {
                 let Some(copy) = materials.get(&mat.0).cloned() else { continue };
                 let copy = materials.add(copy);
-                fade.copies.insert(id, (copy.clone(), imported));
+                fade.copies.insert(id, copy.clone());
                 fade.shown = None;
                 copy
             }
@@ -102,9 +106,9 @@ fn fade(
             continue;
         }
         f.shown = Some(s);
-        for (copy, imported) in f.copies.values() {
+        for copy in f.copies.values() {
             if let Some(mut m) = materials.get_mut(copy) {
-                apply(&mut m, *imported, s);
+                apply(&mut m, s);
             }
         }
     }
@@ -123,10 +127,12 @@ mod tests {
         let half = solidity((SOLID + CLEAR) / 2.0 * r, r);
         assert!((half - 0.5).abs() < 1e-5, "{half}");
         let mut m = StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), ..default() };
-        apply(&mut m, 0.75, 1.0);
+        apply(&mut m, 1.0);
         assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Mask(0.5), 1.0), "solid sails are depth-sorted");
-        apply(&mut m, 0.75, 0.0);
-        assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Blend, 0.75), "up close: the imported see-through alpha");
+        apply(&mut m, 0.0);
+        assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Blend, 0.5), "up close: half see-through");
+        apply(&mut m, 0.5);
+        assert_eq!(m.base_color.alpha(), 0.75, "halfway between");
     }
 
     #[test]
@@ -153,7 +159,7 @@ mod tests {
         };
         let (sa, sb, sh) = (shown(&app, a), shown(&app, b), shown(&app, h));
         assert!(sa.0 != sail.id() && sb.0 != sail.id() && sa.0 != sb.0, "each ship its own copy");
-        assert_eq!((sa.1, sa.2), (AlphaMode::Blend, 0.75), "the camera on top of the ship: see-through");
+        assert_eq!((sa.1, sa.2), (AlphaMode::Blend, CLOSE_ALPHA), "the camera on top of the ship: see-through");
         assert_eq!((sb.1, sb.2), (AlphaMode::Mask(0.5), 1.0), "far away: solid");
         assert_eq!(sh.0, hull.id(), "not a sail");
         let m = app.world().resource::<Assets<StandardMaterial>>().get(&sail).unwrap();
