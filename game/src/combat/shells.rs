@@ -31,8 +31,6 @@ pub struct Shell {
     pub(super) ricochet: f32,
     /// A mine's last target pick (`MINE_RESCAN`).
     pub(super) mine_scan: MineScan,
-    /// A torpedo whose target was destroyed, released or cloaked: it cuts its thrust and slows to rest.
-    pub(super) lost_target: bool,
 }
 /// When a mine last picked a target (its age then) and whom.
 #[derive(Clone, Copy, Default)]
@@ -434,13 +432,15 @@ pub(super) fn shells(
                     s.target.and_then(|target| rocks.get(target).ok()).filter(|(_, _, rock, _)| rock.hp > 0.0).map(|(_, tf, rock, drift)| (tf.translation, rock.velocity + drift.0))
                 })
                 .or_else(|| s.target.and_then(|target| animals.get(target).ok()).filter(|(_, _, animal)| animal.visible).map(|(_, tf, animal)| (tf.translation, animal.velocity)));
+            // A torpedo whose target is gone (destroyed, despawned, released or cloaked) keeps its thrust and flies straight on until
+            // its lifetime ends, then goes off with its impact (#712). PROVISIONAL: the reporter's play of the original; the decoded
+            // reading had it cut thrust and come to rest, which in play reads as a torpedo hanging in space.
             if target.is_none() {
-                s.lost_target |= s.target.is_some();
                 s.target = None;
             }
             let mut velocity = s.vel;
             let mut spin = s.angular_velocity;
-            let position = guide_torpedo(p0, &mut velocity, &mut spin, s.age, target, !s.lost_target, physics, dt);
+            let position = guide_torpedo(p0, &mut velocity, &mut spin, s.age, target, true, physics, dt);
             s.vel = velocity;
             s.angular_velocity = spin;
             position

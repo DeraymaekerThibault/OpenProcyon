@@ -887,7 +887,6 @@ pub(super) fn launch_shell(
                 base: shot.base,
                 ricochet: shot.ricochet,
                 mine_scan: Default::default(),
-                lost_target: false,
             },
             Transient,
             crate::Joining,

@@ -241,8 +241,10 @@ particles and the authored EFT brightness/size/rectangle curves are unchanged. T
 ## Unchecked against play, not yet measured in play (2026-11)
 - **Idle guns.** A direct-fire gun with no target never runs its tracking, so it stays where it was; hold fire (a fleet order or a script)
   freezes the turrets the same way, it does not swing them back to rest. A lob gun keeps tracking its stored ground point.
-- **Torpedo that loses its target** (destroyed, released or fully cloaked): it cuts its thrust and slows to rest, and can still hit;
-  one launched with no target is not affected.
+- **Torpedo that loses its target** (destroyed, despawned, released or fully cloaked): the decoded reading was that it cuts its
+  thrust and slows to rest. The remake keeps its thrust instead: it flies straight on at its speed, can still hit, and goes off at the
+  end of its lifetime (#712; PROVISIONAL, the reporter's play of the original, where a resting torpedo read as one hanging in space).
+  One launched with no target is not affected.
 - **Energy net on a ship that is cloaking or cloaked** orders it to decloak.
 - **Ignition.** One ship, the mission 9 lifeboat, never catches fire.
 
