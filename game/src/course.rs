@@ -62,7 +62,7 @@ pub fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     lib: Res<Library>,
-    player: Single<(&Ship, &Transform, &Health, Has<crate::docking::Docker>), With<PlayerShip>>,
+    player: Single<(&Ship, &Transform, &Health, Has<crate::docking::Docker>, Option<&crate::interpolate::Interp>), With<PlayerShip>>,
     obstacles: Query<(&Obstacle, Option<&Visibility>), Without<Ship>>,
     mission: Option<Res<crate::campaign::Mission>>,
     course: Query<&Mesh3d, With<Course>>,
@@ -96,7 +96,10 @@ pub fn update(
         }
         return;
     };
-    let (ship, tf, health, docking) = *player;
+    let (ship, tf, health, docking, interp) = *player;
+    // The ship's state (speed, heading, helm) is the last tick's; its drawn `Transform` lies between ticks. The course is predicted
+    // and followed from the tick's own pose, so the prediction replays the tick's motion; only the line's start is the drawn ship.
+    let sim = interp.map_or(*tf, |i| i.sim_pose(tf));
     let none = Plot::default();
     let plot = plot.as_deref().unwrap_or(&none);
     let shown = !docking && !crate::panels::cinematic(mission.as_deref());
@@ -104,32 +107,24 @@ pub fn update(
     odo.1 += odo.0.distance(tf.translation);
     odo.0 = tf.translation;
     let mut line: Vec<Vec3> = vec![];
+    let mut near = 0.0;
     // A pending plot previews its course instead of the one being sailed.
     let plotted = !plot.pending.is_empty();
     let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
     if !ship.waypoints.is_empty() && shown {
         // Stop drawing where the ship's box would first touch scenery.
         let class = &lib.classes[ship.class];
-        let path = kept.course(ship, *tf, class, health);
+        let mut path = kept.course(ship, sim, class, health);
+        path[0] = *tf;
         let scenery = collision::scenery(obstacles.iter());
         let keep = collision::clear_prefix(class.collision_bounds, &path, &scenery);
         line = path[..keep].iter().map(|t| t.translation + Vec3::Y * 0.1).collect();
+        near = class.radius.max(PITCH);
     } else {
         kept.orders = None;
     }
     let (mut pos, mut uv, mut col, mut idx) = (vec![], vec![], vec![], vec![]);
-    let mut carried = odo.1 % PITCH;
-    let mut samples: Vec<(Vec3, Vec3)> = vec![]; // (position, tangent)
-    for w in line.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let len = a.distance(b);
-        let mut d = PITCH - carried;
-        while d <= len {
-            samples.push((a.lerp(b, d / len), (b - a).normalize_or_zero()));
-            d += PITCH;
-        }
-        carried = len - (d - PITCH);
-    }
+    let samples = dashes(&line, odo.1 % PITCH, near);
     let n = samples.len();
     for (i, (p, t)) in samples.iter().enumerate() {
         let side = t.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
@@ -174,20 +169,49 @@ pub fn update(
     }
 }
 
+/// The dashes along `line` (position, direction): one every `PITCH` of arc, the first `PITCH - carried` from its start, none within
+/// `near` of arc from the start. The start is the ship: its first stretch, to a sample of the course beside or just behind the
+/// turning ship, points every way while it steers, and a dash on it flipped around (#717); the hull covers that stretch anyway.
+fn dashes(line: &[Vec3], mut carried: f32, near: f32) -> Vec<(Vec3, Vec3)> {
+    let (mut samples, mut arc) = (vec![], 0.0);
+    for w in line.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = a.distance(b);
+        let mut d = PITCH - carried;
+        while d <= len {
+            if arc + d >= near {
+                samples.push((a.lerp(b, d / len), (b - a).normalize_or_zero()));
+            }
+            d += PITCH;
+        }
+        carried = len - (d - PITCH);
+        arc += len;
+    }
+    samples
+}
+
+/// Battle ticks between two samples of a predicted course (about 0.1 s).
+const SAMPLE_TICKS: usize = 3;
+
 /// The ship's predicted path to its last waypoint: the real movement step run forward so the curve shows the turning radius.
-/// PROVISIONAL: free motion only (no drift/steer-away), 0.1 s sample steps, at most 60 s, and it ends once the ship has turned a
-/// full circle, so a ship circling a point inside its turning radius shows one loop instead of its dashes stacked lap over lap
-/// (#717; how far retail draws such a course is not measured).
+/// It runs the battle's own tick (`TICK_SECS`), so a ship under the same orders sails the path it shows, and the kept course
+/// (`Kept`) is not predicted again while it steers; a coarser step put the helm's half-second decisions elsewhere on a turn, and the
+/// line jumped as the ship left it. One sample every `SAMPLE_TICKS` ticks. PROVISIONAL: free motion only (no drift/steer-away), at
+/// most 60 s, and it ends once the ship has turned a full circle, so a ship circling a point inside its turning radius shows one
+/// loop instead of its dashes stacked lap over lap (#717; how far retail draws such a course is not measured).
 fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health) -> Vec<Transform> {
     let (mut sim, mut st) = (ship.clone(), tf);
     let mut path = vec![st];
     let mut turned = 0.0;
-    for _ in 0..600 {
+    for tick in 1..=(60.0 / crate::TICK_SECS) as usize {
         let heading = sim.heading;
-        step(&mut sim, &mut st, class, health, 0.1);
-        path.push(st);
+        step(&mut sim, &mut st, class, health, crate::TICK_SECS);
         turned += crate::geom::angdiff(sim.heading, heading).abs();
-        if sim.waypoints.is_empty() || turned >= std::f32::consts::TAU {
+        let end = sim.waypoints.is_empty() || turned >= std::f32::consts::TAU;
+        if tick % SAMPLE_TICKS == 0 || end {
+            path.push(st);
+        }
+        if end {
             break;
         }
     }
@@ -288,6 +312,39 @@ mod tests {
         let before = kept.path.clone();
         kept.course(&new_order, far, &class, &health);
         assert_ne!(kept.path, before, "another engine order, another prediction");
+    }
+
+    #[test]
+    fn a_ship_steering_round_its_loop_sails_the_course_it_was_shown() {
+        let class = crate::fixed_tests::synthetic_class();
+        let health = Health::new(&class);
+        // The loop case: a point abeam, inside the turning circle, sailed on the battle tick as the game does.
+        let ship = Ship { speed: 10.0, order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(10.0, 0.0, 0.0)], ..Ship::new(0, crate::Side::Player) };
+        let mut kept = Kept::default();
+        kept.course(&ship, Transform::default(), &class, &health);
+        let shown = kept.path.clone();
+        assert!(shown.len() > 20, "a loop of samples");
+        let (mut sim, mut st) = (ship.clone(), Transform::default());
+        for tick in 1..(shown.len() - 2) * SAMPLE_TICKS {
+            step(&mut sim, &mut st, &class, &health, crate::TICK_SECS);
+            kept.course(&sim, st, &class, &health);
+            assert_eq!(kept.path, shown, "tick {tick}: steering round the loop, the course is not predicted again");
+            if tick % SAMPLE_TICKS == 0 {
+                assert!(st.translation.distance(shown[tick / SAMPLE_TICKS].translation) < 1e-3, "tick {tick}: the ship is on its course");
+            }
+        }
+    }
+
+    #[test]
+    fn no_dash_near_the_ship_and_one_every_pitch_after() {
+        let line = [Vec3::ZERO, Vec3::new(0.0, 0.0, -5.0), Vec3::new(3.0, 0.0, -100.0)];
+        let arc = |p: Vec3| if p.z > -5.0 { -p.z } else { 5.0 + p.distance(line[1]) };
+        let all = dashes(&line, 0.0, 0.0);
+        assert!((arc(all[0].0) - PITCH).abs() < 1e-3 && all.windows(2).all(|w| (arc(w[1].0) - arc(w[0].0) - PITCH).abs() < 1e-3));
+        let near = 20.0;
+        let trimmed = dashes(&line, 0.0, near);
+        assert!(trimmed.iter().all(|d| arc(d.0) >= near), "none within {near}");
+        assert_eq!(trimmed[..], all[all.len() - trimmed.len()..], "the rest stay where they were");
     }
 
     #[test]
