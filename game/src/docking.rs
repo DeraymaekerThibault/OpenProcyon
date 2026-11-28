@@ -876,7 +876,7 @@ fn section_under_dock_lost(layers: &[Option<String>], sections: &[crate::data::S
 fn markers(
     mut commands: Commands,
     fxl: Option<Res<FxLib>>,
-    table: crate::alliance::Hostility,
+    table: crate::alliance::Viewer,
     mut q: Query<(Entity, &Transform, &mut Dockable, Option<&Health>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
 ) {
     let Some(fxl) = fxl else { return };
@@ -972,15 +972,15 @@ pub struct Dockees<'w, 's> {
     lib: Res<'w, Library>,
     sensors: Res<'w, crate::environment::Sensors>,
     mission: Option<Res<'w, Mission>>,
-    table: crate::alliance::Hostility<'w>,
+    table: crate::alliance::Viewer<'w>,
 }
 /// A base hostile to the human in the alliance table.
-fn hostile_base(table: &crate::alliance::Alliances, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> bool {
-    base.is_some() && table.base_side(base, side).is_some_and(|s| !table.with_human(s))
+fn hostile_base(table: &crate::alliance::Viewer, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> bool {
+    base.is_some() && table.base_side(base, side).is_some_and(|s| !table.friendly(s))
 }
-impl Dockees<'_, '_> {
-    /// The battle's alliance table.
-    pub fn table(&self) -> &crate::alliance::Alliances {
+impl<'w> Dockees<'w, '_> {
+    /// The battle's alliance table, seen from the local player's side.
+    pub fn viewer(&self) -> &crate::alliance::Viewer<'w> {
         &self.table
     }
     fn base_hostile(&self, e: Entity, base: Option<&MissionBase>) -> bool {
@@ -988,14 +988,14 @@ impl Dockees<'_, '_> {
     }
     pub fn can_dock(&self, actor: Entity, dockee: Entity) -> bool {
         let Ok((_, _, d, ship, base)) = self.q.get(dockee) else { return false };
-        d.open() && !self.base_hostile(dockee, base) && ship.is_none_or(|s| self.table.with_human(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
+        d.open() && !self.base_hostile(dockee, base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
     }
     /// Dockable ally under the ray, with whether the selected ship's group has sight (no separate dock range).
     pub fn under(&self, ray: Ray3d, actor: Entity) -> Option<(Entity, bool)> {
         self.q
             .iter()
             .filter(|(e, _, _, ship, base)| {
-                ship.is_none_or(|s| self.table.with_human(s.side)) && !self.base_hostile(*e, *base) && self.sensors.player_sees(*e, self.mission.as_deref())
+                ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*e, *base) && self.sensors.player_sees(*e, self.mission.as_deref())
             })
             .filter_map(|(e, tf, d, ship, _)| {
                 // Islands hover on their collision hull: dock points sit far offshore, so a dock-point sphere swallowed nearby waypoint clicks.
