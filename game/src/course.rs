@@ -69,6 +69,7 @@ pub fn update(
     marks: Query<(&Mesh3d, &Marks), Without<Course>>,
     plot: Option<Res<Plot>>,
     mut odo: Local<(Vec3, f32)>, // (last ship position, distance travelled)
+    mut kept: Local<Kept>,
 ) {
     let Ok(mesh) = course.single() else {
         let mesh = meshes.add(crate::fx::placeholder_mesh());
@@ -109,10 +110,12 @@ pub fn update(
     if !ship.waypoints.is_empty() && shown {
         // Stop drawing where the ship's box would first touch scenery.
         let class = &lib.classes[ship.class];
-        let path = predict(ship, *tf, class, health);
+        let path = kept.course(ship, *tf, class, health);
         let scenery = collision::scenery(obstacles.iter());
         let keep = collision::clear_prefix(class.collision_bounds, &path, &scenery);
         line = path[..keep].iter().map(|t| t.translation + Vec3::Y * 0.1).collect();
+    } else {
+        kept.orders = None;
     }
     let (mut pos, mut uv, mut col, mut idx) = (vec![], vec![], vec![], vec![]);
     let mut carried = odo.1 % PITCH;
@@ -191,6 +194,44 @@ fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &He
     path
 }
 
+/// How far (units) the ship may stray from its kept prediction before the course is predicted again (PROVISIONAL).
+const STRAY: f32 = 3.0;
+/// How many prediction samples ahead of the last matched one the ship is looked for (0.1 s each).
+const LOOK_AHEAD: usize = 40;
+
+/// The predicted course kept from one frame to the next. Predicting it afresh every frame from the moving ship made the whole curve
+/// shift and shake for a moment after each order, longest on a loop (#717): the sampled prediction and the sailed motion differ by a
+/// little each frame. The course is predicted once per order and then followed: the part the ship has passed is dropped, and it is
+/// predicted again only when the orders change (reaching a waypoint does not count), the ship strays more than `STRAY` from it, or it
+/// reaches the end of a cut-off loop.
+#[derive(Default)]
+pub struct Kept {
+    /// The waypoints and engine order it was predicted for.
+    orders: Option<(Vec<Vec3>, crate::EngineOrder)>,
+    path: Vec<Transform>,
+    /// The prediction sample the ship was last matched to.
+    at: usize,
+}
+impl Kept {
+    /// The course from the ship's position on: the kept prediction while it still holds, otherwise a new one.
+    fn course(&mut self, ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health) -> Vec<Transform> {
+        let same = self.orders.as_ref().is_some_and(|(w, o)| *o == ship.order && w.ends_with(&ship.waypoints));
+        let end = self.path.len().min(self.at + LOOK_AHEAD);
+        let near = (self.at..end)
+            .map(|i| (i, self.path[i].translation.distance(tf.translation)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|&(i, d)| d <= STRAY && i + 1 < self.path.len());
+        match near.filter(|_| same) {
+            Some((i, _)) => self.at = i,
+            None => *self = Kept { orders: Some((ship.waypoints.clone(), ship.order)), path: predict(ship, tf, class, health), at: 0 },
+        }
+        // The nearest sample may still be ahead of the ship; it is dropped only once the ship has passed it.
+        let (a, b) = (self.path[self.at].translation, self.path[self.at + 1].translation);
+        let from = if (tf.translation - a).dot(b - a) > 0.0 { self.at + 1 } else { self.at };
+        std::iter::once(tf).chain(self.path[from..].iter().copied()).collect()
+    }
+}
+
 /// The course plot the player is drawing.
 pub fn plugin(app: &mut App) {
     app.init_resource::<Plot>();
@@ -221,6 +262,32 @@ mod tests {
         let path = predict(&ship, Transform::default(), &class, &health);
         assert!(path.len() < free.len(), "the prediction stops early");
         assert!(turned(&path) < std::f32::consts::TAU + 0.5, "about one full circle: {}", turned(&path));
+    }
+
+    #[test]
+    fn the_kept_course_holds_still_while_the_ship_sails_it() {
+        let class = crate::fixed_tests::synthetic_class();
+        let health = Health::new(&class);
+        let ship = Ship { speed: 10.0, order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(10.0, 0.0, 0.0)], ..Ship::new(0, crate::Side::Player) };
+        let mut kept = Kept::default();
+        let first = kept.course(&ship, Transform::default(), &class, &health);
+        let end = first.last().unwrap().translation;
+        // sail it at a finer step than the prediction samples, as the game does
+        let (mut sim, mut st) = (ship.clone(), Transform::default());
+        for frame in 1..=120 {
+            step(&mut sim, &mut st, &class, &health, 1.0 / 60.0);
+            let now = kept.course(&sim, st, &class, &health);
+            assert_eq!(now.last().unwrap().translation, end, "frame {frame}: the far end does not move");
+            assert_eq!(now[0].translation, st.translation, "it starts at the ship");
+            assert!(first.iter().any(|t| t.translation == now[1].translation), "frame {frame}: the rest is the kept prediction");
+        }
+        let far = Transform::from_xyz(200.0, 0.0, 0.0);
+        let moved = kept.course(&sim, far, &class, &health);
+        assert_ne!(moved.last().unwrap().translation, end, "a ship far off its course gets a new prediction");
+        let new_order = Ship { order: crate::EngineOrder::Slow, ..sim.clone() };
+        let before = kept.path.clone();
+        kept.course(&new_order, far, &class, &health);
+        assert_ne!(kept.path, before, "another engine order, another prediction");
     }
 
     #[test]
