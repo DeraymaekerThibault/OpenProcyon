@@ -646,6 +646,12 @@ pub(super) fn shells(
             }
             crate::queue_removal(&mut commands, e);
         } else if s.age > s.lifetime {
+            // A torpedo that runs out of time goes off where it is: its impact effect and sound, no damage (docs/re/gunnery.md
+            // "Shell lifetime"). Its sound pools are the same for every material; "Wood" is the damage table's default.
+            if s.torpedo {
+                sfx.write_batch(bd.impact_sound("Wood", p0, &mut rng));
+                hit_fx(&mut commands, &fxl, bd, p0, s.vel, None, Surface::default());
+            }
             crate::queue_removal(&mut commands, e);
         } else {
             tf.translation = p1;

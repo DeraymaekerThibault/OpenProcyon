@@ -397,8 +397,8 @@ harpoon and grappling harpoon 3, lancer 2 / 3 / 4, Arcturian fire 8, dragon brea
 (never), star / nova / magma lob shells 30, dark matter 120. The one exception is the torpedo: when it expires it plays its impact
 effect (no damage), and its impact sound if the listener is within the bullet's sound distance (1500 for the torpedo). There is no
 floor under the sea: a shell that falls below the water keeps falling until its lifetime ends.
-Remake: `combat/shells.rs` (age > lifetime) is the same for shells. Differences: it also removes a shell below y = -300, and a
-torpedo's expiry plays nothing. Build: small, `combat/shells.rs`.
+Remake: `combat/shells.rs` (age > lifetime) is the same, the torpedo's impact effect and sound included (#712: a torpedo that lost
+its target and slowed to rest used to vanish silently 25 s after launch). Difference: it also removes a shell below y = -300.
 
 ### Guns do not need crew
 No crew presence, crew count or alert state stops a gun firing. A gun's "Firing Crew Alert" is the id of a speech line, not a

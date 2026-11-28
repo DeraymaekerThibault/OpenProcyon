@@ -1483,6 +1483,40 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
     assert!((z + 3.3).abs() < 1e-3, "next tick: one step of 0.033 s at 100 units/s, got {z}");
 }
 
+/// A torpedo that outlives its `Lifetime` goes off with its impact sound (#712); a cannon shell just disappears.
+#[test]
+#[ignore = "needs imported assets"]
+fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
+    for (gun, torpedo) in [("Gun_Torpedo", true), ("Gun_CannonBall_Heavy", false)] {
+        let mut app = App::new();
+        let lib = crate::testutil::lib();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_resource::<Time>()
+            .init_resource::<FxLib>()
+            .insert_resource(SimRng::new(7))
+            .init_resource::<crate::scenario::Difficulty>()
+            .add_message::<Sfx>()
+            .add_message::<Hit>()
+            .add_message::<Destroyed>()
+            .add_message::<Detonate>()
+            .add_message::<Shoot>()
+            .add_message::<crate::decals::Scar>()
+            .insert_resource(Spawn(None))
+            .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+        let bullet = lib.guns[gun].bullet.clone();
+        let shell = Shell { lifetime: 0.05, hp: 1.0, ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+        app.insert_resource(lib);
+        app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+        let mut sounds = vec![];
+        for _ in 0..5 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+            app.update();
+            sounds.extend(app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name));
+        }
+        assert_eq!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), torpedo, "{gun}: {sounds:?}");
+    }
+}
+
 /// The rejection list holds a shell's firer for its first second: the list is emptied on the first tick whose age is 1.0 s or more,
 /// which with 0.033 s ticks is the 31st (1.023 s), and again every 31 ticks after that.
 #[test]
