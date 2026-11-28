@@ -107,18 +107,9 @@ pub fn update(
     let plotted = !plot.pending.is_empty();
     let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
     if !ship.waypoints.is_empty() && shown {
-        // Run the real movement step forward so the curve shows the turning radius, then stop drawing where the
-        // ship's box would first touch scenery. PROVISIONAL: free motion only (no drift/steer-away), 0.1 s sample steps.
+        // Stop drawing where the ship's box would first touch scenery.
         let class = &lib.classes[ship.class];
-        let (mut sim, mut st) = (ship.clone(), *tf);
-        let mut path = vec![st];
-        for _ in 0..600 {
-            step(&mut sim, &mut st, class, health, 0.1);
-            path.push(st);
-            if sim.waypoints.is_empty() {
-                break;
-            }
-        }
+        let path = predict(ship, *tf, class, health);
         let scenery = collision::scenery(obstacles.iter());
         let keep = collision::clear_prefix(class.collision_bounds, &path, &scenery);
         line = path[..keep].iter().map(|t| t.translation + Vec3::Y * 0.1).collect();
@@ -180,7 +171,64 @@ pub fn update(
     }
 }
 
+/// The ship's predicted path to its last waypoint: the real movement step run forward so the curve shows the turning radius.
+/// PROVISIONAL: free motion only (no drift/steer-away), 0.1 s sample steps, at most 60 s, and it ends once the ship has turned a
+/// full circle, so a ship circling a point inside its turning radius shows one loop instead of its dashes stacked lap over lap
+/// (#717; how far retail draws such a course is not measured).
+fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health) -> Vec<Transform> {
+    let (mut sim, mut st) = (ship.clone(), tf);
+    let mut path = vec![st];
+    let mut turned = 0.0;
+    for _ in 0..600 {
+        let heading = sim.heading;
+        step(&mut sim, &mut st, class, health, 0.1);
+        path.push(st);
+        turned += crate::geom::angdiff(sim.heading, heading).abs();
+        if sim.waypoints.is_empty() || turned >= std::f32::consts::TAU {
+            break;
+        }
+    }
+    path
+}
+
 /// The course plot the player is drawing.
 pub fn plugin(app: &mut App) {
     app.init_resource::<Plot>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turned(path: &[Transform]) -> f32 {
+        let heading = |t: &Transform| crate::geom::heading_of(t.rotation * Vec3::NEG_Z);
+        path.windows(2).map(|w| crate::geom::angdiff(heading(&w[1]), heading(&w[0])).abs()).sum()
+    }
+
+    #[test]
+    fn a_ship_circling_its_point_predicts_one_loop_not_stacked_laps() {
+        let class = crate::fixed_tests::synthetic_class();
+        let health = Health::new(&class);
+        // A point abeam, inside the turning circle at full speed.
+        let ship = Ship { speed: 10.0, order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(10.0, 0.0, 0.0)], ..Ship::new(0, crate::Side::Player) };
+        let (mut sim, mut st) = (ship.clone(), Transform::default());
+        let mut free = vec![st];
+        for _ in 0..600 {
+            step(&mut sim, &mut st, &class, &health, 0.1);
+            free.push(st);
+        }
+        assert!(!sim.waypoints.is_empty() && turned(&free) > 2.0 * std::f32::consts::TAU, "the case loops lap after lap");
+        let path = predict(&ship, Transform::default(), &class, &health);
+        assert!(path.len() < free.len(), "the prediction stops early");
+        assert!(turned(&path) < std::f32::consts::TAU + 0.5, "about one full circle: {}", turned(&path));
+    }
+
+    #[test]
+    fn a_reachable_point_is_predicted_to_the_end() {
+        let class = crate::fixed_tests::synthetic_class();
+        let health = Health::new(&class);
+        let ship = Ship { order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(0.0, 0.0, -150.0)], ..Ship::new(0, crate::Side::Player) };
+        let path = predict(&ship, Transform::default(), &class, &health);
+        assert!(path.last().unwrap().translation.distance(Vec3::new(0.0, 0.0, -150.0)) < 20.0, "ends at {}", path.last().unwrap().translation);
+    }
 }
