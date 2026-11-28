@@ -324,7 +324,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Tow and homing points in `ship.json` (`tow`, `homing`) | a `tow` / `homing` key in `ship.json` | simulation | `game/src/data/ships.rs` |
 | Crew places in JSON (deck crews and townsfolk without editing a model) | a `crew_nodes` key in `ship.json`, or `data/crew_nodes.json` | presentation | `game/src/data/crew_nodes.rs`, `game/src/render/deckhands.rs` |
 | Number keys: primary ship on 1, secondaries on 2..9, 0, `\` | always | control | `game/src/bindings.rs` |
-| Auto fire on / off (#703): off, the command ship's direct-fire guns fire only on a gun-bank click or panic fire, and the weapon panel says so | always (A, rebindable as "Auto Fire On / Off"; on by default) | control | `game/src/combat/mod.rs`, `game/src/commands.rs`, `game/src/bindings.rs`, `game/src/panels.rs`, `game/src/classic/panels.rs` |
+| Auto fire on / off (#703): off, the command ship's direct-fire guns fire only on a gun-bank click, a click on an enemy or panic fire, and the weapon panel says so | always (A, rebindable as "Auto Fire On / Off"; on by default) | control | `game/src/combat/mod.rs`, `game/src/commands.rs`, `game/src/bindings.rs`, `game/src/panels.rs`, `game/src/classic/panels.rs` |
 | Mods page and its main-menu button, the HD skies bake | always | control | `game/src/menu/mods.rs`, `game/src/classic/menu.rs` |
 | Free camera | `data/camera.json` (the bundled `free-camera` mod, on by default) | presentation | `game/src/view.rs` |
 | Cube-map skies | `models/sky/<sky>_cube.png` | presentation | `game/src/view.rs` |

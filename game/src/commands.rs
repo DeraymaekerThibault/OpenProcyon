@@ -329,6 +329,8 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 }
                 if let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship) {
                     f.panic = false;
+                    // With auto fire off the click is the shot: the ready direct-fire banks fire once at the clicked spot.
+                    f.volley = target.is_some() && f.hold;
                 }
             } else if let Some(target) = target
                 && attackable(world, ship, target)

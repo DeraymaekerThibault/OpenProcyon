@@ -371,6 +371,11 @@ Source: unchecked against play unless noted; **[?]** = inferred, not seen in pla
   the bank instead is open. **Not retail:** auto fire (`Act::AutoFire`, A by default, in the key bindings). On (the default), the
   command ship's direct-fire guns fire at its clicked target on every reload, as before; off, they fire only on a bank click or panic
   fire, and the weapon panel says "AUTO FIRE OFF". Point defence and mine laying are not affected.
+  With it off, a left click on an enemy ship is the shot: it sets the target and the clicked spot on the hull (as ever, `TargetSlot`)
+  and every ready direct-fire bank fires one volley at that spot (`ManualFire::volley`; the manual: "Left-click a hostile ship or
+  section; charged banks in range and arc fire", hud.md), then holds again. A bank icon's click fires its bank at the last clicked
+  spot. PROVISIONAL: whether a click also re-aims banks already mid-burst (here the rest of a burst keeps its first aim) and the
+  icon's hover dimming, which matches the pressed dim by the owner's report of the original.
 - **Leaving**: a right click while armed cancels it, plays `HUD_LobWeapon_Cancel` and opens no menu. A left click with a ground point under the cursor
   sends the lob order and clears the mode (one shot at a time); a left click with no ground point keeps it armed. No Esc, no cancel on reselecting a ship [?].
 - **Ground point**: the camera ray through the cursor meets the sea plane (z = 0), whatever is under the cursor; none over the HUD.

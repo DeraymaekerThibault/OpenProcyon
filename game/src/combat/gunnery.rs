@@ -602,7 +602,7 @@ pub(super) fn fire(
             let on_shot = pending.is_some_and(|s| s.0 == mount.bank);
             let gun = &lib.guns[&state.gun];
             // A clicked bank's single volley: its direct-fire guns (not lob, point-defence or mine guns).
-            let once = primary && fire.bank == Some(mount.bank) && bank_click_fires(gun, is_indirect(&lib, &state.gun), is_mine(&state.gun));
+            let once = primary && (fire.bank == Some(mount.bank) || fire.volley) && bank_click_fires(gun, is_indirect(&lib, &state.gun), is_mine(&state.gun));
             // Panic order or a bank click: each qualifying gun holds a request that a shot, or its time-out, ends.
             if primary && fire.panic {
                 if panic_fires(gun, is_mine(&state.gun)) {
@@ -803,13 +803,19 @@ pub(super) fn fire(
         {
             f.panic = false;
         }
-        // A bank click's volley is over once no gun of the bank still holds its request or is in the middle of its burst.
+        // A bank click's volley is over once no gun of the bank still holds its request or is in the middle of its burst; a click on
+        // the enemy's, once no gun at all does.
         if primary
-            && let Some(bank) = fire.bank
-            && !class.mounts.iter().zip(states.0.iter()).any(|(m, s)| m.bank == bank && (s.request.pending() || s.burst_left > 0))
+            && (fire.bank.is_some() || fire.volley)
             && let Ok(mut f) = manual_fire.get_mut(me)
         {
-            f.bank = None;
+            let busy = |bank: Option<usize>| class.mounts.iter().zip(states.0.iter()).any(|(m, s)| bank.is_none_or(|b| m.bank == b) && (s.request.pending() || s.burst_left > 0));
+            if fire.bank.is_some() && !busy(fire.bank) {
+                f.bank = None;
+            }
+            if fire.volley && !busy(None) {
+                f.volley = false;
+            }
         }
         // One click, one shot: drop the point once fired, or when the bank cannot reach it.
         if pending.is_some()

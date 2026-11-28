@@ -694,7 +694,8 @@ fn update_guns(
             // Dimmed while the bank reloads (the bar beside it shows how far along it is).
             let tint = match (st, pointer) {
                 (combat::BankState::Destroyed, _) => Color::srgba(1.0, 1.0, 1.0, 0.25),
-                (_, Pointer::Down) => Color::srgb(0.7, 0.7, 0.7),
+                (combat::BankState::Recharging, Pointer::Over | Pointer::Down) => Color::srgb(0.4, 0.4, 0.4),
+                (_, Pointer::Over | Pointer::Down) => Color::srgb(0.7, 0.7, 0.7),
                 (combat::BankState::Recharging, _) => Color::srgb(0.55, 0.55, 0.55),
                 _ => Color::WHITE,
             };

@@ -95,6 +95,25 @@ fn a_target_is_the_players_own_on_the_command_ship_and_an_attack_order_on_a_capt
     assert_eq!(ordered(&app, captain).map(|o| o.0), Some(enemy), "a captain keeps its attack order");
 }
 
+/// With auto fire off, a click on an enemy is the shot (#703): it orders the target and spot, and asks the ready direct-fire banks
+/// for one volley at that spot; with auto fire on it is only the target, and clearing the target asks for nothing.
+#[test]
+fn with_auto_fire_off_a_click_on_an_enemy_asks_for_one_volley_at_the_clicked_spot() {
+    let mut app = battle();
+    let (me, _, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(Vec3::X) });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley, "auto fire on: the guns follow the target on their own");
+    send(&mut app, Kind::AutoFire { ship: me, on: false });
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(Vec3::Y) });
+    frame(&mut app, 40);
+    assert_eq!((manual_fire(&app, me).volley, ordered(&app, me)), (true, Some((enemy, Some(Vec3::Y)))), "the click: target, spot and a volley");
+    send(&mut app, Kind::Target { ship: me, target: None, spot: None });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley, "C clears the target and the request");
+}
+
 /// A click on water: the command ship sails there (Shift appends, a stopped ship goes to light-green Full), a captain is ordered
 /// there; both end a hold and a dock routine. Backspace drops the course, and the armed shot or the captain's orders.
 #[test]

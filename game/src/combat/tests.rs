@@ -1737,6 +1737,7 @@ fn with_auto_fire_off_a_bank_click_fires_that_bank_once() {
     assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { hold: true, ..default() }), 0, "auto fire off: nothing without a click");
     assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { hold: true, bank: Some(bank), ..default() }), 4, "one click: one whole burst");
     assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { hold: true, bank: Some(bank + 100), ..default() }), 0, "another bank's click");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { hold: true, volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
 }
 
 #[test]
