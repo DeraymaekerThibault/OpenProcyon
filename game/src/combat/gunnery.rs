@@ -229,8 +229,6 @@ pub(super) fn lob_velocity(d: Vec3, angle: f32, g: f32) -> Option<Vec3> {
 pub(super) struct Contact {
     pub(super) entity: Entity,
     pub(super) side: Side,
-    /// On the human's side of the alliance table.
-    pub(super) with_human: bool,
     /// Where shots go: the clicked section or the hull's aim point, in world space.
     pub(super) aim_point: Vec3,
     /// Alive, script-visible and (once filtered per shooter) in sight.
@@ -285,12 +283,14 @@ pub(super) fn panic_fires(gun: &crate::data::GunDef, mine: bool) -> bool {
     gun.lob.is_none() && !gun.point_defense && !mine
 }
 
-/// Panic fire: the nearest visible enemy ship within this gun's maximum range and mount arc. Each gun finds its own target.
-/// PROVISIONAL: the arc test (the original's finder was read testing range only), ships only.
-pub(super) fn panic_target(contacts: &[Contact], tf: &Transform, mount: &crate::data::Mount, gun: &crate::data::GunDef) -> Option<AimTarget> {
+/// Panic fire: the nearest visible ship hostile to the gun's owner (`hostile`, of the contact's side) within this gun's maximum range
+/// and mount arc. Each gun finds its own target. No human/computer test: with two humans, each one's panic fire uses its own ship's
+/// hostility (#719). PROVISIONAL: the arc test (the original's finder was read testing range only), ships only (the original also
+/// takes dragons).
+pub(super) fn panic_target(contacts: &[Contact], tf: &Transform, mount: &crate::data::Mount, gun: &crate::data::GunDef, hostile: impl Fn(Side) -> bool) -> Option<AimTarget> {
     let origin = tf.transform_point(mount.pos);
     let to_mount = (tf.rotation * mount.rot).inverse();
-    let in_arc = contacts.iter().filter(|c| !c.with_human && c.visible).filter(|c| {
+    let in_arc = contacts.iter().filter(|c| hostile(c.side) && c.visible).filter(|c| {
         let offset = c.aim_point - origin;
         let local = to_mount * offset;
         Vec2::new(offset.x, offset.z).length() <= gun.range[2] && crate::geom::arc_covers(local, mount.arc)
@@ -351,7 +351,7 @@ pub(super) fn fire(
         (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>, Option<&BaseSide>),
         (Or<(With<Asteroid>, With<crate::environment::SpaceAnimal>, With<ArmedBase>)>, Without<GunPart>),
     >,
-    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
+    (campaign, table, players): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer, Option<Res<crate::commands::Players>>),
     mut shooters: Query<(
         Entity,
         &Transform,
@@ -363,7 +363,7 @@ pub(super) fn fire(
         Option<&crate::ship::FleetPilot>,
         Option<&crate::cloak::Cloak>,
         Option<&crate::crew_arms::CrewPosts>,
-        Option<&crate::boarding::Boardable>,
+        (Option<&crate::boarding::Boardable>, Option<&crate::ship::FleetMember>),
         Option<&crate::environment::ScanFactor>,
         // Not retail: an abandoned hull (`OP Abandon Ship`) cannot fire.
         Has<crate::lifeboats::Abandoned>,
@@ -404,7 +404,6 @@ pub(super) fn fire(
         .map(|(entity, transform, ship, health, is_player, mission_ship, cloak)| Contact {
             entity,
             side: ship.side,
-            with_human: table.with_human(ship.side),
             aim_point: transform.transform_point(ship_aim_point(&lib.classes[ship.class], health, None)),
             // A fully cloaked ship is never picked as a gun target, whoever knows it is there.
             visible: !health.destroyed && mission_ship.is_none_or(|m| m.visible) && cloak.is_none_or(|c| c.state != crate::cloak::State::Full),
@@ -452,7 +451,7 @@ pub(super) fn fire(
     let order = crate::scenario::in_spawn_order(&spawn_order, shooters.iter().map(|s| s.0), |e| *e);
     let mut walk = shooters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
-        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, boarding, scan, abandoned)) = item else { continue };
+        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, (boarding, member), scan, abandoned)) = item else { continue };
         // A Dummy fires nothing, mines and point defence included (PROVISIONAL).
         if health.destroyed || abandoned || mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy) {
             ground.remove(&me);
@@ -462,7 +461,8 @@ pub(super) fn fire(
         seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && sensors.in_sight(me, c.entity, campaign.as_deref()), ..*c }));
         let cloaked_now = cloak.as_ref().is_some_and(|c| c.holds_fire());
         let class = &lib.classes[ship.class];
-        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(table.with_human(ship.side), boarding, &class.name)).flatten();
+        let human = super::difficulty::Factors::new(0, players.as_deref(), None).human(mission.map(|m| &m.owner), member, ship.side);
+        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
         // A command ship's attack click (its ordered target) and manual fire orders.
         let own = if primary { captains.get(me).ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0) } else { None };
         let fire = if primary { manual_fire.get(me).ok().copied().unwrap_or_default() } else { ManualFire::default() };
@@ -620,7 +620,7 @@ pub(super) fn fire(
                 _ if rock_busy.is_some() => rock_busy.filter(|_| state.rock_ask),
                 // The first shot ends the request, not the gun's own target: the rest of its burst follows it (docs/re/gunnery.md).
                 (false, _) if primary && fire.panic && (state.request.pending() || state.burst_left > 0) && panic_fires(gun, is_mine(&state.gun)) => {
-                    panic_target(&seen, tf, mount, gun).or(ship_target)
+                    panic_target(&seen, tf, mount, gun, |s| table.hostile(ship.side, s)).or(ship_target)
                 }
                 (false, _) if !primary && gun.lob.is_some() => {
                     ground_banks.iter().find(|b| b.0 == mount.bank).map(|b| AimTarget { entity: Entity::PLACEHOLDER, position: b.1, velocity: Vec3::ZERO })
@@ -731,7 +731,13 @@ pub(super) fn fire(
                     fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
                 }
                 // Decoded: the gunner shortens only a torpedo launcher's wait (all other guns reload at their authored time).
-                let cut = if gun.torpedo_launcher { gunner_reload_cut(ship, posts, points.as_deref(), &lib, mount.bank) } else { 0.0 };
+                let cut = if gun.torpedo_launcher {
+                    let human = campaign.as_deref().is_some_and(|c| mission.is_some_and(|ms| ms.owner == c.script.player()));
+                    let roster = if human { points.as_deref().and_then(|p| crate::crew_arms::best(p, "gunnery")) } else { None };
+                    gunner_reload_cut(posts.or(generic.as_ref()), posts.is_none() && generic.is_some(), roster, &lib, class, mount.bank)
+                } else {
+                    0.0
+                };
                 state.cooldown = gun.burst_cycle_cut(cut);
                 state.burst_timer = 0.0;
                 if !gun.dev_per_shot {
@@ -1135,24 +1141,20 @@ fn burst_turn(aim_dir: Vec3, deviation: f32, rng: &mut Rng) -> Quat {
     Quat::from_axis_angle(Vec3::Y, sign(rng.f()) * deviation) * Quat::from_axis_angle(right, sign(rng.f()) * deviation)
 }
 
-/// Seconds the gunner of `bank` takes off TimeBetweenBursts: 10 x gunnery (0..1), for the player's crewed ships only; computer
-/// ships fire every TimeBetweenBursts here. Decoded: only torpedo launchers use it (the caller checks), the wait is
-/// max(0, TimeBetweenBursts - 10 x the raw gunnery of the bank's gunner), with no leadership bonus; computer ships' torpedo launchers
-/// use their own crew's gunnery in the original (PROVISIONAL, not modelled). Each gun reads the gunner of its own bank (the crew
-/// screen's gunner slots follow the weapon banks). PROVISIONAL: the point-defence banks have no visible slot and count as a generic
-/// hand (0.1); without posts the campaign roster's best gunner crews every gun.
-pub(super) fn gunner_reload_cut(ship: &Ship, posts: Option<&crate::crew_arms::CrewPosts>, points: Option<&crate::campaign::CampaignPoints>, lib: &Library, bank: usize) -> f32 {
-    if ship.side != Side::Player {
-        return 0.0;
-    }
+/// Seconds the gunner of `bank` takes off TimeBetweenBursts: 10 x gunnery (0..1). Decoded (#719): only torpedo launchers use it (the
+/// caller checks), on **every ship**, any owner: the wait is max(0, TimeBetweenBursts - 10 x the raw gunnery of the bank's gunner in
+/// the ship's own crew), with no leadership bonus; a bank with no gunner gets the full time. The crew is the ship's posts, else its
+/// level's generic crew (`generic`: the same crewman in every slot), else, for the human's ships in a campaign (`roster`), the roster's
+/// best gunner. Each gun reads the gunner of its own bank (the crew screen's gunner slots follow the weapon banks).
+pub(super) fn gunner_reload_cut(posts: Option<&crate::crew_arms::CrewPosts>, generic: bool, roster: Option<f32>, lib: &Library, class: &Class, bank: usize) -> f32 {
     let gunnery = match posts {
         Some(p) => {
-            let slot = crate::crew_arms::weapon_banks(lib, &lib.classes[ship.class]).iter().position(|(b, _)| *b == bank);
-            p.gunner_skill(slot)
+            let slot = if generic { Some(0) } else { crate::crew_arms::weapon_banks(lib, class).iter().position(|(b, _)| *b == bank) };
+            slot.and_then(|k| p.0[0].get(k)).and_then(|id| crate::crew_arms::ability(id, "gunnery"))
         }
-        None => points.and_then(|p| crate::crew_arms::best(p, "gunnery")).unwrap_or(0.1),
+        None => roster,
     };
-    10.0 * gunnery
+    10.0 * gunnery.unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -1169,6 +1171,43 @@ mod deviation_tests {
             "VerticalRotationSpeed": 1.0, "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.0,
             "visual": { "muzzles": [], "pivot": [0.0, 0.0, 0.0] },
         }))
+    }
+
+    /// #719: the gunner shortens a torpedo launcher's wait on every ship, by its own crew: a placed ship's generic crew (Elite: gunnery
+    /// 8), the campaign roster for the human's ships without posts, nothing for a bank with no gunner or a ship with no crew at all.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn every_ships_own_gunner_shortens_its_torpedo_wait() {
+        let lib = crate::testutil::lib();
+        let class = &lib.classes[lib.index("Ship_Procyon_Submersible")];
+        let caps = crate::boarding::counts(&class.name);
+        let elite = crate::crew_arms::generic_posts(crate::boarding::Skill::Elite, &caps, &class.race);
+        assert!((gunner_reload_cut(Some(&elite), true, None, &lib, class, 0) - 8.0).abs() < 1e-4, "a computer ship's Elite generic gunner");
+        assert_eq!(gunner_reload_cut(None, false, Some(0.5), &lib, class, 0), 5.0, "the campaign roster's best gunner");
+        assert_eq!(gunner_reload_cut(None, false, None, &lib, class, 0), 0.0, "no crew: the full time");
+        let empty = crate::crew_arms::CrewPosts(Default::default());
+        assert_eq!(gunner_reload_cut(Some(&empty), false, None, &lib, class, 0), 0.0, "no gunner on the bank: the full time");
+    }
+
+    /// #719: panic fire takes the nearest ship hostile to the gun's owner, whoever plays it. A second human on `Side(1)`, allied with
+    /// `Side(2)`: its guns pass over the nearer ally and fire at the first human's ship; the first human's guns take the nearer one.
+    #[test]
+    fn panic_fire_picks_the_nearest_ship_hostile_to_the_guns_owner() {
+        let mut table = crate::alliance::Alliances::default();
+        table.set(Side(1), Side(2), true);
+        let contact = |n: u32, side, z: f32| Contact {
+            entity: Entity::from_raw_u32(n).unwrap(),
+            side,
+            aim_point: Vec3::new(0.0, 0.0, -z),
+            visible: true,
+            is_player: false,
+            velocity: Vec3::ZERO,
+        };
+        let contacts = [contact(1, Side(2), 50.0), contact(2, Side::Player, 120.0), contact(3, Side(1), 80.0)];
+        let mount = crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: String::new(), bank: 0, parent: None };
+        let pick = |me: Side| panic_target(&contacts, &Transform::IDENTITY, &mount, &gun(false), |s| table.hostile(me, s)).map(|t| t.entity.index_u32());
+        assert_eq!(pick(Side(1)), Some(2), "the second human skips its ally and its own ship");
+        assert_eq!(pick(Side::Player), Some(1), "the first human: the nearest of its foes");
     }
 
     #[test]
