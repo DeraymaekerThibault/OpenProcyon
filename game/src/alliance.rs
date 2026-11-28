@@ -244,8 +244,9 @@ impl Alliances {
     pub fn targetable(&self, shooter: Side, target: Side, by_hand: bool) -> bool {
         self.hostile(shooter, target) || (by_hand && target == NEUTRAL)
     }
-    /// On `Side::Player`'s side of the table (its own ships included). The simulation's leftover "human" test (#369 phase 3 B, #719);
-    /// the view asks `Viewer::friendly`.
+    /// On `Side::Player`'s side of the table (its own ships included): the single human's team, for the lobby's setup and the battle's
+    /// end until it decides for every player alike (#369 phase 3 C, #720). The view asks `Viewer::friendly`, a ship's crew and AI its
+    /// owner (#719).
     pub fn with_human(&self, s: Side) -> bool {
         self.allied(Side::Player, s)
     }

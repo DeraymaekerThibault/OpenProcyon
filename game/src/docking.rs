@@ -19,7 +19,7 @@ use crate::audio::Sfx;
 use crate::campaign::{Mission, MissionBase};
 use crate::combat::{Health, Library, ray_hit, ray_sphere};
 use crate::fx::FxLib;
-use crate::{PlayerShip, Ship, Side, assets_dir, game_to_bevy};
+use crate::{PlayerShip, Ship, assets_dir, game_to_bevy};
 
 /// Docked once this close to the dock point (retail 10.0, also the approach-leg arrival tolerance here).
 const ARRIVE: f32 = 10.0;
@@ -920,19 +920,24 @@ fn ai_repair_dock(
     mission: Option<Res<Mission>>,
     mut msg: MessageWriter<DockMsg>,
     sensors: Option<Res<crate::environment::Sensors>>,
-    ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>), Without<crate::commands::Commander>>,
+    ships: Query<
+        (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>, Option<&crate::ship::FleetMember>),
+        Without<crate::commands::Commander>,
+    >,
     docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
-    table: crate::alliance::Hostility,
+    (table, players): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>),
 ) {
     let script = mission.as_deref().map(|m| &m.script);
-    for (e, ship, h, tf, ms, docking) in &ships {
+    let factors = crate::combat::difficulty::Factors::new(0, players.as_deref(), None);
+    for (e, ship, h, tf, ms, docking, member) in &ships {
         if docking.is_some_and(|d| !d.retargets()) {
             continue;
         }
-        // Computer players only: skirmish enemies, and mission ships the human does not own.
+        // Computer players only (#719: per owner player, not per side): mission ships the human does not own, and in a skirmish every
+        // fleet no person plays, whatever its team.
         let computer = match (ms, script) {
             (Some(m), Some(sc)) => m.owner != sc.player(),
-            _ => ship.side != Side::Player,
+            _ => !factors.human(ms.map(|m| &m.owner), member, ship.side),
         } && seeks_repair(ms.map(|m| m.stance));
         if h.destroyed || !computer || !needs_repair(&lib, ship, h) {
             continue;

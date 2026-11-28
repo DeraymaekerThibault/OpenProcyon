@@ -955,15 +955,20 @@ fn computer_ships_use_their_own_crew_for_repair() {
     let class = &lib.classes[c];
     let slots = |skill: Skill, role: usize| {
         let boardable = Boardable::ship(&class.name, skill, true);
-        let generic = crate::crew_arms::fallback_posts(false, Some(&boardable), &class.name);
+        let generic = crate::crew_arms::fallback_posts(false, Some(&boardable), class);
         damage::crew_slots(crate::scenario::SpawnIndex(0), class, generic.as_ref(), role, "engineering")
     };
     let (green, elite) = (slots(Skill::Green, 4), slots(Skill::Elite, 5));
     assert!(!green.is_empty() && green.iter().all(|v| (0.3..=0.45).contains(v)), "green engineers {green:?}");
     assert!(!elite.is_empty() && elite.iter().all(|v| (0.8..=1.0).contains(v)), "elite riggers {elite:?}");
-    // The player's side keeps its own rule: no crew record, no generic crew.
+    // A human player's ship keeps its own rule: no crew record, no generic crew.
     let boardable = Boardable::ship(&class.name, Skill::Elite, true);
-    assert!(crate::crew_arms::fallback_posts(true, Some(&boardable), &class.name).is_none());
+    assert!(crate::crew_arms::fallback_posts(true, Some(&boardable), class).is_none());
+    // The generic crewman is the hull's faction's (#719): a Pirate hull carries the Pirate crew, a Procyon hull the Procyon one.
+    let crewman = |name: &str| crate::crew_arms::fallback_posts(false, Some(&boardable), &lib.classes[lib.index(name)]).map(|p| p.0[1][0].clone());
+    assert_eq!(crewman("Ship_Pirate_Barque").as_deref(), Some("Crew_General_Pirate_Elite"));
+    assert_eq!(crewman("Ship_Procyon_Submersible").as_deref(), Some("Crew_General_Procyon_Elite"));
+    assert_eq!(crewman("Ship_Navy_Cutter").as_deref(), Some("Crew_General_Navy_Elite"));
     // A computer ship without a crew record carries rating-1 hands in every slot.
     let none = damage::crew_slots(crate::scenario::SpawnIndex(0), class, None, 4, "engineering");
     assert!(none.iter().all(|v| (*v - 0.1).abs() < 1e-6));
