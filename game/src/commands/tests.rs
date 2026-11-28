@@ -6,7 +6,7 @@ use bevy::time::TimeUpdateStrategy;
 
 /// The production battle clock with the command path, in a battle that is still loading until `loaded` (as `loading::wait` lifts it:
 /// in a frame's `Update`, so the frame's `Last` already sees it gone).
-fn battle() -> App {
+pub(crate) fn battle() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_plugins((crate::battle_schedule, plugin))
@@ -25,27 +25,27 @@ fn battle() -> App {
 #[derive(Resource, Default)]
 struct Lift(bool);
 
-fn loaded(app: &mut App) {
+pub(crate) fn loaded(app: &mut App) {
     app.world_mut().resource_mut::<Lift>().0 = true;
     app.update();
 }
 
 /// One frame of `ms` real time (a replay's clock overrides it).
-fn frame(app: &mut App, ms: u64) {
+pub(crate) fn frame(app: &mut App, ms: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(ms)));
     app.update();
 }
 
-fn send(app: &mut App, kind: Kind) {
+pub(crate) fn send(app: &mut App, kind: Kind) {
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind });
 }
 
-fn order(app: &App, e: Entity) -> EngineOrder {
+pub(crate) fn order(app: &App, e: Entity) -> EngineOrder {
     app.world().get::<Ship>(e).unwrap().order
 }
 
 /// The player's command ship (index 0 of the local fleet) and a fleet captain beside it, numbered as at battle start.
-fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
+pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
     let w = app.world_mut();
     let me = w.spawn((Ship::new(0, Side::Player), SpawnIndex(0), Commander(PlayerId(0)))).id();
     let captain = w.spawn((Ship::new(0, Side::Player), crate::ship::FleetPilot::default(), SpawnIndex(1))).id();
@@ -76,8 +76,10 @@ fn in_a_match_an_order_always_waits_for_a_tick() {
     frame(&mut app, 100);
     assert_eq!(order(&app, me), EngineOrder::Stop, "no tick ran: the order waits");
     app.world_mut().resource_mut::<Time<Virtual>>().unpause();
-    frame(&mut app, 40);
-    assert_eq!(order(&app, me), EngineOrder::Full, "the next tick applies it");
+    for _ in 0..=lockstep::INPUT_DELAY {
+        frame(&mut app, 33);
+    }
+    assert_eq!(order(&app, me), EngineOrder::Full, "a tick applies it (`INPUT_DELAY` after the first that ran)");
 }
 
 #[test]
@@ -576,7 +578,7 @@ fn orders_work_the_same_in_a_second_battle() {
 fn live_orders_work_again_after_the_end_of_a_replay() {
     let mut app = battle();
     let (me, ..) = fleet(&mut app);
-    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None }).add_systems(Last, replay_clock);
+    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None, lockstep: false }).add_systems(Last, replay_clock);
     loaded(&mut app);
     for _ in 0..4 {
         app.update();
@@ -804,20 +806,22 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     let push = |app: &mut App, player: u8, to: Vec3| {
         app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(player), kind: Kind::Move { ship: captain, to, append: false } })
     };
+    // Two humans: a match, where an order runs `INPUT_DELAY` ticks after the tick it was given for.
+    let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
     let destination = |app: &App| app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination;
     push(&mut app, 1, Vec3::Z);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), None, "another player's order to our ship is dropped");
     push(&mut app, 0, Vec3::X);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "the owner's goes through");
     // Boarded and taken: the ship is the captor's now.
     app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
     push(&mut app, 0, Vec3::NEG_X);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "after the capture the old owner's move is dropped");
     push(&mut app, 1, Vec3::Z);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::Z), "and the new owner's is applied");
 }
 

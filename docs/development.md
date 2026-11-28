@@ -72,6 +72,9 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    lobby scenario (`slots=human,human,...`, #369 phase 2) has a second human player whose orders the script gives as a peer's
    would arrive; its replay check also replays with `--as-player 1 --script commands` (player 1's orders live, the other players'
    from the log), which must give the same report too. `--as-player <row>` picks the human row this machine plays (default the first).
+   A third replay, `--lockstep 8` (#369 phase 3 G, `commands/lockstep.rs`), runs on the game's own clock and hands every player's
+   orders out as lock-step turns, late and in bursts, so the tick keeps waiting for them; it must give the same report as well. In a
+   match (more than one human) an order runs `INPUT_DELAY` (4) ticks after the tick it was given for.
    `--fixed-step` (or `PROCYON_FIXED_STEP=1`; `--shot` implies it unless `PROCYON_FIXED_STEP=0`, `gametime.rs::wants_fixed_step`) makes a scripted run reproducible: each frame is one 33 ms tick at 1x whatever
    the frame rate, and the clock-seeded cosmetic draws (ship names, stars) use a fixed seed. Run twice, it gives the same
    pictures and the same trace. `python3 -m tools.tracediff A.csv B.csv` compares two traces (one line per file, then the

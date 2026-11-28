@@ -157,7 +157,8 @@ pub(crate) fn battle_schedule(app: &mut App) {
             BattleSet::Outcome,
         )
             .chain()
-            .run_if(loading::done),
+            .run_if(loading::done)
+            .run_if(crate::commands::lockstep::open),
     );
     use Step::*;
     app.configure_sets(FixedUpdate, (Script, Orders, Fleets, Joining, Cloak).chain().in_set(BattleSet::Commands))

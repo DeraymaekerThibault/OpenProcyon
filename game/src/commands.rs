@@ -30,6 +30,8 @@ use std::time::Duration;
 
 use crate::{BATTLE_TICK, EngineOrder, Ship};
 
+pub mod lockstep;
+
 /// Version of the command-log format. Bump on any change a reader of the old format would misread.
 pub const FORMAT: u32 = 2;
 /// The oldest format this game still reads.
@@ -265,6 +267,8 @@ pub struct Clock {
     frame: u32,
     tick: u32,
     frame_ticks: u32,
+    /// Passes of the fixed loop this frame that did not run a tick: it waited for another player's turn (`lockstep::gate`).
+    skipped: u32,
 }
 
 /// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change); a command
@@ -547,11 +551,15 @@ fn frame_start(world: &mut World) {
         *clock = Clock { active: true, battle: clock.battle, ..default() };
     }
     clock.frame_ticks = 0;
+    clock.skipped = 0;
     let (frame, first) = (clock.frame, clock.battle == 0);
+    if starts {
+        lockstep::reset(world);
+    }
     if starts && first {
         write_header(world);
     }
-    let Some(replay) = world.get_resource::<Replay>().filter(|r| first && !r.finished) else { return };
+    let Some(replay) = world.get_resource::<Replay>().filter(|r| first && !r.finished && !r.lockstep) else { return };
     if let Some(&(advance, ticks)) = replay.frames.get(frame as usize) {
         // Exactly `ticks` ticks run this frame: with the overstep at max(0, ticks x tick - advance), the loop fits floor(max(ticks x
         // tick, advance) / tick) of them, and the recording's advance never held a further whole tick (its overstep was below one).
@@ -570,13 +578,12 @@ pub fn apply_tick(world: &mut World) {
     };
     let sent = std::mem::take(&mut world.resource_mut::<Outbox>().0);
     if live {
-        let mut todo = match replayed(world, At::Tick(tick)) {
-            Some(mut todo) => {
-                todo.extend(live_in_replay(world, sent));
-                todo
-            }
-            None => sent,
-        };
+        // The recording's orders for this tick (a replay), then this machine's: in a match they wait for their tick and join the
+        // other players' turns (`lockstep`).
+        let replay = replayed(world, At::Tick(tick));
+        let own = if replay.is_some() { live_in_replay(world, sent) } else { sent };
+        let mut todo = replay.unwrap_or_default();
+        todo.extend(lockstep::exchange(world, tick, own));
         // Every machine applies a tick's commands in one order: by player, then in the order that player sent them (#369 section 3).
         todo.sort_by_key(|c| c.player);
         for c in todo {
@@ -1053,7 +1060,8 @@ fn record_frame(clock: Res<Clock>, vtime: Res<Time<Virtual>>, rec: Option<ResMut
     }
     let over = clock.battle != 0;
     if clock.active && !over {
-        rec.frame(vtime.delta(), clock.frame_ticks);
+        // The game time of passes that waited for a turn is dropped, so the frame's advance holds only the ticks it ran.
+        rec.frame(vtime.delta().saturating_sub(BATTLE_TICK * clock.skipped), clock.frame_ticks);
     }
     if over || exit.read().next().is_some() {
         rec.flush();
@@ -1067,7 +1075,7 @@ fn replayed(world: &mut World, at: At) -> Option<Vec<PlayerCommand>> {
     if world.resource::<Clock>().battle != 0 {
         return None;
     }
-    let replay = world.get_resource::<Replay>().filter(|r| !r.finished)?;
+    let replay = world.get_resource::<Replay>().filter(|r| !r.finished && !r.lockstep)?;
     let saved: Vec<(PlayerId, Saved)> = replay.commands.iter().filter(|(a, p, _)| *a == at && Some(*p) != replay.live).map(|(_, p, s)| (*p, s.clone())).collect();
     Some(
         saved
@@ -1093,6 +1101,8 @@ pub struct Replay {
     finished: bool,
     /// `--as-player N`: this player's orders come live, as in a match, and the log's are left out; the other players' come from the log.
     live: Option<PlayerId>,
+    /// `--lockstep`: the log's orders come as lock-step turns (`lockstep::FilePeer`), on this machine's own clock.
+    lockstep: bool,
 }
 
 impl Replay {
@@ -1110,7 +1120,7 @@ impl Replay {
         if !(OLDEST_FORMAT..=FORMAT).contains(&header.format) {
             return Err(format!("format {} (this game reads {OLDEST_FORMAT} to {FORMAT})", header.format));
         }
-        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None };
+        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None, lockstep: false };
         let mut unrecorded = 0;
         for (i, l) in lines {
             let l = l.map_err(|e| e.to_string())?;
@@ -1205,6 +1215,9 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Clock>()
         .init_resource::<Players>()
         .add_systems(RunFixedMainLoop, frame_start.in_set(bevy::app::RunFixedMainLoopSystems::BeforeFixedMainLoop))
+        .init_resource::<lockstep::Gate>()
+        .add_systems(FixedFirst, lockstep::gate)
+        .add_systems(RunFixedMainLoop, lockstep::hold_messages.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop))
         .add_systems(FixedUpdate, apply_tick.in_set(crate::BattleSet::Tick).after(crate::tick_start))
         .add_systems(PostUpdate, apply_paused)
         .add_systems(Last, record_frame);
@@ -1235,7 +1248,29 @@ pub fn plugin(app: &mut App) {
         let mut replay = replay;
         replay.live = as_player();
         info!("--replay {path}: {} frames, {} commands{}", replay.frames.len(), replay.commands.len(), replay.live.map_or(String::new(), |p| format!("; player {} live", p.0)));
-        app.insert_resource(replay).add_systems(Last, replay_clock);
+        match crate::cli::value("--lockstep").map(|v| v.trim().parse::<u32>()) {
+            Some(Ok(burst)) => {
+                // Every player the log has orders for, but the live one, sends its turns from the file.
+                let mut remote: Vec<PlayerId> = replay.commands.iter().map(|c| c.1).filter(|p| Some(*p) != replay.live).collect();
+                remote.sort();
+                remote.dedup();
+                let recorded = std::mem::take(&mut replay.commands).into_iter().filter_map(|(at, p, s)| match at {
+                    At::Tick(t) => Some((t, p, s)),
+                    At::Frame(_) => None,
+                });
+                info!("--lockstep {burst}: players {:?} send their turns from the log, late", remote.iter().map(|p| p.0).collect::<Vec<_>>());
+                app.insert_resource(lockstep::Turns::new(lockstep::FilePeer::new(recorded, remote.clone(), burst), remote));
+                replay.lockstep = true;
+                app.insert_resource(replay);
+            }
+            Some(Err(e)) => {
+                eprintln!("error: --lockstep: {e}");
+                crate::exit::quit(2);
+            }
+            None => {
+                app.insert_resource(replay).add_systems(Last, replay_clock);
+            }
+        }
     }
     if let Ok(path) = std::env::var("PROCYON_COMMANDS") {
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("PROCYON_COMMANDS: cannot write {path}: {e}"));
