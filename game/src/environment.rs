@@ -499,6 +499,7 @@ pub fn mark_unseen_ship_effects(
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Sensors>()
+        .init_resource::<WhaleDef>()
         .add_systems(
             PreUpdate,
             (sensor_smoke, refresh_sensors, advance_sightings)
@@ -513,11 +514,17 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (play_clips, clip_rates).chain());
 }
 
+/// The battle's whale definition (`environment.whale`: its calls and how far they carry), set by `spawn`. A skirmish has no
+/// `Mission` to read it from, and `update` used to wait for one, so a skirmish map's whales never swam (#707).
+#[derive(Resource, Default)]
+pub struct WhaleDef(pub Value);
+
 /// `whales_shown`: campaign missions start their whales hidden (the rules show them); skirmish maps' scripts never do.
 pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value, whales_shown: bool) {
     crate::dragons::spawn(commands, assets, data);
     let env = &data["environment"];
     let whale = &env["whale"];
+    commands.insert_resource(WhaleDef(whale.clone()));
     let animals = env["animals"].as_array().cloned().unwrap_or_default();
     // An import from before skirmish maps exported their whale has none: no whales rather than a panic.
     let animals = if whale["scene"].is_string() { animals } else { vec![] };
@@ -688,16 +695,15 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
 
 fn update(
     time: Res<Time>,
-    mission: Option<Res<Mission>>,
+    whale: Res<WhaleDef>,
     mut animals: Query<(&mut SpaceAnimal, &mut Transform, Has<crate::dragons::Dragon>), (Without<Ship>, Without<crate::combat::Asteroid>)>,
     ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
     rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
     lib: Option<Res<crate::combat::Library>>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
 ) {
-    let Some(mission) = mission else { return };
     let dt = time.delta_secs();
-    let def = &mission.data["environment"]["whale"];
+    let def = &whale.0;
     // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
     let mut bodies = vec![];
     if animals.iter().any(|(a, _, dragon)| !dragon && a.visible && !a.paused && a.speed > 0.0) {
