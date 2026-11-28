@@ -107,6 +107,26 @@ pub fn apply_press(table: &mut Alliances, me: Side, them: Side) {
     }
 }
 
+/// Player `player` presses player `with`'s alliance icon (`commands::Kind::Alliance`), applied in the tick on every machine. As the
+/// original's interface allows it (docs/re/player-names.md, "Clicking the icon" and "Rows"): only on a map that allows changes, on
+/// another player of the battle, while both still have a ship afloat (a dead player's icon is no button); otherwise the command is
+/// dropped, the same way everywhere. The sides are the table's, else the players table's.
+pub fn apply_alliance(world: &mut World, player: crate::commands::PlayerId, with: crate::commands::PlayerId) {
+    let changeable = world.get_resource::<Roster>().is_some_and(|r| r.changeable);
+    let side = |world: &World, id| {
+        let owner = crate::commands::fleet_of(world, id)?;
+        let listed = world.get_resource::<crate::commands::Players>().and_then(|p| p.list.get(&id)).map(|p| p.side);
+        world.get_resource::<Alliances>().and_then(|t| t.side_of(&owner)).or(listed).map(|s| (owner, s))
+    };
+    let (Some((mine, me)), Some((theirs, them))) = (side(world, player), side(world, with)) else { return };
+    let afloat = |world: &mut World, owner: &Owner| world.query::<(&FleetMember, &Health)>().iter(world).any(|(m, h)| &m.0 == owner && !h.destroyed);
+    if !changeable || me == them || !afloat(world, &mine) || !afloat(world, &theirs) {
+        debug!("alliance press dropped: player {} on player {}", player.0, with.0);
+        return;
+    }
+    apply_press(&mut world.resource_mut::<Alliances>(), me, them);
+}
+
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn click(
     mouse: Res<ButtonInput<MouseButton>>,
@@ -115,7 +135,7 @@ fn click(
     names: Query<(&RosterName, &Interaction)>,
     mut orbit: ResMut<Orbit>,
     ships: Query<(Entity, &FleetMember, &Health)>,
-    (fleets, mut table): (Res<Fleets>, ResMut<Alliances>),
+    (players, mut orders): (Option<Res<crate::commands::Players>>, crate::commands::Orders),
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
         return;
@@ -123,9 +143,10 @@ fn click(
     let local_alive = roster.rows.iter().any(|r| r.local && r.alive);
     if let Some((AllianceIcon(i), _)) = icons.iter().find(|(_, i)| crate::pointer::over(i)) {
         let Some(row) = roster.rows.get(*i).filter(|r| roster.changeable && !r.local && local_alive) else { return };
-        let me = table.side_of(&fleets.local).unwrap_or(Side::Player);
-        let them = table.side_of(&row.owner).unwrap_or(row.side);
-        apply_press(&mut table, me, them);
+        // The press is an order like any other (#369 phase 3 D): every machine applies it in the same tick.
+        if let Some(with) = players.as_deref().and_then(|p| p.list.iter().find(|(_, p)| p.owner == row.owner)).map(|(id, _)| *id) {
+            orders.send(crate::commands::Kind::Alliance { with });
+        }
         return;
     }
     if let Some((RosterName(i), _)) = names.iter().find(|(_, i)| crate::pointer::over(i)) {
@@ -372,6 +393,61 @@ mod tests {
         assert_eq!(v.side(), Side(1));
         assert!(v.friendly(Side(1)) && !v.friendly(Side::Player), "its own ships are friends, the other human's foes");
         assert!(v.aimable(Side::Player) && !v.aimable(Side(1)) && v.aimable(NEUTRAL), "by hand: foes and things of no player");
+    }
+
+    /// A free-for-all battle with three players (two humans and a computer), each on its own side with one ship afloat.
+    fn free_for_all(changeable: bool) -> World {
+        use crate::commands::{Player, PlayerId, Players};
+        let mut w = World::new();
+        let mut table = Alliances::default();
+        let mut list = std::collections::BTreeMap::new();
+        for (i, (owner, human)) in [("A", true), ("B", true), ("C", false)].into_iter().enumerate() {
+            table.add_player(owner, Side(i as u8));
+            list.insert(PlayerId(i as u8), Player { owner: owner.into(), side: Side(i as u8), human });
+            w.spawn((FleetMember(owner.into(), 0), Health { sections: vec![1.0], core: 1.0, destroyed: false }));
+        }
+        w.insert_resource(table);
+        w.insert_resource(Players { list, local: PlayerId(0) });
+        w.insert_resource(Roster { changeable, ..default() });
+        w
+    }
+
+    /// #369 phase 3 D: the alliance icon is an order. Player 1 offers to player 0 and player 0 accepts by pressing back, whichever machine
+    /// is local; a break then clears both directions. The sender is the command's player, never the local one.
+    #[test]
+    fn an_alliance_press_is_the_senders_whoever_plays_this_machine() {
+        use crate::commands::{Kind, PlayerId, apply};
+        let mut w = free_for_all(true);
+        let (a, b) = (Side(0), Side(1));
+        apply(&mut w, PlayerId(1), &Kind::Alliance { with: PlayerId(0) });
+        assert!(w.resource::<Alliances>().offered(b, a) && !w.resource::<Alliances>().offered(a, b), "player 1's offer, not the local player's");
+        apply(&mut w, PlayerId(0), &Kind::Alliance { with: PlayerId(1) });
+        assert!(w.resource::<Alliances>().allied(a, b), "pressed back: allied");
+        apply(&mut w, PlayerId(1), &Kind::Alliance { with: PlayerId(0) });
+        assert!(w.resource::<Alliances>().hostile(a, b) && !w.resource::<Alliances>().offered(a, b), "a break clears both directions");
+        apply(&mut w, PlayerId(0), &Kind::Alliance { with: PlayerId(2) });
+        assert!(w.resource::<Alliances>().offered(a, Side(2)) && w.resource::<Alliances>().hostile(a, Side(2)), "a computer never answers");
+    }
+
+    /// The press is dropped on every machine alike where the interface would not offer it: a map that allows no change, a sender or a
+    /// row with no ship afloat, a press on oneself or on a player not in the battle.
+    #[test]
+    fn an_alliance_press_the_interface_would_not_allow_is_dropped() {
+        use crate::commands::{Kind, PlayerId, apply};
+        let press = |w: &mut World, from: u8, with: u8| {
+            let before = format!("{:?}", w.resource::<Alliances>().offers);
+            apply(w, PlayerId(from), &Kind::Alliance { with: PlayerId(with) });
+            before == format!("{:?}", w.resource::<Alliances>().offers)
+        };
+        assert!(press(&mut free_for_all(false), 1, 0), "a team map allows no change");
+        let mut w = free_for_all(true);
+        assert!(press(&mut w, 1, 1) && press(&mut w, 1, 9) && press(&mut w, 9, 1), "oneself, or a player not in the battle");
+        let sunk: Vec<Entity> = w.query::<(Entity, &FleetMember)>().iter(&w).filter(|(_, m)| m.0 == "B").map(|(e, _)| e).collect();
+        for e in sunk {
+            w.get_mut::<Health>(e).unwrap().destroyed = true;
+        }
+        assert!(press(&mut w, 1, 0) && press(&mut w, 0, 1), "player 1 has no ship afloat: its press, and a press on its row");
+        assert!(!press(&mut w, 0, 2), "the live players still can");
     }
 
     #[test]

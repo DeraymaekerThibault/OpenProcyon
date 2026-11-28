@@ -424,6 +424,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::PanicFire { ship: me },
         Kind::Lob { ship: me, shot: Some((3, Vec3::new(5.0, 0.0, -7.0))) },
         Kind::Lob { ship: me, shot: None },
+        Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
         let saved = Saved::save(app.world(), &kind).unwrap();
