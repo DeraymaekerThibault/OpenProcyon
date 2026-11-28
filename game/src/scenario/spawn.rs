@@ -216,7 +216,9 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
 /// The alliance table a skirmish starts with (PROVISIONAL). At load every map player is allied only with itself (and with NO PLAYER,
 /// everyone's ally): a played slot holds its group's side; one nobody plays gets a side of its own when the map lists its allied pairs
 /// (`alliances`), else (older imports) its team's or its fleet type's group's. The map's pairs are then allied, and at launch every
-/// pair of groups in the battle is set from the lobby: allied when on one team, hostile otherwise.
+/// pair of lobby groups in the battle is set from the lobby: allied when on one team, hostile otherwise. A map script's own fleet (no
+/// lobby slot: Mousetrap's Procyon supply fleet) keeps the map's pairs; the lobby used to set it hostile to every slot, its allies
+/// included, so their ships fired on it (#710).
 pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], pairs: Option<&serde_json::Value>) -> alliance::Alliances {
     let mut table = alliance::Alliances::default();
     let mut next = groups.iter().map(|g| g.side.0 + 1).max().unwrap_or(0);
@@ -240,7 +242,7 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
             table.set(a, b, true);
         }
     }
-    for (a, b) in groups.iter().flat_map(|a| groups.iter().map(move |b| (a, b))).filter(|(a, b)| a.side != b.side) {
+    for (a, b) in groups.iter().flat_map(|a| groups.iter().map(move |b| (a, b))).filter(|(a, b)| a.side != b.side && a.slot.is_some() && b.slot.is_some()) {
         table.set(a.side, b.side, a.team >= 0 && a.team == b.team);
     }
     table
