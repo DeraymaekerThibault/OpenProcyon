@@ -451,11 +451,14 @@ fn talking_head(commands: &mut Commands, c: &Ctx, root: Entity) {
 }
 
 /// The weapon panel (left edge, vertically centred): the ship outline, and per selectable gun bank its status frame, gun icon and
-/// recharge bar.
+/// recharge bar. Only the gun icons take the pointer: Bevy UI treats a node without a `FocusPolicy` as blocking, and the recharge bar,
+/// drawn after the icon from the same slot corner, covered the icon's left half and took its clicks (#703). The art around the
+/// icons is `FocusPolicy::Pass`.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn weapon_panel(commands: &mut Commands, c: &Ctx, root: Entity, class: &combat::Class, banks: &[(usize, usize)], guns: &GunStates, window_h: f32) {
     let (hud, s) = (c.hud, c.s);
     let solid = || (Interaction::None, FocusPolicy::Block, Solid);
+    let pass = FocusPolicy::Pass;
     let wbg = c.size_of("WeaponBar_ShipIcon_Background");
     let weapon = commands
         .spawn((
@@ -469,13 +472,13 @@ fn weapon_panel(commands: &mut Commands, c: &Ctx, root: Entity, class: &combat::
     }
     if let Some(art) = c.sprite(&class.icon("WeaponBar")) {
         let o = offset(hud, "WEAPONBAR_SHIPICON_OFFSET_FROM_TOPLEFT");
-        commands.spawn((c.put(&art, o.x, o.y), ChildOf(weapon)));
+        commands.spawn((c.put(&art, o.x, o.y), ChildOf(weapon), pass));
     }
     for (bank, first) in banks {
         let pos = offset(hud, &format!("WeaponBar_SlotOffset_From_TopLeft_{bank:02}"));
         let icon_at = pos + offset(hud, "Offset_WeaponBar_GunIcon");
         if let Some(art) = c.sprite("WeaponBar_GunBankCanHitTarget") {
-            commands.spawn((GunSlot { bank: *bank, icon: false }, c.put(&art, icon_at.x, icon_at.y), ChildOf(weapon)));
+            commands.spawn((GunSlot { bank: *bank, icon: false }, c.put(&art, icon_at.x, icon_at.y), ChildOf(weapon), pass));
         }
         if let Some(art) = c.sprite(&combat::gun_icon(guns.gun(*first))) {
             commands.spawn((GunSlot { bank: *bank, icon: true }, GunButton(*bank), c.put(&art, icon_at.x, icon_at.y), ChildOf(weapon), solid()));
@@ -484,8 +487,8 @@ fn weapon_panel(commands: &mut Commands, c: &Ctx, root: Entity, class: &combat::
         // PROVISIONAL: drawing order/fill direction are read from the artwork; the original's drawing order was not observed.
         if let (Some(outline), Some(fill)) = (c.sprite("WeaponBar_SlotBackground"), c.sprite("WeaponBar_RechargeStatus")) {
             let at = pos + offset(hud, "Offset_WeaponBar_Recharge");
-            commands.spawn((c.put(&outline, at.x, at.y), ChildOf(weapon)));
-            commands.spawn((Fill { gauge: Gauge::Recharge(*bank), art: fill.clone(), top: at.y }, c.put(&fill, at.x, at.y), ChildOf(weapon)));
+            commands.spawn((c.put(&outline, at.x, at.y), ChildOf(weapon), pass));
+            commands.spawn((Fill { gauge: Gauge::Recharge(*bank), art: fill.clone(), top: at.y }, c.put(&fill, at.x, at.y), ChildOf(weapon), pass));
         }
     }
 }
@@ -1230,6 +1233,47 @@ mod tests {
         app.update();
         let img = app.world().get::<ImageNode>(button).unwrap();
         assert_eq!((img.color, img.image.clone()), (Color::WHITE, advanced.image.clone()), "advanced, with the mouse up");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn on_the_weapon_panel_only_the_gun_icons_take_the_pointer() {
+        let lib = crate::Library::load(assets_dir());
+        let hud = HudData { comps: crate::data::hud_json().expect("hud/hud.json; run tools/build_assets.sh"), skin: "Navy" };
+        let mut app = App::new();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<bevy::world_serialization::WorldAsset>().init_asset::<Image>();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let mut overlapped = 0;
+        for (ci, class) in lib.classes.iter().enumerate().filter(|(_, c)| c.name.starts_with("Ship_Navy") && !combat::banks(&lib, c).is_empty()) {
+            let world = app.world_mut();
+            let (root, ship) = (world.spawn_empty().id(), world.spawn_empty().id());
+            let mut commands = world.commands();
+            let guns = combat::spawn_guns(&mut commands, &assets, &lib, ship, ci);
+            weapon_panel(&mut commands, &Ctx { assets: &assets, hud: &hud, s: 1.0 }, root, class, &combat::banks(&lib, class), &guns, 480.0);
+            world.flush();
+            let panel = world.get::<Children>(root).unwrap()[0];
+            let kids: Vec<Entity> = world.get::<Children>(panel).unwrap().iter().collect();
+            let rect = |e: Entity| {
+                let n = world.get::<Node>(e).unwrap();
+                let v = |v: Val| if let Val::Px(p) = v { p } else { 0.0 };
+                let min = Vec2::new(v(n.left) + v(n.margin.left), v(n.top) + v(n.margin.top));
+                Rect::from_corners(min, min + Vec2::new(v(n.width), v(n.height)))
+            };
+            let icons: Vec<Entity> = kids.iter().copied().filter(|e| world.get::<GunButton>(*e).is_some()).collect();
+            assert!(!icons.is_empty(), "{}", class.name);
+            for (i, e) in kids.iter().enumerate().skip(1) {
+                let policy = world.get::<FocusPolicy>(*e);
+                if icons.contains(e) {
+                    assert_eq!((policy, world.get::<Interaction>(*e).is_some()), (Some(&FocusPolicy::Block), true), "{}: an icon takes clicks", class.name);
+                    continue;
+                }
+                assert_eq!(policy, Some(&FocusPolicy::Pass), "{}: panel art lets the pointer through", class.name);
+                // the art drawn after an icon over its box: the case that blocked the icons
+                overlapped += icons.iter().filter(|ic| kids[..i].contains(ic) && !rect(**ic).intersect(rect(*e)).is_empty()).count();
+            }
+        }
+        assert!(overlapped > 0, "the recharge bars overlap the icons drawn before them");
     }
 
     #[test]
