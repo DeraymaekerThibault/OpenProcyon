@@ -182,13 +182,14 @@ pub struct ManualFire {
     /// that bank", docs/re/hud.md). Each of its guns holds a fire request that its first shot or the request's time-out ends
     /// (docs/re/gunnery.md#fire-request-time-out); the order is over once none holds one and none is still in its burst.
     pub bank: Option<usize>,
-    /// A click on an enemy with auto fire off (#703): every direct-fire bank fires once at the clicked spot on the ship (the manual:
-    /// "Left-click a hostile ship or section; charged banks in range and arc fire", docs/re/hud.md). Held like a bank click's
-    /// request, and ended the same way. With auto fire on the click only sets the target and the guns follow it as before.
+    /// A click on an enemy (#703): every direct-fire bank fires once at the clicked spot on the ship (the manual: "Left-click a
+    /// hostile ship or section; charged banks in range and arc fire", docs/re/hud.md). Held like a bank click's request, and ended
+    /// the same way. This is how the original's human player fires: one volley per click, then nothing until the next one.
     pub volley: bool,
-    /// Not retail: auto fire off (#703). The command ship's direct-fire guns then fire only on a bank click or panic fire, not on
-    /// their own at the clicked target; point defence and mine laying keep their routines. Off by default, so the guns fire as before.
-    pub hold: bool,
+    /// Not retail: auto fire on (#703). The command ship's direct-fire guns then also fire at the clicked target on every reload;
+    /// the original has no such mode (only computer-controlled ships fire every think). Off by default, so the guns fire only on a
+    /// bank click, a click on an enemy or panic fire; point defence and mine laying keep their routines either way.
+    pub auto: bool,
 }
 /// One step of a 64-bit xorshift, as a float in 0..1.
 pub fn xorshift_unit(state: &mut u64) -> f32 {

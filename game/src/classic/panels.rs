@@ -147,7 +147,7 @@ struct GunSlot {
     bank: usize,
     icon: bool,
 }
-/// Not retail: the weapon panel's "auto fire off" line, shown while the command ship's auto fire is off (#703).
+/// Not retail: the weapon panel's "auto fire on" line, shown while the command ship's auto fire is switched on (#703).
 #[derive(Component)]
 struct AutoFireLabel;
 
@@ -494,10 +494,10 @@ fn weapon_panel(commands: &mut Commands, c: &Ctx, root: Entity, class: &combat::
             commands.spawn((Fill { gauge: Gauge::Recharge(*bank), art: fill.clone(), top: at.y }, c.put(&fill, at.x, at.y), ChildOf(weapon), pass));
         }
     }
-    // Not retail: the auto fire toggle (A by default) has no retail art; a line under the panel says when it is off.
+    // Not retail: the auto fire toggle (A by default) has no retail art; a line under the panel says when it is on.
     commands.spawn((
         AutoFireLabel,
-        Text::new("AUTO FIRE OFF"),
+        Text::new("AUTO FIRE ON"),
         TextFont { font_size: FontSize::Px(11.0 * s), ..default() },
         TextColor(Color::srgb(1.0, 0.85, 0.35)),
         Node { position_type: PositionType::Absolute, left: px(4.0, s), top: px(258.0, s), ..default() },
@@ -676,7 +676,7 @@ fn update_guns(
     let (ship, health, guns, fire) = *player;
     let class = &lib.classes[ship.class];
     for mut shown in &mut label {
-        shown.set_if_neq(if fire.is_some_and(|f| f.hold) { Visibility::Inherited } else { Visibility::Hidden });
+        shown.set_if_neq(if fire.is_some_and(|f| f.auto) { Visibility::Inherited } else { Visibility::Hidden });
     }
     // The pointer on a bank's icon (the frame is a node of its own).
     let pointed: Vec<(usize, Pointer)> = q.iter().filter_map(|(slot, i, ..)| Some((slot.bank, crate::pointer::of(i?)))).collect();

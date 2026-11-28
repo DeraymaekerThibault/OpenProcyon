@@ -295,7 +295,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         let aim = mount.pos;
         let world_aim = app.world().get::<Transform>(hostile).unwrap().transform_point(aim);
         app.world_mut().get_mut::<Transform>(player_ship).unwrap().translation = (world_aim + Vec3::Z * 100.0).with_y(0.0);
-        order_target(app.world_mut(), Some(hostile), Some(aim), ManualFire::default());
+        order_target(app.world_mut(), Some(hostile), Some(aim), ManualFire { auto: true, ..default() });
         for _ in 0..1200 {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
             app.update();
@@ -444,7 +444,7 @@ fn the_command_ship_holds_fire_until_an_enemy_is_clicked() {
         app.world_mut().query::<&Shell>().iter(app.world()).any(|s| s.shooter == me)
     };
     assert!(!run(&mut app), "no auto-engage: an enemy in range is not a target until clicked");
-    order_target(app.world_mut(), Some(enemy), None, ManualFire::default());
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { auto: true, ..default() });
     assert!(run(&mut app), "the clicked enemy is engaged");
 }
 
@@ -584,7 +584,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
     app.world_mut().flush();
-    order_target(app.world_mut(), Some(base), None, ManualFire::default());
+    order_target(app.world_mut(), Some(base), None, ManualFire { auto: true, ..default() });
     for _ in 0..600 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -644,7 +644,7 @@ fn a_destroyed_base_part_blasts() {
             *h = h.min(1.0);
         }
     }
-    order_target(app.world_mut(), Some(base), None, ManualFire::default());
+    order_target(app.world_mut(), Some(base), None, ManualFire { auto: true, ..default() });
     for _ in 0..600 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -1631,7 +1631,7 @@ fn a_dual_mount_launches_a_shell_from_every_muzzle_on_each_shot() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    order_target(app.world_mut(), Some(enemy), None, ManualFire::default());
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { auto: true, ..default() });
     let (mut dual_shots, mut single_shots) = (0, 0);
     let mut seen = std::collections::HashSet::new();
     for _ in 0..400 {
@@ -1725,7 +1725,7 @@ fn comet_and_sloop() -> (App, Entity, Entity, usize) {
 /// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
 fn comet_lancer_burst(panic: bool) -> usize {
     let (mut app, me, enemy, _) = comet_and_sloop();
-    order_target(app.world_mut(), (!panic).then_some(enemy), None, ManualFire { panic, ..default() });
+    order_target(app.world_mut(), (!panic).then_some(enemy), None, ManualFire { panic, auto: true, ..default() });
     let (mut bolts, mut first) = (std::collections::HashSet::new(), None);
     // The first burst (0.75 s from first to last bolt), not the next (3.5 s reload).
     for i in 0..200 {
@@ -1762,17 +1762,17 @@ fn comet_bolts_in_six_seconds(fire: impl Fn(usize) -> ManualFire) -> usize {
     bolts.len()
 }
 
-/// A click on a bank's icon fires that bank once (the manual: "a bank icon fires only that bank"); with auto fire on the guns fire
-/// at the clicked enemy on every reload, with it off (not retail, #703) only on such a click.
+/// A click on a bank's icon fires that bank once (the manual: "a bank icon fires only that bank"), and so does a click on the
+/// enemy, as in the original; only with auto fire on (not retail, #703) do the guns fire at the clicked enemy on every reload.
 #[test]
 #[ignore = "needs imported assets"]
-fn with_auto_fire_off_a_bank_click_fires_that_bank_once() {
-    let on = comet_bolts_in_six_seconds(|_| ManualFire::default());
-    assert!(on > 4, "auto fire: a burst every reload ({on} bolts)");
-    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { hold: true, ..default() }), 0, "auto fire off: nothing without a click");
-    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { hold: true, bank: Some(bank), ..default() }), 4, "one click: one whole burst");
-    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { hold: true, bank: Some(bank + 100), ..default() }), 0, "another bank's click");
-    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { hold: true, volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
+fn a_bank_click_fires_that_bank_once_and_only_auto_fire_keeps_firing() {
+    let on = comet_bolts_in_six_seconds(|_| ManualFire { auto: true, ..default() });
+    assert!(on > 4, "auto fire on: a burst every reload ({on} bolts)");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire::default()), 0, "the default: nothing without a click");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank), ..default() }), 4, "one click: one whole burst");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank + 100), ..default() }), 0, "another bank's click");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
 }
 
 #[test]

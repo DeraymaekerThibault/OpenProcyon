@@ -638,8 +638,8 @@ pub(super) fn fire(
                 (false, _) if !primary && gun.lob.is_some() => {
                     ground_banks.iter().find(|b| b.0 == mount.bank).map(|b| AimTarget { entity: Entity::PLACEHOLDER, position: b.1, velocity: Vec3::ZERO })
                 }
-                // Auto fire off: a command ship's gun fires at its target only for a bank click (the rest of that burst follows).
-                (false, _) if primary && fire.hold && !(once && (state.request.pending() || state.burst_left > 0)) => None,
+                // Auto fire off (the original's way): a command ship's gun fires at its target only for a click (the rest of that burst follows).
+                (false, _) if primary && !fire.auto && !(once && (state.request.pending() || state.burst_left > 0)) => None,
                 (false, _) => ship_target,
                 (true, Some((bank, point))) if bank == mount.bank => Some(AimTarget { entity: Entity::PLACEHOLDER, position: point, velocity: Vec3::ZERO }),
                 _ => None,

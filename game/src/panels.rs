@@ -699,10 +699,10 @@ pub fn hud_input(
     if ((click && panic.iter().any(crate::pointer::over)) || (shown && binds.just_pressed(&keys, Act::PanicFire))) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         orders.send(crate::commands::Kind::PanicFire { ship: ship.0 });
     }
-    // Not retail: auto fire on and off (A by default). With it off the guns fire only on a bank click or panic fire.
+    // Not retail: auto fire on and off (A by default; off, the original's way, unless switched on).
     if shown && binds.just_pressed(&keys, Act::AutoFire) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
-        let off = ship.3.is_some_and(|f| f.hold);
-        orders.send(crate::commands::Kind::AutoFire { ship: ship.0, on: off });
+        let on = ship.3.is_some_and(|f| f.auto);
+        orders.send(crate::commands::Kind::AutoFire { ship: ship.0, on: !on });
     }
     if click && ship_icon.iter().any(crate::pointer::over) {
         if let Some(f) = focus.fleets.as_mut() {

@@ -186,7 +186,7 @@ pub enum Kind {
     Lob { ship: Entity, shot: Option<(usize, Vec3)> },
     /// A click on a direct-fire bank's icon: that bank of the command ship fires once at its target (`combat::ManualFire::bank`).
     FireBank { ship: Entity, bank: usize },
-    /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::hold`).
+    /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::auto`; off by default).
     AutoFire { ship: Entity, on: bool },
     /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
     Alliance { with: PlayerId },
@@ -315,7 +315,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
             if direct(world, ship, player)
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
             {
-                f.hold = !on;
+                f.auto = on;
             }
         }
         Kind::Engine { ship, engine } => {
@@ -336,8 +336,9 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 }
                 if let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship) {
                     f.panic = false;
-                    // With auto fire off the click is the shot: the ready direct-fire banks fire once at the clicked spot.
-                    f.volley = target.is_some() && f.hold;
+                    // The click is the shot (as in the original): the ready direct-fire banks fire once at the clicked spot. With auto
+                    // fire on (an engine extension) the guns also keep following the target.
+                    f.volley = target.is_some() && !f.auto;
                 }
             } else if let Some(target) = target
                 && attackable(world, ship, target)

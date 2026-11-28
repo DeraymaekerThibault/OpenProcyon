@@ -115,7 +115,7 @@ pub enum Act {
     ZoomOut,
     ChangePrimary,
     AttackOnly,
-    /// Not retail: the command ship's auto fire on and off (#703; `combat::ManualFire::hold`).
+    /// Not retail: the command ship's auto fire on and off (#703; `combat::ManualFire::auto`, off by default).
     AutoFire,
     /// Not retail: opens the developer console (`rules/console.rs`). F12 always opens it too.
     Console,
