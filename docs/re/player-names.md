@@ -36,7 +36,9 @@ human could. The three in-game messages ("<name> has Requested an Alliance / Acc
 Request", strings `IDGS_TPINGAMEMESSAGE_ALLIANCE_*`) go to the target player only, so a lone human sees none. No sound, no tooltip.
 Alliances also end battles: on a free-for-all map the battle is over when every surviving player is mutually allied (docs/re/skirmish-end).
 
-Implementation: a break moves the player's ships to a new side (hostile to everyone, the human included). PROVISIONAL: hostility in
+Implementation: a press is an order like any other (`commands::Kind::Alliance { with }`, #369 phase 3 D), applied in the tick on every
+machine and recorded in the command log. Applying it checks again what the interface checks (the map allows changes, the row is
+another player's, both players have a ship afloat) and drops it otherwise. A break clears both directions of the pair in the table. PROVISIONAL: hostility in
 the engine is per side, so breaking with one member of a lobby team also makes it hostile to the other members of that team, where
 retail only clears the pair. Ships already sailing alongside keep their orders until their own AI re-evaluates.
 

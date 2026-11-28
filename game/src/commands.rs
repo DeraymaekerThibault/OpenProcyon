@@ -184,6 +184,8 @@ pub enum Kind {
     /// The command ship's indirect shot: `Some((bank, point))` is the ground point a click gave the armed bank; `None` drops a shot
     /// not fired yet (a click on a gun-bank icon). Which bank is armed is the player's own input state, not an order.
     Lob { ship: Entity, shot: Option<(usize, Vec3)> },
+    /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
+    Alliance { with: PlayerId },
 }
 
 impl Kind {
@@ -207,7 +209,7 @@ impl Kind {
             | Kind::Promote { ship }
             | Kind::PanicFire { ship }
             | Kind::Lob { ship, .. } => Some(ship),
-            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire => None,
+            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
 }
@@ -281,6 +283,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         Kind::Promote { ship } => {
             crate::ship::promote(world, player, ship, false);
         }
+        Kind::Alliance { with } => crate::alliance::apply_alliance(world, player, with),
         Kind::PanicFire { ship } => {
             if direct(world, ship, player)
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
@@ -752,6 +755,10 @@ pub enum Saved {
         ship: NetId,
         shot: Option<(usize, [f32; 3])>,
     },
+    /// The other player, by lobby slot.
+    Alliance {
+        with: PlayerId,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -874,6 +881,7 @@ impl Saved {
             Kind::Promote { ship } => Saved::Promote { ship: id(ship)? },
             Kind::PanicFire { ship } => Saved::PanicFire { ship: id(ship)? },
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
+            Kind::Alliance { with } => Saved::Alliance { with },
         })
     }
     /// The command for this world; None when an object it names is gone.
@@ -906,6 +914,7 @@ impl Saved {
             Saved::Promote { ship } => Kind::Promote { ship: ship.find(world)? },
             Saved::PanicFire { ship } => Kind::PanicFire { ship: ship.find(world)? },
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
+            Saved::Alliance { with } => Kind::Alliance { with },
         })
     }
 }
