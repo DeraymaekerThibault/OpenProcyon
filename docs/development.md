@@ -75,6 +75,11 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    A third replay, `--lockstep 8` (#369 phase 3 G, `commands/lockstep.rs`), runs on the game's own clock and hands every player's
    orders out as lock-step turns, late and in bursts, so the tick keeps waiting for them; it must give the same report as well. In a
    match (more than one human) an order runs `INPUT_DELAY` (4) ticks after the tick it was given for.
+   Every 30 ticks a recording also writes a hash of the battle state (`sync` lines, command-log format 3, `commands/desync.rs`:
+   ships' poses, speeds, headings and hit points, shells, the random streams, in creation order), and every replay compares its
+   own: at the first difference it stops with exit code 3 (`desync at tick N`, which `battle_check` reports) and writes this
+   machine's state at that tick as `<log>.desync-<N>.csv` in the trace layout, for `tracediff`. To find the first differing tick
+   itself, replay twice with `PROCYON_TRACE` and compare the traces.
    `--fixed-step` (or `PROCYON_FIXED_STEP=1`; `--shot` implies it unless `PROCYON_FIXED_STEP=0`, `gametime.rs::wants_fixed_step`) makes a scripted run reproducible: each frame is one 33 ms tick at 1x whatever
    the frame rate, and the clock-seeded cosmetic draws (ship names, stars) use a fixed seed. Run twice, it gives the same
    pictures and the same trace. `python3 -m tools.tracediff A.csv B.csv` compares two traces (one line per file, then the

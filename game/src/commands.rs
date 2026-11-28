@@ -30,10 +30,12 @@ use std::time::Duration;
 
 use crate::{BATTLE_TICK, EngineOrder, Ship};
 
+pub mod desync;
 pub mod lockstep;
 
-/// Version of the command-log format. Bump on any change a reader of the old format would misread.
-pub const FORMAT: u32 = 2;
+/// Version of the command-log format. Bump on any change a reader of the old format would misread. 3: state hashes (`sync` lines,
+/// `desync`).
+pub const FORMAT: u32 = 3;
 /// The oldest format this game still reads.
 const OLDEST_FORMAT: u32 = 1;
 
@@ -860,6 +862,11 @@ enum Line {
         at: At,
         what: String,
     },
+    /// The battle state's hash at the end of this tick (`desync`).
+    Sync {
+        tick: u32,
+        hash: u64,
+    },
 }
 
 fn game_axes(v: Vec3) -> [f32; 3] {
@@ -1103,6 +1110,9 @@ pub struct Replay {
     live: Option<PlayerId>,
     /// `--lockstep`: the log's orders come as lock-step turns (`lockstep::FilePeer`), on this machine's own clock.
     lockstep: bool,
+    /// The recording's state hashes by tick (`desync`), and the file it came from.
+    syncs: std::collections::BTreeMap<u32, u64>,
+    source: Option<String>,
 }
 
 impl Replay {
@@ -1120,7 +1130,7 @@ impl Replay {
         if !(OLDEST_FORMAT..=FORMAT).contains(&header.format) {
             return Err(format!("format {} (this game reads {OLDEST_FORMAT} to {FORMAT})", header.format));
         }
-        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None, lockstep: false };
+        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None, lockstep: false, syncs: default(), source: None };
         let mut unrecorded = 0;
         for (i, l) in lines {
             let l = l.map_err(|e| e.to_string())?;
@@ -1141,6 +1151,9 @@ impl Replay {
                 }
                 Line::Command { at, player, order } => replay.commands.push((at, player, order)),
                 Line::Unrecorded { .. } => unrecorded += 1,
+                Line::Sync { tick, hash } => {
+                    replay.syncs.insert(tick, hash);
+                }
             }
         }
         Ok((header, replay, unrecorded))
@@ -1219,6 +1232,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedFirst, lockstep::gate)
         .add_systems(RunFixedMainLoop, lockstep::hold_messages.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop))
         .add_systems(FixedUpdate, apply_tick.in_set(crate::BattleSet::Tick).after(crate::tick_start))
+        .add_systems(FixedUpdate, desync::check.in_set(crate::BattleSet::Outcome).after(crate::battle::Step::Report))
         .add_systems(PostUpdate, apply_paused)
         .add_systems(Last, record_frame);
     let args = crate::cli::args();
@@ -1247,6 +1261,7 @@ pub fn plugin(app: &mut App) {
         }
         let mut replay = replay;
         replay.live = as_player();
+        replay.source = Some(path.clone());
         info!("--replay {path}: {} frames, {} commands{}", replay.frames.len(), replay.commands.len(), replay.live.map_or(String::new(), |p| format!("; player {} live", p.0)));
         match crate::cli::value("--lockstep").map(|v| v.trim().parse::<u32>()) {
             Some(Ok(burst)) => {
