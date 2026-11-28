@@ -298,14 +298,14 @@ fn spawn_labels(
     fonts: Res<Fonts>,
     lib: Res<Library>,
     ships: Query<(Entity, &Ship, Option<&crate::campaign::MissionShip>, Option<&crate::ShipName>, Option<&crate::scenario::PlayerColor>), Without<Labeled>>,
-    table: crate::alliance::Hostility,
+    table: crate::alliance::Viewer,
 ) {
     let Some(font) = fonts.0.get("Immi14") else { return };
     for (e, ship, mission, named, owner) in &ships {
         commands.entity(e).insert(Labeled);
         let Some(mut img) = slice(&assets, "ribbon", hud.skin, "nocursor") else { continue };
         // Reference video: thin white ribbon (ShipNameBackdrop_*_WhiteBanner) tinted red for our side, blue for the others.
-        let tint = banner_tint(table.with_human(ship.side), mission, owner);
+        let tint = banner_tint(table.friendly(ship.side), mission, owner);
         let part = |side: &str| size_of(&hud, &format!("ShipNameBackdrop_{side}_WhiteBanner"));
         let (Some(l), Some(c), Some(r)) = (part("Left"), part("Center"), part("Right")) else { continue };
         let text = mission
@@ -346,7 +346,7 @@ fn place_labels(
     marks: Res<crate::panels::WorldMarks>,
     ships: Query<(&GlobalTransform, &Health, &Ship, Option<&crate::campaign::MissionShip>, Option<&crate::scenario::PlayerColor>)>,
     animals: Query<(&GlobalTransform, &crate::environment::SpaceAnimal)>,
-    (lib, table): (Res<Library>, crate::alliance::Hostility),
+    (lib, table): (Res<Library>, crate::alliance::Viewer),
     toggles: Res<Toggles>,
     mut labels: Query<(Entity, &mut Label, &mut Node, &mut Visibility, Option<&Children>), Without<Reticle>>,
     mut imgs: Query<&mut ImageNode, Without<Reticle>>,
@@ -367,7 +367,7 @@ fn place_labels(
             Some(p) if label.alpha > 0.0 && marks.banners.contains(&label.ship) => {
                 let a = label.alpha;
                 // The first three children are the ribbon pieces; the rules' banner type ('Banner BlueTeam' ...) picks their tint.
-                let tint = banner_tint(table.with_human(sh.side), ms, owner);
+                let tint = banner_tint(table.friendly(sh.side), ms, owner);
                 for (n, k) in kids.into_iter().flatten().enumerate() {
                     if let Ok(mut i) = imgs.get_mut(*k) {
                         if n < 3 {

@@ -946,7 +946,7 @@ fn drive(
     mut commands: Commands,
     kit: Option<Res<Kit>>,
     time: Res<Time>,
-    (outcome, table): (Option<Res<Outcome>>, crate::alliance::Hostility),
+    (outcome, table): (Option<Res<Outcome>>, crate::alliance::Viewer),
     camera: Option<Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>>,
     frames: Query<&GlobalTransform>,
     mut ships: Query<(Option<&Ship>, Option<&Health>, Option<&GunStates>, &mut Crew)>,
@@ -974,7 +974,7 @@ fn drive(
             crew.alarm = ALARM;
         }
         crew.alarm = (crew.alarm - dt).max(0.0);
-        let cheer = won && ship.is_none_or(|s| table.with_human(s.side));
+        let cheer = won && ship.is_none_or(|s| table.friendly(s.side));
 
         // the headcount follows the hull: a share stays standing till the end, all fall when the ship goes
         let alive_count = crew.hands.len() - crew.fallen;
