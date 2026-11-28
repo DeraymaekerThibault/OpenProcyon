@@ -84,6 +84,10 @@ impl Players {
         let list = [(PlayerId(0), Player { owner, side: crate::Side::Player, human: true })].into();
         world.insert_resource(Players { list, local: PlayerId(0) });
     }
+    /// The side of the player this machine plays (`Side::Player` when it is not in the table).
+    pub fn local_side(&self) -> crate::Side {
+        self.list.get(&self.local).map_or(crate::Side::Player, |p| p.side)
+    }
     /// Whether a person plays the fleet `owner` (#369 D: "a human player" is per owner, not per side).
     pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
         self.list.values().any(|p| p.human && &p.owner == owner)
