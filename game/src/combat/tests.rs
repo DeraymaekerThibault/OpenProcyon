@@ -76,15 +76,45 @@ fn gunners_shorten_reload() {
 }
 
 #[test]
-fn damage_scales_with_side_and_difficulty() {
-    assert_eq!(side_damage_scale(true, false, 1, false), 2.0);
-    assert_eq!(side_damage_scale(false, true, 1, false), 0.5);
-    assert_eq!(side_damage_scale(false, true, 0, false), 0.25);
-    assert_eq!(side_damage_scale(true, false, 0, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
-    assert_eq!(side_damage_scale(true, false, 2, false), 1.0);
-    assert_eq!(side_damage_scale(false, false, 0, false), 1.0, "computer on computer");
-    assert_eq!(side_damage_scale(true, true, 0, false), 1.0, "on an ally");
-    assert_eq!(side_damage_scale(true, false, 1, true), 1.0, "our base hits computer ships at x1 on Normal");
+fn damage_scales_by_owner_and_difficulty() {
+    use super::difficulty::factor;
+    // factor(level, networked, attacker human, victim human, base)
+    assert_eq!(factor(1, false, true, false, false), 2.0);
+    assert_eq!(factor(1, false, false, true, false), 0.5);
+    assert_eq!(factor(0, false, false, true, false), 0.25);
+    assert_eq!(factor(0, false, true, false, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
+    assert_eq!(factor(2, false, true, false, false), 1.0);
+    assert_eq!(factor(0, false, false, false, false), 1.0, "computer on computer");
+    assert_eq!(factor(0, false, true, true, false), 0.25, "the victim decides first: a human's hit on a human's ship is incoming");
+    assert_eq!(factor(1, false, true, false, true), 1.0, "our base hits computer ships at x1 on Normal");
+    for (a, v) in [(true, false), (false, true), (true, true)] {
+        assert_eq!(factor(0, true, a, v, false), 1.0, "a networked match takes no factor");
+    }
+}
+
+/// Who counts as a human player's ship goes by owner (`commands::Players`), whatever the side: an allied computer fleet's ships are
+/// not, a second human's are, and a match with two humans is networked, so it takes no factor (#692).
+#[test]
+fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
+    use crate::commands::{Player, PlayerId, Players};
+    use crate::ship::FleetMember;
+    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
+    let one = Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side::Player, false))].into(), local: PlayerId(0) };
+    let f = super::difficulty::Factors::new(1, Some(&one), None);
+    let (mine, ally) = (FleetMember("Player0".into(), 0), FleetMember("Player1".into(), 0));
+    assert!(f.human(None, Some(&mine), Side::Player) && !f.human(None, Some(&ally), Side::Player), "an allied computer fleet is not human");
+    assert_eq!(f.scale(None, f.human(None, Some(&ally), Side::Player), false), 1.0, "an ally's fire is not scaled");
+    assert_eq!(f.scale(Some(f.human(None, Some(&ally), Side::Player)), false, false), 1.0, "an ally's shells hit at x1");
+    assert_eq!(f.scale(Some(true), false, false), 2.0);
+    assert!(!f.networked());
+    let two = Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side(1), true))].into(), local: PlayerId(0) };
+    let f = super::difficulty::Factors::new(0, Some(&two), None);
+    assert!(f.networked() && f.human(None, Some(&ally), Side(1)), "the second human's ships are human on any team");
+    assert_eq!(f.scale(Some(true), true, false), 1.0, "networked: no factor");
+    // A mission ship goes by its mission owner (mission 2's allied SS Coventry is the script's computer).
+    let campaign = Players { list: [(PlayerId(0), player("Player", Side::Player, true))].into(), local: PlayerId(0) };
+    let f = super::difficulty::Factors::new(1, Some(&campaign), None);
+    assert!(f.human(Some(&"Player".into()), None, Side::Player) && !f.human(Some(&"Coventry".into()), None, Side::Player));
 }
 
 #[test]

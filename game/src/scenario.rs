@@ -93,11 +93,18 @@ impl Default for Difficulty {
     }
 }
 
+impl Difficulty {
+    /// The level a battle starting now plays at: a replay's recorded level (`commands::RecordedLevel`), else the local option.
+    pub fn of(world: &World) -> Self {
+        Self(world.get_resource::<crate::commands::RecordedLevel>().map_or_else(menu::difficulty, |l| l.0))
+    }
+}
+
 /// Battle start (the first one and every restart): reseed the simulation's random numbers, restart spawn numbering, take the
 /// difficulty. The seed is logged so a run can be repeated with `--seed`.
 pub fn reset_sim(world: &mut World) {
     let seed = combat::SimRng::configured_seed();
-    let difficulty = Difficulty(menu::difficulty());
+    let difficulty = Difficulty::of(world);
     info!("battle seed {seed} (repeat with --seed {seed}), difficulty {}", difficulty.0);
     world.insert_resource(combat::SimRng::new(seed));
     world.insert_resource(SpawnCounters::default());
