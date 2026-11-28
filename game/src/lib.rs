@@ -50,6 +50,7 @@ pub mod render;
 pub mod retail_tex;
 pub mod rules;
 pub mod sail_fade;
+pub mod sail_sides;
 pub mod scenario;
 pub mod setup;
 pub mod ship;
@@ -227,6 +228,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             nebula::plugin,
             flag::plugin,
             sail_fade::plugin,
+            sail_sides::plugin,
             audio::plugin,
             menu::plugin,
             rules::plugin,
