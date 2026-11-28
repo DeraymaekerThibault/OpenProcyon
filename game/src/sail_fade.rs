@@ -1,39 +1,40 @@
-//! Sail opacity by camera distance (#704). The importer gives every sail material a fixed see-through alpha (`tools/mdb_to_glb.py`);
-//! in the original a ship's sails are solid at normal viewing distance and turn see-through only when the camera is close to that
-//! ship. Each ship gets its own copy of its sail materials (`SailFade`), faded from solid at `SOLID` bounding radii from the camera to
-//! `CLOSE_ALPHA` at `CLEAR` radii; solid sails are drawn alpha-tested, so overlapping sails sort by depth and do not draw over
-//! the sails in front of them. PROVISIONAL: the two distances are not decoded (the camera's nearest is 1.2 radii, `view::retail_zoom_limits`).
-//! A see-through sail is drawn twice: first a depth-only copy (`SailDepth`), then its colour, which then shows only the cloth nearest
-//! the camera. Blended alone, a billowed sail drew its far folds and back faces over its front in mesh order, as dark facets, and
-//! overlapping sails showed each other's triangles through the cloth.
-//! The sail copies are one-sided (back faces culled). The sail art is two layers: every cloth triangle has a twin at the same place
-//! wound the other way, and on the Procyon and pirate sails the two carry different art (the emblem on one side, plain cloth on the
-//! other). Imported double-sided (`tools/mdb_to_glb.py` marks every material so), both layers drew from both sides at the same depth,
-//! and which one showed changed with the draw order and the fade: the emblem came and went, and the cloth showed as a patchwork of
-//! triangles. One-sided, each side shows its own layer. PROVISIONAL: that retail culls the sails' back faces is read from the art
-//! (why else author a back layer), not decoded; a few edge triangles have no twin and show from their front only.
-//! The emblem sail of Silver's Man-o'-War is not named like a sail and was imported opaque, so it stayed solid when the other
-//! sails faded (`is_sail`).
+//! The fade of the focused ship's sails (#704). In the original only the ship the camera follows fades its sails, and every other
+//! ship's stay solid: the opacity is clamp(1.25 x d / P, 0.1, 1), solid from 0.99 up, where d is the camera's distance to the centre of
+//! the ship's bounding sphere and P the class's "Distance to Start Sphere Picking" (`Class::pick_distance`; a class without one
+//! uses 2.5 bounding radii, PROVISIONAL). What fades is every mesh of a cloth section (`sail_sides::Sail`, found through the ship's
+//! damage sections, not by texture name). The importer leaves the sails see-through (`tools/mdb_to_glb.py`); `sail_sides` gives the
+//! shared sail materials their solid, one-sided form, so a ship that is not in focus is solid with no work done here.
+//! This file only decides the number: `SailOpacity` sits on the focused ship while it is below one, and `cloak::fade` (the one
+//! place that swaps a ship's materials for copies and puts them back) multiplies it with the cloak's factor, as the original does.
+//! Our own addition (the original has no such pre-pass): while the sails are see-through a depth-only copy of each sail mesh is drawn first (`DepthCopy`, `sail_depth.wesl`),
+//! so the colour draw that follows shows only the cloth nearest the camera. Blended alone, a billowed sail drew its far folds and
+//! back faces over its front in mesh order, as dark facets, and overlapping sails showed each other's triangles through the cloth.
+//! The maintainer's reading of the original is a single blended draw with depth writes on and no pre-pass, which we have not
+//! reproduced: the copies are kept because the reporter saw the facets go away with them.
 //! A look that gives sails a material of its own (render/sails.rs) takes them out of this: only StandardMaterial sails fade here.
 use std::collections::HashMap;
 
-use bevy::gltf::GltfMaterialName;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ColorWrites, Face, RenderPipelineDescriptor, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
-use crate::Ship;
 use crate::combat::Library;
+use crate::data::Class;
+use crate::sail_sides::Sail;
+use crate::view::Orbit;
+use crate::{MainCamera, PlayerShip, Ship};
 
-/// Camera distance (in the ship's bounding radii) from which its sails are solid (PROVISIONAL).
-const SOLID: f32 = 2.5;
-/// Camera distance (in bounding radii) at and within which its sails are at `CLOSE_ALPHA` (PROVISIONAL).
-const CLEAR: f32 = 1.5;
-/// Sail opacity with the camera close to the ship (PROVISIONAL: by eye in play, more see-through than the importer's 0.75).
-const CLOSE_ALPHA: f32 = 0.5;
+/// The original's factor on the camera's distance in units of the picking distance.
+const SCALE: f32 = 1.25;
+/// The least opacity the sails reach.
+const FLOOR: f32 = 0.1;
+/// From this opacity up the sails count as fully solid.
+const SOLID: f32 = 0.99;
+/// The picking distance of a class that has none, in bounding radii (PROVISIONAL: the old by-eye value, 2.5 radii).
+const FALLBACK_RADII: f32 = 2.5;
 
 /// Transparent sort key of a sail's depth-only copy: just behind the sail, so it is drawn right before the sail's colour.
 const DEPTH_FIRST: f32 = -0.001;
@@ -67,26 +68,32 @@ impl MaterialExtension for SailDepth {
 }
 pub type SailDepthMaterial = ExtendedMaterial<StandardMaterial, SailDepth>;
 
+/// The opacity of the sails of the ship the camera follows, while it is below one (see the module doc).
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub struct SailOpacity(pub f32);
+
 /// The depth-only copy of one sail mesh, drawn while the ship's sails are see-through.
 #[derive(Component)]
 struct DepthCopy;
 
-/// A ship's own sail materials: a copy per imported material, and its bounding radius.
+/// A fading ship's depth-only copies (children of its sail meshes), kept while it wears `SailOpacity`.
 #[derive(Component)]
-struct SailFade {
-    radius: f32,
-    copies: HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>,
-    /// The depth-only material of each copy.
-    depths: HashMap<AssetId<StandardMaterial>, Handle<SailDepthMaterial>>,
-    /// (sail mesh, its depth-only copy)
-    meshes: Vec<(Entity, Entity)>,
-    /// Solidity last written (see `solidity`), so unchanged frames touch no asset.
-    shown: Option<f32>,
-}
+struct DepthCopies(Vec<Entity>);
 
 pub fn plugin(app: &mut App) {
     bevy::asset::embedded_asset!(app, "sail_depth.wesl");
-    app.add_plugins(MaterialPlugin::<SailDepthMaterial>::default()).add_systems(PostUpdate, (adopt, fade).chain());
+    app.add_plugins(MaterialPlugin::<SailDepthMaterial>::default()).add_systems(PostUpdate, (focus_opacity, depth_copies).chain().after(crate::sail_sides::one_sided_sails));
+}
+
+/// The opacity of a ship's sails with the camera `dist` from its sphere's centre and `pick` its picking distance.
+pub fn opacity(dist: f32, pick: f32) -> f32 {
+    let o = (SCALE * dist / pick.max(1.0)).clamp(FLOOR, 1.0);
+    if o >= SOLID { 1.0 } else { o }
+}
+
+/// A class's picking distance: its ship data's, else 2.5 bounding radii (PROVISIONAL).
+fn pick_distance(class: &Class) -> f32 {
+    if class.pick_distance > 0.0 { class.pick_distance } else { FALLBACK_RADII * class.sphere.1.max(1.0) }
 }
 
 /// The depth-only material for a sail material: its texture, so the art's empty texels stay empty.
@@ -99,196 +106,137 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
     SailDepthMaterial { base, extension: SailDepth {} }
 }
 
-/// Whether a material is a sail's: the retail sail textures are named "...sail...", but the pirate emblem sail of Silver's
-/// Man-o'-War ("js pirate orange.tga": orange zigzag edge, skull and atom) is not, and the importer left it opaque. PROVISIONAL: the
-/// one such texture found in the retail ships (a scan of every exported model's materials).
-fn is_sail(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name.contains("sail") || name.contains("pirate orange")
-}
-
-/// A ship's copy of an imported sail material: one-sided, so each layer of the two-layer sail art shows from its own side only.
-fn one_sided(mut sail: StandardMaterial) -> StandardMaterial {
-    sail.double_sided = false;
-    sail.cull_mode = Some(Face::Back);
-    sail
-}
-
-/// Solidity for a camera `dist` from a ship of bounding `radius`: 1 at `SOLID` radii and beyond, 0 at `CLEAR` and within.
-fn solidity(dist: f32, radius: f32) -> f32 {
-    let r = radius.max(1.0);
-    ((dist / r - CLEAR) / (SOLID - CLEAR)).clamp(0.0, 1.0)
-}
-
-/// A sail material at `solidity`.
-fn apply(m: &mut StandardMaterial, solidity: f32) {
-    if solidity >= 1.0 {
-        m.alpha_mode = AlphaMode::Mask(0.5);
-        m.base_color.set_alpha(1.0);
-    } else {
-        m.alpha_mode = AlphaMode::Blend;
-        m.base_color.set_alpha(CLOSE_ALPHA + (1.0 - CLOSE_ALPHA) * solidity);
-    }
-}
-
-/// A new see-through sail mesh of a ship moves onto that ship's own copy of its material.
-fn adopt(
+/// `SailOpacity` goes on the ship the camera follows (the orbit's focus, else the player's ship) while its sails are see-through,
+/// and on no other ship. Whole hundredths, so a camera drifting a hair does not rewrite the materials every frame.
+fn focus_opacity(
     mut commands: Commands,
     lib: Option<Res<Library>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut depth_materials: ResMut<Assets<SailDepthMaterial>>,
-    mut new: Query<(Entity, &GltfMaterialName, &mut MeshMaterial3d<StandardMaterial>, Option<&Mesh3d>), Added<MeshMaterial3d<StandardMaterial>>>,
-    parents: Query<&ChildOf>,
-    mut ships: Query<(&Ship, Option<&mut SailFade>)>,
-    mut fresh: Local<HashMap<Entity, SailFade>>,
+    orbit: Option<Res<Orbit>>,
+    cam: Option<Single<&GlobalTransform, (With<Camera3d>, With<MainCamera>)>>,
+    ships: Query<(Entity, &Ship, &GlobalTransform, Option<&SailOpacity>)>,
+    player: Query<Entity, With<PlayerShip>>,
 ) {
-    for (e, name, mut mat, mesh) in &mut new {
-        if !is_sail(&name.0) {
-            continue;
+    let (Some(lib), Some(cam)) = (lib, cam) else { return };
+    let focus = orbit.as_deref().and_then(|o| o.focus).filter(|e| ships.contains(*e)).or_else(|| player.iter().next());
+    let eye = cam.translation();
+    for (e, ship, tf, shown) in &ships {
+        let want = focus.filter(|f| *f == e).and_then(|_| {
+            let class = lib.classes.get(ship.class)?;
+            let o = (opacity(eye.distance(tf.transform_point(class.sphere.0)), pick_distance(class)) * 100.0).round() / 100.0;
+            (o < 1.0).then_some(SailOpacity(o))
+        });
+        if want.as_ref() != shown {
+            match want {
+                Some(w) => commands.entity(e).try_insert(w),
+                None => commands.entity(e).try_remove::<SailOpacity>(),
+            };
         }
-        // The importer made the sails see-through; the emblem sail it did not recognise is opaque and joins them here.
-        if !materials.get(&mat.0).is_some_and(|m| m.alpha_mode == AlphaMode::Blend || !name.0.to_lowercase().contains("sail")) {
-            continue;
-        }
-        let Some(ship) = parents.iter_ancestors(e).find(|a| ships.contains(*a)) else { continue };
-        let Ok((sh, existing)) = ships.get_mut(ship) else { continue };
-        let radius = lib.as_deref().and_then(|l| l.classes.get(sh.class)).map_or(1.0, |c| c.radius);
-        let fade = match existing {
-            Some(f) => f.into_inner(),
-            None => fresh.entry(ship).or_insert_with(|| SailFade { radius, copies: HashMap::new(), depths: HashMap::new(), meshes: vec![], shown: None }),
-        };
-        let id = mat.0.id();
-        let copy = match fade.copies.get(&id) {
-            Some(copy) => copy.clone(),
-            None => {
-                let Some(copy) = materials.get(&mat.0).cloned().map(one_sided) else { continue };
-                fade.depths.insert(id, depth_materials.add(depth_material(&copy)));
-                let copy = materials.add(copy);
-                fade.copies.insert(id, copy.clone());
-                copy
-            }
-        };
-        fade.shown = None;
-        mat.0 = copy;
-        if let (Some(mesh), Some(depth)) = (mesh, fade.depths.get(&id)) {
-            let shadows = (NotShadowCaster, NotShadowReceiver);
-            let copy = commands.spawn((DepthCopy, mesh.clone(), MeshMaterial3d(depth.clone()), Transform::default(), Visibility::Hidden, shadows, ChildOf(e))).id();
-            fade.meshes.push((e, copy));
-        }
-    }
-    for (ship, fade) in fresh.drain() {
-        commands.entity(ship).try_insert(fade);
     }
 }
 
-/// Each ship's sail copies follow the camera's distance to it; the depth-only copies are drawn while the sails are see-through and
-/// still wear the ship's sail copy (a cloak swaps in materials of its own and fades the whole ship).
-fn fade(
-    cam: Option<Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut ships: Query<(&Transform, &mut SailFade)>,
-    sails: Query<&MeshMaterial3d<StandardMaterial>>,
-    mut depths: Query<&mut Visibility, With<DepthCopy>>,
+/// While a ship wears `SailOpacity`, each of its sail meshes has a depth-only child; they go when the sails are solid again.
+fn depth_copies(
+    mut commands: Commands,
+    mut depth_materials: ResMut<Assets<SailDepthMaterial>>,
+    materials: Res<Assets<StandardMaterial>>,
+    fading: Query<Entity, (With<SailOpacity>, Without<DepthCopies>)>,
+    drawn: Query<(Entity, &DepthCopies), Without<SailOpacity>>,
+    children: Query<&Children>,
+    sails: Query<(&MeshMaterial3d<StandardMaterial>, &Mesh3d), With<Sail>>,
 ) {
-    let Some(cam) = cam else { return };
-    let eye = cam.translation();
-    for (tf, mut f) in &mut ships {
-        // whole hundredths: a camera drifting a hair does not rewrite the materials every frame
-        let s = (solidity(eye.distance(tf.translation), f.radius) * 100.0).round() / 100.0;
-        for (sail, copy) in &f.meshes {
-            let own = sails.get(*sail).is_ok_and(|m| f.copies.values().any(|c| c.id() == m.0.id()));
-            if let Ok(mut vis) = depths.get_mut(*copy) {
-                vis.set_if_neq(if own && s < 1.0 { Visibility::Inherited } else { Visibility::Hidden });
-            }
+    for ship in &fading {
+        let mut by_material: HashMap<AssetId<StandardMaterial>, Handle<SailDepthMaterial>> = HashMap::new();
+        let mut made = vec![];
+        for d in children.iter_descendants(ship) {
+            let Ok((mat, mesh)) = sails.get(d) else { continue };
+            let depth = match by_material.get(&mat.0.id()) {
+                Some(depth) => depth.clone(),
+                None => {
+                    let Some(sail) = materials.get(&mat.0) else { continue };
+                    let depth = depth_materials.add(depth_material(sail));
+                    by_material.insert(mat.0.id(), depth.clone());
+                    depth
+                }
+            };
+            let shadows = (NotShadowCaster, NotShadowReceiver);
+            made.push(commands.spawn((DepthCopy, mesh.clone(), MeshMaterial3d(depth), Transform::default(), Visibility::Inherited, shadows, ChildOf(d))).id());
         }
-        if f.shown == Some(s) {
-            continue;
+        commands.entity(ship).try_insert(DepthCopies(made));
+    }
+    for (ship, copies) in &drawn {
+        for c in &copies.0 {
+            commands.entity(*c).try_despawn();
         }
-        f.shown = Some(s);
-        for copy in f.copies.values() {
-            if let Some(mut m) = materials.get_mut(copy) {
-                apply(&mut m, s);
-            }
-        }
+        commands.entity(ship).try_remove::<DepthCopies>();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::combat::Library;
 
     #[test]
-    fn sails_are_solid_at_normal_distance_and_see_through_only_up_close() {
-        let r = 30.0;
-        assert_eq!(solidity(SOLID * r, r), 1.0);
-        assert_eq!(solidity(300.0, r), 1.0, "a ship across the battle");
-        assert_eq!(solidity(1.2 * r, r), 0.0, "the camera's nearest");
-        let half = solidity((SOLID + CLEAR) / 2.0 * r, r);
-        assert!((half - 0.5).abs() < 1e-5, "{half}");
-        let mut m = StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), ..default() };
-        apply(&mut m, 1.0);
-        assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Mask(0.5), 1.0), "solid sails are depth-sorted");
-        apply(&mut m, 0.0);
-        assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Blend, 0.5), "up close: half see-through");
-        apply(&mut m, 0.5);
-        assert_eq!(m.base_color.alpha(), 0.75, "halfway between");
+    fn the_opacity_follows_the_originals_formula() {
+        let p = 95.0; // a Frigate's picking distance
+        assert_eq!(opacity(0.0, p), FLOOR, "on top of the ship: the floor");
+        assert!((opacity(p / 2.0, p) - 0.625).abs() < 1e-5, "1.25 x d / P");
+        assert!(opacity(75.0, p) < 1.0 && opacity(76.0, p) == 1.0, "from 0.99 up the sails are solid");
+        assert_eq!(opacity(1000.0, p), 1.0);
     }
 
     #[test]
-    fn each_ship_fades_its_own_sails_and_other_materials_are_left_alone() {
+    fn a_class_without_a_picking_distance_uses_two_and_a_half_radii() {
+        let class = |pick| Class { pick_distance: pick, sphere: (Vec3::ZERO, 20.0), ..crate::fixed_tests::synthetic_class() };
+        assert_eq!(pick_distance(&class(95.0)), 95.0);
+        assert_eq!(pick_distance(&class(0.0)), 50.0);
+    }
+
+    fn lib() -> Library {
+        let class = Class { pick_distance: 100.0, sphere: (Vec3::new(0.0, 0.0, 10.0), 20.0), ..crate::fixed_tests::synthetic_class() };
+        Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() }
+    }
+
+    #[test]
+    fn only_the_focused_ship_fades_and_only_it_has_depth_copies() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<StandardMaterial>().init_asset::<SailDepthMaterial>().add_systems(Update, (adopt, fade).chain());
-        let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
-        // as imported: double-sided (`tools/mdb_to_glb.py`)
-        let imported = StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), double_sided: true, cull_mode: None, ..default() };
-        let sail = mats.add(imported);
-        let hull = mats.add(StandardMaterial::default());
-        // Silver's emblem sail: not named like a sail, imported opaque
-        let emblem = mats.add(StandardMaterial { double_sided: true, cull_mode: None, ..default() });
-        app.world_mut().spawn((crate::MainCamera, Camera3d::default(), GlobalTransform::default()));
-        let near = app.world_mut().spawn((Ship::new(0, crate::Side::Player), Transform::from_xyz(0.0, 0.0, 1.0))).id();
-        let far = app.world_mut().spawn((Ship::new(0, crate::Side::Enemy), Transform::from_xyz(0.0, 0.0, 500.0))).id();
-        let mesh = |app: &mut App, name: &str, m: &Handle<StandardMaterial>, ship: Entity| {
-            let node = app.world_mut().spawn(ChildOf(ship)).id();
-            app.world_mut().spawn((GltfMaterialName(name.into()), MeshMaterial3d(m.clone()), Mesh3d(Handle::default()), ChildOf(node))).id()
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SailDepthMaterial>()
+            .insert_resource(lib())
+            .insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 100.0, focus: None })
+            .add_systems(Update, (focus_opacity, depth_copies).chain());
+        let sail = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let cam = app.world_mut().spawn((MainCamera, Camera3d::default(), GlobalTransform::from_xyz(0.0, 0.0, 0.0))).id();
+        let ship = |app: &mut App, at: Vec3, player: bool| {
+            let e = app.world_mut().spawn((Ship::new(0, crate::Side::Player), GlobalTransform::from_translation(at))).id();
+            if player {
+                app.world_mut().entity_mut(e).insert(PlayerShip);
+            }
+            let node = app.world_mut().spawn(ChildOf(e)).id();
+            let s = app.world_mut().spawn((Sail, Mesh3d(Handle::default()), MeshMaterial3d(sail.clone()), ChildOf(node))).id();
+            (e, s)
         };
-        let (a, b, h) = (mesh(&mut app, "Navy_Sail.tga", &sail, near), mesh(&mut app, "Navy_Sail.tga", &sail, far), mesh(&mut app, "hull.tga", &hull, near));
-        let emblem_mesh = mesh(&mut app, "js pirate orange.tga", &emblem, near);
+        let (mine, my_sail) = ship(&mut app, Vec3::new(0.0, 0.0, 5.0), true);
+        let (other, other_sail) = ship(&mut app, Vec3::new(0.0, 0.0, 6.0), false);
+        let faded = |app: &App, e: Entity| app.world().get::<SailOpacity>(e).map(|o| o.0);
+        let copies = |app: &App, e: Entity| app.world().get::<Children>(e).map_or(0, |c| c.iter().filter(|k| app.world().get::<DepthCopy>(*k).is_some()).count());
         app.update();
-        app.update(); // the ships' SailFade lands with the first update's commands
-        let shown = |app: &App, e: Entity| {
-            let id = app.world().entity(e).get::<MeshMaterial3d<StandardMaterial>>().unwrap().0.id();
-            let m = app.world().resource::<Assets<StandardMaterial>>().get(id).unwrap();
-            (id, m.alpha_mode, m.base_color.alpha())
-        };
-        let (sa, sb, sh) = (shown(&app, a), shown(&app, b), shown(&app, h));
-        let e = shown(&app, emblem_mesh);
-        assert!(e.0 != emblem.id(), "the emblem sail is a sail too");
-        assert_eq!((e.1, e.2), (AlphaMode::Blend, CLOSE_ALPHA), "it fades with the other sails");
-        assert!(sa.0 != sail.id() && sb.0 != sail.id() && sa.0 != sb.0, "each ship its own copy");
-        assert_eq!((sa.1, sa.2), (AlphaMode::Blend, CLOSE_ALPHA), "the camera on top of the ship: see-through");
-        assert_eq!((sb.1, sb.2), (AlphaMode::Mask(0.5), 1.0), "far away: solid");
-        assert_eq!(sh.0, hull.id(), "not a sail");
-        let copy = app.world().resource::<Assets<StandardMaterial>>().get(sa.0).unwrap();
-        assert_eq!((copy.cull_mode, copy.double_sided), (Some(Face::Back), false), "each layer of the sail art from its own side only");
-        let depth = |app: &App, e: Entity| {
-            let kids = app.world().get::<Children>(e).map(|c| c.to_vec()).unwrap_or_default();
-            let copies: Vec<Entity> = kids.into_iter().filter(|k| app.world().get::<DepthCopy>(*k).is_some()).collect();
-            assert_eq!(copies.len(), 1, "one depth-only copy per sail mesh");
-            *app.world().get::<Visibility>(copies[0]).unwrap()
-        };
-        assert_eq!(depth(&app, a), Visibility::Inherited, "a see-through sail draws its depth first");
-        assert_eq!(depth(&app, b), Visibility::Hidden, "a solid sail needs no depth copy");
-        assert!(app.world().get::<Children>(h).is_none(), "not a sail: no copy");
-        // a cloak swaps in a material of its own: the copy steps aside
-        let cloaked = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-        app.world_mut().get_mut::<MeshMaterial3d<StandardMaterial>>(a).unwrap().0 = cloaked;
         app.update();
-        assert_eq!(depth(&app, a), Visibility::Hidden);
-        let dm = app.world().resource::<Assets<SailDepthMaterial>>().iter().next().unwrap().1;
-        assert_eq!((dm.base.alpha_mode, dm.base.depth_bias, dm.base.base_color.alpha()), (AlphaMode::Blend, DEPTH_FIRST, 1.0));
-        assert_eq!(dm.base.cull_mode, Some(Face::Back), "the depth copy writes only the side that shows");
-        let m = app.world().resource::<Assets<StandardMaterial>>().get(&sail).unwrap();
-        assert_eq!((m.alpha_mode, m.base_color.alpha(), m.cull_mode), (AlphaMode::Blend, 0.75, None), "the imported material is unchanged");
+        // no focus: the player's ship follows; the sphere's centre is 15 away: 1.25 x 15 / 100
+        assert_eq!(faded(&app, mine), Some(0.19), "the camera on the followed ship's sphere");
+        assert_eq!(faded(&app, other), None, "another ship keeps solid sails whatever the distance");
+        assert_eq!((copies(&app, my_sail), copies(&app, other_sail)), (1, 0), "a see-through sail draws its depth first");
+        // the focus moves to the other ship
+        app.world_mut().resource_mut::<Orbit>().focus = Some(other);
+        app.update();
+        app.update();
+        assert_eq!((faded(&app, mine), faded(&app, other).is_some()), (None, true), "the fade follows the focus");
+        assert_eq!((copies(&app, my_sail), copies(&app, other_sail)), (0, 1), "the depth copies follow too");
+        // far away the sails are solid and there is nothing to draw
+        app.world_mut().entity_mut(cam).insert(GlobalTransform::from_xyz(0.0, 0.0, 500.0));
+        app.update();
+        app.update();
+        assert_eq!((faded(&app, other), copies(&app, other_sail)), (None, 0));
     }
 }

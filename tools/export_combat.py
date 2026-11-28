@@ -532,6 +532,9 @@ def lifeboat_fields(p, sections):
             radius=sum((b - a) ** 2 for a, b in zip(lo, hi, strict=True)) ** 0.5 / 2,
             authored=False,
         )
+    # How far the camera is from the ship before the ship's own sails stop fading (the view's sail fade); None when the WOT has none.
+    pick = p.get("Distance to Start Sphere Picking")
+    sphere["pick_distance"] = float(pick) if isinstance(pick, (int, float)) else None
     return dict(
         lifeboats=int(p.get("Number of lifeboats", 0)),
         is_lifeboat=bool(p.get("Is Lifeboat", False)),
