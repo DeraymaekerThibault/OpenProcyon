@@ -454,6 +454,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Lob { ship: me, shot: None },
         Kind::FireBank { ship: me, bank: 4 },
         Kind::AutoFire { ship: me, on: false },
+        Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
         let saved = Saved::save(app.world(), &kind).unwrap();

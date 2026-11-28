@@ -345,7 +345,7 @@ fn storms(
     mut sfx: MessageWriter<crate::audio::Sfx>,
     mut flashes: MessageWriter<StormFlash>,
     mut timers: Local<HashMap<(String, u8), f32>>,
-    mut rng: ResMut<crate::combat::SimRng>,
+    (mut rng, spawn_order): (ResMut<crate::combat::SimRng>, Query<&crate::scenario::SpawnIndex>),
     mut inside: ResMut<InNebula>,
 ) {
     inside.0.clear();
@@ -367,7 +367,8 @@ fn storms(
         let lightning = storm["lightning"] == true && storm_due(&mut timers, name, 0, f(&storm["lightning_recharge"]).max(3.0), dt) && rnd() < 0.5;
         let wind = storm["winds"] == true && f(&storm["wind_damage_frequency"]) > 0.0 && storm_due(&mut timers, name, 1, f(&storm["wind_damage_frequency"]), dt);
         let meteor = meteors["on"] == true && storm_due(&mut timers, name, 2, f(&meteors["recharge"]).max(2.0), dt);
-        for (e, mut tf, ship, h, mut drift, ms) in &mut ships {
+        // Meteor rolls and the strikes they write go ship by ship in creation order (#369 section 3), not query order.
+        for (e, mut tf, ship, h, mut drift, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
             if h.destroyed || ms.is_some_and(|m| !m.visible) || !crate::rules::in_game_volume(poly, tf.translation.x - offset.x, -(tf.translation.z - offset.z)) {
                 continue;
             }

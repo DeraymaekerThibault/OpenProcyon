@@ -188,6 +188,8 @@ pub enum Kind {
     FireBank { ship: Entity, bank: usize },
     /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::hold`).
     AutoFire { ship: Entity, on: bool },
+    /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
+    Alliance { with: PlayerId },
 }
 
 impl Kind {
@@ -213,7 +215,7 @@ impl Kind {
             | Kind::Lob { ship, .. }
             | Kind::FireBank { ship, .. }
             | Kind::AutoFire { ship, .. } => Some(ship),
-            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire => None,
+            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
 }
@@ -287,6 +289,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         Kind::Promote { ship } => {
             crate::ship::promote(world, player, ship, false);
         }
+        Kind::Alliance { with } => crate::alliance::apply_alliance(world, player, with),
         Kind::PanicFire { ship } => {
             if direct(world, ship, player)
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
@@ -782,6 +785,10 @@ pub enum Saved {
         ship: NetId,
         on: bool,
     },
+    /// The other player, by lobby slot.
+    Alliance {
+        with: PlayerId,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -906,6 +913,7 @@ impl Saved {
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
             Kind::FireBank { ship, bank } => Saved::FireBank { ship: id(ship)?, bank },
             Kind::AutoFire { ship, on } => Saved::AutoFire { ship: id(ship)?, on },
+            Kind::Alliance { with } => Saved::Alliance { with },
         })
     }
     /// The command for this world; None when an object it names is gone.
@@ -940,6 +948,7 @@ impl Saved {
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
             Saved::FireBank { ship, bank } => Kind::FireBank { ship: ship.find(world)?, bank },
             Saved::AutoFire { ship, on } => Kind::AutoFire { ship: ship.find(world)?, on },
+            Saved::Alliance { with } => Kind::Alliance { with },
         })
     }
 }

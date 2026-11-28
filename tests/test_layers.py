@@ -55,10 +55,6 @@ VIEW_STATE = re.compile(
 # local player, the marker's own bookkeeping, and the no-table fallbacks of unit-test worlds. (file, function): why.
 VIEW_STATE_OK = {
     ("alliance.rs", "update"): "the alliance roster panel's rows (view)",
-    (
-        "alliance.rs",
-        "click",
-    ): "the roster panel's clicks; alliance changes are not commands yet (phase 3)",
     ("boarding.rs", "dev_board"): "dev hook --script board",
     (
         "boarding.rs",
