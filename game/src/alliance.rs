@@ -223,7 +223,8 @@ impl Alliances {
     pub fn targetable(&self, shooter: Side, target: Side, by_hand: bool) -> bool {
         self.hostile(shooter, target) || (by_hand && target == NEUTRAL)
     }
-    /// On the human's side of the table (the human's own ships included).
+    /// On `Side::Player`'s side of the table (its own ships included). The simulation's leftover "human" test (#369 phase 3 B, #719);
+    /// the view asks `Viewer::friendly`.
     pub fn with_human(&self, s: Side) -> bool {
         self.allied(Side::Player, s)
     }
@@ -262,6 +263,36 @@ impl std::ops::Deref for Hostility<'_> {
     type Target = Alliances;
     fn deref(&self) -> &Alliances {
         self.table.as_deref().unwrap_or(&EMPTY)
+    }
+}
+
+/// The battle's `Alliances` seen from this machine's player (#369 phase 3 A): `Players.local`'s side (`Side::Player` without a players
+/// table, and always in single-player). Friend-or-foe in the view and the local player's input (banners, lists, click filters, docks,
+/// the cloak fade, crew lines) asks it, so a second human on another team sees its own ships as friends. The simulation never asks it:
+/// what it decides is the same on every machine, so it keys on owners (`tests/test_layers.py`).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Viewer<'w> {
+    table: Hostility<'w>,
+    players: Option<Res<'w, crate::commands::Players>>,
+}
+impl Viewer<'_> {
+    /// The local player's side.
+    pub fn side(&self) -> Side {
+        self.players.as_deref().map_or(Side::Player, crate::commands::Players::local_side)
+    }
+    /// On the local player's side of the table (its own ships included).
+    pub fn friendly(&self, s: Side) -> bool {
+        self.table.allied(self.side(), s)
+    }
+    /// The local player may aim at a thing of side `s` by hand: a hostile, or a thing of no player.
+    pub fn aimable(&self, s: Side) -> bool {
+        self.table.targetable(self.side(), s, true)
+    }
+}
+impl std::ops::Deref for Viewer<'_> {
+    type Target = Alliances;
+    fn deref(&self) -> &Alliances {
+        &self.table
     }
 }
 
@@ -322,6 +353,25 @@ mod tests {
         assert!(t.allied(me, them), "their offer accepted");
         apply_press(&mut t, me, them);
         assert!(t.hostile(me, them) && !t.offered(them, me), "a break clears both directions");
+    }
+
+    /// #369 phase 3 A: the view's friend-or-foe is the local player's: playing the second human (on `Side(1)`), its own ships are
+    /// friends and the first human's are foes; without a players table (single-player tests) the local side is `Side::Player`.
+    #[test]
+    fn the_viewer_sees_from_the_local_players_side() {
+        use crate::commands::{Player, PlayerId, Players};
+        let mut world = World::new();
+        world.insert_resource(Alliances::default());
+        let mut viewer = bevy::ecs::system::SystemState::<Viewer>::new(&mut world);
+        let v = viewer.get(&world).unwrap();
+        assert!(v.side() == Side::Player && v.friendly(Side::Player) && !v.friendly(Side(1)) && v.aimable(Side(1)));
+        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+        let list = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
+        world.insert_resource(Players { list, local: PlayerId(1) });
+        let v = viewer.get(&world).unwrap();
+        assert_eq!(v.side(), Side(1));
+        assert!(v.friendly(Side(1)) && !v.friendly(Side::Player), "its own ships are friends, the other human's foes");
+        assert!(v.aimable(Side::Player) && !v.aimable(Side(1)) && v.aimable(NEUTRAL), "by hand: foes and things of no player");
     }
 
     #[test]

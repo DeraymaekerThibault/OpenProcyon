@@ -197,7 +197,7 @@ pub fn plugin(app: &mut App) {
 #[derive(bevy::ecs::system::SystemParam)]
 struct Surroundings<'w, 's> {
     mission: Option<ResMut<'w, crate::campaign::Mission>>,
-    table: crate::alliance::Hostility<'w>,
+    table: crate::alliance::Viewer<'w>,
     sensors: Res<'w, crate::environment::Sensors>,
     holes: Query<'w, 's, &'static GlobalTransform, With<crate::blackhole::BlackHole>>,
     rocks: Query<'w, 's, (&'static Transform, &'static crate::combat::Asteroid), Without<PlayerShip>>,
@@ -308,7 +308,7 @@ fn callouts(
     let mut races = vec![];
     for (e, _, s, h) in &ships {
         match s.side {
-            _ if !world.table.with_human(s.side) => {
+            _ if !world.table.friendly(s.side) => {
                 enemies.push((e.to_bits(), world.sensors.player_sees(e, world.mission.as_deref()), h.destroyed));
                 let race = lib.classes[s.class].race.to_lowercase();
                 races.push((e.to_bits(), ["pirate", "navy", "procyon", "civilian"].into_iter().find(|r| race.contains(r)).unwrap_or("")));
