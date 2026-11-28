@@ -75,25 +75,29 @@ impl CrewPosts {
 
 /// The generic crew of a placed ship's `Crew Skill Level` (docs/re/crew.md): one crewman, rated 3 / 6 / 8 in every skill, sits in
 /// every slot of every post (so no stand-in is needed, and the captain's and first mate's Leadership draw the bonuses like any
-/// crew's). `Players` (the campaign roster) only marks the player's own ships, which take their posts from the outfit;
-/// PROVISIONAL: it reads as Average here, as everywhere else.
-pub fn generic_posts(skill: crate::boarding::Skill, caps: &[u32; 8]) -> CrewPosts {
+/// crew's). The crewman is the hull's faction's (`race`: `Crew_General_Navy_*`, `_Pirate_*`, `_Procyon_*`; #719), never the owner's.
+/// `Players` (the campaign roster) only marks the player's own ships, which take their posts from the outfit; PROVISIONAL: it reads
+/// as Average here, as everywhere else, and a hull of no faction with a generic crew (Civilian) takes the Navy's.
+pub fn generic_posts(skill: crate::boarding::Skill, caps: &[u32; 8], race: &str) -> CrewPosts {
     use crate::boarding::Skill;
-    let id = match skill {
-        Skill::Green => "Crew_General_Navy_Green",
-        Skill::Elite => "Crew_General_Navy_Elite",
-        Skill::Average | Skill::Players => "Crew_General_Navy_Average",
+    let faction = ["Pirate", "Procyon"].into_iter().find(|f| race.eq_ignore_ascii_case(f)).unwrap_or("Navy");
+    let level = match skill {
+        Skill::Green => "Green",
+        Skill::Elite => "Elite",
+        Skill::Average | Skill::Players => "Average",
     };
-    CrewPosts(std::array::from_fn(|r| vec![id.to_string(); caps[r] as usize]))
+    let id = format!("Crew_General_{faction}_{level}");
+    CrewPosts(std::array::from_fn(|r| vec![id.clone(); caps[r] as usize]))
 }
 
-/// The crew a ship fights with when it has no posts of its own: a ship off the player's side of the alliance table (`ours` false)
-/// carries its level's generic crew. `None` for the player's side (default hands, or the campaign roster, which the caller knows).
-pub fn fallback_posts(ours: bool, boarding: Option<&crate::boarding::Boardable>, class_name: &str) -> Option<CrewPosts> {
-    if ours {
+/// The crew a ship fights with when it has no posts of its own: its level's generic crew of its hull's faction. `None` for a human
+/// player's ship (`human`: default hands, or the campaign roster, which the caller knows). The original tests neither owner nor side
+/// for the generic crew (#719): only a human's own ships carry a roster instead.
+pub fn fallback_posts(human: bool, boarding: Option<&crate::boarding::Boardable>, class: &crate::data::Class) -> Option<CrewPosts> {
+    if human {
         return None;
     }
-    Some(generic_posts(boarding?.skill, &crate::boarding::counts(class_name)))
+    Some(generic_posts(boarding?.skill, &crate::boarding::counts(&class.name), &class.race))
 }
 
 /// Leadership (docs/re/crew.md): each ship draws two chances in [0, 1) once; every crewman but the captain and first mate gains 0.1

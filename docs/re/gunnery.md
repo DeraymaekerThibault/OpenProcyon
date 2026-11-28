@@ -52,9 +52,9 @@ cruiser: one shot of a two-muzzle gun counted two shells launched, one shot of a
 muzzle per shot, alternating them (OpenProcyon #469). Not yet checked: the sound per muzzle, and the deviation turn per shell.
 
 ## In the remake (`combat/`)
-Lead and deviation follow the above. Ships use the crew rule above: named crew (skirmish, campaign outfit) or, for a placed ship
-off the player's side, its level's generic crew in every slot (3 / 6 / 8 of 10); the player's side with no crew record at all keeps
-the campaign roster's best gunner (human fleet) or a rating-1 hand. PROVISIONAL: the two rotation axes
+Lead and deviation follow the above. Ships use the crew rule above: named crew (skirmish, campaign outfit) or, for a placed ship no
+human player owns, its level's generic crew of its hull's faction in every slot (3 / 6 / 8 of 10; #719); a human player's ship with no
+crew record at all keeps the campaign roster's best gunner (in a campaign) or a rating-1 hand. PROVISIONAL: the two rotation axes
 taken as world up and the muzzle's right. No shell inherits the shooter's velocity (measured, see below), so the lead uses
 the target's velocity alone.
 Measured in an earlier scripted skirmish: hit rate 4% before, 60% after (not remeasured after the changes below).
@@ -93,7 +93,8 @@ ballistic arc and attributed to the ship it started from.
 - **Only torpedo launchers** (the gun flag `Is TorpedoLauncher Gun`; in retail data only `Gun_Torpedo`, TimeBetweenBursts 35) have their wait
   shortened by crew (unchecked against play): wait = max(0, TimeBetweenBursts - 10 x the raw Gunnery (0..1) of the gunner at the
   gun's bank), with no leadership bonus, no difficulty term and no human/computer distinction (a computer torpedo ship uses its own generic
-  crew's gunnery; PROVISIONAL, remake: computer ships fire at the authored time). Every other gun (cannons, carronades, Gattlings, lancers,
+  crew's gunnery; #719). Remake: the same on every ship, from its posts, else its generic crew, else the campaign roster's best gunner for
+the human's ships; a bank with no gunner, or a ship with no crew at all, waits the full time. Every other gun (cannons, carronades, Gattlings, lancers,
   mortars, mines, point defence) reloads at its authored TimeBetweenBursts whoever mans it. The in-burst spacing never changes. The wait is
   compared against the current skill at every readiness check, so a crew change takes effect at once (remake: latched when the burst starts).
 - Earlier measurement (Navy Man-O-War, nine gunners of 7-9, one gun's hits every 3.5-3.9 s) was read as a cannon crew effect; it more likely

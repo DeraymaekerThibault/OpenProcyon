@@ -287,7 +287,7 @@ pub fn fires(
         Option<&crate::boarding::Boardable>,
     )>,
     mut fxq: Query<&mut fx::Fx>,
-    (fleets, table, players): (Option<Res<crate::ship::Fleets>>, crate::alliance::Hostility, Option<Res<crate::commands::Players>>),
+    (fleets, players): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>),
 ) {
     let dt = time.delta_secs();
     for (me, _, ship, mut hp, mut fires, posts, mission, member, boarding) in &mut ships {
@@ -309,7 +309,8 @@ pub fn fires(
         if tick {
             fires.tick = 0.0;
             let class = &lib.classes[ship.class];
-            let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(table.with_human(ship.side), boarding, &class.name)).flatten();
+            let human = factors.human(mission.map(|m| &m.owner), member, ship.side);
+            let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
             let posts = posts.or(generic.as_ref());
             let mut crew = fire_fighting(&std::array::from_fn(|role| crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, me), class, posts, role, "leadership")));
             while crew > 0.0 {
@@ -532,20 +533,30 @@ pub fn crew_repair(
     time: Res<Time>,
     lib: Res<Library>,
     mut rng: ResMut<SimRng>,
-    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::crew_arms::CrewPosts>, Option<&crate::boarding::Boardable>)>,
-    (mut acc, table): (Local<f32>, crate::alliance::Hostility),
+    mut ships: Query<(
+        Entity,
+        &Ship,
+        &mut Health,
+        Option<&crate::crew_arms::CrewPosts>,
+        Option<&crate::boarding::Boardable>,
+        Option<&crate::campaign::MissionShip>,
+        Option<&crate::ship::FleetMember>,
+    )>,
+    (mut acc, players): (Local<f32>, Option<Res<crate::commands::Players>>),
 ) {
     *acc += time.delta_secs();
     if *acc < CREW_REPAIR_TICK {
         return;
     }
     *acc -= CREW_REPAIR_TICK;
-    for (e, ship, mut h, posts, boarding) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
+    let factors = super::difficulty::Factors::new(0, players.as_deref(), None);
+    for (e, ship, mut h, posts, boarding, mission, member) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
         if h.destroyed {
             continue;
         }
         let class = &lib.classes[ship.class];
-        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(table.with_human(ship.side), boarding, &class.name)).flatten();
+        let human = factors.human(mission.map(|m| &m.owner), member, ship.side);
+        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
         let posts = posts.or(generic.as_ref());
         let (engineers, riggers) = (
             crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, e), class, posts, 4, "engineering"),
