@@ -264,6 +264,14 @@ Wins, Remaining Team Wins); with no team named, the surviving players if they ar
 nobody when the survivors are enemies (a draw is a loss for all). The battlefield line is the rule's own message for the human's
 side when it sets one, else "Game Won!  Exiting..." for a winner and "Game Lost!  Exiting..." for everyone else. Ten seconds after
 the end the Game Summary opens; nothing pauses the battle in between. No victory points are scored at the end of a skirmish.
+- **With several humans** (#720, static reading 2026-11-28): "no human-controlled player has a ship" needs every human player
+  without ships; a human with no ships stays in the match until a rule ends it. Ties: Skirmish Game Complete with no survivor gives an
+  empty winners list (everybody loses); Team Game Complete is false with zero teams left. Each machine decides the line for its own
+  local player from the one winners list; a victory or defeat crew line is spoken only in a networked match. Remake: `victory.rs`
+  decides the winners (`Decision`), the same on every machine, and `scenario/outcome.rs` shows the result for `Players.local`'s side.
+  PROVISIONAL in the remake: "allied" for the winners also counts two sides on one map team (lobby teams start allied, so this
+  differs only for a team whose members broke their alliance). Not built: the networked-only crew line, what a player with no ships
+  sees, the end music.
 - **Historical maps** use their own goals: Ambush (reach the volume with the Mercy / capture it / destroy the three pirate groups),
   Convoy Raid (a team reaches 350 / 400 points, or the pirates have no ships), Locusts (the command fleet reaches the safety volume,
   or the privateers capture it, or lose all ships), Bayles Stand (destroy the Procyon group, or the Procyons wreck/capture the base).
