@@ -12,6 +12,8 @@
 //! and which one showed changed with the draw order and the fade: the emblem came and went, and the cloth showed as a patchwork of
 //! triangles. One-sided, each side shows its own layer. PROVISIONAL: that retail culls the sails' back faces is read from the art
 //! (why else author a back layer), not decoded; a few edge triangles have no twin and show from their front only.
+//! The emblem sail of Silver's Man-o'-War is not named like a sail and was imported opaque, so it stayed solid when the other
+//! sails faded (`is_sail`).
 //! A look that gives sails a material of its own (render/sails.rs) takes them out of this: only StandardMaterial sails fade here.
 use std::collections::HashMap;
 
@@ -97,6 +99,14 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
     SailDepthMaterial { base, extension: SailDepth {} }
 }
 
+/// Whether a material is a sail's: the retail sail textures are named "...sail...", but the pirate emblem sail of Silver's
+/// Man-o'-War ("js pirate orange.tga": orange zigzag edge, skull and atom) is not, and the importer left it opaque. PROVISIONAL: the
+/// one such texture found in the retail ships (a scan of every exported model's materials).
+fn is_sail(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.contains("sail") || name.contains("pirate orange")
+}
+
 /// A ship's copy of an imported sail material: one-sided, so each layer of the two-layer sail art shows from its own side only.
 fn one_sided(mut sail: StandardMaterial) -> StandardMaterial {
     sail.double_sided = false;
@@ -133,10 +143,11 @@ fn adopt(
     mut fresh: Local<HashMap<Entity, SailFade>>,
 ) {
     for (e, name, mut mat, mesh) in &mut new {
-        if !name.0.to_lowercase().contains("sail") {
+        if !is_sail(&name.0) {
             continue;
         }
-        if !materials.get(&mat.0).is_some_and(|m| m.alpha_mode == AlphaMode::Blend) {
+        // The importer made the sails see-through; the emblem sail it did not recognise is opaque and joins them here.
+        if !materials.get(&mat.0).is_some_and(|m| m.alpha_mode == AlphaMode::Blend || !name.0.to_lowercase().contains("sail")) {
             continue;
         }
         let Some(ship) = parents.iter_ancestors(e).find(|a| ships.contains(*a)) else { continue };
@@ -232,6 +243,8 @@ mod tests {
         let imported = StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), double_sided: true, cull_mode: None, ..default() };
         let sail = mats.add(imported);
         let hull = mats.add(StandardMaterial::default());
+        // Silver's emblem sail: not named like a sail, imported opaque
+        let emblem = mats.add(StandardMaterial { double_sided: true, cull_mode: None, ..default() });
         app.world_mut().spawn((crate::MainCamera, Camera3d::default(), GlobalTransform::default()));
         let near = app.world_mut().spawn((Ship::new(0, crate::Side::Player), Transform::from_xyz(0.0, 0.0, 1.0))).id();
         let far = app.world_mut().spawn((Ship::new(0, crate::Side::Enemy), Transform::from_xyz(0.0, 0.0, 500.0))).id();
@@ -240,6 +253,7 @@ mod tests {
             app.world_mut().spawn((GltfMaterialName(name.into()), MeshMaterial3d(m.clone()), Mesh3d(Handle::default()), ChildOf(node))).id()
         };
         let (a, b, h) = (mesh(&mut app, "Navy_Sail.tga", &sail, near), mesh(&mut app, "Navy_Sail.tga", &sail, far), mesh(&mut app, "hull.tga", &hull, near));
+        let emblem_mesh = mesh(&mut app, "js pirate orange.tga", &emblem, near);
         app.update();
         app.update(); // the ships' SailFade lands with the first update's commands
         let shown = |app: &App, e: Entity| {
@@ -248,6 +262,9 @@ mod tests {
             (id, m.alpha_mode, m.base_color.alpha())
         };
         let (sa, sb, sh) = (shown(&app, a), shown(&app, b), shown(&app, h));
+        let e = shown(&app, emblem_mesh);
+        assert!(e.0 != emblem.id(), "the emblem sail is a sail too");
+        assert_eq!((e.1, e.2), (AlphaMode::Blend, CLOSE_ALPHA), "it fades with the other sails");
         assert!(sa.0 != sail.id() && sb.0 != sail.id() && sa.0 != sb.0, "each ship its own copy");
         assert_eq!((sa.1, sa.2), (AlphaMode::Blend, CLOSE_ALPHA), "the camera on top of the ship: see-through");
         assert_eq!((sb.1, sb.2), (AlphaMode::Mask(0.5), 1.0), "far away: solid");
