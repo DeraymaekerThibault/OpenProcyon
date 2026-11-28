@@ -277,14 +277,14 @@ pub(super) fn beam_step(phase: &mut super::beam::Phase, def: &crate::data::BeamD
     super::beam::advance(phase, def, dt, ready, range)
 }
 
-/// Panic fire skips lobbing, point-defence and mine-laying guns (they are left to their own routines); every other gun,
-/// torpedo launchers included, fires. `mine` is whether the gun lays mines.
 /// Whether a click on its bank's icon fires this gun once (#703): direct-fire guns. A lob bank's click arms it instead (the next map
 /// click is its shot, docs/re/gunnery.md#lob-targeting-cursor); point defence and mines keep their own routines.
 pub(super) fn bank_click_fires(gun: &crate::data::GunDef, indirect: bool, mine: bool) -> bool {
     !indirect && !gun.point_defense && !mine
 }
 
+/// Panic fire skips lobbing, point-defence and mine-laying guns (they are left to their own routines); every other gun,
+/// torpedo launchers included, fires. `mine` is whether the gun lays mines.
 pub(super) fn panic_fires(gun: &crate::data::GunDef, mine: bool) -> bool {
     gun.lob.is_none() && !gun.point_defense && !mine
 }
