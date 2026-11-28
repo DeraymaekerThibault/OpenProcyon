@@ -46,9 +46,11 @@ riggers' Rigging; Strength = Combat. Leadership and Gunnery show on no bar.
 - `Ship::crew_speed` / `crew_turn` = mean over the post's slots of `crew_arms::skill_factor` (the per-crewman line above / 1.125,
   empty slots 1) for ships with campaign posts.
 - Gunners: every ship's burst spread factor is `1 - 0.8 x gunnery` of the gun's own bank slot (a rating-1 hand when empty), and
-  reload shortens by 10 x gunnery seconds on the player's ships ([gunnery.md](gunnery.md#gunners), measured).
+  a torpedo launcher's reload shortens by 10 x its bank gunner's gunnery seconds on every ship ([gunnery.md](gunnery.md#gunners), #719).
 - Computer ships use their crew for damage control, fire-fighting and gunnery (no flat stand-in): skirmish ships their bought crew,
-  placed ships the generic crew of their level in every slot, with the usual leadership draw.
+  placed ships the generic crew of their level and their hull's faction (`Crew_General_<Navy|Pirate|Procyon>_*`; #719: never the owner
+  or the side; PROVISIONAL: a Civilian hull takes the Navy's) in every slot, with the usual leadership draw. A ship counts as the
+  human's (roster, no generic crew) by its owner player, on any team.
 
 ## Saved crew factors
 Saves made mid-battle store per ship an engineer and a navigator factor. Measured (headless skirmishes, 2026-10):

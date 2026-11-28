@@ -25,7 +25,7 @@ pub struct Shell {
     pub(super) hp: f32,
     /// A warning shot ('Set Group/Unit Warning Shot Mode'): no damage.
     pub(super) harmless: bool,
-    /// Fired by a base's guns: its hits on ships take no outgoing difficulty factor (`side_damage_scale`).
+    /// Fired by a base's guns: its hits on ships take no outgoing difficulty factor (`combat::difficulty`).
     pub(super) base: bool,
     /// The firing gun's ricochet factor for the range band it was fired in (`ricochet_chance`).
     pub(super) ricochet: f32,
@@ -141,21 +141,6 @@ pub(super) fn damage_pool(key: &str) -> Option<&'static str> {
 
 pub(super) fn damage_sfx(pool: &str, at: Vec3, rng: &mut Rng) -> Sfx {
     Sfx { name: format!("Damage_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 600.0 }
-}
-
-/// Measured on retail (headless 1-vs-1 skirmishes per difficulty): the bullet table's damage is scaled by side and difficulty.
-/// Player shells on computer ships: Easy x3, Normal x2, Hard x1; computer shells on the player's: x0.25, x0.5, x1.
-/// Our base's guns on a computer ship hit at x1 on Normal (retail HP log of a Minelayer sunk by the base alone), so the outgoing
-/// factor is the player's ships' only. `ours`: on the human's side of the alliance table (`Alliances::with_human`).
-/// PROVISIONAL: computer-vs-computer, allied and hostile-base-on-player hits are not measured.
-pub(super) fn side_damage_scale(shooter_ours: bool, victim_ours: bool, difficulty: u8, base: bool) -> f32 {
-    let d = difficulty.min(2) as usize;
-    let (out, inc) = (super::damage::OUTGOING_BY_DIFFICULTY[d], super::damage::INCOMING_BY_DIFFICULTY[d]);
-    match (shooter_ours, victim_ours) {
-        (true, false) if !base => out,
-        (false, true) => inc,
-        _ => 1.0,
-    }
 }
 
 /// `Invulnerable Percent` (rules' Set Group/Unit Vulnerability) as a hull floor: hits and fires do their full damage, but neither the
@@ -367,7 +352,7 @@ pub(super) fn shells(
     time: Res<Time>,
     lib: Res<Library>,
     fxl: Res<FxLib>,
-    (mut rng, spawn_order, difficulty): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, Res<crate::scenario::Difficulty>),
+    (mut rng, spawn_order, difficulty): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, super::DamageScale),
     mut sfx: MessageWriter<Sfx>,
     mut hits: MessageWriter<Hit>,
     mut destroyed: MessageWriter<Destroyed>,
@@ -518,7 +503,7 @@ pub(super) fn shells(
             {
                 let [lo, hi, ..] = bd.damage["Dragon"];
                 // Retail rolls the same difficulty factor against a dragon as against a computer ship (decoded; not measured on a dragon).
-                d.hurt(rng.range(lo, hi).round() * side_damage_scale(table.with_human(s.side), false, difficulty.0, s.base));
+                d.hurt(rng.range(lo, hi).round() * difficulty.of(Some((s.shooter, s.side)), None, s.base));
             }
             hit_fx(&mut commands, &fxl, bd, p0 + (p1 - p0) * t, s.vel, None, Surface::default());
             crate::queue_removal(&mut commands, e);
@@ -625,7 +610,7 @@ pub(super) fn shells(
         }
         if let (Some((_, k, at)), Some(si)) = (best, best_ship) {
             let (se, stf, ship, mut hp, mut fires, mission, _) = ships.get_mut(si).unwrap();
-            let scale = side_damage_scale(table.with_human(s.side), table.with_human(ship.side), difficulty.0, s.base);
+            let scale = difficulty.of(Some((s.shooter, s.side)), Some((se, ship.side)), s.base);
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
             let surface = Surface { body: Some(se), normal: hull_normal, material: Some(material_key(&target.class.sections[k].material)) };
             hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &s, target, &mut hp, &mut fires, k, at, 1.0, scale);
@@ -680,7 +665,7 @@ pub(super) struct ShipTarget<'a> {
 }
 
 /// A shell striking section `k` of a ship at `at`: damage, fire, hull scar and sounds (the impact effect is the caller's). `power`
-/// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`side_damage_scale`).
+/// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`combat::difficulty`, `side_damage_scale`).
 #[allow(clippy::too_many_arguments)]
 /// Damage rules of one shell hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength]).
 /// Criticals are not modelled: in the original they only feed a tally and crew speech (docs/re/movement.md).
