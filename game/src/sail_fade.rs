@@ -3,11 +3,19 @@
 //! ship. Each ship gets its own copy of its sail materials (`SailFade`), faded from solid at `SOLID` bounding radii from the camera to
 //! `CLOSE_ALPHA` at `CLEAR` radii; solid sails are drawn alpha-tested, so overlapping sails sort by depth and do not draw over
 //! the sails in front of them. PROVISIONAL: the two distances are not decoded (the camera's nearest is 1.2 radii, `view::retail_zoom_limits`).
+//! A see-through sail is drawn twice: first a depth-only copy (`SailDepth`), then its colour, which then shows only the cloth nearest
+//! the camera. Blended alone, a billowed sail drew its far folds and back faces over its front in mesh order, as dark facets, and
+//! overlapping sails showed each other's triangles through the cloth.
 //! A look that gives sails a material of its own (render/sails.rs) takes them out of this: only StandardMaterial sails fade here.
 use std::collections::HashMap;
 
 use bevy::gltf::GltfMaterialName;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, SpecializedMeshPipelineError};
+use bevy::shader::ShaderRef;
 
 use crate::Ship;
 use crate::combat::Library;
@@ -19,17 +27,68 @@ const CLEAR: f32 = 1.5;
 /// Sail opacity with the camera close to the ship (PROVISIONAL: by eye in play, more see-through than the importer's 0.75).
 const CLOSE_ALPHA: f32 = 0.5;
 
+/// Transparent sort key of a sail's depth-only copy: just behind the sail, so it is drawn right before the sail's colour.
+const DEPTH_FIRST: f32 = -0.001;
+const DEPTH_SHADER: &str = "embedded://openprocyon/sail_depth.wesl";
+
+/// The depth-only draw of a see-through sail: it writes depth and no colour (`sail_depth.wesl`).
+#[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
+pub struct SailDepth {}
+impl MaterialExtension for SailDepth {
+    fn fragment_shader() -> ShaderRef {
+        DEPTH_SHADER.into()
+    }
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.depth_write_enabled = Some(true);
+            // `depth_bias` is only the sort key (`DEPTH_FIRST`): the depth written must be the sail's own.
+            depth.bias.constant = 0;
+        }
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            for target in fragment.targets.iter_mut().flatten() {
+                target.write_mask = ColorWrites::empty();
+            }
+        }
+        Ok(())
+    }
+}
+pub type SailDepthMaterial = ExtendedMaterial<StandardMaterial, SailDepth>;
+
+/// The depth-only copy of one sail mesh, drawn while the ship's sails are see-through.
+#[derive(Component)]
+struct DepthCopy;
+
 /// A ship's own sail materials: a copy per imported material, and its bounding radius.
 #[derive(Component)]
 struct SailFade {
     radius: f32,
     copies: HashMap<AssetId<StandardMaterial>, Handle<StandardMaterial>>,
+    /// The depth-only material of each copy.
+    depths: HashMap<AssetId<StandardMaterial>, Handle<SailDepthMaterial>>,
+    /// (sail mesh, its depth-only copy)
+    meshes: Vec<(Entity, Entity)>,
     /// Solidity last written (see `solidity`), so unchanged frames touch no asset.
     shown: Option<f32>,
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(PostUpdate, (adopt, fade).chain());
+    bevy::asset::embedded_asset!(app, "sail_depth.wesl");
+    app.add_plugins(MaterialPlugin::<SailDepthMaterial>::default()).add_systems(PostUpdate, (adopt, fade).chain());
+}
+
+/// The depth-only material for a sail material: its texture, so the art's empty texels stay empty.
+fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
+    let mut base = sail.clone();
+    base.alpha_mode = AlphaMode::Blend;
+    base.base_color.set_alpha(1.0);
+    base.unlit = true;
+    base.depth_bias = DEPTH_FIRST;
+    SailDepthMaterial { base, extension: SailDepth {} }
 }
 
 /// Solidity for a camera `dist` from a ship of bounding `radius`: 1 at `SOLID` radii and beyond, 0 at `CLEAR` and within.
@@ -54,12 +113,13 @@ fn adopt(
     mut commands: Commands,
     lib: Option<Res<Library>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut new: Query<(Entity, &GltfMaterialName, &mut MeshMaterial3d<StandardMaterial>), Added<MeshMaterial3d<StandardMaterial>>>,
+    mut depth_materials: ResMut<Assets<SailDepthMaterial>>,
+    mut new: Query<(Entity, &GltfMaterialName, &mut MeshMaterial3d<StandardMaterial>, Option<&Mesh3d>), Added<MeshMaterial3d<StandardMaterial>>>,
     parents: Query<&ChildOf>,
     mut ships: Query<(&Ship, Option<&mut SailFade>)>,
     mut fresh: Local<HashMap<Entity, SailFade>>,
 ) {
-    for (e, name, mut mat) in &mut new {
+    for (e, name, mut mat, mesh) in &mut new {
         if !name.0.to_lowercase().contains("sail") {
             continue;
         }
@@ -71,37 +131,52 @@ fn adopt(
         let radius = lib.as_deref().and_then(|l| l.classes.get(sh.class)).map_or(1.0, |c| c.radius);
         let fade = match existing {
             Some(f) => f.into_inner(),
-            None => fresh.entry(ship).or_insert_with(|| SailFade { radius, copies: HashMap::new(), shown: None }),
+            None => fresh.entry(ship).or_insert_with(|| SailFade { radius, copies: HashMap::new(), depths: HashMap::new(), meshes: vec![], shown: None }),
         };
         let id = mat.0.id();
         let copy = match fade.copies.get(&id) {
             Some(copy) => copy.clone(),
             None => {
                 let Some(copy) = materials.get(&mat.0).cloned() else { continue };
+                fade.depths.insert(id, depth_materials.add(depth_material(&copy)));
                 let copy = materials.add(copy);
                 fade.copies.insert(id, copy.clone());
-                fade.shown = None;
                 copy
             }
         };
+        fade.shown = None;
         mat.0 = copy;
+        if let (Some(mesh), Some(depth)) = (mesh, fade.depths.get(&id)) {
+            let shadows = (NotShadowCaster, NotShadowReceiver);
+            let copy = commands.spawn((DepthCopy, mesh.clone(), MeshMaterial3d(depth.clone()), Transform::default(), Visibility::Hidden, shadows, ChildOf(e))).id();
+            fade.meshes.push((e, copy));
+        }
     }
     for (ship, fade) in fresh.drain() {
         commands.entity(ship).try_insert(fade);
     }
 }
 
-/// Each ship's sail copies follow the camera's distance to it.
+/// Each ship's sail copies follow the camera's distance to it; the depth-only copies are drawn while the sails are see-through and
+/// still wear the ship's sail copy (a cloak swaps in materials of its own and fades the whole ship).
 fn fade(
     cam: Option<Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut ships: Query<(&Transform, &mut SailFade)>,
+    sails: Query<&MeshMaterial3d<StandardMaterial>>,
+    mut depths: Query<&mut Visibility, With<DepthCopy>>,
 ) {
     let Some(cam) = cam else { return };
     let eye = cam.translation();
     for (tf, mut f) in &mut ships {
         // whole hundredths: a camera drifting a hair does not rewrite the materials every frame
         let s = (solidity(eye.distance(tf.translation), f.radius) * 100.0).round() / 100.0;
+        for (sail, copy) in &f.meshes {
+            let own = sails.get(*sail).is_ok_and(|m| f.copies.values().any(|c| c.id() == m.0.id()));
+            if let Ok(mut vis) = depths.get_mut(*copy) {
+                vis.set_if_neq(if own && s < 1.0 { Visibility::Inherited } else { Visibility::Hidden });
+            }
+        }
         if f.shown == Some(s) {
             continue;
         }
@@ -138,7 +213,7 @@ mod tests {
     #[test]
     fn each_ship_fades_its_own_sails_and_other_materials_are_left_alone() {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<StandardMaterial>().add_systems(Update, (adopt, fade).chain());
+        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<StandardMaterial>().init_asset::<SailDepthMaterial>().add_systems(Update, (adopt, fade).chain());
         let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
         let sail = mats.add(StandardMaterial { alpha_mode: AlphaMode::Blend, base_color: Color::srgba(1.0, 1.0, 1.0, 0.75), ..default() });
         let hull = mats.add(StandardMaterial::default());
@@ -147,7 +222,7 @@ mod tests {
         let far = app.world_mut().spawn((Ship::new(0, crate::Side::Enemy), Transform::from_xyz(0.0, 0.0, 500.0))).id();
         let mesh = |app: &mut App, name: &str, m: &Handle<StandardMaterial>, ship: Entity| {
             let node = app.world_mut().spawn(ChildOf(ship)).id();
-            app.world_mut().spawn((GltfMaterialName(name.into()), MeshMaterial3d(m.clone()), ChildOf(node))).id()
+            app.world_mut().spawn((GltfMaterialName(name.into()), MeshMaterial3d(m.clone()), Mesh3d(Handle::default()), ChildOf(node))).id()
         };
         let (a, b, h) = (mesh(&mut app, "Navy_Sail.tga", &sail, near), mesh(&mut app, "Navy_Sail.tga", &sail, far), mesh(&mut app, "hull.tga", &hull, near));
         app.update();
@@ -162,6 +237,22 @@ mod tests {
         assert_eq!((sa.1, sa.2), (AlphaMode::Blend, CLOSE_ALPHA), "the camera on top of the ship: see-through");
         assert_eq!((sb.1, sb.2), (AlphaMode::Mask(0.5), 1.0), "far away: solid");
         assert_eq!(sh.0, hull.id(), "not a sail");
+        let depth = |app: &App, e: Entity| {
+            let kids = app.world().get::<Children>(e).map(|c| c.to_vec()).unwrap_or_default();
+            let copies: Vec<Entity> = kids.into_iter().filter(|k| app.world().get::<DepthCopy>(*k).is_some()).collect();
+            assert_eq!(copies.len(), 1, "one depth-only copy per sail mesh");
+            *app.world().get::<Visibility>(copies[0]).unwrap()
+        };
+        assert_eq!(depth(&app, a), Visibility::Inherited, "a see-through sail draws its depth first");
+        assert_eq!(depth(&app, b), Visibility::Hidden, "a solid sail needs no depth copy");
+        assert!(app.world().get::<Children>(h).is_none(), "not a sail: no copy");
+        // a cloak swaps in a material of its own: the copy steps aside
+        let cloaked = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        app.world_mut().get_mut::<MeshMaterial3d<StandardMaterial>>(a).unwrap().0 = cloaked;
+        app.update();
+        assert_eq!(depth(&app, a), Visibility::Hidden);
+        let dm = app.world().resource::<Assets<SailDepthMaterial>>().iter().next().unwrap().1;
+        assert_eq!((dm.base.alpha_mode, dm.base.depth_bias, dm.base.base_color.alpha()), (AlphaMode::Blend, DEPTH_FIRST, 1.0));
         let m = app.world().resource::<Assets<StandardMaterial>>().get(&sail).unwrap();
         assert_eq!((m.alpha_mode, m.base_color.alpha()), (AlphaMode::Blend, 0.75), "the imported material is unchanged");
     }
