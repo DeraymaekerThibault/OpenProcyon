@@ -351,7 +351,7 @@ pub(super) fn fire(
         (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>, Option<&BaseSide>),
         (Or<(With<Asteroid>, With<crate::environment::SpaceAnimal>, With<ArmedBase>)>, Without<GunPart>),
     >,
-    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Hostility),
+    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
     mut shooters: Query<(
         Entity,
         &Transform,
@@ -758,7 +758,7 @@ pub(super) fn fire(
                         harmless: mission.is_some_and(|ms| ms.warning_shots),
                         base: false,
                         ricochet: band(gun, distance, gun.ricochet),
-                        ours: table.with_human(ship.side),
+                        ours: table.friendly(ship.side),
                     };
                     launch_shell(
                         &mut commands,
@@ -828,7 +828,7 @@ pub(super) struct Launch {
     pub(super) harmless: bool,
     pub(super) base: bool,
     pub(super) ricochet: f32,
-    /// Fired from the human's side of the alliance table: drawn as the player's shells.
+    /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
 }
 
@@ -927,7 +927,7 @@ pub(super) fn base_fire(
     (mut rng, spawn_order): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>),
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
-    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Hostility),
+    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
     mut bases: Query<
         (Entity, &Transform, &crate::campaign::MissionBase, &ArmedBase, &Health, &mut GunStates, Option<&BaseSide>, Option<&IslandGunnery>, Option<&Visibility>),
         Without<GunPart>,
@@ -1008,7 +1008,7 @@ pub(super) fn base_fire(
                         aim: (is_indirect(&lib, &mount.gun) || gun.lob.is_some()).then_some(aim_at.position),
                         base: true,
                         ricochet: band(gun, distance, gun.ricochet),
-                        ours: table.with_human(side),
+                        ours: table.friendly(side),
                         ..default()
                     };
                     let muzzle_transform = globals.get(muzzle).ok().copied();

@@ -197,7 +197,7 @@ pub(super) fn fights(
     assets: Option<Res<AssetServer>>,
     fxl: Option<Res<FxLib>>,
     mut sfx: MessageWriter<Sfx>,
-    table: crate::alliance::Hostility,
+    table: crate::alliance::Viewer,
     mut settled: MessageWriter<Settled>,
     mut fighters: Query<(Entity, &mut Boarding)>,
     grapples: Query<(Entity, &Grapple)>,
@@ -253,7 +253,7 @@ pub(super) fn fights(
                 Some(if ti.1.is_some() { "boarding_party" } else { "landing_party" })
             } else if Some(t) == me {
                 Some("repell_boarders")
-            } else if ti.1.is_some_and(|s| table.with_human(s.side)) {
+            } else if ti.1.is_some_and(|s| table.friendly(s.side)) {
                 Some("own_ship_boarded")
             } else {
                 None
