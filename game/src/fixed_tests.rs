@@ -401,6 +401,36 @@ fn single_player_rules_run_once_per_frame_after_the_last_tick_and_while_paused()
     assert_eq!(take(&mut app), ["rules"], "paused: no tick, rules still run");
 }
 
+/// docs/re/tick.md: in a match (more than one human) the rules run inside the tick instead, once per tick in `BattleSet::Rules` (before
+/// the mission tick and movement): five times at 5x, and not while no tick runs. One human keeps the frame's single evaluation.
+#[test]
+fn in_a_match_the_rules_run_inside_every_tick() {
+    #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    struct On;
+    let mut app = clock();
+    app.init_resource::<Order>()
+        .add_systems(FixedUpdate, (|mut o: ResMut<Order>| o.0.push("tick")).in_set(BattleSet::Rules).before(On))
+        .add_systems(FixedUpdate, (|mut o: ResMut<Order>| o.0.push("move")).in_set(BattleSet::Simulate));
+    crate::battle::schedule_rules(&mut app, |mut o: ResMut<Order>| o.0.push("rules"), On);
+    let take = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Order>().0);
+    let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
+    let mut players = crate::commands::Players::default();
+    players.list.insert(crate::commands::PlayerId(0), human("Reds", Side::Player));
+    app.insert_resource(players.clone());
+    frame(&mut app, 66);
+    assert_eq!(take(&mut app), ["tick", "move", "tick", "move", "rules"], "one human: once per frame, after the ticks");
+    players.list.insert(crate::commands::PlayerId(1), human("Blues", Side(1)));
+    app.insert_resource(players);
+    frame(&mut app, 66);
+    assert_eq!(take(&mut app), ["tick", "rules", "move", "tick", "rules", "move"], "a match: inside each tick, before movement");
+    set_time_scale(&mut app.world_mut().resource_mut::<Time<Virtual>>(), 5.0);
+    frame(&mut app, 33);
+    assert_eq!(take(&mut app).iter().filter(|s| **s == "rules").count(), 5, "5x: five ticks, five evaluations");
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    frame(&mut app, 100);
+    assert!(take(&mut app).is_empty(), "no tick, no rules");
+}
+
 /// docs/re/tick.md step 8: a decision (here a captain choosing a heading) is made after movement and collision, so it does not turn the
 /// ship in the tick it is made, only in the next tick's integration.
 #[test]

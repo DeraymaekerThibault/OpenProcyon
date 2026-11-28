@@ -118,7 +118,8 @@ fn hit_and_fire_events_reach_a_skirmish_script() {
 fn a_skirmish_scripts_clock_stops_under_the_esc_menu() {
     let (mut app, ..) = skirmish_rules_app(serde_json::json!({"rules": []}));
     app.world_mut().get_resource_mut::<Schedules>().unwrap().remove(Update);
-    app.add_systems(Update, super::rule_update());
+    app.insert_resource(State::new(crate::menu::Screen::Battle));
+    super::rules_on(&mut app);
     let clock = |app: &mut App| {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(500));
         app.update();

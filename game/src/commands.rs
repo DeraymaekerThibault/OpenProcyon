@@ -92,6 +92,16 @@ impl Players {
     pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
         self.list.values().any(|p| p.human && &p.owner == owner)
     }
+    /// A match: more than one human player (#369 phase 3). PROVISIONAL: until phase 4 has a network flag this is the only kind of match
+    /// (there is no hot seat), so it is also what "networked" means for the difficulty factor.
+    pub fn is_match(&self) -> bool {
+        self.list.values().filter(|p| p.human).count() > 1
+    }
+}
+
+/// Run condition: the battle is a match (`Players::is_match`).
+pub fn in_match(players: Option<Res<Players>>) -> bool {
+    players.is_some_and(|p| p.is_match())
 }
 
 /// `--as-player N`: the lobby slot this machine plays (#369 decision 4; a developer and test flag until phase 4).
