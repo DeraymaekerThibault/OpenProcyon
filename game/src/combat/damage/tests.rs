@@ -129,11 +129,12 @@ mod fire_tests {
 
     #[test]
     fn a_fire_on_the_humans_ship_takes_the_difficulty_factor_and_whole_hit_points() {
-        assert_eq!(fire_damage(1.0, true, 1), 0.0, "measured on the original: a 1.0 fire takes nothing on Normal");
-        assert_eq!([0, 1, 2].map(|d| fire_damage(8.0, true, d)), [2.0, 4.0, 8.0]);
-        assert_eq!(fire_damage(5.0, true, 1), 2.0, "half to even");
-        assert_eq!(fire_damage(8.0, false, 1), 8.0, "other ships: not scaled");
-        assert_eq!(fire_damage(0.5, false, 1), 0.0, "whole hit points");
+        let inc = |d| crate::combat::difficulty::factor(d, false, false, true, false);
+        assert_eq!(fire_damage(1.0, inc(1)), 0.0, "measured on the original: a 1.0 fire takes nothing on Normal");
+        assert_eq!([0, 1, 2].map(|d| fire_damage(8.0, inc(d))), [2.0, 4.0, 8.0]);
+        assert_eq!(fire_damage(5.0, inc(1)), 2.0, "half to even");
+        assert_eq!(fire_damage(8.0, 1.0), 8.0, "other ships: not scaled");
+        assert_eq!(fire_damage(0.5, 1.0), 0.0, "whole hit points");
     }
 
     /// A fire whose section is gone stops on the 6 s tick that finds it, is cut loose on the next and deleted on the one after.
@@ -144,7 +145,8 @@ mod fire_tests {
         let class = &lib.classes[lib.index("Ship_Navy_Cutter")];
         let lost = |human: bool, p: f32| {
             let mut hp = Health::new(class);
-            fraction_hit(class, &mut hp, p, human, 0.0, crate::scenario::Difficulty::default().0);
+            let scale = crate::combat::difficulty::factor(crate::scenario::Difficulty::default().0, false, false, human, false);
+            fraction_hit(class, &mut hp, p, 0.0, scale);
             (class.sections.iter().map(|s| s.hp).sum::<f32>() - hp.sections.iter().sum::<f32>(), hp.core)
         };
         let (enemy, core) = lost(false, 0.5);

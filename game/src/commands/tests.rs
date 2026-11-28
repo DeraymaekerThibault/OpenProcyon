@@ -424,6 +424,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::PanicFire { ship: me },
         Kind::Lob { ship: me, shot: Some((3, Vec3::new(5.0, 0.0, -7.0))) },
         Kind::Lob { ship: me, shot: None },
+        Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
         let saved = Saved::save(app.world(), &kind).unwrap();
@@ -461,7 +462,7 @@ fn the_recorded_arguments_are_the_ones_that_decide_the_battle() {
     let args: Vec<String> =
         ["game", "--lobby", "map=x", "--speed", "16", "--script", "commands", "--fixed-step", "--seed", "3", "--replay", "f.jsonl"].iter().map(|s| s.to_string()).collect();
     assert_eq!(scenario_args(&args), ["--lobby", "map=x", "--seed", "3"]);
-    let header = Header { format: FORMAT, version: "x".into(), seed: 3, args: scenario_args(&args), mods: vec![], from_menu: false, skirmish: None };
+    let header = Header { format: FORMAT, version: "x".into(), seed: 3, args: scenario_args(&args), mods: vec![], from_menu: false, skirmish: None, difficulty: None };
     assert_eq!(mismatch(&header, &args, 3, &[]), None);
     assert!(mismatch(&header, &args, 4, &[]).unwrap().contains("--seed 3"));
     assert!(mismatch(&header, &["game".to_string(), "--map".to_string(), "y".to_string()], 3, &[]).is_some());
@@ -476,14 +477,14 @@ fn the_recorded_arguments_are_the_ones_that_decide_the_battle() {
 fn a_lobby_battle_keeps_its_setup_and_replays_without_arguments() {
     let setup = crate::menu::SkirmishSetup::parse(r#"{"map":"m","points":300,"limit":5,"slots":[{"kind":"human","race":"navy","team":0,"flag":0}]}"#).unwrap();
     let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let header = Header::new(0, &a(&["game", "--lobby", "map=m;slots=human,computer", "--speed", "4"]), Some(setup.clone()));
+    let header = Header::new(0, &a(&["game", "--lobby", "map=m;slots=human,computer", "--speed", "4"]), Some(setup.clone()), None);
     assert_eq!((header.format, header.args.as_slice(), header.from_menu), (2, [].as_slice(), false));
     assert_eq!(mismatch(&header, &a(&["game", "--replay", "f"]), 0, &mod_names()), None);
     assert!(mismatch(&header, &a(&["game", "--replay", "f", "--lobby", "map=m"]), 0, &mod_names()).unwrap().contains("leave out --lobby"));
-    let menu = Header::new(0, &a(&["game"]), Some(setup.clone()));
+    let menu = Header::new(0, &a(&["game"]), Some(setup.clone()), None);
     assert!(!menu.from_menu, "a skirmish set up by hand in the menus replays");
-    assert!(Header::new(0, &a(&["game"]), None).from_menu, "a campaign mission from the menus is still refused");
-    assert_eq!(Header::new(0, &a(&["game", "--map", "x"]), None).args, ["--map", "x"]);
+    assert!(Header::new(0, &a(&["game"]), None, None).from_menu, "a campaign mission from the menus is still refused");
+    assert_eq!(Header::new(0, &a(&["game", "--map", "x"]), None, None).args, ["--map", "x"]);
     // The header line round-trips, and `recorded_setup` finds the setup for the launch.
     let path = std::env::temp_dir().join(format!("openprocyon-commands-setup-{}.jsonl", std::process::id()));
     std::fs::write(&path, format!("{}\n{{\"frames\":[]}}\n", serde_json::to_string(&header).unwrap())).unwrap();
@@ -573,7 +574,7 @@ fn a_recorded_session_replays_tick_for_tick_on_another_frame_rate() {
     let (me, _, enemy) = fleet(&mut app);
     let file = std::fs::File::create(&path).unwrap();
     let mut rec = Recorder { out: std::io::BufWriter::new(file), pending: None, frames: vec![], warned: false };
-    let header = Header { format: FORMAT, version: "test".into(), seed: 1, args: vec![], mods: vec![], from_menu: false, skirmish: None };
+    let header = Header { format: FORMAT, version: "test".into(), seed: 1, args: vec![], mods: vec![], from_menu: false, skirmish: None, difficulty: None };
     serde_json::to_writer(&mut rec.out, &header).unwrap();
     rec.out.write_all(b"\n").unwrap();
     app.insert_resource(rec);
@@ -815,4 +816,20 @@ fn a_human_players_ships_are_human_on_any_team_and_an_allied_computers_are_not()
     assert!(is_human_ship(Side::Player, None, Some(&players), Some(&fleets)), "a ship of no fleet on the player's side, as before");
     assert!(!is_human_ship(Side(3), Some(&ship("Rival")), None, Some(&fleets)), "no table: only the local fleet");
     assert!(is_human_ship(Side::Player, Some(&ship("Hero")), None, Some(&fleets)));
+}
+
+/// The difficulty is battle setup (#692): the header records it, a replay plays at the recorded level whatever the local option, and
+/// an older recording without it still reads (the local option then).
+#[test]
+fn a_recording_keeps_its_difficulty_and_a_replay_plays_at_it() {
+    let header = Header::new(1, &[], None, Some(0));
+    let line = serde_json::to_string(&header).unwrap();
+    assert!(line.contains("\"difficulty\":0"), "{line}");
+    assert_eq!(serde_json::from_str::<Header>(&line).unwrap().difficulty, Some(0));
+    let old = line.replace(",\"difficulty\":0", "");
+    assert_eq!(serde_json::from_str::<Header>(&old).unwrap().difficulty, None, "an older recording still reads");
+    let mut world = World::new();
+    assert_eq!(crate::scenario::Difficulty::of(&world).0, crate::menu::difficulty(), "no replay: the local option");
+    world.insert_resource(RecordedLevel(if crate::menu::difficulty() == 0 { 2 } else { 0 }));
+    assert_eq!(crate::scenario::Difficulty::of(&world).0, world.resource::<RecordedLevel>().0, "a replay: the recorded level");
 }

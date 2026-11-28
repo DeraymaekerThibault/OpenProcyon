@@ -84,6 +84,10 @@ impl Players {
         let list = [(PlayerId(0), Player { owner, side: crate::Side::Player, human: true })].into();
         world.insert_resource(Players { list, local: PlayerId(0) });
     }
+    /// The side of the player this machine plays (`Side::Player` when it is not in the table).
+    pub fn local_side(&self) -> crate::Side {
+        self.list.get(&self.local).map_or(crate::Side::Player, |p| p.side)
+    }
     /// Whether a person plays the fleet `owner` (#369 D: "a human player" is per owner, not per side).
     pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
         self.list.values().any(|p| p.human && &p.owner == owner)
@@ -180,6 +184,8 @@ pub enum Kind {
     /// The command ship's indirect shot: `Some((bank, point))` is the ground point a click gave the armed bank; `None` drops a shot
     /// not fired yet (a click on a gun-bank icon). Which bank is armed is the player's own input state, not an order.
     Lob { ship: Entity, shot: Option<(usize, Vec3)> },
+    /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
+    Alliance { with: PlayerId },
 }
 
 impl Kind {
@@ -203,7 +209,7 @@ impl Kind {
             | Kind::Promote { ship }
             | Kind::PanicFire { ship }
             | Kind::Lob { ship, .. } => Some(ship),
-            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire => None,
+            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
 }
@@ -277,6 +283,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         Kind::Promote { ship } => {
             crate::ship::promote(world, player, ship, false);
         }
+        Kind::Alliance { with } => crate::alliance::apply_alliance(world, player, with),
         Kind::PanicFire { ship } => {
             if direct(world, ship, player)
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
@@ -748,6 +755,10 @@ pub enum Saved {
         ship: NetId,
         shot: Option<(usize, [f32; 3])>,
     },
+    /// The other player, by lobby slot.
+    Alliance {
+        with: PlayerId,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -772,11 +783,19 @@ struct Header {
     /// The skirmish lobby's setup at Launch (format 2). The arguments then leave out `--lobby`: the setup replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skirmish: Option<crate::menu::SkirmishSetup>,
+    /// The battle's difficulty (0 Easy, 1 Normal, 2 Hard): battle setup, not this machine's option, so a replay plays the recorded
+    /// level (#692). Older recordings have none; a replay of one uses the local option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    difficulty: Option<u8>,
 }
+
+/// The difficulty a `--replay` recording was played at: the battle takes it instead of the local option (`scenario::reset_sim`).
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordedLevel(pub u8);
 
 impl Header {
     /// This run's header once its battle has loaded; `skirmish` is what the lobby launched, if the lobby launched it.
-    fn new(seed: u64, args: &[String], skirmish: Option<crate::menu::SkirmishSetup>) -> Self {
+    fn new(seed: u64, args: &[String], skirmish: Option<crate::menu::SkirmishSetup>, difficulty: Option<u8>) -> Self {
         let mut args = scenario_args(args);
         if skirmish.is_some()
             && let Some(i) = args.iter().position(|a| a == "--lobby")
@@ -784,7 +803,7 @@ impl Header {
             args.drain(i..(i + 2).min(args.len()));
         }
         let from_menu = skirmish.is_none() && !sets_up_battle(&args);
-        Header { format: FORMAT, version: env!("CARGO_PKG_VERSION").into(), seed, args, mods: mod_names(), from_menu, skirmish }
+        Header { format: FORMAT, version: env!("CARGO_PKG_VERSION").into(), seed, args, mods: mod_names(), from_menu, skirmish, difficulty }
     }
 }
 
@@ -862,6 +881,7 @@ impl Saved {
             Kind::Promote { ship } => Saved::Promote { ship: id(ship)? },
             Kind::PanicFire { ship } => Saved::PanicFire { ship: id(ship)? },
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
+            Kind::Alliance { with } => Saved::Alliance { with },
         })
     }
     /// The command for this world; None when an object it names is gone.
@@ -894,6 +914,7 @@ impl Saved {
             Saved::Promote { ship } => Kind::Promote { ship: ship.find(world)? },
             Saved::PanicFire { ship } => Kind::PanicFire { ship: ship.find(world)? },
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
+            Saved::Alliance { with } => Kind::Alliance { with },
         })
     }
 }
@@ -981,7 +1002,7 @@ fn write_header(world: &mut World) {
         (Some(sk), Some(lib)) if sk.map.is_some() => crate::menu::SkirmishSetup::capture(sk, lib),
         _ => None,
     };
-    let header = Header::new(seed, &args, skirmish);
+    let header = Header::new(seed, &args, skirmish, world.get_resource::<crate::scenario::Difficulty>().map(|d| d.0));
     if header.from_menu {
         warn!("PROCYON_COMMANDS: this battle was set up in the menus without a skirmish setup (a campaign mission): --replay will refuse it");
     }
@@ -1191,6 +1212,12 @@ pub fn plugin(app: &mut App) {
         }
         if unrecorded > 0 {
             warn!("--replay: the recording has {unrecorded} command(s) it could not name; the battle differs from the first of them");
+        }
+        match header.difficulty {
+            Some(level) => {
+                app.insert_resource(RecordedLevel(level));
+            }
+            None => warn!("--replay: the recording does not say its difficulty; this run plays at the local option"),
         }
         let mut replay = replay;
         replay.live = as_player();

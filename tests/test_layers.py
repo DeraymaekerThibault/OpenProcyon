@@ -41,23 +41,20 @@ def code_without_tests(path: Path) -> str:
 
 # Simulation modules (#369 phase 2): what they decide is the same on every machine of a lock-step match, so they never read the
 # local player's view state: the view's ship marker (`PlayerShip`), the local fleet and selection (`Fleets.local`/`selected`) or the
-# old global target (`combat::Target`). A human's ship is `commands::Commander`, a human player is `commands::Players`.
+# old global target (`combat::Target`), or the alliance table seen from the local player's side (`alliance::Viewer`, phase 3 A).
+# A human's ship is `commands::Commander`, a human player is `commands::Players`.
 SIMULATION = (
     "ship.rs", "ship/", "combat/", "collision.rs", "collision/", "docking.rs", "boarding.rs", "boarding/",
     "scenario/outcome.rs", "rules/", "cloak.rs", "dragons.rs", "lifeboats.rs", "blackhole.rs", "nebula.rs", "victory.rs",
     "environment.rs", "crew_arms.rs", "crew_arms/", "alliance.rs", "commands.rs",
 )  # fmt: skip
 VIEW_STATE = re.compile(
-    r"\bPlayerShip\b|\bcombat::Target\b|\bfleets\b[^;\n]{0,40}?\.(?:local|selected)\b"
+    r"\bPlayerShip\b|\bcombat::Target\b|\bfleets\b[^;\n]{0,40}?\.(?:local|selected)\b|\bViewer\b"
 )
 # The functions in those modules that may: the local player's input, the view's own systems, dev and smoke hooks acting as the
 # local player, the marker's own bookkeeping, and the no-table fallbacks of unit-test worlds. (file, function): why.
 VIEW_STATE_OK = {
     ("alliance.rs", "update"): "the alliance roster panel's rows (view)",
-    (
-        "alliance.rs",
-        "click",
-    ): "the roster panel's clicks; alliance changes are not commands yet (phase 3)",
     ("boarding.rs", "dev_board"): "dev hook --script board",
     (
         "boarding.rs",
@@ -74,6 +71,19 @@ VIEW_STATE_OK = {
     ): "the local ship's 'grappled' line (cosmetic generator)",
     ("boarding/grapple.rs", "cancel_grapple_order"): "the local player's Backspace",
     ("cloak.rs", "cloak_smoke"): "smoke hook",
+    ("cloak.rs", "fade"): "the hull's fade for the local player's side (view)",
+    (
+        "combat/gunnery.rs",
+        "fire",
+    ): "the shell's friendly/enemy look (presentation only)",
+    (
+        "combat/gunnery.rs",
+        "base_fire",
+    ): "the shell's friendly/enemy look (presentation only)",
+    ("docking.rs", "markers"): "the dock points' marker effect (view)",
+    ("docking.rs", "Dockees"): "click picking of the local player's dock (input)",
+    ("docking.rs", "hostile_base"): "click picking of the local player's dock (input)",
+    ("docking.rs", "viewer"): "click picking of the local player's dock (input)",
     ("combat/asteroid.rs", "asteroid_demo"): "dev hook",
     ("combat/mod.rs", "draw"): "the view's target marker",
     ("commands.rs", "commander_set"): "the marker follows the local Commander",
@@ -96,8 +106,9 @@ def view_state_reads(path: Path):
     code = code_without_tests(path)
     code = re.sub(r"^\s*use [^;]*;", "", code, flags=re.MULTILINE)
     code = re.sub(r"pub struct PlayerShip;", "", code)
+    code = re.sub(r"pub struct Viewer\b|\bimpl\b[^{\n]*\bViewer\b", "", code)
     for m in VIEW_STATE.finditer(code):
-        fns = re.findall(r"\bfn (\w+)", code[: m.start()])
+        fns = re.findall(r"\b(?:fn|struct) (\w+)", code[: m.start()])
         yield (fns[-1] if fns else "-"), m[0]
 
 

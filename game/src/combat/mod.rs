@@ -11,6 +11,7 @@ use crate::{Ship, Side, assets_dir};
 mod asteroid;
 pub mod beam;
 mod damage;
+pub mod difficulty;
 pub mod gunnery;
 mod hit_test;
 pub mod lob;
@@ -22,6 +23,7 @@ mod tests;
 
 pub use asteroid::*;
 pub use damage::*;
+pub use difficulty::DamageScale;
 pub use gunnery::*;
 pub use hit_test::*;
 pub use lob::{Detonate, Shoot, Strike};

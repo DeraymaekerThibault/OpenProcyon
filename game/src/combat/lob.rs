@@ -10,7 +10,8 @@ pub struct Detonate {
     pub bullet: String,
     pub at: Vec3,
     pub shooter: Option<Entity>,
-    /// The shooter's side and whether it is a base, for the difficulty factor (`side_damage_scale`); None for scripted blasts.
+    /// The shooter's side and whether it is a base, for the difficulty factor (`combat::difficulty`, by `shooter`'s owner); None for
+    /// scripted blasts.
     pub owner: Option<(Side, bool)>,
 }
 
@@ -166,7 +167,7 @@ pub fn blasts(
     lib: Res<Library>,
     fxl: Res<FxLib>,
     mut rng: ResMut<SimRng>,
-    (difficulty, table): (Res<crate::scenario::Difficulty>, crate::alliance::Hostility),
+    difficulty: super::DamageScale,
     (mut hits, mut destroyed, mut splashes): (MessageWriter<Hit>, MessageWriter<Destroyed>, MessageWriter<super::Splashed>),
     q: Query<(Entity, &mut Blast, &Transform), (Without<Ship>, Without<Shell>, Without<crate::Joining>)>,
     mut ships: Query<(Entity, &Transform, &Ship, &mut Health, Option<&crate::campaign::MissionShip>), Without<crate::lifeboats::Lifeboat>>,
@@ -190,12 +191,15 @@ pub fn blasts(
             continue;
         };
         let by = b.shooter.unwrap_or(e);
-        for (se, stf, ship, mut hp, ms) in &mut ships {
+        // Every struck section rolls on the battle generator, so the blast walks ships, bases, rocks and shells in creation order
+        // (#369 section 3), not query order, which moves whenever any system adds or removes a component of one of them.
+        for (se, stf, ship, mut hp, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
             if hp.destroyed {
                 continue;
             }
             let class = &lib.classes[ship.class];
-            let scale = b.owner.map_or(1.0, |(side, base)| side_damage_scale(table.with_human(side), table.with_human(ship.side), difficulty.0, base));
+            let scale =
+                b.owner.map_or_else(|| difficulty.of(None, Some((se, ship.side)), false), |(side, base)| difficulty.of(b.shooter.map(|s| (s, side)), Some((se, ship.side)), base));
             let mut struck = false;
             for k in 0..class.sections.len() {
                 let sec = &class.sections[k];
@@ -210,7 +214,7 @@ pub fn blasts(
                 splashes.write(super::Splashed(se));
             }
         }
-        for (be, btf, ab, mut hp) in &mut bases {
+        for (be, btf, ab, mut hp) in crate::scenario::in_spawn_order(&spawn_order, bases.iter_mut(), |x| x.0) {
             if hp.destroyed {
                 continue;
             }
@@ -228,14 +232,14 @@ pub fn blasts(
                 hits.write(Hit { shooter: by, victim: be });
             }
         }
-        for (re, rtf, mut rock) in &mut rocks {
+        for (re, rtf, mut rock) in crate::scenario::in_spawn_order(&spawn_order, rocks.iter_mut(), |x| x.0) {
             let Some(f) = passed(rtf.translation).filter(|_| rock.hp > 0.0) else { continue };
             let [lo, hi, ..] = bd.damage["Stone"];
             if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, re) {
                 destroyed.write(d);
             }
         }
-        for (pe, mut shell, ptf) in &mut shells {
+        for (pe, mut shell, ptf) in crate::scenario::in_spawn_order(&spawn_order, shells.iter_mut(), |x| x.0) {
             if matches!(shell.payload, Payload::Blast { .. }) {
                 continue;
             }
@@ -276,7 +280,7 @@ pub struct Strike {
 pub fn strikes(
     lib: Res<Library>,
     mut rng: ResMut<SimRng>,
-    (difficulty, table): (Res<crate::scenario::Difficulty>, crate::alliance::Hostility),
+    difficulty: super::DamageScale,
     mut msgs: MessageReader<Strike>,
     mut ships: Query<(&Ship, &mut Health, Option<&crate::campaign::MissionShip>)>,
 ) {
@@ -291,15 +295,10 @@ pub fn strikes(
         let key = material_key(&section.material);
         let Some(damage) = m.damage.get(key) else { continue };
         // The hit carries no attacker, so only the human's own ships take the difficulty factor (as fires do).
-        let f = super::shells::side_damage_scale(false, table.with_human(ship.side), difficulty.0, false);
+        let f = difficulty.of(None, Some((m.victim, ship.side)), false);
         let damage = [damage[0] * f, damage[1] * f, damage[2], damage[3], damage[4]];
         apply_ship_hit(class, &mut hp, k, damage, ms.map_or(0.0, |m| m.invuln), false, &mut rng);
     }
-}
-
-/// Difficulty factor of a ram by ownership: the struck ship's owner is the human (incoming factor), else the rammer's is (outgoing).
-fn ram_scale(victim_human: bool, rammer_human: bool, difficulty: u8) -> f32 {
-    super::shells::side_damage_scale(rammer_human, victim_human, difficulty, false)
 }
 
 /// Contact damage (collision.rs `Ram`): one hit on the victim's section nearest the contact,
@@ -318,16 +317,18 @@ pub fn ram_damage(
     mut sfx: MessageWriter<crate::audio::Sfx>,
     mut last: ResMut<super::LastDamager>,
 ) {
-    let human = |s: &Ship, m: Option<&crate::ship::FleetMember>| crate::ship::is_human_ship(s.side, m, players.as_deref(), fleets.as_deref());
+    let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
+    let human = |s: &Ship, ms: Option<&crate::campaign::MissionShip>, m: Option<&crate::ship::FleetMember>| factors.human(ms.map(|x| &x.owner), m, s.side);
     let mut sounded: Vec<(Entity, Entity, &'static str)> = vec![];
     for r in msgs.read() {
-        let rammer = ships.get(r.b).ok().map(|(s, _, _, _, m)| human(s, m));
+        let rammer = ships.get(r.b).ok().map(|(s, _, _, ms, m)| human(s, ms, m));
         let Ok((ship, tf, mut hp, ms, member)) = ships.get_mut(r.a) else { continue };
         if hp.destroyed {
             continue;
         }
         let class = &lib.classes[ship.class];
-        let scale = ram_scale(human(ship, member), rammer.unwrap_or(false), difficulty.0);
+        // A rock's touch has no owner: it rams like a computer ship.
+        let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, ms, member), false);
         let Some(k) = crate::collision::nearest_section(class, tf, r.at).filter(|k| *k < hp.sections.len()) else { continue };
         let d = r.damage * scale;
         apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
