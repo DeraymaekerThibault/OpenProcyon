@@ -147,6 +147,9 @@ struct GunSlot {
     bank: usize,
     icon: bool,
 }
+/// Not retail: the weapon panel's "auto fire off" line, shown while the command ship's auto fire is off (#703).
+#[derive(Component)]
+struct AutoFireLabel;
 
 /// Sprites that change at runtime, and the scale the HUD was built at.
 #[derive(Resource)]
@@ -491,6 +494,17 @@ fn weapon_panel(commands: &mut Commands, c: &Ctx, root: Entity, class: &combat::
             commands.spawn((Fill { gauge: Gauge::Recharge(*bank), art: fill.clone(), top: at.y }, c.put(&fill, at.x, at.y), ChildOf(weapon), pass));
         }
     }
+    // Not retail: the auto fire toggle (A by default) has no retail art; a line under the panel says when it is off.
+    commands.spawn((
+        AutoFireLabel,
+        Text::new("AUTO FIRE OFF"),
+        TextFont { font_size: FontSize::Px(11.0 * s), ..default() },
+        TextColor(Color::srgb(1.0, 0.85, 0.35)),
+        Node { position_type: PositionType::Absolute, left: px(4.0, s), top: px(258.0, s), ..default() },
+        Visibility::Hidden,
+        ChildOf(weapon),
+        pass,
+    ));
 }
 
 /// One bar part plus whatever sits on it: the ship icon and docking icon on the ship frame, a fill on each status gauge.
@@ -644,34 +658,56 @@ fn clip(node: &mut Mut<Node>, img: &mut Mut<ImageNode>, art: &Sprite, top: f32, 
     }
 }
 
+/// The weapon panel follows the command ship's banks: per bank the status frame (in range, recharging, destroyed, out of range) and
+/// the icon, dimmed while the bank reloads. PROVISIONAL (#703; hud.hdt has no hover or pressed art for the bank icons, so this is not
+/// the original's look): the frame lights up under the pointer, the icon darkens while pressed, the frame is yellow while a lob bank
+/// is armed and pulses yellow while a clicked bank's volley waits for its guns.
+#[allow(deprecated)] // Interaction, see pointer.rs
 fn update_guns(
     frames: Option<Res<Frames>>,
     lib: Res<Library>,
     armed: Res<combat::ArmedBank>,
-    player: Single<(&Ship, &Health, &GunStates), With<PlayerShip>>,
-    mut q: Query<(&GunSlot, &mut ImageNode, &mut Node)>,
+    time: Res<Time<Real>>,
+    player: Single<(&Ship, &Health, &GunStates, Option<&combat::ManualFire>), With<PlayerShip>>,
+    mut q: Query<(&GunSlot, Option<&Interaction>, &mut ImageNode, &mut Node)>,
+    mut label: Query<&mut Visibility, With<AutoFireLabel>>,
 ) {
     let Some(frames) = frames else { return };
-    let (ship, health, guns) = *player;
+    let (ship, health, guns, fire) = *player;
     let class = &lib.classes[ship.class];
-    for (slot, mut img, mut node) in &mut q {
+    for mut shown in &mut label {
+        shown.set_if_neq(if fire.is_some_and(|f| f.hold) { Visibility::Inherited } else { Visibility::Hidden });
+    }
+    // The pointer on a bank's icon (the frame is a node of its own).
+    let pointed: Vec<(usize, Pointer)> = q.iter().filter_map(|(slot, i, ..)| Some((slot.bank, crate::pointer::of(i?)))).collect();
+    let volley = fire.and_then(|f| f.bank);
+    let pulse = 0.5 + 0.5 * (time.elapsed_secs() * std::f32::consts::TAU * 2.0).sin();
+    for (slot, _, mut img, mut node) in &mut q {
         let st = combat::bank_state(guns, class, health, slot.bank);
         let armed = armed.0 == Some(slot.bank);
+        let pointer = pointed.iter().find(|p| p.0 == slot.bank).map_or(Pointer::Off, |p| p.1);
         if slot.icon {
             let Some(first) = class.mounts.iter().position(|m| m.bank == slot.bank) else { continue };
             if let Some(art) = frames.icons.get(&combat::gun_icon(guns.gun(first))) {
                 art.show(&mut img, &mut node, frames.s);
             }
             // Dimmed while the bank reloads (the bar beside it shows how far along it is).
-            let tint = match st {
-                combat::BankState::Destroyed => Color::srgba(1.0, 1.0, 1.0, 0.25),
-                combat::BankState::Recharging => Color::srgb(0.55, 0.55, 0.55),
+            let tint = match (st, pointer) {
+                (combat::BankState::Destroyed, _) => Color::srgba(1.0, 1.0, 1.0, 0.25),
+                (_, Pointer::Down) => Color::srgb(0.7, 0.7, 0.7),
+                (combat::BankState::Recharging, _) => Color::srgb(0.55, 0.55, 0.55),
                 _ => Color::WHITE,
             };
             img.map_unchanged(|i| &mut i.color).set_if_neq(tint);
         } else if let Some(art) = frames.gun.get(st.index()) {
             art.show(&mut img, &mut node, frames.s);
-            img.map_unchanged(|i| &mut i.color).set_if_neq(if armed { Color::srgb(1.0, 0.9, 0.3) } else { Color::WHITE });
+            let frame = match (armed, volley == Some(slot.bank), pointer) {
+                (true, ..) => Color::srgb(1.0, 0.9, 0.3),
+                (false, true, _) => Color::srgb(1.0, 0.9 + 0.1 * pulse, 0.3 + 0.7 * pulse),
+                (false, false, Pointer::Over | Pointer::Down) => Color::srgb(1.0, 1.0, 0.7),
+                _ => Color::WHITE,
+            };
+            img.map_unchanged(|i| &mut i.color).set_if_neq(frame);
         }
     }
 }

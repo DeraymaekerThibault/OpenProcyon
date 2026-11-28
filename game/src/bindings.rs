@@ -115,6 +115,8 @@ pub enum Act {
     ZoomOut,
     ChangePrimary,
     AttackOnly,
+    /// Not retail: the command ship's auto fire on and off (#703; `combat::ManualFire::hold`).
+    AutoFire,
     /// Not retail: opens the developer console (`rules/console.rs`). F12 always opens it too.
     Console,
 }
@@ -147,6 +149,7 @@ fn table() -> Vec<(Act, String, KeyCode)> {
         (Act::ZoomOut, "Zoom Camera Out".into(), ArrowDown),
         (Act::ChangePrimary, "Change Primary Ship".into(), KeyP),
         (Act::AttackOnly, "Attack Only Mode".into(), AltLeft),
+        (Act::AutoFire, "Auto Fire On / Off".into(), KeyA),
         (Act::Console, "Open Developer Console".into(), Backquote),
     ]);
     t
@@ -226,7 +229,7 @@ mod tests {
     #[test]
     fn defaults_are_unique_and_named() {
         let b = Bindings::default();
-        assert_eq!(b.rows.len(), 30);
+        assert_eq!(b.rows.len(), 31);
         for r in &b.rows {
             assert!(bindable(r.2), "{}", r.1);
             assert_eq!(b.rows.iter().filter(|o| o.2 == r.2).count(), 1, "{}", r.1);

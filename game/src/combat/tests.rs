@@ -1650,8 +1650,8 @@ fn a_sunk_ship_is_removed_at_the_start_of_the_tick_after_its_breakup() {
     assert!(app.world().get_entity(e).is_err(), "gone at the start of the next tick");
 }
 
-/// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
-fn comet_lancer_burst(panic: bool) -> usize {
+/// The player's Comet (Navy Torpedo) and a Pirate Sloop 60 units off its bow, with the gunnery systems; and the Comet's lancer bank.
+fn comet_and_sloop() -> (App, Entity, Entity, usize) {
     let mut app = asset_app();
     app.add_message::<Sfx>()
         .add_message::<Fired>()
@@ -1683,6 +1683,13 @@ fn comet_lancer_burst(panic: bool) -> usize {
     let me = spawn(&mut app, "Ship_Navy_Torpedo", Side::Player, Vec3::ZERO);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let enemy = spawn(&mut app, "Ship_Pirate_Sloop", Side::Enemy, Vec3::new(10.0, 0.0, -60.0));
+    let lancer = lib.classes[lib.index("Ship_Navy_Torpedo")].mounts.iter().find(|m| m.gun.contains("Lancer")).expect("the Comet's lancer").bank;
+    (app, me, enemy, lancer)
+}
+
+/// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
+fn comet_lancer_burst(panic: bool) -> usize {
+    let (mut app, me, enemy, _) = comet_and_sloop();
     order_target(app.world_mut(), (!panic).then_some(enemy), None, ManualFire { panic, ..default() });
     let (mut bolts, mut first) = (std::collections::HashSet::new(), None);
     // The first burst (0.75 s from first to last bolt), not the next (3.5 s reload).
@@ -1705,6 +1712,31 @@ fn comet_lancer_burst(panic: bool) -> usize {
 fn a_lancer_burst_is_whole_when_clicked_and_in_panic_fire() {
     assert_eq!(comet_lancer_burst(false), 4, "clicked enemy");
     assert_eq!(comet_lancer_burst(true), 4, "panic fire");
+}
+
+/// Lancer bolts the player's Comet launches in 6 s at a clicked Sloop, under the manual fire orders `fire` gives for its lancer bank.
+fn comet_bolts_in_six_seconds(fire: impl Fn(usize) -> ManualFire) -> usize {
+    let (mut app, me, enemy, lancer) = comet_and_sloop();
+    order_target(app.world_mut(), Some(enemy), None, fire(lancer));
+    let mut bolts = std::collections::HashSet::new();
+    for _ in 0..300 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.02));
+        app.update();
+        bolts.extend(app.world_mut().query::<(Entity, &Shell)>().iter(app.world()).filter(|(_, s)| s.shooter == me && s.bullet.contains("Lancer")).map(|(e, _)| e));
+    }
+    bolts.len()
+}
+
+/// A click on a bank's icon fires that bank once (the manual: "a bank icon fires only that bank"); with auto fire on the guns fire
+/// at the clicked enemy on every reload, with it off (not retail, #703) only on such a click.
+#[test]
+#[ignore = "needs imported assets"]
+fn with_auto_fire_off_a_bank_click_fires_that_bank_once() {
+    let on = comet_bolts_in_six_seconds(|_| ManualFire::default());
+    assert!(on > 4, "auto fire: a burst every reload ({on} bolts)");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { hold: true, ..default() }), 0, "auto fire off: nothing without a click");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { hold: true, bank: Some(bank), ..default() }), 4, "one click: one whole burst");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { hold: true, bank: Some(bank + 100), ..default() }), 0, "another bank's click");
 }
 
 #[test]

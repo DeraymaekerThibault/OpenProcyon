@@ -21,7 +21,7 @@
 //!
 //! Routed so far: engine orders, target picks, move, course and cancel orders, the right-click menu's Stop, Hold, Cloak, Dock,
 //! Tow, Board and Grapple, Backspace's dock and grapple cancels, the Fleet Commands (formations, attack, cease fire), P,
-//! panic fire and indirect (lob) shots. The other orders still change the battle directly and are not in a recording yet
+//! panic fire, indirect (lob) shots, a gun-bank click's single volley and auto fire. The other orders still change the battle directly and are not in a recording yet
 //! (later PRs, one group each). PROVISIONAL: the file format (version 2; version 1, without the skirmish setup, still reads).
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -180,6 +180,10 @@ pub enum Kind {
     /// The command ship's indirect shot: `Some((bank, point))` is the ground point a click gave the armed bank; `None` drops a shot
     /// not fired yet (a click on a gun-bank icon). Which bank is armed is the player's own input state, not an order.
     Lob { ship: Entity, shot: Option<(usize, Vec3)> },
+    /// A click on a direct-fire bank's icon: that bank of the command ship fires once at its target (`combat::ManualFire::bank`).
+    FireBank { ship: Entity, bank: usize },
+    /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::hold`).
+    AutoFire { ship: Entity, on: bool },
 }
 
 impl Kind {
@@ -202,7 +206,9 @@ impl Kind {
             | Kind::DropGrapple { ship }
             | Kind::Promote { ship }
             | Kind::PanicFire { ship }
-            | Kind::Lob { ship, .. } => Some(ship),
+            | Kind::Lob { ship, .. }
+            | Kind::FireBank { ship, .. }
+            | Kind::AutoFire { ship, .. } => Some(ship),
             Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire => None,
         }
     }
@@ -289,6 +295,20 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
             {
                 f.shot = shot;
+            }
+        }
+        Kind::FireBank { ship, bank } => {
+            if direct(world, ship, player)
+                && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
+            {
+                f.bank = Some(bank);
+            }
+        }
+        Kind::AutoFire { ship, on } => {
+            if direct(world, ship, player)
+                && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
+            {
+                f.hold = !on;
             }
         }
         Kind::Engine { ship, engine } => {
@@ -748,6 +768,14 @@ pub enum Saved {
         ship: NetId,
         shot: Option<(usize, [f32; 3])>,
     },
+    FireBank {
+        ship: NetId,
+        bank: usize,
+    },
+    AutoFire {
+        ship: NetId,
+        on: bool,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -862,6 +890,8 @@ impl Saved {
             Kind::Promote { ship } => Saved::Promote { ship: id(ship)? },
             Kind::PanicFire { ship } => Saved::PanicFire { ship: id(ship)? },
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
+            Kind::FireBank { ship, bank } => Saved::FireBank { ship: id(ship)?, bank },
+            Kind::AutoFire { ship, on } => Saved::AutoFire { ship: id(ship)?, on },
         })
     }
     /// The command for this world; None when an object it names is gone.
@@ -894,6 +924,8 @@ impl Saved {
             Saved::Promote { ship } => Kind::Promote { ship: ship.find(world)? },
             Saved::PanicFire { ship } => Kind::PanicFire { ship: ship.find(world)? },
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
+            Saved::FireBank { ship, bank } => Kind::FireBank { ship: ship.find(world)?, bank },
+            Saved::AutoFire { ship, on } => Kind::AutoFire { ship: ship.find(world)?, on },
         })
     }
 }

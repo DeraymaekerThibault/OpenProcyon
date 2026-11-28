@@ -364,6 +364,13 @@ When a mission-vital part of an armed base (building, defence ring) drops to 0 h
 Source: unchecked against play unless noted; **[?]** = inferred, not seen in play. Remake: `combat::LobAim`/`lob_solution`, `options_menu::context_cursor`, `view::input`, `classic/world_hud.rs` (PROVISIONAL where marked).
 - **Arming**: a left click on a weapon-bar bank whose first gun is a lob gun arms it for the *primary* ship (no ammo/reload check); the weapon type
   comes from the bank's bullet (gravity charge, nova mortar, star mortar). Other banks get the ordinary fire toggle.
+- **Other banks' icons** (remake, #703): a click fires that bank once at the command ship's target (`combat::ManualFire::bank`): each
+  of its direct-fire guns holds a fire request that its first shot or the 2 s time-out ends (see the fire request time-out), and the
+  rest of a burst follows. Sources: the manual's "a bank icon fires only that bank" (hud.md) and the owner's memory of playing the
+  original. PROVISIONAL: what the code reading above calls "the ordinary fire toggle" was not traced, so whether the original toggles
+  the bank instead is open. **Not retail:** auto fire (`Act::AutoFire`, A by default, in the key bindings). On (the default), the
+  command ship's direct-fire guns fire at its clicked target on every reload, as before; off, they fire only on a bank click or panic
+  fire, and the weapon panel says "AUTO FIRE OFF". Point defence and mine laying are not affected.
 - **Leaving**: a right click while armed cancels it, plays `HUD_LobWeapon_Cancel` and opens no menu. A left click with a ground point under the cursor
   sends the lob order and clears the mode (one shot at a time); a left click with no ground point keeps it armed. No Esc, no cancel on reselecting a ship [?].
 - **Ground point**: the camera ray through the cursor meets the sea plane (z = 0), whatever is under the cursor; none over the HUD.

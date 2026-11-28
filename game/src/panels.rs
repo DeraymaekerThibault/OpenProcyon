@@ -670,7 +670,7 @@ pub fn hud_input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut toggles: ResMut<Toggles>,
     mut ui: ResMut<UiClick>,
-    ship: Single<(Entity, &Ship, Option<&GunStates>), With<PlayerShip>>,
+    ship: Single<(Entity, &Ship, Option<&GunStates>, Option<&combat::ManualFire>), With<PlayerShip>>,
     solid: Query<&Interaction, With<Solid>>,
     toggle: Query<&Interaction, With<ToggleButton>>,
     panic: Query<&Interaction, With<PanicButton>>,
@@ -699,6 +699,11 @@ pub fn hud_input(
     if ((click && panic.iter().any(crate::pointer::over)) || (shown && binds.just_pressed(&keys, Act::PanicFire))) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         orders.send(crate::commands::Kind::PanicFire { ship: ship.0 });
     }
+    // Not retail: auto fire on and off (A by default). With it off the guns fire only on a bank click or panic fire.
+    if shown && binds.just_pressed(&keys, Act::AutoFire) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
+        let off = ship.3.is_some_and(|f| f.hold);
+        orders.send(crate::commands::Kind::AutoFire { ship: ship.0, on: off });
+    }
     if click && ship_icon.iter().any(crate::pointer::over) {
         if let Some(f) = focus.fleets.as_mut() {
             if let Some(e) = f.primary() {
@@ -723,13 +728,17 @@ pub fn hud_input(
     }
     if click && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         // Clicking an indirect bank's icon arms it (again to disarm); the next map click is its shot. Arming is the player's own
-        // input state; dropping a shot not fired yet is an order.
-        let (me, ship, equipped) = *ship;
+        // input state; dropping a shot not fired yet is an order. Clicking any other bank's icon fires that bank once at the ship's
+        // target (the manual: "a bank icon fires only that bank", docs/re/hud.md).
+        let (me, ship, equipped, _) = *ship;
         let class = &lib.classes[ship.class];
         for (GunButton(bank), _) in guns.iter().filter(|(_, i)| crate::pointer::over(i)) {
             let indirect = class.mounts.iter().enumerate().any(|(i, m)| m.bank == *bank && combat::is_indirect(&lib, equipped.map_or(m.gun.as_str(), |g| g.gun(i))));
             armed.0 = if indirect && armed.0 != Some(*bank) { Some(*bank) } else { None };
             orders.send(crate::commands::Kind::Lob { ship: me, shot: None });
+            if !indirect {
+                orders.send(crate::commands::Kind::FireBank { ship: me, bank: *bank });
+            }
         }
     }
     if flip {

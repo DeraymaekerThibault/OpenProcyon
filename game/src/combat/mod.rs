@@ -169,12 +169,20 @@ pub struct Transient;
 #[derive(Resource, Default)]
 pub struct ArmedBank(pub Option<usize>);
 /// A command ship's manual fire orders (#369 phase 2 C; every `commands::Commander` has one): a lobbed shot waiting for its bank
-/// (`Lob` orders) and the panic button. A command ship's target is its `ship::TargetSlot`, which its player's attack click writes.
+/// (`Lob` orders), the panic button, a clicked bank's single volley and auto fire. A command ship's target is its `ship::TargetSlot`,
+/// which its player's attack click writes.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ManualFire {
     pub shot: Option<(usize, Vec3)>,
     /// Panic button: every gun picks its own nearest enemy it can engage (as in the original) until the player retargets.
     pub panic: bool,
+    /// A click on a direct-fire bank's icon (#703): that bank fires once at the ship's target (the manual: "a bank icon fires only
+    /// that bank", docs/re/hud.md). Each of its guns holds a fire request that its first shot or the request's time-out ends
+    /// (docs/re/gunnery.md#fire-request-time-out); the order is over once none holds one and none is still in its burst.
+    pub bank: Option<usize>,
+    /// Not retail: auto fire off (#703). The command ship's direct-fire guns then fire only on a bank click or panic fire, not on
+    /// their own at the clicked target; point defence and mine laying keep their routines. Off by default, so the guns fire as before.
+    pub hold: bool,
 }
 /// One step of a 64-bit xorshift, as a float in 0..1.
 pub fn xorshift_unit(state: &mut u64) -> f32 {

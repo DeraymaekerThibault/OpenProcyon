@@ -273,6 +273,15 @@ fn panic_fire_and_lob_shots_are_the_command_ships() {
     send(&mut app, Kind::Lob { ship: me, shot: None });
     frame(&mut app, 40);
     assert_eq!(manual_fire(&app, me).shot, None, "a gun-bank click drops a shot not fired yet");
+    send(&mut app, Kind::AutoFire { ship: captain, on: false });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).hold, "a captain's order does not touch the command ship");
+    send(&mut app, Kind::AutoFire { ship: me, on: false });
+    frame(&mut app, 40);
+    assert!(manual_fire(&app, me).hold, "auto fire off");
+    send(&mut app, Kind::AutoFire { ship: me, on: true });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).hold, "and on again");
 }
 
 /// Everything a player can click has an id: ships, armed bases and rocks by creation number, space animals too, and map scenery
@@ -424,6 +433,8 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::PanicFire { ship: me },
         Kind::Lob { ship: me, shot: Some((3, Vec3::new(5.0, 0.0, -7.0))) },
         Kind::Lob { ship: me, shot: None },
+        Kind::FireBank { ship: me, bank: 4 },
+        Kind::AutoFire { ship: me, on: false },
     ];
     for kind in kinds {
         let saved = Saved::save(app.world(), &kind).unwrap();
