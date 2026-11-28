@@ -57,6 +57,29 @@ fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
     (me, captain, enemy)
 }
 
+/// A players table with two humans: a match (#369 phase 3).
+pub(crate) fn a_match() -> Players {
+    let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+    Players { list: [(PlayerId(0), human("Player", Side::Player)), (PlayerId(1), human("Enemy", Side::Enemy))].into(), local: PlayerId(0) }
+}
+
+/// #369 phase 3 F: in a match no frame is paused, and an order sent while the clock stands still (the loading screen's pause) waits for
+/// the next tick instead of landing at the end of its frame, so every machine applies it at the same tick.
+#[test]
+fn in_a_match_an_order_always_waits_for_a_tick() {
+    let mut app = battle();
+    let (me, ..) = fleet(&mut app);
+    app.insert_resource(a_match());
+    loaded(&mut app);
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    frame(&mut app, 100);
+    assert_eq!(order(&app, me), EngineOrder::Stop, "no tick ran: the order waits");
+    app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+    frame(&mut app, 40);
+    assert_eq!(order(&app, me), EngineOrder::Full, "the next tick applies it");
+}
+
 #[test]
 fn an_order_lands_on_the_next_tick_and_one_given_while_paused_at_the_end_of_its_frame() {
     let mut app = battle();

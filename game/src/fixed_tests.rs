@@ -431,6 +431,19 @@ fn in_a_match_the_rules_run_inside_every_tick() {
     assert!(take(&mut app).is_empty(), "no tick, no rules");
 }
 
+/// #369 phase 3 F: the in-game menu stops the battle's tick in single player, not in a match.
+#[test]
+fn in_a_match_the_tick_runs_under_the_in_game_menu() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut w = World::new();
+    let runs = |w: &mut World| w.run_system_once(crate::battle::battle_runs).unwrap();
+    assert!(runs(&mut w), "no menu");
+    w.insert_resource(State::new(crate::menu::Overlay::Open(crate::menu::Page::Menu)));
+    assert!(!runs(&mut w), "single player: the menu stops it");
+    w.insert_resource(crate::commands::tests::a_match());
+    assert!(runs(&mut w), "a match plays on");
+}
+
 /// docs/re/tick.md step 8: a decision (here a captain choosing a heading) is made after movement and collision, so it does not turn the
 /// ship in the tick it is made, only in the next tick's integration.
 #[test]

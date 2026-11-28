@@ -328,7 +328,15 @@ pub fn restart(
     asteroids: Res<data::AsteroidDefs>,
     old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>,
     loading: Option<Res<crate::loading::Loading>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
+    // Not in a match (#369 phase 3 F): a restart on one machine would leave the others in the old battle. The menu's request is dropped.
+    if players.is_some_and(|p| p.is_match()) {
+        if let Some(r) = request.as_mut() {
+            r.0 = false;
+        }
+        return;
+    }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
     let scripted = cfg.script.as_deref() == Some("restart") && cfg.frame == 400 && loading.is_none();
     // N after a won mission continues the campaign.

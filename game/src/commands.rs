@@ -616,7 +616,10 @@ fn apply_paused(world: &mut World) {
             }
             todo
         }
-        None if world.resource::<Time<Virtual>>().is_paused() => std::mem::take(&mut world.resource_mut::<Outbox>().0),
+        // In a match no frame is paused (the loading screen's pause aside): an order waits for the next tick (#369 phase 3 F).
+        None if world.resource::<Time<Virtual>>().is_paused() && !world.get_resource::<Players>().is_some_and(Players::is_match) => {
+            std::mem::take(&mut world.resource_mut::<Outbox>().0)
+        }
         None => return,
     };
     for c in todo {
@@ -1241,7 +1244,7 @@ pub fn plugin(app: &mut App) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Stop and cancel end a captain's target (the original's cancel clears the ship's slot). PROVISIONAL: a command ship keeps its
 /// attack click, as before the slot; whether the original's cancel clears a human command ship's target is not read.

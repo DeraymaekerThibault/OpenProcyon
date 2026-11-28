@@ -718,10 +718,13 @@ fn esc_menu(
     mut vtime: ResMut<Time<Virtual>>,
     mut commands: Commands,
     roots: Query<Entity, With<MenuRoot>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     if mission.as_ref().is_some_and(|m| m.script.crew_screen) {
         return;
     }
+    // In a match the menu opens over a battle that plays on (#369 phase 3 F).
+    let pausable = crate::gametime::pausable(players.as_deref());
     let scripted = (cfg.frame == 60).then(|| match cfg.script.as_deref() {
         Some("ingame") => Some(Page::Menu),
         Some("ingame-load" | "ingame-do-load") => Some(Page::Load),
@@ -734,15 +737,17 @@ fn esc_menu(
     if let Some(Some(page)) = scripted {
         ui.open();
         *next = NextState::Pending(Overlay::Open(page));
-        paused.0.claim_afresh(&mut vtime);
+        if pausable {
+            paused.0.claim_afresh(&mut vtime);
+        }
     } else if keys.just_pressed(KeyCode::Escape) {
         let target = Overlay::after_esc(ig.page());
         match target {
             Overlay::Closed => close_overlay(&mut commands, &roots, &mut paused, &mut next, &mut vtime),
             Overlay::Open(_) => {
-                if ig.page().is_none() {
+                if pausable && ig.page().is_none() {
                     paused.0.claim_afresh(&mut vtime);
-                } else {
+                } else if pausable {
                     vtime.pause();
                 }
                 next.set(target);
@@ -759,6 +764,7 @@ fn summary_on_end(
     (mut paused, mut next): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
     mut vtime: ResMut<Time<Virtual>>,
     mut waited: Local<f32>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     if *out == crate::scenario::Outcome::Playing || script.is_mission() {
         *waited = 0.0;
@@ -768,7 +774,10 @@ fn summary_on_end(
     *waited += vtime.delta_secs();
     if before < crate::scenario::END_LINE_SECS && *waited >= crate::scenario::END_LINE_SECS {
         *next = NextState::Pending(Overlay::Open(Page::Summary));
-        paused.0.claim_afresh(&mut vtime);
+        // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
+        if crate::gametime::pausable(players.as_deref()) {
+            paused.0.claim_afresh(&mut vtime);
+        }
     }
 }
 

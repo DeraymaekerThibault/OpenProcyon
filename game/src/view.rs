@@ -143,7 +143,8 @@ struct ClickScene<'a> {
 }
 
 /// Speed, course and order keys of the selected ship.
-fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: &mut Time<Virtual>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
+/// `vtime`: the clock the Pause key toggles, none where the player may not pause (a match, `gametime::pausable`).
+fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: Option<&mut Time<Virtual>>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
     let b = &pointer.binds;
     let direct = c.direct;
     // Engine orders: +/- step through All Stop .. Emergency.
@@ -169,7 +170,9 @@ fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Po
         orders.send(Kind::Target { ship: c.actor, target: None, spot: None });
     }
     // Not retail: the Pause key toggles the pause too, beside the HUD pause button.
-    if keys.just_pressed(KeyCode::Pause) {
+    if let Some(vtime) = vtime
+        && keys.just_pressed(KeyCode::Pause)
+    {
         toggle_pause(vtime);
     }
 }
@@ -279,6 +282,7 @@ pub fn input(
     docks: docking::Dockees,
     (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<campaign::Mission>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
     objects: ObjectQuery,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     let Some(actor) = pointer.fleets.selected else { return };
     let direct = pointer.fleets.direct();
@@ -291,7 +295,8 @@ pub fn input(
         // The focus's bounding radius sets the retail zoom limits (collision sphere for the mesh bounds, PROVISIONAL; others 0).
         let radius = orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok()).map_or(0.0, |(_, s, ..)| lib.classes[s.class].sphere.1);
         camera_input(&mouse, &keys, &pointer, &mut orbit, time.delta_secs(), radius);
-        keyboard_orders(&c, &keys, &mut pointer, &mut vtime, &mut armed, &mut orders);
+        let pause = crate::gametime::pausable(players.as_deref()).then_some(&mut *vtime);
+        keyboard_orders(&c, &keys, &mut pointer, pause, &mut armed, &mut orders);
         // Left click: an enemy ship selects it as target, otherwise set a destination on the plane (Shift appends).
         if clicking {
             let (camera, gt) = *cam;

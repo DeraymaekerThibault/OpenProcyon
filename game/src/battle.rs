@@ -169,7 +169,13 @@ pub(crate) fn battle_schedule(app: &mut App) {
         .configure_sets(FixedUpdate, (End, Report).chain().in_set(BattleSet::Outcome));
 }
 
-/// Systems that only run while a battle is on screen and no menu overlay is open. One set carries the two run conditions, so a
+/// Whether the battle's tick runs under the menus: not while a menu overlay is open in single player (it pauses the battle anyway), always
+/// in a match, where the in-game menu does not stop the battle (#369 phase 3 F).
+pub fn battle_runs(ig: menu::InGame, players: Option<Res<crate::commands::Players>>) -> bool {
+    ig.page().is_none() || players.is_some_and(|p| p.is_match())
+}
+
+/// Systems that only run while a battle is on screen and no menu overlay is open (the tick's: or in a match, `battle_runs`). One set carries the two run conditions, so a
 /// system joins the set instead of repeating them.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BattleActive;
@@ -180,7 +186,7 @@ pub fn plugin(app: &mut App) {
 
 /// The sets and systems, apart from the resources they read (`Shapes` loads game data, so a test leaves it out).
 fn systems(app: &mut App) {
-    app.configure_sets(FixedUpdate, BattleActive.run_if(in_state(menu::Screen::Battle)).run_if(menu::overlay_closed))
+    app.configure_sets(FixedUpdate, BattleActive.run_if(in_state(menu::Screen::Battle)).run_if(battle_runs))
         .configure_sets(Update, BattleActive.run_if(in_state(menu::Screen::Battle)).run_if(menu::overlay_closed))
         .add_systems(
             FixedUpdate,
@@ -200,7 +206,7 @@ fn systems(app: &mut App) {
         .add_systems(
             Update,
             (
-                (scripted_steps, restart, debug_kill, scripted_kills).chain(),
+                (scripted_steps, restart, debug_kill.run_if(not(crate::commands::in_match)), scripted_kills.run_if(not(crate::commands::in_match))).chain(),
                 briefing::update,
                 view::fleet_keys,
                 input,

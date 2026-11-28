@@ -805,8 +805,15 @@ impl PauseClaim {
 
 /// PAUSE button: a click toggles simulation pause (the Pause key does the same, `view.rs`).
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn pause_button(mouse: Res<ButtonInput<MouseButton>>, mut vtime: ResMut<Time<Virtual>>, q: Query<&Interaction, With<PauseButton>>, mission: Option<Res<crate::campaign::Mission>>) {
-    if !cinematic(mission.as_deref()) && mouse.just_pressed(MouseButton::Left) && q.iter().any(crate::pointer::over) {
+fn pause_button(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut vtime: ResMut<Time<Virtual>>,
+    q: Query<&Interaction, With<PauseButton>>,
+    mission: Option<Res<crate::campaign::Mission>>,
+    players: Option<Res<crate::commands::Players>>,
+) {
+    let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref());
+    if allowed && mouse.just_pressed(MouseButton::Left) && q.iter().any(crate::pointer::over) {
         crate::toggle_pause(&mut vtime);
     }
 }
@@ -821,9 +828,11 @@ fn speed_button(
     mut labels: Query<&mut Text, With<SpeedLabel>>,
     mission: Option<Res<crate::campaign::Mission>>,
     control: Option<Res<SpeedControl>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     let clicked = buttons.iter().find(|(_, i)| crate::pointer::over(i)).map(|(b, _)| *b);
-    if let (Some(b), Some(control)) = (clicked.filter(|_| !cinematic(mission.as_deref()) && mouse.just_pressed(MouseButton::Left)), control) {
+    let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref()) && mouse.just_pressed(MouseButton::Left);
+    if let (Some(b), Some(control)) = (clicked.filter(|_| allowed), control) {
         let speed = vtime.relative_speed() * if b == SpeedButton::Faster { 2.0 } else { 0.5 };
         crate::set_game_speed(&mut vtime, &mut window, speed.clamp(1.0, control.max));
     }
@@ -1187,6 +1196,31 @@ pub mod tests {
         }
         assert_eq!(seen, [true, false, true], "each click toggles the pause");
         assert_eq!(app.world().resource::<Time<Virtual>>().relative_speed(), 4.0, "pausing and resuming keep the speed setting");
+    }
+
+    /// #369 phase 3 F: in a match the pause button and the speed buttons do nothing; every machine runs the battle at one pace.
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn in_a_match_the_pause_and_speed_buttons_do_nothing() {
+        let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
+        let players = crate::commands::Players {
+            list: [(crate::commands::PlayerId(0), human("Reds", crate::Side::Player)), (crate::commands::PlayerId(1), human("Blues", crate::Side::Enemy))].into(),
+            local: crate::commands::PlayerId(0),
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(SpeedControl { max: 16.0 })
+            .insert_resource(players)
+            .add_systems(Update, (pause_button, speed_button));
+        app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
+        app.world_mut().spawn((Interaction::Pressed, PauseButton));
+        app.world_mut().spawn((SpeedButton::Faster, Interaction::Pressed));
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let time = app.world().resource::<Time<Virtual>>();
+        assert!(!time.is_paused(), "the pause button does not pause a match");
+        assert_eq!(time.relative_speed(), 1.0, "the speed buttons do not change it");
     }
 
     /// A world with the real sensor snapshot and sight pass feeding `decide_world_marks` (no assets: one synthetic hull class).
