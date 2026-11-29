@@ -86,7 +86,7 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside
    `PROCYON_COMMANDS`) and stops with exit code 3. A machine that leaves ends the match (exit code 4 on the others); a refused
    machine exits with 2. `python3 -m tools.battle_check net_match` plays one on localhost (host and joiner at once) and fails on a
-   desync, a hang, a refusal or two reports that differ. Simulation code must not read `GlobalTransform`: it is propagated once per
+   desync, a hang, a refusal or two reports that differ; `docs/multiplayer-test.md` is the checklist for two machines. Simulation code must not read `GlobalTransform`: it is propagated once per
    frame from the drawn, interpolated pose, so what reads it depends on the frame rate (the muzzle pose, `gunnery::muzzle_pose`).
    `--fixed-step` (or `PROCYON_FIXED_STEP=1`; `--shot` implies it unless `PROCYON_FIXED_STEP=0`, `gametime.rs::wants_fixed_step`) makes a scripted run reproducible: each frame is one 33 ms tick at 1x whatever
    the frame rate, and the clock-seeded cosmetic draws (ship names, stars) use a fixed seed. Run twice, it gives the same
