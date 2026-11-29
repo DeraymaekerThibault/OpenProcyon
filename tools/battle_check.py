@@ -401,6 +401,13 @@ def main():
             {},
         )
         what = "the replay" if not live else f"the replay with {' '.join(live)}"
+        # The desync check (#369 phase 3 H) stops a replay at the first state hash that differs from the recording's.
+        desync = re.search(r"desync at tick \d+", again)
+        if desync:
+            return (
+                False,
+                f"{what} stopped: {desync.group(0)} (log: {out / f'{name}.{tag}.log'})",
+            )
         return same_run(
             text,
             again,
@@ -433,7 +440,7 @@ def main():
             ]
             # Wall-clock cap for a hung run (below ~10 fps the game runs slower than asked; a fixed-step run needs one frame per tick); a timeout reports no battle.
             run_logged(cmd, log, env, seconds * (4 if extra else 1) + 120, launch.mode)
-        return gamelog.read(log, r"panicked at|battle report")
+        return gamelog.read(log, r"panicked at|battle report|desync at tick")
 
     start = time.monotonic()
     with ThreadPoolExecutor(jobs) as pool:

@@ -478,7 +478,7 @@ fn a_recording_reads_back_with_its_frames_unpacked() {
     let ms = |m: u64| Duration::from_millis(m);
     assert_eq!(replay.frames, vec![(ms(0), 0), (ms(16), 0), (ms(16), 0), (ms(16), 0), (ms(33), 1)]);
     assert_eq!(replay.commands, vec![(At::Frame(2), PlayerId(0), Saved::Engine { ship: NetId { kind: NetKind::Ship, index: 0 }, engine: SavedEngine::Slower })]);
-    assert!(Replay::read(header.replace("\"format\":1", "\"format\":3").as_bytes()).is_err(), "a newer format is refused");
+    assert!(Replay::read(header.replace("\"format\":1", &format!("\"format\":{}", FORMAT + 1)).as_bytes()).is_err(), "a newer format is refused");
     assert!(Replay::read(header.replace("\"format\":1", "\"format\":0").as_bytes()).is_err());
 }
 
@@ -503,7 +503,7 @@ fn a_lobby_battle_keeps_its_setup_and_replays_without_arguments() {
     let setup = crate::menu::SkirmishSetup::parse(r#"{"map":"m","points":300,"limit":5,"slots":[{"kind":"human","race":"navy","team":0,"flag":0}]}"#).unwrap();
     let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let header = Header::new(0, &a(&["game", "--lobby", "map=m;slots=human,computer", "--speed", "4"]), Some(setup.clone()), None);
-    assert_eq!((header.format, header.args.as_slice(), header.from_menu), (2, [].as_slice(), false));
+    assert_eq!((header.format, header.args.as_slice(), header.from_menu), (FORMAT, [].as_slice(), false));
     assert_eq!(mismatch(&header, &a(&["game", "--replay", "f"]), 0, &mod_names()), None);
     assert!(mismatch(&header, &a(&["game", "--replay", "f", "--lobby", "map=m"]), 0, &mod_names()).unwrap().contains("leave out --lobby"));
     let menu = Header::new(0, &a(&["game"]), Some(setup.clone()), None);
@@ -578,7 +578,8 @@ fn orders_work_the_same_in_a_second_battle() {
 fn live_orders_work_again_after_the_end_of_a_replay() {
     let mut app = battle();
     let (me, ..) = fleet(&mut app);
-    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None, lockstep: false }).add_systems(Last, replay_clock);
+    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None, lockstep: false, syncs: default(), source: None })
+        .add_systems(Last, replay_clock);
     loaded(&mut app);
     for _ in 0..4 {
         app.update();
