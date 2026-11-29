@@ -80,6 +80,12 @@ GPU smoke reaches the docked repair phase and shows scaffolding (`local/feedback
 Mission 1 training-fleet impacts exercise guidance/attached effects. Geometry, morph curves, malformed GLBs and export endpoint
 regressions are included in `tools/check.sh` (98 Rust tests, 61 Python tests, six Python skips), including a live wake-head ECS test.
 
+### Flight glow on a meshed shell (decoded, unchecked against play)
+A shell's flight effect sits at the bullet's own origin and turns with it; it is not moved toward the camera. Bullet flight effects
+are in the second particle pass: drawn after the solid meshes, ONE/ONE, depth-tested and not writing depth, so the part of the glow
+behind the shell's own surface is hidden and the rest shows around it. Remake: the shared additive material, no offset (#711; the
+glow's size is #752).
+
 ## Spawning (`GenericParticleSystem` update)
 * Each tick: `count = trunc(rate(t) * detailFactor)`, where `t = now - start - delay` and `detailFactor = 1` at full detail
   (`D - D*L + L`, `L` = LowDetailParticleRateMultiply).

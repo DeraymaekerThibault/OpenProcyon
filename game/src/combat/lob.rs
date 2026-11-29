@@ -64,7 +64,8 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
             ))
             .id();
         if let Some(n) = &b.bullet_fx {
-            fx::spawn_with(&mut commands, &fxl, n, Some(shell), Transform::default(), stf, false, fx::Origin { shell: Some(shell), ..default() });
+            let started = fx::spawn_with(&mut commands, &fxl, n, Some(shell), Transform::default(), stf, false, fx::Origin { shell: Some(shell), ..default() });
+            debug!(effect = %n, shell = ?shell, attached = started.is_some(), "shell flight effect");
         }
     }
 }

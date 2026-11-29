@@ -301,7 +301,9 @@ impl Kind {
 
 /// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change), plus the
 /// checks every machine makes the same way for every order, its own, a peer's or a replay's (#369 section 7): the sender owns the ship,
-/// and every point is finite and within `MAX_COORD`. A command whose ship is gone does nothing.
+/// every point is finite and within `MAX_COORD`, the ship is not destroyed, a dock is at a ship or base that is not hostile to it
+/// (the input's in-sight test stays the input's: sight is the local view's), and an engine order or a course is for the sender's
+/// command ship. A command whose ship is gone does nothing.
 pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
     if let Some(ship) = kind.ship()
         && !may_order(world, player, ship)
@@ -311,6 +313,26 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
     }
     if kind.points().iter().any(|p| !p.is_finite() || p.abs().max_element() > MAX_COORD) {
         warn!("command dropped: player {} named a point beyond {MAX_COORD} units: {kind:?}", player.0);
+        return;
+    }
+    if let Some(ship) = kind.ship()
+        && world.get::<crate::Health>(ship).is_some_and(|h| h.destroyed)
+    {
+        debug!("command dropped: {ship} is destroyed: {kind:?}");
+        return;
+    }
+    if let Kind::Dock { ship, dockee, .. } = *kind
+        && dock_hostile(world, ship, dockee)
+    {
+        debug!("command dropped: player {} ordered {ship} to dock at {dockee}, hostile to it", player.0);
+        return;
+    }
+    // A selected fleet ship takes no engine order and no plotted course: its computer captain picks its speed, and the original's
+    // interface has no way to give either (procyon-re in #708; its own command check tests neither, its interface is the limit).
+    if let Kind::Engine { ship, .. } | Kind::Course { ship, .. } = *kind
+        && !direct(world, ship, player)
+    {
+        debug!("command dropped: player {} gave {ship}, not its command ship, {kind:?}", player.0);
         return;
     }
     match *kind {
@@ -394,6 +416,15 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
             }
         }
     }
+}
+
+/// A dock at `dockee` would be with the enemy: a ship or a base hostile to `ship`'s side (#369 section 7; the input offers only friendly
+/// docks, `docking::Dockees::can_dock`). A dockee of no side (an island no player owns) is not hostile.
+fn dock_hostile(world: &World, ship: Entity, dockee: Entity) -> bool {
+    let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
+    let Some(side) = world.get::<Ship>(ship).map(|s| s.side) else { return false };
+    let theirs = world.get::<Ship>(dockee).map(|s| s.side).or_else(|| table.base_side(world.get(dockee), world.get(dockee)));
+    theirs.is_some_and(|t| table.hostile(side, t))
 }
 
 /// A captain's attack order stands only against a thing hostile to its ship (an order against an ally or a thing of no player is

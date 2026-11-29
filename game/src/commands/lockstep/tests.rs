@@ -237,3 +237,24 @@ fn this_machine_keeps_its_own_orders_for_one_tick_to_the_limit() {
     let scheduled = app.world().resource::<Scheduled>().0.get(&INPUT_DELAY).map_or(0, Vec::len);
     assert_eq!(scheduled, MAX_ORDERS, "and this machine runs the same ones");
 }
+
+/// In a match, an order naming an object without a `NetId` cannot go into the turn, so it does not run here either: otherwise this
+/// machine alone would run it (#369 phase 4 G). Outside a match it still runs.
+#[test]
+fn an_order_without_a_network_form_runs_on_no_machine() {
+    let mut app = battle();
+    let (me, ..) = fleet(&mut app);
+    let nameless = app.world_mut().spawn(Transform::default()).id();
+    app.insert_resource(a_match());
+    let peer = TestPeer::default();
+    app.insert_resource(Turns::new(peer.clone(), [PlayerId(1)]));
+    loaded(&mut app);
+    let tow = Kind::Tow { ship: me, towee: Some(nameless) };
+    assert!(Saved::save(app.world(), &tow).is_err(), "the towee has no NetId");
+    send(&mut app, tow);
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    step(&mut app);
+    assert_eq!(peer.sent.lock().unwrap()[0].orders.len(), 1, "only the engine order goes out");
+    let scheduled = app.world().resource::<Scheduled>().0.get(&INPUT_DELAY).map_or(0, Vec::len);
+    assert_eq!(scheduled, 1, "and only it runs here");
+}
