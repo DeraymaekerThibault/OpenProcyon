@@ -1,5 +1,6 @@
 use super::*;
 use crate::EngineOrder;
+use crate::Side;
 use std::time::Duration;
 
 #[test]
@@ -174,6 +175,32 @@ fn computer_ship_with_two_half_sections_sails_for_the_nearest_dock() {
     assert_eq!(app.world().get::<Docker>(two).map(|d| d.dockee), Some(near));
     assert!(app.world().get::<Docker>(one).is_none() && app.world().get::<Docker>(ours).is_none());
     assert!(!needs_repair(&lib, &ship(&lib, "Ship_Pirate_Barque", Side::Enemy).0, &ship(&lib, "Ship_Pirate_Barque", Side::Enemy).1));
+}
+
+/// #719: the repair decision is per owner player, not per side. With a second human on the enemy team and a computer ally on the human's
+/// team, the second human's hurt ship stays and the allied computer's sails for a dock.
+#[test]
+#[ignore = "needs imported assets"]
+fn repair_docking_is_for_computer_players_whatever_their_team() {
+    use crate::commands::{Player, PlayerId, Players};
+    let (mut app, lib) = app();
+    app.add_systems(Update, ai_repair_dock.before(handle_messages));
+    let docks = load_docks();
+    let dock = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), dockable_for(&docks, "Base_Safetytown").unwrap())).id();
+    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
+    let list = [(PlayerId(0), player("Hero", Side::Player, true)), (PlayerId(1), player("Rival", Side::Enemy, true)), (PlayerId(2), player("Ally", Side::Player, false))];
+    app.insert_resource(Players { list: list.into(), local: PlayerId(0) });
+    let hurt = |app: &mut App, owner: &str, side: Side| {
+        let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", side);
+        h.sections[0] *= 0.5;
+        h.sections[1] *= 0.5;
+        app.world_mut().spawn((Transform::default(), s, h, crate::collision::Drift::default(), crate::ship::FleetMember(owner.into(), 1))).id()
+    };
+    let (rival, ally) = (hurt(&mut app, "Rival", Side::Enemy), hurt(&mut app, "Ally", Side::Player));
+    tick(&mut app, 0.1);
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Docker>(rival).is_none(), "a human player's ship never docks on its own, on any team");
+    assert_eq!(app.world().get::<Docker>(ally).map(|d| d.dockee), Some(dock), "a computer player's does, on the human's team too");
 }
 
 /// In a campaign a Persistent captain keeps to its script (mission 10's damaged convoy left its route for repairs), and a dock out of

@@ -1,6 +1,19 @@
 use super::*;
 use serde_json::json;
 
+/// The tests read the battle as the single human on `Side::Player` sees it.
+impl Victory {
+    fn decide(&self, snap: &Snapshot) -> Option<Outcome> {
+        self.decide_with_message(snap).map(|d| d.0)
+    }
+    fn decide_with_message(&self, snap: &Snapshot) -> Option<(Outcome, Option<String>)> {
+        self.decision(snap).map(|d| d.for_side(Side::Player))
+    }
+    fn decide_end(&self, snap: &Snapshot, end: &ScriptEnd) -> (Outcome, Option<String>) {
+        self.end_decision(snap, end).for_side(Side::Player)
+    }
+}
+
 const NAVY: &str = "NAVY";
 const PROC: &str = "PROC";
 
@@ -239,4 +252,74 @@ fn conditions_may_name_groups_of_the_script() {
     let single = json!({"victory": [{"name": "convoy", "winner": NAVY, "if": [{"Type": "Group Destroyed", "group": "Convoy"}]}]});
     assert!(Victory::from_map_in(&single, teams(), &groups).is_some());
     assert!(Victory::from_map_in(&single, teams(), &json!({})).is_none(), "an unknown group makes the rules unusable");
+}
+
+/// A free-for-all of three players, each its own team: two humans (`Side::Player`, `Side(1)`) and a computer (`Side(2)`).
+fn free_for_all() -> Victory {
+    let teams = vec![("A".into(), vec![Side::Player]), ("B".into(), vec![Side(1)]), ("C".into(), vec![Side(2)])];
+    Victory::from_map(&json!({"victory": [{"name": "end", "winner": null, "if": [{"Type": "Skirmish Game Complete"}]}]}), teams).unwrap()
+}
+fn with_table<'a>(ships: &'a [ShipState], table: &'a crate::alliance::Alliances) -> Snapshot<'a> {
+    Snapshot { ships, bases: &[], captured: &[], points: &[], table }
+}
+fn sunk(mut s: ShipState) -> ShipState {
+    s.alive = false;
+    s
+}
+
+/// #720: one winners list for every machine. Two humans on a free-for-all map: the match goes on while a human and a hostile
+/// computer still sail (one human with ships keeps it going); when the computer sinks, the second human wins and the first, sunk
+/// earlier, loses. Each machine reads its own result from the same decision.
+#[test]
+fn a_match_has_one_winners_list_and_each_player_reads_its_own_result() {
+    let v = free_for_all();
+    let table = crate::alliance::Alliances::default();
+    let (a, b, c) = (ship(Side::Player, true), ship(Side(1), true), ship(Side(2), false));
+    assert_eq!(v.decision(&with_table(&[sunk(a.clone()), b.clone(), c.clone()], &table)), None, "a human and a foe still sail");
+    let d = v.decision(&with_table(&[sunk(a), b, sunk(c)], &table)).unwrap();
+    assert_eq!(d.winners, [Side(1)]);
+    assert_eq!((d.for_side(Side::Player).0, d.for_side(Side(1)).0), (Outcome::Defeat, Outcome::Victory));
+}
+
+/// #720: on a free-for-all map the match ends once every owner with ships is allied with every other one; the winners are the
+/// survivors and every player allied with one of them. A pressed alliance between the second human and the computer ends it.
+#[test]
+fn allied_survivors_end_a_free_for_all_and_win_together() {
+    let v = free_for_all();
+    let mut table = crate::alliance::Alliances::default();
+    let ships = [sunk(ship(Side::Player, true)), ship(Side(1), true), ship(Side(2), false)];
+    assert_eq!(v.decision(&with_table(&ships, &table)), None);
+    table.set(Side(1), Side(2), true);
+    let d = v.decision(&with_table(&ships, &table)).unwrap();
+    assert_eq!(d.winners, [Side(1), Side(2)], "the survivors, allied");
+    assert_eq!(d.for_side(Side::Player).0, Outcome::Defeat);
+    // A sunk player allied with a survivor wins with it.
+    table.set(Side::Player, Side(1), true);
+    table.set(Side::Player, Side(2), true);
+    assert_eq!(v.decision(&with_table(&ships, &table)).unwrap().winners, [Side::Player, Side(1), Side(2)]);
+}
+
+/// #720: the last ships of two hostile players sinking in one rule pass leave no winner: everybody loses. A team map's "Team Game
+/// Complete" does not fire with no team left.
+#[test]
+fn a_tie_leaves_no_winner_and_does_not_complete_a_team_game() {
+    let ships = [sunk(ship(Side::Player, true)), sunk(ship(Side(1), true)), sunk(ship(Side(2), false))];
+    let table = crate::alliance::Alliances::default();
+    let d = free_for_all().decision(&with_table(&ships, &table)).unwrap();
+    assert!(d.winners.is_empty() && d.for_side(Side::Player).0 == Outcome::Defeat && d.for_side(Side(1)).0 == Outcome::Defeat);
+    let team = Victory::from_map(&json!({"victory": [{"name": "end", "winner": null, "if": [{"Type": "Team Game Complete"}]}]}), teams()).unwrap();
+    assert_eq!(team.decision(&with_table(&ships, &table)), None);
+}
+
+/// #720: a rule that names a team makes all its players winners, those with no ships left included; a script's loser team gives
+/// every other team the win.
+#[test]
+fn a_named_team_wins_with_its_sunk_players() {
+    let teams = vec![(NAVY.into(), vec![Side::Player, Side(2)]), (PROC.into(), vec![Side(1)])];
+    let v = Victory::from_map(&json!({"victory": [{"name": "navy", "winner": NAVY, "if": [{"Type": "Team X has no ships", "Team Name": PROC}]}]}), teams).unwrap();
+    let table = crate::alliance::Alliances::default();
+    let d = v.decision(&with_table(&[sunk(ship(Side::Player, true)), ship(Side(2), true), sunk(ship(Side(1), false))], &table)).unwrap();
+    assert_eq!(d.winners, [Side::Player, Side(2)]);
+    let end = ScriptEnd { kind: EndKind::Loser(NAVY.into()), winner_message: None, loser_message: None };
+    assert_eq!(v.end_decision(&with_table(&[ship(Side::Player, true)], &table), &end).winners, [Side(1)]);
 }

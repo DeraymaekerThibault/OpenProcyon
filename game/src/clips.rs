@@ -189,7 +189,7 @@ mod tests {
             let p = c.pose("w", t, rest).unwrap();
             assert!((p.transform_point(pivot) - hub).length() < 1e-4, "hub moved at t {t}");
             let axis = p.rotation * Vec3::X;
-            let want = crate::data::conv((-0.569f32).cos(), (-0.569f32).sin(), 0.0);
+            let want = crate::data::conv(ops::cos(-0.569f32), ops::sin(-0.569f32), 0.0);
             assert!((axis - want).length() < 1e-4, "spin axis {axis:?} at t {t}");
         }
         let half = c.pose("w", 8.335, rest).unwrap();
@@ -208,7 +208,7 @@ mod tests {
         let rest = Transform::from_xyz(1.0, 2.0, 3.0);
         let quarter = c.pose("WindMill_Layer2", c.duration / 4.0, rest).unwrap();
         assert!((quarter.transform_point(m.pivot) - (rest.translation + m.pivot)).length() < 1e-3, "hub fixed");
-        let axis = crate::data::conv((-0.569f32).cos(), (-0.569f32).sin(), 0.0);
+        let axis = crate::data::conv(ops::cos(-0.569f32), ops::sin(-0.569f32), 0.0);
         let (spin, angle) = (quarter.rotation * Quat::from_rotation_y(0.569)).to_axis_angle();
         assert!((spin.dot(axis).abs() - 1.0).abs() < 1e-3 && (angle - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "a quarter turn about the yawed axis");
     }

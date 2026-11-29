@@ -1,6 +1,7 @@
 //! How a skirmish ends. Every retail skirmish map carries its own end-game rules (exported as `victory` in `map.json`,
 //! `docs/re/skirmish-setup.md` "Victory conditions"): base destroyed, no ships left, ... This module reads the ones we model and
-//! decides the human's outcome from a snapshot of the battle; `scenario::outcome` builds the snapshot. A map with a condition
+//! decides, from a snapshot of the battle, the **winners**: one list of sides, the same on every machine of a match (#720); each
+//! machine then shows victory or defeat for its own player (`Decision::for_side`). `scenario::outcome` builds the snapshot. A map with a condition
 //! we do not model yet keeps the plain "no enemy ships left" rule. Team points come from the map's own script (rules::skirmish).
 
 use crate::rules::schema::Equivalence;
@@ -52,6 +53,21 @@ struct Rule {
     winner: Option<String>,
     /// String ids of the message shown to the winners and to the losers (`end` in `map.json`); none for the default "GAME STRING".
     messages: (Option<String>, Option<String>),
+}
+
+/// A decided battle: the sides that won (none: everybody lost) and the firing rule's messages for winners and losers (string ids;
+/// none: the default "Game Won/Lost").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    pub winners: Vec<Side>,
+    pub messages: (Option<String>, Option<String>),
+}
+impl Decision {
+    /// What the player of `side` sees: victory with the winners' message when its side is among the winners, else defeat with the
+    /// losers' (docs/re/skirmish-setup.md: each machine decides for its own local player).
+    pub fn for_side(&self, side: Side) -> (Outcome, Option<String>) {
+        if self.winners.contains(&side) { (Outcome::Victory, self.messages.0.clone()) } else { (Outcome::Defeat, self.messages.1.clone()) }
+    }
 }
 
 /// The end rules of the running skirmish and the sides of each map team (a lobby team can hold several sides).
@@ -124,23 +140,55 @@ impl Victory {
         Victory { rules: vec![], teams, sides: sides.len() }
     }
 
-    /// The name of the human's team.
-    fn ours(&self) -> String {
-        self.team_of(Side::Player)
-    }
     /// The map team of `side` (a side on no team counts as its own).
     fn team_of(&self, side: Side) -> String {
         self.teams.iter().find(|t| t.1.contains(&side)).map_or_else(|| format!("side {}", side.0), |t| t.0.clone())
     }
-    /// The teams of the ships afloat, mutual allies (`Snapshot::table`) counted as one (under the human's team name when it is one of them).
-    fn alive_teams(&self, snap: &Snapshot) -> Vec<String> {
+    /// The sides of map team `team`.
+    fn sides_of(&self, team: &str) -> Vec<Side> {
+        self.teams.iter().filter(|t| t.0 == team).flat_map(|t| t.1.iter().copied()).collect()
+    }
+    /// Two sides fight together: allied in the table, or on one map team. PROVISIONAL: the original asks the alliance table only; a
+    /// lobby team starts allied, so the two differ only for a map team whose members broke their alliance.
+    fn together(&self, table: &crate::alliance::Alliances, a: Side, b: Side) -> bool {
+        table.allied(a, b) || self.team_of(a) == self.team_of(b)
+    }
+    /// The sides with a ship afloat (lifeboats are never in the snapshot), in side order.
+    fn alive_sides(snap: &Snapshot) -> Vec<Side> {
         let mut sides: Vec<Side> = snap.ships.iter().filter(|a| a.alive).map(|a| a.side).collect();
         sides.sort_by_key(|s| s.0);
         sides.dedup();
-        let (ours, mut names): (String, Vec<String>) = (self.ours(), sides.iter().map(|s| self.team_of(*s)).collect());
+        sides
+    }
+    /// Every side the battle knows: the map teams' and every ship's, sunk or not, in side order.
+    fn all_sides(&self, snap: &Snapshot) -> Vec<Side> {
+        let mut sides: Vec<Side> = self.teams.iter().flat_map(|t| t.1.iter().copied()).chain(snap.ships.iter().map(|a| a.side)).collect();
+        sides.sort_by_key(|s| s.0);
+        sides.dedup();
+        sides
+    }
+    /// Every two sides with ships afloat fight together.
+    fn survivors_together(&self, snap: &Snapshot) -> bool {
+        let alive = Self::alive_sides(snap);
+        alive.iter().all(|a| alive.iter().all(|b| self.together(snap.table, *a, *b)))
+    }
+    /// The winners when no team is named (#720): the sides with ships afloat when every two of them fight together, plus every side
+    /// that fights with one of them (sunk or not: retail Border Dispute read VICTORY! for a sunk human whose allies cleared the field).
+    /// Survivors hostile to each other, or none at all, give no winner: everybody loses.
+    fn survivors_win(&self, snap: &Snapshot) -> Vec<Side> {
+        let alive = Self::alive_sides(snap);
+        if alive.is_empty() || !self.survivors_together(snap) {
+            return vec![];
+        }
+        self.all_sides(snap).into_iter().filter(|s| alive.iter().any(|a| self.together(snap.table, *a, *s))).collect()
+    }
+    /// The teams of the ships afloat, mutual allies counted as one.
+    fn alive_teams(&self, snap: &Snapshot) -> Vec<String> {
+        let sides = Self::alive_sides(snap);
+        let mut names: Vec<String> = sides.iter().map(|s| self.team_of(*s)).collect();
         for (i, j) in (0..sides.len()).flat_map(|i| (0..sides.len()).map(move |j| (i, j))) {
             if names[i] != names[j] && snap.table.allied(sides[i], sides[j]) {
-                let (keep, drop) = if names[j] == ours { (names[j].clone(), names[i].clone()) } else { (names[i].clone(), names[j].clone()) };
+                let (keep, drop) = (names[i].clone(), names[j].clone());
                 names.iter_mut().filter(|n| **n == drop).for_each(|n| n.clone_from(&keep));
             }
         }
@@ -149,27 +197,22 @@ impl Victory {
         names
     }
 
-    /// The human's outcome once the map's script has ended the game (`Script::end`): the team that wins is the one it names, the
-    /// survivors when they are one team, or every team but the one whose required objective failed. The message is the one the
-    /// script gave the human's side.
-    pub fn decide_end(&self, snap: &Snapshot, end: &ScriptEnd) -> (Outcome, Option<String>) {
-        let ours = self.ours();
-        let human_wins = match &end.kind {
-            EndKind::Team(team) => *team == ours,
-            EndKind::Loser(team) => *team != ours,
-            // The map teams with ships afloat; mutual allies are one team.
-            EndKind::Winner => self.alive_teams(snap) == [ours],
+    /// The decision once the map's script has ended the game (`Script::end`): the winners are the team it names, every team but the
+    /// one whose required objective failed, or the survivors (`survivors_win`). The messages are the script's.
+    pub fn end_decision(&self, snap: &Snapshot, end: &ScriptEnd) -> Decision {
+        let winners = match &end.kind {
+            EndKind::Team(team) => self.sides_of(team),
+            EndKind::Loser(team) => {
+                let losers = self.sides_of(team);
+                self.all_sides(snap).into_iter().filter(|s| !losers.contains(s)).collect()
+            }
+            EndKind::Winner => self.survivors_win(snap),
         };
-        if human_wins { (Outcome::Victory, end.winner_message.clone()) } else { (Outcome::Defeat, end.loser_message.clone()) }
+        Decision { winners, messages: (end.winner_message.clone(), end.loser_message.clone()) }
     }
 
-    /// The human's outcome once a rule fires (the first in map order), or none while the battle goes on.
-    pub fn decide(&self, snap: &Snapshot) -> Option<Outcome> {
-        self.decide_with_message(snap).map(|d| d.0)
-    }
-
-    /// `decide`, plus the string id of the message the firing rule gives the human's side (none: the default VICTORY/DEFEAT).
-    pub fn decide_with_message(&self, snap: &Snapshot) -> Option<(Outcome, Option<String>)> {
+    /// The decision once a rule fires (the first in map order), or none while the battle goes on.
+    pub fn decision(&self, snap: &Snapshot) -> Option<Decision> {
         if snap.ships.is_empty() && snap.bases.is_empty() {
             return None; // nothing spawned yet
         }
@@ -182,6 +225,7 @@ impl Victory {
         let team_has_ships = |name: &str| self.teams.iter().any(|(n, sides)| n == name && sides.iter().any(|s| alive_sides.contains(&s.0)));
         // The map teams with ships afloat; mutual allies are one team.
         let alive_teams = self.alive_teams(snap);
+        let survivors_together = self.survivors_together(snap);
         let human_alive = snap.ships.iter().any(|a| a.alive && a.human);
         let of = |objects: &[i64]| snap.ships.iter().filter(|s| s.id.is_some_and(|i| objects.contains(&i))).collect::<Vec<_>>();
         for rule in &self.rules {
@@ -194,8 +238,9 @@ impl Victory {
                 Cond::NoHumanShips => !human_alive,
                 // A team name no map team has reads true, as in the original.
                 Cond::TeamHasNoShips(team) => !team_has_ships(team),
-                // A battle with one side only (a test or dev run) never completes.
-                Cond::SkirmishComplete => self.sides >= 2 && (alive_teams.len() <= 1 || !human_alive),
+                // Every owner with ships fights with every other one, or no human player has a ship (#720). A battle with one side
+                // only (a test or dev run) never completes.
+                Cond::SkirmishComplete => self.sides >= 2 && (survivors_together || !human_alive),
                 Cond::TeamComplete => self.sides >= 2 && alive_teams.len() == 1,
                 Cond::GroupDestroyed(objects) => {
                     let group = of(objects);
@@ -213,15 +258,9 @@ impl Victory {
             if !hit {
                 continue;
             }
-            // The winners: the named team's players (sunk or not); with no team named, the survivors when they are one team, and
-            // all their allies (a sunk human whose allies cleared the field wins: retail Border Dispute read VICTORY!), else nobody.
-            let ours = self.ours();
-            let human_wins = match &rule.winner {
-                Some(team) => *team == ours,
-                None => alive_teams == [ours],
-            };
-            let (win, lose) = &rule.messages;
-            return Some(if human_wins { (Outcome::Victory, win.clone()) } else { (Outcome::Defeat, lose.clone()) });
+            // The winners: the named team's players (sunk or not); with no team named, the survivors and all their allies, else nobody.
+            let winners = rule.winner.as_ref().map_or_else(|| self.survivors_win(snap), |team| self.sides_of(team));
+            return Some(Decision { winners, messages: rule.messages.clone() });
         }
         None
     }

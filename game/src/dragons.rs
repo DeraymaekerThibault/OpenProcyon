@@ -4,6 +4,8 @@
 //! Data: `environment.dragon` (Animal_SpaceDragon.wot and Gun_DragonBreath.wot via tools/export_environment.py).
 //! Decoded (docs/re/dragons.md): flee test, stances, target scan and the fly-through attack. PROVISIONAL: death at 0 HP, firing
 //! conditions and the Neutral/Persistent target filter.
+use bevy::math::ops;
+use bevy::math::ops::FloatPow;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -129,12 +131,12 @@ const BREATH_G: f32 = 9.8;
 fn breath_dir(d: Vec3, s: f32) -> Vec3 {
     const G: f32 = BREATH_G;
     let (r, h) = (Vec2::new(d.x, d.z).length(), d.y);
-    let disc = s.powi(4) - G * (G * r * r + 2.0 * h * s * s);
+    let disc = s.squared().squared() - G * (G * r * r + 2.0 * h * s * s);
     if disc < 0.0 || r < 0.01 {
         return d.normalize_or(Vec3::NEG_Z);
     }
-    let theta = ((s * s - disc.sqrt()) / (G * r)).atan();
-    Vec3::new(d.x, 0.0, d.z).normalize_or_zero() * theta.cos() + Vec3::Y * theta.sin()
+    let theta = ops::atan((s * s - disc.sqrt()) / (G * r));
+    Vec3::new(d.x, 0.0, d.z).normalize_or_zero() * ops::cos(theta) + Vec3::Y * ops::sin(theta)
 }
 
 /// Movement (step 7.2): a dragon is integrated like a ship; its decision only set the velocity and the heading to turn toward.
@@ -146,7 +148,7 @@ fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transfor
         }
         tf.translation += d.drive * dt;
         if let Some(heading) = d.face {
-            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - (-3.0 * dt).exp());
+            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - ops::exp(-3.0 * dt));
         }
     }
 }
@@ -237,8 +239,8 @@ fn think(
         let goal = if flees {
             // Each dragon its own wobble, by its spawn number (not the entity id, #369 section 3).
             let n = number.map_or(0, |n| n.0) as f32;
-            let k = (now * 7.3 + n * 1.7).sin_cos();
-            let r = ((now * 3.1 + n).sin().abs()) * 10.0;
+            let k = ops::sin_cos(now * 7.3 + n * 1.7);
+            let r = (ops::sin(now * 3.1 + n).abs()) * 10.0;
             Some(d.home.unwrap_or(tf.translation + tf.forward() * 100.0) + Vec3::new(k.0, 0.0, k.1) * r)
         } else if let Some(b) = back {
             Some(b)

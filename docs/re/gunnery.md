@@ -52,9 +52,9 @@ cruiser: one shot of a two-muzzle gun counted two shells launched, one shot of a
 muzzle per shot, alternating them (OpenProcyon #469). Not yet checked: the sound per muzzle, and the deviation turn per shell.
 
 ## In the remake (`combat/`)
-Lead and deviation follow the above. Ships use the crew rule above: named crew (skirmish, campaign outfit) or, for a placed ship
-off the player's side, its level's generic crew in every slot (3 / 6 / 8 of 10); the player's side with no crew record at all keeps
-the campaign roster's best gunner (human fleet) or a rating-1 hand. PROVISIONAL: the two rotation axes
+Lead and deviation follow the above. Ships use the crew rule above: named crew (skirmish, campaign outfit) or, for a placed ship no
+human player owns, its level's generic crew of its hull's faction in every slot (3 / 6 / 8 of 10; #719); a human player's ship with no
+crew record at all keeps the campaign roster's best gunner (in a campaign) or a rating-1 hand. PROVISIONAL: the two rotation axes
 taken as world up and the muzzle's right. No shell inherits the shooter's velocity (measured, see below), so the lead uses
 the target's velocity alone.
 Measured in an earlier scripted skirmish: hit rate 4% before, 60% after (not remeasured after the changes below).
@@ -93,7 +93,8 @@ ballistic arc and attributed to the ship it started from.
 - **Only torpedo launchers** (the gun flag `Is TorpedoLauncher Gun`; in retail data only `Gun_Torpedo`, TimeBetweenBursts 35) have their wait
   shortened by crew (unchecked against play): wait = max(0, TimeBetweenBursts - 10 x the raw Gunnery (0..1) of the gunner at the
   gun's bank), with no leadership bonus, no difficulty term and no human/computer distinction (a computer torpedo ship uses its own generic
-  crew's gunnery; PROVISIONAL, remake: computer ships fire at the authored time). Every other gun (cannons, carronades, Gattlings, lancers,
+  crew's gunnery; #719). Remake: the same on every ship, from its posts, else its generic crew, else the campaign roster's best gunner for
+the human's ships; a bank with no gunner, or a ship with no crew at all, waits the full time. Every other gun (cannons, carronades, Gattlings, lancers,
   mortars, mines, point defence) reloads at its authored TimeBetweenBursts whoever mans it. The in-burst spacing never changes. The wait is
   compared against the current skill at every readiness check, so a crew change takes effect at once (remake: latched when the burst starts).
 - Earlier measurement (Navy Man-O-War, nine gunners of 7-9, one gun's hits every 3.5-3.9 s) was read as a cannon crew effect; it more likely
@@ -240,8 +241,10 @@ particles and the authored EFT brightness/size/rectangle curves are unchanged. T
 ## Unchecked against play, not yet measured in play (2026-11)
 - **Idle guns.** A direct-fire gun with no target never runs its tracking, so it stays where it was; hold fire (a fleet order or a script)
   freezes the turrets the same way, it does not swing them back to rest. A lob gun keeps tracking its stored ground point.
-- **Torpedo that loses its target** (destroyed, released or fully cloaked): it cuts its thrust and slows to rest, and can still hit;
-  one launched with no target is not affected.
+- **Torpedo that loses its target** (removed from the world or fully cloaked): it stops steering, keeps its thrust and flies
+  straight on at its speed. It can still hit, and goes off with its impact effect at the end of its lifetime (#712). Decoded, and it
+  agrees with the reporter's play of the original; an earlier reading that it cuts its thrust and slows to rest was wrong.
+  One launched with no target is not affected.
 - **Energy net on a ship that is cloaking or cloaked** orders it to decloak.
 - **Ignition.** One ship, the mission 9 lifeboat, never catches fire.
 
@@ -363,7 +366,21 @@ When a mission-vital part of an armed base (building, defence ring) drops to 0 h
 ## Lob targeting cursor
 Source: unchecked against play unless noted; **[?]** = inferred, not seen in play. Remake: `combat::LobAim`/`lob_solution`, `options_menu::context_cursor`, `view::input`, `classic/world_hud.rs` (PROVISIONAL where marked).
 - **Arming**: a left click on a weapon-bar bank whose first gun is a lob gun arms it for the *primary* ship (no ammo/reload check); the weapon type
-  comes from the bank's bullet (gravity charge, nova mortar, star mortar). Other banks get the ordinary fire toggle.
+  comes from the bank's bullet (gravity charge, nova mortar, star mortar). Another bank's icon fires that bank once (next entry).
+- **Other banks' icons** (remake, #703): a click fires that bank once at the command ship's target (`combat::ManualFire::bank`): each
+  of its direct-fire guns holds a fire request that its first shot or the 2 s time-out ends (see the fire request time-out), and the
+  rest of a burst follows. It is not a toggle. Sources: the manual's "a bank icon fires only that bank" (hud.md), the reporter's
+  memory of playing the original, and the original's code as read by the maintainer (review of #727).
+- **A click on an enemy** (the human player's own ship; remake, #703): it sets the target and the clicked spot on the hull (as ever,
+  `TargetSlot`) and every ready direct-fire bank fires one volley at that spot, at the next AI think (`ManualFire::volley`; the
+  manual: "Left-click a hostile ship or section; charged banks in range and arc fire", hud.md), then nothing until the next click.
+  Computer-controlled ships keep firing on every think. A bank icon's click fires its bank at the last clicked spot. This is the
+  default. PROVISIONAL: whether a click's volley skips lob banks, whether a new click re-aims banks already mid-burst (here the rest
+  of a burst keeps its first aim), the volley's delay (here the next tick, not up to 0.5 s) and the icon's hover dimming (the HUD art
+  has no hover or pressed state in the original; the dim matches the pressed look by the reporter's account of the original).
+- **Auto fire on** (**not retail**, `Act::AutoFire`, A by default, in the key bindings): the command ship's direct-fire guns also
+  fire at its clicked target on every reload, as continuous fire did before the one volley per click. Off by default; the weapon
+  panel says "AUTO FIRE ON" while it is on. Point defence and mine laying are not affected.
 - **Leaving**: a right click while armed cancels it, plays `HUD_LobWeapon_Cancel` and opens no menu. A left click with a ground point under the cursor
   sends the lob order and clears the mode (one shot at a time); a left click with no ground point keeps it armed. No Esc, no cancel on reselecting a ship [?].
 - **Ground point**: the camera ray through the cursor meets the sea plane (z = 0), whatever is under the cursor; none over the HUD.
@@ -397,8 +414,8 @@ harpoon and grappling harpoon 3, lancer 2 / 3 / 4, Arcturian fire 8, dragon brea
 (never), star / nova / magma lob shells 30, dark matter 120. The one exception is the torpedo: when it expires it plays its impact
 effect (no damage), and its impact sound if the listener is within the bullet's sound distance (1500 for the torpedo). There is no
 floor under the sea: a shell that falls below the water keeps falling until its lifetime ends.
-Remake: `combat/shells.rs` (age > lifetime) is the same for shells. Differences: it also removes a shell below y = -300, and a
-torpedo's expiry plays nothing. Build: small, `combat/shells.rs`.
+Remake: `combat/shells.rs` (age > lifetime) is the same, the torpedo's impact effect and sound included (#712: a torpedo that lost
+its target and slowed to rest used to vanish silently 25 s after launch). Difference: it also removes a shell below y = -300.
 
 ### Guns do not need crew
 No crew presence, crew count or alert state stops a gun firing. A gun's "Firing Crew Alert" is the id of a speech line, not a

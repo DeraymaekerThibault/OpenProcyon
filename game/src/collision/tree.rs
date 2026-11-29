@@ -168,7 +168,7 @@ mod tests {
         let r = overlap(&b, &aligned(Vec3::new(2.5, 0.0, 0.0), Vec3::ONE)).unwrap();
         assert!(r.is_finite());
         // a 10 degree tilt about z: the crosses (sin^2 = 0.03) are still below the threshold; the face axes decide
-        let (s, c) = 10f32.to_radians().sin_cos();
+        let (s, c) = ops::sin_cos(10f32.to_radians());
         let tilted = Box3 { centre: Vec3::new(2.5, 0.0, 0.0), axes: [Vec3::new(c, s, 0.0), Vec3::new(-s, c, 0.0), Vec3::Z], half: Vec3::ONE };
         let r = overlap(&b, &tilted).unwrap();
         assert!(r.is_finite() && r.x > 0.0 && r.y.abs() < 1e-6 && r.z.abs() < 1e-6);

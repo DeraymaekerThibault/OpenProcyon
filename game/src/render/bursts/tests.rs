@@ -1,4 +1,5 @@
 use super::*;
+use bevy::math::ops;
 
 #[test]
 fn rules_parse_their_parts_with_defaults_per_kind() {
@@ -67,7 +68,7 @@ fn particles_slow_with_drag_rise_and_stay_in_their_cone() {
     ps.throw(Kind::Spark, &p, Vec3::ZERO, Vec3::X, 0.0, None);
     assert_eq!(ps.list.len(), 200);
     for q in &ps.list {
-        assert!(q.vel.normalize().dot(Vec3::X) >= 30f32.to_radians().cos() - 1e-3, "inside the cone");
+        assert!(q.vel.normalize().dot(Vec3::X) >= ops::cos(30f32.to_radians()) - 1e-3, "inside the cone");
     }
     let q = Particle { vel: Vec3::X * 10.0, drag: 2.0, rise: 1.0, ..ps.list[0] };
     let (far, slow) = q.motion(10.0);
@@ -106,7 +107,7 @@ fn thrown(spawns: Vec<(&'static str, Transform, crate::fx::Origin)>) -> Vec<Part
 }
 
 fn inside(list: &[Particle], axis: Vec3, degrees: f32) -> bool {
-    list.iter().all(|p| p.vel.normalize().dot(axis.normalize()) >= degrees.to_radians().cos() - 1e-3)
+    list.iter().all(|p| p.vel.normalize().dot(axis.normalize()) >= ops::cos(degrees.to_radians()) - 1e-3)
 }
 
 #[test]

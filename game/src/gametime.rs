@@ -66,6 +66,14 @@ const MAX_CATCH_UP_FRAMES: u32 = 10;
 /// Fastest speed of the HUD speed buttons when `data/hud/speed.json` gives no `max`.
 pub const MAX_GAME_SPEED: f32 = 16.0;
 
+/// Whether the player may pause the battle or change its speed: not in a match (`commands::Players::is_match`, #369 phase 3 F), where
+/// every machine runs the same ticks at one pace. The pause button and key, the speed buttons and the pauses of the in-game menu and
+/// the end summary are the player's and answer to this. The developer clocks (`--speed`, `--fixed-step`, a replay's) are not: they
+/// stay, for tests and recordings. PROVISIONAL: what the original's multiplayer does with its pause and speed controls is not read.
+pub fn pausable(players: Option<&crate::commands::Players>) -> bool {
+    !players.is_some_and(|p| p.is_match())
+}
+
 /// Freezes or resumes the simulation by pausing virtual time (the HUD pause button and the Pause key, `view.rs`). The speed setting is kept.
 /// Systems on `Res<Time>` stop advancing; real-time UI (menus, star map, options) keeps working.
 pub fn toggle_pause(vtime: &mut Time<Virtual>) {

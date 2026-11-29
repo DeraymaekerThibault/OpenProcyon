@@ -80,7 +80,8 @@ fn draw_cursor(
         }
         Err(_) => {
             *current = "";
-            commands.spawn((ContextCursor, crate::Scenario, GlobalZIndex(180), img, node));
+            // drawn under the pointer: it must let the pointer through to the HUD (a node without a FocusPolicy blocks, #703)
+            commands.spawn((ContextCursor, crate::Scenario, GlobalZIndex(180), bevy::ui::FocusPolicy::Pass, img, node));
         }
     }
 }

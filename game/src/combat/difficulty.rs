@@ -40,10 +40,9 @@ impl<'a> Factors<'a> {
     pub fn new(level: u8, players: Option<&'a crate::commands::Players>, fleets: Option<&'a crate::ship::Fleets>) -> Self {
         Self { level, players: players.filter(|p| !p.list.is_empty()), fleets }
     }
-    /// A match with more than one human player. PROVISIONAL: until phase 4 has a network flag, that is the only kind of match that is
-    /// networked (there is no hot seat).
+    /// A match (`Players::is_match`, more than one human player).
     pub fn networked(&self) -> bool {
-        self.players.is_some_and(|p| p.list.values().filter(|p| p.human).count() > 1)
+        self.players.is_some_and(|p| p.is_match())
     }
     /// Whether a ship (its mission owner, else its fleet's, on `side`) belongs to a human player (`commands::Players`). Without a
     /// players table (unit tests, a battle before setup) `ship::is_human_ship`'s fallback decides.

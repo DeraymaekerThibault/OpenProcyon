@@ -53,9 +53,19 @@ pub(crate) fn tick_start(mut commands: Commands, removed: Query<Entity, With<Rem
 
 /// Single-player rules (mission and skirmish scripts): evaluated once per frame, after the last tick of that frame and also while the
 /// game is paused (docs/re/tick.md). At 2x and 5x they run a half or a fifth as often as ticks. Their `Res<Time>` is the frame's
-/// game-time advance, so a script timer still adds up to the ticks' time.
+/// game-time advance, so a script timer still adds up to the ticks' time. In a match the rules run inside the tick instead
+/// (`schedule_rules`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameRules;
+
+/// Where the battle evaluates its rules (`rules`, the system that steps a mission's or a skirmish map's script): in single player once
+/// per frame after the last tick (`FrameRules`); in a match (`commands::in_match`) inside every tick, in `BattleSet::Rules` before the
+/// mission tick and movement, as the original's multiplayer does (docs/re/tick.md, frame step 3), so every machine steps the script
+/// at the same ticks. Their `Res<Time>` is then the tick's. `when` is a set the caller gives the rules' run conditions in both schedules.
+pub fn schedule_rules<M>(app: &mut App, rules: impl IntoSystem<(), (), M> + Copy, when: impl SystemSet + Copy) {
+    app.add_systems(Update, rules.in_set(FrameRules).in_set(when).run_if(not(crate::commands::in_match)))
+        .add_systems(FixedUpdate, rules.in_set(BattleSet::Rules).in_set(when).run_if(crate::commands::in_match));
+}
 
 /// Ordered shared simulation stages; input and presentation stay on the frame schedules.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,7 +157,8 @@ pub(crate) fn battle_schedule(app: &mut App) {
             BattleSet::Outcome,
         )
             .chain()
-            .run_if(loading::done),
+            .run_if(loading::done)
+            .run_if(crate::commands::lockstep::open),
     );
     use Step::*;
     app.configure_sets(FixedUpdate, (Script, Orders, Fleets, Joining, Cloak).chain().in_set(BattleSet::Commands))
@@ -159,7 +170,13 @@ pub(crate) fn battle_schedule(app: &mut App) {
         .configure_sets(FixedUpdate, (End, Report).chain().in_set(BattleSet::Outcome));
 }
 
-/// Systems that only run while a battle is on screen and no menu overlay is open. One set carries the two run conditions, so a
+/// Whether the battle's tick runs under the menus: not while a menu overlay is open in single player (it pauses the battle anyway), always
+/// in a match, where the in-game menu does not stop the battle (#369 phase 3 F).
+pub fn battle_runs(ig: menu::InGame, players: Option<Res<crate::commands::Players>>) -> bool {
+    ig.page().is_none() || players.is_some_and(|p| p.is_match())
+}
+
+/// Systems that only run while a battle is on screen and no menu overlay is open (the tick's: or in a match, `battle_runs`). One set carries the two run conditions, so a
 /// system joins the set instead of repeating them.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BattleActive;
@@ -170,7 +187,7 @@ pub fn plugin(app: &mut App) {
 
 /// The sets and systems, apart from the resources they read (`Shapes` loads game data, so a test leaves it out).
 fn systems(app: &mut App) {
-    app.configure_sets(FixedUpdate, BattleActive.run_if(in_state(menu::Screen::Battle)).run_if(menu::overlay_closed))
+    app.configure_sets(FixedUpdate, BattleActive.run_if(in_state(menu::Screen::Battle)).run_if(battle_runs))
         .configure_sets(Update, BattleActive.run_if(in_state(menu::Screen::Battle)).run_if(menu::overlay_closed))
         .add_systems(
             FixedUpdate,
@@ -190,7 +207,7 @@ fn systems(app: &mut App) {
         .add_systems(
             Update,
             (
-                (scripted_steps, restart, debug_kill, scripted_kills).chain(),
+                (scripted_steps, restart, debug_kill.run_if(not(crate::commands::in_match)), scripted_kills.run_if(not(crate::commands::in_match))).chain(),
                 briefing::update,
                 view::fleet_keys,
                 input,

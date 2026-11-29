@@ -6,6 +6,7 @@ use crate::combat::{ArmedBase, Asteroid, Health, Library};
 use crate::docking::DockMsg;
 use crate::rules::{RuleShip, RuleWorld, Script, Unit, Want, live_tasks, player_hits};
 use crate::{Config, Nearest, PlayerShip, Ship, game_to_bevy};
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -159,6 +160,8 @@ pub fn drive(
             *slot = crate::ship::TargetSlot::order(target.0, target.1);
         }
         fire.shot = target.2.shot;
+        // The bot has no click to give a volley: its guns keep firing at its target (the engine's auto fire).
+        fire.auto = true;
     }
     if aim != extra.pilot.helped {
         extra.pilot.helped = aim;
@@ -216,7 +219,7 @@ impl Sight<'_> {
         (0..BEARINGS)
             .map(|i| {
                 let a = i as f32 / BEARINGS as f32 * std::f32::consts::TAU;
-                target.with_y(0.0) + Vec3::new(a.cos(), 0.0, a.sin()) * radius
+                target.with_y(0.0) + Vec3::new(ops::cos(a), 0.0, ops::sin(a)) * radius
             })
             .filter(|c| self.open(*c) && self.clear(*c + Vec3::Y * GUN_HEIGHT, target))
             .min_by(|a, b| a.distance_squared(from).total_cmp(&b.distance_squared(from)))

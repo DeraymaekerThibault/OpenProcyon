@@ -1,5 +1,6 @@
 use super::*;
 use crate::combat::Rng;
+use bevy::math::ops;
 
 fn app(mission: &str) -> App {
     let mut app = App::new();
@@ -88,7 +89,7 @@ fn boats_sail_straight_at_a_fraction_of_class_speed_and_never_collide_with_ships
         assert_eq!((s.order, s.waypoints.len(), s.side), (EngineOrder::Full, 1, Side::Player));
         assert!((0.2..=1.0).contains(&s.throttle.unwrap()) && s.waypoints[0].length() > 1.0e3);
         let to = s.waypoints[0].normalize();
-        assert!((Vec3::new(-s.heading.sin(), 0.0, -s.heading.cos()) - to).length() < 1e-3, "heading faces its goal");
+        assert!((Vec3::new(-ops::sin(s.heading), 0.0, -ops::cos(s.heading)) - to).length() < 1e-3, "heading faces its goal");
     }
     // a ship on top of a boat is not pushed (a ship-lifeboat contact has no response), whichever way round
     let lib = app.world().resource::<Library>();

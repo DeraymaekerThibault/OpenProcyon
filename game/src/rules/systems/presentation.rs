@@ -1,6 +1,7 @@
 //! Mission presentation: speech and HUD widgets, event effects, music and the NIS camera.
 
 use super::*;
+use bevy::math::ops;
 
 /// Mission UI widgets a view spawns (`classic/mission_ui.rs`); `ui` sets their text, visibility and portrait art.
 #[derive(Component)]
@@ -252,7 +253,7 @@ pub(super) fn nis_camera(
         };
         (pos, focus)
     };
-    cam.translation = cam.translation.lerp(want, 1.0 - (-2.5 * dt).exp());
+    cam.translation = cam.translation.lerp(want, 1.0 - ops::exp(-2.5 * dt));
     if cam.translation.distance_squared(look) > 0.01 {
         cam.look_at(look, Vec3::Y);
     }

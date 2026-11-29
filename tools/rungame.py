@@ -10,6 +10,7 @@ On Linux the game never talks to Wayland directly (WAYLAND_DISPLAY is cleared): 
 Every run prints one `run:` line with the mode, the graphics adapter and backend the game got, frames and wall time."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -173,26 +174,50 @@ def game_env(xdg, launch, **extra):
     }
 
 
+def kill_tree(proc):
+    """Kills `proc` and every process it started, and waits for it. A launcher's child (a virtualenv's Python launcher on Windows,
+    xvfb-run's X server and game) outlives a plain kill and keeps the log file open."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.kill()
+    proc.wait()
+
+
 def run_logged(cmd, log, env, timeout, mode=None):
     """Runs the game from game/ with stdout and stderr in the file `log`; returns the exit code, or None when `timeout` (a
-    wall-clock cap for a hung run) ran out and the run was killed. With `mode` (the Launch's), prints the run's `run:` line."""
-    start = time.monotonic()
+    wall-clock cap for a hung run) ran out and the run was killed, with everything it started. With `mode` (the Launch's), prints
+    the run's `run:` line."""
+    start = time.perf_counter()
     with log.open("w", encoding="utf-8") as f:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=REPO / "game",
+            env=env,
+            stdout=f,
+            stderr=subprocess.STDOUT,
+            start_new_session=os.name != "nt",
+        )
         try:
-            code = subprocess.run(
-                cmd,
-                cwd=REPO / "game",
-                env=env,
-                stdout=f,
-                stderr=subprocess.STDOUT,
-                timeout=timeout,
-            ).returncode
+            code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            kill_tree(proc)
             code = None
+        except BaseException:
+            # Its own session (POSIX) no longer gets the terminal's Ctrl+C: an interrupted tool takes its game down with it.
+            kill_tree(proc)
+            raise
     if mode:
         text = gamelog.read(log, f"{ADAPTER.pattern}|{RUN_END.pattern}")
         print(
-            f"{summary(mode, text, time.monotonic() - start)}  ({log.name})", flush=True
+            f"{summary(mode, text, time.perf_counter() - start)}  ({log.name})",
+            flush=True,
         )
     return code
 
@@ -201,7 +226,7 @@ def run(cmd, environ=os.environ, jobs=1):
     """Runs the game command `cmd` from game/ the way PROCYON_RUN says, its output passed through; prints the `run:` line after it and
     returns the exit code (tools/shot.sh). SIGTERM (a `timeout` around the caller) also stops the game."""
     plan = launch_plan(environ, jobs=jobs)
-    start = time.monotonic()
+    start = time.perf_counter()
     seen = []
     proc = subprocess.Popen(
         [*plan.prefix, *cmd],
@@ -223,7 +248,7 @@ def run(cmd, environ=os.environ, jobs=1):
     finally:
         signal.signal(signal.SIGTERM, before)
     sys.stdout.flush()
-    print(summary(plan.mode, "".join(seen), time.monotonic() - start), flush=True)
+    print(summary(plan.mode, "".join(seen), time.perf_counter() - start), flush=True)
     return code
 
 
