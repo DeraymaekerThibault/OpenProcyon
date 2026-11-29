@@ -917,3 +917,41 @@ fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
     frame(&mut app, 40);
     assert!(!manual_fire(&app, me).volley && manual_fire(&app, me).shot.is_none(), "nor a far aim spot or shot");
 }
+
+/// A dock order at a ship or base hostile to the ordered ship is dropped on every machine (#369 phase 4 H): the input offers only
+/// friendly docks, a modified machine could send any. A friendly dock still goes through.
+#[test]
+fn a_dock_order_at_an_enemy_is_dropped() {
+    let mut app = battle();
+    app.add_message::<crate::docking::DockMsg>();
+    let (me, captain, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    let mut docks = |app: &mut App| -> Vec<(Entity, Entity)> {
+        let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
+        msgs.into_iter().filter_map(|m| if let crate::docking::DockMsg::Dock { docker, dockee } = m { Some((docker, dockee)) } else { None }).collect()
+    };
+    send(&mut app, Kind::Dock { ship: me, dockee: enemy, release: true });
+    frame(&mut app, 40);
+    assert!(docks(&mut app).is_empty(), "no dock with the enemy");
+    send(&mut app, Kind::Dock { ship: me, dockee: captain, release: true });
+    frame(&mut app, 40);
+    assert_eq!(docks(&mut app), [(me, captain)], "a friendly dock goes through");
+}
+
+/// An order to a destroyed ship is dropped (#369 phase 4 H): the input never gives one.
+#[test]
+fn an_order_to_a_destroyed_ship_is_dropped() {
+    let mut app = battle();
+    let (me, ..) = fleet(&mut app);
+    let mut wreck = crate::Health::new(&crate::fixed_tests::synthetic_class());
+    wreck.destroyed = true;
+    app.world_mut().entity_mut(me).insert(wreck);
+    loaded(&mut app);
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    frame(&mut app, 40);
+    assert_eq!(order(&app, me), EngineOrder::Stop);
+    app.world_mut().get_mut::<crate::Health>(me).unwrap().destroyed = false;
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    frame(&mut app, 40);
+    assert_eq!(order(&app, me), EngineOrder::Full, "afloat, it takes the order");
+}
