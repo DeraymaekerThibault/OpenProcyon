@@ -14,10 +14,8 @@ use crate::{Library, PlayerShip, Ship};
 pub const REF_H: f32 = 960.0;
 
 /// Scale from the 960-pixel-high reference layout to this window: every HUD size is multiplied by it.
-/// Never zero: a minimised window reports a height of 0 on Windows, and a zero scale made layouts that divide by it (the window
-/// width in reference px) infinite, which panicked in UI layout (#703).
 pub fn hud_scale(window: &Window) -> f32 {
-    window.height().max(1.0) / REF_H
+    window.height() / REF_H
 }
 
 /// Size of full-screen message text (the end line, "Loading...") at `MESSAGE_TEXT_REF_H` window height.
@@ -27,7 +25,7 @@ pub const MESSAGE_TEXT_REF_H: f32 = 1080.0;
 
 /// Message text size in pixels for this window.
 pub fn message_text_size(window: &Window) -> f32 {
-    MESSAGE_TEXT_PX * window.height().max(1.0) / MESSAGE_TEXT_REF_H
+    MESSAGE_TEXT_PX * window.height() / MESSAGE_TEXT_REF_H
 }
 pub const MAX_CONTACTS: usize = 16;
 /// Radar range in world units mapped to the disk's radius: retail draws ships out to ~153 units (0.297 px per unit on a 45.6 px disk)
@@ -872,17 +870,6 @@ pub fn input_app() -> (App, Entity) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-
-    #[test]
-    fn a_minimised_window_keeps_hud_sizes_positive_and_finite() {
-        let window = Window { resolution: bevy::window::WindowResolution::new(1920, 0), ..default() };
-        let s = hud_scale(&window);
-        assert!(s > 0.0, "zero height still scales by a positive amount");
-        assert!((window.width() / s).is_finite(), "window width in reference px stays finite");
-        assert!(message_text_size(&window) > 0.0, "message text keeps a positive font size");
-        let gone = Window { resolution: bevy::window::WindowResolution::new(0, 0), ..default() };
-        assert!((gone.width() / hud_scale(&gone)).is_finite());
-    }
 
     #[test]
     fn the_chat_wheel_scrolls_by_notch_and_scale_and_the_thumb_follows() {

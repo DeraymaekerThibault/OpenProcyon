@@ -178,8 +178,7 @@ pub(super) fn pad(window: &Window, scale: f32) -> Vec2 {
 
 /// Scale of the 800x600 reference canvas when it is fitted into the window.
 pub(super) fn canvas_scale(window: &Window) -> f32 {
-    // Never zero: a minimised window is 0x0 on Windows (#703).
-    (window.width().max(1.0) / 800.0).min(window.height().max(1.0) / 600.0)
+    (window.width() / 800.0).min(window.height() / 600.0)
 }
 
 /// The 800x600 reference canvas centred in the window, and its scale.
