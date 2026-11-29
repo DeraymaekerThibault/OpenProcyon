@@ -892,3 +892,28 @@ fn a_recording_keeps_its_difficulty_and_a_replay_plays_at_it() {
     world.insert_resource(RecordedLevel(if crate::menu::difficulty() == 0 { 2 } else { 0 }));
     assert_eq!(crate::scenario::Difficulty::of(&world).0, world.resource::<RecordedLevel>().0, "a replay: the recorded level");
 }
+
+/// An order naming a point beyond `MAX_COORD` is dropped whole, on every machine alike (#369 section 7): a far move, one far point in
+/// a course, a far aim spot or lobbed shot. A point inside the bound still applies.
+#[test]
+fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
+    let mut app = battle();
+    app.add_message::<crate::docking::DockMsg>();
+    let (me, _, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    let (near, far) = (Vec3::new(MAX_COORD, 0.0, -MAX_COORD), Vec3::new(0.0, 0.0, 3.0e38));
+    let waypoints = |app: &App| app.world().get::<Ship>(me).unwrap().waypoints.clone();
+    send(&mut app, Kind::Move { ship: me, to: far, append: false });
+    frame(&mut app, 40);
+    assert!(waypoints(&app).is_empty(), "a far move does nothing");
+    send(&mut app, Kind::Move { ship: me, to: near, append: false });
+    frame(&mut app, 40);
+    assert_eq!(waypoints(&app), vec![near], "a point on the bound applies");
+    send(&mut app, Kind::Course { ship: me, points: vec![Vec3::X, far, Vec3::Z], release: false });
+    frame(&mut app, 40);
+    assert_eq!(waypoints(&app), vec![near], "a course with one far point is dropped whole");
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(far) });
+    send(&mut app, Kind::Lob { ship: me, shot: Some((2, far)) });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley && manual_fire(&app, me).shot.is_none(), "nor a far aim spot or shot");
+}

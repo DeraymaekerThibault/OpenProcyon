@@ -281,13 +281,36 @@ pub struct Clock {
     skipped: u32,
 }
 
-/// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change); a command
-/// whose ship is gone does nothing.
+/// Farthest a point in an order may be from the world's origin, per coordinate (#369 section 7). PROVISIONAL: far past any map (battle
+/// reports' farthest position is about 1400); squaring a much larger number overflows to infinity, which the movement maths turns into
+/// NaN.
+pub const MAX_COORD: f32 = 100_000.0;
+
+impl Kind {
+    /// The points the order names: a move's target, a course's points, a target's aim spot, a lob's ground point.
+    fn points(&self) -> Vec<Vec3> {
+        match self {
+            Kind::Move { to, .. } => vec![*to],
+            Kind::Course { points, .. } => points.clone(),
+            Kind::Target { spot, .. } => spot.iter().copied().collect(),
+            Kind::Lob { shot, .. } => shot.iter().map(|(_, at)| *at).collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change), plus the
+/// checks every machine makes the same way for every order, its own, a peer's or a replay's (#369 section 7): the sender owns the ship,
+/// and every point is finite and within `MAX_COORD`. A command whose ship is gone does nothing.
 pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
     if let Some(ship) = kind.ship()
         && !may_order(world, player, ship)
     {
         debug!("command dropped: player {} does not own {ship}: {kind:?}", player.0);
+        return;
+    }
+    if kind.points().iter().any(|p| !p.is_finite() || p.abs().max_element() > MAX_COORD) {
+        warn!("command dropped: player {} named a point beyond {MAX_COORD} units: {kind:?}", player.0);
         return;
     }
     match *kind {
