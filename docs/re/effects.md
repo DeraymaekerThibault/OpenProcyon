@@ -527,3 +527,19 @@ looping every 2 s, strobing inward); damage smoke puffs once at creation and eve
 Destroyed 3 per 15 s), each living 10 s. Once a curve's repeats are used up, time carries on from the loop's end rather than restarting at
 its start. Remake: `fx::Curve` (`keys_only`, `key_index`, `looped`), `PrimState::last_key`. PROVISIONAL: the blue docking dots stay alive while
 the marker exists in the original (ours expire after the 20 s fallback life).
+
+## Particle spin (Rotate2DChunk) - PROVISIONAL
+`Rotate2DChunk` holds one curve, `RotationInterpolatorChunk`, on the energy net's flight, Arcturian fire, star mortar and volcano impacts, rock
+chunks, the last ship chunks and the smokestack smoke. Its shapes read as a turn rate in degrees per second of the particle's age, not an angle:
+Arcturian fire starts at 600 and eases to 0 over 0.3 s, rock chunks and smoke hold 10-50, and the energy net's two crossed streaks hold +200 and
+-150 (a static angle would leave the net a single still streak, as #709 reports). The remake turns each quad in its own plane by the curve's
+integral over the particle's age (`fx::Prim::spin`, `Curve::integral`). Not read: the sense of the turn, any start angle, and whether a loop on
+this curve repeats.
+
+## Strands to the previous particle (RenderToPrevParticleChunk) - PROVISIONAL
+`RenderToPrevParticleChunk` with `PointToPrev` (only on `EnergyNetOnSail`) draws each particle as a band from the particle spawned before it
+to itself, `size` wide and facing the camera; the first particle draws nothing (`fx::Prim::to_prev`). `EnergyNetOnSail` spawns 100 particles a
+tick for its first 0.1 s on random vertices of the mesh it is given and pulses their size and colour once a second for 40 loops (about 40 s in a
+42 s primitive), so the strands form a flickering net. The remake plays it on an energy-net hit, on the hull, with the vertices of the ship's
+cloth sections (`combat::shells::net_on_sails`); a particle whose looped fade or size ends within its primitive's duration lives until it does.
+Not read: the original's spawn rule (one per hit, which mesh), the band's exact width and the strand order.

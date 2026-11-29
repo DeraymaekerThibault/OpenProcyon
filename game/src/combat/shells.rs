@@ -649,6 +649,25 @@ pub(super) fn shells(
     }
 }
 
+/// The net a hit drapes over the ship: the original's `EnergyNetOnSail` effect, one per hit, riding on the hull, its strands strung
+/// between random vertices of the ship's cloth sections (the effect's ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES). PROVISIONAL: the
+/// effect name and the sails as its mesh are from the effect file; the original's spawn rule (one per hit, which mesh) is not read.
+pub(super) const NET_ON_SAIL: &str = "EnergyNetOnSail";
+
+fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform) {
+    let vertices: Vec<Vec3> = class.sections.iter().filter(|s| material_key(&s.material) == "Cloth").flat_map(|s| s.tris.iter().flatten().copied()).collect();
+    if vertices.is_empty() {
+        return;
+    }
+    if let Some(net) = fx::spawn(commands, fxl, NET_ON_SAIL, Some(ship), Transform::IDENTITY, *stf, true) {
+        commands.entity(net).queue(move |mut w: EntityWorldMut| {
+            if let Some(mut f) = w.get_mut::<fx::Fx>() {
+                f.vertices = vertices;
+            }
+        });
+    }
+}
+
 /// The ship a shell struck.
 pub(super) struct ShipTarget<'a> {
     pub(super) entity: Entity,
@@ -698,6 +717,7 @@ pub(super) fn hit_ship(
                 w.insert(status::Netted(vec![(duration, dissipated)]));
             }
         });
+        net_on_sails(commands, fxl, class, se, stf);
     }
     if s.torpedo {
         info!("Torpedo hit {} ({}){}", class.name, sec.label, if invuln >= 1.0 { " [training: invulnerable]" } else { "" });

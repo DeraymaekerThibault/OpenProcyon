@@ -30,6 +30,21 @@ class LocalCombatExportTests(unittest.TestCase):
             self.assertTrue(lo[1] <= gun["pos"][1] <= hi[1])
             self.assertLess(abs(gun["pos"][2] - hi[2]), 1.0)
 
+    def test_mesh_layers_under_a_gun_part_are_drawn_with_it(self):
+        # #709: the energy net's launcher hangs under its barrel and was left out, leaving only the mount
+        import json
+        import struct
+
+        from tools.export_combat import gun_visual
+        from tools.models import model_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v = gun_visual(os.environ["PROCYON_GAME_ROOT"], "Gun_EnergyNet_Med", tmp)
+            data = model_path(tmp, v["barrel"]).read_bytes()
+        (length,) = struct.unpack_from("<I", data, 12)
+        meshes = json.loads(data[20 : 20 + length])["meshes"]
+        self.assertEqual(len(meshes), 2, "barrel and launcher")
+
     def test_cutter(self):
         from tools.export_combat import export
 

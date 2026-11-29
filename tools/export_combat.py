@@ -306,9 +306,17 @@ def gun_visual(root, gun, outdir):
             mdb = ci_file(Path(root) / "BD_Meshes", f"{n.name}.mdb")
         except FileNotFoundError:
             continue  # below-deck guns (2Deck) have a scene node but no mesh: invisible, still fire
+        # Mesh layers hung under the base or barrel (the energy net's launcher, the Arcturian fire's hose) are drawn with it; their
+        # vertices are in the gun's frame like the barrel's (#709).
+        files = [mdb] + [
+            f
+            for c in nodes.values()
+            if c.parent == n.id and c is not barrel and not c.kind
+            for f in ci_files(Path(root) / "BD_Meshes", f"{c.name}.mdb")
+        ]
         if not model_path(outdir, glb).exists():
             model_path(outdir, glb, mkdir=True).write_bytes(
-                convert(root, n.name, files=[mdb])
+                convert(root, n.name, files=files)
             )
         out[role] = glb
     out["pivot"] = list(barrel.pos) if barrel else [0.0, 0.0, 0.0]
