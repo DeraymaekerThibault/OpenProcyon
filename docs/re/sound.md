@@ -33,7 +33,7 @@ The float is read as the pool's max distance (same field order as the WOT pools)
   - **Ship-ship contact** plays only `Ship_Collision_*` (by section material), never `Damage_*`.
   - **Rock destroyed:** `Explosion_Heavy` if the rock's size value is above 10, else `Explosion_Med01` (our size mapping is not ported: we play Med01).
   - `Ship_Destroyed01-03`, `Damage_*06-10` and `Explosion_Med02-08` are named nowhere in the original's tables (dead assets); `Explosion_Med01-03` also appear in six bullet WOTs (data-driven impact).
-- Falloff (PROVISIONAL): inverse-distance rolloff like DirectSound 3D: full volume within 25 units of the camera, halving per doubling of distance, silent beyond the max distance; no stereo panning. The earlier linear falloff kept nearby collisions near full volume at normal zoom.
+- Falloff (PROVISIONAL): inverse-distance rolloff like DirectSound 3D: full volume within 25 units of the camera, halving per doubling of distance, silent beyond the max distance; no stereo panning. The earlier linear falloff kept nearby collisions near full volume at normal zoom. Travel loops (bullet Travel Sound) instead use full volume inside a tenth of their max distance, the same rule as the built-in pools above: a typical travel max of 50 would otherwise be at full volume for half its reach, including a shell leaving the camera's ship.
 - Engine loops: no max distance in the data (300 used), level 0.25 (PROVISIONAL mix); silent at All Stop. Music level 0.35, one fixed track.
 - One fire sound per shell of a burst.
 

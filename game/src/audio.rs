@@ -67,7 +67,8 @@ pub fn plugin(app: &mut App) {
 }
 
 /// A shell's looping flight sound (bullet 'Travel Sound', its volume and short max distance). The loop only exists while the
-/// camera is within reach, so a broadside does not open dozens of silent sinks.
+/// camera is within reach, so a broadside does not open dozens of silent sinks. Volume uses `travel_min` (a tenth of max),
+/// not the 25-unit one-shot min.
 #[derive(Component)]
 pub struct Travel {
     pub name: String,
@@ -85,7 +86,7 @@ fn travel(
     mut loops: Query<(Entity, &mut AudioSink), With<TravelLoop>>,
 ) {
     for (e, tf, t, children) in &shells {
-        let v = t.vol * gain(cam.translation(), Some(tf.translation()), t.max) * crate::menu::volume(crate::menu::Setting::Effects);
+        let v = t.vol * gain_from(cam.translation(), Some(tf.translation()), travel_min(t.max), t.max) * crate::menu::volume(crate::menu::Setting::Effects);
         let playing = children.and_then(|c| c.iter().find(|c| loops.contains(*c)));
         match (playing, v > 0.01) {
             (Some(l), true) => {
@@ -202,17 +203,28 @@ pub fn sound(name: &str) -> String {
     index.get(&name).cloned().unwrap_or_else(|| format!("sound/{name}.ogg"))
 }
 
-/// Within this distance of the camera a positional sound plays at full volume. PROVISIONAL: about two ship lengths.
+/// Within this distance of the camera a one-shot or engine sound plays at full volume. PROVISIONAL: about two ship lengths.
 const FULL_VOLUME_DISTANCE: f32 = 25.0;
 
-/// Inverse-distance rolloff, the DirectSound 3D model the original used: full volume up to `FULL_VOLUME_DISTANCE`, halving with
+/// Inverse-distance rolloff, the DirectSound 3D model the original used: full volume up to `min`, halving with
 /// every doubling of distance, silent beyond the sound's max distance. PROVISIONAL: the original's min-distance and rolloff settings
 /// are not recovered; no stereo panning.
-fn gain(listener: Vec3, at: Option<Vec3>, max: f32) -> f32 {
+fn gain_from(listener: Vec3, at: Option<Vec3>, min: f32, max: f32) -> f32 {
     at.map_or(1.0, |p| {
         let d = p.distance(listener);
-        if d >= max { 0.0 } else { FULL_VOLUME_DISTANCE / d.max(FULL_VOLUME_DISTANCE) }
+        if d >= max { 0.0 } else { min / d.max(min) }
     })
+}
+
+fn gain(listener: Vec3, at: Option<Vec3>, max: f32) -> f32 {
+    gain_from(listener, at, FULL_VOLUME_DISTANCE, max)
+}
+
+/// Full volume inside a tenth of the travel sound's max distance. PROVISIONAL: the same rule as the built-in
+/// pools in `docs/re/sound.md`. A fixed 25-unit min is half a typical travel max of 50, so a shell leaving
+/// the camera's ship would play its loop at full volume.
+fn travel_min(max: f32) -> f32 {
+    max * 0.1
 }
 
 #[derive(Component)]
@@ -365,6 +377,18 @@ mod tests {
         assert!(at(60.0) < 0.5, "a collision at the usual camera distance is clearly quieter than full volume");
         assert_eq!(at(200.0), 0.0, "silent beyond the max distance");
         assert_eq!(gain(Vec3::ZERO, None, 200.0), 1.0, "interface sounds are not positional");
+    }
+
+    #[test]
+    fn a_travel_loop_is_full_volume_only_inside_a_tenth_of_its_reach() {
+        let max = 50.0;
+        let min = travel_min(max);
+        assert!((min - 5.0).abs() < 1e-6, "a typical travel max of 50 is full volume within 5");
+        let at = |d: f32| gain_from(Vec3::ZERO, Some(Vec3::X * d), min, max);
+        assert_eq!(at(4.0), 1.0, "inside the min distance: full volume");
+        assert!((at(10.0) - 0.5).abs() < 1e-6, "halves per doubling of distance from the min");
+        assert!((at(25.0) - 0.2).abs() < 1e-6, "a shell beside the camera's ship is not at full volume");
+        assert_eq!(at(50.0), 0.0, "silent beyond the max distance");
     }
 
     #[test]
