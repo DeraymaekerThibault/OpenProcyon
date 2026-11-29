@@ -371,7 +371,7 @@ pub(super) fn fire(
     others: Query<(Entity, &Transform, &Ship, &Health, Has<crate::commands::Commander>, Option<&crate::campaign::MissionShip>, Option<&crate::cloak::Cloak>)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
     (globals, threats, points, sensors, captains, mut mine_laying, mut ground, scenery, mut rock_watch): (
-        Query<&GlobalTransform, With<GunPart>>,
+        Query<&ChildOf, With<GunPart>>,
         Query<(Entity, &Transform, &Shell), (Without<GunPart>, Without<Ship>)>,
         Option<Res<crate::campaign::CampaignPoints>>,
         Res<crate::environment::Sensors>,
@@ -661,7 +661,7 @@ pub(super) fn fire(
                     }
                     super::beam::Step::Fire => {
                         let muzzle = state.muzzles.first().copied();
-                        if let (Some(n), Some(mz), Some(mg)) = (&gun.muzzle_fx, muzzle, muzzle.and_then(|m| globals.get(m).ok())) {
+                        if let (Some(n), Some(mz), Some(mg)) = (&gun.muzzle_fx, muzzle, muzzle.and_then(|m| muzzle_pose(m, tf, &parts, &globals))) {
                             let forward = mg.rotation() * Vec3::NEG_Z;
                             fx::spawn_with(
                                 &mut commands,
@@ -775,7 +775,7 @@ pub(super) fn fire(
                         &mut sfx,
                         gun,
                         muzzle,
-                        globals.get(muzzle).ok().copied(),
+                        muzzle_pose(muzzle, tf, &parts, &globals),
                         origin,
                         dir,
                         side,
@@ -836,6 +836,22 @@ pub(super) struct Launch {
     pub(super) ricochet: f32,
     /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
+}
+
+/// A muzzle's world pose from the simulation's own transforms: the gun parts' local poses up to the ship or base (`root`, its pose this
+/// tick). Not `GlobalTransform`: that is propagated once per frame from the drawn, interpolated pose, so a shell would start at a point
+/// that depends on the frame rate and the frames' grouping of ticks, and two machines of a match would part ways (#369 phase 4).
+fn muzzle_pose(muzzle: Entity, root: &Transform, parts: &Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: &Query<&ChildOf, With<GunPart>>) -> Option<GlobalTransform> {
+    let mut locals = vec![];
+    let mut e = muzzle;
+    loop {
+        locals.push(*parts.get(e).ok()?);
+        match chain.get(e) {
+            Ok(up) if parts.contains(up.parent()) => e = up.parent(),
+            _ => break,
+        }
+    }
+    Some(locals.iter().rev().fold(GlobalTransform::from(*root), |g, t| g.mul_transform(*t)))
 }
 
 /// Spawns one shell of gun `g` from muzzle `mz` (its fire sound, muzzle flash and bullet effect included).
@@ -940,7 +956,7 @@ pub(super) fn base_fire(
     >,
     ships: Query<(&Transform, &Ship, &Health, Option<&crate::campaign::MissionShip>, Entity, &crate::ship::TargetSlot)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
-    (globals, sensors): (Query<&GlobalTransform, With<GunPart>>, Res<crate::environment::Sensors>),
+    (globals, sensors): (Query<&ChildOf, With<GunPart>>, Res<crate::environment::Sensors>),
 ) {
     let dt = time.delta_secs();
     let order = crate::scenario::in_spawn_order(&spawn_order, bases.iter().map(|b| b.0), |e| *e);
@@ -1017,7 +1033,7 @@ pub(super) fn base_fire(
                         ours: table.friendly(side),
                         ..default()
                     };
-                    let muzzle_transform = globals.get(muzzle).ok().copied();
+                    let muzzle_transform = muzzle_pose(muzzle, tf, &parts, &globals);
                     launch_shell(&mut commands, &assets, &lib, &fxl, &look, &mut sfx, gun, muzzle, muzzle_transform, origin, turn * aim_dir, side, me, Some(aim_at.entity), shot);
                 }
             }
@@ -1356,5 +1372,38 @@ mod target_tests {
             assert_eq!(p.y, 0.0);
             assert!(Vec2::new(p.x - g.x, p.z - g.z).length() <= 1.0 + 1e-5);
         }
+    }
+}
+
+#[cfg(test)]
+mod muzzle_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A shell starts where the simulation has the muzzle this tick: the gun parts' chain on the ship's current pose, as transform
+    /// propagation would place it, but without waiting for the frame's propagation (#369 phase 4: the desync it caused).
+    #[test]
+    fn the_muzzle_pose_is_the_chain_of_the_ships_tick_pose_not_the_last_propagation() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        let w = app.world_mut();
+        let ship = w.spawn((Ship::new(0, Side::Player), Transform::from_xyz(10.0, 0.0, 5.0).with_rotation(Quat::from_rotation_y(0.7)))).id();
+        let root = w.spawn((GunPart, Transform::from_xyz(2.0, 1.0, 0.0).with_rotation(Quat::from_rotation_y(1.2)), ChildOf(ship))).id();
+        let barrel = w.spawn((GunPart, Transform::from_xyz(0.0, 0.5, 1.0).with_rotation(Quat::from_rotation_x(0.3)), ChildOf(root))).id();
+        let muzzle = w.spawn((GunPart, Transform::from_xyz(0.0, 0.0, 3.0), ChildOf(barrel))).id();
+        app.update();
+        let pose = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(move |ships: Query<&Transform, With<Ship>>, parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: Query<&ChildOf, With<GunPart>>| {
+                    muzzle_pose(muzzle, ships.single().unwrap(), &parts, &chain).unwrap().translation()
+                })
+                .unwrap()
+        };
+        let propagated = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
+        assert!(pose(&mut app).distance(propagated) < 1e-4, "{} vs {propagated}", pose(&mut app));
+        // The tick moves the ship; propagation has not run yet.
+        app.world_mut().get_mut::<Transform>(ship).unwrap().translation.x += 4.0;
+        let stale = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
+        assert!((pose(&mut app) - stale - Vec3::X * 4.0).length() < 1e-4, "follows the ship's tick pose");
     }
 }
