@@ -2,6 +2,7 @@
 //! `sim.rs`; this only reads it. The quads are built through the shared `QuadBatch`.
 
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::ops;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -35,7 +36,7 @@ fn spun((ax, ay): (Vec3, Vec3), degrees: f32) -> (Vec3, Vec3) {
     if degrees == 0.0 {
         return (ax, ay);
     }
-    let (s, c) = degrees.to_radians().sin_cos();
+    let (s, c) = ops::sin_cos(degrees.to_radians());
     (ax * c + ay * s, ay * c - ax * s)
 }
 
