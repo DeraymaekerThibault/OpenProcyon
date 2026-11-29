@@ -90,6 +90,50 @@ pub fn sim_digests(root: &Path, lib: &Library, shapes: Option<&crate::collision:
     out
 }
 
+/// Whether the simulation digest may read the asset file `rel` (relative to the asset folder): ships (their geometry may come from
+/// the model), the `data/` tables, the maps' JSON files and the meteor storm effect. A sim-only overlay (`mod_changes`) links these.
+pub fn sim_path(rel: &Path) -> bool {
+    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy());
+    match parts.next().as_deref() {
+        Some("ships" | "data") => true,
+        Some("maps") => rel.extension().is_some_and(|e| e == "json"),
+        Some("fx") => parts.next().as_deref() == Some("MeteorStorm.json") && parts.next().is_none(),
+        _ => false,
+    }
+}
+
+/// The digests of every item the asset folder `root` holds, for every map in it (`sim_digests` of each), with the library `lib` read
+/// from it. Collision is left out (it is digested as loaded in a match; `mod_changes` compares its file).
+pub fn all_digests(root: &Path, lib: &Library) -> BTreeMap<String, String> {
+    let none = Library { classes: vec![], guns: HashMap::new(), bullets: HashMap::new(), names: HashMap::new(), clips: Default::default() };
+    let mut out = sim_digests(root, lib, None, "");
+    let maps = std::fs::read_dir(root.join("maps")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    for m in maps {
+        out.extend(sim_digests(root, &none, None, &m).into_iter().filter(|(k, _)| k.starts_with("map")));
+    }
+    out
+}
+
+/// The items switching mod `dir` on changes, laid over the base import `base` alone in the scratch folder `scratch` (only the files
+/// the simulation reads, `sim_path`), against `base_digests` (`all_digests` of the base). Empty: the mod changes only looks. An error
+/// when its data does not load on the base alone (it may need another mod).
+pub fn mod_changes(base: &Path, base_digests: &BTreeMap<String, String>, dir: &Path, scratch: &Path) -> Result<Vec<String>, String> {
+    crate::modding::overlay_some_into(base, &[dir.to_path_buf()], scratch, &sim_path)?;
+    let modded = Library::read(scratch).map(|lib| all_digests(scratch, &lib));
+    let _ = std::fs::remove_dir_all(scratch);
+    let modded = modded?;
+    let mut out: Vec<String> = base_digests.keys().chain(modded.keys()).filter(|k| base_digests.get(*k) != modded.get(*k)).cloned().collect();
+    out.sort();
+    out.dedup();
+    let collision = "data/collision.json";
+    if let Ok(own) = std::fs::read(dir.join(collision))
+        && std::fs::read(base.join(collision)).ok().is_none_or(|b| b != own)
+    {
+        out.push(collision.into());
+    }
+    Ok(out)
+}
+
 /// The digest of the JSON file `rel` under `root`, if it is there and parses.
 fn file(root: &Path, rel: &str) -> Option<String> {
     crate::data::try_json(&root.join(rel)).map(|v| digest_value(&v))

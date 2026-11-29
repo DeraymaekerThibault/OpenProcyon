@@ -104,6 +104,13 @@ except those marked `"default": true` (`free-camera`, `game-speed`), which are o
 Layers, bottom to top: the imported assets, `content/` (what ships with the code), the switched-on mods in `mods.json` order, then
 the `--mod` folders in command-line order. A `--mod` folder needs no switching on and does not appear in the Mods screen.
 
+The Mods screen's **Effect** line says whether a mod `changes gameplay` or is `looks only`. It is computed, not declared: when the
+screen first opens, the game lays each installed mod over the imported assets alone (only the folders the simulation reads:
+`ships/`, `data/`, the maps' JSON, `fx/MeteorStorm.json`) and compares the simulation data digest of a network match with the
+base's (`commands/net/digest.rs`, about a second a mod, in the background; the log prints each result with the items a gameplay
+mod changes). Only a gameplay mod must be on both machines of a network match, at the same version. A mod whose data does not
+load on the base alone (one that needs another mod) shows `not checked`. A mod's own `category` is only its filter in the list.
+
 `mod.json` is optional for the loader (a folder without one, or with one that is not valid JSON, is listed under its folder name
 in the category "Other"), but write one: the project's own `tests/test_bundled_mods.py` requires `id` (equal to the folder name),
 `name`, `version`, `category` and `description` of every mod in `mods/`. `mod.json` itself is not copied into the overlay; the game

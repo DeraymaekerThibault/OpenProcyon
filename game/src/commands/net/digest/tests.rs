@@ -186,36 +186,26 @@ fn a_guns_and_a_bullets_looks_keep_their_digests_and_their_numbers_change_them()
     assert_ne!(finish(|h| bullet(h, &s)), bullet_base, "lifetime");
 }
 
-/// The bundled mods through the real overlay: the looks-only ones keep every digest of every map; `silver-skirmish` changes its
-/// ship's (its points).
+/// The bundled mods through the Mods screen's check (`mod_changes`, a sim-only overlay): the looks-only ones change nothing, alone or
+/// stacked through the full overlay; `silver-skirmish` changes its ship (its points).
 #[test]
 #[ignore = "needs imported assets"]
 fn the_bundled_looks_only_mods_keep_every_digest() {
     let Some(lib) = imported() else { return };
-    let base_root = crate::assets_dir();
-    let maps: Vec<String> = std::fs::read_dir(base_root.join("maps")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    // The library and the tables once, then each map's own items (with an empty library, to keep it quick).
-    let all = |root: &Path, lib: &Library| {
-        let mut out = sim_digests(root, lib, None, "");
-        for m in &maps {
-            out.extend(sim_digests(root, &empty_library(), None, m).into_iter().filter(|(k, _)| k.starts_with("map")));
-        }
-        [out]
-    };
-    let vanilla = all(base_root, &lib);
+    let base = crate::assets_dir();
+    let vanilla = all_digests(base, &lib);
     let mods = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
-    // The looks-only mods stacked in one overlay (building one takes seconds), and the gameplay one on its own.
-    let cases: [(&[&str], &[&str]); 2] = [(&["faction-colors", "remaster", "free-camera", "game-speed"], &[]), (&["silver-skirmish"], &["ship Ship_Pirate_Silver"])];
-    for (names, changes) in cases {
-        let out = std::env::temp_dir().join(format!("procyon-sim-digest-mod-{}-{}", names[0], std::process::id()));
-        crate::modding::overlay_into(base_root, &names.iter().map(|n| mods.join(n)).collect::<Vec<_>>(), &out).unwrap();
-        let modded = all(&out, &Library::load(&out));
-        let _ = std::fs::remove_dir_all(&out);
-        for (v, m) in vanilla.iter().zip(&modded) {
-            let differ: std::collections::BTreeSet<&String> = v.keys().chain(m.keys()).filter(|k| v.get(*k) != m.get(*k)).collect();
-            assert_eq!(differ.into_iter().map(String::as_str).collect::<Vec<_>>(), changes, "{names:?}");
-        }
+    let scratch = std::env::temp_dir().join(format!("procyon-sim-digest-mods-{}", std::process::id()));
+    let looks = ["faction-colors", "remaster", "free-camera", "game-speed"];
+    for name in looks {
+        assert_eq!(mod_changes(base, &vanilla, &mods.join(name), &scratch).unwrap(), Vec::<String>::new(), "{name}");
     }
+    assert_eq!(mod_changes(base, &vanilla, &mods.join("silver-skirmish"), &scratch).unwrap(), ["ship Ship_Pirate_Silver"]);
+    // The looks-only mods stacked, through the full overlay the game builds.
+    crate::modding::overlay_into(base, &looks.map(|n| mods.join(n)), &scratch).unwrap();
+    let stacked = all_digests(&scratch, &Library::load(&scratch));
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert!(stacked == vanilla, "stacked looks-only mods changed the digest");
 }
 
 /// The loaded collision shapes digest alike on every load (their map's hash order differs between loads).
