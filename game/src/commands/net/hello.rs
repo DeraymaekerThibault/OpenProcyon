@@ -27,8 +27,12 @@ pub struct Hello {
     pub seed: u64,
     /// Digest of the lobby setup the battle was launched with (`menu::SkirmishSetup`).
     pub setup: String,
-    /// Digest of each item of simulation data (`digest::sim_digests`), by item.
+    /// Digest of each item of simulation data (`digest::sim_digests`), by item. An item a mod supplied has `@<i>` after its digest:
+    /// `sources[i]` says who (kept out of the item list so a hello of a large mod pack still fits in a line, `MAX_LINE`).
     pub data: BTreeMap<String, String>,
+    /// Who supplied the items a mod changed, each distinct one once (`mod "<name>" <version>`, `digest::origins`). An item without
+    /// `@<i>` is the base import's.
+    pub sources: Vec<String>,
 }
 
 impl Hello {
@@ -43,11 +47,42 @@ impl Hello {
             player: local_player(world),
             seed: crate::combat::SimRng::configured_seed(),
             setup,
-            data: world
-                .get_resource::<crate::combat::Library>()
-                .map(|lib| super::digest::sim_digests(crate::assets_dir(), lib, world.get_resource::<crate::collision::Shapes>(), &map))
-                .unwrap_or_default(),
+            data: BTreeMap::new(),
+            sources: vec![],
         }
+        .with_data(world, &map)
+    }
+
+    fn with_data(mut self, world: &bevy::prelude::World, map: &str) -> Self {
+        if let Some(lib) = world.get_resource::<crate::combat::Library>() {
+            self.data = super::digest::sim_digests(crate::assets_dir(), lib, world.get_resource::<crate::collision::Shapes>(), map);
+            let origins = super::digest::origins(self.data.keys(), crate::modding::active());
+            self.set_origins(&origins);
+        }
+        self
+    }
+
+    /// Marks each item of `origins` (item -> who supplied it) in `data` and lists who in `sources`.
+    pub fn set_origins(&mut self, origins: &BTreeMap<String, String>) {
+        for (item, who) in origins {
+            let Some(digest) = self.data.get_mut(item) else { continue };
+            let i = self.sources.iter().position(|s| s == who).unwrap_or_else(|| {
+                self.sources.push(who.clone());
+                self.sources.len() - 1
+            });
+            *digest = format!("{}@{i}", digest.split('@').next().unwrap_or_default());
+        }
+    }
+
+    /// Item `key`'s digest, without its source mark.
+    fn digest(&self, key: &str) -> Option<&str> {
+        self.data.get(key).and_then(|d| d.split('@').next())
+    }
+
+    /// Who supplied item `key`, if a mod did (a mark this hello's `sources` lacks reads as an unknown mod).
+    fn origin(&self, key: &str) -> Option<&str> {
+        let (_, i) = self.data.get(key)?.split_once('@')?;
+        Some(i.parse::<usize>().ok().and_then(|i| self.sources.get(i)).map_or("an unknown mod", String::as_str))
     }
 }
 
@@ -125,19 +160,48 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     if host.setup != joiner.setup {
         out.push("lobby setup: it differs (start both with the same --lobby)".into());
     }
-    let mut data = vec![];
+    let from = |h: &Hello, key: &str| h.origin(key).unwrap_or("the base import").to_string();
+    let mut base = 0;
     for key in host.data.keys().chain(joiner.data.keys().filter(|k| !host.data.contains_key(*k))) {
-        match (host.data.get(key), joiner.data.get(key)) {
-            (Some(a), Some(b)) if a != b => data.push(format!("{key} differs")),
-            (Some(_), None) => data.push(format!("only the host has {key}")),
-            (None, Some(_)) => data.push(format!("only the joining machine has {key}")),
-            _ => {}
-        }
+        out.push(match (host.digest(key), joiner.digest(key)) {
+            (Some(a), Some(b)) if a == b => continue,
+            (Some(_), Some(_)) if host.origin(key).is_none() && joiner.origin(key).is_none() => {
+                base += 1;
+                format!("{key} differs, on both machines from the base import")
+            }
+            (Some(_), Some(_)) => format!("{key} differs: the host's from {}, the joining machine's from {}", from(host, key), from(joiner, key)),
+            (Some(_), None) => {
+                base += usize::from(host.origin(key).is_none());
+                format!("only the host has {key} (from {})", from(host, key))
+            }
+            (None, Some(_)) => {
+                base += usize::from(joiner.origin(key).is_none());
+                format!("only the joining machine has {key} (from {})", from(joiner, key))
+            }
+            (None, None) => continue,
+        });
     }
-    let more = data.len().saturating_sub(LISTED);
-    out.extend(data.into_iter().take(LISTED));
-    if more > 0 {
-        out.push(format!("and {more} more data items differ (the same import and gameplay mods on both machines; python3 -m tools.compare_assets compares two imports)"));
+    if base > 0 {
+        out.push(format!(
+            "{base} of these come from the base import itself, so the imports differ: re-import on both machines from the same game version (python3 -m tools.compare_assets compares two imports)"
+        ));
     }
     out
+}
+
+/// A refusal as the joining machine is sent it: at most `LISTED` lines, then a count (the host's log has them all). The re-import
+/// advice, when there is one, is the last line and is always kept.
+pub fn capped(mut reasons: Vec<String>) -> Vec<String> {
+    if reasons.len() <= LISTED + 1 {
+        return reasons;
+    }
+    let advice = reasons.last().filter(|l| l.contains("re-import")).cloned();
+    if advice.is_some() {
+        reasons.pop();
+    }
+    let more = reasons.len() - LISTED;
+    reasons.truncate(LISTED);
+    reasons.push(format!("and {more} more differences (the host's log lists them all)"));
+    reasons.extend(advice);
+    reasons
 }

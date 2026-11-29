@@ -388,7 +388,7 @@ impl NetPeer {
 
     fn refuse(&mut self, id: usize, hello: &Hello, reasons: Vec<String>) {
         warn!("network: refused the machine for slot {}:\n  {}", hello.player.0, reasons.join("\n  "));
-        self.write(id, &Msg::Refuse { reasons });
+        self.write(id, &Msg::Refuse { reasons: hello::capped(reasons) });
         self.drop_link(id);
     }
 

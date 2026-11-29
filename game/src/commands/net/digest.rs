@@ -114,6 +114,37 @@ pub fn all_digests(root: &Path, lib: &Library) -> BTreeMap<String, String> {
     out
 }
 
+/// Who supplied each item of `items` that a mod changed: the mods among `mods` (folders, in load order) whose own files hold it, as
+/// `mod "<name>" <version>` (joined with `, then ` when several stack). An item no mod holds is the base import's and is not listed.
+/// A mod holds a ship when it has the ship's folder, a gun or bullet when its weapons table names it (as a key, or in a `set`
+/// pointer), any other item when it has the item's file.
+pub fn origins<'a>(items: impl IntoIterator<Item = &'a String>, mods: &[std::path::PathBuf]) -> BTreeMap<String, String> {
+    let names: Vec<String> = mods.iter().map(|m| mod_label(m)).collect();
+    let tables: Vec<[Option<Value>; 2]> = mods.iter().map(|m| ["guns", "bullets"].map(|t| crate::data::try_json(&m.join(format!("data/weapons/{t}.json"))))).collect();
+    let names_key = |table: &Value, key: &str| {
+        table.get(key).is_some() || table["set"].as_object().is_some_and(|set| set.keys().any(|p| p == &format!("/{key}") || p.starts_with(&format!("/{key}/"))))
+    };
+    let mut out = BTreeMap::new();
+    for item in items {
+        let holds = |i: usize| {
+            let m = &mods[i];
+            match item.split_once(' ') {
+                Some(("ship", id)) => m.join("ships").join(id).is_dir(),
+                Some(("names", id)) => m.join(format!("ships/{id}/names.json")).is_file(),
+                Some(("gun", id)) => tables[i][0].as_ref().is_some_and(|t| names_key(t, id)),
+                Some(("bullet", id)) => tables[i][1].as_ref().is_some_and(|t| names_key(t, id)),
+                Some(("map", id)) => m.join(format!("maps/{id}/map.json")).is_file(),
+                _ => m.join(item).is_file(),
+            }
+        };
+        let by: Vec<&str> = (0..mods.len()).filter(|&i| holds(i)).map(|i| names[i].as_str()).collect();
+        if !by.is_empty() {
+            out.insert(item.clone(), by.join(", then "));
+        }
+    }
+    out
+}
+
 /// The items switching mod `dir` on changes, laid over the base import `base` alone in the scratch folder `scratch` (only the files
 /// the simulation reads, `sim_path`), against `base_digests` (`all_digests` of the base). Empty: the mod changes only looks. An error
 /// when its data does not load on the base alone (it may need another mod).
@@ -132,6 +163,17 @@ pub fn mod_changes(base: &Path, base_digests: &BTreeMap<String, String>, dir: &P
         out.push(collision.into());
     }
     Ok(out)
+}
+
+/// A mod folder as a refusal names it: `mod "<mod.json name>" <version>`, or its folder name.
+fn mod_label(dir: &Path) -> String {
+    let meta = crate::data::try_json(&dir.join("mod.json")).unwrap_or_default();
+    let text = |k: &str| meta[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let name = text("name").or_else(|| dir.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+    match text("version") {
+        Some(v) => format!("mod \"{name}\" {v}"),
+        None => format!("mod \"{name}\""),
+    }
 }
 
 /// The digest of the JSON file `rel` under `root`, if it is there and parses.
