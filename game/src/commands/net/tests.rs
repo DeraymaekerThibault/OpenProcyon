@@ -299,3 +299,55 @@ fn a_machine_of_another_protocol_is_refused_when_it_asks() {
     assert!(reasons[0].contains("protocol"), "{reasons:?}");
     assert_eq!(h.gone, None, "a refused machine does not end the match");
 }
+
+#[test]
+fn a_machine_that_sends_too_many_orders_in_one_turn_is_dropped_and_the_others_hear_why() {
+    use crate::commands::lockstep::MAX_ORDERS;
+    let (mut h, addr) = host(&[1, 2]);
+    let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
+    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started));
+    a.send(Turn { player: PlayerId(1), tick: 4, orders: vec![Saved::CeaseFire; MAX_ORDERS + 1], sync: None });
+    until(&mut [&mut h, &mut b], "the news", |p| p[0].gone.is_some() && p[1].gone.is_some());
+    assert_eq!(h.gone(), Some(format!("player 1 left (it sent {} orders in one turn; at most {MAX_ORDERS})", MAX_ORDERS + 1)));
+    assert_eq!(b.gone(), h.gone(), "the host tells the others");
+    assert!(h.receive(0).is_empty() && b.receive(0).is_empty(), "the turn is neither taken in nor relayed");
+}
+
+#[test]
+fn a_turn_too_far_ahead_is_a_flood_and_ends_the_match() {
+    use crate::commands::lockstep::MAX_AHEAD;
+    let (mut h, addr) = host(&[1]);
+    let mut a = joiner(&addr, hello(1));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    a.send(turn(1, MAX_AHEAD, None));
+    let start = Instant::now();
+    let mut got = vec![];
+    while got.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "an honest turn {MAX_AHEAD} ticks ahead arrives");
+        got.extend(h.receive(0));
+    }
+    a.send(turn(1, MAX_AHEAD + 1, None));
+    until(&mut [&mut h], "the drop", |p| p[0].gone.is_some());
+    assert_eq!(h.gone(), Some(format!("player 1 left (it sent a turn for tick {}, more than {MAX_AHEAD} ticks past tick 0)", MAX_AHEAD + 1)));
+}
+
+#[test]
+fn a_flood_of_messages_before_the_host_has_loaded_drops_that_link() {
+    let (mut h, addr) = host(&[1]);
+    h.mine = None;
+    let stream = reach(&addr).unwrap();
+    let wire: Vec<u8> = (0..MAX_PENDING + 10).flat_map(|_| encode(&Msg::Start)).collect();
+    (&stream).write_all(&wire).unwrap();
+    until(&mut [&mut h], "the drop", |p| p[0].links.is_empty() && p[0].next_id > 0);
+    assert_eq!(h.gone, None, "a machine that never joined does not end the match");
+}
+
+#[test]
+fn a_second_ask_from_one_machine_is_out_of_turn() {
+    let (mut h, addr) = host(&[1]);
+    h.mine = None;
+    let stream = reach(&addr).unwrap();
+    (&stream).write_all(&[encode(&Msg::Ask { protocol: PROTOCOL }), encode(&Msg::Ask { protocol: PROTOCOL })].concat()).unwrap();
+    until(&mut [&mut h], "the drop", |p| p[0].next_id > 0 && p[0].links.is_empty());
+    assert!(h.asks.is_empty(), "the first ask went with the link");
+}

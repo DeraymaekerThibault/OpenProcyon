@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,10 @@ pub const MAX_LINE: usize = 64 * 1024;
 const JOIN_FOR: Duration = Duration::from_secs(60);
 /// How long a joining machine waits for the host's answer to `ask`: the host answers once its own battle has loaded.
 const SETUP_FOR: Duration = Duration::from_secs(120);
+/// Most messages of one link that the game has not taken in yet (#369 section 7): the reader thread drops a link over it, so a flood
+/// cannot use up memory, also before the battle has loaded (the host takes messages in only then). PROVISIONAL: an honest link has
+/// a few turns per player waiting (`lockstep::MAX_AHEAD`).
+const MAX_PENDING: usize = 1024;
 
 /// One message between two machines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -117,6 +122,10 @@ struct Link {
     out: TcpStream,
     /// The player it plays, once its hello has been accepted (the host's links); the host's link on a joining machine has none.
     player: Option<PlayerId>,
+    /// Its messages the reader thread has passed on and the game has not taken in (`MAX_PENDING`).
+    pending: std::sync::Arc<AtomicUsize>,
+    /// The host: it asked for the setup (once only).
+    asked: bool,
 }
 
 /// The network `Peer` (module doc).
@@ -143,6 +152,8 @@ pub struct NetPeer {
     desync: Option<u32>,
     left: bool,
     inbox: Vec<Turn>,
+    /// The tick this machine runs next (`Peer::receive`): turns too far past it break a limit (`over_limit`).
+    tick: u32,
 }
 
 impl NetPeer {
@@ -166,6 +177,7 @@ impl NetPeer {
             desync: None,
             left: false,
             inbox: vec![],
+            tick: 0,
         };
         (peer, tx)
     }
@@ -209,7 +221,12 @@ impl NetPeer {
             };
             match event {
                 Event::Connected(stream) => self.connected(stream),
-                Event::Message(id, msg) => self.message(id, msg),
+                Event::Message(id, msg) => {
+                    if let Some(l) = self.links.iter().find(|l| l.id == id) {
+                        l.pending.fetch_sub(1, Ordering::Relaxed);
+                    }
+                    self.message(id, msg)
+                }
                 Event::Closed(id, why) => self.closed(id, &why),
                 Event::Unreachable(why) => self.refused = Some(why),
             }
@@ -225,10 +242,15 @@ impl NetPeer {
         let _ = stream.set_nodelay(true);
         let Ok(read) = stream.try_clone() else { return };
         let tx = self.tx.clone();
+        let pending = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = pending.clone();
         std::thread::spawn(move || {
             let mut r = BufReader::new(read);
             loop {
                 let event = match read_message(&mut r) {
+                    Ok(Some(_)) if count.fetch_add(1, Ordering::Relaxed) >= MAX_PENDING => {
+                        Event::Closed(id, format!("it sent over {MAX_PENDING} messages before this machine could take them in"))
+                    }
                     Ok(Some(msg)) => Event::Message(id, msg),
                     Ok(None) => Event::Closed(id, "it closed the connection".into()),
                     Err(e) => Event::Closed(id, e),
@@ -239,7 +261,7 @@ impl NetPeer {
                 }
             }
         });
-        self.links.push(Link { id, out: stream, player: None });
+        self.links.push(Link { id, out: stream, player: None, pending, asked: false });
         if self.host {
             info!("network: a machine connected");
         } else {
@@ -262,7 +284,15 @@ impl NetPeer {
     }
 
     fn message(&mut self, id: usize, msg: Msg) {
-        let Some(from) = self.links.iter().find(|l| l.id == id).map(|l| l.player) else { return };
+        let Some((from, asked)) = self.links.iter().find(|l| l.id == id).map(|l| (l.player, l.asked)) else { return };
+        if let Msg::Turn { tick, orders, .. } = &msg
+            && let Some(why) = self.over_limit(*tick, orders.len())
+        {
+            self.drop_link(id);
+            self.closed_as(from, &why);
+            return;
+        }
+        let hello_waiting = self.waiting.iter().any(|(w, _)| *w == id);
         match (self.host, msg) {
             (true, Msg::Ask { protocol }) if from.is_none() && protocol != PROTOCOL => {
                 let reasons = vec![format!("network protocol: the host speaks version {PROTOCOL}, the joining machine {protocol} (run the same game version)")];
@@ -270,9 +300,14 @@ impl NetPeer {
                 self.write(id, &Msg::Refuse { reasons });
                 self.drop_link(id);
             }
-            (true, Msg::Ask { .. }) if from.is_none() => self.asks.push(id),
-            (true, Msg::Hello(hello)) if self.started => self.refuse(id, &hello, vec!["the match has already started".into()]),
-            (true, Msg::Hello(hello)) => self.waiting.push((id, hello)),
+            (true, Msg::Ask { .. }) if from.is_none() && !asked => {
+                if let Some(l) = self.links.iter_mut().find(|l| l.id == id) {
+                    l.asked = true;
+                }
+                self.asks.push(id);
+            }
+            (true, Msg::Hello(hello)) if self.started && !hello_waiting => self.refuse(id, &hello, vec!["the match has already started".into()]),
+            (true, Msg::Hello(hello)) if !hello_waiting => self.waiting.push((id, hello)),
             (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) => {
                 let msg = Msg::Turn { player, tick, orders: orders.clone(), sync };
                 self.relay(id, &msg);
@@ -299,6 +334,15 @@ impl NetPeer {
                 self.closed_as(from, &what);
             }
         }
+    }
+
+    /// Why a turn for `tick` with `orders` orders breaks a limit (#369 section 7), as the other machines will read it; None if it does not.
+    fn over_limit(&self, tick: u32, orders: usize) -> Option<String> {
+        use super::lockstep::{MAX_AHEAD, MAX_ORDERS};
+        if orders > MAX_ORDERS {
+            return Some(format!("it sent {orders} orders in one turn; at most {MAX_ORDERS}"));
+        }
+        (tick > self.tick + MAX_AHEAD).then(|| format!("it sent a turn for tick {tick}, more than {MAX_AHEAD} ticks past tick {}", self.tick))
     }
 
     /// The host: accepts or refuses the hellos waiting, and starts the match once every other human slot has a machine.
@@ -362,17 +406,19 @@ impl NetPeer {
         }
     }
 
+    /// Ends link `id`, and forgets its ask and its hello if they wait.
     fn drop_link(&mut self, id: usize) {
         if let Some(i) = self.links.iter().position(|l| l.id == id) {
             let _ = self.links.remove(i).out.shutdown(Shutdown::Both);
         }
+        self.asks.retain(|a| *a != id);
+        self.waiting.retain(|(w, _)| *w != id);
     }
 
     /// Link `id` closed (`why`): the end of the match if a player was on it.
     fn closed(&mut self, id: usize, why: &str) {
         let Some(player) = self.links.iter().find(|l| l.id == id).map(|l| l.player) else { return };
         self.drop_link(id);
-        self.waiting.retain(|(w, _)| *w != id);
         self.closed_as(player, why);
     }
 
@@ -409,7 +455,8 @@ impl Drop for NetPeer {
 }
 
 impl Peer for NetPeer {
-    fn receive(&mut self, _tick: u32) -> Vec<Turn> {
+    fn receive(&mut self, tick: u32) -> Vec<Turn> {
+        self.tick = tick;
         self.pump();
         std::mem::take(&mut self.inbox)
     }

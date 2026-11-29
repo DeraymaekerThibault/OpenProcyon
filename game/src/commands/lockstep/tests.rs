@@ -217,3 +217,23 @@ fn hashes_go_out_with_the_next_turn_and_a_different_one_is_a_mismatch() {
     assert_eq!((m.tick, m.player, m.theirs, m.mine, m.snapshot.as_str()), (30, PlayerId(1), 99, 12, "snapshot 30"));
     assert_eq!(turns.mismatch(), None, "reported once");
 }
+
+/// More orders in one tick than a turn may carry (`MAX_ORDERS`): this machine keeps the first ones, before it schedules or sends them,
+/// so the others never drop it for that and every machine runs the same orders.
+#[test]
+fn this_machine_keeps_its_own_orders_for_one_tick_to_the_limit() {
+    let mut app = battle();
+    fleet(&mut app);
+    app.insert_resource(a_match());
+    let peer = TestPeer::default();
+    app.insert_resource(Turns::new(peer.clone(), [PlayerId(1)]));
+    loaded(&mut app);
+    for _ in 0..MAX_ORDERS + 8 {
+        app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind: Kind::CeaseFire });
+    }
+    step(&mut app);
+    let sent = peer.sent.lock().unwrap();
+    assert_eq!(sent[0].orders.len(), MAX_ORDERS, "the turn carries the first {MAX_ORDERS}");
+    let scheduled = app.world().resource::<Scheduled>().0.get(&INPUT_DELAY).map_or(0, Vec::len);
+    assert_eq!(scheduled, MAX_ORDERS, "and this machine runs the same ones");
+}

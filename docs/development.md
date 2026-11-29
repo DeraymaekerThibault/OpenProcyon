@@ -86,7 +86,9 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside
    `PROCYON_COMMANDS`) and stops with exit code 3. A machine that leaves ends the match (exit code 4 on the others); a refused
-   machine exits with 2. `python3 -m tools.battle_check net_match` plays one on localhost (host and joiner at once) and fails on a
+   machine exits with 2. Limits (#369 section 7): at most `lockstep::MAX_ORDERS` orders in a turn (this machine keeps its own to it),
+   no turn more than `lockstep::MAX_AHEAD` ticks past this machine's next, at most `net::MAX_PENDING` messages of a link not yet taken in;
+   a machine over one is dropped, which ends the match. `python3 -m tools.battle_check net_match` plays one on localhost (host and joiner at once) and fails on a
    desync, a hang, a refusal or two reports that differ; `docs/multiplayer-test.md` is the checklist for two machines. Simulation code must not read `GlobalTransform`: it is propagated once per
    frame from the drawn, interpolated pose, so what reads it depends on the frame rate (the muzzle pose, `gunnery::muzzle_pose`).
    Transcendental maths (`sin`, `cos`, `atan2`, `exp`, `powf`, ...) goes through `bevy::math::ops`, which Bevy's `libm` feature makes the same on
