@@ -1,0 +1,251 @@
+//! The network lobby (#750 phase 2 D, `docs/re/multiplayer-lobby.md`): machines join a lobby before any battle loads. The host's
+//! lobby is the authority: its rows are the skirmish lobby's (`menu::SkirmishSetup`, the same form a launch and a command log use)
+//! and each row's network part (`Seat`: the player's name, ready, which machine). It sends the whole lobby after every change; a
+//! joined machine sends only its own row's changes, its ready and its chat lines.
+//!
+//! Joining: the machine asks before its window opens (`net::fetch_setup`); a host in its lobby answers `lobby_open` with the map, so
+//! the machine digests that map's data, opens on the lobby screen and sends `join` with its hello on the same connection. The host
+//! checks in the original's order, the first failure deciding: versions, the match has started, the lobby is full, the simulation
+//! data (`Refusal`). An accepted machine takes the first Open row, as a human who is not ready. A machine that leaves the lobby
+//! frees its row. The map is fixed for the lobby's life (the original picks it on Create Network Game, before hosting): a host that
+//! picks another map sends every joined machine away.
+//!
+//! PROVISIONAL: what a joined machine may change is its own row's fleet type, flag and fleet while not ready (the full rights table
+//! is phase 2 E); ready is one-way; names are cut to `MAX_NAME` characters, chat lines to `MAX_CHAT`.
+use super::Hello;
+use crate::menu::{SkirmishSetup, SlotKind, SlotSetup};
+use serde::{Deserialize, Serialize};
+
+/// Longest player name (the original's profile names).
+pub const MAX_NAME: usize = 10;
+/// Longest chat line.
+pub const MAX_CHAT: usize = 100;
+
+/// The machine id of the host. A joined machine's is given by the host (`Msg::Welcome`).
+pub const HOST: u32 = 0;
+
+/// The network part of a lobby row.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Seat {
+    /// The player's name; empty on a row nobody holds.
+    pub name: String,
+    pub ready: bool,
+    /// The machine that holds the row (`HOST` or a joined machine's id); none for computers and empty rows.
+    pub machine: Option<u32>,
+}
+
+/// A network lobby: the rows and their seats, one each.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lobby {
+    pub setup: SkirmishSetup,
+    pub seats: Vec<Seat>,
+}
+
+/// Why a host turns a joining machine away, in the original's order (each has its own dialog, phase 4 K).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    /// Different Versions: network protocol, game version or CPU.
+    Version,
+    /// Game Started: the lobby has launched.
+    Started,
+    /// Game Full: no Open row.
+    Full,
+    /// Bad Game Data: the simulation data differs (`hello::data_differences`).
+    Data,
+}
+
+/// A name as the lobby shows it: no leading spaces, at most `MAX_NAME` characters; `Player N` (N = row + 1) when that leaves nothing.
+pub fn name_for(name: &str, row: usize) -> String {
+    let name: String = name.trim_start().chars().take(MAX_NAME).collect();
+    if name.is_empty() { format!("Player {}", row + 1) } else { name }
+}
+
+impl Lobby {
+    /// The host's new lobby: its setup, the host on the first human row under `name`.
+    pub fn new(setup: SkirmishSetup, name: &str) -> Self {
+        let mut seats = vec![Seat::default(); setup.slots.len()];
+        if let Some(row) = setup.slots.iter().position(|s| s.kind == SlotKind::Human) {
+            seats[row] = Seat { name: name_for(name, row), ready: false, machine: Some(HOST) };
+        }
+        Lobby { setup, seats }
+    }
+
+    /// The row machine `machine` holds.
+    pub fn row_of(&self, machine: u32) -> Option<usize> {
+        self.seats.iter().position(|s| s.machine == Some(machine))
+    }
+
+    /// The first row a joining machine may take.
+    pub fn free_row(&self) -> Option<usize> {
+        self.setup.slots.iter().position(|s| s.kind == SlotKind::Open)
+    }
+
+    /// Machine `machine` takes row `row` as a human who is not ready.
+    pub fn seat(&mut self, row: usize, machine: u32, name: &str) {
+        self.setup.slots[row].kind = SlotKind::Human;
+        self.seats[row] = Seat { name: name_for(name, row), ready: false, machine: Some(machine) };
+    }
+
+    /// Machine `machine` left: its row is Open again, with no fleet. False when it held none.
+    pub fn leave(&mut self, machine: u32) -> bool {
+        let Some(row) = self.row_of(machine) else { return false };
+        let slot = &mut self.setup.slots[row];
+        slot.kind = SlotKind::Open;
+        slot.fleet.clear();
+        self.seats[row] = Seat::default();
+        true
+    }
+
+    /// Machine `machine` sets its own row to `want`: fleet type, flag and fleet, while it is not ready (the row's kind and team are
+    /// the host's). False when nothing changed.
+    pub fn change(&mut self, machine: u32, want: &SlotSetup) -> bool {
+        let Some(row) = self.row_of(machine).filter(|&r| !self.seats[r].ready) else { return false };
+        let slot = &mut self.setup.slots[row];
+        let before = slot.clone();
+        (slot.race, slot.flag, slot.fleet) = (want.race, want.flag, want.fleet.clone());
+        *slot != before
+    }
+
+    /// Machine `machine` is ready (one-way). False when it already was, or holds no row.
+    pub fn ready(&mut self, machine: u32) -> bool {
+        let Some(row) = self.row_of(machine) else { return false };
+        !std::mem::replace(&mut self.seats[row].ready, true)
+    }
+
+    /// The host's own lobby rows changed to `setup` (its controls): the seats follow the rows; a row that is no longer human loses
+    /// its machine. Returns the machines that lost their rows.
+    pub fn set_setup(&mut self, setup: SkirmishSetup) -> Vec<u32> {
+        let mut gone = vec![];
+        self.seats.resize(setup.slots.len(), Seat::default());
+        for (seat, slot) in self.seats.iter_mut().zip(&setup.slots) {
+            if slot.kind != SlotKind::Human && seat.machine.is_some() {
+                gone.extend(seat.machine.filter(|&m| m != HOST));
+                *seat = Seat::default();
+            }
+        }
+        self.setup = setup;
+        gone
+    }
+}
+
+/// The host's verdict on a machine joining `lobby` (the host's hello `host`, the machine's `joiner`): the row it takes, or why not
+/// and what differs, the first failing check of the original's order deciding.
+pub fn check_join(host: &Hello, joiner: &Hello, started: bool, lobby: &Lobby) -> Result<usize, (Refusal, Vec<String>)> {
+    let versions = super::hello::version_differences(host, joiner);
+    if !versions.is_empty() {
+        return Err((Refusal::Version, versions));
+    }
+    if started {
+        return Err((Refusal::Started, vec!["the match has already started".into()]));
+    }
+    let Some(row) = lobby.free_row() else {
+        return Err((Refusal::Full, vec![format!("the lobby is full: every row of {} is taken or closed", lobby.setup.map)]));
+    };
+    let data = super::hello::data_differences(host, joiner);
+    if !data.is_empty() {
+        return Err((Refusal::Data, data));
+    }
+    Ok(row)
+}
+
+// ---- In the game: the lobby screen's systems ---------------------------------------------------------------------------------
+
+/// The network lobby's peer while the lobby screen is open (`net::plugin` inserts it for `--host <port>` without `--lobby` and for a
+/// machine that joins such a host). A launch (phase 2 F) hands the peer on to the battle.
+#[derive(bevy::prelude::Resource)]
+pub struct NetLobby {
+    peer: super::NetPeer,
+    /// The player's name (`--name`).
+    name: String,
+    /// A joining machine: the host's map (from `lobby_open`); the host: the map `--map` asked for.
+    map: Option<String>,
+    /// The rows as this machine's lobby last showed them (to tell its own controls' changes from the host's).
+    last: Option<SkirmishSetup>,
+    joined: bool,
+}
+
+impl NetLobby {
+    pub fn new(peer: super::NetPeer, name: String, map: Option<String>) -> Self {
+        NetLobby { peer, name, map, last: None, joined: false }
+    }
+
+    pub fn peer(&self) -> &super::NetPeer {
+        &self.peer
+    }
+
+    pub fn peer_mut(&mut self) -> &mut super::NetPeer {
+        &mut self.peer
+    }
+}
+
+/// Every frame of the lobby screen: opens or joins the lobby, takes in what came, and keeps the lobby screen (`menu::Skirmish`) and
+/// the network lobby alike. A refusal ends the program with code 2, the host leaving with code 4 (until the dialogs, phase 4 K).
+pub fn sync(world: &mut bevy::prelude::World) {
+    world.resource_scope::<NetLobby, ()>(|world, mut net| net.sync(world));
+}
+
+impl NetLobby {
+    fn sync(&mut self, world: &mut bevy::prelude::World) {
+        use crate::menu::Skirmish;
+        let host = self.peer.is_host();
+        if host && self.peer.lobby().is_none() {
+            if let Some(map) = self.map.take()
+                && !world.resource_mut::<Skirmish>().select_map(&map)
+            {
+                bevy::log::error!("--map {map}: no such skirmish map");
+                world.write_message(crate::exit::app_exit(2));
+                return;
+            }
+            let Some(setup) = SkirmishSetup::capture(world.resource::<Skirmish>(), world.resource::<crate::combat::Library>()) else { return };
+            let hello = Hello::lobby(world, &self.name, &setup.map);
+            self.peer.open_lobby(hello, Lobby::new(setup, &self.name));
+        }
+        if !host && !self.joined {
+            let Some(map) = self.map.clone() else { return };
+            self.joined = true;
+            let hello = Hello::lobby(world, &self.name, &map);
+            self.peer.join_lobby(hello);
+        }
+        self.peer.update();
+        if let Some((why, _)) = self.peer.refused() {
+            bevy::log::error!("{why}");
+            world.write_message(crate::exit::app_exit(2));
+            return;
+        }
+        if let Some(why) = self.peer.left_why() {
+            bevy::log::error!("network: {why}");
+            world.write_message(crate::exit::app_exit(4));
+            return;
+        }
+        world.resource_scope::<Skirmish, ()>(|world, mut sk| {
+            let lib = world.resource::<crate::combat::Library>();
+            let mine = SkirmishSetup::capture(&sk, lib);
+            let edited = mine.is_some() && self.last.is_some() && mine != self.last;
+            if host && edited {
+                self.peer.set_lobby_setup(mine.clone().expect("captured"));
+            } else if edited && let (Some(mine), Some((row, _))) = (&mine, self.peer.seat()) {
+                // This machine's controls changed its row: the host decides; its answer comes as the next lobby.
+                if let Some(want) = mine.slots.get(row) {
+                    self.peer.change(want.clone());
+                }
+                self.last = Some(mine.clone());
+                return;
+            }
+            let Some(lobby) = self.peer.lobby() else { return };
+            if mine.as_ref() != Some(&lobby.setup)
+                && let Err(e) = lobby.setup.set(&mut sk, lib)
+            {
+                bevy::log::warn!("network: the lobby screen cannot show the host's rows: {e}");
+            }
+            let names: Vec<String> = lobby.seats.iter().map(|s| s.name.clone()).collect();
+            if sk.seat_names != names {
+                sk.seat_names = names;
+            }
+            self.last = Some(lobby.setup.clone());
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

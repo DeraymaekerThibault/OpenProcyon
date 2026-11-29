@@ -253,6 +253,8 @@ pub struct Skirmish {
     pub profile: Option<ProfileDialog>,
     /// First row of the classic fixed-height ship list.
     pub scroll: usize,
+    /// A network lobby's player names by row (`net::lobby` fills them); a human row with a name shows it instead of "Player".
+    pub seat_names: Vec<String>,
 }
 
 /// Victory points a fleet costs: its hulls, the weapon swaps per hull and the named crew (what the lobby shows as spent).
@@ -690,6 +692,13 @@ pub(super) fn new_slots(map: &MapDoc) -> Vec<Slot> {
 }
 
 impl Skirmish {
+    /// Shows skirmish map `id` with its rows as the lobby opens them (`--host <port> --map <id>`). False when there is no such map.
+    pub fn select_map(&mut self, id: &str) -> bool {
+        let Some(at) = self.maps.iter().position(|m| m.0 == id) else { return false };
+        (self.selected, self.historical) = (at, !self.maps[at].2);
+        self.load_map();
+        true
+    }
     pub(super) fn load_map(&mut self) {
         self.map_doc = self.maps.get(self.selected).and_then(|m| MapDoc::load(&m.0)).unwrap_or_default();
         self.slots = new_slots(&self.map_doc);

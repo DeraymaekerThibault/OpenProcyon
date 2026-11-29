@@ -1,0 +1,218 @@
+use super::super::{NetPeer, PROTOCOL};
+use super::*;
+use crate::commands::PlayerId;
+use crate::menu::ShipSetup;
+use crate::scenario::Race;
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
+fn hello(name: &str) -> Hello {
+    Hello {
+        protocol: PROTOCOL,
+        build: "0.2.0".into(),
+        os: "windows x86_64".into(),
+        player: PlayerId(0),
+        name: name.into(),
+        data: [("ship Ship_A".to_string(), "1".to_string()), ("map m".into(), "2".into())].into(),
+        ..Hello::default()
+    }
+}
+
+fn row(kind: SlotKind) -> SlotSetup {
+    SlotSetup { kind, race: Race::Unchosen, team: -1, flag: 0, fleet: vec![] }
+}
+
+/// An open map's lobby: the host's row and `open` Open rows, then a Computer.
+fn setup(open: usize) -> SkirmishSetup {
+    let mut slots = vec![row(SlotKind::Human)];
+    slots.extend((0..open).map(|_| row(SlotKind::Open)));
+    slots.push(row(SlotKind::Computer));
+    SkirmishSetup { map: "m".into(), points: 1000, limit: 10, draw: 0, slots }
+}
+
+fn mine(race: Race, flag: u8, ships: &[&str]) -> SlotSetup {
+    let fleet = ships.iter().map(|c| ShipSetup { class: (*c).into(), guns: Default::default(), name: None, crew: vec![] }).collect();
+    SlotSetup { kind: SlotKind::Human, race, team: 5, flag, fleet }
+}
+
+#[test]
+fn names_are_trimmed_cut_to_ten_and_default_to_player_n() {
+    assert_eq!(name_for("  Ann", 1), "Ann");
+    assert_eq!(name_for("Bartholomew Roberts", 0), "Bartholome");
+    assert_eq!(name_for("   ", 2), "Player 3");
+    assert_eq!(name_for("", 0), "Player 1");
+}
+
+#[test]
+fn the_join_checks_go_in_the_originals_order_and_the_first_failure_decides() {
+    let host = hello("Host");
+    let lobby = Lobby::new(setup(1), "Host");
+    assert_eq!(check_join(&host, &hello("Bob"), false, &lobby), Ok(1), "the first Open row");
+    let mut everything_wrong = hello("Bob");
+    everything_wrong.build = "0.1.0".into();
+    everything_wrong.data.insert("ship Ship_A".into(), "9".into());
+    let full = Lobby::new(setup(0), "Host");
+    let cases = [
+        (everything_wrong.clone(), true, &full, Refusal::Version, "game version"),
+        (Hello { build: host.build.clone(), ..everything_wrong.clone() }, true, &full, Refusal::Started, "already started"),
+        (Hello { build: host.build.clone(), ..everything_wrong.clone() }, false, &full, Refusal::Full, "full"),
+        (Hello { build: host.build.clone(), ..everything_wrong.clone() }, false, &lobby, Refusal::Data, "ship Ship_A differs"),
+    ];
+    for (joiner, started, lobby, kind, says) in cases {
+        let Err((got, reasons)) = check_join(&host, &joiner, started, lobby) else { panic!("{kind:?}: let in") };
+        assert_eq!(got, kind);
+        assert!(reasons.iter().any(|r| r.contains(says)), "{kind:?}: {reasons:?}");
+    }
+    let mut other_map = hello("Bob");
+    other_map.data.remove("map m");
+    let Err((kind, reasons)) = check_join(&host, &other_map, false, &lobby) else { panic!("let in without the map") };
+    assert_eq!((kind, reasons[0].as_str()), (Refusal::Data, "only the host has map m (from the base import)"));
+}
+
+#[test]
+fn a_joined_machine_changes_only_its_own_row_and_only_until_it_is_ready() {
+    let mut lobby = Lobby::new(setup(2), "Host");
+    assert_eq!(lobby.seats[0], Seat { name: "Host".into(), ready: false, machine: Some(HOST) });
+    lobby.seat(1, 7, "Bob");
+    assert_eq!((lobby.setup.slots[1].kind, lobby.seats[1].machine), (SlotKind::Human, Some(7)));
+    assert!(lobby.change(7, &mine(Race::Pirate, 3, &["Ship_A"])));
+    let r = &lobby.setup.slots[1];
+    assert_eq!((r.race, r.flag, r.fleet.len(), r.team, r.kind), (Race::Pirate, 3, 1, -1, SlotKind::Human), "the team and kind stay the host's");
+    assert!(!lobby.change(7, &mine(Race::Pirate, 3, &["Ship_A"])), "nothing new");
+    assert!(!lobby.change(9, &mine(Race::Navy, 0, &[])), "a machine without a row changes nothing");
+    assert!(lobby.ready(7));
+    assert!(!lobby.ready(7), "ready is one-way");
+    assert!(!lobby.change(7, &mine(Race::Navy, 0, &[])), "a ready row is fixed");
+    assert!(lobby.leave(7));
+    assert_eq!((lobby.setup.slots[1].kind, &lobby.seats[1], lobby.setup.slots[1].fleet.len()), (SlotKind::Open, &Seat::default(), 0), "the row is free again");
+    assert!(!lobby.leave(7));
+}
+
+#[test]
+fn the_hosts_own_change_of_a_joined_row_sends_that_machine_away() {
+    let mut lobby = Lobby::new(setup(2), "Host");
+    lobby.seat(1, 7, "Bob");
+    lobby.seat(2, 8, "Cy");
+    let mut next = lobby.setup.clone();
+    next.slots[2].kind = SlotKind::Computer;
+    assert_eq!(lobby.set_setup(next), [8]);
+    assert_eq!((lobby.seats[1].machine, lobby.seats[2].machine), (Some(7), None));
+}
+
+// ---- Real peers over localhost -----------------------------------------------------------------------------------------------
+
+/// A host on a free localhost port with its lobby open.
+fn host(setup: SkirmishSetup) -> (NetPeer, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut peer = NetPeer::host(listener);
+    peer.open_lobby(hello("Host"), Lobby::new(setup, "Host"));
+    (peer, addr)
+}
+
+fn joiner(addr: &str, hello: Hello) -> NetPeer {
+    let mut peer = NetPeer::join(addr.into());
+    peer.join_lobby(hello);
+    peer
+}
+
+fn until(peers: &mut [&mut NetPeer], what: &str, done: impl Fn(&[&mut NetPeer]) -> bool) {
+    let start = Instant::now();
+    while !done(peers) {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        for p in peers.iter_mut() {
+            p.update();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn machines_join_the_lobby_and_every_change_reaches_every_machine() {
+    let (mut h, addr) = host(setup(2));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some() && p[1].lobby() == p[0].lobby());
+    let (row, machine) = bob.seat().unwrap();
+    assert_eq!(row, 1);
+    assert_eq!(h.lobby().unwrap().seats[1], Seat { name: "Bob".into(), ready: false, machine: Some(machine) });
+    assert_eq!(h.seat(), Some((0, HOST)));
+
+    let mut cy = joiner(&addr, hello(""));
+    until(&mut [&mut h, &mut bob, &mut cy], "Cy's seat", |p| p[2].seat().is_some() && p[1].lobby() == p[0].lobby() && p[2].lobby() == p[0].lobby());
+    assert_eq!(h.lobby().unwrap().seats[2].name, "Player 3", "a machine without a name");
+
+    bob.change(mine(Race::Pirate, 4, &["Ship_A", "Ship_A"]));
+    until(&mut [&mut h, &mut bob, &mut cy], "Bob's change everywhere", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.setup.slots[1].race == Race::Pirate)));
+    assert_eq!(h.lobby().unwrap().setup.slots[1].fleet.len(), 2);
+
+    let mut next = h.lobby().unwrap().setup.clone();
+    next.points = 500;
+    h.set_lobby_setup(next);
+    until(&mut [&mut h, &mut bob, &mut cy], "the host's change everywhere", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.setup.points == 500)));
+
+    bob.chat(&"x".repeat(150));
+    until(&mut [&mut h, &mut bob, &mut cy], "Bob's line at the host", |p| p[0].chat_lines().len() == 1);
+    h.chat("welcome");
+    until(&mut [&mut h, &mut bob, &mut cy], "the chat", |p| p.iter().all(|m| m.chat_lines().len() == 2));
+    for m in [&h, &bob, &cy] {
+        assert_eq!(m.chat_lines()[0], ("Bob".to_string(), "x".repeat(MAX_CHAT)), "cut to {MAX_CHAT} characters, named by the host");
+        assert_eq!(m.chat_lines()[1], ("Host".to_string(), "welcome".to_string()));
+    }
+
+    bob.ready();
+    until(&mut [&mut h, &mut bob, &mut cy], "Bob ready", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.seats[1].ready)));
+
+    drop(cy);
+    until(&mut [&mut h, &mut bob], "Cy's row free again", |p| p[1].lobby().is_some_and(|l| l.setup.slots[2].kind == SlotKind::Open && l.seats[2] == Seat::default()));
+    assert_eq!(h.left_why(), None, "a machine leaving the lobby ends nothing");
+}
+
+#[test]
+fn a_full_lobby_a_started_match_other_versions_and_other_data_are_each_refused_with_their_kind() {
+    let refused = |h: &mut NetPeer, addr: &str, joiner_hello: Hello| {
+        let mut j = joiner(addr, joiner_hello);
+        until(&mut [h, &mut j], "the refusal", |p| p[1].refused().is_some());
+        let (why, kind) = j.refused().unwrap();
+        (why.to_string(), kind)
+    };
+    let (mut h, addr) = host(setup(1));
+    let mut newer = hello("Bob");
+    newer.build = "9.9.9".into();
+    let (why, kind) = refused(&mut h, &addr, newer);
+    assert_eq!(kind, Some(Refusal::Version), "{why}");
+    let mut other = hello("Bob");
+    other.data.insert("ship Ship_A".into(), "9".into());
+    let (why, kind) = refused(&mut h, &addr, other);
+    assert!(kind == Some(Refusal::Data) && why.contains("ship Ship_A differs"), "{kind:?} {why}");
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    assert_eq!(refused(&mut h, &addr, hello("Cy")).1, Some(Refusal::Full));
+    h.started = true;
+    assert_eq!(refused(&mut h, &addr, hello("Cy")).1, Some(Refusal::Started));
+    assert_eq!(h.lobby().unwrap().seats[1].name, "Bob", "the refusals left Bob's seat alone");
+}
+
+#[test]
+fn a_host_that_picks_another_map_sends_every_joined_machine_away() {
+    let (mut h, addr) = host(setup(2));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    let mut other = setup(3);
+    other.map = "n".into();
+    h.set_lobby_setup(other);
+    until(&mut [&mut h, &mut bob], "Bob sent away", |p| p[1].refused().is_some());
+    assert!(bob.refused().unwrap().0.contains("another map"));
+    let lobby = h.lobby().unwrap();
+    assert_eq!((lobby.setup.map.as_str(), lobby.seats[0].name.as_str()), ("n", "Host"));
+    assert!(lobby.seats.iter().skip(1).all(|s| s.machine.is_none()));
+}
+
+#[test]
+fn a_joined_machine_hears_when_the_host_leaves() {
+    let (mut h, addr) = host(setup(1));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    drop(h);
+    until(&mut [&mut bob], "the host gone", |p| p[0].left_why().is_some());
+    assert!(bob.left_why().unwrap().contains("the host left"));
+}

@@ -267,6 +267,14 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("display") => menu::Screen::Display,
             Some("tutorial") => menu::Screen::Tutorial,
             Some("missions") => menu::Screen::Missions,
+            // A network lobby's host (`commands::net::lobby`): Create Skirmish picks the map, unless --map did.
+            _ if arg("--host").is_some() => {
+                if arg("--map").is_some() {
+                    menu::Screen::Lobby
+                } else {
+                    menu::Screen::CreateSkirmish
+                }
+            }
             _ if args.iter().any(|a| a == "--menu") || (shot.is_none() && arg("--map").is_none() && arg("--mission").is_none()) => menu::Screen::Main,
             _ => menu::Screen::Battle,
         })

@@ -142,8 +142,10 @@ Developer and smoke-test flags (docs/development.md):
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
   --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
   --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
-  --host <port>               host a network match on that port (every machine: the same --lobby, its own --as-player)
-  --join <addr:port>          join the network match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --host <port>               host a network match on that port: without --lobby a lobby others join (--map picks its map, else
+                              Create Skirmish); with --lobby a battle (every machine: the same --lobby, its own --as-player)
+  --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
   --autolaunch                with --menu lobby: fill the human fleet and launch

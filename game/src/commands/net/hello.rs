@@ -24,6 +24,8 @@ pub struct Hello {
     pub os: String,
     /// The lobby slot this machine plays (`--as-player`).
     pub player: PlayerId,
+    /// The player's name (a network lobby's `Join`; at most `lobby::MAX_NAME` characters, the host trims it). Empty: "Player N".
+    pub name: String,
     pub seed: u64,
     /// Digest of the lobby setup the battle was launched with (`menu::SkirmishSetup`).
     pub setup: String,
@@ -45,12 +47,19 @@ impl Hello {
             build: env!("CARGO_PKG_VERSION").into(),
             os: platform(),
             player: local_player(world),
+            name: String::new(),
             seed: crate::combat::SimRng::configured_seed(),
             setup,
             data: BTreeMap::new(),
             sources: vec![],
         }
         .with_data(world, &map)
+    }
+
+    /// This machine's hello for a network lobby on map `map` (`lobby.rs`): versions, `name` and the simulation data; no slot, seed or
+    /// setup yet (the host gives them).
+    pub fn lobby(world: &bevy::prelude::World, name: &str, map: &str) -> Self {
+        Hello { protocol: super::PROTOCOL, build: env!("CARGO_PKG_VERSION").into(), os: platform(), name: name.into(), ..Hello::default() }.with_data(world, map)
     }
 
     fn with_data(mut self, world: &bevy::prelude::World, map: &str) -> Self {
@@ -144,6 +153,23 @@ pub fn digest_value(v: &Value) -> String {
 
 /// What differs between the host's hello and a joining machine's, as readable lines; empty when they may play together.
 pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
+    let mut out = version_differences(host, joiner);
+    if host.protocol != joiner.protocol {
+        return out;
+    }
+    if host.seed != joiner.seed {
+        out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
+    }
+    if host.setup != joiner.setup {
+        out.push("lobby setup: it differs (start both with the same --lobby)".into());
+    }
+    out.extend(data_differences(host, joiner));
+    out
+}
+
+/// The version part of `differences`: network protocol (alone when it differs: the rest may not read), game version and CPU.
+/// The original's Different Versions refusal (`lobby::check_join`).
+pub fn version_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     if host.protocol != joiner.protocol {
         return vec![format!("network protocol: the host speaks version {}, the joining machine {} (run the same game version)", host.protocol, joiner.protocol)];
     }
@@ -154,12 +180,13 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     if cpu(&host.os) != cpu(&joiner.os) {
         out.push(format!("CPU: the host is {}, the joining machine {} (matches between CPU architectures are untested)", host.os, joiner.os));
     }
-    if host.seed != joiner.seed {
-        out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
-    }
-    if host.setup != joiner.setup {
-        out.push("lobby setup: it differs (start both with the same --lobby)".into());
-    }
+    out
+}
+
+/// The data part of `differences`: each differing item with who supplied each side's value, then the re-import advice when the base
+/// imports differ. The original's Bad Game Data refusal (`lobby::check_join`).
+pub fn data_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
+    let mut out = vec![];
     let from = |h: &Hello, key: &str| h.origin(key).unwrap_or("the base import").to_string();
     let mut base = 0;
     for key in host.data.keys().chain(joiner.data.keys().filter(|k| !host.data.contains_key(*k))) {

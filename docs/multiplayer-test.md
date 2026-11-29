@@ -67,6 +67,17 @@ For a match that plays itself and ends on its own, add `--fixed-step --script co
 match`), the battle plays on both screens alike, and there is no `desync at tick` in either log. With the scripted variant, the two
 `battle report` lines are equal apart from `frame_ms` and `entities`.
 
+**The lobby (no launch yet, #750 phase 2):** a host started without `--lobby` opens a network lobby instead of a battle.
+```powershell
+& $game --host 7777 --map border_dispute --name Ann *> local\lobby_m1.log
+```
+```powershell
+& $game --join 192.168.1.20:7777 --name Bob *> local\lobby_m2.log
+```
+Without `--map` the host picks the map on Create Skirmish and presses Next. M2 opens on the lobby: both lobby screens show Bob
+on the first Open row, and M1's log says `network: Bob joined the lobby on row 1`. Closing M2 frees the row again. A machine the
+host refuses prints why and exits with code 2; the lobby cannot launch a battle yet.
+
 **Failures, and what they say:**
 
 | On screen / in the log | Meaning | What to do |

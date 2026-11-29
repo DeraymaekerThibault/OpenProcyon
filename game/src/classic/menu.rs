@@ -736,7 +736,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
         };
         let race = slot.race.fleet_text().map_or_else(|| s("IDGS_TPFRONTENDTEXT01_PLEASE_SELECT_A_RACE"), s);
         let kind = match slot.kind {
-            Kind::Human => s("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER"),
+            Kind::Human => sk.seat_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| s("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER")),
             Kind::Computer => s("IDGS_TPFRONTENDTEXT01_COMPUTER"),
             Kind::Open => s("IDGS_TPFRONTENDTEXT01_OPEN"),
             Kind::Closed => s("IDGS_TPFRONTENDTEXT01_CLOSED"),
