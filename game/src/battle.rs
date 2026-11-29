@@ -53,9 +53,19 @@ pub(crate) fn tick_start(mut commands: Commands, removed: Query<Entity, With<Rem
 
 /// Single-player rules (mission and skirmish scripts): evaluated once per frame, after the last tick of that frame and also while the
 /// game is paused (docs/re/tick.md). At 2x and 5x they run a half or a fifth as often as ticks. Their `Res<Time>` is the frame's
-/// game-time advance, so a script timer still adds up to the ticks' time.
+/// game-time advance, so a script timer still adds up to the ticks' time. In a match the rules run inside the tick instead
+/// (`schedule_rules`).
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameRules;
+
+/// Where the battle evaluates its rules (`rules`, the system that steps a mission's or a skirmish map's script): in single player once
+/// per frame after the last tick (`FrameRules`); in a match (`commands::in_match`) inside every tick, in `BattleSet::Rules` before the
+/// mission tick and movement, as the original's multiplayer does (docs/re/tick.md, frame step 3), so every machine steps the script
+/// at the same ticks. Their `Res<Time>` is then the tick's. `when` is a set the caller gives the rules' run conditions in both schedules.
+pub fn schedule_rules<M>(app: &mut App, rules: impl IntoSystem<(), (), M> + Copy, when: impl SystemSet + Copy) {
+    app.add_systems(Update, rules.in_set(FrameRules).in_set(when).run_if(not(crate::commands::in_match)))
+        .add_systems(FixedUpdate, rules.in_set(BattleSet::Rules).in_set(when).run_if(crate::commands::in_match));
+}
 
 /// Ordered shared simulation stages; input and presentation stay on the frame schedules.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
