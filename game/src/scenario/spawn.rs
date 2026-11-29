@@ -210,7 +210,7 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
         spawn_arena(commands, assets, lib, fxl, cfg, &ours);
     }
     commands.insert_resource(crate::combat::ArmedBank::default());
-    commands.insert_resource(Outcome::Playing);
+    start_undecided(commands);
 }
 
 /// The alliance table a skirmish starts with (PROVISIONAL). At load every map player is allied only with itself (and with NO PLAYER,
