@@ -657,57 +657,26 @@ pub(super) fn shells(
 }
 
 /// The net a hit drapes over the ship: the original's `EnergyNetOnSail` effect, one per hit, riding on the hull, its strands strung
-/// between random vertices of the cloth sails on the mast it landed on (the effect's ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES).
+/// between random vertices of the nearest cloth section's own mesh (the effect's ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES).
 pub(super) const NET_ON_SAIL: &str = "EnergyNetOnSail";
-
-/// Cloth sails that share a mast: `mast_1_cloth` / `Mast1_cloth` group together; a label with no mast number is its own group.
-fn mast_group(label: &str) -> String {
-    let l = label.to_ascii_lowercase();
-    let Some(i) = l.find("mast") else {
-        return l;
-    };
-    let rest = l[i + 4..].trim_start_matches(['_', '-', ' ']);
-    let n: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if n.is_empty() { "mast".into() } else { format!("mast{n}") }
-}
 
 fn is_cloth(s: &crate::data::Section) -> bool {
     material_key(&s.material) == "Cloth"
 }
 
-fn aabb_distance_squared(s: &crate::data::Section, p: Vec3) -> f32 {
-    p.clamp(s.min, s.max).distance_squared(p)
-}
-
-fn section_intact(hp: Option<&[f32]>, i: usize) -> bool {
-    hp.and_then(|h| h.get(i)).is_none_or(|&v| v > 0.0)
-}
-
-/// Vertices of the intact cloth sails on the mast that section `hit` belongs to. A hull hit, or a hit on a mast
-/// whose sails are already destroyed, uses the nearest mast that still has an intact sail. `hp` is each section's
-/// hit points (`None` treats every sail as intact). Empty when no intact sail remains, so no net is drawn.
-fn net_sail_vertices(class: &crate::data::Class, hit: usize, local: Vec3, hp: Option<&[f32]>) -> Vec<Vec3> {
-    let sections = &class.sections;
-    let cloth_intact = |i: usize, s: &crate::data::Section| is_cloth(s) && section_intact(hp, i);
-    let group_intact = |group: &str| sections.iter().enumerate().any(|(i, s)| cloth_intact(i, s) && mast_group(&s.label) == group);
-    let nearest_intact = || {
-        sections
-            .iter()
-            .enumerate()
-            .filter(|(i, s)| cloth_intact(*i, s))
-            .min_by(|(_, a), (_, b)| aabb_distance_squared(a, local).total_cmp(&aabb_distance_squared(b, local)))
-            .map(|(i, _)| i)
-    };
-    let home = if sections.get(hit).is_some_and(is_cloth) && group_intact(&mast_group(&sections[hit].label)) { Some(hit) } else { nearest_intact() };
-    let Some(home) = home.and_then(|i| sections.get(i)).filter(|s| is_cloth(s)) else {
+/// Vertices of the single cloth section whose box centre is nearest the hit, including a sail that is already
+/// destroyed. A hull hit also uses the nearest cloth section. Empty when the ship has no cloth section.
+fn net_sail_vertices(class: &crate::data::Class, tf: &Transform, local: Vec3) -> Vec<Vec3> {
+    let at = tf.transform_point(local);
+    let Some(i) = crate::collision::nearest_section_matching(class, tf, at, |i| is_cloth(&class.sections[i])) else {
         return vec![];
     };
-    let group = mast_group(&home.label);
-    sections.iter().enumerate().filter(|(i, s)| cloth_intact(*i, s) && mast_group(&s.label) == group).flat_map(|(_, s)| s.tris.iter().flatten().copied()).collect()
+    class.sections[i].tris.iter().flatten().copied().collect()
 }
 
-fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform, hit: usize, local: Vec3, hp: &[f32]) {
-    let vertices = net_sail_vertices(class, hit, local, Some(hp));
+fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform, local: Vec3) {
+    let vertices = net_sail_vertices(class, stf, local);
+
     if vertices.is_empty() {
         return;
     }
@@ -770,7 +739,7 @@ pub(super) fn hit_ship(
             }
         });
         let local = stf.to_matrix().inverse().transform_point3(at);
-        net_on_sails(commands, fxl, class, se, stf, k, local, &hp.sections);
+        net_on_sails(commands, fxl, class, se, stf, local);
     }
     if s.torpedo {
         info!("Torpedo hit {} ({}){}", class.name, sec.label, if invuln >= 1.0 { " [training: invulnerable]" } else { "" });
@@ -815,9 +784,9 @@ pub(super) fn hit_ship(
 
 #[cfg(test)]
 mod net_sail_tests {
-    use super::{mast_group, net_sail_vertices};
+    use super::net_sail_vertices;
     use crate::data::{Class, Section};
-    use bevy::prelude::Vec3;
+    use bevy::prelude::{Transform, Vec3};
 
     fn tri(at: Vec3) -> [Vec3; 3] {
         [at, at + Vec3::X, at + Vec3::Z]
@@ -837,65 +806,38 @@ mod net_sail_tests {
         c
     }
 
-    #[test]
-    fn mast_labels_group_by_number() {
-        assert_eq!(mast_group("mast_1_cloth"), "mast1");
-        assert_eq!(mast_group("Mast1_cloth"), "mast1");
-        assert_eq!(mast_group("Mast_2_cloth"), "mast2");
-        assert_eq!(mast_group("mast_cloth"), "mast");
-        assert_eq!(mast_group("Sail_front_cloth"), "sail_front_cloth");
-        assert_eq!(mast_group("Port_sail_cloth"), "port_sail_cloth");
+    fn verts(class: &Class, local: Vec3) -> Vec<Vec3> {
+        net_sail_vertices(class, &Transform::IDENTITY, local)
     }
 
     #[test]
-    fn a_hit_on_one_mast_uses_only_that_mast_sails() {
+    fn a_hit_uses_only_the_nearest_cloth_section() {
         let class = class(vec![
             hull(Vec3::ZERO),
             cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)),
             cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0)),
             cloth("Mast_2_top", Vec3::new(0.0, 4.0, 10.0)),
         ]);
-        let v = net_sail_vertices(&class, 2, Vec3::new(0.0, 0.0, 10.0), None);
-        assert_eq!(v.len(), 6, "mast 2 and its top sail, three vertices each");
-        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5), "{v:?}");
-        let v1 = net_sail_vertices(&class, 1, Vec3::new(0.0, 0.0, -10.0), None);
-        assert_eq!(v1.len(), 3);
-        assert!(v1.iter().all(|p| (p.z + 10.0).abs() < 1.5), "{v1:?}");
+        let v = verts(&class, Vec3::new(0.0, 0.0, 10.0));
+        assert_eq!(v.len(), 3, "only the nearest section, not the rest of the mast");
+        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5 && p.y.abs() < 1.5), "{v:?}");
+        let hull_hit = verts(&class, Vec3::new(0.0, 0.0, 8.0));
+        assert_eq!(hull_hit.len(), 3);
+        assert!(hull_hit.iter().all(|p| (p.z - 10.0).abs() < 1.5 && p.y.abs() < 1.5), "{hull_hit:?}");
     }
 
     #[test]
-    fn a_hull_hit_uses_the_nearest_mast() {
+    fn a_destroyed_sail_still_takes_the_net() {
         let class = class(vec![hull(Vec3::ZERO), cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)), cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0))]);
-        let v = net_sail_vertices(&class, 0, Vec3::new(0.0, 0.0, 8.0), None);
-        assert_eq!(v.len(), 3);
+        // The helper no longer reads hit points: a destroyed sail is still the nearest cloth section.
+        let v = verts(&class, Vec3::new(0.0, 0.0, 10.0));
+        assert_eq!(v.len(), 3, "the destroyed sail still takes the net");
         assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5), "{v:?}");
     }
 
     #[test]
-    fn a_hit_on_a_destroyed_mast_uses_the_nearest_intact_sail() {
-        let class = class(vec![
-            hull(Vec3::ZERO),
-            cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)),
-            cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0)),
-            cloth("Mast_2_top", Vec3::new(0.0, 4.0, 10.0)),
-        ]);
-        // mast 2 and its top sail are gone; the hit is still on mast 2
-        let hp = [1.0, 1.0, 0.0, 0.0];
-        let v = net_sail_vertices(&class, 2, Vec3::new(0.0, 0.0, 10.0), Some(&hp));
-        assert_eq!(v.len(), 3, "redirects to the intact mast 1 sail");
-        assert!(v.iter().all(|p| (p.z + 10.0).abs() < 1.5), "{v:?}");
-        // one sail of the hit mast still stands: stay on that mast
-        let hp = [1.0, 1.0, 0.0, 1.0];
-        let v = net_sail_vertices(&class, 2, Vec3::new(0.0, 0.0, 10.0), Some(&hp));
-        assert_eq!(v.len(), 3, "the remaining top sail of mast 2");
-        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5 && p.y > 0.0), "{v:?}");
-    }
-
-    #[test]
-    fn no_net_is_drawn_when_no_sail_is_intact() {
-        let class = class(vec![hull(Vec3::ZERO), cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)), cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0))]);
-        let hp = [1.0, 0.0, 0.0];
-        assert!(net_sail_vertices(&class, 1, Vec3::new(0.0, 0.0, -10.0), Some(&hp)).is_empty());
-        assert!(net_sail_vertices(&class, 0, Vec3::ZERO, Some(&hp)).is_empty(), "a hull hit also draws nothing");
+    fn no_net_is_drawn_when_the_ship_has_no_cloth() {
+        let class = class(vec![hull(Vec3::ZERO)]);
+        assert!(verts(&class, Vec3::ZERO).is_empty());
     }
 }

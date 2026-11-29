@@ -546,9 +546,8 @@ this curve repeats.
 `RenderToPrevParticleChunk` with `PointToPrev` (only on `EnergyNetOnSail`) draws each particle as a band from the particle spawned before it
 to itself, `size` wide and facing the camera; the first particle draws nothing (`fx::Prim::to_prev`). `EnergyNetOnSail` spawns 100 particles a
 tick for its first 0.1 s on random vertices of the mesh it is given and pulses their size and colour once a second for 40 loops (about 40 s in a
-42 s primitive), so the strands form a flickering net. The remake plays it on an energy-net hit, on the hull, with the vertices of the cloth sails on the mast it landed
-on (`combat::shells::net_on_sails`); a particle whose looped fade or size ends within its primitive's duration lives until it does.
-The original draped the net on that mast even when its sails were already destroyed (the leftover cloth mesh still took the
-strands). The remake, when those sails are gone, uses the nearest mast that still has an intact sail, and draws no net if none
-remain; the net's speed effect still applies. Not read: the original's spawn rule (one per hit, which mesh), the band's exact
-width and the strand order.
+42 s primitive), so the strands form a flickering net. The remake plays it on an energy-net hit, on the hull, with the vertices of the single cloth section whose box centre is
+nearest the hit (`combat::shells::net_on_sails`), including a sail that is already destroyed (the leftover cloth mesh still takes
+the strands). A hull hit also uses the nearest cloth section. No net is drawn only when the ship has no cloth section. The net's
+speed effect still applies. A particle whose looped fade or size ends within its primitive's duration lives until it does. Not
+read: the original's spawn rule (one per hit, which mesh), the band's exact width and the strand order.
