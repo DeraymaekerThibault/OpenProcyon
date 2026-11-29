@@ -65,7 +65,7 @@ Retail HUD data (`hud.hdt`, waypoint element): world-space waypoint radius 6, pa
 visible 6 s, fade out 4 s. The "dash size" in the spacing is the bounding radius of the authored dash mesh (`MOVEMENT_PATH_SEGMENT`,
 about 1.56 x 3.71), about 1.92, so points are about 6.8 units apart (PROVISIONAL: how that radius is computed is not read). A
 top-speed change predicts the course again without restarting the fade. The line is drawn only for the command ship, and only while
-it is moving. PROVISIONAL: the turning radius is the predicted ship's speed over its turn rate at that tick.
+it is moving. The green accept marker is the last point the player clicked (a move or a plotted course, for whichever ship they ordered). It fades in over 2 s, stays 6 s, and fades out over 4 s after that click. Switching ships does not restore or clear it. The gold do-nothing marker follows the cursor when a simple move is possible for the selected ship. PROVISIONAL: the turning radius is the predicted ship's speed over its turn rate at that tick.
 
 ## Compass and radar
 

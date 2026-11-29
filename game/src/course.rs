@@ -68,9 +68,23 @@ impl Plot {
     }
 }
 
-/// The selected ship's committed destination: a captain's order point, otherwise its waypoints.
-pub fn destination_points(ship: &Ship, pilot: Option<&crate::ship::FleetPilot>) -> Vec<Vec3> {
-    if let Some(p) = pilot.and_then(|p| p.destination) { vec![p] } else { ship.waypoints.clone() }
+/// The last point the player clicked for a move or a plotted course. The green accept marker fades
+/// 2 s in, 6 s shown, 4 s out after that click; switching ships neither restores nor clears it.
+#[derive(Resource, Clone, Copy, Default)]
+pub struct LastMoveMark {
+    pub point: Option<Vec3>,
+    pub at: f32,
+}
+
+impl LastMoveMark {
+    pub fn place(&mut self, point: Vec3, now: f32) {
+        self.point = Some(point);
+        self.at = now;
+    }
+
+    fn fade(&self, now: f32) -> f32 {
+        self.point.map_or(0.0, |_| fade_at((now - self.at).max(0.0)))
+    }
 }
 
 /// Packed so `update` stays within Bevy's system-parameter limit.
@@ -108,6 +122,7 @@ pub fn update(
     course: Query<&Mesh3d, With<Course>>,
     marks: Query<(&Mesh3d, &Marks), Without<Course>>,
     plot: Option<Res<Plot>>,
+    mark: Res<LastMoveMark>,
     time: Res<Time>,
     mut kept: Local<Kept>,
 ) {
@@ -137,25 +152,17 @@ pub fn update(
         }
         return;
     };
-    let selected = fleets.as_deref().and_then(|f| f.selected).or_else(|| primary.iter().next());
-    let Some(selected) = selected else {
-        return;
-    };
-    // Switching ships starts the fade again so the destination marker and course are visible at once.
-    if kept.ship != Some(selected) {
-        *kept = Kept { ship: Some(selected), ..default() };
+    let command = primary.iter().next();
+    let selected = fleets.as_deref().and_then(|f| f.selected).or(command);
+    // Reset the kept course only when the command ship changes (a new battle), not when the player switches fleet ships.
+    if kept.ship != command {
+        *kept = Kept { ship: command, ..default() };
     }
-    let Ok((_, ship, tf, health, docking, interp, pilot)) = ships.get(selected) else {
-        return;
-    };
-    // The ship's state (speed, heading, helm) is the last tick's; its drawn `Transform` lies between ticks. The course is predicted
-    // and followed from the tick's own pose, so the prediction replays the tick's motion; only the line's start is the drawn ship.
-    let sim = interp.map_or(*tf, |i| i.sim_pose(tf));
     let none = Plot::default();
     let plot = plot.as_deref().unwrap_or(&none);
-    let shown = !docking && !crate::panels::cinematic(mission.as_deref());
-    let dest = destination_points(ship, pilot);
-    let hover = if shown && !focus.blocks_hover() {
+    let cinematic = crate::panels::cinematic(mission.as_deref());
+    let selected_docking = selected.and_then(|e| ships.get(e).ok()).is_some_and(|s| s.4);
+    let hover = if !cinematic && !selected_docking && !focus.blocks_hover() {
         window
             .single()
             .ok()
@@ -167,30 +174,29 @@ pub fn update(
     };
     let mut line: Vec<Vec3> = vec![];
     let mut fade = 1.0;
-    // A pending plot previews its course instead of the one being sailed. A captain with a destination but no waypoints yet (just
-    // selected, or just ordered) still shows a course to that point.
+    // The line is only for the command ship, and only while it is moving. A pending plot previews its course instead of the one being sailed.
     let plotted = !plot.pending.is_empty();
-    let ship = &if plotted {
-        Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() }
-    } else if ship.waypoints.is_empty() && !dest.is_empty() {
-        Ship { waypoints: dest.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() }
-    } else {
-        ship.clone()
-    };
-    if !ship.waypoints.is_empty() && shown {
-        // Stop drawing where the ship's box would first touch scenery.
-        let class = &lib.classes[ship.class];
-        let mut path = kept.course(ship, sim, class, health, time.delta_secs());
-        path[0] = *tf;
-        // A plot being drawn is shown in full; the course sailed fades after its order.
-        if !plotted {
-            fade = kept.fade();
+    if let Some(command) = command
+        && let Ok((_, ship, tf, health, docking, interp, _)) = ships.get(command)
+    {
+        let shown = !docking && !cinematic;
+        let sim = interp.map_or(*tf, |i| i.sim_pose(tf));
+        let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
+        if !ship.waypoints.is_empty() && shown {
+            // Stop drawing where the ship's box would first touch scenery.
+            let class = &lib.classes[ship.class];
+            let mut path = kept.course(ship, sim, class, health, time.delta_secs());
+            path[0] = *tf;
+            // A plot being drawn is shown in full; the course sailed fades after its order.
+            if !plotted {
+                fade = kept.fade();
+            }
+            let scenery = collision::scenery(obstacles.iter());
+            let keep = collision::clear_prefix(class.collision_bounds, &path, &scenery);
+            line = path[..keep].iter().map(|t| t.translation + Vec3::Y * 0.1).collect();
+        } else {
+            kept.orders = None;
         }
-        let scenery = collision::scenery(obstacles.iter());
-        let keep = collision::clear_prefix(class.collision_bounds, &path, &scenery);
-        line = path[..keep].iter().map(|t| t.translation + Vec3::Y * 0.1).collect();
-    } else {
-        kept.orders = None;
     }
     let (mut pos, mut uv, mut col, mut idx) = (vec![], vec![], vec![], vec![]);
     let samples = if fade > 0.0 { dashes(&line) } else { vec![] };
@@ -209,28 +215,31 @@ pub fn update(
     }
     // Do not re-upload unchanged empty meshes every frame while docking or idle.
     crate::fx::set_ribbons_if_changed(&mut meshes, &mesh.0, pos, uv, col, idx);
-    // Destination stars: green accept art at the selected ship's current destination (shown when switching to it); gold do-nothing
+    // Destination stars: green accept art at the last clicked point (fading 2/6/4 after the click); gold do-nothing
     // art under the mouse for a new order, and at plotted-but-not-accepted points. A pending plot keeps the accept star and cancel X
-    // on its last point.
+    // on its last point. Switching ships does not restore or clear the green marker.
+    let click_fade = mark.fade(time.elapsed_secs());
+    let marks_shown = !cinematic;
     for (m, Marks(kind)) in &marks {
-        let mut points: Vec<Vec3> = match (kind, plot.buttons()) {
-            (0, Some((accept, _))) => vec![accept],
-            (0, None) => dest.clone(),
-            (1, Some(_)) => plot.pending[..plot.pending.len() - 1].to_vec(),
-            (2, Some((_, cancel))) => vec![cancel],
-            _ => vec![],
+        let (mut points, alpha) = match (*kind, plot.buttons()) {
+            (0, Some((accept, _))) => (vec![accept], 1.0),
+            (0, None) if click_fade > 0.0 => (mark.point.into_iter().collect(), click_fade),
+            (1, Some(_)) => (plot.pending[..plot.pending.len() - 1].to_vec(), 1.0),
+            (2, Some((_, cancel))) => (vec![cancel], 1.0),
+            _ => (vec![], 1.0),
         };
         if *kind == 1
             && let Some(p) = hover
         {
             points.push(p);
         }
-        let (mut pos, mut uv, mut idx) = (vec![], vec![], vec![]);
-        for w in points.iter().filter(|_| shown) {
+        let (mut pos, mut uv, mut col, mut idx) = (vec![], vec![], vec![], vec![]);
+        for w in points.iter().filter(|_| marks_shown) {
             let k = pos.len() as u32;
             for (dx, dz, u, v) in [(-1.0, -1.0, 0.0, 0.0), (1.0, -1.0, 1.0, 0.0), (1.0, 1.0, 1.0, 1.0), (-1.0, 1.0, 0.0, 1.0)] {
                 pos.push((*w + Vec3::new(dx, 0.15, dz) * MARK / 2.0).to_array());
                 uv.push([u, v]);
+                col.push([1.0, 1.0, 1.0, alpha]);
             }
             idx.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
         }
@@ -239,6 +248,7 @@ pub fn update(
         {
             mm.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
             mm.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+            mm.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
             mm.insert_indices(Indices::U32(idx));
         }
     }
@@ -305,7 +315,7 @@ fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &He
 /// passed are dropped (PROVISIONAL: retail's handling of passed points is not measured; the line has faded out by then anyway).
 #[derive(Default)]
 pub struct Kept {
-    /// Whose course this is; a change of selection starts the fade again.
+    /// The command ship this course was predicted for; a change (a new battle) starts it again.
     ship: Option<Entity>,
     /// The waypoints, engine order and top speed it was predicted for.
     orders: Option<(Vec<Vec3>, crate::EngineOrder, f32)>,
@@ -349,7 +359,7 @@ fn fade_at(age: f32) -> f32 {
 
 /// The course plot the player is drawing.
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Plot>();
+    app.init_resource::<Plot>().init_resource::<LastMoveMark>();
 }
 
 #[cfg(test)]
@@ -482,10 +492,15 @@ mod tests {
     }
 
     #[test]
-    fn destination_points_prefer_a_captain_order() {
-        let ship = Ship { waypoints: vec![Vec3::X], ..Ship::new(0, crate::Side::Player) };
-        assert_eq!(destination_points(&ship, None), vec![Vec3::X]);
-        let pilot = crate::ship::FleetPilot { destination: Some(Vec3::Z * 10.0), ..Default::default() };
-        assert_eq!(destination_points(&ship, Some(&pilot)), vec![Vec3::Z * 10.0]);
+    fn a_last_click_mark_fades_for_twelve_seconds() {
+        let mut m = LastMoveMark::default();
+        m.place(Vec3::X, 10.0);
+        assert_eq!(m.fade(10.0), 0.0);
+        assert_eq!(m.fade(11.0), 0.5);
+        assert_eq!(m.fade(10.0 + FADE_IN + VISIBLE), 1.0);
+        assert_eq!(m.fade(10.0 + FADE_IN + VISIBLE + FADE_OUT / 2.0), 0.5);
+        assert_eq!(m.fade(10.0 + FADE_IN + VISIBLE + FADE_OUT), 0.0);
+        // A later sample of the same mark is unchanged: switching ships does not reset it.
+        assert_eq!(m.fade(11.0), 0.5);
     }
 }
