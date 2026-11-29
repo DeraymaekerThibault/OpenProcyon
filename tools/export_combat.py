@@ -193,12 +193,16 @@ def bullet_record(root, b, outdir):
         )["meshes"]
         if meshes:
             mesh = meshes[0]["name"]
+            # The scene node's yaw is in the game frame (about up). A gravity charge's mesh is authored
+            # along starboard with yaw -pi/2, which swings it onto the flight axis; other shells are 0.
+            yaw = meshes[0].get("rot", [0.0, 0.0, 0.0])[0]
             body = mesh + ".glb"
             model_path(outdir, body, mkdir=True).write_bytes(
                 convert(
                     root,
                     mesh,
                     files=[ci_file(Path(root) / "BD_Meshes", mesh + ".mdb")],
+                    yaw=yaw,
                 )
             )
     # Nova mortar shells author no Lifetime (they burst on landing); 30 s matches the other lob shells.
