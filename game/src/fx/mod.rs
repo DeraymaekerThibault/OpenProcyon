@@ -9,9 +9,7 @@
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MaterialPlugin};
 use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction, RenderPipelineDescriptor, SpecializedMeshPipelineError,
-};
+use bevy::render::render_resource::{AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 
 use crate::combat::Transient;
 
@@ -27,25 +25,6 @@ use sim::{render_mesh_fx, update_fx};
 /// Retail ONE/ONE blending must not premultiply texture alpha a second time (Bevy AlphaMode::Add does).
 #[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
 pub struct RetailAdd {}
-fn specialize_retail_add(descriptor: &mut RenderPipelineDescriptor, over_host: bool) -> Result<(), SpecializedMeshPipelineError> {
-    let component = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
-    if let Some(fragment) = descriptor.fragment.as_mut() {
-        for target in fragment.targets.iter_mut().flatten() {
-            target.blend = Some(BlendState { color: component, alpha: component });
-        }
-    }
-    // `depth_bias` is only a sort key here (see `additive_material`); keep the GPU depth test unbiased, unless this
-    // glow sits inside its host shell's mesh (Grav Charge, Carronade) and must still be drawn.
-    if let Some(depth) = descriptor.depth_stencil.as_mut() {
-        depth.bias.constant = 0;
-        if over_host {
-            depth.depth_compare = Some(CompareFunction::Always);
-            depth.depth_write_enabled = Some(false);
-        }
-    }
-    Ok(())
-}
-
 impl MaterialExtension for RetailAdd {
     fn specialize(
         _: &MaterialExtensionPipeline,
@@ -53,47 +32,37 @@ impl MaterialExtension for RetailAdd {
         _: &MeshVertexBufferLayoutRef,
         _: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        specialize_retail_add(descriptor, false)
+        let component = BlendComponent { src_factor: BlendFactor::One, dst_factor: BlendFactor::One, operation: BlendOperation::Add };
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            for target in fragment.targets.iter_mut().flatten() {
+                target.blend = Some(BlendState { color: component, alpha: component });
+            }
+        }
+        // `depth_bias` is only a sort key here (see `additive_material`); keep the GPU depth test unbiased.
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            depth.bias.constant = 0;
+        }
+        Ok(())
     }
 }
 pub type EffectMaterial = ExtendedMaterial<StandardMaterial, RetailAdd>;
-
-/// Additive ONE/ONE like `RetailAdd`, but always passing the depth test so a glow at a shell's origin is not hidden by that shell's mesh.
-#[derive(Asset, AsBindGroup, TypePath, Clone, Default)]
-pub struct RetailAddOverHost {}
-impl MaterialExtension for RetailAddOverHost {
-    fn specialize(
-        _: &MaterialExtensionPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
-        _: MaterialExtensionKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        specialize_retail_add(descriptor, true)
-    }
-}
-pub type EffectOverHostMaterial = ExtendedMaterial<StandardMaterial, RetailAddOverHost>;
 /// Transparent sort bias for additive effects. Their pooled meshes span the whole map, so Bevy's centre-distance sort could draw
 /// them before a nearer sail, which then painted over them (PT-05). PROVISIONAL: drawn after every alpha-blended mesh, so a trail
 /// behind a translucent sail shows at full strength instead of dimmed; per-emitter sorting would fix that.
 pub const ADDITIVE_SORT_BIAS: f32 = 10_000.0;
-fn additive_base(texture: Handle<Image>) -> StandardMaterial {
-    StandardMaterial {
-        base_color_texture: Some(texture),
-        unlit: true,
-        cull_mode: None,
-        double_sided: true,
-        alpha_mode: AlphaMode::Blend,
-        depth_bias: ADDITIVE_SORT_BIAS,
-        ..default()
-    }
-}
-
 pub fn additive_material(texture: Handle<Image>) -> EffectMaterial {
-    EffectMaterial { base: additive_base(texture), extension: RetailAdd {} }
-}
-
-pub fn additive_over_host_material(texture: Handle<Image>) -> EffectOverHostMaterial {
-    EffectOverHostMaterial { base: additive_base(texture), extension: RetailAddOverHost {} }
+    EffectMaterial {
+        base: StandardMaterial {
+            base_color_texture: Some(texture),
+            unlit: true,
+            cull_mode: None,
+            double_sided: true,
+            alpha_mode: AlphaMode::Blend,
+            depth_bias: ADDITIVE_SORT_BIAS,
+            ..default()
+        },
+        extension: RetailAdd {},
+    }
 }
 
 /// One step of the original's 32-bit linear congruential generator, as a float in 0..1.
@@ -234,7 +203,7 @@ impl Fx {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins((MaterialPlugin::<EffectMaterial>::default(), MaterialPlugin::<EffectOverHostMaterial>::default()))
+    app.add_plugins(MaterialPlugin::<EffectMaterial>::default())
         .add_message::<EffectStarted>()
         .init_resource::<FxLib>()
         .init_resource::<DetailScale>()

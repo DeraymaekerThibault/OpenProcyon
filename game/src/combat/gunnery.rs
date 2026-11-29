@@ -904,7 +904,8 @@ pub(super) fn launch_shell(
         commands.entity(shell).insert((Mesh3d(look.mesh.clone()), MeshMaterial3d(mat)));
     }
     if let Some(n) = &b.bullet_fx {
-        fx::spawn_with(commands, fxl, n, Some(shell), Transform::default(), stf, false, fx::Origin { shell: Some(shell), ..default() });
+        let started = fx::spawn_with(commands, fxl, n, Some(shell), Transform::default(), stf, false, fx::Origin { shell: Some(shell), ..default() });
+        debug!(effect = %n, shell = ?shell, attached = started.is_some(), "shell flight effect");
     }
     if let (Some(n), Some(mg)) = (&g.muzzle_fx, mgt) {
         // a muzzle flash faces the shot fired from it, not its mount's axes
