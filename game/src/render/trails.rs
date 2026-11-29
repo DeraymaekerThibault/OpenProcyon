@@ -7,6 +7,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
+use bevy::math::ops;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
@@ -218,9 +219,9 @@ fn plume_mesh() -> Mesh {
         let r = (0.5 + 0.2 * (v / 0.1).min(1.0)) * (1.0 - 0.8 * v);
         for j in 0..=AROUND {
             let a = j as f32 / AROUND as f32 * std::f32::consts::TAU;
-            pos.push([r * a.cos(), r * a.sin(), v]);
+            pos.push([r * ops::cos(a), r * ops::sin(a), v]);
             // tilted astern so the flame still reads when seen straight down its axis (the shader weighs by facing)
-            let n = Vec3::new(a.cos(), a.sin(), 0.6).normalize();
+            let n = Vec3::new(ops::cos(a), ops::sin(a), 0.6).normalize();
             nor.push(n.to_array());
             uv.push([j as f32 / AROUND as f32, v]);
         }
@@ -289,7 +290,7 @@ fn plumes(
 fn plume_scale(p: &Plume, thrust: f32) -> Vec3 {
     let w = p.width * (PLUME_WIDTH_IDLE + PLUME_WIDTH_THRUST * thrust);
     let t = p.clock;
-    let flicker = 1.0 + PLUME_FLICKER * (23.0 * t + p.seed).sin() * (13.7 * t + 2.0 * p.seed).sin();
+    let flicker = 1.0 + PLUME_FLICKER * ops::sin(23.0 * t + p.seed) * ops::sin(13.7 * t + 2.0 * p.seed);
     Vec3::new(w, w, p.length * (PLUME_LENGTH_IDLE + PLUME_LENGTH_THRUST * thrust) * flicker)
 }
 
@@ -383,7 +384,7 @@ fn crossed_ribbons(
             let half = (a - b) * 0.5;
             let along = (centre((i + 1).min(n - 1)) - centre(i.saturating_sub(1))).normalize_or(Vec3::Z);
             let up = half.cross(along).normalize_or(Vec3::Y) * half.length();
-            let side = half * tilt.cos() + up * (tilt.sin() * height);
+            let side = half * ops::cos(tilt) + up * (ops::sin(tilt) * height);
             let normal = side.cross(along).normalize_or(Vec3::Y);
             for (end, u) in [(1.0, uv[2 * i][0]), (-1.0, uv[2 * i + 1][0])] {
                 p.push((c + side * end).to_array());
@@ -475,7 +476,7 @@ mod tests {
         assert!(idx.iter().all(|&i| (i as usize) < p.len()) && idx.len() == 3 * 6);
         assert_eq!(&p[..4], &pos[..], "the first is the retail ribbon itself");
         let tallest = p.iter().map(|v| v[1].abs()).fold(0.0, f32::max);
-        assert!((tallest - 0.5 * 60f32.to_radians().sin()).abs() < 1e-3, "tilted 60 degrees, squashed by half: {tallest}");
+        assert!((tallest - 0.5 * ops::sin(60f32.to_radians())).abs() < 1e-3, "tilted 60 degrees, squashed by half: {tallest}");
         let flat = crossed_ribbons(&pos, &uv, &col, &[0.0], 1.0).unwrap();
         assert_eq!(flat.0, pos.to_vec(), "planes [0]: just the retail ribbon");
         assert!(nor.iter().all(|n| (Vec3::from(*n).length() - 1.0).abs() < 1e-3));

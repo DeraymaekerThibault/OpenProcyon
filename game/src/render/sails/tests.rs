@@ -1,4 +1,5 @@
 use super::*;
+use bevy::math::ops;
 
 fn quad(w: f32, h: f32) -> Mesh {
     let mut quad = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
@@ -62,7 +63,7 @@ fn fan_mesh() -> Mesh {
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     let rib = |k: usize| {
         let a = std::f32::consts::PI * k as f32 / 48.0;
-        [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+        [10.0 * ops::cos(a), 10.0 * ops::sin(a), 0.0]
     };
     let mut pos = vec![[0.0, 0.0, 0.0]];
     pos.extend((0..=48).map(rib));
@@ -94,13 +95,13 @@ fn a_fan_sail_folds_from_both_sides_onto_its_middle_rib_keeping_every_ribs_lengt
 #[test]
 fn fans_on_a_raked_mast_fold_onto_the_mast_not_onto_their_own_lean() {
     // two half discs on a mast that leans 10 degrees aft (+z), each sail leaning back a further 25 degrees
-    let mast = Vec3::new(0.0, 10f32.to_radians().cos(), 10f32.to_radians().sin());
+    let mast = Vec3::new(0.0, ops::cos(10f32.to_radians()), ops::sin(10f32.to_radians()));
     let lean = Quat::from_rotation_x(35f32.to_radians());
     let fan = |hub: Vec3| -> Vec<(Vec3, Vec3)> {
         let mut v = vec![(hub, lean * Vec3::Z)];
         v.extend((0..=48).map(|k| {
             let a = std::f32::consts::PI * k as f32 / 48.0;
-            (hub + lean * Vec3::new(4.0 * a.cos(), 4.0 * a.sin(), 0.0), lean * Vec3::Z)
+            (hub + lean * Vec3::new(4.0 * ops::cos(a), 4.0 * ops::sin(a), 0.0), lean * Vec3::Z)
         }));
         v
     };
@@ -134,7 +135,7 @@ fn the_mast_is_found_beside_its_fans_not_the_yard_or_a_stay_and_shut_fans_lie_ag
         let mut v = vec![(hub, Vec3::X)];
         v.extend((0..=48).map(|k| {
             let a = std::f32::consts::PI * k as f32 / 48.0;
-            (hub + Vec3::new(0.0, 4.0 * a.sin(), 4.0 * a.cos()), Vec3::X)
+            (hub + Vec3::new(0.0, 4.0 * ops::sin(a), 4.0 * ops::cos(a)), Vec3::X)
         }));
         v
     };
@@ -156,7 +157,7 @@ fn a_jib_sized_fan_keeps_the_roller_fold() {
     let mut pos = vec![[0.0, 0.0, 0.0]];
     pos.extend((0..=11).map(|k| {
         let a = std::f32::consts::PI * k as f32 / 11.0;
-        [2.0 * a.cos(), 2.0 * a.sin(), 0.0]
+        [2.0 * ops::cos(a), 2.0 * ops::sin(a), 0.0]
     }));
     m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 13]);
@@ -408,7 +409,7 @@ fn uv_scale_measures_world_length_per_uv_unit() {
 /// across it; with little wind the cloth hangs slacker. The reference `sail_fold.wesl` repeats (with its gradient, `belly_slope`).
 fn belly(rest: Vec3, size: f32, phase: f32, clock: f32, wind: f32) -> f32 {
     let k = 6.0 / size;
-    let shape = 0.65 + 0.25 * (1.1 * clock + phase).sin() + 0.12 * (3.3 * clock - k * (rest.y + 0.6 * rest.x) + phase).sin();
+    let shape = 0.65 + 0.25 * ops::sin(1.1 * clock + phase) + 0.12 * ops::sin(3.3 * clock - k * (rest.y + 0.6 * rest.x) + phase);
     shape * (0.3 + 0.7 * wind)
 }
 
@@ -416,7 +417,7 @@ fn belly(rest: Vec3, size: f32, phase: f32, clock: f32, wind: f32) -> f32 {
 fn belly_slope(rest: Vec3, size: f32, phase: f32, clock: f32, wind: f32) -> Vec3 {
     let k = 6.0 / size;
     let arg = 3.3 * clock - k * (rest.y + 0.6 * rest.x) + phase;
-    (0.3 + 0.7 * wind) * 0.12 * arg.cos() * -k * Vec3::new(0.6, 1.0, 0.0)
+    (0.3 + 0.7 * wind) * 0.12 * ops::cos(arg) * -k * Vec3::new(0.6, 1.0, 0.0)
 }
 
 #[test]

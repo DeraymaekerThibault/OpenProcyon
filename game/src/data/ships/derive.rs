@@ -184,7 +184,7 @@ fn is_sail(layer: &str) -> bool {
 
 /// Distance from a point to a box.
 fn gap(g: &Layer, p: [f64; 3]) -> f64 {
-    (0..3).map(|k| (g.aabb[0][k] - p[k]).max(p[k] - g.aabb[1][k]).max(0.0).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|k| (g.aabb[0][k] - p[k]).max(p[k] - g.aabb[1][k]).max(0.0)).map(|d| d * d).sum::<f64>().sqrt()
 }
 
 /// The hull section a hardpoint sits on: the nearest hull (non-sail) layer among `layers`.
@@ -282,7 +282,12 @@ pub(super) fn complete(j: &mut ShipDoc, facts: &Facts, root: &Path) {
         let mut taken: Vec<usize> = j.guns.iter().filter_map(|(_, m)| m.bank.as_deref()?.trim_start_matches("Bank").parse().ok()).collect();
         for (_, m) in j.guns.iter_mut().filter(|(_, m)| m.bank.is_none()) {
             let want = m.pos.zip(outline.as_ref()).map(|(p, o)| o.panel(p[0], p[1]));
-            let d2 = |i: usize| want.map_or(0.0, |w| (slots[i][0] - w[0]).powi(2) + (slots[i][1] - w[1]).powi(2));
+            let d2 = |i: usize| {
+                want.map_or(0.0, |w| {
+                    let (dx, dy) = (slots[i][0] - w[0], slots[i][1] - w[1]);
+                    dx * dx + dy * dy
+                })
+            };
             let slot = (0..if slots.is_empty() { 80 } else { slots.len() })
                 .filter(|i| !taken.contains(i))
                 .min_by(|&a, &b| if slots.is_empty() { a.cmp(&b) } else { d2(a).total_cmp(&d2(b)) });

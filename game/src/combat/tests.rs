@@ -1,6 +1,7 @@
 use super::*;
 use crate::EngineOrder;
 use crate::PlayerShip;
+use bevy::math::ops;
 
 use crate::testutil::asset_app;
 
@@ -295,7 +296,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         let aim = mount.pos;
         let world_aim = app.world().get::<Transform>(hostile).unwrap().transform_point(aim);
         app.world_mut().get_mut::<Transform>(player_ship).unwrap().translation = (world_aim + Vec3::Z * 100.0).with_y(0.0);
-        order_target(app.world_mut(), Some(hostile), Some(aim), ManualFire::default());
+        order_target(app.world_mut(), Some(hostile), Some(aim), ManualFire { auto: true, ..default() });
         for _ in 0..1200 {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
             app.update();
@@ -444,7 +445,7 @@ fn the_command_ship_holds_fire_until_an_enemy_is_clicked() {
         app.world_mut().query::<&Shell>().iter(app.world()).any(|s| s.shooter == me)
     };
     assert!(!run(&mut app), "no auto-engage: an enemy in range is not a target until clicked");
-    order_target(app.world_mut(), Some(enemy), None, ManualFire::default());
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { auto: true, ..default() });
     assert!(run(&mut app), "the clicked enemy is engaged");
 }
 
@@ -584,7 +585,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
     app.world_mut().flush();
-    order_target(app.world_mut(), Some(base), None, ManualFire::default());
+    order_target(app.world_mut(), Some(base), None, ManualFire { auto: true, ..default() });
     for _ in 0..600 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -644,7 +645,7 @@ fn a_destroyed_base_part_blasts() {
             *h = h.min(1.0);
         }
     }
-    order_target(app.world_mut(), Some(base), None, ManualFire::default());
+    order_target(app.world_mut(), Some(base), None, ManualFire { auto: true, ..default() });
     for _ in 0..600 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -851,12 +852,16 @@ fn torpedo_guidance_launch_coast_and_moving_target_intercept() {
     let old_y = p.y;
     let next = guide_torpedo(p, &mut v, &mut spin, 16.0, None, true, physics, 0.1);
     assert_eq!(next.y, old_y, "lost target must stop altitude tracking");
-    // A torpedo that lost its target cuts its thrust and slows to rest.
-    let before = v.with_y(0.0).length();
-    for i in 0..600 {
-        guide_torpedo(p, &mut v, &mut spin, 20.0 + i as f32 * 0.1, None, false, physics, 0.1);
+    // A torpedo that lost its target keeps its thrust and flies straight on (#712): it never comes to rest.
+    spin = 0.0;
+    let (before, heading) = (v.with_y(0.0).length(), crate::geom::heading_of(v));
+    let mut q = p;
+    for i in 0..100 {
+        q = guide_torpedo(q, &mut v, &mut spin, 20.0 + i as f32 * 0.1, None, true, physics, 0.1);
     }
-    assert!(before > 1.0 && v.with_y(0.0).length() < before * 0.01, "thrustless torpedo comes to rest ({before} -> {})", v.length());
+    assert!(before > 1.0 && v.with_y(0.0).length() >= before * 0.99, "a torpedo with no target keeps its speed ({before} -> {})", v.length());
+    assert!(crate::angdiff(crate::geom::heading_of(v), heading).abs() < 1e-3, "and its heading");
+    assert!(q.distance(p) > before * 5.0, "and flies on");
 }
 
 #[test]
@@ -1418,7 +1423,7 @@ fn tower_aim_point_is_reachable_over_the_island_terrain() {
             for k in 0..72 {
                 let a = k as f32 * 5f32.to_radians();
                 let w = tf.transform_point(c);
-                let from = Vec3::new(w.x + r * a.cos(), 3.0, w.z + r * a.sin());
+                let from = Vec3::new(w.x + r * ops::cos(a), 3.0, w.z + r * ops::sin(a));
                 let clear = |local: Vec3| {
                     let to = tf.transform_point(local);
                     let len = from.distance(to);
@@ -1516,6 +1521,89 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
     assert_eq!(tick(&mut app), Vec3::Y * 500.0, "tick of creation: the shell has not moved");
     let z = tick(&mut app).z;
     assert!((z + 3.3).abs() < 1e-3, "next tick: one step of 0.033 s at 100 units/s, got {z}");
+}
+
+/// A torpedo that outlives its `Lifetime` goes off with its impact sound (#712); a cannon shell just disappears.
+#[test]
+#[ignore = "needs imported assets"]
+fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
+    for (gun, torpedo) in [("Gun_Torpedo", true), ("Gun_CannonBall_Heavy", false)] {
+        let mut app = App::new();
+        let lib = crate::testutil::lib();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_resource::<Time>()
+            .init_resource::<FxLib>()
+            .insert_resource(SimRng::new(7))
+            .init_resource::<crate::scenario::Difficulty>()
+            .add_message::<Sfx>()
+            .add_message::<Hit>()
+            .add_message::<Destroyed>()
+            .add_message::<Detonate>()
+            .add_message::<Shoot>()
+            .add_message::<crate::decals::Scar>()
+            .insert_resource(Spawn(None))
+            .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+        let bullet = lib.guns[gun].bullet.clone();
+        let shell = Shell { lifetime: 0.05, hp: 1.0, ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+        app.insert_resource(lib);
+        app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+        let mut sounds = vec![];
+        for _ in 0..5 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+            app.update();
+            sounds.extend(app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name));
+        }
+        assert_eq!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), torpedo, "{gun}: {sounds:?}");
+    }
+}
+
+/// A torpedo whose target is despawned mid-flight (a ship destroyed and removed) does not hang (#712): it keeps flying at its speed
+/// and goes off with its impact when its lifetime ends.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_torpedo_whose_target_is_despawned_flies_on_and_goes_off_at_its_lifetime() {
+    let mut app = App::new();
+    let lib = crate::testutil::lib();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::decals::Scar>()
+        .insert_resource(Spawn(None))
+        .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+    let gone = app.world_mut().spawn_empty().id();
+    let bullet = lib.guns["Gun_Torpedo"].bullet.clone();
+    let speed = lib.bullets[&bullet].physics.as_ref().expect("a torpedo has WOT physics").max_speed;
+    let shell = Shell { vel: Vec3::NEG_Z * speed, age: 1.0, lifetime: 2.0, hp: 1.0, target: Some(gone), ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+    app.insert_resource(lib);
+    app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+    let step = |app: &mut App| {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name).collect::<Vec<_>>()
+    };
+    step(&mut app);
+    app.world_mut().despawn(gone);
+    let torpedo = |app: &mut App| app.world_mut().query::<(&Shell, &Transform)>().iter(app.world()).map(|(s, t)| (s.vel, t.translation, s.target)).next();
+    let (mut sounds, mut last) = (vec![], torpedo(&mut app).expect("in flight").1);
+    for i in 0..15 {
+        sounds.extend(step(&mut app));
+        let (vel, at, target) = torpedo(&mut app).expect("still in flight before its lifetime ends");
+        assert_eq!(target, None, "the lost target is dropped");
+        assert!(vel.length() > speed * 0.95, "tick {i}: it keeps its speed ({})", vel.length());
+        assert!(at.distance(last) > speed * 0.033 * 0.9, "tick {i}: it moves on");
+        last = at;
+    }
+    for _ in 0..30 {
+        sounds.extend(step(&mut app));
+    }
+    assert!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), "it goes off at its lifetime's end: {sounds:?}");
 }
 
 /// The rejection list holds a shell's firer for its first second: the list is emptied on the first tick whose age is 1.0 s or more,
@@ -1631,7 +1719,7 @@ fn a_dual_mount_launches_a_shell_from_every_muzzle_on_each_shot() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    order_target(app.world_mut(), Some(enemy), None, ManualFire::default());
+    order_target(app.world_mut(), Some(enemy), None, ManualFire { auto: true, ..default() });
     let (mut dual_shots, mut single_shots) = (0, 0);
     let mut seen = std::collections::HashSet::new();
     for _ in 0..400 {
@@ -1685,8 +1773,8 @@ fn a_sunk_ship_is_removed_at_the_start_of_the_tick_after_its_breakup() {
     assert!(app.world().get_entity(e).is_err(), "gone at the start of the next tick");
 }
 
-/// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
-fn comet_lancer_burst(panic: bool) -> usize {
+/// The player's Comet (Navy Torpedo) and a Pirate Sloop 60 units off its bow, with the gunnery systems; and the Comet's lancer bank.
+fn comet_and_sloop() -> (App, Entity, Entity, usize) {
     let mut app = asset_app();
     app.add_message::<Sfx>()
         .add_message::<Fired>()
@@ -1718,7 +1806,14 @@ fn comet_lancer_burst(panic: bool) -> usize {
     let me = spawn(&mut app, "Ship_Navy_Torpedo", Side::Player, Vec3::ZERO);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let enemy = spawn(&mut app, "Ship_Pirate_Sloop", Side::Enemy, Vec3::new(10.0, 0.0, -60.0));
-    order_target(app.world_mut(), (!panic).then_some(enemy), None, ManualFire { panic, ..default() });
+    let lancer = lib.classes[lib.index("Ship_Navy_Torpedo")].mounts.iter().find(|m| m.gun.contains("Lancer")).expect("the Comet's lancer").bank;
+    (app, me, enemy, lancer)
+}
+
+/// Lancer bolts the player's Comet launches in its first burst, with the enemy clicked or with panic fire alone.
+fn comet_lancer_burst(panic: bool) -> usize {
+    let (mut app, me, enemy, _) = comet_and_sloop();
+    order_target(app.world_mut(), (!panic).then_some(enemy), None, ManualFire { panic, auto: true, ..default() });
     let (mut bolts, mut first) = (std::collections::HashSet::new(), None);
     // The first burst (0.75 s from first to last bolt), not the next (3.5 s reload).
     for i in 0..200 {
@@ -1740,6 +1835,32 @@ fn comet_lancer_burst(panic: bool) -> usize {
 fn a_lancer_burst_is_whole_when_clicked_and_in_panic_fire() {
     assert_eq!(comet_lancer_burst(false), 4, "clicked enemy");
     assert_eq!(comet_lancer_burst(true), 4, "panic fire");
+}
+
+/// Lancer bolts the player's Comet launches in 6 s at a clicked Sloop, under the manual fire orders `fire` gives for its lancer bank.
+fn comet_bolts_in_six_seconds(fire: impl Fn(usize) -> ManualFire) -> usize {
+    let (mut app, me, enemy, lancer) = comet_and_sloop();
+    order_target(app.world_mut(), Some(enemy), None, fire(lancer));
+    let mut bolts = std::collections::HashSet::new();
+    for _ in 0..300 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.02));
+        app.update();
+        bolts.extend(app.world_mut().query::<(Entity, &Shell)>().iter(app.world()).filter(|(_, s)| s.shooter == me && s.bullet.contains("Lancer")).map(|(e, _)| e));
+    }
+    bolts.len()
+}
+
+/// A click on a bank's icon fires that bank once (the manual: "a bank icon fires only that bank"), and so does a click on the
+/// enemy, as in the original; only with auto fire on (not retail, #703) do the guns fire at the clicked enemy on every reload.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_bank_click_fires_that_bank_once_and_only_auto_fire_keeps_firing() {
+    let on = comet_bolts_in_six_seconds(|_| ManualFire { auto: true, ..default() });
+    assert!(on > 4, "auto fire on: a burst every reload ({on} bolts)");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire::default()), 0, "the default: nothing without a click");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank), ..default() }), 4, "one click: one whole burst");
+    assert_eq!(comet_bolts_in_six_seconds(|bank| ManualFire { bank: Some(bank + 100), ..default() }), 0, "another bank's click");
+    assert_eq!(comet_bolts_in_six_seconds(|_| ManualFire { volley: true, ..default() }), 4, "a click on the enemy: every ready bank, once");
 }
 
 #[test]
@@ -1905,7 +2026,6 @@ fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
         base: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
-        lost_target: false,
     }
 }
 

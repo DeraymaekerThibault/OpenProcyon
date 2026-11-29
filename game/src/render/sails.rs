@@ -17,6 +17,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
 use bevy::gltf::GltfMaterialName;
 use bevy::light::NotShadowCaster;
+use bevy::math::ops;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -666,7 +667,7 @@ impl FanSail {
         let into = flat(centre) - flat(pivot);
         let e1 = (into - edge * into.dot(edge) / edge.length_squared().max(1e-8)).try_normalize()?;
         let e2 = n.cross(e1);
-        let angle = |q: Vec3| (q - pivot).dot(e2).atan2((q - pivot).dot(e1));
+        let angle = |q: Vec3| ops::atan2((q - pivot).dot(e2), (q - pivot).dot(e1));
         let (min, max) = verts.iter().filter(|(q, _)| (*q - pivot).length() > 1e-4).fold((f32::MAX, f32::MIN), |(lo, hi), (q, _)| (lo.min(angle(*q)), hi.max(angle(*q))));
         // a real fan is about a half disc about its hub; wider is cloth of another shape (jibs, pennants): it keeps the roller fold
         if max - min < 1e-3 || max - min > 190f32.to_radians() {
@@ -674,19 +675,19 @@ impl FanSail {
         }
         let closed = 0.5 * (min + max);
         let rim = verts.iter().map(|(q, _)| (*q - pivot).length()).fold(1e-4, f32::max);
-        let target = e1 * closed.cos() + e2 * closed.sin();
+        let target = e1 * ops::cos(closed) + e2 * ops::sin(closed);
         Some(FanSail { pivot, e1, e2, n, min, max, closed, rim, target, to_mast: Vec3::ZERO })
     }
 
     /// The middle rib's direction from the pivot.
     fn middle(&self) -> Vec3 {
-        self.e1 * self.closed.cos() + self.e2 * self.closed.sin()
+        self.e1 * ops::cos(self.closed) + self.e2 * ops::sin(self.closed)
     }
 
     fn point(&self, q: Vec3) -> FanPoint {
         let d = q - self.pivot;
         let radius = d.length();
-        let angle = if radius > 1e-4 { d.dot(self.e2).atan2(d.dot(self.e1)) } else { self.closed };
+        let angle = if radius > 1e-4 { ops::atan2(d.dot(self.e2), d.dot(self.e1)) } else { self.closed };
         let shut = d.try_normalize().map_or(Quat::IDENTITY, |dir| Quat::from_rotation_arc(dir, self.target));
         FanPoint { pivot: self.pivot, n: self.n, span: ((angle - self.min) / (self.max - self.min)).clamp(0.0, 1.0), rim: radius / self.rim, rest: d, shut, to_mast: self.to_mast }
     }

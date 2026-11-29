@@ -1,5 +1,6 @@
 //! The boarding fight: boarders, messages, casualties per tick and capture.
 use super::*;
+use bevy::math::ops;
 
 /// What the menu and the AI need to know about boarding; the original's boarding tests in one place.
 #[derive(SystemParam)]
@@ -185,7 +186,7 @@ pub(super) fn set_flags(mut msgs: MessageReader<BoardMsg>, mut flags: Query<&mut
 
 /// A chance per tick (0.033 s) turned into one for a frame of `dt` seconds.
 pub(super) fn per_tick(chance: f32, dt: f32) -> f32 {
-    1.0 - (1.0 - chance).powf(dt / crate::TICK_SECS)
+    1.0 - ops::powf(1.0 - chance, dt / crate::TICK_SECS)
 }
 
 /// Runs the casualties of every fight and ends those whose conditions lapsed.

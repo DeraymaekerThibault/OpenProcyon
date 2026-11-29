@@ -56,7 +56,6 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
                     base: false,
                     ricochet: m.ricochet,
                     mine_scan: Default::default(),
-                    lost_target: false,
                 },
                 Transient,
                 crate::Joining,

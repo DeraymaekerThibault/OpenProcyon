@@ -4,6 +4,7 @@
 //! Everything ticks at the engine's 30 Hz. PROVISIONAL: ribbon texture mapping/blend and the point-effect orientation's
 //! normalisation (unknown). Pull (`Magnitude`) and the core kill: see `pull` below, from retail measurements (docs/re/effects.md).
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::ops;
 use bevy::prelude::*;
 
 use crate::docking::Docker;
@@ -146,7 +147,7 @@ impl BlackHole {
         if self.f() < p.spawn {
             let ang = (self.f() * 2.0 - 1.0) * std::f32::consts::PI;
             self.pts.push(Point {
-                pos: Vec3::new(ang.cos(), ang.sin(), 0.0) * p.start - Vec3::Z * p.z_off,
+                pos: Vec3::new(ops::cos(ang), ops::sin(ang), 0.0) * p.start - Vec3::Z * p.z_off,
                 ang,
                 rad: p.start,
                 dang: p.ang0,
@@ -169,7 +170,7 @@ impl BlackHole {
                 pt.ang += pt.dang;
                 pt.z8 += p.z_add;
                 pt.z7 += pt.z8;
-                pt.pos = Vec3::new(pt.ang.cos(), pt.ang.sin(), 0.0) * pt.rad + Vec3::Z * (old.z - pt.z7);
+                pt.pos = Vec3::new(ops::cos(pt.ang), ops::sin(pt.ang), 0.0) * pt.rad + Vec3::Z * (old.z - pt.z7);
                 pt.cd -= 1;
                 if pt.cd < 1 {
                     pt.cd = SEG_EVERY;
@@ -307,7 +308,7 @@ impl Caught {
         }
         let step = if self.free {
             let terminal = accel / rate.max(1e-6);
-            self.velocity = terminal + (self.velocity - terminal) * (-rate * dt).exp();
+            self.velocity = terminal + (self.velocity - terminal) * ops::exp(-rate * dt);
             self.velocity * dt
         } else {
             accel * TICK * dt // the rest snap leaves one tick's worth of the pull
@@ -324,7 +325,7 @@ fn horizontal(hole: Vec3, ship: Vec3) -> Vec3 {
 fn pull_dir(hole: Vec3, ship: Vec3) -> Vec3 {
     let Some(inward) = horizontal(hole, ship).try_normalize() else { return Vec3::ZERO };
     // Bevy is y-up with game forward = -z, so clockwise seen from above is a negative turn about +y.
-    Quat::from_rotation_y(-DRIFT_SWIRL.atan()) * inward
+    Quat::from_rotation_y(-ops::atan(DRIFT_SWIRL)) * inward
 }
 
 pub fn update(
