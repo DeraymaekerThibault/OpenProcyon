@@ -405,6 +405,8 @@ fn fade(
             if let Some(mut m) = materials.get_mut(&clone) {
                 m.alpha_mode = AlphaMode::Blend;
                 m.base_color.set_alpha(alpha);
+                // the focused ship's see-through sails are drawn last, after their depth-only copies (`sail_fade::SAILS_LAST`)
+                m.depth_bias = if sail < 1.0 && sails.contains(d) { crate::sail_fade::SAILS_LAST } else { 0.0 };
             }
         }
         if f.is_none() {
@@ -532,6 +534,11 @@ mod tests {
         app.update();
         let (sail_now, hull_now) = (shown(&app, sail), shown(&app, hull));
         assert!(sail_now.0 != sail_mat.id() && sail_now.1 == 0.5, "the sail mesh fades on a ship with no cloak");
+        let bias = |app: &App, e: Entity| {
+            let id = app.world().get::<MeshMaterial3d<StandardMaterial>>(e).unwrap().0.id();
+            app.world().resource::<Assets<StandardMaterial>>().get(id).unwrap().depth_bias
+        };
+        assert_eq!(bias(&app, sail), crate::sail_fade::SAILS_LAST, "a see-through sail is drawn after the other see-through objects");
         assert_eq!(hull_now.0, hull_mat.id(), "the hull keeps its own material");
         // a fully cloaked ship the local team knows: the hull is at the known floor and the sails at the floor times their opacity
         app.world_mut().entity_mut(ship).insert(Cloak { state: State::Full, knows: vec![Side::Player], ..default() });

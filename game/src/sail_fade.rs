@@ -7,7 +7,8 @@
 //! This file only decides the number: `SailOpacity` sits on the focused ship while it is below one, and `cloak::fade` (the one
 //! place that swaps a ship's materials for copies and puts them back) multiplies it with the cloak's factor, as the original does.
 //! Our own addition (the original has no such pre-pass): while the sails are see-through a depth-only copy of each sail mesh is drawn first (`DepthCopy`, `sail_depth.wesl`),
-//! so the colour draw that follows shows only the cloth nearest the camera. Blended alone, a billowed sail drew its far folds and
+//! so the colour draw that follows shows only the cloth nearest the camera. All the copies are drawn before all the sails' colour,
+//! and both after every other see-through object (`SAILS_LAST`), so the result does not depend on the order of the meshes. Blended alone, a billowed sail drew its far folds and
 //! back faces over its front in mesh order, as dark facets, and overlapping sails showed each other's triangles through the cloth.
 //! The maintainer's reading of the original is a single blended draw with depth writes on and no pre-pass, which we have not
 //! reproduced: the copies are kept because the reporter saw the facets go away with them.
@@ -36,8 +37,14 @@ const SOLID: f32 = 0.99;
 /// The picking distance of a class that has none, in bounding radii (PROVISIONAL: the old by-eye value, 2.5 radii).
 const FALLBACK_RADII: f32 = 2.5;
 
-/// Transparent sort key of a sail's depth-only copy: just behind the sail, so it is drawn right before the sail's colour.
-const DEPTH_FIRST: f32 = -0.001;
+/// Transparent sort offsets (`depth_bias`: world units added toward the camera) that draw the faded ship's sails after every other
+/// see-through object, as the original does: first all of their depth-only copies, then all of their colour. The two are further
+/// apart than any ship is long, so whatever the meshes' centres no sail's colour is drawn before another sail's depth. Sorted per
+/// mesh centre instead (the copy just before its own sail), a sail whose centre sorted nearer was drawn after a farther one's depth
+/// was written and lost the pixels where it lay behind it: from behind the sails, where the meshes' centres are nearly level and
+/// swap order as the camera moves, see-through sails showed patches of the sky or hull instead of the cloth behind them.
+pub const SAILS_LAST: f32 = 1000.0;
+const DEPTH_COPIES: f32 = 500.0;
 const DEPTH_SHADER: &str = "embedded://openprocyon/sail_depth.wesl";
 
 /// The depth-only draw of a see-through sail: it writes depth and no colour (`sail_depth.wesl`).
@@ -55,7 +62,7 @@ impl MaterialExtension for SailDepth {
     ) -> Result<(), SpecializedMeshPipelineError> {
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(true);
-            // `depth_bias` is only the sort key (`DEPTH_FIRST`): the depth written must be the sail's own.
+            // `depth_bias` is only the sort key (`DEPTH_COPIES`): the depth written must be the sail's own.
             depth.bias.constant = 0;
         }
         if let Some(fragment) = descriptor.fragment.as_mut() {
@@ -102,7 +109,7 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
     base.alpha_mode = AlphaMode::Blend;
     base.base_color.set_alpha(1.0);
     base.unlit = true;
-    base.depth_bias = DEPTH_FIRST;
+    base.depth_bias = DEPTH_COPIES;
     SailDepthMaterial { base, extension: SailDepth {} }
 }
 
