@@ -37,10 +37,7 @@ pub struct Hello {
 impl Hello {
     /// This machine's hello, from its loaded battle.
     pub fn of(world: &bevy::prelude::World) -> Self {
-        let setup = match (world.get_resource::<crate::menu::Skirmish>(), world.get_resource::<crate::combat::Library>()) {
-            (Some(sk), Some(lib)) => crate::menu::SkirmishSetup::capture(sk, lib).and_then(|s| serde_json::to_value(s).ok()).map_or_else(String::new, |v| digest_value(&v)),
-            _ => String::new(),
-        };
+        let setup = setup_of(world).map_or_else(String::new, |v| digest_value(&v));
         let map = world.get_resource::<crate::Config>().and_then(|c| c.map.clone()).unwrap_or_default();
         Hello {
             protocol: super::PROTOCOL,
@@ -53,6 +50,13 @@ impl Hello {
             data: data_digests(crate::assets_dir(), &map),
         }
     }
+}
+
+/// The lobby setup this machine's battle was launched with (`menu::SkirmishSetup`, the computers' fleets drawn), as JSON: what the
+/// host sends a joining machine that asks (`Msg::Setup`), and what the hello's `setup` digest is of.
+pub fn setup_of(world: &bevy::prelude::World) -> Option<Value> {
+    let (sk, lib) = (world.get_resource::<crate::menu::Skirmish>()?, world.get_resource::<crate::combat::Library>()?);
+    crate::menu::SkirmishSetup::capture(sk, lib).and_then(|s| serde_json::to_value(s).ok())
 }
 
 /// This machine's operating system and CPU.

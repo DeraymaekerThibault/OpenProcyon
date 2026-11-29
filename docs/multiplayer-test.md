@@ -51,12 +51,14 @@ CSVs and `p0.jsonl` to #369. A phase 0 failure means a network match will desync
    cannot connect, allow TCP port 7777 inbound in Windows Defender Firewall.
 4. On M2 (slot 1), within a minute:
    ```powershell
-   & $game --join 192.168.1.20:7777 --lobby $lobby --as-player 1 *> local\match_m2.log
+   & $game --join 192.168.1.20:7777 --as-player 1 *> local\match_m2.log
    ```
+   M2 needs no `--lobby` and no `--seed`: it asks the host for both (`--join: the host sent the lobby setup` in its log) and then
+   loads the battle, so its window opens once M1's battle has loaded.
 5. Play: each player commands their own fleet. There is no pause and no speed control in a match. Quit from the in-game menu or
    by closing the window.
 
-For a match that plays itself and ends on its own, add `--seed 1 --fixed-step --script commands` on both and set
+For a match that plays itself and ends on its own, add `--fixed-step --script commands` on both (and `--seed 1` on M1) and set
 `$env:PROCYON_REPORT = "90"` first: each log then ends with one `battle report {...}` line.
 
 **Pass:** both logs say `the match starts` (M1: `network: every player is in; the match starts`; M2: `network: the host starts the
