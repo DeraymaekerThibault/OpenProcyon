@@ -6,13 +6,13 @@ LAN match. Commands are for PowerShell, run from the root of the checkout on eac
 ## Before you start (both machines)
 
 - **The same build.** Both on the same commit (`git rev-parse HEAD` prints the same hash), built with
-  `cargo build --profile fast --manifest-path game/Cargo.toml`. Copying `game\target\fast\openprocyon.exe` from one machine to the
-  other is fine too: it is our own program, not game data. `game\target\fast\openprocyon.exe --version` must print the same.
+  `cargo build --profile fast --manifest-path game/Cargo.toml`. Copying the built program (`game\target\fast\openprocyon`) from one machine to
+  the other is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
 - **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
   Never copy `assets\` from one machine to the other.
 - **The same mods**, in the same order (`--mod <dir>` on both), or none on both.
 - The lobby used below: `$lobby = "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer"` (two human slots, 0 and 1).
-- Set `$game = "game\target\fast\openprocyon.exe"` in each PowerShell window.
+- Set `$game = "game\target\fast\openprocyon"` in each PowerShell window.
 
 ## Phase 0: the same battle on both machines (no network)
 
@@ -42,7 +42,7 @@ CSVs and `p0.jsonl` to #369. A phase 0 failure means a network match will desync
    ```powershell
    & $game --host 7777 --lobby $lobby --as-player 0 *> local\match_m1.log
    ```
-   The first time, Windows asks whether `openprocyon.exe` may use the network: allow **private networks**. If it never asks and M2
+   The first time, Windows asks whether OpenProcyon may use the network: allow **private networks**. If it never asks and M2
    cannot connect, allow TCP port 7777 inbound in Windows Defender Firewall.
 4. On M2 (slot 1), within a minute:
    ```powershell
