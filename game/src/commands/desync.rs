@@ -48,29 +48,71 @@ pub struct ShipState<'a> {
     pub health: &'a Health,
 }
 
-/// The hash of a battle state: the ships and the shells in creation order (whatever order they are given in), and the random streams.
-pub fn state_hash(mut ships: Vec<ShipState>, mut shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4]) -> u64 {
+/// One value the hash covers: a word (a count, an index, a random stream's state) or a float, by its bits.
+#[derive(Clone, Copy)]
+enum Value {
+    Word(u64),
+    Float(f32),
+}
+
+/// Every value of a battle state the hash covers, in the hash's order: the random streams, then the ships and the shells in creation
+/// order (whatever order they are given in). `what` names each value for the dump (`PROCYON_SYNC_DUMP`).
+fn visit(mut ships: Vec<ShipState>, mut shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4], mut out: impl FnMut(&dyn Fn() -> String, Value)) {
     ships.sort_by_key(|s| s.index);
     shells.sort_by_key(|s| s.0);
-    let mut h = Fnv::new();
-    rng.into_iter().for_each(|w| h.word(w));
-    h.word(ships.len() as u64);
+    for (i, w) in rng.into_iter().enumerate() {
+        out(&|| format!("rng,{},stream", ["battle", "nebula", "cloak", "explore"][i]), Value::Word(w));
+    }
+    out(&|| "ships,,count".into(), Value::Word(ships.len() as u64));
     for s in &ships {
-        h.word(u64::from(s.index.0));
-        s.transform.translation.to_array().into_iter().chain(s.transform.rotation.to_array()).for_each(|f| h.float(f));
-        h.float(s.ship.speed);
-        h.float(s.ship.heading);
-        h.float(s.health.core);
-        h.word(u64::from(s.health.destroyed));
-        h.word(s.health.sections.len() as u64);
-        s.health.sections.iter().for_each(|f| h.float(*f));
+        let n = s.index.0;
+        out(&|| format!("ship,{n},index"), Value::Word(u64::from(n)));
+        let pose = s.transform.translation.to_array().into_iter().chain(s.transform.rotation.to_array());
+        for (f, name) in pose.zip(["x", "y", "z", "qx", "qy", "qz", "qw"]) {
+            out(&|| format!("ship,{n},{name}"), Value::Float(f));
+        }
+        out(&|| format!("ship,{n},speed"), Value::Float(s.ship.speed));
+        out(&|| format!("ship,{n},heading"), Value::Float(s.ship.heading));
+        out(&|| format!("ship,{n},core"), Value::Float(s.health.core));
+        out(&|| format!("ship,{n},destroyed"), Value::Word(u64::from(s.health.destroyed)));
+        out(&|| format!("ship,{n},sections"), Value::Word(s.health.sections.len() as u64));
+        for (k, f) in s.health.sections.iter().enumerate() {
+            out(&|| format!("ship,{n},section{k}"), Value::Float(*f));
+        }
     }
-    h.word(shells.len() as u64);
+    out(&|| "shells,,count".into(), Value::Word(shells.len() as u64));
     for (i, p) in &shells {
-        h.word(u64::from(i.0));
-        p.to_array().into_iter().for_each(|f| h.float(f));
+        let n = i.0;
+        out(&|| format!("shell,{n},index"), Value::Word(u64::from(n)));
+        for (f, name) in p.to_array().into_iter().zip(["x", "y", "z"]) {
+            out(&|| format!("shell,{n},{name}"), Value::Float(f));
+        }
     }
+}
+
+/// The hash of a battle state: every value `visit` gives, in its order.
+pub fn state_hash(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4]) -> u64 {
+    let mut h = Fnv::new();
+    visit(ships, shells, rng, |_, v| match v {
+        Value::Word(w) => h.word(w),
+        Value::Float(f) => h.float(f),
+    });
     h.0
+}
+
+/// `PROCYON_SYNC_DUMP=<file>`: every value the hash covers at each hash tick, one line each (`tick,kind,index,field,bits,value`, the
+/// bits in hex, Bevy axes), so `diff` of two machines' dumps names the first value that differs, to the last bit. A developer tool
+/// for desyncs between platforms (#369 phase 0); it costs a file write a second.
+fn dump(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4], tick: u32) -> String {
+    let mut text = String::new();
+    visit(ships, shells, rng, |what, v| {
+        let (bits, value) = match v {
+            Value::Word(w) => (format!("{w:016x}"), w.to_string()),
+            Value::Float(f) => (format!("{:08x}", f.to_bits()), format!("{f:?}")),
+        };
+        text += &format!("{tick},{},{bits},{value}\n", what());
+    });
+    text
 }
 
 /// The snapshot written on a desync: one row per ship in the trace's layout (`smoke/trace.rs`), game axes.
@@ -113,7 +155,16 @@ pub(super) fn check(
         return;
     }
     let state = || ships.iter().map(|(i, ship, transform, health)| ShipState { index: *i, ship, transform, health }).collect::<Vec<_>>();
-    let hash = state_hash(state(), shells.iter().map(|(i, tf)| (*i, tf.translation)).collect(), rng.map_or([0; 4], |r| r.states()));
+    let shell_list = || shells.iter().map(|(i, tf)| (*i, tf.translation)).collect::<Vec<_>>();
+    let rng = rng.map_or([0; 4], |r| r.states());
+    let hash = state_hash(state(), shell_list(), rng);
+    if let Ok(path) = std::env::var("PROCYON_SYNC_DUMP") {
+        use std::io::Write;
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
+        if let Err(e) = file.and_then(|mut f| f.write_all(dump(state(), shell_list(), rng, tick).as_bytes())) {
+            warn!("PROCYON_SYNC_DUMP: cannot write {path}: {e}");
+        }
+    }
     if let Some(mut rec) = rec {
         rec.flush();
         rec.line(&Line::Sync { tick, hash });

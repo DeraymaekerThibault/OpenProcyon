@@ -61,7 +61,7 @@ pub fn flag_named(arg: &str) -> Option<&'static Flag> {
 
 /// The environment variables the game reads, with what they do (a test checks each is still read somewhere in the sources).
 /// Reads stay where they are used; this is the one list.
-pub const ENV_VARS: [(&str, &str); 15] = [
+pub const ENV_VARS: [(&str, &str); 16] = [
     ("PROCYON_ASSETS", "folder of the imported assets (default: the checkout's assets/, else the per-user folder)"),
     ("PROCYON_OVERLAY", "where this launch builds its overlay of assets, content and mods"),
     ("PROCYON_FIXED_STEP", "1 or 0: one 33 ms tick per frame (also --fixed-step); 0 switches it off even for --shot"),
@@ -72,6 +72,7 @@ pub const ENV_VARS: [(&str, &str); 15] = [
     ("PROCYON_CONSOLE", "open the developer console in a release build (also --console)"),
     ("PROCYON_RULE_TRACE", "1: log why rules have not fired (also --rule-trace)"),
     ("PROCYON_TRACE", "<file.csv>: log every ship and shell once per simulation step"),
+    ("PROCYON_SYNC_DUMP", "<file.csv>: every value the desync hash covers, bit for bit, at each hash tick (diff two machines)"),
     ("PROCYON_REPORT", "<game seconds>: watch a skirmish and log one summary line when a side is gone or the time is up"),
     ("PROCYON_END_SHOT", "<png>: a screenshot 3 s after the mission ends, then quit"),
     ("PROCYON_NIS_SHOT", "<png>: a screenshot 4 s into a cutscene, then quit"),
