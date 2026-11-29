@@ -585,6 +585,9 @@ pub struct Class {
     pub is_lifeboat: bool,
     /// Collision bounding sphere (Bevy-frame centre, radius): the lifeboat pickup contact test.
     pub sphere: (Vec3, f32),
+    /// Retail's "Distance to Start Sphere Picking": the camera distance from the sphere's centre at which the ship's own sails are
+    /// solid (`sail_fade`). 0 when the data has none.
+    pub pick_distance: f32,
     pub tow_points: [Vec3; 2], // TowerPoint (stern), ToweePoint (bow)
     pub homing_point: Vec3,
     /// Crew per post in boarding order (Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts) and the

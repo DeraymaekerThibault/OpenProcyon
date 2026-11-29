@@ -800,11 +800,13 @@ fn orders_are_the_local_players_and_a_tick_applies_them_by_player() {
     assert_eq!(app.world().resource::<Outbox>().0[0].player, PlayerId(1), "an order is stamped with the local player");
     app.world_mut().resource_mut::<Outbox>().0.clear();
     loaded(&mut app);
-    // Player 1 sent first, but player 0 goes first: Slow, then one step up.
+    // Player 1 sent first, but player 0 goes first: its hold stops the ship, then player 1's step up makes it Slow (the other way
+    // round the hold would leave it stopped). A hold is no engine order, so player 0 may give it to a ship of no fleet.
+    app.world_mut().get_mut::<Ship>(them).unwrap().order = EngineOrder::Full;
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Engine { ship: them, engine: Engine::Faster } });
-    app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind: Kind::Engine { ship: them, engine: Engine::To(EngineOrder::Slow) } });
+    app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind: Kind::Hold { ship: them, on: true } });
     frame(&mut app, 40);
-    assert_eq!(order(&app, them), EngineOrder::Full, "player 0's Slow, then player 1's step up");
+    assert_eq!(order(&app, them), EngineOrder::Slow, "player 0's hold, then player 1's step up");
     assert_eq!(order(&app, me), EngineOrder::Stop);
 }
 
@@ -916,4 +918,60 @@ fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
     send(&mut app, Kind::Lob { ship: me, shot: Some((2, far)) });
     frame(&mut app, 40);
     assert!(!manual_fire(&app, me).volley && manual_fire(&app, me).shot.is_none(), "nor a far aim spot or shot");
+}
+
+/// A dock order at a ship or base hostile to the ordered ship is dropped on every machine (#369 phase 4 H): the input offers only
+/// friendly docks, a modified machine could send any. A friendly dock still goes through.
+#[test]
+fn a_dock_order_at_an_enemy_is_dropped() {
+    let mut app = battle();
+    app.add_message::<crate::docking::DockMsg>();
+    let (me, captain, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    let docks = |app: &mut App| -> Vec<(Entity, Entity)> {
+        let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
+        msgs.into_iter().filter_map(|m| if let crate::docking::DockMsg::Dock { docker, dockee } = m { Some((docker, dockee)) } else { None }).collect()
+    };
+    send(&mut app, Kind::Dock { ship: me, dockee: enemy, release: true });
+    frame(&mut app, 40);
+    assert!(docks(&mut app).is_empty(), "no dock with the enemy");
+    send(&mut app, Kind::Dock { ship: me, dockee: captain, release: true });
+    frame(&mut app, 40);
+    assert_eq!(docks(&mut app), [(me, captain)], "a friendly dock goes through");
+}
+
+/// An order to a destroyed ship is dropped (#369 phase 4 H): the input never gives one.
+#[test]
+fn an_order_to_a_destroyed_ship_is_dropped() {
+    let mut app = battle();
+    let (me, ..) = fleet(&mut app);
+    let mut wreck = crate::Health::new(&crate::fixed_tests::synthetic_class());
+    wreck.destroyed = true;
+    app.world_mut().entity_mut(me).insert(wreck);
+    loaded(&mut app);
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    frame(&mut app, 40);
+    assert_eq!(order(&app, me), EngineOrder::Stop);
+    app.world_mut().get_mut::<crate::Health>(me).unwrap().destroyed = false;
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    frame(&mut app, 40);
+    assert_eq!(order(&app, me), EngineOrder::Full, "afloat, it takes the order");
+}
+
+/// Engine orders and plotted courses are the command ship's only (procyon-re in #708: the original's interface never gives a selected
+/// fleet ship either; its captain picks the speed). For any other ship of the sender's they are dropped, on every machine alike.
+#[test]
+fn engine_orders_and_courses_are_for_the_command_ship_only() {
+    let mut app = battle();
+    let (me, captain, _) = fleet(&mut app);
+    loaded(&mut app);
+    let waypoints = |app: &App, e| app.world().get::<Ship>(e).unwrap().waypoints.clone();
+    send(&mut app, Kind::Engine { ship: captain, engine: Engine::To(EngineOrder::Full) });
+    send(&mut app, Kind::Course { ship: captain, points: vec![Vec3::X, Vec3::Z], release: true });
+    frame(&mut app, 40);
+    assert_eq!((order(&app, captain), waypoints(&app, captain)), (EngineOrder::Stop, vec![]), "a fleet ship takes neither");
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    send(&mut app, Kind::Course { ship: me, points: vec![Vec3::X, Vec3::Z], release: true });
+    frame(&mut app, 40);
+    assert_eq!((order(&app, me), waypoints(&app, me)), (EngineOrder::Full, vec![Vec3::X, Vec3::Z]), "the command ship takes both");
 }

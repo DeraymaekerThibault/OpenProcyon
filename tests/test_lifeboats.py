@@ -70,6 +70,14 @@ class LifeboatMetadataTests(unittest.TestCase):
             (0, False, "Ship", [0.0, 0.0, 1.0]),
         )
 
+    def test_sphere_carries_the_picking_distance_the_sail_fade_uses(self):
+        sections = [{"aabb": [[-1, -2, 0], [1, 2, 2]]}]
+        a = lifeboat_fields({"Distance to Start Sphere Picking": 95}, sections)[
+            "sphere"
+        ]
+        self.assertEqual(a["pick_distance"], 95.0)
+        self.assertIsNone(lifeboat_fields({}, sections)["sphere"]["pick_distance"])
+
 
 if __name__ == "__main__":
     unittest.main()

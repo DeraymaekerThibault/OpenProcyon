@@ -48,6 +48,25 @@ The manual gives no numbers: speeds, turning, timing and damage come from data a
 `SpeedControl_CurrActiveN_NextActiveN` sprites, four lever positions: 0 Stop (red), 1 Slow (yellow), 2 Full (light green),
 3 Emergency (dark green). A click selects the nearest coloured segment of the curved sprite. Exact retail hit regions unverified.
 
+## Course line (from Rinzler's reading of the original, 2026-11)
+
+The primary ship's planned course is predicted by running its own movement forward from the moment of the order. A point is kept
+each time the prediction has moved 2 x dash size + 3 units from the last kept point, and one dash is drawn on every point except the
+first (the ship) and the last, turned to run from the point before to the point after. There is no gap left around the ship.
+
+The prediction stops at the last waypoint, at 100 points or 3000 ticks, once the ship's speed drops below 0.01 after its first 5
+ticks, or once the path is as long as a full turning circle while
+the waypoint lies inside that circle. A point that is never reached ends only by these rules. When the final point is reached, the line runs on
+until the ship is farther from where it reached it than its distance to the point there, less 1 (the remake ends at
+the reach, PROVISIONAL). Nothing is drawn when the ship is already at its last waypoint. The course is predicted again
+only for a new order or a change of the ship's top speed.
+
+Retail HUD data (`hud.hdt`, waypoint element): world-space waypoint radius 6, path segment width 2 and height 6, fade in 2 s,
+visible 6 s, fade out 4 s. The "dash size" in the spacing is the bounding radius of the authored dash mesh (`MOVEMENT_PATH_SEGMENT`,
+about 1.56 x 3.71), about 1.92, so points are about 6.8 units apart (PROVISIONAL: how that radius is computed is not read). A
+top-speed change predicts the course again without restarting the fade. The line is drawn only for the command ship, and only while
+it is moving. PROVISIONAL: the turning radius is the predicted ship's speed over its turn rate at that tick.
+
 ## Compass and radar
 
 Brass frame `COMPASS_OVERLAY` (128x123) over the radar disk (offset 18,12) and a 10-frame sweep (0.1 s per frame, offset 17,13).

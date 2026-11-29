@@ -30,6 +30,63 @@ class LocalCombatExportTests(unittest.TestCase):
             self.assertTrue(lo[1] <= gun["pos"][1] <= hi[1])
             self.assertLess(abs(gun["pos"][2] - hi[2]), 1.0)
 
+    def test_rendered_bullets_carry_their_mesh(self):
+        # #711: every bullet the original draws as a mesh gets its model, not only torpedoes and mines; effect-only bullets get none
+        from tools.export_combat import bullet_record
+
+        root = os.environ["PROCYON_GAME_ROOT"]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in (
+                "Bullet_Plasma_Med",
+                "Bullet_GravCharge",
+                "Bullet_StarMortar",
+                "Bullet_Torpedo",
+                "Bullet_StarMine_Med",
+            ):
+                rec = bullet_record(root, name, tmp)
+                self.assertTrue(rec.get("glb", "").endswith(".glb"), name)
+                self.assertEqual("physics" in rec, name == "Bullet_Torpedo", name)
+            self.assertNotIn("glb", bullet_record(root, "Bullet_CannonBall_Med", tmp))
+            self.assertNotIn("glb", bullet_record(root, "Bullet_EnergyNet", tmp))
+
+    def test_gravity_charge_mesh_takes_its_scene_yaw(self):
+        # The charge's MSB node is yaw -pi/2 about up, so the authored starboard-long mesh lines up with flight.
+        import json
+        import math
+        import struct
+        from pathlib import Path
+
+        from tools.export_combat import bullet_record
+        from tools.models import model_path
+
+        def glb_nodes(path):
+            data = Path(path).read_bytes()
+            off = 12
+            while off + 8 <= len(data):
+                clen, ctype = struct.unpack_from("<I4s", data, off)
+                off += 8
+                chunk = data[off : off + clen]
+                off += clen
+                if ctype == b"JSON":
+                    return json.loads(chunk)["nodes"]
+            self.fail(f"no JSON chunk in {path}")
+
+        root = os.environ["PROCYON_GAME_ROOT"]
+        with tempfile.TemporaryDirectory() as tmp:
+            grav = bullet_record(root, "Bullet_GravCharge", tmp)
+            torp = bullet_record(root, "Bullet_Torpedo", tmp)
+            gnodes = glb_nodes(model_path(tmp, grav["glb"]))
+            tnodes = glb_nodes(model_path(tmp, torp["glb"]))
+        mesh = next(n for n in gnodes if n.get("mesh") is not None)
+        yaw = -math.pi / 2
+        expect = [0.0, math.sin(yaw / 2), 0.0, math.cos(yaw / 2)]
+        rot = mesh.get("rotation", [0, 0, 0, 1])
+        self.assertTrue(
+            all(abs(a - b) < 1e-5 for a, b in zip(rot, expect, strict=True)), rot
+        )
+        tmesh = next(n for n in tnodes if n.get("mesh") is not None)
+        self.assertNotIn("rotation", tmesh)
+
     def test_cutter(self):
         from tools.export_combat import export
 
