@@ -14,13 +14,13 @@ use crate::{
     step,
 };
 
-// Retail hud.hdt, "Waypoint Path Segment Width" and "Segment Height": a dash's size across and along the path. PROVISIONAL: which
-// of the two is the "dash size" in the point spacing below (the width gives about the spacing #717 had tuned by eye).
+// Retail hud.hdt, "Waypoint Path Segment Width" and "Segment Height": a dash's size across and along the path.
 const TILE_W: f32 = 2.0;
 const TILE_L: f32 = 6.0;
-/// The original stores a course point each time the prediction has moved 2 x dash size + 3 from the last one; a dash is drawn on
-/// every point but the first (the ship) and the last.
-const SPACING: f32 = 2.0 * TILE_W + 3.0;
+/// The original stores a course point each time the prediction has moved 2 x the dash mesh's bounding radius + 3 from the last one;
+/// a dash is drawn on every point but the first (the ship) and the last. The dash is an authored mesh about 1.56 x 3.71, radius 1.92
+/// about its centre (PROVISIONAL: how the engine computes that radius is not read).
+const SPACING: f32 = 2.0 * 1.92 + 3.0;
 // Retail hud.hdt "Waypoint Path Fade In Time", "Visible Time" and "Fade Out Time" (s): after an order the line fades in, stays,
 // then fades out. PROVISIONAL: these are read from the retail file rather than exported (hud.json keeps no element-level
 // scalars), and only a new order (not a top-speed change) starts it again.
@@ -267,17 +267,15 @@ fn inside_turn(st: &Transform, r: f32, wp: Vec3) -> bool {
 /// The ship's predicted path to its last waypoint: the real movement step run forward on the battle's own tick (`TICK_SECS`), so a
 /// ship under the same orders sails the path it shows and the kept course (`Kept`) holds while it steers. A point is stored each
 /// time the prediction has moved `SPACING` from the last one, plus the end. It stops, as the original does, at the last waypoint,
-/// after `MAX_POINTS` points or `MAX_TICKS` ticks, once the ship has stopped, once it sails away from its final point on the last
-/// leg, or once it has sailed a full turning circle with the waypoint inside that circle (a ship circling a point it cannot reach
-/// shows one loop, not its dashes stacked lap over lap, #717). PROVISIONAL: free motion only (no drift/steer-away); the turning
-/// radius is the predicted ship's own speed over its turn rate; "sails away" counts only after the ship has closed on the point
-/// (a ship turning round to a point behind it first opens the distance).
+/// after `MAX_POINTS` points or `MAX_TICKS` ticks, once the ship has stopped, or once it has sailed a full turning circle with the waypoint inside that circle (a ship circling a point it cannot reach
+/// shows one loop, not its dashes stacked lap over lap, #717). A point that is never reached ends only by those rules. PROVISIONAL:
+/// the original runs on past the reached point until the ship is its distance there, less 1, from where it reached it; the remake
+/// ends at the reach. Free motion only (no drift/steer-away); the turning radius is the predicted ship's own speed
+/// over its turn rate.
 fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health) -> Vec<Transform> {
     let (mut sim, mut st) = (ship.clone(), tf);
     let mut path = vec![st];
-    let start = ship.waypoints.first().map_or(f32::INFINITY, |w| tf.translation.with_y(0.0).distance(w.with_y(0.0)));
-    let (mut sailed, mut closest, mut closing) = (0.0, start, false);
-    let mut legs = ship.waypoints.len();
+    let mut sailed = 0.0;
     for tick in 1..=MAX_TICKS {
         let before = st.translation;
         step(&mut sim, &mut st, class, health, crate::TICK_SECS);
@@ -287,23 +285,10 @@ fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &He
             path.push(st);
             break;
         };
-        let away = if sim.waypoints.len() == 1 {
-            let d = st.translation.with_y(0.0).distance(wp.with_y(0.0));
-            // a new last leg starts its own count
-            if sim.waypoints.len() != legs {
-                (closest, closing, legs) = (d, false, sim.waypoints.len());
-            }
-            closing |= d < closest;
-            let away = closing && d > closest;
-            closest = closest.min(d);
-            away
-        } else {
-            false
-        };
         let r = sim.speed.abs() / sim.ang_vel.abs().max(1e-6);
         let looped = sim.ang_vel.abs() > 1e-3 && sailed >= std::f32::consts::TAU * r && inside_turn(&st, r, wp);
         let stopped = tick > SETTLE_TICKS && sim.speed.abs() < STOPPED;
-        let end = away || looped || stopped || tick == MAX_TICKS;
+        let end = looped || stopped || tick == MAX_TICKS;
         if stored.distance(st.translation) >= SPACING || end {
             path.push(st);
         }

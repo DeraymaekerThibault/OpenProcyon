@@ -143,6 +143,7 @@ pub(crate) fn synthetic_class() -> data::Class {
         lifeboats: 0,
         is_lifeboat: false,
         sphere: (Vec3::ZERO, 1.0),
+        pick_distance: 0.0,
         tow_points: [Vec3::ZERO; 2],
         homing_point: Vec3::ZERO,
         crew: [0; 8],

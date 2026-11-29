@@ -308,7 +308,7 @@ pub(super) fn hold_messages(clock: Res<Clock>, registry: Option<ResMut<bevy::ecs
 
 /// The orders that run in tick `tick`, from this machine's `sent` ones (given since the last tick): in a match they wait
 /// `INPUT_DELAY` ticks, and this machine's turn for that tick goes to the peer (empty or not); the other players' turns for `tick`
-/// join them. Outside a match an order runs in the next tick, as before. Orders of a player whose turns come from the peer are not
+/// join them. Only orders the turn can carry run: at most `MAX_ORDERS`, each with a network form (`Saved::save`). Outside a match an order runs in the next tick, as before. Orders of a player whose turns come from the peer are not
 /// this machine's to give and are dropped.
 pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -> Vec<PlayerCommand> {
     let in_match = world.get_resource::<Players>().is_some_and(Players::is_match);
@@ -322,6 +322,15 @@ pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -
         warn!("lock-step: {} orders for one tick; the {} after the first {MAX_ORDERS} are dropped", mine.len(), mine.len() - MAX_ORDERS);
         mine.truncate(MAX_ORDERS);
     }
+    // An order with no network form (it names an object without a `NetId`) would run here and nowhere else: a desync. It is
+    // dropped here too (#369 phase 4 G).
+    mine.retain(|c| match Saved::save(world, &c.kind) {
+        Ok(_) => true,
+        Err(why) => {
+            warn!("lock-step: an order of player {} has no network form ({why}); dropped: {:?}", c.player.0, c.kind);
+            false
+        }
+    });
     let due = tick + INPUT_DELAY;
     if world.contains_resource::<Turns>() {
         let local = world.resource::<Players>().local;

@@ -362,6 +362,10 @@ struct SphereDoc {
     center: [f64; 3],
     /// Radius.
     radius: f64,
+    /// Retail's "Distance to Start Sphere Picking": the camera distance (from the sphere's centre) at which the ship's own sails
+    /// are solid. Default: none; the fade then uses 2.5 radii (PROVISIONAL).
+    #[serde(default)]
+    pick_distance: Option<f64>,
 }
 #[derive(Deserialize)]
 struct GeometryDoc {
@@ -590,7 +594,8 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         mass_centre: optional_point(ph.center_of_mass.as_ref()),
         lifeboats: j.lifeboats as u32,
         is_lifeboat: j.is_lifeboat,
-        sphere: j.sphere.map_or((centre, radius), |s| (point(s.center), s.radius as f32)),
+        sphere: j.sphere.as_ref().map_or((centre, radius), |s| (point(s.center), s.radius as f32)),
+        pick_distance: j.sphere.as_ref().and_then(|s| s.pick_distance).map_or(0.0, |d| d as f32),
         // PROVISIONAL hull-end fallbacks for custom models without authored tow/homing nodes (`special_points`).
         tow_points: [parts.special.tow[0].0, parts.special.tow[1].0],
         homing_point: parts.special.homing.0,
@@ -652,9 +657,19 @@ mod tests {
         assert_eq!(c.mass_centre, Vec3::X, "partial optional physics vectors retain zero-fill");
         assert_eq!((c.ring, c.sight, c.lifeboats, c.is_lifeboat), (0.65, 400.0, 0, false));
         assert_eq!(c.sphere, (c.centre, c.radius));
+        assert_eq!(c.pick_distance, 0.0, "no picking distance: the sail fade falls back to the radius");
         assert_eq!(c.collision_bounds, [c.sections[0].min, c.sections[0].max]);
         assert_eq!(c.engine_snd, [None, None, None]);
         assert!(c.sections[0].destruct.is_none() && !c.sections[0].mission && c.sections[0].debris.is_none());
+    }
+    #[test]
+    fn the_spheres_picking_distance_reaches_the_class_and_is_optional() {
+        let mut doc = ship();
+        doc["sphere"] = serde_json::json!({"center": [0, 0, 1], "radius": 12.0, "pick_distance": 95.0});
+        let c = Fixture::new(doc.clone(), geometry()).load().unwrap();
+        assert_eq!((c.sphere.1, c.pick_distance), (12.0, 95.0));
+        doc["sphere"] = serde_json::json!({"center": [0, 0, 1], "radius": 12.0, "pick_distance": null});
+        assert_eq!(Fixture::new(doc, geometry()).load().unwrap().pick_distance, 0.0);
     }
     #[test]
     fn invalid_ship_reports_file_section_and_field_or_location() {

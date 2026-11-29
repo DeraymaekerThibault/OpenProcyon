@@ -197,7 +197,7 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
 - Open map: see the measured section; computer fleets are auto-built (issue #80).
 - Arms: the fleet screen's Arms button opens the same shared weapon editor as campaign . Each fleet entry has its own bank fittings, including duplicate hulls; launch/restart carries these into turret models, firing and HUD state. Dropping/truncating a fleet or changing race removes the corresponding fittings. Campaign funds are untouched. Historical fleets remain fixed.
 - Mount compatibility: exported gun `Mount Type` (whitespace-normalised) and `Exclusion Race` drive both editors; selectable same-size mounts permit cross-family weapons. `Non-Selectable` mounts and point defence are protected. Inferring a bank's type from its original guns is still provisional; mods missing metadata retain the older family fallback.
-- Not done / PROVISIONAL: Auto Assign's rule; crew/load/save; the 3D ship preview; ready/chat/network;
+- Not done / PROVISIONAL: Auto Assign's rule; crew/load/save; the 3D ship preview; ready/chat/network (network lobbies: `multiplayer-lobby.md`);
   Race Lock on historical maps (we never change a historical fleet type); name filter that hides story/NIS/tutorial hulls (the original lists
   all ship types of the race); computer fleet choice; the lobby cell layout and states; hostile players do not fight each other (battle sides are only ours/enemy).
 
