@@ -2,8 +2,10 @@
 //! along the path as one quad per dash. The point spacing, the stop rules and the fade follow the original (docs/re/hud.md,
 //! "Course line"); PROVISIONAL: which HUD size is the dash's length, the colour falloff along the line and the end marker.
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::ecs::system::SystemParam;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 
 use crate::{
     PlayerShip, Scenario, Ship,
@@ -66,21 +68,50 @@ impl Plot {
     }
 }
 
+/// The selected ship's committed destination: a captain's order point, otherwise its waypoints.
+pub fn destination_points(ship: &Ship, pilot: Option<&crate::ship::FleetPilot>) -> Vec<Vec3> {
+    if let Some(p) = pilot.and_then(|p| p.destination) { vec![p] } else { ship.waypoints.clone() }
+}
+
+/// Packed so `update` stays within Bevy's system-parameter limit.
+#[derive(SystemParam)]
+pub struct CourseFrame<'w, 's> {
+    fleets: Option<Res<'w, crate::ship::Fleets>>,
+    primary: Query<'w, 's, Entity, With<PlayerShip>>,
+    ships: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Ship,
+            &'static Transform,
+            &'static Health,
+            Has<crate::docking::Docker>,
+            Option<&'static crate::interpolate::Interp>,
+            Option<&'static crate::ship::FleetPilot>,
+        ),
+    >,
+    obstacles: Query<'w, 's, (&'static Obstacle, Option<&'static Visibility>), Without<Ship>>,
+    mission: Option<Res<'w, crate::campaign::Mission>>,
+    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    cam: Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
+    focus: crate::panels::UiFocus<'w, 's>,
+}
+
 pub fn update(
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     lib: Res<Library>,
-    player: Single<(&Ship, &Transform, &Health, Has<crate::docking::Docker>, Option<&crate::interpolate::Interp>), With<PlayerShip>>,
-    obstacles: Query<(&Obstacle, Option<&Visibility>), Without<Ship>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    frame: CourseFrame,
     course: Query<&Mesh3d, With<Course>>,
     marks: Query<(&Mesh3d, &Marks), Without<Course>>,
     plot: Option<Res<Plot>>,
     time: Res<Time>,
     mut kept: Local<Kept>,
 ) {
+    let CourseFrame { fleets, primary, ships, obstacles, mission, window, cam, focus } = frame;
     let Ok(mesh) = course.single() else {
         let mesh = meshes.add(crate::fx::placeholder_mesh());
         let mat = mats.add(StandardMaterial {
@@ -106,18 +137,46 @@ pub fn update(
         }
         return;
     };
-    let (ship, tf, health, docking, interp) = *player;
+    let selected = fleets.as_deref().and_then(|f| f.selected).or_else(|| primary.iter().next());
+    let Some(selected) = selected else {
+        return;
+    };
+    // Switching ships starts the fade again so the destination marker and course are visible at once.
+    if kept.ship != Some(selected) {
+        *kept = Kept { ship: Some(selected), ..default() };
+    }
+    let Ok((_, ship, tf, health, docking, interp, pilot)) = ships.get(selected) else {
+        return;
+    };
     // The ship's state (speed, heading, helm) is the last tick's; its drawn `Transform` lies between ticks. The course is predicted
     // and followed from the tick's own pose, so the prediction replays the tick's motion; only the line's start is the drawn ship.
     let sim = interp.map_or(*tf, |i| i.sim_pose(tf));
     let none = Plot::default();
     let plot = plot.as_deref().unwrap_or(&none);
     let shown = !docking && !crate::panels::cinematic(mission.as_deref());
+    let dest = destination_points(ship, pilot);
+    let hover = if shown && !focus.blocks_hover() {
+        window
+            .single()
+            .ok()
+            .and_then(|w| w.cursor_position())
+            .and_then(|cursor| cam.single().ok().and_then(|(camera, gt)| crate::view::cursor_ray(camera, gt, cursor)))
+            .and_then(crate::view::ray_on_sea)
+    } else {
+        None
+    };
     let mut line: Vec<Vec3> = vec![];
     let mut fade = 1.0;
-    // A pending plot previews its course instead of the one being sailed.
+    // A pending plot previews its course instead of the one being sailed. A captain with a destination but no waypoints yet (just
+    // selected, or just ordered) still shows a course to that point.
     let plotted = !plot.pending.is_empty();
-    let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
+    let ship = &if plotted {
+        Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() }
+    } else if ship.waypoints.is_empty() && !dest.is_empty() {
+        Ship { waypoints: dest.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() }
+    } else {
+        ship.clone()
+    };
     if !ship.waypoints.is_empty() && shown {
         // Stop drawing where the ship's box would first touch scenery.
         let class = &lib.classes[ship.class];
@@ -150,16 +209,22 @@ pub fn update(
     }
     // Do not re-upload unchanged empty meshes every frame while docking or idle.
     crate::fx::set_ribbons_if_changed(&mut meshes, &mesh.0, pos, uv, col, idx);
-    // Destination stars (HUD_Waypoint_Accept) flat on the plane at every waypoint; a pending plot shows do-nothing stars with the
-    // accept star and the cancel X at its last point.
+    // Destination stars: green accept art at the selected ship's current destination (shown when switching to it); gold do-nothing
+    // art under the mouse for a new order, and at plotted-but-not-accepted points. A pending plot keeps the accept star and cancel X
+    // on its last point.
     for (m, Marks(kind)) in &marks {
-        let points: Vec<Vec3> = match (kind, plot.buttons()) {
+        let mut points: Vec<Vec3> = match (kind, plot.buttons()) {
             (0, Some((accept, _))) => vec![accept],
-            (0, None) => ship.waypoints.clone(),
+            (0, None) => dest.clone(),
             (1, Some(_)) => plot.pending[..plot.pending.len() - 1].to_vec(),
             (2, Some((_, cancel))) => vec![cancel],
             _ => vec![],
         };
+        if *kind == 1
+            && let Some(p) = hover
+        {
+            points.push(p);
+        }
         let (mut pos, mut uv, mut idx) = (vec![], vec![], vec![]);
         for w in points.iter().filter(|_| shown) {
             let k = pos.len() as u32;
@@ -255,6 +320,8 @@ fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &He
 /// passed are dropped (PROVISIONAL: retail's handling of passed points is not measured; the line has faded out by then anyway).
 #[derive(Default)]
 pub struct Kept {
+    /// Whose course this is; a change of selection starts the fade again.
+    ship: Option<Entity>,
     /// The waypoints, engine order and top speed it was predicted for.
     orders: Option<(Vec<Vec3>, crate::EngineOrder, f32)>,
     path: Vec<Transform>,
@@ -273,7 +340,7 @@ impl Kept {
             self.age += dt;
         } else {
             let age = if order { self.age + dt } else { 0.0 };
-            *self = Kept { orders: Some((ship.waypoints.clone(), ship.order, top)), path: predict(ship, tf, class, health), at: 0, age };
+            *self = Kept { ship: self.ship, orders: Some((ship.waypoints.clone(), ship.order, top)), path: predict(ship, tf, class, health), at: 0, age };
         }
         while self.at + 1 < self.path.len() {
             let (a, b) = (self.path[self.at].translation, self.path[self.at + 1].translation);
@@ -427,5 +494,13 @@ mod tests {
         let ship = Ship { order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(0.0, 0.0, -150.0)], ..Ship::new(0, crate::Side::Player) };
         let path = predict(&ship, Transform::default(), &class, &health);
         assert!(path.last().unwrap().translation.distance(Vec3::new(0.0, 0.0, -150.0)) < 20.0, "ends at {}", path.last().unwrap().translation);
+    }
+
+    #[test]
+    fn destination_points_prefer_a_captain_order() {
+        let ship = Ship { waypoints: vec![Vec3::X], ..Ship::new(0, crate::Side::Player) };
+        assert_eq!(destination_points(&ship, None), vec![Vec3::X]);
+        let pilot = crate::ship::FleetPilot { destination: Some(Vec3::Z * 10.0), ..Default::default() };
+        assert_eq!(destination_points(&ship, Some(&pilot)), vec![Vec3::Z * 10.0]);
     }
 }
