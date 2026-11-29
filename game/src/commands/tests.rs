@@ -926,7 +926,7 @@ fn a_dock_order_at_an_enemy_is_dropped() {
     app.add_message::<crate::docking::DockMsg>();
     let (me, captain, enemy) = fleet(&mut app);
     loaded(&mut app);
-    let mut docks = |app: &mut App| -> Vec<(Entity, Entity)> {
+    let docks = |app: &mut App| -> Vec<(Entity, Entity)> {
         let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
         msgs.into_iter().filter_map(|m| if let crate::docking::DockMsg::Dock { docker, dockee } = m { Some((docker, dockee)) } else { None }).collect()
     };
