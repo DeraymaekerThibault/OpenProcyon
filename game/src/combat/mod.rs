@@ -1,6 +1,7 @@
 //! Guns, shells, damage sections and the ship-class library. Data comes from the WOT/MDB/MSB files via
 //! tools/export_combat.py. PROVISIONAL items are my interpretations, not measured original behaviour.
 
+use bevy::math::ops;
 use bevy::prelude::*;
 
 use crate::audio::Sfx;
@@ -595,7 +596,7 @@ fn ring(g: &mut Gizmos, c: Vec3, r: f32, col: Color) {
     let n = 32;
     for k in 0..n {
         let (a, b) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
-        g.line(c + Vec3::new(a.cos(), 0.0, a.sin()) * r, c + Vec3::new(b.cos(), 0.0, b.sin()) * r, col);
+        g.line(c + Vec3::new(ops::cos(a), 0.0, ops::sin(a)) * r, c + Vec3::new(ops::cos(b), 0.0, ops::sin(b)) * r, col);
     }
 }
 

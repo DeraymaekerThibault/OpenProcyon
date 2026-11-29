@@ -1,6 +1,7 @@
 //! Skirmish lobby model: map list, player slots, races, fleets within the victory points and ship stats for the views.
 use crate::data::MapDoc;
 use crate::scenario::Race;
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -390,7 +391,8 @@ pub(super) fn batch_fractions(style: u8, u: f64, v: f64) -> (f64, f64) {
 /// Hulls a batch tries to buy: |Gaussian| rounded (1.5 x), plus a minimum `m` (0.2 % of the points, at least 1), capped by the free slots but
 /// never below `m`.
 pub(super) fn hull_count(u1: f64, u2: f64, m: i64, slots: i64) -> i64 {
-    let z = ((-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()).abs();
+    // In f32 through `ops`, portable across platforms (#369): the draw decides which ships the computers buy.
+    let z = f64::from(((-2.0 * ops::ln(u1 as f32)).sqrt() * ops::cos(std::f32::consts::TAU * u2 as f32)).abs());
     let n = (1.5 * z).round() as i64;
     (n.saturating_add(m)).min(slots).max(m)
 }

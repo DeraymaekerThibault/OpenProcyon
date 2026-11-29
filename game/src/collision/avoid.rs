@@ -5,6 +5,7 @@
 //! with the same box tree as the contact (`collision::avoider_hits`), never its triangles. PROVISIONAL
 //! (not ported): mines, torpedoes, dragons, black holes and nebulae as obstacles, the scanner range limit, the avoider's exclusion list.
 use super::{BoxBody, Obstacle, box_body, contact, hits};
+use bevy::math::ops;
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
@@ -148,7 +149,7 @@ impl Avoid {
 }
 
 fn dir(heading: f32) -> Vec3 {
-    Vec3::new(-heading.sin(), 0.0, -heading.cos())
+    Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading))
 }
 
 /// The first obstacle the ship's box meets sailing `heading` at its speed for `secs`, sampled once per hull length of travel, with
@@ -207,7 +208,7 @@ pub fn rock_in_the_way<'a, K: Copy>(me: &Me, ship: (Vec3, f32), scan: f32, rocks
 /// clear; turning toward and away from the destination are both tried, a tie goes away from it.
 fn clear_heading(me: &Me, dest_heading: f32, secs: f32, others: &[&Other]) -> Option<f32> {
     let half_width = me.bounds[0].x.abs().max(me.bounds[1].x.abs());
-    let step = 2.0 * (half_width / (me.bounds[1].z - me.bounds[0].z).max(1e-3)).atan();
+    let step = 2.0 * ops::atan(half_width / (me.bounds[1].z - me.bounds[0].z).max(1e-3));
     let toward = if crate::ship::angdiff(dest_heading, me.heading) >= 0.0 { 1.0 } else { -1.0 };
     let first = |side: f32| (1..).map(|k| k as f32 * step).take_while(|a| *a <= PI).find(|a| sweep(me, me.heading + side * a, secs, others).is_none());
     match (first(toward), first(-toward)) {

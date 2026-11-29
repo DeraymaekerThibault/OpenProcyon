@@ -1,4 +1,5 @@
 //! Retail WOT boxes for ships/asteroids, mesh triangles for static objects (docs/re/collision.md).
+use bevy::math::ops;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -394,7 +395,7 @@ fn hull_push(a: &tree::Box3, b: &tree::Box3) -> Option<Vec3> {
 }
 
 fn forward(ship: &crate::Ship) -> Vec3 {
-    Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos())
+    Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading))
 }
 pub fn set_velocity(ship: &mut crate::Ship, drift: &mut Drift, velocity: Vec3) {
     let f = forward(ship);
@@ -561,7 +562,7 @@ pub fn sail(
             let Ok((_, s, tf, h, ..)) = ships.get(oe) else { continue };
             if !h.destroyed && !ghost(oe) {
                 let class = &lib.classes[s.class];
-                let shape = Shape::Ship { bounds: class.collision_bounds, heading: s.heading, velocity: Vec3::new(-s.heading.sin(), 0.0, -s.heading.cos()) * s.speed };
+                let shape = Shape::Ship { bounds: class.collision_bounds, heading: s.heading, velocity: Vec3::new(-ops::sin(s.heading), 0.0, -ops::cos(s.heading)) * s.speed };
                 others.push(Other { key: Key::Entity(oe), centre: tf.translation, radius: class.radius, priority: priority(oe, s), lifeboat: boats.contains(oe), shape });
             }
         }
@@ -594,7 +595,7 @@ pub fn sail(
                     lifeboat: boats.contains(e),
                     moved: moved.get(&e).map_or(0.0, |m| m.length_squared()),
                 };
-                let ahead = |h: f32| tf.translation + Vec3::new(-h.sin(), 0.0, -h.cos()) * (s.speed.abs() * 2.0 * avoid::LOOK + class.radius + 1.0);
+                let ahead = |h: f32| tf.translation + Vec3::new(-ops::sin(h), 0.0, -ops::cos(h)) * (s.speed.abs() * 2.0 * avoid::LOOK + class.radius + 1.0);
                 let dest = s.waypoints.first().copied().or(s.goal.map(ahead));
                 match dest {
                     Some(dest) => a.think(&me, dest, &others, Key::Entity(e)),
@@ -671,7 +672,7 @@ pub fn sail(
             drift.0 += c.force(tf.translation) / class.phys.mass * substep;
         }
         // PROVISIONAL lateral damping; the original has lateral drag but its full mapping is not recovered.
-        drift.0 *= (-2.0 * substep).exp();
+        drift.0 *= ops::exp(-2.0 * substep);
         tf.translation += drift.0 * substep;
         // The ship's own move is its last position change unless a push below writes after it (the wedged test, avoid.rs).
         moved.insert(e, tf.translation - before);

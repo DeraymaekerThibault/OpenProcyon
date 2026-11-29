@@ -35,10 +35,11 @@ pub mod lockstep;
 pub mod net;
 
 /// Version of the command-log format. Bump on any change a reader of the old format would misread. 3: state hashes (`sync` lines,
-/// `desync`).
-pub const FORMAT: u32 = 3;
-/// The oldest format this game still reads.
-const OLDEST_FORMAT: u32 = 1;
+/// `desync`). 4: the simulation's maths is portable (`bevy::math::ops` with Bevy's `libm`, #369 phase 0), so a battle recorded before
+/// it plays out a little differently (last-bit rounding) and its state hashes no longer match.
+pub const FORMAT: u32 = 4;
+/// The oldest format this game still reads: older recordings were made with the platform's maths library (format 4).
+const OLDEST_FORMAT: u32 = 4;
 
 /// The player who gave an order: a lobby slot. Single-player has one, 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
