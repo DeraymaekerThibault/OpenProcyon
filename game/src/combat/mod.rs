@@ -225,6 +225,10 @@ impl SimRng {
         };
         Self { seed, battle: Rng(if seed == 0 { stream(0) } else { seed }), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
     }
+    /// The four streams' states, for the desync check's hash (`commands::desync`).
+    pub fn states(&self) -> [u64; 4] {
+        [self.battle.0, self.nebula.0, self.cloak.0, self.explore.0]
+    }
     /// The generator states, to compare two `SimRng`s.
     #[cfg(test)]
     pub fn clone_state(&self) -> (u64, u64, u64, u64) {

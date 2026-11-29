@@ -73,13 +73,11 @@ struct RuleInput {
 struct RulesOn;
 
 /// The rules run on game time and not while the in-game menu is open (the battle clock stops under Esc, and so do the rules' timers),
-/// for a mission and a skirmish map's script alike.
+/// for a mission and a skirmish map's script alike. In a match the menu does not stop the battle, so it does not stop the rules either.
 fn rules_on(app: &mut App) {
     let has_script = |m: Option<Res<Mission>>, s: Option<Res<skirmish::SkirmishScript>>| m.is_some() || s.is_some();
-    use bevy::ecs::schedule::ScheduleLabel;
-    for schedule in [Update.intern(), FixedUpdate.intern()] {
-        app.configure_sets(schedule, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(has_script));
-    }
+    app.configure_sets(Update, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(has_script))
+        .configure_sets(FixedUpdate, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::battle::battle_runs).run_if(has_script));
     crate::battle::schedule_rules(app, update, RulesOn);
 }
 
