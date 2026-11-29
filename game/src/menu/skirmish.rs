@@ -255,6 +255,8 @@ pub struct Skirmish {
     pub scroll: usize,
     /// A network lobby's player names by row (`net::lobby` fills them); a human row with a name shows it instead of "Player".
     pub seat_names: Vec<String>,
+    /// The row this machine's player holds in a network lobby (`me`); None: the first human row, as in a skirmish.
+    pub seat: Option<usize>,
 }
 
 /// Victory points a fleet costs: its hulls, the weapon swaps per hull and the named crew (what the lobby shows as spent).
@@ -728,7 +730,7 @@ impl Skirmish {
     /// Names the shown fleet ship (the human's) and closes the ship-name pull-down.
     pub fn pick_name(&mut self, name: &str) {
         let pick = self.fleet_pick;
-        if let Some(h) = self.slots.iter_mut().find(|s| s.kind == Kind::Human) {
+        if let Some(h) = self.human_mut() {
             h.set_name(pick, name);
         }
         self.name_open = false;
@@ -858,7 +860,7 @@ impl Skirmish {
     pub fn do_profile(&mut self, lib: &Library) {
         let Some(d) = self.profile.clone() else { return };
         let (limit, size, pick) = (self.victory_limit, self.fleet_size, self.fleet_pick);
-        let Some(h) = self.slots.iter_mut().find(|s| s.kind == Kind::Human) else { return };
+        let Some(h) = self.human_mut() else { return };
         let result = if d.save {
             let mut p = h.profile_of(d.kind, pick);
             p.name = d.name.clone();
@@ -892,8 +894,16 @@ impl Skirmish {
     pub fn open(&self) -> bool {
         self.map_doc.assemble.unwrap_or(false)
     }
+    /// The row this machine's player edits (the fleet screen, the flag, Auto Assign): its network lobby seat, else the first human row.
+    pub fn me(&self) -> Option<usize> {
+        self.seat.filter(|&i| i < self.slots.len()).or_else(|| self.slots.iter().position(|s| s.kind == Kind::Human))
+    }
     pub fn human(&self) -> Option<&Slot> {
-        self.slots.iter().find(|s| s.kind == Kind::Human)
+        self.me().map(|i| &self.slots[i])
+    }
+    pub fn human_mut(&mut self) -> Option<&mut Slot> {
+        let i = self.me()?;
+        self.slots.get_mut(i)
     }
     /// Victory points the human player has left to spend on ships ('Current Victory Points').
     pub fn points_left(&self, lib: &Library) -> i64 {

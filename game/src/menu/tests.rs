@@ -154,6 +154,7 @@ pub(super) fn skirmish(id: &str) -> Skirmish {
         fleet_pick: 0,
         slot_scroll: 0,
         seat_names: vec![],
+        seat: None,
         map_scroll: 0,
         scroll: 0,
         arms_open: false,
@@ -794,7 +795,7 @@ fn dialog_and_panel_flags_change_the_menu_key() {
 }
 
 /// A skirmish with a human and a computer slot on an open or historical map, no assets needed (the retail button table reads only this).
-fn bare_skirmish(open: bool, human_ships: usize) -> Skirmish {
+pub(super) fn bare_skirmish(open: bool, human_ships: usize) -> Skirmish {
     let slot = |player, kind, team| Slot { player, name: format!("p{player}"), kind, race: Race::Navy, team, flag: 0, fleet: vec![], weapons: vec![], names: vec![], crew: vec![] };
     let mut human = slot(0, Kind::Human, 0);
     human.fleet = vec!["Ship_Navy_Cutter".into(); human_ships];
@@ -818,6 +819,7 @@ fn bare_skirmish(open: bool, human_ships: usize) -> Skirmish {
         fleet_pick: 0,
         slot_scroll: 0,
         seat_names: vec![],
+        seat: None,
         map_scroll: 0,
         scroll: 0,
         arms_open: false,

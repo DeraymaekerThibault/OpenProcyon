@@ -10,8 +10,10 @@
 //! frees its row. The map is fixed for the lobby's life (the original picks it on Create Network Game, before hosting): a host that
 //! picks another map sends every joined machine away.
 //!
-//! PROVISIONAL: what a joined machine may change is its own row's fleet type, flag and fleet while not ready (the full rights table
-//! is phase 2 E); ready is one-way; names are cut to `MAX_NAME` characters, chat lines to `MAX_CHAT`.
+//! A joined machine's changes and ready are requests (`Request`): the host's lobby screen applies them by the lobby rules
+//! (`menu::NetSeats`, #750 phase 2 E: own row only, fleet type where the map lets players pick it, nothing once ready) and the
+//! skirmish lobby's own checks, then sends the lobby on. The host kicks from its slot menu (`NetPeer::kick`, `Refusal::Kicked`).
+//! PROVISIONAL: names are cut to `MAX_NAME` characters, chat lines to `MAX_CHAT`.
 use super::Hello;
 use crate::menu::{SkirmishSetup, SlotKind, SlotSetup};
 use serde::{Deserialize, Serialize};
@@ -53,6 +55,16 @@ pub enum Refusal {
     Full,
     /// Bad Game Data: the simulation data differs (`hello::data_differences`).
     Data,
+    /// Kicked: the host sent the machine away from its lobby (the original's Connection Lost Kicked).
+    Kicked,
+}
+
+/// What a joined machine asks of the host's lobby; the host's lobby screen decides by the rules (`menu::NetSeats`, `sync`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Request {
+    /// Its own row as it wants it.
+    Change(SlotSetup),
+    Ready,
 }
 
 /// A name as the lobby shows it: no leading spaces, at most `MAX_NAME` characters; `Player N` (N = row + 1) when that leaves nothing.
@@ -97,35 +109,34 @@ impl Lobby {
         true
     }
 
-    /// Machine `machine` sets its own row to `want`: fleet type, flag and fleet, while it is not ready (the row's kind and team are
-    /// the host's). False when nothing changed.
-    pub fn change(&mut self, machine: u32, want: &SlotSetup) -> bool {
-        let Some(row) = self.row_of(machine).filter(|&r| !self.seats[r].ready) else { return false };
-        let slot = &mut self.setup.slots[row];
-        let before = slot.clone();
-        (slot.race, slot.flag, slot.fleet) = (want.race, want.flag, want.fleet.clone());
-        *slot != before
-    }
-
     /// Machine `machine` is ready (one-way). False when it already was, or holds no row.
     pub fn ready(&mut self, machine: u32) -> bool {
         let Some(row) = self.row_of(machine) else { return false };
         !std::mem::replace(&mut self.seats[row].ready, true)
     }
 
-    /// The host's own lobby rows changed to `setup` (its controls): the seats follow the rows; a row that is no longer human loses
-    /// its machine. Returns the machines that lost their rows.
+    /// The host's lobby rows changed to `setup` (its controls, or a joined machine's request it let through): the seats follow the
+    /// rows; a row that is no longer human loses its machine, and a row whose fleet type changed is no longer ready (the original's
+    /// "The host has changed your team, resetting your fleet."). Returns the machines that lost their rows.
     pub fn set_setup(&mut self, setup: SkirmishSetup) -> Vec<u32> {
         let mut gone = vec![];
         self.seats.resize(setup.slots.len(), Seat::default());
-        for (seat, slot) in self.seats.iter_mut().zip(&setup.slots) {
+        for ((seat, slot), before) in self.seats.iter_mut().zip(&setup.slots).zip(&self.setup.slots) {
             if slot.kind != SlotKind::Human && seat.machine.is_some() {
                 gone.extend(seat.machine.filter(|&m| m != HOST));
                 *seat = Seat::default();
+            } else if slot.race != before.race {
+                seat.ready = false;
             }
         }
         self.setup = setup;
         gone
+    }
+
+    /// The network part of the rules (`menu::NetSeats`) as machine `machine` sees this lobby.
+    pub fn seats_for(&self, machine: u32) -> crate::menu::NetSeats {
+        let rows = self.seats.iter().map(|s| crate::menu::RowState { remote: s.machine.is_some_and(|m| m != HOST), ready: s.ready }).collect();
+        crate::menu::NetSeats { rows, host: machine == HOST, me: self.row_of(machine).unwrap_or(usize::MAX) }
     }
 }
 
@@ -163,11 +174,13 @@ pub struct NetLobby {
     /// The rows as this machine's lobby last showed them (to tell its own controls' changes from the host's).
     last: Option<SkirmishSetup>,
     joined: bool,
+    /// `--script net-join`: how far the scripted joined machine has got.
+    script: u8,
 }
 
 impl NetLobby {
     pub fn new(peer: super::NetPeer, name: String, map: Option<String>) -> Self {
-        NetLobby { peer, name, map, last: None, joined: false }
+        NetLobby { peer, name, map, last: None, joined: false, script: 0 }
     }
 
     pub fn peer(&self) -> &super::NetPeer {
@@ -220,6 +233,25 @@ impl NetLobby {
         }
         world.resource_scope::<Skirmish, ()>(|world, mut sk| {
             let lib = world.resource::<crate::combat::Library>();
+            if host {
+                // What joined machines asked, by the rules (`menu::NetSeats`); a request let through changes the rows below.
+                for (machine, request) in self.peer.take_requests() {
+                    let Some(seats) = self.peer.lobby().map(|l| l.seats_for(machine)) else { continue };
+                    let refused = match request {
+                        Request::Change(want) => sk.request_row(&seats, &want, lib).err(),
+                        Request::Ready => match seats.ready_error(&sk) {
+                            None => {
+                                self.peer.set_ready(machine);
+                                None
+                            }
+                            why => why.map(str::to_string),
+                        },
+                    };
+                    if let Some(why) = refused {
+                        bevy::log::info!("network: the lobby refused machine {machine}'s request: {why}");
+                    }
+                }
+            }
             let mine = SkirmishSetup::capture(&sk, lib);
             let edited = mine.is_some() && self.last.is_some() && mine != self.last;
             if host && edited {
@@ -233,6 +265,14 @@ impl NetLobby {
                 return;
             }
             let Some(lobby) = self.peer.lobby() else { return };
+            if let (false, Some((row, _)), Some(last)) = (host, self.peer.seat(), &self.last)
+                && let (Some(was), Some(now)) = (last.slots.get(row), lobby.setup.slots.get(row))
+                && was.race != now.race
+                && sk.free_teams()
+                && !was.fleet.is_empty()
+            {
+                bevy::log::info!("network: The host has changed your team, resetting your fleet.");
+            }
             if mine.as_ref() != Some(&lobby.setup)
                 && let Err(e) = lobby.setup.set(&mut sk, lib)
             {
@@ -242,8 +282,50 @@ impl NetLobby {
             if sk.seat_names != names {
                 sk.seat_names = names;
             }
+            let seat = self.peer.seat().map(|(row, _)| row);
+            if sk.seat != seat {
+                sk.seat = seat;
+            }
+            let seats = self.peer.seat().map(|(_, machine)| lobby.seats_for(machine));
             self.last = Some(lobby.setup.clone());
+            if !host && world.resource::<crate::Config>().script == Some(crate::smoke::Script::NetJoin) {
+                self.script_step(&mut sk, lib);
+            }
+            if let Some(seats) = seats
+                && world.get_resource::<crate::menu::NetSeats>() != Some(&seats)
+            {
+                world.insert_resource(seats);
+            }
         });
+    }
+}
+
+impl NetLobby {
+    /// `--script net-join` on a joined machine: as a player would, picks the Pirate fleet type (a free-for-all map), Auto Assigns once
+    /// the host let that through, then asks to be ready, each step a request the host decides by the rules.
+    fn script_step(&mut self, sk: &mut crate::menu::Skirmish, lib: &crate::combat::Library) {
+        use crate::menu::{Cell, Choice};
+        use crate::scenario::Race;
+        let (Some((row, _)), Some(lobby)) = (self.peer.seat(), self.peer.lobby()) else { return };
+        let shown = &lobby.setup.slots[row];
+        match self.script {
+            0 => {
+                if sk.free_teams() {
+                    sk.choose(Cell::Fleet(row), Choice::Fleet(Race::Pirate));
+                }
+                self.script = 1;
+            }
+            1 if !sk.free_teams() || shown.race == Race::Pirate => {
+                crate::menu::auto_assign(sk, lib);
+                self.script = 2;
+            }
+            2 if !shown.fleet.is_empty() => {
+                bevy::log::info!("network: net-join: fleet accepted ({} ships); asking to be ready", shown.fleet.len());
+                self.peer.ready();
+                self.script = 3;
+            }
+            _ => {}
+        }
     }
 }
 

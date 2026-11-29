@@ -36,7 +36,7 @@ mod digest;
 pub mod hello;
 pub mod lobby;
 pub use hello::Hello;
-use lobby::{Lobby, Refusal};
+use lobby::{Lobby, Refusal, Request};
 
 /// Version of the messages below. Bump on any change a machine of the old version would misread; the handshake refuses a mismatch.
 /// 2: machines on different operating systems play together (portable maths, #745), so a build from before it, whose maths is the
@@ -192,6 +192,8 @@ pub struct NetPeer {
     chat: Vec<(String, String)>,
     /// Which refusal the host gave (a network lobby's).
     refusal: Option<Refusal>,
+    /// The host: what joined machines asked of its lobby, for its lobby screen to decide (`take_requests`).
+    requests: Vec<(u32, Request)>,
 }
 
 impl NetPeer {
@@ -221,6 +223,7 @@ impl NetPeer {
             seat: None,
             chat: vec![],
             refusal: None,
+            requests: vec![],
         };
         (peer, tx)
     }
@@ -298,15 +301,38 @@ impl NetPeer {
         }
     }
 
-    /// This machine is ready (one-way).
+    /// A joined machine asks to be ready (one-way); the host decides (`set_ready`).
     pub fn ready(&mut self) {
-        if self.host {
-            if self.lobby.as_mut().is_some_and(|l| l.ready(lobby::HOST)) {
-                self.send_lobby();
-            }
-        } else if let Some(id) = self.links.first().filter(|_| self.joins_lobby).map(|l| l.id) {
+        if let Some(id) = self.links.first().filter(|_| self.joins_lobby).map(|l| l.id) {
             self.write(id, &Msg::Ready);
         }
+    }
+
+    /// The host: what joined machines asked of its lobby since the last call, oldest first.
+    pub fn take_requests(&mut self) -> Vec<(u32, Request)> {
+        std::mem::take(&mut self.requests)
+    }
+
+    /// The host: machine `machine` (`lobby::HOST` for its own player) is ready.
+    pub fn set_ready(&mut self, machine: u32) {
+        if self.lobby.as_mut().is_some_and(|l| l.ready(machine)) {
+            let who = self.lobby.as_ref().and_then(|l| l.row_of(machine).map(|r| l.seats[r].name.clone())).unwrap_or_default();
+            info!("network: {who} is ready");
+            self.send_lobby();
+        }
+    }
+
+    /// The host sends machine `machine` away from its lobby (the slot menu's Kick); its row is Open again.
+    pub fn kick(&mut self, machine: u32) {
+        let Some(lobby) = self.lobby.as_mut().filter(|_| self.host && machine != lobby::HOST) else { return };
+        if !lobby.leave(machine) {
+            return;
+        }
+        let id = (machine - 1) as usize;
+        info!("network: kicked machine {machine} from the lobby");
+        self.write(id, &Msg::Refuse { reasons: vec!["the host sent this machine away".into()], kind: Some(Refusal::Kicked) });
+        self.drop_link(id);
+        self.send_lobby();
     }
 
     /// A chat line from this machine's player.
@@ -453,16 +479,8 @@ impl NetPeer {
                 self.asks.push(id);
             }
             (true, Msg::Join(hello)) if from.is_none() && self.lobby.is_some() => self.admit_to_lobby(id, &hello),
-            (true, Msg::Change(want)) if from.is_some() => {
-                if self.lobby.as_mut().is_some_and(|l| l.change(machine_of(id), &want)) {
-                    self.send_lobby();
-                }
-            }
-            (true, Msg::Ready) if from.is_some() => {
-                if self.lobby.as_mut().is_some_and(|l| l.ready(machine_of(id))) {
-                    self.send_lobby();
-                }
-            }
+            (true, Msg::Change(want)) if from.is_some() => self.requests.push((machine_of(id), Request::Change(want))),
+            (true, Msg::Ready) if from.is_some() => self.requests.push((machine_of(id), Request::Ready)),
             (true, Msg::Chat { text, .. }) if from.is_some() => {
                 let who = self.lobby.as_ref().and_then(|l| l.row_of(machine_of(id)).map(|r| l.seats[r].name.clone())).unwrap_or_default();
                 self.say(who, &text);
