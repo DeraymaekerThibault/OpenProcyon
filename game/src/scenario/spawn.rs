@@ -1,6 +1,7 @@
 //! Spawning a battle: ships, map scenery, fleets, bases and the test arena.
 use super::*;
 use crate::scenario::Race;
+use bevy::math::ops;
 
 /// Names ships that no script names: a random not-yet-used entry of the ship type's pool, as open maps do (WOT 'Available Unique
 /// Ship Name'); a used-up pool repeats names. PROVISIONAL: the original's selection (and its uniqueness scope) is unknown.
@@ -559,8 +560,8 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         let test = matches!(cfg.script.as_deref(), Some("fxtest") | Some("target"));
         let a = if test { 0.0 } else { 0.9 + i as f32 * 0.9 };
         let d = if test { 70.0 } else { 130.0 + 25.0 * i as f32 };
-        let pos = Vec3::new(a.cos() * d, 0.0, a.sin() * d);
-        spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, pos.x.atan2(pos.z), namer.pick(lib, name));
+        let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
+        spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, ops::atan2(pos.x, pos.z), namer.pick(lib, name));
     }
 }
 

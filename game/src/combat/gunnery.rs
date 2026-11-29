@@ -1,6 +1,8 @@
 //! Guns: mount hierarchy, turret aim and lead, burst/reload timing, ship and base fire, shell launch (docs/re/gunnery.md).
 use super::*;
 use crate::Nearest;
+use bevy::math::ops;
+use bevy::math::ops::FloatPow;
 
 #[derive(Clone)]
 pub(super) struct GunState {
@@ -204,10 +206,10 @@ pub(super) fn aim(d: Vec3, s: f32, g: f32) -> Vec3 {
         return d.normalize();
     }
     let (r, h) = (Vec2::new(d.x, d.z).length(), d.y);
-    let disc = s.powi(4) - g * (g * r * r + 2.0 * h * s * s);
-    let theta = if disc < 0.0 { std::f32::consts::FRAC_PI_4 } else { ((s * s - disc.sqrt()) / (g * r)).atan() };
+    let disc = s.squared().squared() - g * (g * r * r + 2.0 * h * s * s);
+    let theta = if disc < 0.0 { std::f32::consts::FRAC_PI_4 } else { ops::atan((s * s - disc.sqrt()) / (g * r)) };
     let flat = Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
-    flat * theta.cos() + Vec3::Y * theta.sin()
+    flat * ops::cos(theta) + Vec3::Y * ops::sin(theta)
 }
 
 /// Launch velocity of a lobbing gun (fixed `angle` above the horizon) that lands on offset `d`: the speed is solved for the
@@ -215,13 +217,13 @@ pub(super) fn aim(d: Vec3, s: f32, g: f32) -> Vec3 {
 /// the arc. PROVISIONAL: retail elevations scattered 44-50 degrees; whether MuzzleSpeed caps the speed is not observed.
 pub(super) fn lob_velocity(d: Vec3, angle: f32, g: f32) -> Option<Vec3> {
     let r = Vec2::new(d.x, d.z).length();
-    let rise = r * angle.tan() - d.y;
+    let rise = r * ops::tan(angle) - d.y;
     if r < 0.5 || rise <= 0.1 {
         return None;
     }
-    let speed = (g * r * r / (2.0 * angle.cos().powi(2) * rise)).sqrt();
+    let speed = (g * r * r / (2.0 * ops::cos(angle).squared() * rise)).sqrt();
     let flat = Vec3::new(d.x, 0.0, d.z) / r;
-    Some((flat * angle.cos() + Vec3::Y * angle.sin()) * speed)
+    Some((flat * ops::cos(angle) + Vec3::Y * ops::sin(angle)) * speed)
 }
 
 /// A ship a gun may shoot at, from this frame's snapshot.
@@ -1114,7 +1116,7 @@ fn aim_turret(
         let in_range = Vec2::new(to_target.x, to_target.z).length() <= gun.range[2];
         want_pitch = None; // hold elevation until the base is on target
         if (state.yaw - want_yaw).abs() < TOLERANCE && in_range {
-            want_pitch = Some(local.y.clamp(-1.0, 1.0).asin().clamp(gun.pitch_limits[0], gun.pitch_limits[1]));
+            want_pitch = Some(ops::asin(local.y.clamp(-1.0, 1.0)).clamp(gun.pitch_limits[0], gun.pitch_limits[1]));
         }
         if in_range && yaw.abs() <= half_arc {
             engaged = Some((dir, to_target.length()));

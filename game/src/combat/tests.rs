@@ -1,6 +1,7 @@
 use super::*;
 use crate::EngineOrder;
 use crate::PlayerShip;
+use bevy::math::ops;
 
 use crate::testutil::asset_app;
 
@@ -1422,7 +1423,7 @@ fn tower_aim_point_is_reachable_over_the_island_terrain() {
             for k in 0..72 {
                 let a = k as f32 * 5f32.to_radians();
                 let w = tf.transform_point(c);
-                let from = Vec3::new(w.x + r * a.cos(), 3.0, w.z + r * a.sin());
+                let from = Vec3::new(w.x + r * ops::cos(a), 3.0, w.z + r * ops::sin(a));
                 let clear = |local: Vec3| {
                     let to = tf.transform_point(local);
                     let len = from.distance(to);

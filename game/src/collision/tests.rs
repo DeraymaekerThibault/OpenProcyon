@@ -1,5 +1,6 @@
 use super::*;
 use crate::EngineOrder;
+use bevy::math::ops;
 fn rect(x: f32, z: f32, yaw: f32) -> BoxBody {
     box_body([Vec3::new(-1.0, -1.0, -3.0), Vec3::new(1.0, 1.0, 3.0)], &Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(yaw)))
 }
@@ -520,7 +521,7 @@ fn game_box(min: [f32; 3], max: [f32; 3]) -> [Vec3; 2] {
 }
 /// The remake transform of a ship at game (x, y) heading along the game unit vector (hx, hy), at the water.
 fn game_pose(x: f32, y: f32, hx: f32, hy: f32) -> Transform {
-    Transform::from_xyz(x, 0.0, -y).with_rotation(Quat::from_rotation_y((-hx).atan2(hy)))
+    Transform::from_xyz(x, 0.0, -y).with_rotation(Quat::from_rotation_y(ops::atan2(-hx, hy)))
 }
 #[test]
 fn the_game_to_remake_conversion_keeps_the_bow_where_the_heading_points() {
@@ -751,7 +752,7 @@ fn avoiders_sail_alike_whatever_the_query_order() {
             .zip(healths)
             .map(|(i, health)| {
                 let a = i as f32 * std::f32::consts::TAU / 6.0;
-                let at = Vec3::new(a.cos(), 0.0, a.sin()) * 60.0;
+                let at = Vec3::new(ops::cos(a), 0.0, ops::sin(a)) * 60.0;
                 let ship = crate::Ship {
                     heading: crate::geom::heading_of(at) + std::f32::consts::PI,
                     speed: 8.0,

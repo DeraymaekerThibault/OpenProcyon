@@ -1,4 +1,5 @@
 use super::*;
+use bevy::math::ops;
 use serde_json::json;
 
 #[test]
@@ -102,7 +103,7 @@ fn the_whirlpool_is_flat_at_the_rim_and_all_the_way_down_in_the_throat() {
     let m = funnel_mesh(100.0, 1.2, 0.06);
     let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
     assert!(p.iter().all(|q| q[1] <= 0.0 && q[1] >= -120.0 - 1e-3), "never above the plane, never below the throat");
-    assert!(p.iter().map(|q| q[0].hypot(q[2])).fold(0.0, f32::max) <= 100.0 + 1e-3);
+    assert!(p.iter().map(|q| ops::hypot(q[0], q[2])).fold(0.0, f32::max) <= 100.0 + 1e-3);
 }
 
 #[test]

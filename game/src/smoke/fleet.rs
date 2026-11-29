@@ -1,4 +1,5 @@
 use crate::{Config, EngineOrder, Health, Library, Orbit, PlayerShip, Ship, Side, campaign, combat, game_to_bevy, menu, options_menu, rules, ship};
+use bevy::math::ops;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -303,7 +304,7 @@ fn clear_plane_point(world: &mut World, actor: Entity) -> Vec3 {
     std::iter::once(first)
         .chain((0..24).flat_map(|i| (1..=3).map(move |r| (i, r))).map(|(i, r)| {
             let angle = i as f32 * std::f32::consts::TAU / 24.0;
-            at + Vec3::new(angle.cos(), 0.0, angle.sin()) * (60.0 * r as f32 + 120.0)
+            at + Vec3::new(ops::cos(angle), 0.0, ops::sin(angle)) * (60.0 * r as f32 + 120.0)
         }))
         .find(|p| free(*p))
         .expect("a plane point whose click ray misses every ship")

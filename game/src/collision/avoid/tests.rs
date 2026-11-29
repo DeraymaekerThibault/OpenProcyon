@@ -1,11 +1,13 @@
 use super::*;
 use crate::collision::{Bounds, BoxBody, Triangle};
+use bevy::math::ops;
+use bevy::math::ops::FloatPow;
 
 // A Frigate-sized hull: 6 wide, 30 long, sphere radius 15 (hand-authored, not imported data).
 const BOUNDS: [Vec3; 2] = [Vec3::new(-3.0, -2.0, -15.0), Vec3::new(3.0, 2.0, 15.0)];
 /// A ship at `speed`, its last position change one tick of that speed.
 fn me(speed: f32) -> Me {
-    Me { pos: Vec3::ZERO, heading: 0.0, speed, bounds: BOUNDS, radius: 15.0, priority: speed, lifeboat: false, moved: (speed * crate::TICK_SECS).powi(2) }
+    Me { pos: Vec3::ZERO, heading: 0.0, speed, bounds: BOUNDS, radius: 15.0, priority: speed, lifeboat: false, moved: (speed * crate::TICK_SECS).squared() }
 }
 /// A wall across the course `z` units ahead (heading 0 sails toward -z), `half` units either side of the line, offset by `x`.
 fn wall(z: f32, x: f32, half: f32) -> Obstacle {
@@ -17,7 +19,7 @@ fn island(o: &Obstacle) -> Other<'_> {
     Other { key: key(0), centre, radius, priority: 0.0, lifeboat: false, shape: Shape::Fixed { obstacle: o, island: true } }
 }
 fn ship(at: Vec3, heading: f32, speed: f32, priority: f32) -> Other<'static> {
-    let velocity = Vec3::new(-heading.sin(), 0.0, -heading.cos()) * speed;
+    let velocity = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * speed;
     Other { key: key(1), centre: at, radius: 15.0, priority, lifeboat: false, shape: Shape::Ship { bounds: BOUNDS, heading, velocity } }
 }
 /// Keys for the test obstacles and the ship itself.

@@ -1,6 +1,7 @@
 //! Shells in flight: motion, torpedo guidance, point defence, hits on ships, bases, scenery and asteroids, and their damage.
 use super::*;
 use crate::Nearest;
+use bevy::math::ops;
 
 #[derive(Component)]
 pub struct Shell {
@@ -112,7 +113,7 @@ pub(super) fn guide_torpedo(
         *spin += acceleration.clamp(-60.0, 60.0) * h;
         heading += *spin * h;
         let speed = crate::approach_speed(speed, if thrust { physics.max_speed } else { 0.0 }, physics.thrust / physics.mass / physics.max_speed, h);
-        *velocity = Vec3::new(-heading.sin(), 0.0, -heading.cos()) * speed;
+        *velocity = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * speed;
         position += *velocity * h;
     }
     position
@@ -414,7 +415,7 @@ pub(super) fn shells(
             let prey = s.mine_scan.prey.and_then(|c| ships.get(c).ok()).filter(|(_, _, _, h, _, m, _)| !h.destroyed && m.is_none_or(|m| m.visible)).map(|(_, t, ..)| t.translation);
             s.vel = match prey {
                 Some(p) => s.vel.lerp((p - p0).normalize_or_zero() * speed, (3.0 * dt).min(1.0)),
-                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * (-1.5 * dt).exp(),
+                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * ops::exp(-1.5 * dt),
                 None => s.vel,
             };
         }
@@ -425,7 +426,7 @@ pub(super) fn shells(
                 .filter(|(_, _, ship, health, _, mission, _)| !health.destroyed && table.hostile(ship.side, s.side) && mission.is_none_or(|m| m.visible))
                 .map(|(_, tf, ship, _, _, _, drift)| {
                     let point = tf.transform_point(lib.classes[ship.class].homing_point);
-                    let velocity = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
+                    let velocity = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
                     (point, velocity)
                 })
                 .or_else(|| {
@@ -582,7 +583,7 @@ pub(super) fn shells(
         {
             let class = &lib.classes[ship.class];
             let inv = stf.to_matrix().inverse();
-            let hull = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
+            let hull = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
             let key = material_key(&class.sections[k].material);
             hull_normal = seg_mesh_hit(inv.transform_point3(p0), inv.transform_point3(p1), &class.sections[k]).map(|(_, n)| (stf.rotation * n).normalize());
             // A mine bounces off any ship allied with the mine's side (its own included).

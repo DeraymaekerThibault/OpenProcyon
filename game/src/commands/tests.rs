@@ -408,7 +408,7 @@ fn the_command_ship_is_the_commanders_and_only_its_players_orders_are_direct() {
 /// A replay gives each command back to the player who gave it.
 #[test]
 fn a_replay_keeps_the_player_of_each_command() {
-    let header = r#"{"format":2,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
     let line = |p: u8| format!(r#"{{"command":{{"at":{{"tick":0}},"player":{p},"order":{{"cease_fire":null}}}}}}"#);
     let text = format!("{header}\n{}\n{}\n", line(0), line(3));
     let (_, replay, _) = Replay::read(text.as_bytes()).unwrap();
@@ -425,7 +425,7 @@ fn a_replay_keeps_the_player_of_each_command() {
 /// other players' come from the log, and a live order of theirs is dropped.
 #[test]
 fn a_replay_as_one_player_takes_that_players_orders_live_and_the_others_from_the_log() {
-    let header = r#"{"format":2,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
     let line = |p: u8| format!(r#"{{"command":{{"at":{{"tick":0}},"player":{p},"order":{{"cease_fire":null}}}}}}"#);
     let text = format!(
         "{header}
@@ -497,7 +497,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
 
 #[test]
 fn a_recording_reads_back_with_its_frames_unpacked() {
-    let header = r#"{"format":1,"version":"0.0.0","seed":5,"args":["--map","red_rover"],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":["--map","red_rover"],"mods":[]}"#;
     let text = format!(
         "{header}\n{}\n{}\n{}\n",
         r#"{"frames":[[0,0],[16000000,0,3],[33000000,1]]}"#,
@@ -509,8 +509,8 @@ fn a_recording_reads_back_with_its_frames_unpacked() {
     let ms = |m: u64| Duration::from_millis(m);
     assert_eq!(replay.frames, vec![(ms(0), 0), (ms(16), 0), (ms(16), 0), (ms(16), 0), (ms(33), 1)]);
     assert_eq!(replay.commands, vec![(At::Frame(2), PlayerId(0), Saved::Engine { ship: NetId { kind: NetKind::Ship, index: 0 }, engine: SavedEngine::Slower })]);
-    assert!(Replay::read(header.replace("\"format\":1", &format!("\"format\":{}", FORMAT + 1)).as_bytes()).is_err(), "a newer format is refused");
-    assert!(Replay::read(header.replace("\"format\":1", "\"format\":0").as_bytes()).is_err());
+    assert!(Replay::read(header.replace("\"format\":4", &format!("\"format\":{}", FORMAT + 1)).as_bytes()).is_err(), "a newer format is refused");
+    assert!(Replay::read(header.replace("\"format\":4", "\"format\":3").as_bytes()).is_err(), "a recording made with the platform maths (format 3) is refused");
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn a_recording_keeps_no_paths() {
 
 #[test]
 fn a_damaged_recording_cannot_ask_for_unbounded_frames() {
-    let header = r#"{"format":1,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
     let text = format!(
         "{header}
 {{\"frames\":[[16000000,0,18446744073709551615]]}}

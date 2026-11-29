@@ -179,9 +179,9 @@ mod tests {
             let prim = parse_prim(&doc["Primitive"][i], &mut vec![]);
             assert!(prim.tex2.is_some() && prim.along_velocity, "streak with a front texture");
             // Falling straight down, seen from the battle camera (pitch 0.9 rad): streak sin, disc |cos|, both partly visible.
-            let to_camera = Vec3::new(0.0, 0.9f32.sin(), 0.9f32.cos());
+            let to_camera = Vec3::new(0.0, ops::sin(0.9f32), ops::cos(0.9f32));
             let (side, front) = pseudo_weights(to_camera, Vec3::NEG_Y);
-            assert!((side - 0.9f32.cos()).abs() < 1e-5 && (front - 0.9f32.sin()).abs() < 1e-5);
+            assert!((side - ops::cos(0.9f32)).abs() < 1e-5 && (front - ops::sin(0.9f32)).abs() < 1e-5);
         }
     }
 

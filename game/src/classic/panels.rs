@@ -7,6 +7,7 @@
 //! faction composed at import (`tools/compose_bar.py`: `hud/bar/<skin>.png` and the part boxes in `.json`); only what moves is drawn on
 //! it: the buttons' hover and pressed art and the gauge fills. Parts share their top edge (the data's gauge offsets are "from MainBar
 //! TopLeft"), and the bar is docked with its shortest part's bottom on the screen edge.
+use bevy::math::ops;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 use std::collections::HashMap;
@@ -681,7 +682,7 @@ fn update_guns(
     // The pointer on a bank's icon (the frame is a node of its own).
     let pointed: Vec<(usize, Pointer)> = q.iter().filter_map(|(slot, i, ..)| Some((slot.bank, crate::pointer::of(i?)))).collect();
     let volley = fire.and_then(|f| f.bank);
-    let pulse = 0.5 + 0.5 * (time.elapsed_secs() * std::f32::consts::TAU * 2.0).sin();
+    let pulse = 0.5 + 0.5 * ops::sin(time.elapsed_secs() * std::f32::consts::TAU * 2.0);
     for (slot, _, mut img, mut node) in &mut q {
         let st = combat::bank_state(guns, class, health, slot.bank);
         let armed = armed.0 == Some(slot.bank);
