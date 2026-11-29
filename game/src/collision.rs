@@ -33,6 +33,44 @@ fn layer(l: &serde_json::Value, name: &str) -> Layer {
 }
 #[derive(Resource)]
 pub struct Shapes(HashMap<String, Shape>);
+impl Shapes {
+    /// The digest of every value of every shape, in name order: `data/collision.json` as loaded, for a network match's data agreement
+    /// (`commands::net::digest`). Quicker than reading the file again (it is the largest table).
+    pub(crate) fn digest(&self) -> u64 {
+        use crate::commands::desync::Fnv;
+        fn f(h: &mut Fnv, xs: impl IntoIterator<Item = f32>) {
+            xs.into_iter().for_each(|x| h.word(u64::from(x.to_bits())));
+        }
+        fn n(h: &mut Fnv, xs: impl IntoIterator<Item = usize>) {
+            xs.into_iter().for_each(|x| h.word(x as u64));
+        }
+        let mut h = Fnv::new();
+        let mut names: Vec<&String> = self.0.keys().collect();
+        names.sort();
+        n(&mut h, [names.len()]);
+        for name in names {
+            let Shape { layers, min, max, vertices, indices } = &self.0[name];
+            n(&mut h, [name.len()]);
+            h.bytes(name.as_bytes());
+            n(&mut h, [layers.len()]);
+            for Layer { offset, nodes } in layers {
+                f(&mut h, offset.to_array());
+                n(&mut h, [nodes.len()]);
+                for tree::BoxNode { b: tree::Box3 { centre, axes, half }, level, kids } in nodes {
+                    f(&mut h, [*centre, axes[0], axes[1], axes[2], *half].iter().flat_map(|v| v.to_array()));
+                    n(&mut h, [*level as usize, kids.len()]);
+                    n(&mut h, kids.iter().copied());
+                }
+            }
+            f(&mut h, min.iter().chain(max).copied());
+            n(&mut h, [vertices.len()]);
+            f(&mut h, vertices.iter().flatten().copied());
+            n(&mut h, [indices.len()]);
+            n(&mut h, indices.iter().flatten().copied());
+        }
+        h.0
+    }
+}
 impl FromWorld for Shapes {
     fn from_world(_: &mut World) -> Self {
         let path = crate::assets_dir().join("data/collision.json");

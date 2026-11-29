@@ -479,6 +479,7 @@ pub struct BulletDef {
     /// `is_torpedo_bullet(name)`, read once at load.
     pub torpedo: bool,
 }
+#[derive(Clone)]
 pub struct Mount {
     pub pos: Vec3,
     pub rot: Quat, // mount orientation in the ship frame (yaw, plus roll for inverted mounts)
@@ -487,7 +488,7 @@ pub struct Mount {
     pub bank: usize,           // weapon-panel slot (WOT `BankNN`; indexes WeaponBar_SlotOffset_From_TopLeft_NN)
     pub parent: Option<usize>, // damage section that carries this gun; destroyed section => gun disabled
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Section {
     pub label: String,
     pub layer: String, // section mesh node, e.g. NavyCutterShip_Layer1
@@ -533,6 +534,7 @@ pub struct Physics {
     pub rot_friction: f32,
     pub max_ang_acc: f32,
 }
+#[derive(Clone)]
 pub struct Class {
     pub name: String,
     pub race: String,   // "Navy", "Pirate", ...

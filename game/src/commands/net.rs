@@ -8,8 +8,8 @@
 //! `MAX_LINE` bytes: a longer or broken line ends that machine's link. A reader thread per stream turns lines into events; the game
 //! takes them in before each tick (`lockstep::gate`), and writes from its own thread.
 //!
-//! The match: once a machine's battle has loaded it builds its `Hello` (protocol and game version, OS, mods, seed, and digests of the
-//! lobby setup and the gameplay data it loaded: `hello.rs`). A joining machine sends it to the host; the host compares each with its
+//! The match: once a machine's battle has loaded it builds its `Hello` (protocol and game version, OS, seed, and digests of the
+//! lobby setup and of each item of simulation data it loaded: `hello.rs`, `digest.rs`). A joining machine sends it to the host; the host compares each with its
 //! own and refuses a machine whose hello differs, with the list of what differs, or whose slot is not a free human slot. When every
 //! other human slot has a machine the host sends `start` to all and tick 0 runs everywhere. Then each machine sends one `turn` per tick
 //! it runs (`lockstep::exchange`), with its newest state hash (`desync`). A machine that leaves (`bye`, a closed or broken stream, a bad
@@ -29,13 +29,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+mod digest;
 pub mod hello;
 pub use hello::Hello;
 
 /// Version of the messages below. Bump on any change a machine of the old version would misread; the handshake refuses a mismatch.
 /// 2: machines on different operating systems play together (portable maths, #745), so a build from before it, whose maths is the
-/// platform's, must not join. 3: `ask` and `setup`.
-pub const PROTOCOL: u32 = 3;
+/// platform's, must not join. 3: `ask` and `setup`. 4: the hello's `data` digests simulation items, not files, and `mods` is gone.
+pub const PROTOCOL: u32 = 4;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
