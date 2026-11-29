@@ -72,7 +72,7 @@ match`), the battle plays on both screens alike, and there is no `desync at tick
 | On screen / in the log | Meaning | What to do |
 |---|---|---|
 | M2: `cannot reach the host at ...` (after a minute) | wrong address, firewall, M1 not running | check the IP, the firewall prompt, start M1 first |
-| M2: `the host refused this machine:` and a list (exit code 2) | builds, seed, lobby or simulation data differ | fix what the list names: same commit; the same gameplay mods (a `ship <id>`, `gun <id>`, `map <id>` or table line names the item); re-import if no mod supplies it |
+| M2: `the host refused this machine:` and a list (exit code 2) | builds, seed, lobby or simulation data differ | fix what the list names: same commit; each data line names the item (`ship <id>`, `gun <id>`, `map <id>`, a table) and the mod, or the base import, behind each side's value: switch on the same gameplay mods, at the same version; when the last line says to re-import, the imports themselves differ. The joining machine gets 20 lines and a count; the host's log has them all |
 | Both: `desync at tick N` (exit code 3) | the battles parted ways | attach both logs and both `desync-N-p0.csv` / `desync-N-p1.csv` (or `*.jsonl.desync-N.csv` when recording) and the recordings |
 | `the match ends at tick N: player K left (...)` (exit code 4) | the other machine quit, crashed or lost the connection | the reason in brackets says which; attach both logs |
 | One side stops with `lock-step: tick N waits for a turn` and never moves on | a hang | attach both logs |

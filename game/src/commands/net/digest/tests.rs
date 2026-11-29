@@ -231,3 +231,35 @@ fn the_collision_shapes_digest_alike_on_every_load() {
     let (a, b) = (load(), load());
     assert_eq!(a.digest(), b.digest());
 }
+
+#[test]
+fn an_items_origin_is_every_mod_whose_own_files_hold_it_in_load_order() {
+    let s = Scratch::new("origins");
+    let (a, b) = (s.0.join("hulls"), s.0.join("guns"));
+    s.write("hulls/mod.json", &json!({"name": "Hulls", "version": "1.0"}));
+    s.write("hulls/ships/Ship_A/ship.json", &json!({"extends": "Ship_A", "points": 9}));
+    s.write("hulls/ships/Ship_B/names.json", &json!(["Bea"]));
+    s.write("hulls/data/weapons/guns.json", &json!({"set": {"/Gun_Long/reload": 4}}));
+    s.write("guns/data/weapons/guns.json", &json!({"Gun_Long": {"reload": 5}}));
+    s.write("guns/data/weapons/bullets.json", &json!({"Shot": {}}));
+    s.write("guns/data/crew.json", &json!({}));
+    s.write("guns/maps/m/map.json", &json!({}));
+    let items: Vec<String> =
+        ["ship Ship_A", "ship Ship_B", "names Ship_B", "gun Gun_Long", "gun Gun_LongBow", "bullet Shot", "data/crew.json", "data/asteroids.json", "map m", "maps/m/script.json"]
+            .map(String::from)
+            .into();
+    let got = origins(&items, &[a, b]);
+    let want: BTreeMap<String, String> = [
+        ("ship Ship_A", "mod \"Hulls\" 1.0"),
+        ("ship Ship_B", "mod \"Hulls\" 1.0"),
+        ("names Ship_B", "mod \"Hulls\" 1.0"),
+        ("gun Gun_Long", "mod \"Hulls\" 1.0, then mod \"guns\""),
+        ("bullet Shot", "mod \"guns\""),
+        ("data/crew.json", "mod \"guns\""),
+        ("map m", "mod \"guns\""),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    assert_eq!(got, want, "a mod without mod.json is named by its folder; Gun_LongBow is not Gun_Long; untouched items are the base import's");
+}
