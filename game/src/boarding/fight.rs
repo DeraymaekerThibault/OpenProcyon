@@ -1,5 +1,6 @@
 //! The boarding fight: boarders, messages, casualties per tick and capture.
 use super::*;
+use bevy::math::ops;
 
 /// What the menu and the AI need to know about boarding; the original's boarding tests in one place.
 #[derive(SystemParam)]
@@ -185,7 +186,7 @@ pub(super) fn set_flags(mut msgs: MessageReader<BoardMsg>, mut flags: Query<&mut
 
 /// A chance per tick (0.033 s) turned into one for a frame of `dt` seconds.
 pub(super) fn per_tick(chance: f32, dt: f32) -> f32 {
-    1.0 - (1.0 - chance).powf(dt / crate::TICK_SECS)
+    1.0 - ops::powf(1.0 - chance, dt / crate::TICK_SECS)
 }
 
 /// Runs the casualties of every fight and ends those whose conditions lapsed.
@@ -197,7 +198,7 @@ pub(super) fn fights(
     assets: Option<Res<AssetServer>>,
     fxl: Option<Res<FxLib>>,
     mut sfx: MessageWriter<Sfx>,
-    table: crate::alliance::Viewer,
+    (players, members, table): (Option<Res<crate::commands::Players>>, Query<&crate::ship::FleetMember>, crate::alliance::Hostility),
     mut settled: MessageWriter<Settled>,
     mut fighters: Query<(Entity, &mut Boarding)>,
     grapples: Query<(Entity, &Grapple)>,
@@ -253,7 +254,7 @@ pub(super) fn fights(
                 Some(if ti.1.is_some() { "boarding_party" } else { "landing_party" })
             } else if Some(t) == me {
                 Some("repell_boarders")
-            } else if ti.1.is_some_and(|s| table.friendly(s.side)) {
+            } else if ti.1.is_some() && local_owns(players.as_deref(), ti.5, members.get(t).ok()) {
                 Some("own_ship_boarded")
             } else {
                 None
@@ -286,18 +287,18 @@ pub(super) fn settled(
     mut sfx: MessageWriter<Sfx>,
     mut captured: MessageWriter<Captured>,
     mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable, Option<&mut crate::combat::BaseFlag>)>,
-    (members, spawn_order): (Query<&crate::ship::FleetMember>, Query<&crate::scenario::SpawnIndex>),
+    (members, spawn_order, players): (Query<&crate::ship::FleetMember>, Query<&crate::scenario::SpawnIndex>, Option<Res<crate::commands::Players>>),
     grapples: Query<(Entity, &Grapple)>,
     mut mission: Option<ResMut<Mission>>,
 ) {
     for s in msgs.read() {
         let Ok([(bship, bms, _, bflag, _), (tship, tms, tbase, mut tflag, tbanner)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
         let side_of = |ship: &Option<Mut<Ship>>| ship.as_ref().map(|x| x.side);
-        let (ours, theirs, is_ship) = (
-            side_of(&bship) == Some(Side::Player),
-            side_of(&tship) == Some(Side::Player) || (tship.is_none() && side_of(&bship).is_some_and(|s| s != Side::Player)),
-            tship.is_some(),
-        );
+        // The crew speaks only for the local player's ships (#719): its boarder won or lost, or its ship (or, PROVISIONAL, a base it was
+        // not boarding) was the target.
+        let mine = |ms: &Option<Mut<MissionShip>>, e: Entity| local_owns(players.as_deref(), ms.as_deref(), members.get(e).ok());
+        let ours = bship.is_some() && mine(&bms, s.boarder);
+        let (theirs, is_ship) = (if tship.is_some() { mine(&tms, s.target) } else { !ours && bship.is_some() }, tship.is_some());
         let r = voice.f();
         match s.outcome {
             Outcome::Won => {
@@ -307,9 +308,9 @@ pub(super) fn settled(
                         .or_else(|| mb.as_ref().map(|m| m.owner.as_str().into()))
                         .unwrap_or_else(|| if side_of(ship) == Some(Side::Player) { "Player".into() } else { "Enemy".into() })
                 };
-                // A captor without a rules name (a skirmish fleet without a map script) captures under its fleet's owner.
+                // A captor or a captured ship without a rules name (a skirmish fleet without a map script) goes by its fleet's owner.
                 let by = members.get(s.boarder).ok().filter(|_| bms.is_none()).map_or_else(|| owner(&bms, &None, &bship), |m| m.0.clone());
-                let victim = owner(&tms, &tbase, &tship);
+                let victim = members.get(s.target).ok().filter(|_| tms.is_none() && tbase.is_none()).map_or_else(|| owner(&tms, &tbase, &tship), |m| m.0.clone());
                 info!("boarding: {} captured {}", by, victim);
                 captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target });
                 if let Some(mut m) = tms {
@@ -355,5 +356,33 @@ pub(super) fn settled(
             Outcome::Lost if theirs => say(&mut commands, assets.as_deref(), "boarding_repelled", r),
             _ => {}
         }
+    }
+}
+
+/// Whether a ship belongs to the player this machine plays: its mission owner, else its fleet's, is `Players.local`'s. The boarding
+/// crew lines are spoken only for the local player's ships (#719); cosmetic, nothing in the simulation reads it. Without a players table
+/// (unit tests) nobody's.
+fn local_owns(players: Option<&crate::commands::Players>, ms: Option<&MissionShip>, member: Option<&crate::ship::FleetMember>) -> bool {
+    let Some(local) = players.and_then(|p| p.list.get(&p.local)) else { return false };
+    ms.map(|m| &m.owner).or(member.map(|m| &m.0)) == Some(&local.owner)
+}
+
+#[cfg(test)]
+mod local_owner_tests {
+    use super::*;
+
+    /// #719: only the local player's ships speak; with two humans, the other human's ship is silent here, and without a players table
+    /// nobody's ship speaks.
+    #[test]
+    fn the_crew_speaks_only_for_the_local_players_ships() {
+        use crate::commands::{Player, PlayerId, Players};
+        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+        let mut players = Players { list: [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into(), local: PlayerId(1) };
+        let member = |o: &str| crate::ship::FleetMember(o.into(), 0);
+        assert!(local_owns(Some(&players), None, Some(&member("B"))) && !local_owns(Some(&players), None, Some(&member("A"))));
+        players.local = PlayerId(0);
+        assert!(local_owns(Some(&players), None, Some(&member("A"))));
+        assert!(!local_owns(None, None, Some(&member("A"))), "no table: nobody's");
+        assert!(!local_owns(Some(&players), None, None), "a ship of no player");
     }
 }

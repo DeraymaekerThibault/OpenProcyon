@@ -1,6 +1,7 @@
 //! A free place for a hull that is put somewhere by a rule (teleport): the nearest spot to the wanted one where its box touches no
 //! other hull. Engine-added (the original's teleport does no such test, docs/re/collision.md "Teleport and overlap").
 use super::tree::{self, Box3};
+use bevy::math::ops;
 use bevy::prelude::*;
 
 /// Clearance kept between two hulls placed by a teleport, in units.
@@ -36,7 +37,7 @@ pub fn free_spot(bounds: [Vec3; 2], rotation: Quat, wanted: Vec3, others: &[Box3
         let best = (0..n)
             .map(|k| {
                 let a = std::f32::consts::TAU * k as f32 / n as f32;
-                wanted + Vec3::new(a.cos(), 0.0, a.sin()) * r
+                wanted + Vec3::new(ops::cos(a), 0.0, ops::sin(a)) * r
             })
             .find(|p| !touches(&at(*p), others));
         if let Some(p) = best {

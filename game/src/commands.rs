@@ -21,7 +21,7 @@
 //!
 //! Routed so far: engine orders, target picks, move, course and cancel orders, the right-click menu's Stop, Hold, Cloak, Dock,
 //! Tow, Board and Grapple, Backspace's dock and grapple cancels, the Fleet Commands (formations, attack, cease fire), P,
-//! panic fire and indirect (lob) shots. The other orders still change the battle directly and are not in a recording yet
+//! panic fire, indirect (lob) shots, a gun-bank click's single volley and auto fire. The other orders still change the battle directly and are not in a recording yet
 //! (later PRs, one group each). PROVISIONAL: the file format (version 2; version 1, without the skirmish setup, still reads).
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -30,10 +30,16 @@ use std::time::Duration;
 
 use crate::{BATTLE_TICK, EngineOrder, Ship};
 
-/// Version of the command-log format. Bump on any change a reader of the old format would misread.
-pub const FORMAT: u32 = 2;
-/// The oldest format this game still reads.
-const OLDEST_FORMAT: u32 = 1;
+pub mod desync;
+pub mod lockstep;
+pub mod net;
+
+/// Version of the command-log format. Bump on any change a reader of the old format would misread. 3: state hashes (`sync` lines,
+/// `desync`). 4: the simulation's maths is portable (`bevy::math::ops` with Bevy's `libm`, #369 phase 0), so a battle recorded before
+/// it plays out a little differently (last-bit rounding) and its state hashes no longer match.
+pub const FORMAT: u32 = 4;
+/// The oldest format this game still reads: older recordings were made with the platform's maths library (format 4).
+const OLDEST_FORMAT: u32 = 4;
 
 /// The player who gave an order: a lobby slot. Single-player has one, 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -92,6 +98,16 @@ impl Players {
     pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
         self.list.values().any(|p| p.human && &p.owner == owner)
     }
+    /// A match: more than one human player (#369 phase 3). PROVISIONAL: until phase 4 has a network flag this is the only kind of match
+    /// (there is no hot seat), so it is also what "networked" means for the difficulty factor.
+    pub fn is_match(&self) -> bool {
+        self.list.values().filter(|p| p.human).count() > 1
+    }
+}
+
+/// Run condition: the battle is a match (`Players::is_match`).
+pub fn in_match(players: Option<Res<Players>>) -> bool {
+    players.is_some_and(|p| p.is_match())
 }
 
 /// `--as-player N`: the lobby slot this machine plays (#369 decision 4; a developer and test flag until phase 4).
@@ -184,6 +200,12 @@ pub enum Kind {
     /// The command ship's indirect shot: `Some((bank, point))` is the ground point a click gave the armed bank; `None` drops a shot
     /// not fired yet (a click on a gun-bank icon). Which bank is armed is the player's own input state, not an order.
     Lob { ship: Entity, shot: Option<(usize, Vec3)> },
+    /// A click on a direct-fire bank's icon: that bank of the command ship fires once at its target (`combat::ManualFire::bank`).
+    FireBank { ship: Entity, bank: usize },
+    /// Not retail: the command ship's auto fire on or off (`combat::ManualFire::auto`; off by default).
+    AutoFire { ship: Entity, on: bool },
+    /// A press on player `with`'s alliance icon in the player list (`alliance::apply_alliance`): offer, withdraw, accept or break.
+    Alliance { with: PlayerId },
 }
 
 impl Kind {
@@ -206,8 +228,10 @@ impl Kind {
             | Kind::DropGrapple { ship }
             | Kind::Promote { ship }
             | Kind::PanicFire { ship }
-            | Kind::Lob { ship, .. } => Some(ship),
-            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire => None,
+            | Kind::Lob { ship, .. }
+            | Kind::FireBank { ship, .. }
+            | Kind::AutoFire { ship, .. } => Some(ship),
+            Kind::Formation { .. } | Kind::FleetAttack | Kind::CeaseFire | Kind::Alliance { .. } => None,
         }
     }
 }
@@ -253,15 +277,40 @@ pub struct Clock {
     frame: u32,
     tick: u32,
     frame_ticks: u32,
+    /// Passes of the fixed loop this frame that did not run a tick: it waited for another player's turn (`lockstep::gate`).
+    skipped: u32,
 }
 
-/// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change); a command
-/// whose ship is gone does nothing.
+/// Farthest a point in an order may be from the world's origin, per coordinate (#369 section 7). PROVISIONAL: far past any map (battle
+/// reports' farthest position is about 1400); squaring a much larger number overflows to infinity, which the movement maths turns into
+/// NaN.
+pub const MAX_COORD: f32 = 100_000.0;
+
+impl Kind {
+    /// The points the order names: a move's target, a course's points, a target's aim spot, a lob's ground point.
+    fn points(&self) -> Vec<Vec3> {
+        match self {
+            Kind::Move { to, .. } => vec![*to],
+            Kind::Course { points, .. } => points.clone(),
+            Kind::Target { spot, .. } => spot.iter().copied().collect(),
+            Kind::Lob { shot, .. } => shot.iter().map(|(_, at)| *at).collect(),
+            _ => vec![],
+        }
+    }
+}
+
+/// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change), plus the
+/// checks every machine makes the same way for every order, its own, a peer's or a replay's (#369 section 7): the sender owns the ship,
+/// and every point is finite and within `MAX_COORD`. A command whose ship is gone does nothing.
 pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
     if let Some(ship) = kind.ship()
         && !may_order(world, player, ship)
     {
         debug!("command dropped: player {} does not own {ship}: {kind:?}", player.0);
+        return;
+    }
+    if kind.points().iter().any(|p| !p.is_finite() || p.abs().max_element() > MAX_COORD) {
+        warn!("command dropped: player {} named a point beyond {MAX_COORD} units: {kind:?}", player.0);
         return;
     }
     match *kind {
@@ -281,6 +330,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         Kind::Promote { ship } => {
             crate::ship::promote(world, player, ship, false);
         }
+        Kind::Alliance { with } => crate::alliance::apply_alliance(world, player, with),
         Kind::PanicFire { ship } => {
             if direct(world, ship, player)
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
@@ -293,6 +343,20 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
             {
                 f.shot = shot;
+            }
+        }
+        Kind::FireBank { ship, bank } => {
+            if direct(world, ship, player)
+                && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
+            {
+                f.bank = Some(bank);
+            }
+        }
+        Kind::AutoFire { ship, on } => {
+            if direct(world, ship, player)
+                && let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship)
+            {
+                f.auto = on;
             }
         }
         Kind::Engine { ship, engine } => {
@@ -313,6 +377,9 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 }
                 if let Some(mut f) = world.get_mut::<crate::combat::ManualFire>(ship) {
                     f.panic = false;
+                    // The click is the shot (as in the original): the ready direct-fire banks fire once at the clicked spot. With auto
+                    // fire on (an engine extension) the guns also keep following the target.
+                    f.volley = target.is_some() && !f.auto;
                 }
             } else if let Some(target) = target
                 && attackable(world, ship, target)
@@ -534,11 +601,15 @@ fn frame_start(world: &mut World) {
         *clock = Clock { active: true, battle: clock.battle, ..default() };
     }
     clock.frame_ticks = 0;
+    clock.skipped = 0;
     let (frame, first) = (clock.frame, clock.battle == 0);
+    if starts {
+        lockstep::reset(world);
+    }
     if starts && first {
         write_header(world);
     }
-    let Some(replay) = world.get_resource::<Replay>().filter(|r| first && !r.finished) else { return };
+    let Some(replay) = world.get_resource::<Replay>().filter(|r| first && !r.finished && !r.lockstep) else { return };
     if let Some(&(advance, ticks)) = replay.frames.get(frame as usize) {
         // Exactly `ticks` ticks run this frame: with the overstep at max(0, ticks x tick - advance), the loop fits floor(max(ticks x
         // tick, advance) / tick) of them, and the recording's advance never held a further whole tick (its overstep was below one).
@@ -557,13 +628,12 @@ pub fn apply_tick(world: &mut World) {
     };
     let sent = std::mem::take(&mut world.resource_mut::<Outbox>().0);
     if live {
-        let mut todo = match replayed(world, At::Tick(tick)) {
-            Some(mut todo) => {
-                todo.extend(live_in_replay(world, sent));
-                todo
-            }
-            None => sent,
-        };
+        // The recording's orders for this tick (a replay), then this machine's: in a match they wait for their tick and join the
+        // other players' turns (`lockstep`).
+        let replay = replayed(world, At::Tick(tick));
+        let own = if replay.is_some() { live_in_replay(world, sent) } else { sent };
+        let mut todo = replay.unwrap_or_default();
+        todo.extend(lockstep::exchange(world, tick, own));
         // Every machine applies a tick's commands in one order: by player, then in the order that player sent them (#369 section 3).
         todo.sort_by_key(|c| c.player);
         for c in todo {
@@ -603,7 +673,10 @@ fn apply_paused(world: &mut World) {
             }
             todo
         }
-        None if world.resource::<Time<Virtual>>().is_paused() => std::mem::take(&mut world.resource_mut::<Outbox>().0),
+        // In a match no frame is paused (the loading screen's pause aside): an order waits for the next tick (#369 phase 3 F).
+        None if world.resource::<Time<Virtual>>().is_paused() && !world.get_resource::<Players>().is_some_and(Players::is_match) => {
+            std::mem::take(&mut world.resource_mut::<Outbox>().0)
+        }
         None => return,
     };
     for c in todo {
@@ -752,6 +825,18 @@ pub enum Saved {
         ship: NetId,
         shot: Option<(usize, [f32; 3])>,
     },
+    FireBank {
+        ship: NetId,
+        bank: usize,
+    },
+    AutoFire {
+        ship: NetId,
+        on: bool,
+    },
+    /// The other player, by lobby slot.
+    Alliance {
+        with: PlayerId,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -833,6 +918,11 @@ enum Line {
         at: At,
         what: String,
     },
+    /// The battle state's hash at the end of this tick (`desync`).
+    Sync {
+        tick: u32,
+        hash: u64,
+    },
 }
 
 fn game_axes(v: Vec3) -> [f32; 3] {
@@ -874,6 +964,9 @@ impl Saved {
             Kind::Promote { ship } => Saved::Promote { ship: id(ship)? },
             Kind::PanicFire { ship } => Saved::PanicFire { ship: id(ship)? },
             Kind::Lob { ship, shot } => Saved::Lob { ship: id(ship)?, shot: shot.map(|(bank, at)| (bank, game_axes(at))) },
+            Kind::FireBank { ship, bank } => Saved::FireBank { ship: id(ship)?, bank },
+            Kind::AutoFire { ship, on } => Saved::AutoFire { ship: id(ship)?, on },
+            Kind::Alliance { with } => Saved::Alliance { with },
         })
     }
     /// The command for this world; None when an object it names is gone.
@@ -906,6 +999,9 @@ impl Saved {
             Saved::Promote { ship } => Kind::Promote { ship: ship.find(world)? },
             Saved::PanicFire { ship } => Kind::PanicFire { ship: ship.find(world)? },
             Saved::Lob { ship, shot } => Kind::Lob { ship: ship.find(world)?, shot: shot.map(|(bank, at)| (bank, bevy_axes(at))) },
+            Saved::FireBank { ship, bank } => Kind::FireBank { ship: ship.find(world)?, bank },
+            Saved::AutoFire { ship, on } => Kind::AutoFire { ship: ship.find(world)?, on },
+            Saved::Alliance { with } => Kind::Alliance { with },
         })
     }
 }
@@ -938,7 +1034,7 @@ pub fn scenario_args(args: &[String]) -> Vec<String> {
     out
 }
 
-fn mod_names() -> Vec<String> {
+pub(crate) fn mod_names() -> Vec<String> {
     crate::modding::active().iter().filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
 }
 
@@ -1031,7 +1127,8 @@ fn record_frame(clock: Res<Clock>, vtime: Res<Time<Virtual>>, rec: Option<ResMut
     }
     let over = clock.battle != 0;
     if clock.active && !over {
-        rec.frame(vtime.delta(), clock.frame_ticks);
+        // The game time of passes that waited for a turn is dropped, so the frame's advance holds only the ticks it ran.
+        rec.frame(vtime.delta().saturating_sub(BATTLE_TICK * clock.skipped), clock.frame_ticks);
     }
     if over || exit.read().next().is_some() {
         rec.flush();
@@ -1045,7 +1142,7 @@ fn replayed(world: &mut World, at: At) -> Option<Vec<PlayerCommand>> {
     if world.resource::<Clock>().battle != 0 {
         return None;
     }
-    let replay = world.get_resource::<Replay>().filter(|r| !r.finished)?;
+    let replay = world.get_resource::<Replay>().filter(|r| !r.finished && !r.lockstep)?;
     let saved: Vec<(PlayerId, Saved)> = replay.commands.iter().filter(|(a, p, _)| *a == at && Some(*p) != replay.live).map(|(_, p, s)| (*p, s.clone())).collect();
     Some(
         saved
@@ -1071,6 +1168,11 @@ pub struct Replay {
     finished: bool,
     /// `--as-player N`: this player's orders come live, as in a match, and the log's are left out; the other players' come from the log.
     live: Option<PlayerId>,
+    /// `--lockstep`: the log's orders come as lock-step turns (`lockstep::FilePeer`), on this machine's own clock.
+    lockstep: bool,
+    /// The recording's state hashes by tick (`desync`), and the file it came from.
+    syncs: std::collections::BTreeMap<u32, u64>,
+    source: Option<String>,
 }
 
 impl Replay {
@@ -1088,7 +1190,7 @@ impl Replay {
         if !(OLDEST_FORMAT..=FORMAT).contains(&header.format) {
             return Err(format!("format {} (this game reads {OLDEST_FORMAT} to {FORMAT})", header.format));
         }
-        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None };
+        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None, lockstep: false, syncs: default(), source: None };
         let mut unrecorded = 0;
         for (i, l) in lines {
             let l = l.map_err(|e| e.to_string())?;
@@ -1109,6 +1211,9 @@ impl Replay {
                 }
                 Line::Command { at, player, order } => replay.commands.push((at, player, order)),
                 Line::Unrecorded { .. } => unrecorded += 1,
+                Line::Sync { tick, hash } => {
+                    replay.syncs.insert(tick, hash);
+                }
             }
         }
         Ok((header, replay, unrecorded))
@@ -1183,7 +1288,12 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Clock>()
         .init_resource::<Players>()
         .add_systems(RunFixedMainLoop, frame_start.in_set(bevy::app::RunFixedMainLoopSystems::BeforeFixedMainLoop))
+        .init_resource::<lockstep::Gate>()
+        .add_systems(FixedFirst, lockstep::gate)
+        .add_systems(RunFixedMainLoop, lockstep::hold_messages.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop))
         .add_systems(FixedUpdate, apply_tick.in_set(crate::BattleSet::Tick).after(crate::tick_start))
+        .add_systems(FixedUpdate, (desync::check, desync::peers).chain().in_set(crate::BattleSet::Outcome).after(crate::battle::Step::Report))
+        .add_systems(Last, lockstep::leave_on_exit)
         .add_systems(PostUpdate, apply_paused)
         .add_systems(Last, record_frame);
     let args = crate::cli::args();
@@ -1212,17 +1322,41 @@ pub fn plugin(app: &mut App) {
         }
         let mut replay = replay;
         replay.live = as_player();
+        replay.source = Some(path.clone());
         info!("--replay {path}: {} frames, {} commands{}", replay.frames.len(), replay.commands.len(), replay.live.map_or(String::new(), |p| format!("; player {} live", p.0)));
-        app.insert_resource(replay).add_systems(Last, replay_clock);
+        match crate::cli::value("--lockstep").map(|v| v.trim().parse::<u32>()) {
+            Some(Ok(burst)) => {
+                // Every player the log has orders for, but the live one, sends its turns from the file.
+                let mut remote: Vec<PlayerId> = replay.commands.iter().map(|c| c.1).filter(|p| Some(*p) != replay.live).collect();
+                remote.sort();
+                remote.dedup();
+                let recorded = std::mem::take(&mut replay.commands).into_iter().filter_map(|(at, p, s)| match at {
+                    At::Tick(t) => Some((t, p, s)),
+                    At::Frame(_) => None,
+                });
+                info!("--lockstep {burst}: players {:?} send their turns from the log, late", remote.iter().map(|p| p.0).collect::<Vec<_>>());
+                app.insert_resource(lockstep::Turns::new(lockstep::FilePeer::new(recorded, remote.clone(), burst), remote));
+                replay.lockstep = true;
+                app.insert_resource(replay);
+            }
+            Some(Err(e)) => {
+                eprintln!("error: --lockstep: {e}");
+                crate::exit::quit(2);
+            }
+            None => {
+                app.insert_resource(replay).add_systems(Last, replay_clock);
+            }
+        }
     }
     if let Ok(path) = std::env::var("PROCYON_COMMANDS") {
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("PROCYON_COMMANDS: cannot write {path}: {e}"));
         app.insert_resource(Recorder { out: std::io::BufWriter::new(file), pending: Some((seed, args.to_vec())), frames: vec![], warned: false });
     }
+    net::plugin(app);
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Stop and cancel end a captain's target (the original's cancel clears the ship's slot). PROVISIONAL: a command ship keeps its
 /// attack click, as before the slot; whether the original's cancel clears a human command ship's target is not read.

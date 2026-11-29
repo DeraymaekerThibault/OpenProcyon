@@ -14,6 +14,7 @@
 //! Only reads `blackhole::BlackHole`, `blackhole::Pull` and `blackhole::Swallowed`; nothing here changes what the hole does.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::math::ops;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
@@ -81,12 +82,12 @@ fn funnel_mesh(radius: f32, depth: f32, throat: f32) -> Mesh {
     let height = |share: f32| -depth * radius * funnel_drop(share, throat);
     let (mut pos, mut nor, mut uv, mut idx) = (vec![], vec![], vec![], Vec::<u32>::new());
     for i in 0..RINGS {
-        let share = throat.powf(i as f32 / (RINGS - 1) as f32);
+        let share = ops::powf(throat, i as f32 / (RINGS - 1) as f32);
         let e = share * 0.01;
         let slope = (height(share + e) - height(share - e)) / (2.0 * e * radius);
         for j in 0..=SEGS {
             let a = j as f32 / SEGS as f32 * std::f32::consts::TAU;
-            let (sin, cos) = a.sin_cos();
+            let (sin, cos) = ops::sin_cos(a);
             pos.push([radius * share * cos, height(share), radius * share * sin]);
             nor.push(Vec3::new(-slope * cos, 1.0, -slope * sin).normalize().to_array());
             uv.push([j as f32 / SEGS as f32, i as f32 / (RINGS - 1) as f32]);

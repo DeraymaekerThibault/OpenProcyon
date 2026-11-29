@@ -67,6 +67,50 @@ fn a_star_blast_strikes_every_section_once_as_its_ring_passes_and_spares_nobody(
     }
 }
 
+/// #369 section 3: a blast that strikes two ships rolls their damage in creation order, whatever order the query yields them in. Two
+/// Cutters on either side of a star blast, spawned once in creation order and once the other way round (so the query meets them in the
+/// other order): each ship loses the same hit points both times. Before, the rolls went in query order, which any component added or
+/// removed by a frame system could change, and a replay could come out a point different from its recording.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_blast_rolls_its_damage_in_creation_order_not_query_order() {
+    let run = |reversed: bool| {
+        let lib = crate::testutil::lib();
+        let class = lib.index("Ship_Navy_Cutter");
+        let bullet = "Bullet_StarMortar";
+        let Payload::Blast { radius, .. } = lib.bullets[bullet].payload else { panic!("star mortar is a blast") };
+        let mut app = App::new();
+        app.insert_resource(lib)
+            .insert_resource(SimRng::new(5))
+            .init_resource::<crate::scenario::Difficulty>()
+            .init_resource::<Time>()
+            .init_resource::<FxLib>()
+            .add_message::<Hit>()
+            .add_message::<super::Splashed>()
+            .add_message::<Destroyed>()
+            .add_message::<Sfx>()
+            .add_systems(Update, blasts);
+        let ship = |n: u32, x: f32| (Transform::from_xyz(x, 0.0, 0.0), Ship { heading: 0.0, ..Ship::new(class, Side::Enemy) }, crate::scenario::SpawnIndex(n));
+        let order = if reversed { [(1, 15.0), (0, -15.0)] } else { [(0, -15.0), (1, 15.0)] };
+        let mut ids = [Entity::PLACEHOLDER; 2];
+        for (n, x) in order {
+            let hp = Health::new(&app.world().resource::<Library>().classes[class]);
+            ids[n as usize] = app.world_mut().spawn((ship(n, x), hp)).id();
+        }
+        let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some((Side::Enemy, false)), radius, duration: 3.0, age: 0.0 };
+        app.world_mut().spawn((blast, Transform::default()));
+        for _ in 0..100 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 30.0));
+            app.update();
+        }
+        let fresh = Health::new(&app.world().resource::<Library>().classes[class]).sections;
+        (fresh, ids.map(|e| app.world().get::<Health>(e).unwrap().sections.clone()))
+    };
+    let ((fresh, forward), (_, backward)) = (run(false), run(true));
+    assert!(forward.iter().all(|s| *s != fresh), "both ships were struck");
+    assert_eq!(forward, backward, "each ship's damage does not depend on the query order");
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn storm_wind_uses_weather_damage_and_respects_mission_protection() {

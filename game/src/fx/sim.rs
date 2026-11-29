@@ -2,6 +2,7 @@
 //! meshes. Nothing here draws a particle (see `draw.rs`).
 
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::ops;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -162,7 +163,7 @@ fn spawn_particle(p: &Prim, t: f32, gt: &GlobalTransform, rng: &mut FxRng, vel_s
         let az = rng.f() * std::f32::consts::TAU;
         let o1 = dir.any_orthonormal_vector();
         let o2 = dir.cross(o1);
-        let d = dir * a.cos() + (o1 * az.cos() + o2 * az.sin()) * a.sin();
+        let d = dir * ops::cos(a) + (o1 * ops::cos(az) + o2 * ops::sin(az)) * ops::sin(a);
         d * jitter(len.at(t, 0.0), err.at(t, 0.0), rng)
     };
     let (mut pos, mut vel) = (Vec3::ZERO, Vec3::ZERO);

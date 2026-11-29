@@ -20,10 +20,13 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 28] = [
+pub const FLAGS: [Flag; 31] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
+    flag("--lockstep", true, false, false),
+    flag("--host", true, false, false),
+    flag("--join", true, false, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
     flag("--shot-frame", true, false, false),
@@ -58,7 +61,7 @@ pub fn flag_named(arg: &str) -> Option<&'static Flag> {
 
 /// The environment variables the game reads, with what they do (a test checks each is still read somewhere in the sources).
 /// Reads stay where they are used; this is the one list.
-pub const ENV_VARS: [(&str, &str); 15] = [
+pub const ENV_VARS: [(&str, &str); 16] = [
     ("PROCYON_ASSETS", "folder of the imported assets (default: the checkout's assets/, else the per-user folder)"),
     ("PROCYON_OVERLAY", "where this launch builds its overlay of assets, content and mods"),
     ("PROCYON_FIXED_STEP", "1 or 0: one 33 ms tick per frame (also --fixed-step); 0 switches it off even for --shot"),
@@ -69,6 +72,7 @@ pub const ENV_VARS: [(&str, &str); 15] = [
     ("PROCYON_CONSOLE", "open the developer console in a release build (also --console)"),
     ("PROCYON_RULE_TRACE", "1: log why rules have not fired (also --rule-trace)"),
     ("PROCYON_TRACE", "<file.csv>: log every ship and shell once per simulation step"),
+    ("PROCYON_SYNC_DUMP", "<file.csv>: every value the desync hash covers, bit for bit, at each hash tick (diff two machines)"),
     ("PROCYON_REPORT", "<game seconds>: watch a skirmish and log one summary line when a side is gone or the time is up"),
     ("PROCYON_END_SHOT", "<png>: a screenshot 3 s after the mission ends, then quit"),
     ("PROCYON_NIS_SHOT", "<png>: a screenshot 4 s into a cutscene, then quit"),
@@ -76,10 +80,16 @@ pub const ENV_VARS: [(&str, &str); 15] = [
     ("PROCYON_AUTOKILL", "autopilot: sink the pirate once the player is close"),
 ];
 
+static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 /// The process's arguments, read once. The readers of single flags below use it instead of scanning `std::env::args()` each.
 pub fn args() -> &'static [String] {
-    static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     ARGS.get_or_init(|| std::env::args().collect())
+}
+/// Sets the process's arguments before anything has read them: a joining machine adds the host's `--lobby` and `--seed`
+/// (`commands::net::fetch_setup`). False if they were read already.
+pub fn set_args(args: Vec<String>) -> bool {
+    ARGS.set(args).is_ok()
 }
 /// The argument after the first `flag`, if any (the lookup `--seed N`, `--look x,y`, `--lobby spec` use).
 pub fn value_of(args: &[String], flag: &str) -> Option<String> {
@@ -131,6 +141,9 @@ Developer and smoke-test flags (docs/development.md):
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
   --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
+  --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
+  --host <port>               host a network match on that port (every machine: the same --lobby, its own --as-player)
+  --join <addr:port>          join the network match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
   --autolaunch                with --menu lobby: fill the human fleet and launch

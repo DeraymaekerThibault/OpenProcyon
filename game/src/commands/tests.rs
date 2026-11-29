@@ -6,7 +6,7 @@ use bevy::time::TimeUpdateStrategy;
 
 /// The production battle clock with the command path, in a battle that is still loading until `loaded` (as `loading::wait` lifts it:
 /// in a frame's `Update`, so the frame's `Last` already sees it gone).
-fn battle() -> App {
+pub(crate) fn battle() -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_plugins((crate::battle_schedule, plugin))
@@ -25,27 +25,27 @@ fn battle() -> App {
 #[derive(Resource, Default)]
 struct Lift(bool);
 
-fn loaded(app: &mut App) {
+pub(crate) fn loaded(app: &mut App) {
     app.world_mut().resource_mut::<Lift>().0 = true;
     app.update();
 }
 
 /// One frame of `ms` real time (a replay's clock overrides it).
-fn frame(app: &mut App, ms: u64) {
+pub(crate) fn frame(app: &mut App, ms: u64) {
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(ms)));
     app.update();
 }
 
-fn send(app: &mut App, kind: Kind) {
+pub(crate) fn send(app: &mut App, kind: Kind) {
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind });
 }
 
-fn order(app: &App, e: Entity) -> EngineOrder {
+pub(crate) fn order(app: &App, e: Entity) -> EngineOrder {
     app.world().get::<Ship>(e).unwrap().order
 }
 
 /// The player's command ship (index 0 of the local fleet) and a fleet captain beside it, numbered as at battle start.
-fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
+pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
     let w = app.world_mut();
     let me = w.spawn((Ship::new(0, Side::Player), SpawnIndex(0), Commander(PlayerId(0)))).id();
     let captain = w.spawn((Ship::new(0, Side::Player), crate::ship::FleetPilot::default(), SpawnIndex(1))).id();
@@ -55,6 +55,31 @@ fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
     w.insert_resource(fleets);
     w.init_resource::<crate::combat::ArmedBank>();
     (me, captain, enemy)
+}
+
+/// A players table with two humans: a match (#369 phase 3).
+pub(crate) fn a_match() -> Players {
+    let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+    Players { list: [(PlayerId(0), human("Player", Side::Player)), (PlayerId(1), human("Enemy", Side::Enemy))].into(), local: PlayerId(0) }
+}
+
+/// #369 phase 3 F: in a match no frame is paused, and an order sent while the clock stands still (the loading screen's pause) waits for
+/// the next tick instead of landing at the end of its frame, so every machine applies it at the same tick.
+#[test]
+fn in_a_match_an_order_always_waits_for_a_tick() {
+    let mut app = battle();
+    let (me, ..) = fleet(&mut app);
+    app.insert_resource(a_match());
+    loaded(&mut app);
+    app.world_mut().resource_mut::<Time<Virtual>>().pause();
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    frame(&mut app, 100);
+    assert_eq!(order(&app, me), EngineOrder::Stop, "no tick ran: the order waits");
+    app.world_mut().resource_mut::<Time<Virtual>>().unpause();
+    for _ in 0..=lockstep::INPUT_DELAY {
+        frame(&mut app, 33);
+    }
+    assert_eq!(order(&app, me), EngineOrder::Full, "a tick applies it (`INPUT_DELAY` after the first that ran)");
 }
 
 #[test]
@@ -93,6 +118,26 @@ fn a_target_is_the_players_own_on_the_command_ship_and_an_attack_order_on_a_capt
     frame(&mut app, 40);
     assert_eq!(ordered(&app, me), None, "C clears the command ship's target");
     assert_eq!(ordered(&app, captain).map(|o| o.0), Some(enemy), "a captain keeps its attack order");
+}
+
+/// A click on an enemy is the shot (#703, as in the original): it orders the target and spot, and asks the ready direct-fire banks
+/// for one volley at that spot; with auto fire on (not retail) it is only the target, and clearing the target asks for nothing.
+#[test]
+fn a_click_on_an_enemy_asks_for_one_volley_at_the_clicked_spot_unless_auto_fire_is_on() {
+    let mut app = battle();
+    let (me, _, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    send(&mut app, Kind::AutoFire { ship: me, on: true });
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(Vec3::X) });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley, "auto fire on: the guns follow the target on their own");
+    send(&mut app, Kind::AutoFire { ship: me, on: false });
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(Vec3::Y) });
+    frame(&mut app, 40);
+    assert_eq!((manual_fire(&app, me).volley, ordered(&app, me)), (true, Some((enemy, Some(Vec3::Y)))), "the click: target, spot and a volley");
+    send(&mut app, Kind::Target { ship: me, target: None, spot: None });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley, "C clears the target and the request");
 }
 
 /// A click on water: the command ship sails there (Shift appends, a stopped ship goes to light-green Full), a captain is ordered
@@ -273,6 +318,15 @@ fn panic_fire_and_lob_shots_are_the_command_ships() {
     send(&mut app, Kind::Lob { ship: me, shot: None });
     frame(&mut app, 40);
     assert_eq!(manual_fire(&app, me).shot, None, "a gun-bank click drops a shot not fired yet");
+    send(&mut app, Kind::AutoFire { ship: captain, on: true });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).auto, "a captain's order does not touch the command ship, and auto fire starts off");
+    send(&mut app, Kind::AutoFire { ship: me, on: true });
+    frame(&mut app, 40);
+    assert!(manual_fire(&app, me).auto, "auto fire on");
+    send(&mut app, Kind::AutoFire { ship: me, on: false });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).auto, "and off again");
 }
 
 /// Everything a player can click has an id: ships, armed bases and rocks by creation number, space animals too, and map scenery
@@ -354,7 +408,7 @@ fn the_command_ship_is_the_commanders_and_only_its_players_orders_are_direct() {
 /// A replay gives each command back to the player who gave it.
 #[test]
 fn a_replay_keeps_the_player_of_each_command() {
-    let header = r#"{"format":2,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
     let line = |p: u8| format!(r#"{{"command":{{"at":{{"tick":0}},"player":{p},"order":{{"cease_fire":null}}}}}}"#);
     let text = format!("{header}\n{}\n{}\n", line(0), line(3));
     let (_, replay, _) = Replay::read(text.as_bytes()).unwrap();
@@ -371,7 +425,7 @@ fn a_replay_keeps_the_player_of_each_command() {
 /// other players' come from the log, and a live order of theirs is dropped.
 #[test]
 fn a_replay_as_one_player_takes_that_players_orders_live_and_the_others_from_the_log() {
-    let header = r#"{"format":2,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
     let line = |p: u8| format!(r#"{{"command":{{"at":{{"tick":0}},"player":{p},"order":{{"cease_fire":null}}}}}}"#);
     let text = format!(
         "{header}
@@ -424,6 +478,9 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::PanicFire { ship: me },
         Kind::Lob { ship: me, shot: Some((3, Vec3::new(5.0, 0.0, -7.0))) },
         Kind::Lob { ship: me, shot: None },
+        Kind::FireBank { ship: me, bank: 4 },
+        Kind::AutoFire { ship: me, on: false },
+        Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {
         let saved = Saved::save(app.world(), &kind).unwrap();
@@ -440,7 +497,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
 
 #[test]
 fn a_recording_reads_back_with_its_frames_unpacked() {
-    let header = r#"{"format":1,"version":"0.0.0","seed":5,"args":["--map","red_rover"],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":["--map","red_rover"],"mods":[]}"#;
     let text = format!(
         "{header}\n{}\n{}\n{}\n",
         r#"{"frames":[[0,0],[16000000,0,3],[33000000,1]]}"#,
@@ -452,8 +509,8 @@ fn a_recording_reads_back_with_its_frames_unpacked() {
     let ms = |m: u64| Duration::from_millis(m);
     assert_eq!(replay.frames, vec![(ms(0), 0), (ms(16), 0), (ms(16), 0), (ms(16), 0), (ms(33), 1)]);
     assert_eq!(replay.commands, vec![(At::Frame(2), PlayerId(0), Saved::Engine { ship: NetId { kind: NetKind::Ship, index: 0 }, engine: SavedEngine::Slower })]);
-    assert!(Replay::read(header.replace("\"format\":1", "\"format\":3").as_bytes()).is_err(), "a newer format is refused");
-    assert!(Replay::read(header.replace("\"format\":1", "\"format\":0").as_bytes()).is_err());
+    assert!(Replay::read(header.replace("\"format\":4", &format!("\"format\":{}", FORMAT + 1)).as_bytes()).is_err(), "a newer format is refused");
+    assert!(Replay::read(header.replace("\"format\":4", "\"format\":3").as_bytes()).is_err(), "a recording made with the platform maths (format 3) is refused");
 }
 
 #[test]
@@ -477,7 +534,7 @@ fn a_lobby_battle_keeps_its_setup_and_replays_without_arguments() {
     let setup = crate::menu::SkirmishSetup::parse(r#"{"map":"m","points":300,"limit":5,"slots":[{"kind":"human","race":"navy","team":0,"flag":0}]}"#).unwrap();
     let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let header = Header::new(0, &a(&["game", "--lobby", "map=m;slots=human,computer", "--speed", "4"]), Some(setup.clone()), None);
-    assert_eq!((header.format, header.args.as_slice(), header.from_menu), (2, [].as_slice(), false));
+    assert_eq!((header.format, header.args.as_slice(), header.from_menu), (FORMAT, [].as_slice(), false));
     assert_eq!(mismatch(&header, &a(&["game", "--replay", "f"]), 0, &mod_names()), None);
     assert!(mismatch(&header, &a(&["game", "--replay", "f", "--lobby", "map=m"]), 0, &mod_names()).unwrap().contains("leave out --lobby"));
     let menu = Header::new(0, &a(&["game"]), Some(setup.clone()), None);
@@ -504,7 +561,7 @@ fn a_recording_keeps_no_paths() {
 
 #[test]
 fn a_damaged_recording_cannot_ask_for_unbounded_frames() {
-    let header = r#"{"format":1,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
+    let header = r#"{"format":4,"version":"0.0.0","seed":5,"args":[],"mods":[]}"#;
     let text = format!(
         "{header}
 {{\"frames\":[[16000000,0,18446744073709551615]]}}
@@ -552,7 +609,8 @@ fn orders_work_the_same_in_a_second_battle() {
 fn live_orders_work_again_after_the_end_of_a_replay() {
     let mut app = battle();
     let (me, ..) = fleet(&mut app);
-    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None }).add_systems(Last, replay_clock);
+    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None, lockstep: false, syncs: default(), source: None })
+        .add_systems(Last, replay_clock);
     loaded(&mut app);
     for _ in 0..4 {
         app.update();
@@ -780,20 +838,22 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     let push = |app: &mut App, player: u8, to: Vec3| {
         app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(player), kind: Kind::Move { ship: captain, to, append: false } })
     };
+    // Two humans: a match, where an order runs `INPUT_DELAY` ticks after the tick it was given for.
+    let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
     let destination = |app: &App| app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination;
     push(&mut app, 1, Vec3::Z);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), None, "another player's order to our ship is dropped");
     push(&mut app, 0, Vec3::X);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "the owner's goes through");
     // Boarded and taken: the ship is the captor's now.
     app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
     push(&mut app, 0, Vec3::NEG_X);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "after the capture the old owner's move is dropped");
     push(&mut app, 1, Vec3::Z);
-    frame(&mut app, 40);
+    through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::Z), "and the new owner's is applied");
 }
 
@@ -831,4 +891,29 @@ fn a_recording_keeps_its_difficulty_and_a_replay_plays_at_it() {
     assert_eq!(crate::scenario::Difficulty::of(&world).0, crate::menu::difficulty(), "no replay: the local option");
     world.insert_resource(RecordedLevel(if crate::menu::difficulty() == 0 { 2 } else { 0 }));
     assert_eq!(crate::scenario::Difficulty::of(&world).0, world.resource::<RecordedLevel>().0, "a replay: the recorded level");
+}
+
+/// An order naming a point beyond `MAX_COORD` is dropped whole, on every machine alike (#369 section 7): a far move, one far point in
+/// a course, a far aim spot or lobbed shot. A point inside the bound still applies.
+#[test]
+fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
+    let mut app = battle();
+    app.add_message::<crate::docking::DockMsg>();
+    let (me, _, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    let (near, far) = (Vec3::new(MAX_COORD, 0.0, -MAX_COORD), Vec3::new(0.0, 0.0, 3.0e38));
+    let waypoints = |app: &App| app.world().get::<Ship>(me).unwrap().waypoints.clone();
+    send(&mut app, Kind::Move { ship: me, to: far, append: false });
+    frame(&mut app, 40);
+    assert!(waypoints(&app).is_empty(), "a far move does nothing");
+    send(&mut app, Kind::Move { ship: me, to: near, append: false });
+    frame(&mut app, 40);
+    assert_eq!(waypoints(&app), vec![near], "a point on the bound applies");
+    send(&mut app, Kind::Course { ship: me, points: vec![Vec3::X, far, Vec3::Z], release: false });
+    frame(&mut app, 40);
+    assert_eq!(waypoints(&app), vec![near], "a course with one far point is dropped whole");
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(far) });
+    send(&mut app, Kind::Lob { ship: me, shot: Some((2, far)) });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley && manual_fire(&app, me).shot.is_none(), "nor a far aim spot or shot");
 }

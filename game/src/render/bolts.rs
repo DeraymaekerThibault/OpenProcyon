@@ -7,6 +7,8 @@
 //!
 //! Only reads `StormFlash`; nothing here changes what a storm does.
 
+use bevy::math::ops;
+use bevy::math::ops::FloatPow;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
@@ -188,7 +190,7 @@ impl Bolt {
         if !(0.0..1.0).contains(&x) {
             return 0.0;
         }
-        let stroke = (1.0 - x).powi(2) * (0.65 + 0.35 * (self.age * 90.0).sin().powi(2)) + 0.6 * (-((x - 0.33) / 0.05).powi(2)).exp();
+        let stroke = (1.0 - x).squared() * (0.65 + 0.35 * ops::sin(self.age * 90.0).squared()) + 0.6 * ops::exp(-((x - 0.33) / 0.05).squared());
         stroke * if self.hit { 1.0 } else { 0.7 }
     }
 }

@@ -3,6 +3,7 @@
 //! Cutter's by about 0.5), so every flag is hung on the nearest staff within `SNAP` units, at the points' heights (`snap`).
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
+use bevy::math::ops;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
@@ -251,7 +252,7 @@ fn cloth_shape(f: &Flag, flutter_share: f32) -> Vec<[f32; 3]> {
             let u = i as f32 / SEG as f32;
             // Streams toward the stern (+Z in the Bevy ship frame, bow is -Z), rippling sideways more toward the free end; with
             // less wind it streams less far, droops, and its waves are smaller.
-            let side = Vec3::X * (0.25 * len * u * (4.0 * t - 7.0 * u + f.phase).sin()) * (0.25 + 0.75 * w);
+            let side = Vec3::X * (0.25 * len * u * ops::sin(4.0 * t - 7.0 * u + f.phase)) * (0.25 + 0.75 * w);
             let drop = Vec3::NEG_Y * (0.08 * len * u * u + 0.7 * (1.0 - w) * len * u);
             let along = Vec3::Z * len * u * (0.3 + 0.7 * w);
             (0..=ROWS).map(move |j| {
@@ -265,8 +266,8 @@ fn cloth_shape(f: &Flag, flutter_share: f32) -> Vec<[f32; 3]> {
 /// Sideways ripple (a share of the flag length) at cloth point (u along, v across): quick waves running to the free end at an
 /// angle, so they also cross the flag's height, growing toward the free end, plus a slow belly that breathes in the middle.
 fn flutter(u: f32, v: f32, t: f32) -> f32 {
-    let ripple = 0.07 * (14.0 * u - 5.0 * v - 9.0 * t).sin() + 0.035 * (27.0 * u + 9.0 * v - 15.0 * t + 1.3).sin();
-    let belly = 0.05 * (std::f32::consts::PI * v).sin() * (2.3 * t).sin();
+    let ripple = 0.07 * ops::sin(14.0 * u - 5.0 * v - 9.0 * t) + 0.035 * ops::sin(27.0 * u + 9.0 * v - 15.0 * t + 1.3);
+    let belly = 0.05 * ops::sin(std::f32::consts::PI * v) * ops::sin(2.3 * t);
     u * (ripple * (0.3 + 0.7 * u) + belly)
 }
 
@@ -364,7 +365,7 @@ mod tests {
         let len = 1.6 * top.distance(bottom);
         let classic = |i: usize, j: usize| {
             let u = i as f32 / SEG as f32;
-            let side = Vec3::X * (0.25 * len * u * (4.0 * t - 7.0 * u + 0.5).sin());
+            let side = Vec3::X * (0.25 * len * u * ops::sin(4.0 * t - 7.0 * u + 0.5));
             top.lerp(bottom, j as f32 / ROWS as f32) + Vec3::Z * len * u + side + Vec3::NEG_Y * 0.08 * len * u * u
         };
         let full = cloth_shape(&flag(1.0), 0.0);

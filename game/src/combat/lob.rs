@@ -56,7 +56,6 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
                     base: false,
                     ricochet: m.ricochet,
                     mine_scan: Default::default(),
-                    lost_target: false,
                 },
                 Transient,
                 crate::Joining,
@@ -191,7 +190,9 @@ pub fn blasts(
             continue;
         };
         let by = b.shooter.unwrap_or(e);
-        for (se, stf, ship, mut hp, ms) in &mut ships {
+        // Every struck section rolls on the battle generator, so the blast walks ships, bases, rocks and shells in creation order
+        // (#369 section 3), not query order, which moves whenever any system adds or removes a component of one of them.
+        for (se, stf, ship, mut hp, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
             if hp.destroyed {
                 continue;
             }
@@ -212,7 +213,7 @@ pub fn blasts(
                 splashes.write(super::Splashed(se));
             }
         }
-        for (be, btf, ab, mut hp) in &mut bases {
+        for (be, btf, ab, mut hp) in crate::scenario::in_spawn_order(&spawn_order, bases.iter_mut(), |x| x.0) {
             if hp.destroyed {
                 continue;
             }
@@ -230,14 +231,14 @@ pub fn blasts(
                 hits.write(Hit { shooter: by, victim: be });
             }
         }
-        for (re, rtf, mut rock) in &mut rocks {
+        for (re, rtf, mut rock) in crate::scenario::in_spawn_order(&spawn_order, rocks.iter_mut(), |x| x.0) {
             let Some(f) = passed(rtf.translation).filter(|_| rock.hp > 0.0) else { continue };
             let [lo, hi, ..] = bd.damage["Stone"];
             if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, re) {
                 destroyed.write(d);
             }
         }
-        for (pe, mut shell, ptf) in &mut shells {
+        for (pe, mut shell, ptf) in crate::scenario::in_spawn_order(&spawn_order, shells.iter_mut(), |x| x.0) {
             if matches!(shell.payload, Payload::Blast { .. }) {
                 continue;
             }
