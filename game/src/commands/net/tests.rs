@@ -33,6 +33,8 @@ fn read_all(bytes: &[u8]) -> Vec<Result<Option<Msg>, String>> {
 fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
     let ship = NetId { kind: NetKind::Ship, index: 3 };
     let msgs = [
+        Msg::Ask { protocol: PROTOCOL },
+        Msg::Setup { lobby: json!({"map": "border_dispute", "slots": [{"kind": "human"}]}), seed: 7 },
         Msg::Hello(hello(1)),
         Msg::Start,
         Msg::Refuse { reasons: vec!["mods differ".into()] },
@@ -246,4 +248,54 @@ fn a_turn_for_another_player_ends_that_machines_link() {
     until(&mut [&mut h], "the drop", |p| p[0].gone.is_some());
     assert!(h.gone().unwrap().contains("out of turn"), "{:?}", h.gone());
     assert!(h.receive(0).is_empty(), "the forged turn is not taken in");
+}
+
+#[test]
+fn a_machine_that_asks_gets_the_hosts_setup_and_seed_once_its_battle_has_loaded_then_plays_on_the_same_connection() {
+    let (mut h, addr) = host(&[1]);
+    let mine = h.mine.take();
+    let setup = json!({"map": "border_dispute", "points": 1000});
+    let asker = std::thread::spawn(move || {
+        let stream = reach(&addr).unwrap();
+        let answer = ask(&stream);
+        (stream, answer)
+    });
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        h.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!asker.is_finished(), "no answer before the host's battle has loaded");
+    h.mine = mine;
+    h.setup = Some(setup.clone());
+    while !asker.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the setup");
+        h.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (stream, answer) = asker.join().unwrap();
+    assert_eq!(answer, Ok((setup, 1)), "the host's setup and seed");
+    let mut a = NetPeer::joined(stream);
+    a.mine = Some(hello(1));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+}
+
+#[test]
+fn a_machine_of_another_protocol_is_refused_when_it_asks() {
+    let (mut h, addr) = host(&[1]);
+    h.setup = Some(json!({}));
+    let asker = std::thread::spawn(move || {
+        let stream = reach(&addr).unwrap();
+        (&stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL + 1 })).unwrap();
+        read_message(&mut std::io::BufReader::new(&stream))
+    });
+    let start = Instant::now();
+    while !asker.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the refusal");
+        h.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let Ok(Some(Msg::Refuse { reasons })) = asker.join().unwrap() else { panic!("a refusal") };
+    assert!(reasons[0].contains("protocol"), "{reasons:?}");
+    assert_eq!(h.gone, None, "a refused machine does not end the match");
 }

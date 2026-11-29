@@ -80,10 +80,16 @@ pub const ENV_VARS: [(&str, &str); 16] = [
     ("PROCYON_AUTOKILL", "autopilot: sink the pirate once the player is close"),
 ];
 
+static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 /// The process's arguments, read once. The readers of single flags below use it instead of scanning `std::env::args()` each.
 pub fn args() -> &'static [String] {
-    static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     ARGS.get_or_init(|| std::env::args().collect())
+}
+/// Sets the process's arguments before anything has read them: a joining machine adds the host's `--lobby` and `--seed`
+/// (`commands::net::fetch_setup`). False if they were read already.
+pub fn set_args(args: Vec<String>) -> bool {
+    ARGS.set(args).is_ok()
 }
 /// The argument after the first `flag`, if any (the lookup `--seed N`, `--look x,y`, `--lobby spec` use).
 pub fn value_of(args: &[String], flag: &str) -> Option<String> {

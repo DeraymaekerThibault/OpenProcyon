@@ -80,8 +80,9 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    own: at the first difference it stops with exit code 3 (`desync at tick N`, which `battle_check` reports) and writes this
    machine's state at that tick as `<log>.desync-<N>.csv` in the trace layout, for `tracediff`. To find the first differing tick
    itself, replay twice with `PROCYON_TRACE` and compare the traces.
-   A network match (#369 phase 4, `commands/net.rs`): every machine starts with the same `--lobby` and its own `--as-player`, one with
-   `--host <port>`, the others with `--join <addr:port>`. The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
+   A network match (#369 phase 4, `commands/net.rs`): every machine starts with its own `--as-player`, the host with `--host <port>`
+   and the `--lobby`, the others with `--join <addr:port>`: before its window opens a joining machine asks the host for the lobby
+   setup and seed (`net::fetch_setup`) unless it was given its own `--lobby`. The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside
    `PROCYON_COMMANDS`) and stops with exit code 3. A machine that leaves ends the match (exit code 4 on the others); a refused

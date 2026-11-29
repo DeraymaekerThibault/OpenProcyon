@@ -83,8 +83,8 @@ def lobby(name, spec, seconds, expect):
 # player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
 # "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
 # so the tick keeps waiting for them; it must give the same report (#369 phase 3 G).
-# "network": a network match instead of one run (#369 phase 4): two processes on localhost, a host (`--host`, player 0) and a joining
-# machine (`--join`, player 1), on the same lobby setup, fixed-step with the seed 1 and `--script commands` on both (each machine gives
+# "network": a network match instead of one run (#369 phase 4): two processes on localhost, a host (`--host`, player 0, with the lobby
+# setup and the seed 1) and a joining machine (`--join`, player 1, which gets both from the host), fixed-step with `--script commands` on both (each machine gives
 # only its own player's orders). It fails on a desync (either machine), a refused or broken match, a hang (no report) or two reports
 # that differ. The battle's rules are not judged (the other scenarios do that); skipped with --twice and --replay.
 # PROVISIONAL.
@@ -474,22 +474,32 @@ def main():
         """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs."""
         port = free_port()
         base = [*deterministic(True)[0], "--script", "commands"]
+        # The joining machine starts without --lobby and --seed: it asks the host for them (#369 phase 4 C).
+        unseeded = [
+            a
+            for i, a in enumerate(base)
+            if a != "--seed" and base[i - 1 : i] != ["--seed"]
+        ]
         roles = [
-            ("host", ["--host", str(port), "--as-player", "0"]),
-            ("join", ["--join", f"127.0.0.1:{port}", "--as-player", "1"]),
+            ("host", game_args, [*base, "--host", str(port), "--as-player", "0"]),
+            (
+                "join",
+                replay_args(game_args),
+                [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "1"],
+            ),
         ]
         with ThreadPoolExecutor(2) as pool:
             futures = [
                 pool.submit(
                     play,
                     name,
-                    game_args,
+                    args,
                     seconds,
                     out / f"{name}.{role}.log",
-                    [*base, *extra],
+                    extra,
                     {},
                 )
-                for role, extra in roles
+                for role, args, extra in roles
             ]
             return [f.result() for f in futures]
 

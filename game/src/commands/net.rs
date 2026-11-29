@@ -1,5 +1,7 @@
-//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. No lobby screen yet: every machine is
-//! started with the same `--lobby` setup and its own `--as-player` (the human slot it plays).
+//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. No lobby screen yet: the host is
+//! started with `--lobby`, every machine with its own `--as-player` (the human slot it plays). A joining machine without `--lobby`
+//! asks the host for the setup before its window opens (`fetch_setup`: `ask`, answered by `setup`, the host's battle's
+//! `SkirmishSetup` and seed) and launches with them, on the same connection.
 //!
 //! Transport: `std::net` TCP, one stream per joining machine, star topology: the host relays every turn to the other machines, a
 //! joining machine talks only to the host, so only the host needs a reachable port. Each message is one line of JSON (`Msg`), at most
@@ -14,7 +16,8 @@
 //! message) ends the match for everyone (first version): the others run the ticks they already have the turns for, then stop.
 //!
 //! Only identifiers, orders, digests and hashes cross the wire, never game data (AGENTS.md hard rules 1 and 3). PROVISIONAL: the
-//! message layout (protocol 1), the line cap, the 60 s a joining machine keeps trying to reach the host.
+//! message layout (protocol 3), the line cap, the 60 s a joining machine keeps trying to reach the host, the 120 s it waits for the
+//! setup.
 use super::lockstep::{Begin, Peer, Turn};
 use super::{PlayerId, Saved};
 use bevy::prelude::*;
@@ -30,17 +33,24 @@ pub use hello::Hello;
 
 /// Version of the messages below. Bump on any change a machine of the old version would misread; the handshake refuses a mismatch.
 /// 2: machines on different operating systems play together (portable maths, #745), so a build from before it, whose maths is the
-/// platform's, must not join.
-pub const PROTOCOL: u32 = 2;
+/// platform's, must not join. 3: `ask` and `setup`.
+pub const PROTOCOL: u32 = 3;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
 const JOIN_FOR: Duration = Duration::from_secs(60);
+/// How long a joining machine waits for the host's answer to `ask`: the host answers once its own battle has loaded.
+const SETUP_FOR: Duration = Duration::from_secs(120);
 
 /// One message between two machines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Msg {
+    /// From a joining machine started without `--lobby`, before it loads anything: what is the match?
+    Ask { protocol: u32 },
+    /// From the host, the answer to `ask`: its battle's lobby setup (`menu::SkirmishSetup` as JSON, the computers' fleets drawn) and
+    /// seed. Identifiers and numbers only, as in a command log's header.
+    Setup { lobby: serde_json::Value, seed: u64 },
     /// A joining machine's handshake, once its battle has loaded.
     Hello(Hello),
     /// From the host: every machine is in; tick 0 runs.
@@ -118,6 +128,9 @@ pub struct NetPeer {
     next_id: usize,
     /// This machine's hello, once its battle has loaded, and (the host) the other human slots of the battle.
     mine: Option<Hello>,
+    /// The host: its battle's lobby setup (`hello::setup_of`), for the machines that ask; and the links that asked before it had loaded.
+    setup: Option<serde_json::Value>,
+    asks: Vec<usize>,
     expected: Vec<PlayerId>,
     /// The host: hellos that came before its own battle had loaded.
     waiting: Vec<(usize, Hello)>,
@@ -142,6 +155,8 @@ impl NetPeer {
             links: vec![],
             next_id: 0,
             mine: None,
+            setup: None,
+            asks: vec![],
             expected: vec![],
             waiting: vec![],
             greeted: false,
@@ -172,20 +187,16 @@ impl NetPeer {
     pub fn join(addr: String) -> Self {
         let (peer, tx) = Self::new(false);
         std::thread::spawn(move || {
-            let start = Instant::now();
-            let event = loop {
-                let tried = addr.to_socket_addrs().map_err(|e| e.to_string()).and_then(|mut a| {
-                    let a = a.next().ok_or("no address")?;
-                    TcpStream::connect_timeout(&a, Duration::from_secs(5)).map_err(|e| e.to_string())
-                });
-                match tried {
-                    Ok(stream) => break Event::Connected(stream),
-                    Err(e) if start.elapsed() >= JOIN_FOR => break Event::Unreachable(format!("cannot reach the host at {addr}: {e}")),
-                    Err(_) => std::thread::sleep(Duration::from_millis(500)),
-                }
-            };
+            let event = reach(&addr).map_or_else(Event::Unreachable, Event::Connected);
             let _ = tx.send(event);
         });
+        peer
+    }
+
+    /// A machine joining the match on `stream`, the connection it asked the host for the setup on (`fetch_setup`).
+    pub fn joined(stream: TcpStream) -> Self {
+        let (peer, tx) = Self::new(false);
+        let _ = tx.send(Event::Connected(stream));
         peer
     }
 
@@ -253,6 +264,13 @@ impl NetPeer {
     fn message(&mut self, id: usize, msg: Msg) {
         let Some(from) = self.links.iter().find(|l| l.id == id).map(|l| l.player) else { return };
         match (self.host, msg) {
+            (true, Msg::Ask { protocol }) if from.is_none() && protocol != PROTOCOL => {
+                let reasons = vec![format!("network protocol: the host speaks version {PROTOCOL}, the joining machine {protocol} (run the same game version)")];
+                warn!("network: refused a machine that asked for the setup:\n  {}", reasons[0]);
+                self.write(id, &Msg::Refuse { reasons });
+                self.drop_link(id);
+            }
+            (true, Msg::Ask { .. }) if from.is_none() => self.asks.push(id),
             (true, Msg::Hello(hello)) if self.started => self.refuse(id, &hello, vec!["the match has already started".into()]),
             (true, Msg::Hello(hello)) => self.waiting.push((id, hello)),
             (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) => {
@@ -286,6 +304,15 @@ impl NetPeer {
     /// The host: accepts or refuses the hellos waiting, and starts the match once every other human slot has a machine.
     fn admit(&mut self) {
         let Some(mine) = self.mine.clone() else { return };
+        for id in std::mem::take(&mut self.asks) {
+            let Some(lobby) = self.setup.clone() else {
+                self.write(id, &Msg::Refuse { reasons: vec!["the host's battle has no lobby setup to send (start the host with --lobby)".into()] });
+                self.drop_link(id);
+                continue;
+            };
+            info!("network: sent the lobby setup to a joining machine");
+            self.write(id, &Msg::Setup { lobby, seed: mine.seed });
+        }
         for (id, hello) in std::mem::take(&mut self.waiting) {
             let mut reasons = hello::differences(&mine, &hello);
             if reasons.is_empty() {
@@ -407,6 +434,7 @@ impl Peer for NetPeer {
                 if self.host { format!("waiting for players {:?}", self.expected.iter().map(|p| p.0).collect::<Vec<_>>()) } else { "waiting for the host".into() }
             );
             self.mine = Some(hello);
+            self.setup = hello::setup_of(world);
             self.greet();
         }
         self.pump();
@@ -458,8 +486,8 @@ pub fn plugin(app: &mut App) {
     if host.is_some() && join.is_some() {
         fail("--host and --join: a machine either hosts the match or joins one");
     }
-    if crate::cli::value("--lobby").is_none() {
-        fail("--host and --join need --lobby: every machine starts with the same lobby setup, and its own --as-player");
+    if host.is_some() && crate::cli::value("--lobby").is_none() {
+        fail("--host needs --lobby: the host sets the match up; a joining machine gets the setup from it");
     }
     if crate::cli::has("--replay") {
         fail("--host and --join play a match; --replay plays a recording (a recorded match replays without the network)");
@@ -471,13 +499,87 @@ pub fn plugin(app: &mut App) {
             info!("--host: listening on port {port}");
             NetPeer::host(listener)
         }
-        (None, Some(addr)) => {
-            info!("--join: reaching the host at {addr}");
-            NetPeer::join(addr)
-        }
+        (None, Some(addr)) => match ASKED.lock().ok().and_then(|mut s| s.take()) {
+            Some(stream) => NetPeer::joined(stream),
+            None => {
+                info!("--join: reaching the host at {addr}");
+                NetPeer::join(addr)
+            }
+        },
         (None, None) => return,
     };
     app.insert_resource(super::lockstep::Turns::network(peer));
+}
+
+/// Reaches `addr` (`host:port`), trying for up to `JOIN_FOR` (the host may be started after this machine).
+fn reach(addr: &str) -> Result<TcpStream, String> {
+    let start = Instant::now();
+    loop {
+        let tried = addr.to_socket_addrs().map_err(|e| e.to_string()).and_then(|mut a| {
+            let a = a.next().ok_or("no address")?;
+            TcpStream::connect_timeout(&a, Duration::from_secs(5)).map_err(|e| e.to_string())
+        });
+        match tried {
+            Ok(stream) => return Ok(stream),
+            Err(e) if start.elapsed() >= JOIN_FOR => return Err(format!("cannot reach the host at {addr}: {e}")),
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
+/// The connection `fetch_setup` asked on, which the match then uses (`plugin`).
+static ASKED: Mutex<Option<TcpStream>> = Mutex::new(None);
+
+/// A joining machine started without `--lobby` (`--join <addr:port>`): reaches the host, asks for the match's setup and returns the
+/// arguments to launch with: `args` plus the host's `--lobby <setup>` and, unless `args` has its own, `--seed`. None for any other
+/// launch. Runs before the window opens; a refusal or a host that cannot be reached ends the program (exit code 2).
+pub fn fetch_setup(args: &[String]) -> Option<Vec<String>> {
+    let addr = crate::cli::value_of(args, "--join")?;
+    if crate::cli::value_of(args, "--lobby").is_some() || crate::cli::value_of(args, "--host").is_some() {
+        return None;
+    }
+    let fail = |why: String| -> ! {
+        eprintln!("error: --join: {why}");
+        crate::exit::quit(2)
+    };
+    eprintln!("--join: reaching the host at {addr} for the match's setup");
+    let stream = reach(&addr).unwrap_or_else(|e| fail(e));
+    let (lobby, seed) = ask(&stream).unwrap_or_else(|e| fail(e));
+    eprintln!("--join: the host sent the lobby setup (seed {seed})");
+    let mut out = args.to_vec();
+    out.extend(["--lobby".into(), lobby.to_string()]);
+    if crate::cli::value_of(args, "--seed").is_none() {
+        out.extend(["--seed".into(), seed.to_string()]);
+    }
+    if let Ok(mut s) = ASKED.lock() {
+        *s = Some(stream);
+    }
+    Some(out)
+}
+
+/// Sends `ask` on `stream` and reads the host's answer: its lobby setup and seed, or why not.
+fn ask(stream: &TcpStream) -> Result<(serde_json::Value, u64), String> {
+    let _ = stream.set_nodelay(true);
+    (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
+    stream.set_read_timeout(Some(SETUP_FOR)).map_err(|e| e.to_string())?;
+    // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here.
+    let mut line = Vec::new();
+    let mut byte = [0u8];
+    while line.last() != Some(&b'\n') {
+        match (&*stream).read(&mut byte) {
+            Ok(0) => return Err("the host closed the connection before it sent the setup".into()),
+            Ok(_) if line.len() >= MAX_LINE => return Err(format!("the host's answer is over {} KiB", MAX_LINE / 1024)),
+            Ok(_) => line.push(byte[0]),
+            Err(e) => return Err(format!("no setup from the host within {} s ({e})", SETUP_FOR.as_secs())),
+        }
+    }
+    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    match read_message(&mut line.as_slice()) {
+        Ok(Some(Msg::Setup { lobby, seed })) => Ok((lobby, seed)),
+        Ok(Some(Msg::Refuse { reasons })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
+        Ok(other) => Err(format!("the host answered with something else ({other:?})")),
+        Err(e) => Err(format!("the host sent {e}")),
+    }
 }
 
 #[cfg(test)]
