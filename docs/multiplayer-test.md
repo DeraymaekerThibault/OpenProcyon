@@ -1,13 +1,18 @@
-# Testing a network match on two Windows machines
+# Testing a network match on two machines
 
 A one-page checklist for the first test of #369 phase 4: phase 0 (does a recording replay the same on the other machine?), then a
 LAN match. Commands are for PowerShell, run from the root of the checkout on each machine. `M1` is the host, `M2` joins.
 
+Windows and Linux machines play each other (the simulation's maths is portable since #745); both need the same CPU architecture
+(x86_64). On Linux run the same commands in a POSIX shell: `game/target/fast/openprocyon`, environment variables as
+`PROCYON_REPORT=90 ...` before the command, and open the host's port in its firewall if it has one (Fedora:
+`sudo firewall-cmd --add-port=7777/tcp`, until the next reboot).
+
 ## Before you start (both machines)
 
 - **The same build.** Both on the same commit (`git rev-parse HEAD` prints the same hash), built with
-  `cargo build --profile fast --manifest-path game/Cargo.toml`. Copying the built program (`game\target\fast\openprocyon`) from one machine to
-  the other is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
+  `cargo build --profile fast --manifest-path game/Cargo.toml`. Between two machines with the same OS, copying the built program
+  (`game\target\fast\openprocyon`) is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
 - **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
   Never copy `assets\` from one machine to the other.
 - **The same mods**, in the same order (`--mod <dir>` on both), or none on both.

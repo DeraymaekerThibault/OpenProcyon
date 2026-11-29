@@ -29,7 +29,9 @@ pub mod hello;
 pub use hello::Hello;
 
 /// Version of the messages below. Bump on any change a machine of the old version would misread; the handshake refuses a mismatch.
-pub const PROTOCOL: u32 = 1;
+/// 2: machines on different operating systems play together (portable maths, #745), so a build from before it, whose maths is the
+/// platform's, must not join.
+pub const PROTOCOL: u32 = 2;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).

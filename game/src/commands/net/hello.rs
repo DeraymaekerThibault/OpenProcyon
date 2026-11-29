@@ -20,7 +20,8 @@ pub struct Hello {
     pub protocol: u32,
     /// The game's version (`Cargo.toml`).
     pub build: String,
-    /// Operating system and CPU: the platform maths library may differ in the last bit between them (#369 section 2).
+    /// Operating system and CPU (`windows x86_64`). Only the CPU must match: the simulation's maths is portable across operating systems
+    /// (Bevy's `libm`, #745; phase 0 found Windows and Linux bit for bit identical). PROVISIONAL: other CPU architectures are untested.
     pub os: String,
     /// The lobby slot this machine plays (`--as-player`).
     pub player: PlayerId,
@@ -57,6 +58,11 @@ impl Hello {
 /// This machine's operating system and CPU.
 pub fn platform() -> String {
     format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// The CPU architecture of a `platform()` string: its last word.
+fn cpu(platform: &str) -> &str {
+    platform.rsplit(' ').next().unwrap_or(platform)
 }
 
 fn hash_value(h: &mut Fnv, v: &Value) {
@@ -150,8 +156,8 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     if host.build != joiner.build {
         out.push(format!("game version: the host runs {}, the joining machine {}", host.build, joiner.build));
     }
-    if host.os != joiner.os {
-        out.push(format!("platform: the host is {}, the joining machine {} (matches between platforms are not supported yet)", host.os, joiner.os));
+    if cpu(&host.os) != cpu(&joiner.os) {
+        out.push(format!("CPU: the host is {}, the joining machine {} (matches between CPU architectures are untested)", host.os, joiner.os));
     }
     if host.seed != joiner.seed {
         out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
