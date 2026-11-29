@@ -1394,9 +1394,11 @@ mod muzzle_tests {
         app.update();
         let pose = |app: &mut App| {
             app.world_mut()
-                .run_system_once(move |ships: Query<&Transform, With<Ship>>, parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: Query<&ChildOf, With<GunPart>>| {
-                    muzzle_pose(muzzle, ships.single().unwrap(), &parts, &chain).unwrap().translation()
-                })
+                .run_system_once(
+                    move |ships: Query<&Transform, With<Ship>>, parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: Query<&ChildOf, With<GunPart>>| {
+                        muzzle_pose(muzzle, ships.single().unwrap(), &parts, &chain).unwrap().translation()
+                    },
+                )
                 .unwrap()
         };
         let propagated = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
