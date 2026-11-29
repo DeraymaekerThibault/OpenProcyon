@@ -120,6 +120,26 @@ fn a_target_is_the_players_own_on_the_command_ship_and_an_attack_order_on_a_capt
     assert_eq!(ordered(&app, captain).map(|o| o.0), Some(enemy), "a captain keeps its attack order");
 }
 
+/// A click on an enemy is the shot (#703, as in the original): it orders the target and spot, and asks the ready direct-fire banks
+/// for one volley at that spot; with auto fire on (not retail) it is only the target, and clearing the target asks for nothing.
+#[test]
+fn a_click_on_an_enemy_asks_for_one_volley_at_the_clicked_spot_unless_auto_fire_is_on() {
+    let mut app = battle();
+    let (me, _, enemy) = fleet(&mut app);
+    loaded(&mut app);
+    send(&mut app, Kind::AutoFire { ship: me, on: true });
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(Vec3::X) });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley, "auto fire on: the guns follow the target on their own");
+    send(&mut app, Kind::AutoFire { ship: me, on: false });
+    send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(Vec3::Y) });
+    frame(&mut app, 40);
+    assert_eq!((manual_fire(&app, me).volley, ordered(&app, me)), (true, Some((enemy, Some(Vec3::Y)))), "the click: target, spot and a volley");
+    send(&mut app, Kind::Target { ship: me, target: None, spot: None });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).volley, "C clears the target and the request");
+}
+
 /// A click on water: the command ship sails there (Shift appends, a stopped ship goes to light-green Full), a captain is ordered
 /// there; both end a hold and a dock routine. Backspace drops the course, and the armed shot or the captain's orders.
 #[test]
@@ -298,6 +318,15 @@ fn panic_fire_and_lob_shots_are_the_command_ships() {
     send(&mut app, Kind::Lob { ship: me, shot: None });
     frame(&mut app, 40);
     assert_eq!(manual_fire(&app, me).shot, None, "a gun-bank click drops a shot not fired yet");
+    send(&mut app, Kind::AutoFire { ship: captain, on: true });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).auto, "a captain's order does not touch the command ship, and auto fire starts off");
+    send(&mut app, Kind::AutoFire { ship: me, on: true });
+    frame(&mut app, 40);
+    assert!(manual_fire(&app, me).auto, "auto fire on");
+    send(&mut app, Kind::AutoFire { ship: me, on: false });
+    frame(&mut app, 40);
+    assert!(!manual_fire(&app, me).auto, "and off again");
 }
 
 /// Everything a player can click has an id: ships, armed bases and rocks by creation number, space animals too, and map scenery
@@ -449,6 +478,8 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::PanicFire { ship: me },
         Kind::Lob { ship: me, shot: Some((3, Vec3::new(5.0, 0.0, -7.0))) },
         Kind::Lob { ship: me, shot: None },
+        Kind::FireBank { ship: me, bank: 4 },
+        Kind::AutoFire { ship: me, on: false },
         Kind::Alliance { with: PlayerId(2) },
     ];
     for kind in kinds {

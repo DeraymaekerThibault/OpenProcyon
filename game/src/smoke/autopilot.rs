@@ -159,6 +159,8 @@ pub fn drive(
             *slot = crate::ship::TargetSlot::order(target.0, target.1);
         }
         fire.shot = target.2.shot;
+        // The bot has no click to give a volley: its guns keep firing at its target (the engine's auto fire).
+        fire.auto = true;
     }
     if aim != extra.pilot.helped {
         extra.pilot.helped = aim;

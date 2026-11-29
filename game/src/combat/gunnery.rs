@@ -277,6 +277,12 @@ pub(super) fn beam_step(phase: &mut super::beam::Phase, def: &crate::data::BeamD
     super::beam::advance(phase, def, dt, ready, range)
 }
 
+/// Whether a click on its bank's icon fires this gun once (#703): direct-fire guns. A lob bank's click arms it instead (the next map
+/// click is its shot, docs/re/gunnery.md#lob-targeting-cursor); point defence and mines keep their own routines.
+pub(super) fn bank_click_fires(gun: &crate::data::GunDef, indirect: bool, mine: bool) -> bool {
+    !indirect && !gun.point_defense && !mine
+}
+
 /// Panic fire skips lobbing, point-defence and mine-laying guns (they are left to their own routines); every other gun,
 /// torpedo launchers included, fires. `mine` is whether the gun lays mines.
 pub(super) fn panic_fires(gun: &crate::data::GunDef, mine: bool) -> bool {
@@ -595,12 +601,19 @@ pub(super) fn fire(
             // The player's indirect guns only fire at a clicked ground point.
             let on_shot = pending.is_some_and(|s| s.0 == mount.bank);
             let gun = &lib.guns[&state.gun];
-            // Panic order: each qualifying gun holds a request that a shot, or its time-out, ends.
-            if !(primary && fire.panic) {
-                state.request.clear();
-            } else if panic_fires(gun, is_mine(&state.gun)) {
+            // A clicked bank's single volley: its direct-fire guns (not lob, point-defence or mine guns).
+            let once = primary && (fire.bank == Some(mount.bank) || fire.volley) && bank_click_fires(gun, is_indirect(&lib, &state.gun), is_mine(&state.gun));
+            // Panic order or a bank click: each qualifying gun holds a request that a shot, or its time-out, ends.
+            if primary && fire.panic {
+                if panic_fires(gun, is_mine(&state.gun)) {
+                    state.request.ask();
+                    state.request.step(dt, gun.lob.is_some());
+                }
+            } else if once {
                 state.request.ask();
                 state.request.step(dt, gun.lob.is_some());
+            } else {
+                state.request.clear();
             }
             let gun_target = match (primary && is_indirect(&lib, &state.gun), pending) {
                 // Mine guns never aim: while the ship lays mines they drop them along the mount's rest direction.
@@ -625,6 +638,8 @@ pub(super) fn fire(
                 (false, _) if !primary && gun.lob.is_some() => {
                     ground_banks.iter().find(|b| b.0 == mount.bank).map(|b| AimTarget { entity: Entity::PLACEHOLDER, position: b.1, velocity: Vec3::ZERO })
                 }
+                // Auto fire off (the original's way): a command ship's gun fires at its target only for a click (the rest of that burst follows).
+                (false, _) if primary && !fire.auto && !(once && (state.request.pending() || state.burst_left > 0)) => None,
                 (false, _) => ship_target,
                 (true, Some((bank, point))) if bank == mount.bank => Some(AimTarget { entity: Entity::PLACEHOLDER, position: point, velocity: Vec3::ZERO }),
                 _ => None,
@@ -793,6 +808,20 @@ pub(super) fn fire(
             && let Ok(mut f) = manual_fire.get_mut(me)
         {
             f.panic = false;
+        }
+        // A bank click's volley is over once no gun of the bank still holds its request or is in the middle of its burst; a click on
+        // the enemy's, once no gun at all does.
+        if primary
+            && (fire.bank.is_some() || fire.volley)
+            && let Ok(mut f) = manual_fire.get_mut(me)
+        {
+            let busy = |bank: Option<usize>| class.mounts.iter().zip(states.0.iter()).any(|(m, s)| bank.is_none_or(|b| m.bank == b) && (s.request.pending() || s.burst_left > 0));
+            if fire.bank.is_some() && !busy(fire.bank) {
+                f.bank = None;
+            }
+            if fire.volley && !busy(None) {
+                f.volley = false;
+            }
         }
         // One click, one shot: drop the point once fired, or when the bank cannot reach it.
         if pending.is_some()
