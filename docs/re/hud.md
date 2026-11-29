@@ -55,15 +55,17 @@ each time the prediction has moved 2 x dash size + 3 units from the last kept po
 first (the ship) and the last, turned to run from the point before to the point after. There is no gap left around the ship.
 
 The prediction stops at the last waypoint, at 100 points or 3000 ticks, once the ship's speed drops below 0.01 after its first 5
-ticks, once it starts to sail away from its final point on the last leg, or once the path is as long as a full turning circle while
-the waypoint lies inside that circle. Nothing is drawn when the ship is already at its last waypoint. The course is predicted again
+ticks, or once the path is as long as a full turning circle while
+the waypoint lies inside that circle. A point that is never reached ends only by these rules. When the final point is reached, the line runs on
+until the ship is farther from where it reached it than its distance to the point there, less 1 (the remake ends at
+the reach, PROVISIONAL). Nothing is drawn when the ship is already at its last waypoint. The course is predicted again
 only for a new order or a change of the ship's top speed.
 
 Retail HUD data (`hud.hdt`, waypoint element): world-space waypoint radius 6, path segment width 2 and height 6, fade in 2 s,
-visible 6 s, fade out 4 s. PROVISIONAL: which segment size is the "dash size" (the remake uses the width, 2, giving 7 units between
-points, and lays the 6 along the path); whether a top-speed change restarts the fade (the remake does not); "sails away" counts only
-after the ship has once closed on the point (otherwise a turn toward a point behind the ship would end the line at once); the turning
-radius is the predicted ship's speed over its turn rate at that tick.
+visible 6 s, fade out 4 s. The "dash size" in the spacing is the bounding radius of the authored dash mesh (`MOVEMENT_PATH_SEGMENT`,
+about 1.56 x 3.71), about 1.92, so points are about 6.8 units apart (PROVISIONAL: how that radius is computed is not read). A
+top-speed change predicts the course again without restarting the fade. The line is drawn only for the command ship, and only while
+it is moving. PROVISIONAL: the turning radius is the predicted ship's speed over its turn rate at that tick.
 
 ## Compass and radar
 
