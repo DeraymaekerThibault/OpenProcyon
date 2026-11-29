@@ -650,12 +650,51 @@ pub(super) fn shells(
 }
 
 /// The net a hit drapes over the ship: the original's `EnergyNetOnSail` effect, one per hit, riding on the hull, its strands strung
-/// between random vertices of the ship's cloth sections (the effect's ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES). PROVISIONAL: the
-/// effect name and the sails as its mesh are from the effect file; the original's spawn rule (one per hit, which mesh) is not read.
+/// between random vertices of the cloth sails on the mast it landed on (the effect's ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES).
 pub(super) const NET_ON_SAIL: &str = "EnergyNetOnSail";
 
-fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform) {
-    let vertices: Vec<Vec3> = class.sections.iter().filter(|s| material_key(&s.material) == "Cloth").flat_map(|s| s.tris.iter().flatten().copied()).collect();
+/// Cloth sails that share a mast: `mast_1_cloth` / `Mast1_cloth` group together; a label with no mast number is its own group.
+fn mast_group(label: &str) -> String {
+    let l = label.to_ascii_lowercase();
+    let Some(i) = l.find("mast") else {
+        return l;
+    };
+    let rest = l[i + 4..].trim_start_matches(['_', '-', ' ']);
+    let n: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if n.is_empty() { "mast".into() } else { format!("mast{n}") }
+}
+
+fn is_cloth(s: &crate::data::Section) -> bool {
+    material_key(&s.material) == "Cloth"
+}
+
+fn aabb_distance_squared(s: &crate::data::Section, p: Vec3) -> f32 {
+    p.clamp(s.min, s.max).distance_squared(p)
+}
+
+/// Vertices of the cloth sails on the mast that section `hit` belongs to. A hull hit uses the nearest cloth section to `local`.
+fn net_sail_vertices(class: &crate::data::Class, hit: usize, local: Vec3) -> Vec<Vec3> {
+    let sections = &class.sections;
+    let home = if sections.get(hit).is_some_and(is_cloth) {
+        hit
+    } else {
+        sections
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| is_cloth(s))
+            .min_by(|(_, a), (_, b)| aabb_distance_squared(a, local).total_cmp(&aabb_distance_squared(b, local)))
+            .map(|(i, _)| i)
+            .unwrap_or(hit)
+    };
+    let Some(home) = sections.get(home).filter(|s| is_cloth(s)) else {
+        return vec![];
+    };
+    let group = mast_group(&home.label);
+    sections.iter().filter(|s| is_cloth(s) && mast_group(&s.label) == group).flat_map(|s| s.tris.iter().flatten().copied()).collect()
+}
+
+fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform, hit: usize, local: Vec3) {
+    let vertices = net_sail_vertices(class, hit, local);
     if vertices.is_empty() {
         return;
     }
@@ -717,7 +756,8 @@ pub(super) fn hit_ship(
                 w.insert(status::Netted(vec![(duration, dissipated)]));
             }
         });
-        net_on_sails(commands, fxl, class, se, stf);
+        let local = stf.to_matrix().inverse().transform_point3(at);
+        net_on_sails(commands, fxl, class, se, stf, k, local);
     }
     if s.torpedo {
         info!("Torpedo hit {} ({}){}", class.name, sec.label, if invuln >= 1.0 { " [training: invulnerable]" } else { "" });
@@ -757,5 +797,64 @@ pub(super) fn hit_ship(
             sfx.write(damage_sfx(p, at, rng));
         }
         info!("{} of {} destroyed", sec.label, class.name);
+    }
+}
+
+#[cfg(test)]
+mod net_sail_tests {
+    use super::{mast_group, net_sail_vertices};
+    use crate::data::{Class, Section};
+    use bevy::prelude::Vec3;
+
+    fn tri(at: Vec3) -> [Vec3; 3] {
+        [at, at + Vec3::X, at + Vec3::Z]
+    }
+
+    fn cloth(label: &str, at: Vec3) -> Section {
+        Section { label: label.into(), material: "Sail Cloth".into(), min: at - Vec3::ONE, max: at + Vec3::ONE, tris: vec![tri(at)], ..Default::default() }
+    }
+
+    fn hull(at: Vec3) -> Section {
+        Section { label: "Bow_wood".into(), material: "Hull Wood".into(), min: at - Vec3::ONE, max: at + Vec3::ONE, tris: vec![tri(at)], ..Default::default() }
+    }
+
+    fn class(sections: Vec<Section>) -> Class {
+        let mut c = crate::fixed_tests::synthetic_class();
+        c.sections = sections;
+        c
+    }
+
+    #[test]
+    fn mast_labels_group_by_number() {
+        assert_eq!(mast_group("mast_1_cloth"), "mast1");
+        assert_eq!(mast_group("Mast1_cloth"), "mast1");
+        assert_eq!(mast_group("Mast_2_cloth"), "mast2");
+        assert_eq!(mast_group("mast_cloth"), "mast");
+        assert_eq!(mast_group("Sail_front_cloth"), "sail_front_cloth");
+        assert_eq!(mast_group("Port_sail_cloth"), "port_sail_cloth");
+    }
+
+    #[test]
+    fn a_hit_on_one_mast_uses_only_that_mast_sails() {
+        let class = class(vec![
+            hull(Vec3::ZERO),
+            cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)),
+            cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0)),
+            cloth("Mast_2_top", Vec3::new(0.0, 4.0, 10.0)),
+        ]);
+        let v = net_sail_vertices(&class, 2, Vec3::new(0.0, 0.0, 10.0));
+        assert_eq!(v.len(), 6, "mast 2 and its top sail, three vertices each");
+        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5), "{v:?}");
+        let v1 = net_sail_vertices(&class, 1, Vec3::new(0.0, 0.0, -10.0));
+        assert_eq!(v1.len(), 3);
+        assert!(v1.iter().all(|p| (p.z + 10.0).abs() < 1.5), "{v1:?}");
+    }
+
+    #[test]
+    fn a_hull_hit_uses_the_nearest_mast() {
+        let class = class(vec![hull(Vec3::ZERO), cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)), cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0))]);
+        let v = net_sail_vertices(&class, 0, Vec3::new(0.0, 0.0, 8.0));
+        assert_eq!(v.len(), 3);
+        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5), "{v:?}");
     }
 }
