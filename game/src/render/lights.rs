@@ -5,6 +5,7 @@
 //! A replaced ship flame's light follows its burn strength and goes out when it stops emitting.
 //! `cone` makes a light a spot light facing along the shot (the shot's direction the effect message carries) and `offset` moves it that far ahead of the effect, off the barrel and its hull.
 
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -155,8 +156,8 @@ fn glow_at(g: &EffectGlow) -> Option<f32> {
     let t = g.age;
     let noise = 0.5
         + 0.5
-            * ((FLICKER_RATES[0] * t).sin() * (FLICKER_RATES[1] * t + FLICKER_OFFSETS[0]).sin() * FLICKER_MIX[0]
-                + (FLICKER_RATES[2] * t + FLICKER_OFFSETS[1]).sin() * FLICKER_MIX[1]);
+            * (ops::sin(FLICKER_RATES[0] * t) * ops::sin(FLICKER_RATES[1] * t + FLICKER_OFFSETS[0]) * FLICKER_MIX[0]
+                + ops::sin(FLICKER_RATES[2] * t + FLICKER_OFFSETS[1]) * FLICKER_MIX[1]);
     Some(g.peak * fade * (1.0 - g.flicker * noise) * g.thrust.unwrap_or(1.0))
 }
 

@@ -5,6 +5,7 @@
 //! PROVISIONAL (design, no retail reference): the beam passes through bases, rocks and scenery, and hits only ships.
 use super::*;
 use crate::combat::shells::{ShipTarget, ShipTargets, Surface, hit_fx, hit_ship, nearest_ship_hit};
+use bevy::math::ops;
 
 /// Where a beam gun is in its cycle.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -159,7 +160,6 @@ pub(super) fn burn(
                 base: false,
                 ricochet: 0.0,
                 mine_scan: Default::default(),
-                lost_target: false,
             };
             let material = Some(crate::combat::material_key(&lib.classes[victim_ship.class].sections[k].material));
             let scale = difficulty.of(Some((me, ship.side)), Some((se, victim_ship.side)), false);
@@ -301,7 +301,7 @@ pub struct Looks {
 /// What a beam gun in `phase` looks like at time `now` (seconds, for the flicker): glow, ring, core, halo.
 pub fn look(phase: &Phase, def: &BeamDef, now: f32) -> Looks {
     let w = def.width;
-    let flicker = 1.0 + 0.12 * (now * 47.0).sin() + 0.08 * (now * 113.0).sin();
+    let flicker = 1.0 + 0.12 * ops::sin(now * 47.0) + 0.08 * ops::sin(now * 113.0);
     let along = |length: f32, radius: f32| Transform {
         translation: Vec3::new(0.0, 0.0, -length / 2.0),
         rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),

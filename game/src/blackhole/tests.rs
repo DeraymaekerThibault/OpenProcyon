@@ -1,4 +1,5 @@
 use super::*;
+use bevy::math::ops;
 
 fn small() -> Pull {
     Pull::for_terrain("Terrain_BlackHole_Small").unwrap()
@@ -97,7 +98,7 @@ fn a_deep_cutter_breaks_free_and_falls_at_the_hull_rate() {
     // inside the core the pull stops and the speed decays at the hull rate
     let v0 = c.velocity.length();
     c.step(Vec3::ZERO, true, CUTTER_RATE, 0.5);
-    assert!((c.velocity.length() - v0 * (-CUTTER_RATE * 0.5).exp()).abs() < 1e-4);
+    assert!((c.velocity.length() - v0 * ops::exp(-CUTTER_RATE * 0.5)).abs() < 1e-4);
 }
 
 #[test]

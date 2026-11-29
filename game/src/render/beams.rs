@@ -11,6 +11,7 @@
 //! turning ship exactly. With the block present the classic meshes are hidden (`combat::beam::Replaced`); the muzzle and impact
 //! lights stay classic's. Only reads the guns' beam phases; nothing here changes what a beam does.
 
+use bevy::math::ops;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
@@ -171,7 +172,7 @@ fn unit(a: u32, b: u32) -> Vec3 {
     let z = hash(a, b) * 2.0 - 1.0;
     let t = hash(a, b ^ 0x5bd1) * std::f32::consts::TAU;
     let r = (1.0 - z * z).max(0.0).sqrt();
-    Vec3::new(r * t.cos(), r * t.sin(), z)
+    Vec3::new(r * ops::cos(t), r * ops::sin(t), z)
 }
 
 /// A quad facing the camera at `at`.
@@ -182,7 +183,7 @@ fn spot(b: &mut QuadBatch, kind: Kind, at: Vec3, half: f32, eye: Vec3, roll: f32
     let to_cam = (eye - at).normalize_or(Vec3::Y);
     let right = to_cam.cross(Vec3::Y).normalize_or(Vec3::X);
     let up = right.cross(to_cam);
-    let (s, c) = roll.sin_cos();
+    let (s, c) = ops::sin_cos(roll);
     b.quad(at, (right * c + up * s) * half, (up * c - right * s) * half, to_cam, kind.rect(), colour.to_array());
 }
 
@@ -217,7 +218,7 @@ fn arc(b: &mut QuadBatch, from: Vec3, to: Vec3, half: f32, eye: Vec3, colour: Ve
         .map(|i| {
             let t = i as f32 / N as f32;
             let r = unit(seed, i as u32);
-            let side = (r - dir * r.dot(dir)) * len * 0.22 * (std::f32::consts::PI * t).sin();
+            let side = (r - dir * r.dot(dir)) * len * 0.22 * ops::sin(std::f32::consts::PI * t);
             from + span * t + side
         })
         .collect();
@@ -246,7 +247,7 @@ const SPARK_REACH_SPAN: f32 = 30.0;
 /// Draws one beam gun into the batch at time `now` (seconds, for everything that moves).
 pub fn emit(b: &mut QuadBatch, cfg: &Beams, v: &View, eye: Vec3, now: f32) {
     let w = v.width;
-    let flicker = 1.0 + BEAM_FLICKER_COARSE * (now * BEAM_FLICKER_COARSE_RATE).sin() + BEAM_FLICKER_FINE * (now * BEAM_FLICKER_FINE_RATE).sin();
+    let flicker = 1.0 + BEAM_FLICKER_COARSE * ops::sin(now * BEAM_FLICKER_COARSE_RATE) + BEAM_FLICKER_FINE * ops::sin(now * BEAM_FLICKER_FINE_RATE);
     let (side_a, side_b) = v.dir.any_orthonormal_pair();
     // the arcs change shape some fourteen times a second
     let tick = (now / ARC_TICK_SECONDS) as u32;
@@ -270,7 +271,7 @@ pub fn emit(b: &mut QuadBatch, cfg: &Beams, v: &View, eye: Vec3, now: f32) {
                 let from = unit(v.seed ^ 0xa7, i);
                 let from = (from + v.dir * 0.35).normalize_or(v.dir);
                 let swirl = Quat::from_axis_angle(v.dir, (1.0 - x) * 2.6);
-                let at = v.origin + swirl * from * w * 24.0 * (1.0 - x).powf(1.4);
+                let at = v.origin + swirl * from * w * 24.0 * ops::powf(1.0 - x, 1.4);
                 let alpha = (0.25 + 0.75 * f) * (x * 5.0).min(1.0);
                 spot(b, Kind::Mote, at, w * (0.45 + 0.7 * hash(v.seed ^ 0x33, i)) * (0.5 + 0.5 * x), eye, 0.0, v.color.extend(alpha));
             }
@@ -293,7 +294,7 @@ pub fn emit(b: &mut QuadBatch, cfg: &Beams, v: &View, eye: Vec3, now: f32) {
             strip(b, Kind::Beam, &pts, eye, colour, |i| {
                 let s = length * i as f32 / N as f32;
                 // wider where it leaves the muzzle; a beam that found nothing fades out toward its range
-                let flare = 1.0 + 0.9 * (-s / (w * 14.0)).exp();
+                let flare = 1.0 + 0.9 * ops::exp(-s / (w * 14.0));
                 let end = if hit { 1.0 } else { 1.0 - ((s / length.max(1e-3) - 0.8) / 0.2).clamp(0.0, 1.0) };
                 (half * flare, s / w.max(1e-3), (1.0 + 0.4 * heat) * end)
             });

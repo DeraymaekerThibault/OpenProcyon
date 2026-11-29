@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::EngineOrder;
+use bevy::math::ops;
 
 /// Base queries as the rule dispatcher reads them (bases carry no `Ship`).
 pub(in crate::rules) type Bases<'w, 's> = Query<
@@ -500,7 +501,7 @@ pub(in crate::rules) fn apply(
                 if let Some((p, heading, r)) = from {
                     for (k, e) in u.into_iter().enumerate() {
                         if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, .. }) = ships.get_mut(e) {
-                            let side = Vec3::new(heading.cos(), 0.0, -heading.sin());
+                            let side = Vec3::new(ops::cos(heading), 0.0, -ops::sin(heading));
                             tf.translation = p + side * (r + 8.0 + 6.0 * k as f32);
                             sh.heading = heading;
                             sh.waypoints.clear();

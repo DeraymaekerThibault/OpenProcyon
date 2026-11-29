@@ -11,6 +11,7 @@
 use crate::EngineOrder;
 use crate::Nearest;
 use bevy::ecs::system::{ParamSet, SystemParam};
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 use std::f32::consts::PI;
@@ -526,13 +527,13 @@ fn glide(ship: &mut Ship, tf: &mut Transform, to: Vec3, top: f32, turn_only: boo
         GLIDE_TURNING
     };
     (ship.waypoints, ship.goal, ship.order) = (vec![], None, EngineOrder::Stop);
-    tf.translation += Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed * dt;
+    tf.translation += Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed * dt;
     tf.rotation = Quat::from_rotation_y(ship.heading);
 }
 
 /// Where the move-away leg glides to: out along the dock axis (the way the bow already points), a fraction of both lengths.
 fn away_target(p: Vec3, fwd: Vec3, heading: f32, lengths: f32, y: f32) -> Vec3 {
-    let bow = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+    let bow = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading));
     let dir = if bow.dot(fwd) >= 0.0 { fwd } else { -fwd };
     (p + dir * AWAY_FRAC * lengths).with_y(y)
 }

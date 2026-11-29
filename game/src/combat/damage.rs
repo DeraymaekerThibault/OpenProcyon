@@ -465,6 +465,12 @@ pub(super) fn section_of_node(class: &Class, name: &str, swappable_only: bool) -
     (class.sections.iter().position(|s| (!swappable_only || s.swappable) && s.layer.eq_ignore_ascii_case(&base)), damaged)
 }
 
+/// Whether the model node `name` is a cloth section's mesh (a sail), intact or damaged: its section's material is cloth. This is
+/// how sails are told from the hull, not by texture names.
+pub fn is_cloth_node(class: &Class, name: &str) -> bool {
+    section_of_node(class, name, false).0.is_some_and(|i| class.sections[i].material.contains("Cloth"))
+}
+
 /// The nodes under `root` that are a section's intact or damaged mesh, by name.
 fn resolve_swap_nodes(root: Entity, class: &Class, children: &Query<&Children>, nodes: &Query<(&Name, &mut Visibility)>) -> Vec<(Entity, usize, bool)> {
     let mut found = Vec::new();

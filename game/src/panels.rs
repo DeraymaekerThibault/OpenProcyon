@@ -14,8 +14,10 @@ use crate::{Library, PlayerShip, Ship};
 pub const REF_H: f32 = 960.0;
 
 /// Scale from the 960-pixel-high reference layout to this window: every HUD size is multiplied by it.
+/// Never zero: a minimised window reports a height of 0 on Windows, and a zero scale made layouts that divide by it (the window
+/// width in reference px) infinite, which panicked in UI layout (#703).
 pub fn hud_scale(window: &Window) -> f32 {
-    window.height() / REF_H
+    window.height().max(1.0) / REF_H
 }
 
 /// Size of full-screen message text (the end line, "Loading...") at `MESSAGE_TEXT_REF_H` window height.
@@ -25,7 +27,7 @@ pub const MESSAGE_TEXT_REF_H: f32 = 1080.0;
 
 /// Message text size in pixels for this window.
 pub fn message_text_size(window: &Window) -> f32 {
-    MESSAGE_TEXT_PX * window.height() / MESSAGE_TEXT_REF_H
+    MESSAGE_TEXT_PX * window.height().max(1.0) / MESSAGE_TEXT_REF_H
 }
 pub const MAX_CONTACTS: usize = 16;
 /// Radar range in world units mapped to the disk's radius: retail draws ships out to ~153 units (0.297 px per unit on a 45.6 px disk)
@@ -668,7 +670,7 @@ pub fn hud_input(
     mouse: Res<ButtonInput<MouseButton>>,
     mut toggles: ResMut<Toggles>,
     mut ui: ResMut<UiClick>,
-    ship: Single<(Entity, &Ship, Option<&GunStates>), With<PlayerShip>>,
+    ship: Single<(Entity, &Ship, Option<&GunStates>, Option<&combat::ManualFire>), With<PlayerShip>>,
     solid: Query<&Interaction, With<Solid>>,
     toggle: Query<&Interaction, With<ToggleButton>>,
     panic: Query<&Interaction, With<PanicButton>>,
@@ -697,6 +699,11 @@ pub fn hud_input(
     if ((click && panic.iter().any(crate::pointer::over)) || (shown && binds.just_pressed(&keys, Act::PanicFire))) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         orders.send(crate::commands::Kind::PanicFire { ship: ship.0 });
     }
+    // Not retail: auto fire on and off (A by default; off, the original's way, unless switched on).
+    if shown && binds.just_pressed(&keys, Act::AutoFire) && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
+        let on = ship.3.is_some_and(|f| f.auto);
+        orders.send(crate::commands::Kind::AutoFire { ship: ship.0, on: !on });
+    }
     if click && ship_icon.iter().any(crate::pointer::over) {
         if let Some(f) = focus.fleets.as_mut() {
             if let Some(e) = f.primary() {
@@ -721,13 +728,17 @@ pub fn hud_input(
     }
     if click && focus.fleets.as_ref().is_none_or(|f| f.direct()) {
         // Clicking an indirect bank's icon arms it (again to disarm); the next map click is its shot. Arming is the player's own
-        // input state; dropping a shot not fired yet is an order.
-        let (me, ship, equipped) = *ship;
+        // input state; dropping a shot not fired yet is an order. Clicking any other bank's icon fires that bank once at the ship's
+        // target (the manual: "a bank icon fires only that bank", docs/re/hud.md).
+        let (me, ship, equipped, _) = *ship;
         let class = &lib.classes[ship.class];
         for (GunButton(bank), _) in guns.iter().filter(|(_, i)| crate::pointer::over(i)) {
             let indirect = class.mounts.iter().enumerate().any(|(i, m)| m.bank == *bank && combat::is_indirect(&lib, equipped.map_or(m.gun.as_str(), |g| g.gun(i))));
             armed.0 = if indirect && armed.0 != Some(*bank) { Some(*bank) } else { None };
             orders.send(crate::commands::Kind::Lob { ship: me, shot: None });
+            if !indirect {
+                orders.send(crate::commands::Kind::FireBank { ship: me, bank: *bank });
+            }
         }
     }
     if flip {
@@ -805,8 +816,15 @@ impl PauseClaim {
 
 /// PAUSE button: a click toggles simulation pause (the Pause key does the same, `view.rs`).
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn pause_button(mouse: Res<ButtonInput<MouseButton>>, mut vtime: ResMut<Time<Virtual>>, q: Query<&Interaction, With<PauseButton>>, mission: Option<Res<crate::campaign::Mission>>) {
-    if !cinematic(mission.as_deref()) && mouse.just_pressed(MouseButton::Left) && q.iter().any(crate::pointer::over) {
+fn pause_button(
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut vtime: ResMut<Time<Virtual>>,
+    q: Query<&Interaction, With<PauseButton>>,
+    mission: Option<Res<crate::campaign::Mission>>,
+    players: Option<Res<crate::commands::Players>>,
+) {
+    let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref());
+    if allowed && mouse.just_pressed(MouseButton::Left) && q.iter().any(crate::pointer::over) {
         crate::toggle_pause(&mut vtime);
     }
 }
@@ -821,9 +839,11 @@ fn speed_button(
     mut labels: Query<&mut Text, With<SpeedLabel>>,
     mission: Option<Res<crate::campaign::Mission>>,
     control: Option<Res<SpeedControl>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     let clicked = buttons.iter().find(|(_, i)| crate::pointer::over(i)).map(|(b, _)| *b);
-    if let (Some(b), Some(control)) = (clicked.filter(|_| !cinematic(mission.as_deref()) && mouse.just_pressed(MouseButton::Left)), control) {
+    let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref()) && mouse.just_pressed(MouseButton::Left);
+    if let (Some(b), Some(control)) = (clicked.filter(|_| allowed), control) {
         let speed = vtime.relative_speed() * if b == SpeedButton::Faster { 2.0 } else { 0.5 };
         crate::set_game_speed(&mut vtime, &mut window, speed.clamp(1.0, control.max));
     }
@@ -861,6 +881,17 @@ pub fn input_app() -> (App, Entity) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn a_minimised_window_keeps_hud_sizes_positive_and_finite() {
+        let window = Window { resolution: bevy::window::WindowResolution::new(1920, 0), ..default() };
+        let s = hud_scale(&window);
+        assert!(s > 0.0, "zero height still scales by a positive amount");
+        assert!((window.width() / s).is_finite(), "window width in reference px stays finite");
+        assert!(message_text_size(&window) > 0.0, "message text keeps a positive font size");
+        let gone = Window { resolution: bevy::window::WindowResolution::new(0, 0), ..default() };
+        assert!((gone.width() / hud_scale(&gone)).is_finite());
+    }
 
     #[test]
     fn the_chat_wheel_scrolls_by_notch_and_scale_and_the_thumb_follows() {
@@ -1187,6 +1218,31 @@ pub mod tests {
         }
         assert_eq!(seen, [true, false, true], "each click toggles the pause");
         assert_eq!(app.world().resource::<Time<Virtual>>().relative_speed(), 4.0, "pausing and resuming keep the speed setting");
+    }
+
+    /// #369 phase 3 F: in a match the pause button and the speed buttons do nothing; every machine runs the battle at one pace.
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn in_a_match_the_pause_and_speed_buttons_do_nothing() {
+        let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
+        let players = crate::commands::Players {
+            list: [(crate::commands::PlayerId(0), human("Reds", crate::Side::Player)), (crate::commands::PlayerId(1), human("Blues", crate::Side::Enemy))].into(),
+            local: crate::commands::PlayerId(0),
+        };
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(SpeedControl { max: 16.0 })
+            .insert_resource(players)
+            .add_systems(Update, (pause_button, speed_button));
+        app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
+        app.world_mut().spawn((Interaction::Pressed, PauseButton));
+        app.world_mut().spawn((SpeedButton::Faster, Interaction::Pressed));
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let time = app.world().resource::<Time<Virtual>>();
+        assert!(!time.is_paused(), "the pause button does not pause a match");
+        assert_eq!(time.relative_speed(), 1.0, "the speed buttons do not change it");
     }
 
     /// A world with the real sensor snapshot and sight pass feeding `decide_world_marks` (no assets: one synthetic hull class).

@@ -8,6 +8,7 @@ use crate::{
 };
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::mouse::AccumulatedMouseScroll;
+use bevy::math::ops;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -53,7 +54,7 @@ impl FreeCamera {
 
 /// Retail camera (`docs/re/camera.md`): height above the target point for a back distance `d`; the pitch follows from it.
 pub fn retail_height(d: f32) -> f32 {
-    0.065 * d.max(0.0).powf(1.4)
+    0.065 * ops::powf(d.max(0.0), 1.4)
 }
 /// Retail zoom limits for a focus of this bounding radius: 1.2 radii (at least 2) out to 300 more.
 pub fn retail_zoom_limits(radius: f32) -> (f32, f32) {
@@ -143,7 +144,8 @@ struct ClickScene<'a> {
 }
 
 /// Speed, course and order keys of the selected ship.
-fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: &mut Time<Virtual>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
+/// `vtime`: the clock the Pause key toggles, none where the player may not pause (a match, `gametime::pausable`).
+fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: Option<&mut Time<Virtual>>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
     let b = &pointer.binds;
     let direct = c.direct;
     // Engine orders: +/- step through All Stop .. Emergency.
@@ -169,7 +171,9 @@ fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Po
         orders.send(Kind::Target { ship: c.actor, target: None, spot: None });
     }
     // Not retail: the Pause key toggles the pause too, beside the HUD pause button.
-    if keys.just_pressed(KeyCode::Pause) {
+    if let Some(vtime) = vtime
+        && keys.just_pressed(KeyCode::Pause)
+    {
         toggle_pause(vtime);
     }
 }
@@ -279,6 +283,7 @@ pub fn input(
     docks: docking::Dockees,
     (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<campaign::Mission>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
     objects: ObjectQuery,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     let Some(actor) = pointer.fleets.selected else { return };
     let direct = pointer.fleets.direct();
@@ -291,7 +296,8 @@ pub fn input(
         // The focus's bounding radius sets the retail zoom limits (collision sphere for the mesh bounds, PROVISIONAL; others 0).
         let radius = orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok()).map_or(0.0, |(_, s, ..)| lib.classes[s.class].sphere.1);
         camera_input(&mouse, &keys, &pointer, &mut orbit, time.delta_secs(), radius);
-        keyboard_orders(&c, &keys, &mut pointer, &mut vtime, &mut armed, &mut orders);
+        let pause = crate::gametime::pausable(players.as_deref()).then_some(&mut *vtime);
+        keyboard_orders(&c, &keys, &mut pointer, pause, &mut armed, &mut orders);
         // Left click: an enemy ship selects it as target, otherwise set a destination on the plane (Shift appends).
         if clicking {
             let (camera, gt) = *cam;
@@ -479,7 +485,7 @@ impl StarRng {
         let z = self.unit() * 2.0 - 1.0;
         let phi = self.unit() * std::f32::consts::TAU;
         let r = (1.0 - z * z).max(0.0).sqrt();
-        Vec3::new(phi.cos() * r, phi.sin() * r, z)
+        Vec3::new(ops::cos(phi) * r, ops::sin(phi) * r, z)
     }
 }
 
@@ -548,11 +554,11 @@ pub fn camera(
         let d = shown.map_or(orbit.dist, |s| s + (orbit.dist - s) * (6.5 * dt).min(1.0));
         *shown = Some(d);
         let h = retail_height(d);
-        let pitch = h.atan2(d);
+        let pitch = ops::atan2(h, d);
         if orbit.pitch != pitch {
             orbit.pitch = pitch;
         }
-        d.hypot(h)
+        ops::hypot(d, h)
     };
     let off = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-orbit.pitch) * Vec3::new(0.0, 0.0, len);
     cam.translation = focus + off;
@@ -703,7 +709,7 @@ mod camera_tests {
     fn retail_height_and_limits_follow_the_originals_numbers() {
         // the retail save: 100 back, 41.02 up
         assert!((retail_height(100.0) - 41.01).abs() < 0.01);
-        let pitch = |d: f32| retail_height(d).atan2(d).to_degrees();
+        let pitch = |d: f32| ops::atan2(retail_height(d), d).to_degrees();
         assert!((pitch(100.0) - 22.3).abs() < 0.1 && (pitch(7.67) - 8.4).abs() < 0.1 && (pitch(307.67) - 32.7).abs() < 0.1);
         assert_eq!(retail_zoom_limits(1.0), (2.0, 302.0));
         assert_eq!(retail_zoom_limits(10.0), (12.0, 312.0));
@@ -744,7 +750,7 @@ mod camera_tests {
         system.run((), &mut world).unwrap();
         let t = world.get::<Transform>(cam).unwrap().translation;
         assert!((t - Vec3::new(0.0, 2.0 + retail_height(100.0), 100.0)).length() < 1e-3, "{t}");
-        assert!((world.resource::<Orbit>().pitch - retail_height(100.0).atan2(100.0)).abs() < 1e-6);
+        assert!((world.resource::<Orbit>().pitch - ops::atan2(retail_height(100.0), 100.0)).abs() < 1e-6);
         // the wanted distance jumps; the shown one closes 6.5 x dt of the gap
         world.resource_mut::<Orbit>().dist = 200.0;
         let mut real = Time::<Real>::default();

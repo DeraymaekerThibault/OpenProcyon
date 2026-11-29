@@ -1,6 +1,8 @@
 //! Guns: mount hierarchy, turret aim and lead, burst/reload timing, ship and base fire, shell launch (docs/re/gunnery.md).
 use super::*;
 use crate::Nearest;
+use bevy::math::ops;
+use bevy::math::ops::FloatPow;
 
 #[derive(Clone)]
 pub(super) struct GunState {
@@ -204,10 +206,10 @@ pub(super) fn aim(d: Vec3, s: f32, g: f32) -> Vec3 {
         return d.normalize();
     }
     let (r, h) = (Vec2::new(d.x, d.z).length(), d.y);
-    let disc = s.powi(4) - g * (g * r * r + 2.0 * h * s * s);
-    let theta = if disc < 0.0 { std::f32::consts::FRAC_PI_4 } else { ((s * s - disc.sqrt()) / (g * r)).atan() };
+    let disc = s.squared().squared() - g * (g * r * r + 2.0 * h * s * s);
+    let theta = if disc < 0.0 { std::f32::consts::FRAC_PI_4 } else { ops::atan((s * s - disc.sqrt()) / (g * r)) };
     let flat = Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
-    flat * theta.cos() + Vec3::Y * theta.sin()
+    flat * ops::cos(theta) + Vec3::Y * ops::sin(theta)
 }
 
 /// Launch velocity of a lobbing gun (fixed `angle` above the horizon) that lands on offset `d`: the speed is solved for the
@@ -215,13 +217,13 @@ pub(super) fn aim(d: Vec3, s: f32, g: f32) -> Vec3 {
 /// the arc. PROVISIONAL: retail elevations scattered 44-50 degrees; whether MuzzleSpeed caps the speed is not observed.
 pub(super) fn lob_velocity(d: Vec3, angle: f32, g: f32) -> Option<Vec3> {
     let r = Vec2::new(d.x, d.z).length();
-    let rise = r * angle.tan() - d.y;
+    let rise = r * ops::tan(angle) - d.y;
     if r < 0.5 || rise <= 0.1 {
         return None;
     }
-    let speed = (g * r * r / (2.0 * angle.cos().powi(2) * rise)).sqrt();
+    let speed = (g * r * r / (2.0 * ops::cos(angle).squared() * rise)).sqrt();
     let flat = Vec3::new(d.x, 0.0, d.z) / r;
-    Some((flat * angle.cos() + Vec3::Y * angle.sin()) * speed)
+    Some((flat * ops::cos(angle) + Vec3::Y * ops::sin(angle)) * speed)
 }
 
 /// A ship a gun may shoot at, from this frame's snapshot.
@@ -275,6 +277,12 @@ pub(super) fn beam_step(phase: &mut super::beam::Phase, def: &crate::data::BeamD
         return super::beam::Step::None;
     }
     super::beam::advance(phase, def, dt, ready, range)
+}
+
+/// Whether a click on its bank's icon fires this gun once (#703): direct-fire guns. A lob bank's click arms it instead (the next map
+/// click is its shot, docs/re/gunnery.md#lob-targeting-cursor); point defence and mines keep their own routines.
+pub(super) fn bank_click_fires(gun: &crate::data::GunDef, indirect: bool, mine: bool) -> bool {
+    !indirect && !gun.point_defense && !mine
 }
 
 /// Panic fire skips lobbing, point-defence and mine-laying guns (they are left to their own routines); every other gun,
@@ -371,7 +379,7 @@ pub(super) fn fire(
     others: Query<(Entity, &Transform, &Ship, &Health, Has<crate::commands::Commander>, Option<&crate::campaign::MissionShip>, Option<&crate::cloak::Cloak>)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
     (globals, threats, points, sensors, captains, mut mine_laying, mut ground, scenery, mut rock_watch): (
-        Query<&GlobalTransform, With<GunPart>>,
+        Query<&ChildOf, With<GunPart>>,
         Query<(Entity, &Transform, &Shell), (Without<GunPart>, Without<Ship>)>,
         Option<Res<crate::campaign::CampaignPoints>>,
         Res<crate::environment::Sensors>,
@@ -595,12 +603,19 @@ pub(super) fn fire(
             // The player's indirect guns only fire at a clicked ground point.
             let on_shot = pending.is_some_and(|s| s.0 == mount.bank);
             let gun = &lib.guns[&state.gun];
-            // Panic order: each qualifying gun holds a request that a shot, or its time-out, ends.
-            if !(primary && fire.panic) {
-                state.request.clear();
-            } else if panic_fires(gun, is_mine(&state.gun)) {
+            // A clicked bank's single volley: its direct-fire guns (not lob, point-defence or mine guns).
+            let once = primary && (fire.bank == Some(mount.bank) || fire.volley) && bank_click_fires(gun, is_indirect(&lib, &state.gun), is_mine(&state.gun));
+            // Panic order or a bank click: each qualifying gun holds a request that a shot, or its time-out, ends.
+            if primary && fire.panic {
+                if panic_fires(gun, is_mine(&state.gun)) {
+                    state.request.ask();
+                    state.request.step(dt, gun.lob.is_some());
+                }
+            } else if once {
                 state.request.ask();
                 state.request.step(dt, gun.lob.is_some());
+            } else {
+                state.request.clear();
             }
             let gun_target = match (primary && is_indirect(&lib, &state.gun), pending) {
                 // Mine guns never aim: while the ship lays mines they drop them along the mount's rest direction.
@@ -625,6 +640,8 @@ pub(super) fn fire(
                 (false, _) if !primary && gun.lob.is_some() => {
                     ground_banks.iter().find(|b| b.0 == mount.bank).map(|b| AimTarget { entity: Entity::PLACEHOLDER, position: b.1, velocity: Vec3::ZERO })
                 }
+                // Auto fire off (the original's way): a command ship's gun fires at its target only for a click (the rest of that burst follows).
+                (false, _) if primary && !fire.auto && !(once && (state.request.pending() || state.burst_left > 0)) => None,
                 (false, _) => ship_target,
                 (true, Some((bank, point))) if bank == mount.bank => Some(AimTarget { entity: Entity::PLACEHOLDER, position: point, velocity: Vec3::ZERO }),
                 _ => None,
@@ -661,7 +678,7 @@ pub(super) fn fire(
                     }
                     super::beam::Step::Fire => {
                         let muzzle = state.muzzles.first().copied();
-                        if let (Some(n), Some(mz), Some(mg)) = (&gun.muzzle_fx, muzzle, muzzle.and_then(|m| globals.get(m).ok())) {
+                        if let (Some(n), Some(mz), Some(mg)) = (&gun.muzzle_fx, muzzle, muzzle.and_then(|m| muzzle_pose(m, tf, &parts, &globals))) {
                             let forward = mg.rotation() * Vec3::NEG_Z;
                             fx::spawn_with(
                                 &mut commands,
@@ -775,7 +792,7 @@ pub(super) fn fire(
                         &mut sfx,
                         gun,
                         muzzle,
-                        globals.get(muzzle).ok().copied(),
+                        muzzle_pose(muzzle, tf, &parts, &globals),
                         origin,
                         dir,
                         side,
@@ -793,6 +810,20 @@ pub(super) fn fire(
             && let Ok(mut f) = manual_fire.get_mut(me)
         {
             f.panic = false;
+        }
+        // A bank click's volley is over once no gun of the bank still holds its request or is in the middle of its burst; a click on
+        // the enemy's, once no gun at all does.
+        if primary
+            && (fire.bank.is_some() || fire.volley)
+            && let Ok(mut f) = manual_fire.get_mut(me)
+        {
+            let busy = |bank: Option<usize>| class.mounts.iter().zip(states.0.iter()).any(|(m, s)| bank.is_none_or(|b| m.bank == b) && (s.request.pending() || s.burst_left > 0));
+            if fire.bank.is_some() && !busy(fire.bank) {
+                f.bank = None;
+            }
+            if fire.volley && !busy(None) {
+                f.volley = false;
+            }
         }
         // One click, one shot: drop the point once fired, or when the bank cannot reach it.
         if pending.is_some()
@@ -836,6 +867,22 @@ pub(super) struct Launch {
     pub(super) ricochet: f32,
     /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
+}
+
+/// A muzzle's world pose from the simulation's own transforms: the gun parts' local poses up to the ship or base (`root`, its pose this
+/// tick). Not `GlobalTransform`: that is propagated once per frame from the drawn, interpolated pose, so a shell would start at a point
+/// that depends on the frame rate and the frames' grouping of ticks, and two machines of a match would part ways (#369 phase 4).
+fn muzzle_pose(muzzle: Entity, root: &Transform, parts: &Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: &Query<&ChildOf, With<GunPart>>) -> Option<GlobalTransform> {
+    let mut locals = vec![];
+    let mut e = muzzle;
+    loop {
+        locals.push(*parts.get(e).ok()?);
+        match chain.get(e) {
+            Ok(up) if parts.contains(up.parent()) => e = up.parent(),
+            _ => break,
+        }
+    }
+    Some(locals.iter().rev().fold(GlobalTransform::from(*root), |g, t| g.mul_transform(*t)))
 }
 
 /// Spawns one shell of gun `g` from muzzle `mz` (its fire sound, muzzle flash and bullet effect included).
@@ -887,7 +934,6 @@ pub(super) fn launch_shell(
                 base: shot.base,
                 ricochet: shot.ricochet,
                 mine_scan: Default::default(),
-                lost_target: false,
             },
             Transient,
             crate::Joining,
@@ -940,7 +986,7 @@ pub(super) fn base_fire(
     >,
     ships: Query<(&Transform, &Ship, &Health, Option<&crate::campaign::MissionShip>, Entity, &crate::ship::TargetSlot)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
-    (globals, sensors): (Query<&GlobalTransform, With<GunPart>>, Res<crate::environment::Sensors>),
+    (globals, sensors): (Query<&ChildOf, With<GunPart>>, Res<crate::environment::Sensors>),
 ) {
     let dt = time.delta_secs();
     let order = crate::scenario::in_spawn_order(&spawn_order, bases.iter().map(|b| b.0), |e| *e);
@@ -1017,7 +1063,7 @@ pub(super) fn base_fire(
                         ours: table.friendly(side),
                         ..default()
                     };
-                    let muzzle_transform = globals.get(muzzle).ok().copied();
+                    let muzzle_transform = muzzle_pose(muzzle, tf, &parts, &globals);
                     launch_shell(&mut commands, &assets, &lib, &fxl, &look, &mut sfx, gun, muzzle, muzzle_transform, origin, turn * aim_dir, side, me, Some(aim_at.entity), shot);
                 }
             }
@@ -1070,7 +1116,7 @@ fn aim_turret(
         let in_range = Vec2::new(to_target.x, to_target.z).length() <= gun.range[2];
         want_pitch = None; // hold elevation until the base is on target
         if (state.yaw - want_yaw).abs() < TOLERANCE && in_range {
-            want_pitch = Some(local.y.clamp(-1.0, 1.0).asin().clamp(gun.pitch_limits[0], gun.pitch_limits[1]));
+            want_pitch = Some(ops::asin(local.y.clamp(-1.0, 1.0)).clamp(gun.pitch_limits[0], gun.pitch_limits[1]));
         }
         if in_range && yaw.abs() <= half_arc {
             engaged = Some((dir, to_target.length()));
@@ -1356,5 +1402,40 @@ mod target_tests {
             assert_eq!(p.y, 0.0);
             assert!(Vec2::new(p.x - g.x, p.z - g.z).length() <= 1.0 + 1e-5);
         }
+    }
+}
+
+#[cfg(test)]
+mod muzzle_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// A shell starts where the simulation has the muzzle this tick: the gun parts' chain on the ship's current pose, as transform
+    /// propagation would place it, but without waiting for the frame's propagation (#369 phase 4: the desync it caused).
+    #[test]
+    fn the_muzzle_pose_is_the_chain_of_the_ships_tick_pose_not_the_last_propagation() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin));
+        let w = app.world_mut();
+        let ship = w.spawn((Ship::new(0, Side::Player), Transform::from_xyz(10.0, 0.0, 5.0).with_rotation(Quat::from_rotation_y(0.7)))).id();
+        let root = w.spawn((GunPart, Transform::from_xyz(2.0, 1.0, 0.0).with_rotation(Quat::from_rotation_y(1.2)), ChildOf(ship))).id();
+        let barrel = w.spawn((GunPart, Transform::from_xyz(0.0, 0.5, 1.0).with_rotation(Quat::from_rotation_x(0.3)), ChildOf(root))).id();
+        let muzzle = w.spawn((GunPart, Transform::from_xyz(0.0, 0.0, 3.0), ChildOf(barrel))).id();
+        app.update();
+        let pose = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(
+                    move |ships: Query<&Transform, With<Ship>>, parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: Query<&ChildOf, With<GunPart>>| {
+                        muzzle_pose(muzzle, ships.single().unwrap(), &parts, &chain).unwrap().translation()
+                    },
+                )
+                .unwrap()
+        };
+        let propagated = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
+        assert!(pose(&mut app).distance(propagated) < 1e-4, "{} vs {propagated}", pose(&mut app));
+        // The tick moves the ship; propagation has not run yet.
+        app.world_mut().get_mut::<Transform>(ship).unwrap().translation.x += 4.0;
+        let stale = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
+        assert!((pose(&mut app) - stale - Vec3::X * 4.0).length() < 1e-4, "follows the ship's tick pose");
     }
 }

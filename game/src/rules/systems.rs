@@ -68,6 +68,19 @@ struct RuleInput {
     skip_speech: bool,
 }
 
+/// The rules' run conditions, in the frame and the tick schedules alike (`battle::schedule_rules`).
+#[derive(bevy::ecs::schedule::SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RulesOn;
+
+/// The rules run on game time and not while the in-game menu is open (the battle clock stops under Esc, and so do the rules' timers),
+/// for a mission and a skirmish map's script alike. In a match the menu does not stop the battle, so it does not stop the rules either.
+fn rules_on(app: &mut App) {
+    let has_script = |m: Option<Res<Mission>>, s: Option<Res<skirmish::SkirmishScript>>| m.is_some() || s.is_some();
+    app.configure_sets(Update, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(has_script))
+        .configure_sets(FixedUpdate, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::battle::battle_runs).run_if(has_script));
+    crate::battle::schedule_rules(app, update, RulesOn);
+}
+
 fn capture_input(keys: Res<ButtonInput<KeyCode>>, binds: Res<crate::bindings::Bindings>, mission: Res<Mission>, mut input: ResMut<RuleInput>) {
     input.skip_speech |= mission.opening.is_none() && binds.just_pressed(&keys, crate::bindings::Act::SkipSpeech);
 }
@@ -92,7 +105,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                capture_input.before(crate::briefing::update),
+                capture_input.before(crate::briefing::update).before(crate::FrameRules),
                 crate::smoke::autopilot::drive.after(update).in_set(crate::FrameRules).run_if(crate::menu::overlay_closed),
                 crate::smoke::screenshot_hooks,
                 presentation.after(nis_camera),
@@ -101,13 +114,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<Mission>),
         )
-        .add_systems(Update, rule_update().after(capture_input).run_if(in_state(Screen::Battle)));
-}
-
-/// The rules' update as the battle runs it, for a mission and a skirmish map's script alike: on game time, and not while the
-/// in-game menu is open (the battle clock stops under Esc, and so do the rules' timers).
-pub(super) fn rule_update() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
-    update.in_set(crate::FrameRules).run_if(crate::menu::overlay_closed).run_if(|m: Option<Res<Mission>>, s: Option<Res<skirmish::SkirmishScript>>| m.is_some() || s.is_some())
+        .add_plugins(rules_on);
 }
 
 /// A mission ship as the rule dispatcher reads and changes it; named fields instead of tuple positions.
