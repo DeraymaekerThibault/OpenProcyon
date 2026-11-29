@@ -851,12 +851,16 @@ fn torpedo_guidance_launch_coast_and_moving_target_intercept() {
     let old_y = p.y;
     let next = guide_torpedo(p, &mut v, &mut spin, 16.0, None, true, physics, 0.1);
     assert_eq!(next.y, old_y, "lost target must stop altitude tracking");
-    // A torpedo that lost its target cuts its thrust and slows to rest.
-    let before = v.with_y(0.0).length();
-    for i in 0..600 {
-        guide_torpedo(p, &mut v, &mut spin, 20.0 + i as f32 * 0.1, None, false, physics, 0.1);
+    // A torpedo that lost its target keeps its thrust and flies straight on (#712): it never comes to rest.
+    spin = 0.0;
+    let (before, heading) = (v.with_y(0.0).length(), crate::geom::heading_of(v));
+    let mut q = p;
+    for i in 0..100 {
+        q = guide_torpedo(q, &mut v, &mut spin, 20.0 + i as f32 * 0.1, None, true, physics, 0.1);
     }
-    assert!(before > 1.0 && v.with_y(0.0).length() < before * 0.01, "thrustless torpedo comes to rest ({before} -> {})", v.length());
+    assert!(before > 1.0 && v.with_y(0.0).length() >= before * 0.99, "a torpedo with no target keeps its speed ({before} -> {})", v.length());
+    assert!(crate::angdiff(crate::geom::heading_of(v), heading).abs() < 1e-3, "and its heading");
+    assert!(q.distance(p) > before * 5.0, "and flies on");
 }
 
 #[test]
@@ -1518,6 +1522,89 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
     assert!((z + 3.3).abs() < 1e-3, "next tick: one step of 0.033 s at 100 units/s, got {z}");
 }
 
+/// A torpedo that outlives its `Lifetime` goes off with its impact sound (#712); a cannon shell just disappears.
+#[test]
+#[ignore = "needs imported assets"]
+fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
+    for (gun, torpedo) in [("Gun_Torpedo", true), ("Gun_CannonBall_Heavy", false)] {
+        let mut app = App::new();
+        let lib = crate::testutil::lib();
+        app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+            .init_resource::<Time>()
+            .init_resource::<FxLib>()
+            .insert_resource(SimRng::new(7))
+            .init_resource::<crate::scenario::Difficulty>()
+            .add_message::<Sfx>()
+            .add_message::<Hit>()
+            .add_message::<Destroyed>()
+            .add_message::<Detonate>()
+            .add_message::<Shoot>()
+            .add_message::<crate::decals::Scar>()
+            .insert_resource(Spawn(None))
+            .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+        let bullet = lib.guns[gun].bullet.clone();
+        let shell = Shell { lifetime: 0.05, hp: 1.0, ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+        app.insert_resource(lib);
+        app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+        let mut sounds = vec![];
+        for _ in 0..5 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+            app.update();
+            sounds.extend(app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name));
+        }
+        assert_eq!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), torpedo, "{gun}: {sounds:?}");
+    }
+}
+
+/// A torpedo whose target is despawned mid-flight (a ship destroyed and removed) does not hang (#712): it keeps flying at its speed
+/// and goes off with its impact when its lifetime ends.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_torpedo_whose_target_is_despawned_flies_on_and_goes_off_at_its_lifetime() {
+    let mut app = App::new();
+    let lib = crate::testutil::lib();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(7))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::decals::Scar>()
+        .insert_resource(Spawn(None))
+        .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
+    let gone = app.world_mut().spawn_empty().id();
+    let bullet = lib.guns["Gun_Torpedo"].bullet.clone();
+    let speed = lib.bullets[&bullet].physics.as_ref().expect("a torpedo has WOT physics").max_speed;
+    let shell = Shell { vel: Vec3::NEG_Z * speed, age: 1.0, lifetime: 2.0, hp: 1.0, target: Some(gone), ..test_shell(&lib, &bullet, Entity::PLACEHOLDER) };
+    app.insert_resource(lib);
+    app.world_mut().resource_mut::<Spawn>().0 = Some(shell);
+    let step = |app: &mut App| {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.033));
+        app.update();
+        app.world_mut().resource_mut::<Messages<Sfx>>().drain().map(|s| s.name).collect::<Vec<_>>()
+    };
+    step(&mut app);
+    app.world_mut().despawn(gone);
+    let torpedo = |app: &mut App| app.world_mut().query::<(&Shell, &Transform)>().iter(app.world()).map(|(s, t)| (s.vel, t.translation, s.target)).next();
+    let (mut sounds, mut last) = (vec![], torpedo(&mut app).expect("in flight").1);
+    for i in 0..15 {
+        sounds.extend(step(&mut app));
+        let (vel, at, target) = torpedo(&mut app).expect("still in flight before its lifetime ends");
+        assert_eq!(target, None, "the lost target is dropped");
+        assert!(vel.length() > speed * 0.95, "tick {i}: it keeps its speed ({})", vel.length());
+        assert!(at.distance(last) > speed * 0.033 * 0.9, "tick {i}: it moves on");
+        last = at;
+    }
+    for _ in 0..30 {
+        sounds.extend(step(&mut app));
+    }
+    assert!(sounds.iter().any(|n| n.contains("Torpedo_Impact")), "it goes off at its lifetime's end: {sounds:?}");
+}
+
 /// The rejection list holds a shell's firer for its first second: the list is emptied on the first tick whose age is 1.0 s or more,
 /// which with 0.033 s ticks is the 31st (1.023 s), and again every 31 ticks after that.
 #[test]
@@ -1938,7 +2025,6 @@ fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
         base: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
-        lost_target: false,
     }
 }
 
