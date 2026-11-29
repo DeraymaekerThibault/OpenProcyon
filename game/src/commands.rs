@@ -301,8 +301,9 @@ impl Kind {
 
 /// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change), plus the
 /// checks every machine makes the same way for every order, its own, a peer's or a replay's (#369 section 7): the sender owns the ship,
-/// every point is finite and within `MAX_COORD`, the ship is not destroyed, and a dock is at a ship or base that is not hostile to it
-/// (the input's in-sight test stays the input's: sight is the local view's). A command whose ship is gone does nothing.
+/// every point is finite and within `MAX_COORD`, the ship is not destroyed, a dock is at a ship or base that is not hostile to it
+/// (the input's in-sight test stays the input's: sight is the local view's), and an engine order or a course is for the sender's
+/// command ship. A command whose ship is gone does nothing.
 pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
     if let Some(ship) = kind.ship()
         && !may_order(world, player, ship)
@@ -324,6 +325,14 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         && dock_hostile(world, ship, dockee)
     {
         debug!("command dropped: player {} ordered {ship} to dock at {dockee}, hostile to it", player.0);
+        return;
+    }
+    // A selected fleet ship takes no engine order and no plotted course: its computer captain picks its speed, and the original's
+    // interface has no way to give either (procyon-re in #708; its own command check tests neither, its interface is the limit).
+    if let Kind::Engine { ship, .. } | Kind::Course { ship, .. } = *kind
+        && !direct(world, ship, player)
+    {
+        debug!("command dropped: player {} gave {ship}, not its command ship, {kind:?}", player.0);
         return;
     }
     match *kind {
