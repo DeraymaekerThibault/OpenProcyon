@@ -1,0 +1,72 @@
+# Testing a network match on two Windows machines
+
+A one-page checklist for the first test of #369 phase 4: phase 0 (does a recording replay the same on the other machine?), then a
+LAN match. Commands are for PowerShell, run from the root of the checkout on each machine. `M1` is the host, `M2` joins.
+
+## Before you start (both machines)
+
+- **The same build.** Both on the same commit (`git rev-parse HEAD` prints the same hash), built with
+  `cargo build --profile fast --manifest-path game/Cargo.toml`. Copying the built program (`game\target\fast\openprocyon`) from one machine to
+  the other is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
+- **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
+  Never copy `assets\` from one machine to the other.
+- **The same mods**, in the same order (`--mod <dir>` on both), or none on both.
+- The lobby used below: `$lobby = "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer"` (two human slots, 0 and 1).
+- Set `$game = "game\target\fast\openprocyon"` in each PowerShell window.
+
+## Phase 0: the same battle on both machines (no network)
+
+1. On M1, record a scripted battle (it quits after 90 game seconds):
+   ```powershell
+   $env:PROCYON_REPORT = "90"; $env:PROCYON_COMMANDS = "local\p0.jsonl"; $env:PROCYON_TRACE = "local\p0_m1.csv"
+   & $game --lobby $lobby --seed 1 --fixed-step --script commands *> local\p0_m1.log
+   ```
+2. Copy `local\p0.jsonl` to M2's `local\` (it holds ids and numbers only, no game data).
+3. On M2, replay it:
+   ```powershell
+   $env:PROCYON_REPORT = "90"; $env:PROCYON_TRACE = "local\p0_m2.csv"; Remove-Item Env:PROCYON_COMMANDS -ErrorAction Ignore
+   & $game --replay local\p0.jsonl --seed 1 *> local\p0_m2.log
+   ```
+4. Copy `local\p0_m2.csv` (and `p0_m2.shells.csv`) back to M1 and run `python tools\tracediff.py local\p0_m1.csv local\p0_m2.csv`.
+
+**Pass:** the replay's log has no `desync at tick`, and `tracediff` prints `same` for both files. **Fail:** `desync at tick N` in
+`p0_m2.log` (M2 also wrote `local\p0.jsonl.desync-N.csv`), or `tracediff` names the first differing row: attach the logs, the
+CSVs and `p0.jsonl` to #369. A phase 0 failure means a network match will desync too; the match below is still worth a try.
+
+## The LAN match
+
+1. On M1, find its address: `ipconfig` (the IPv4 address of the LAN adapter, e.g. `192.168.1.20`).
+2. Clear the variables from phase 0 in both windows: `Remove-Item Env:PROCYON_* -ErrorAction Ignore`.
+   Optionally record each side, so a desync can be replayed later: `$env:PROCYON_COMMANDS = "local\match_m1.jsonl"` (`_m2` on M2).
+3. On M1 (host, slot 0):
+   ```powershell
+   & $game --host 7777 --lobby $lobby --as-player 0 *> local\match_m1.log
+   ```
+   The first time, Windows asks whether OpenProcyon may use the network: allow **private networks**. If it never asks and M2
+   cannot connect, allow TCP port 7777 inbound in Windows Defender Firewall.
+4. On M2 (slot 1), within a minute:
+   ```powershell
+   & $game --join 192.168.1.20:7777 --lobby $lobby --as-player 1 *> local\match_m2.log
+   ```
+5. Play: each player commands their own fleet. There is no pause and no speed control in a match. Quit from the in-game menu or
+   by closing the window.
+
+For a match that plays itself and ends on its own, add `--seed 1 --fixed-step --script commands` on both and set
+`$env:PROCYON_REPORT = "90"` first: each log then ends with one `battle report {...}` line.
+
+**Pass:** both logs say `the match starts` (M1: `network: every player is in; the match starts`; M2: `network: the host starts the
+match`), the battle plays on both screens alike, and there is no `desync at tick` in either log. With the scripted variant, the two
+`battle report` lines are equal apart from `frame_ms` and `entities`.
+
+**Failures, and what they say:**
+
+| On screen / in the log | Meaning | What to do |
+|---|---|---|
+| M2: `cannot reach the host at ...` (after a minute) | wrong address, firewall, M1 not running | check the IP, the firewall prompt, start M1 first |
+| M2: `the host refused this machine:` and a list (exit code 2) | builds, mods, seed, lobby or data differ | fix what the list names: same commit, same mods, re-import if a data file differs |
+| Both: `desync at tick N` (exit code 3) | the battles parted ways | attach both logs and both `desync-N-p0.csv` / `desync-N-p1.csv` (or `*.jsonl.desync-N.csv` when recording) and the recordings |
+| `the match ends at tick N: player K left (...)` (exit code 4) | the other machine quit, crashed or lost the connection | the reason in brackets says which; attach both logs |
+| One side stops with `lock-step: tick N waits for a turn` and never moves on | a hang | attach both logs |
+
+What to attach to #369: the `local\*.log` files, `desync-*.csv`, the `.jsonl` recordings and traces. They hold ids, numbers and
+your folder names only; never attach anything from `assets\` or a game installation.

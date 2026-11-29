@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import time
@@ -82,6 +83,10 @@ def lobby(name, spec, seconds, expect):
 # player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
 # "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
 # so the tick keeps waiting for them; it must give the same report (#369 phase 3 G).
+# "network": a network match instead of one run (#369 phase 4): two processes on localhost, a host (`--host`, player 0) and a joining
+# machine (`--join`, player 1), on the same lobby setup, fixed-step with the seed 1 and `--script commands` on both (each machine gives
+# only its own player's orders). It fails on a desync (either machine), a refused or broken match, a hang (no report) or two reports
+# that differ. The battle's rules are not judged (the other scenarios do that); skipped with --twice and --replay.
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
@@ -112,7 +117,44 @@ SCENARIOS = [
         150,
         {"patrol", "as-player", "lockstep"},
     ),
+    lobby(
+        "net_match",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
+        90,
+        {"network"},
+    ),
 ]
+MATCH_END = re.compile(
+    r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
+)
+
+
+def free_port():
+    """A localhost TCP port nothing listens on now (the host binds it a moment later)."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def match_outcome(texts):
+    """(passed, summary) for the host's and the joining machine's logs of one network match."""
+    for role, text in zip(("host", "joining machine"), texts, strict=True):
+        if "panicked at" in text:
+            return False, f"PANIC on the {role}"
+        m = MATCH_END.search(text)
+        if m:
+            return False, f"the {role}: {m.group(0)}"
+        if not REPORT.search(text):
+            return (
+                False,
+                f"the {role} gave no battle report (crash, hang or wall-clock timeout)",
+            )
+    return same_run(
+        *texts,
+        replayable,
+        "both machines gave the same report",
+        "the two machines gave different reports",
+    )
 
 
 def replay_args(game_args):
@@ -337,6 +379,18 @@ def main():
             expect = expect | {"no-stutter"}
         start = time.monotonic()
         log = out / f"{name}.log"
+        if "network" in expect:
+            if args.twice or args.replay:
+                return (
+                    True,
+                    f"skip {name:<16} (a network match; not with --twice or --replay)",
+                )
+            texts = play_match(name, game_args, seconds)
+            passed, summary = match_outcome(texts)
+            line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
+            if not passed:
+                line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
+            return passed, line
         # Fixed-step and seeded, so a failure reproduces with the rerun line below (#536: a seed plays the same battle every run).
         extra, env_extra = deterministic(True)
         if args.replay:
@@ -416,6 +470,29 @@ def main():
             f"{what} gave a different report",
         )
 
+    def play_match(name, game_args, seconds):
+        """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs."""
+        port = free_port()
+        base = [*deterministic(True)[0], "--script", "commands"]
+        roles = [
+            ("host", ["--host", str(port), "--as-player", "0"]),
+            ("join", ["--join", f"127.0.0.1:{port}", "--as-player", "1"]),
+        ]
+        with ThreadPoolExecutor(2) as pool:
+            futures = [
+                pool.submit(
+                    play,
+                    name,
+                    game_args,
+                    seconds,
+                    out / f"{name}.{role}.log",
+                    [*base, *extra],
+                    {},
+                )
+                for role, extra in roles
+            ]
+            return [f.result() for f in futures]
+
     def play(name, game_args, seconds, log, extra, env_extra):
         """Plays one scenario in its own display and scratch XDG_DATA_HOME; returns the log text."""
         with tempfile.TemporaryDirectory() as xdg:
@@ -440,7 +517,10 @@ def main():
             ]
             # Wall-clock cap for a hung run (below ~10 fps the game runs slower than asked; a fixed-step run needs one frame per tick); a timeout reports no battle.
             run_logged(cmd, log, env, seconds * (4 if extra else 1) + 120, launch.mode)
-        return gamelog.read(log, r"panicked at|battle report|desync at tick")
+        return gamelog.read(
+            log,
+            r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)",
+        )
 
     start = time.monotonic()
     with ThreadPoolExecutor(jobs) as pool:
