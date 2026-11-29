@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-mod digest;
+pub mod digest;
 pub mod hello;
 pub mod lobby;
 pub use hello::Hello;

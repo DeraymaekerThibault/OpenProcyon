@@ -519,6 +519,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
                 ("Source", (if bundled { "bundled" } else { "installed" }).into()),
                 ("Default", (if m.default { "on" } else { "off" }).into()),
                 ("Folder", folder),
+                ("Effect", mods.kind_label(i)),
             ];
             for (k, (label, value)) in lines.iter().enumerate() {
                 let cy = 202.0 + k as f32 * 16.0;
@@ -530,7 +531,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
             if mods.offers_bake(i) {
                 // The HD skies are baked here from the player's own copy (`menu::SkyBake`): a status line and a second button.
                 use crate::menu::SkyBake;
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 290.0, 736.0, 380.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 380.0]);
                 let status = match &mods.bake {
                     SkyBake::Idle => "HD skies are made once on this computer from your own game files. It takes a few minutes.".to_string(),
                     SkyBake::Running { percent: Some(p), .. } => format!("Baking the HD skies: {p}%"),
@@ -543,7 +544,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
                 ctx.text_button(c, [498.0, 440.0, 618.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
                 ctx.text_button(c, [624.0, 440.0, 744.0, 468.0], bake, "BlackChancery16", Action::BakeSkies);
             } else {
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 290.0, 736.0, 430.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 430.0]);
                 ctx.text_button(c, [546.0, 440.0, 696.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
             }
         }
