@@ -66,15 +66,17 @@ fn a_hello_of_another_protocol_still_reads_and_is_refused_for_its_version_alone(
     let Ok(Some(Msg::Hello(theirs))) = read_all(wire).remove(0) else { panic!("reads") };
     let reasons = differences(&hello(0), &theirs);
     assert_eq!(reasons.len(), 1);
-    assert!(reasons[0].contains("protocol") && reasons[0].contains("version 1") && reasons[0].contains('7'), "{reasons:?}");
+    assert!(reasons[0].contains("protocol") && reasons[0].contains(&format!("version {PROTOCOL}")) && reasons[0].contains('7'), "{reasons:?}");
 }
 
 #[test]
 fn the_refusal_lists_each_difference_readably() {
     let host = hello(0);
     assert!(differences(&host, &hello(1)).is_empty(), "the slot is not a difference");
+    let linux = Hello { os: "linux x86_64".into(), ..hello(1) };
+    assert!(differences(&host, &linux).is_empty(), "another operating system on the same CPU is not a difference (portable maths, #745)");
     let mut other = hello(1);
-    other.os = "linux x86_64".into();
+    other.os = "linux aarch64".into();
     other.mods = vec!["remaster".into()];
     other.seed = 2;
     other.setup = "t".into();
@@ -83,7 +85,7 @@ fn the_refusal_lists_each_difference_readably() {
     other.data.insert("ships/Ship_B/ship.json".into(), "3".into());
     let reasons = differences(&host, &other);
     let expect = [
-        "platform: the host is windows x86_64, the joining machine linux x86_64",
+        "CPU: the host is windows x86_64, the joining machine linux aarch64",
         "seed: the host has 1, the joining machine 2",
         "mods: the host has [], the joining machine [\"remaster\"]",
         "lobby setup",
