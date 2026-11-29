@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use std::collections::HashMap;
 
 use super::lib::{Blend, FxLib, Prim};
-use super::{EffectMaterial, Fx, FxTextures, P, additive_material};
+use super::{EffectMaterial, EffectOverHostMaterial, Fx, FxTextures, P, additive_material, additive_over_host_material};
 use crate::render::batch::QuadBatch;
 
 pub(super) fn particle_sample(p: &P, remainder: f32) -> (Vec3, f32) {
@@ -44,9 +44,18 @@ fn particle_axes(prim: &Prim, gt: &GlobalTransform, vel: Vec3, camera_axes: [Vec
     }
 }
 
-/// The pooled meshes, one per (texture, blend): the entity and its mesh.
+/// Half-extent (mesh units) of a host shell a glow still sitting on the emitter may occupy. A Grav Charge is about 1.44 long.
+pub(super) const HOST_MESH_RANGE: f32 = 3.0;
+
+/// Additive particles that still sit on a meshed shell (Grav Charge, Carronade) would fail the depth test against that
+/// shell's own mesh. Those skip it; particles that have moved away (trails) keep the test, so they do not show through ships.
+pub(super) fn over_host_mesh(world_pos: Vec3, effect_origin: Vec3, host_has_mesh: bool) -> bool {
+    host_has_mesh && world_pos.distance_squared(effect_origin) < HOST_MESH_RANGE * HOST_MESH_RANGE
+}
+
+/// The pooled meshes, one per (texture, blend, whether the glow is drawn over its host mesh): the entity and its mesh.
 #[derive(Resource, Default)]
-pub(super) struct Groups(pub(super) HashMap<(usize, Blend), (Entity, Handle<Mesh>)>);
+pub(super) struct Groups(pub(super) HashMap<(usize, Blend, bool), (Entity, Handle<Mesh>)>);
 
 /// On every pooled particle mesh: whether it blends ONE/ONE (glows) or over the scene (smoke, debris). Classic draws all of
 /// them unlit; their quads carry normals facing the camera so a render profile (render/materials.rs) can shade smoke.
@@ -64,11 +73,13 @@ pub(super) fn render_fx(
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut additive: ResMut<Assets<EffectMaterial>>,
+    mut over_host: ResMut<Assets<EffectOverHostMaterial>>,
     cam: Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
-    fx: Query<(&Fx, &GlobalTransform), (Without<super::HiddenFx>, Without<crate::environment::Unseen>)>,
+    fx: Query<(&Fx, &GlobalTransform, Option<&ChildOf>), (Without<super::HiddenFx>, Without<crate::environment::Unseen>)>,
+    hosts: Query<(), With<bevy::world_serialization::WorldAssetRoot>>,
     mut vis: Query<&mut Visibility>,
     // the quads of each pooled mesh, kept between frames
-    mut batches: Local<HashMap<(usize, Blend), QuadBatch>>,
+    mut batches: Local<HashMap<(usize, Blend, bool), QuadBatch>>,
 ) {
     let (right, up, view) = (cam.right().as_vec3(), cam.up().as_vec3(), cam.forward().as_vec3());
     let cam_pos = cam.translation();
@@ -78,7 +89,8 @@ pub(super) fn render_fx(
         b.clear();
     }
     let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-    for (f, gt) in &fx {
+    for (f, gt, parent) in &fx {
+        let host_mesh = parent.is_some_and(|p| hosts.contains(p.parent()));
         let eff = &lib.list[f.eff];
         for (prim, st) in eff.prims.iter().zip(&f.prims) {
             let Some(ti) = prim.tex else { continue };
@@ -89,6 +101,7 @@ pub(super) fn render_fx(
                     continue;
                 }
                 let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
+                let on = prim.blend == Blend::Add && over_host_mesh(pos, gt.translation(), host_mesh);
                 let size = prim.size.at(age, 1.0) * f.size_scale;
                 let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
                 let (x0, y0, x1, y1) = match &prim.rect {
@@ -107,12 +120,12 @@ pub(super) fn render_fx(
                     let fcol = col.map(|c| c * front);
                     let half = size;
                     // top-left corner first, as the texture is laid out
-                    batches.entry((t2, prim.blend)).or_insert_with(QuadBatch::with_normals).quad(pos, right * half, -up * half, normal, unit, fcol);
+                    batches.entry((t2, prim.blend, on)).or_insert_with(QuadBatch::with_normals).quad(pos, right * half, -up * half, normal, unit, fcol);
                 }
                 let col = if streak { col.map(|c| c * side) } else { col };
                 // the rectangle's corners (x0, y0) top-left to (x1, y1) bottom-right, scaled by the size
                 let centre = pos + (ax * (x0 + x1) + ay * (y0 + y1)) * (0.5 * size);
-                batches.entry((ti, prim.blend)).or_insert_with(QuadBatch::with_normals).quad(
+                batches.entry((ti, prim.blend, on)).or_insert_with(QuadBatch::with_normals).quad(
                     centre,
                     ax * ((x1 - x0) * 0.5 * size),
                     ay * ((y1 - y0) * 0.5 * size),
@@ -141,7 +154,9 @@ pub(super) fn render_fx(
             let mut entity = commands.spawn((Mesh3d(mesh.clone()), Transform::default(), NoFrustumCulling, shown, ParticleGroup { additive: key.1 == Blend::Add }));
             // Every ONE/ONE texture, flares included: several (flare, cannon-ball pseudo) have an all-zero alpha channel, which
             // Bevy's premultiplying AlphaMode::Add turned black, hiding dock lights, repair sparkles and the SOS beacon (PT-11).
-            if key.1 == Blend::Add {
+            if key.1 == Blend::Add && key.2 {
+                entity.insert(MeshMaterial3d(over_host.add(additive_over_host_material(tex.0[key.0].clone()))));
+            } else if key.1 == Blend::Add {
                 entity.insert(MeshMaterial3d(additive.add(additive_material(tex.0[key.0].clone()))));
             } else {
                 entity.insert(MeshMaterial3d(mats.add(StandardMaterial {
@@ -170,6 +185,14 @@ mod tests {
     use super::*;
     use crate::assets_dir;
     use serde_json::Value;
+
+    #[test]
+    fn a_glow_on_a_meshed_shell_skips_depth_only_while_it_sits_on_the_mesh() {
+        assert!(over_host_mesh(Vec3::ZERO, Vec3::ZERO, true));
+        assert!(over_host_mesh(Vec3::new(0.0, 0.0, 1.0), Vec3::ZERO, true), "inside the charge");
+        assert!(!over_host_mesh(Vec3::new(0.0, 0.0, 8.0), Vec3::ZERO, true), "a trail that has left the shell keeps the depth test");
+        assert!(!over_host_mesh(Vec3::ZERO, Vec3::ZERO, false), "fx-only shells have no host mesh to hide them");
+    }
 
     #[test]
     #[ignore = "needs imported assets"]
@@ -238,6 +261,7 @@ mod tests {
             .init_resource::<Assets<Mesh>>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<EffectMaterial>>()
+            .init_resource::<Assets<EffectOverHostMaterial>>()
             .add_systems(Update, (update_fx, render_fx).chain());
         let n = app.world().resource::<FxLib>().tex_names.len();
         app.insert_resource(FxTextures(vec![Handle::default(); n]));
@@ -250,7 +274,7 @@ mod tests {
             app.update();
         }
         let flare = app.world().resource::<FxLib>().tex_names.iter().position(|t| t == "flare").unwrap();
-        let &(group, _) = app.world().resource::<Groups>().0.get(&(flare, Blend::Add)).expect("dock-light flares drawn");
+        let &(group, _) = app.world().resource::<Groups>().0.get(&(flare, Blend::Add, false)).expect("dock-light flares drawn");
         // The flare's alpha channel is all zero: a premultiplying material would draw it black (PT-11).
         assert!(app.world().get::<MeshMaterial3d<EffectMaterial>>(group).is_some());
         assert!(app.world().get::<MeshMaterial3d<StandardMaterial>>(group).is_none());
