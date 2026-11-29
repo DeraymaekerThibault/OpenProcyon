@@ -3,7 +3,13 @@
 //! random number streams. A recording writes the hashes into its command log (`sync` lines); a replay of it (plain, `--as-player`,
 //! `--lockstep`) compares its own at the same ticks. On the first difference the battle stops (exit code 3) with the tick, both
 //! hashes and a snapshot of this machine's state at that tick in the trace's layout (`<log>.desync-<tick>.csv`, for
-//! `tools/tracediff.py` against the other side's). Phase 4 exchanges the hashes between the peers of a match the same way.
+//! `tools/tracediff.py` against the other side's).
+//!
+//! In a network match (#369 phase 4) every machine sends its newest hash with its next turn (`lockstep::Turn::sync`) and keeps its own
+//! last few with a snapshot each; every machine compares every other's with its own for the same tick (`peers`). On a difference it
+//! writes its own snapshot of that tick (`desync-<tick>-p<player>.csv`, or `<log>.desync-<tick>.csv` beside a recording), tells the
+//! others and stops with exit code 3. The others find the same difference from this machine's hash and do the same.
+use super::lockstep::Turns;
 use super::{Clock, Line, Recorder, Replay};
 use crate::Ship;
 use crate::combat::{Health, Shell, SimRng};
@@ -14,17 +20,20 @@ use bevy::prelude::*;
 pub const SYNC_EVERY: u32 = 30;
 
 /// 64-bit FNV-1a: the same on every machine and build, unlike the standard library's hasher.
-struct Fnv(u64);
+pub(crate) struct Fnv(pub u64);
 
 impl Fnv {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Fnv(0xcbf2_9ce4_8422_2325)
     }
-    fn word(&mut self, w: u64) {
-        for b in w.to_le_bytes() {
+    pub fn bytes(&mut self, bytes: &[u8]) {
+        for &b in bytes {
             self.0 ^= u64::from(b);
             self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
         }
+    }
+    pub fn word(&mut self, w: u64) {
+        self.bytes(&w.to_le_bytes());
     }
     fn float(&mut self, f: f32) {
         self.word(u64::from(f.to_bits()));
@@ -86,14 +95,15 @@ pub fn compare(recorded: Option<u64>, mine: u64) -> Result<(), u64> {
     }
 }
 
-/// End of every `SYNC_EVERY`th tick of the first battle: hash the state, record it, or check it against the recording.
+/// End of every `SYNC_EVERY`th tick of the first battle: hash the state, record it, check it against the recording, or keep it for the
+/// other machines of a network match.
 #[allow(clippy::type_complexity)]
 pub(super) fn check(
     clock: Res<Clock>,
     rng: Option<Res<SimRng>>,
     ships: Query<(&SpawnIndex, &Ship, &Transform, &Health)>,
     shells: Query<(&SpawnIndex, &Transform), With<Shell>>,
-    (rec, replay): (Option<ResMut<Recorder>>, Option<Res<Replay>>),
+    (rec, replay, turns): (Option<ResMut<Recorder>>, Option<Res<Replay>>, Option<ResMut<Turns>>),
     mut exit: MessageWriter<AppExit>,
     mut stopped: Local<bool>,
 ) {
@@ -108,6 +118,9 @@ pub(super) fn check(
         rec.flush();
         rec.line(&Line::Sync { tick, hash });
     }
+    if let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) {
+        turns.record_sync(tick, hash, snapshot(&mut state(), tick));
+    }
     let Some(replay) = replay.filter(|r| !r.finished) else { return };
     if let Err(theirs) = compare(replay.syncs.get(&tick).copied(), hash) {
         *stopped = true;
@@ -121,6 +134,38 @@ pub(super) fn check(
         }
         exit.write(crate::exit::app_exit(3));
     }
+}
+
+/// Where a desync snapshot of a network match goes: beside the command recording when there is one, else the working folder.
+fn snapshot_path(tick: u32, player: super::PlayerId) -> String {
+    match std::env::var("PROCYON_COMMANDS") {
+        Ok(log) => format!("{log}.desync-{tick}.csv"),
+        Err(_) => format!("desync-{tick}-p{}.csv", player.0),
+    }
+}
+
+/// Writes this machine's state at a desync's tick (`snapshot_path`).
+pub(super) fn write_snapshot(tick: u32, snapshot: &str, me: super::PlayerId) {
+    let path = snapshot_path(tick, me);
+    match std::fs::write(&path, snapshot) {
+        Ok(()) => error!("desync: this machine's state at tick {tick} is in {path} (tools/tracediff.py against the other machine's)"),
+        Err(e) => error!("desync: cannot write {path}: {e}"),
+    }
+}
+
+/// Every tick of a network match: another machine's state hash that differs from this machine's for the same tick stops the match.
+pub(super) fn peers(turns: Option<ResMut<Turns>>, players: Option<Res<super::Players>>, mut exit: MessageWriter<AppExit>, mut stopped: Local<bool>) {
+    let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) else { return };
+    if *stopped {
+        return;
+    }
+    let Some(m) = turns.mismatch() else { return };
+    *stopped = true;
+    let me = players.map_or_else(Default::default, |p| p.local);
+    error!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}; the match stops", m.tick, m.player.0, m.theirs, m.mine);
+    write_snapshot(m.tick, &m.snapshot, me);
+    turns.leave(&format!("desync at tick {}", m.tick), Some(m.tick));
+    exit.write(crate::exit::app_exit(3));
 }
 
 #[cfg(test)]

@@ -20,11 +20,13 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 29] = [
+pub const FLAGS: [Flag; 31] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
     flag("--lockstep", true, false, false),
+    flag("--host", true, false, false),
+    flag("--join", true, false, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
     flag("--shot-frame", true, false, false),
@@ -133,6 +135,8 @@ Developer and smoke-test flags (docs/development.md):
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
   --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
   --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
+  --host <port>               host a network match on that port (every machine: the same --lobby, its own --as-player)
+  --join <addr:port>          join the network match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
   --autolaunch                with --menu lobby: fill the human fleet and launch

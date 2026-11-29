@@ -32,6 +32,7 @@ use crate::{BATTLE_TICK, EngineOrder, Ship};
 
 pub mod desync;
 pub mod lockstep;
+pub mod net;
 
 /// Version of the command-log format. Bump on any change a reader of the old format would misread. 3: state hashes (`sync` lines,
 /// `desync`).
@@ -974,7 +975,7 @@ pub fn scenario_args(args: &[String]) -> Vec<String> {
     out
 }
 
-fn mod_names() -> Vec<String> {
+pub(crate) fn mod_names() -> Vec<String> {
     crate::modding::active().iter().filter_map(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).collect()
 }
 
@@ -1232,7 +1233,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedFirst, lockstep::gate)
         .add_systems(RunFixedMainLoop, lockstep::hold_messages.in_set(bevy::app::RunFixedMainLoopSystems::AfterFixedMainLoop))
         .add_systems(FixedUpdate, apply_tick.in_set(crate::BattleSet::Tick).after(crate::tick_start))
-        .add_systems(FixedUpdate, desync::check.in_set(crate::BattleSet::Outcome).after(crate::battle::Step::Report))
+        .add_systems(FixedUpdate, (desync::check, desync::peers).chain().in_set(crate::BattleSet::Outcome).after(crate::battle::Step::Report))
+        .add_systems(Last, lockstep::leave_on_exit)
         .add_systems(PostUpdate, apply_paused)
         .add_systems(Last, record_frame);
     let args = crate::cli::args();
@@ -1291,6 +1293,7 @@ pub fn plugin(app: &mut App) {
         let file = std::fs::File::create(&path).unwrap_or_else(|e| panic!("PROCYON_COMMANDS: cannot write {path}: {e}"));
         app.insert_resource(Recorder { out: std::io::BufWriter::new(file), pending: Some((seed, args.to_vec())), frames: vec![], warned: false });
     }
+    net::plugin(app);
 }
 
 #[cfg(test)]

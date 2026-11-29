@@ -83,7 +83,7 @@ fn a_tick_waits_for_every_other_players_turn_and_runs_its_orders() {
     assert_eq!(tick(&app), INPUT_DELAY, "player 0's turn for tick {INPUT_DELAY} is missing: the tick waits");
     assert_eq!(app.world().resource::<Clock>().skipped, 1, "this frame's pass waited");
     let full = Saved::save(app.world(), &Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) }).unwrap();
-    peer.inbox.lock().unwrap().push(Turn { player: PlayerId(0), tick: INPUT_DELAY, orders: vec![full] });
+    peer.inbox.lock().unwrap().push(Turn { player: PlayerId(0), tick: INPUT_DELAY, orders: vec![full], sync: None });
     step(&mut app);
     assert_eq!(tick(&app), INPUT_DELAY + 1, "the turn arrived: the tick ran");
     assert_eq!(order(&app, me), EngineOrder::Full, "with player 0's order in it");
@@ -121,5 +121,99 @@ fn a_file_peer_hands_out_one_turn_per_tick_per_player_in_bursts() {
     assert_eq!(ticks, [(4, 0, 0), (4, 1, 0), (5, 0, 1), (5, 1, 1)], "every 4 passes the turns up to 2 ticks ahead, each player's");
     let mut all = FilePeer::new([(6, PlayerId(0), o(2))], vec![PlayerId(0)], 0);
     let turns = all.receive(0);
-    assert_eq!(turns[2], Turn { player: PlayerId(0), tick: 6, orders: vec![o(2)] }, "burst 0: everything at once");
+    assert_eq!(turns[2], Turn { player: PlayerId(0), tick: 6, orders: vec![o(2)], sync: None }, "burst 0: everything at once");
+}
+
+/// A peer that starts when told, can be gone, and exchanges hashes: a network peer without the network.
+#[derive(Clone, Default)]
+struct NetLike {
+    turns: TestPeer,
+    go: Arc<Mutex<bool>>,
+    gone: Arc<Mutex<Option<String>>>,
+}
+
+impl Peer for NetLike {
+    fn receive(&mut self, tick: u32) -> Vec<Turn> {
+        self.turns.receive(tick)
+    }
+    fn send(&mut self, turn: Turn) {
+        self.turns.send(turn);
+    }
+    fn begin(&mut self, _world: &World) -> Begin {
+        if *self.go.lock().unwrap() { Begin::Go } else { Begin::Wait }
+    }
+    fn gone(&self) -> Option<String> {
+        self.gone.lock().unwrap().clone()
+    }
+    fn exchanges_hashes(&self) -> bool {
+        true
+    }
+}
+
+fn exits(app: &App) -> Vec<AppExit> {
+    let msgs = app.world().resource::<Messages<AppExit>>();
+    msgs.iter_current_update_messages().cloned().collect()
+}
+
+/// #369 phase 4: tick 0 waits for the peer's start (every machine loaded, the handshake done); a network peer learns the remote players
+/// from the battle's humans then.
+#[test]
+fn tick_0_waits_for_the_match_to_start_and_the_other_humans_become_the_remote_players() {
+    let mut app = battle();
+    fleet(&mut app);
+    app.insert_resource(a_match());
+    let peer = NetLike::default();
+    app.insert_resource(Turns::network(peer.clone()));
+    loaded(&mut app);
+    for _ in 0..5 {
+        step(&mut app);
+    }
+    assert_eq!(tick(&app), 0, "no tick before the start");
+    *peer.go.lock().unwrap() = true;
+    step(&mut app);
+    assert_eq!(tick(&app), 1, "started");
+    assert!(app.world().resource::<Turns>().remote(PlayerId(1)) && !app.world().resource::<Turns>().remote(PlayerId(0)));
+}
+
+/// A machine that left ends the match only once the turns it sent have run out: the tick that waits for it stops the battle (exit 4).
+#[test]
+fn a_peer_that_left_stops_the_match_where_its_turns_run_out() {
+    let mut app = battle();
+    fleet(&mut app);
+    app.insert_resource(a_match());
+    let peer = NetLike { go: Arc::new(Mutex::new(true)), ..default() };
+    app.insert_resource(Turns::network(peer.clone()));
+    loaded(&mut app);
+    let empty = |t: u32| Turn { player: PlayerId(1), tick: t, orders: vec![], sync: None };
+    peer.turns.inbox.lock().unwrap().extend([empty(INPUT_DELAY), empty(INPUT_DELAY + 1)]);
+    *peer.gone.lock().unwrap() = Some("player 1 left (it left the match)".into());
+    for _ in 0..INPUT_DELAY + 2 {
+        step(&mut app);
+        assert!(exits(&app).is_empty(), "tick {} has its turns", tick(&app));
+    }
+    step(&mut app);
+    assert_eq!(tick(&app), INPUT_DELAY + 2, "the tick without a turn does not run");
+    assert_eq!(exits(&app), [crate::exit::app_exit(4)]);
+}
+
+/// The desync check of a network match: this machine's hash goes out with its next turn, and another machine's hash for a tick this
+/// machine hashed differently is a mismatch, whichever arrives first.
+#[test]
+fn hashes_go_out_with_the_next_turn_and_a_different_one_is_a_mismatch() {
+    let peer = NetLike::default();
+    let mut turns = Turns::new(peer.clone(), [PlayerId(1)]);
+    turns.take_in(0);
+    turns.record_sync(0, 11, "snapshot 0".into());
+    assert_eq!(turns.pending_sync, Some((0, 11)));
+    let theirs = |tick: u32, sync| Turn { player: PlayerId(1), tick, orders: vec![], sync: Some(sync) };
+    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY, (0, 11)));
+    turns.take_in(0);
+    assert_eq!(turns.mismatch(), None, "the same hash");
+    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY + 1, (30, 99)));
+    turns.take_in(0);
+    assert_eq!(turns.mismatch(), None, "this machine has not hashed tick 30 yet");
+    turns.record_sync(30, 12, "snapshot 30".into());
+    let m = turns.mismatch().expect("tick 30 differs");
+    assert_eq!((m.tick, m.player, m.theirs, m.mine, m.snapshot.as_str()), (30, PlayerId(1), 99, 12, "snapshot 30"));
+    assert_eq!(turns.mismatch(), None, "reported once");
 }
