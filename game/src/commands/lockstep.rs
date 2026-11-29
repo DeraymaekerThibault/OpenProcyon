@@ -14,6 +14,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Ticks between the tick an order is given for and the tick it runs in a match. PROVISIONAL: 4 ticks (132 ms), the time a turn has
 /// to reach the other machines before they need it; the original's delay is not read.
 pub const INPUT_DELAY: u32 = 4;
+/// Most orders in one turn (#369 section 7). A machine keeps its own to it (`exchange`); a turn from another machine with more ends
+/// the match. PROVISIONAL: 32, where a person gives a few a second.
+pub const MAX_ORDERS: usize = 32;
+/// How far past this machine's next tick another machine's turn may be. A machine runs tick T only once it has this machine's turn
+/// for T, sent when this machine ran T - `INPUT_DELAY`, and its own turn then is for T + `INPUT_DELAY`: an honest turn is at most
+/// 2 x `INPUT_DELAY` ticks ahead. Two ticks of slack; a turn past it is a flood and ends the match.
+pub const MAX_AHEAD: u32 = 2 * INPUT_DELAY + 2;
 
 /// One player's orders for one tick.
 #[derive(Clone, Debug, PartialEq)]
@@ -309,7 +316,12 @@ pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -
         return sent;
     }
     let remote: BTreeSet<PlayerId> = world.get_resource::<Turns>().map(|t| t.next.keys().copied().collect()).unwrap_or_default();
-    let mine: Vec<_> = sent.into_iter().filter(|c| !remote.contains(&c.player)).collect();
+    let mut mine: Vec<_> = sent.into_iter().filter(|c| !remote.contains(&c.player)).collect();
+    if mine.len() > MAX_ORDERS {
+        // Before they are scheduled or sent: every machine runs the same ones.
+        warn!("lock-step: {} orders for one tick; the {} after the first {MAX_ORDERS} are dropped", mine.len(), mine.len() - MAX_ORDERS);
+        mine.truncate(MAX_ORDERS);
+    }
     let due = tick + INPUT_DELAY;
     if world.contains_resource::<Turns>() {
         let local = world.resource::<Players>().local;
