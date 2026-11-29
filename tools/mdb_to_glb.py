@@ -116,12 +116,13 @@ def scene_files(root, scene):
     return files or scene_layers(root, scene)
 
 
-def convert(root, scene, model=0, files=None, skin=None, offsets=False):
+def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0):
     """offsets: place each layer at its MSB node's position minus pivot, as a node translation (the original's rest pose: ships,
     their debris, islands and bases; without it a layer stays in its MDB vertex frame).
     files: explicit MDB paths (e.g. one gun layer); default is every <scene>_Layer*.mdb plus MSB hardpoints.
     model: the detail level (index into the MDB's models), or a function of the layer's file stem.
-    skin: the MSB scene holding the skeleton and clip of a skinned animal mesh (tools/skin.py)."""
+    skin: the MSB scene holding the skeleton and clip of a skinned animal mesh (tools/skin.py).
+    yaw: the mesh node's yaw (MSB rot[0], radians) about up, applied as a glTF y-rotation so a bullet whose mesh is authored along starboard lines up with flight (-Z)."""
     root = Path(root)
     explicit = files is not None
     files = files if explicit else scene_files(root, scene)
@@ -263,6 +264,9 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False):
         meshes.append({"name": f.stem, "primitives": prims})
         mesh_node = len(nodes)
         nodes.append({"name": f.stem, "mesh": len(meshes) - 1})
+        if abs(yaw) > 1e-6:
+            h = math.sin(yaw / 2), math.cos(yaw / 2)
+            nodes[-1]["rotation"] = [0, h[0], 0, h[1]]
         # A destroyed section's "<A>Damage_<B>" mesh replaces "<A>_<B>" on the same scene node, so it takes that node's place.
         shift = shifts.get(f.stem.lower()) or shifts.get(
             f.stem.lower().replace("damage_", "_", 1)

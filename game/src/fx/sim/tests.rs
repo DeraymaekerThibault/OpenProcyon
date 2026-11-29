@@ -218,3 +218,92 @@ fn gravity_well_ring_is_three_key_bursts_swinging_through_the_centre() {
     assert!(r[0].iter().cloned().fold(f32::MAX, f32::min) < 2.0, "the first burst reached the centre by 3.3 s");
     assert!(r[0].iter().all(|&d| d < 12.5), "and nothing flew off");
 }
+
+#[test]
+fn grav_charge_flight_effect_spawns_its_authored_core_and_flare() {
+    // Retail GravCharge_Medium_Bullet: a start-only additive Core (RGB 0.4, 0.3, 0.9, size 1-1.5) and LensFlare.
+    let core = serde_json::json!({
+        "Duration": 25.0,
+        "NumberParticlesAtStart": 3,
+        "ParticleRateInterpolator": {"curve": [[0.0, 0.0]]},
+        "CHUNKDATA_ENABLE_TARGET_EMITTER": true,
+        "CommonPropertiesChunk": {
+            "SimpleTextureChunk": {"TextureName": "TestparticleTextureBW.tga"},
+            "SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 1.0], [1.0, 1.5]]}},
+            "BlendChunk": {"BlendSource": "ONE", "BlendDestination": "ONE"},
+            "ColorFaderChunk": {
+                "ColorInterpolator3Chunk": {
+                    "Value1Interpolator": {"curve": [[0.0, 0.4], [24.0, 0.4], [25.0, 0.0]]},
+                    "Value2Interpolator": {"curve": [[0.0, 0.3], [24.0, 0.3], [25.0, 0.0]]},
+                    "Value3Interpolator": {"curve": [[0.0, 0.9], [24.0, 0.9], [25.0, 0.0]]}
+                },
+                "AlphaComponentChunk": {"curve": [[0.0, 1.0]]}
+            }
+        }
+    });
+    let flare = serde_json::json!({
+        "Duration": 25.0,
+        "NumberParticlesAtStart": 1,
+        "ParticleRateInterpolator": {"curve": [[0.0, 0.0]]},
+        "CHUNKDATA_ENABLE_TARGET_EMITTER": true,
+        "CommonPropertiesChunk": {
+            "SimpleTextureChunk": {"TextureName": "Ring.tga"},
+            "SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 1.1]]}},
+            "BlendChunk": {"BlendSource": "ONE", "BlendDestination": "ONE"},
+            "ColorFaderChunk": {
+                "ColorInterpolator3Chunk": {
+                    "Value1Interpolator": {"curve": [[0.0, 0.2], [24.0, 0.2], [25.0, 0.0]]},
+                    "Value2Interpolator": {"curve": [[0.0, 0.1], [24.0, 0.1], [25.0, 0.0]]},
+                    "Value3Interpolator": {"curve": [[0.0, 0.01], [24.0, 0.01], [25.0, 0.0]]}
+                },
+                "AlphaComponentChunk": {"curve": [[0.0, 0.2]]}
+            }
+        }
+    });
+    let mut tex = vec![];
+    let core_p = parse_prim(&core, &mut tex);
+    let flare_p = parse_prim(&flare, &mut tex);
+    assert_eq!((core_p.start, flare_p.start), (3, 1));
+    assert!(matches!(core_p.blend, super::super::lib::Blend::Add));
+    assert!(matches!(flare_p.blend, super::super::lib::Blend::Add));
+    assert!((core_p.rgb[0].at(0.0, 0.0) - 0.4).abs() < 1e-5 && (core_p.rgb[1].at(0.0, 0.0) - 0.3).abs() < 1e-5 && (core_p.rgb[2].at(0.0, 0.0) - 0.9).abs() < 1e-5);
+    assert!((core_p.alpha.at(0.0, 0.0) - 1.0).abs() < 1e-5);
+    assert!((core_p.size.at(0.0, 0.0) - 1.0).abs() < 1e-5 && (core_p.size.at(1.0, 0.0) - 1.5).abs() < 1e-5);
+    assert!(core_p.fallback_life >= 24.0, "the core stays lit through a charge's flight, got {}", core_p.fallback_life);
+
+    let dir = std::env::temp_dir().join(format!("procyon-fx-grav-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("index.json"), r#"["GravCharge_Medium_Bullet"]"#).unwrap();
+    std::fs::write(dir.join("GravCharge_Medium_Bullet.json"), serde_json::json!({"EffectName": "GravCharge_Medium_Bullet", "Primitive": [core, flare]}).to_string()).unwrap();
+    let mut app = App::new();
+    app.init_resource::<Time>().insert_resource(FxLib::from_dir(&dir, None)).insert_resource(FxRng(123)).add_systems(Update, update_fx);
+    let shell = app.world_mut().spawn(Transform::default()).id();
+    let effect = app.world_mut().resource_scope(|world, lib: Mut<FxLib>| {
+        crate::fx::spawn_with(
+            &mut world.commands(),
+            &lib,
+            "GravCharge_Medium_Bullet",
+            Some(shell),
+            Transform::default(),
+            Transform::default(),
+            false,
+            crate::fx::Origin { shell: Some(shell), ..default() },
+        )
+        .unwrap()
+    });
+    app.world_mut().flush();
+    assert_eq!(app.world().entity(effect).get::<ChildOf>().map(|c| c.parent()), Some(shell), "the glow is a child of the shell");
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(TICK));
+    app.update();
+    let fx = app.world().get::<Fx>(effect).unwrap();
+    assert_eq!(fx.prims[0].parts.len(), 3, "Core NumberParticlesAtStart");
+    assert_eq!(fx.prims[1].parts.len(), 1, "LensFlare NumberParticlesAtStart");
+    // still there a second later (rate is 0, so a short life would already have emptied the pool)
+    for _ in 0..30 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(TICK));
+        app.update();
+    }
+    assert_eq!(app.world().get::<Fx>(effect).unwrap().particle_count(), 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
