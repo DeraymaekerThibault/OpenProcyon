@@ -1,10 +1,10 @@
-//! The fade of the focused ship's sails (#704). In the original only the ship the camera follows fades its sails, and every other
-//! ship's stay solid: the opacity is clamp(1.25 x d / P, 0.1, 1), solid from 0.99 up, where d is the camera's distance to the centre of
+//! The fade of the local player's sails (#704). In the original only the ship the camera follows fades, and only when that ship
+//! belongs to the local player: if you follow an enemy or an ally, their sails stay solid. Every other ship's sails stay solid: the opacity is clamp(1.25 x d / P, 0.1, 1), solid from 0.99 up, where d is the camera's distance to the centre of
 //! the ship's bounding sphere and P the class's "Distance to Start Sphere Picking" (`Class::pick_distance`; a class without one
 //! uses 2.5 bounding radii, PROVISIONAL). What fades is every mesh of a cloth section (`sail_sides::Sail`, found through the ship's
 //! damage sections, not by texture name). The importer leaves the sails see-through (`tools/mdb_to_glb.py`); `sail_sides` gives the
 //! shared sail materials their solid, one-sided form, so a ship that is not in focus is solid with no work done here.
-//! This file only decides the number: `SailOpacity` sits on the focused ship while it is below one, and `cloak::fade` (the one
+//! This file only decides the number: `SailOpacity` sits on the focused ship while it belongs to the local player and is below one, and `cloak::fade` (the one
 //! place that swaps a ship's materials for copies and puts them back) multiplies it with the cloak's factor, as the original does.
 //! Our own addition (the original has no such pre-pass): while the sails are see-through a depth-only copy of each sail mesh is drawn first (`DepthCopy`, `sail_depth.wesl`),
 //! so the colour draw that follows shows only the cloth nearest the camera. All the copies are drawn before all the sails' colour,
@@ -22,9 +22,12 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ColorWrites, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
+use crate::campaign::MissionShip;
 use crate::combat::Library;
+use crate::commands::Players;
 use crate::data::Class;
 use crate::sail_sides::Sail;
+use crate::ship::FleetMember;
 use crate::view::Orbit;
 use crate::{MainCamera, PlayerShip, Ship};
 
@@ -113,21 +116,33 @@ fn depth_material(sail: &StandardMaterial) -> SailDepthMaterial {
     SailDepthMaterial { base, extension: SailDepth {} }
 }
 
-/// `SailOpacity` goes on the ship the camera follows (the orbit's focus, else the player's ship) while its sails are see-through,
-/// and on no other ship. Whole hundredths, so a camera drifting a hair does not rewrite the materials every frame.
+/// Whether a ship belongs to the player this machine plays: its mission or fleet owner matches the local player's, or (a world
+/// without a players table) it is the `PlayerShip` or a member of the local fleet. Allies and enemies are never ours.
+fn locally_owned(member: Option<&FleetMember>, mission: Option<&MissionShip>, ours: bool, players: Option<&Players>, fleets: Option<&crate::ship::Fleets>) -> bool {
+    let owner = mission.map(|m| m.owner.clone()).or_else(|| member.map(|m| m.0.clone()));
+    if let Some(p) = players.filter(|p| !p.list.is_empty()) {
+        return owner.map_or(ours, |o| p.list.get(&p.local).is_some_and(|local| local.owner == o));
+    }
+    ours || owner.is_some_and(|o| fleets.is_some_and(|f| f.local == o))
+}
+
+/// `SailOpacity` goes on the ship the camera follows (the orbit's focus, else the player's ship) only when that ship belongs to the
+/// local player, and only while its sails are see-through. An enemy or ally in focus keeps solid sails. Whole hundredths, so a
+/// camera drifting a hair does not rewrite the materials every frame.
 fn focus_opacity(
     mut commands: Commands,
     lib: Option<Res<Library>>,
     orbit: Option<Res<Orbit>>,
     cam: Option<Single<&GlobalTransform, (With<Camera3d>, With<MainCamera>)>>,
-    ships: Query<(Entity, &Ship, &GlobalTransform, Option<&SailOpacity>)>,
+    ships: Query<(Entity, &Ship, &GlobalTransform, Option<&SailOpacity>, Option<&FleetMember>, Option<&MissionShip>, Has<PlayerShip>)>,
     player: Query<Entity, With<PlayerShip>>,
+    (players, fleets): (Option<Res<Players>>, Option<Res<crate::ship::Fleets>>),
 ) {
     let (Some(lib), Some(cam)) = (lib, cam) else { return };
     let focus = orbit.as_deref().and_then(|o| o.focus).filter(|e| ships.contains(*e)).or_else(|| player.iter().next());
     let eye = cam.translation();
-    for (e, ship, tf, shown) in &ships {
-        let want = focus.filter(|f| *f == e).and_then(|_| {
+    for (e, ship, tf, shown, member, mission, ours) in &ships {
+        let want = focus.filter(|f| *f == e && locally_owned(member, mission, ours, players.as_deref(), fleets.as_deref())).and_then(|_| {
             let class = lib.classes.get(ship.class)?;
             let o = (opacity(eye.distance(tf.transform_point(class.sphere.0)), pick_distance(class)) * 100.0).round() / 100.0;
             (o < 1.0).then_some(SailOpacity(o))
@@ -205,6 +220,25 @@ mod tests {
     }
 
     #[test]
+    fn a_focused_ship_is_ours_only_when_the_local_player_owns_it() {
+        use crate::commands::{Player, PlayerId, Players};
+        let navy = FleetMember("Navy".into(), 0);
+        let ally = FleetMember("Ally".into(), 0);
+        let players = Players {
+            list: [
+                (PlayerId(0), Player { owner: "Navy".into(), side: crate::Side::Player, human: true }),
+                (PlayerId(1), Player { owner: "Ally".into(), side: crate::Side(1), human: false }),
+            ]
+            .into(),
+            local: PlayerId(0),
+        };
+        assert!(locally_owned(Some(&navy), None, true, Some(&players), None), "our command ship");
+        assert!(locally_owned(Some(&navy), None, false, Some(&players), None), "a secondary of our fleet");
+        assert!(!locally_owned(Some(&ally), None, false, Some(&players), None), "an ally");
+        assert!(!locally_owned(None, None, false, Some(&players), None), "a ship with no owner");
+    }
+
+    #[test]
     fn only_the_focused_ship_fades_and_only_it_has_depth_copies() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
@@ -234,16 +268,22 @@ mod tests {
         assert_eq!(faded(&app, mine), Some(0.19), "the camera on the followed ship's sphere");
         assert_eq!(faded(&app, other), None, "another ship keeps solid sails whatever the distance");
         assert_eq!((copies(&app, my_sail), copies(&app, other_sail)), (1, 0), "a see-through sail draws its depth first");
-        // the focus moves to the other ship
+        // the focus moves to the other ship (an ally or enemy): its sails stay solid, and so do ours
         app.world_mut().resource_mut::<Orbit>().focus = Some(other);
         app.update();
         app.update();
-        assert_eq!((faded(&app, mine), faded(&app, other).is_some()), (None, true), "the fade follows the focus");
-        assert_eq!((copies(&app, my_sail), copies(&app, other_sail)), (0, 1), "the depth copies follow too");
+        assert_eq!((faded(&app, mine), faded(&app, other)), (None, None), "following a ship that is not ours fades nobody");
+        assert_eq!((copies(&app, my_sail), copies(&app, other_sail)), (0, 0), "and no depth copies");
+        // the focus returns to the player's ship
+        app.world_mut().resource_mut::<Orbit>().focus = Some(mine);
+        app.update();
+        app.update();
+        assert_eq!((faded(&app, mine).is_some(), faded(&app, other)), (true, None), "the fade returns with the focus to our ship");
+        assert_eq!((copies(&app, my_sail), copies(&app, other_sail)), (1, 0));
         // far away the sails are solid and there is nothing to draw
         app.world_mut().entity_mut(cam).insert(GlobalTransform::from_xyz(0.0, 0.0, 500.0));
         app.update();
         app.update();
-        assert_eq!((faded(&app, other), copies(&app, other_sail)), (None, 0));
+        assert_eq!((faded(&app, mine), copies(&app, my_sail)), (None, 0));
     }
 }
