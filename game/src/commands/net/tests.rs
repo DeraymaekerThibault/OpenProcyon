@@ -1,4 +1,4 @@
-use super::hello::{data_digests, differences, digest_value};
+use super::hello::{differences, digest_value};
 use super::*;
 use crate::commands::{NetId, NetKind};
 use serde_json::{Value, json};
@@ -10,9 +10,8 @@ fn hello(player: u8) -> Hello {
         os: "windows x86_64".into(),
         player: PlayerId(player),
         seed: 1,
-        mods: vec![],
         setup: "s".into(),
-        data: [("ships/Ship_A/ship.json".to_string(), "1".to_string()), ("data/weapons/guns.json".into(), "2".into())].into(),
+        data: [("ship Ship_A".to_string(), "1".to_string()), ("gun Cannon".into(), "2".into())].into(),
     }
 }
 
@@ -79,28 +78,26 @@ fn the_refusal_lists_each_difference_readably() {
     assert!(differences(&host, &linux).is_empty(), "another operating system on the same CPU is not a difference (portable maths, #745)");
     let mut other = hello(1);
     other.os = "linux aarch64".into();
-    other.mods = vec!["remaster".into()];
     other.seed = 2;
     other.setup = "t".into();
-    other.data.insert("ships/Ship_A/ship.json".into(), "9".into());
-    other.data.remove("data/weapons/guns.json");
-    other.data.insert("ships/Ship_B/ship.json".into(), "3".into());
+    other.data.insert("ship Ship_A".into(), "9".into());
+    other.data.remove("gun Cannon");
+    other.data.insert("ship Ship_B".into(), "3".into());
     let reasons = differences(&host, &other);
     let expect = [
         "CPU: the host is windows x86_64, the joining machine linux aarch64",
         "seed: the host has 1, the joining machine 2",
-        "mods: the host has [], the joining machine [\"remaster\"]",
         "lobby setup",
-        "only the host has data/weapons/guns.json",
-        "ships/Ship_A/ship.json differs",
-        "only the joining machine has ships/Ship_B/ship.json",
+        "only the host has gun Cannon",
+        "ship Ship_A differs",
+        "only the joining machine has ship Ship_B",
     ];
     assert_eq!(reasons.len(), expect.len(), "{reasons:#?}");
     for (r, e) in reasons.iter().zip(expect) {
         assert!(r.contains(e), "{r:?} should say {e:?}");
     }
     let mut many = hello(1);
-    many.data = (0..30).map(|i| (format!("ships/S{i}/ship.json"), "x".to_string())).collect();
+    many.data = (0..30).map(|i| (format!("ship S{i}"), "x".to_string())).collect();
     let reasons = differences(&host, &many);
     assert!(reasons.last().unwrap().starts_with("and 12 more"), "{reasons:?}");
 }
@@ -112,34 +109,6 @@ fn a_digest_is_of_the_meaning_not_the_spelling() {
     assert_eq!(digest_value(&a), digest_value(&b), "key order, spacing and number spelling do not count");
     assert_ne!(digest_value(&a), digest_value(&json!({"Speed": 1, "Guns": ["b", "a"], "Hull": {"x": 2.5}})), "array order does");
     assert_ne!(digest_value(&json!({"a": "1"})), digest_value(&json!({"a": 1})), "a string is not a number");
-}
-
-#[test]
-fn the_data_digests_cover_the_ships_the_weapons_and_the_chosen_map_only() {
-    let root = std::env::temp_dir().join(format!("procyon-net-digest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let file = |rel: &str, text: &str| {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    };
-    file("ships/Ship_A/ship.json", r#"{"a": 1}"#);
-    file("ships/Ship_A/geometry.json", r#"{"big": true}"#);
-    file("data/weapons/guns.json", "{}");
-    file("data/weapons/bullets.json", "{}");
-    file("maps/red_rover/map.json", "{}");
-    file("maps/red_rover/script.json", "{}");
-    file("maps/red_rover/sky.png", "not json");
-    file("maps/ambush/map.json", "{}");
-    file("data/asteroids.json", "{}");
-    let keys: Vec<String> = data_digests(&root, "red_rover").into_keys().collect();
-    assert_eq!(keys, ["data/weapons/bullets.json", "data/weapons/guns.json", "maps/red_rover/map.json", "maps/red_rover/script.json", "ships/Ship_A/ship.json"]);
-    let before = data_digests(&root, "red_rover");
-    file("ships/Ship_A/ship.json", r#"{"a": 2}"#);
-    let after = data_digests(&root, "red_rover");
-    assert_ne!(before["ships/Ship_A/ship.json"], after["ships/Ship_A/ship.json"]);
-    assert_eq!(before["data/weapons/guns.json"], after["data/weapons/guns.json"]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ---- Real peers over localhost ---------------------------------------------------------------------------------------------
@@ -203,11 +172,11 @@ fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_h
 fn the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting() {
     let (mut h, addr) = host(&[1]);
     let mut wrong = hello(1);
-    wrong.mods = vec!["remaster".into()];
+    wrong.data.insert("ship Ship_A".into(), "9".into());
     let mut w = joiner(&addr, wrong);
     until(&mut [&mut h, &mut w], "the refusal", |p| p[1].refused.is_some());
     let why = w.refused.clone().unwrap();
-    assert!(why.contains("refused") && why.contains("mods"), "{why}");
+    assert!(why.contains("refused") && why.contains("ship Ship_A differs"), "{why}");
     assert_eq!(h.gone, None, "a refused machine does not end the match");
     let mut host_slot = joiner(&addr, hello(0));
     until(&mut [&mut h, &mut host_slot], "the slot refusal", |p| p[1].refused.is_some());

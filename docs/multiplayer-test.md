@@ -15,7 +15,9 @@ Windows and Linux machines play each other (the simulation's maths is portable s
   (`game\target\fast\openprocyon`) is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
 - **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
   Never copy `assets\` from one machine to the other.
-- **The same mods**, in the same order (`--mod <dir>` on both), or none on both.
+- **The same gameplay data.** Mods that change only looks (`remaster`, `faction-colors`, a sky, sounds) may differ between the
+  machines; mods that change ships, weapons, maps or other simulation data must be the same on both. The host compares what each
+  machine's simulation loaded, item by item (`commands/net/digest.rs`), not the list of mods.
 - The lobby used below: `$lobby = "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer"` (two human slots, 0 and 1).
 - Set `$game = "game\target\fast\openprocyon"` in each PowerShell window.
 
@@ -70,7 +72,7 @@ match`), the battle plays on both screens alike, and there is no `desync at tick
 | On screen / in the log | Meaning | What to do |
 |---|---|---|
 | M2: `cannot reach the host at ...` (after a minute) | wrong address, firewall, M1 not running | check the IP, the firewall prompt, start M1 first |
-| M2: `the host refused this machine:` and a list (exit code 2) | builds, mods, seed, lobby or data differ | fix what the list names: same commit, same mods, re-import if a data file differs |
+| M2: `the host refused this machine:` and a list (exit code 2) | builds, seed, lobby or simulation data differ | fix what the list names: same commit; the same gameplay mods (a `ship <id>`, `gun <id>`, `map <id>` or table line names the item); re-import if no mod supplies it |
 | Both: `desync at tick N` (exit code 3) | the battles parted ways | attach both logs and both `desync-N-p0.csv` / `desync-N-p1.csv` (or `*.jsonl.desync-N.csv` when recording) and the recordings |
 | `the match ends at tick N: player K left (...)` (exit code 4) | the other machine quit, crashed or lost the connection | the reason in brackets says which; attach both logs |
 | One side stops with `lock-step: tick N waits for a turn` and never moves on | a hang | attach both logs |

@@ -174,7 +174,7 @@ runs no such service (#369 section 1). These parts are left out:
 | Original | Ours today (`commands/net.rs`) |
 |---|---|
 | Different Versions | protocol / build mismatch in the handshake |
-| Bad Game Data | the handshake's data/mod differences (ours compares more than a count) |
+| Bad Game Data | the handshake's simulation data differences, item by item (ours compares more than a count; mods that change only looks never count) |
 | Game Started | "the match has already started" |
 | Game Full | no free human slot |
 | Connection Lost | host unreachable; a machine leaving mid-battle |

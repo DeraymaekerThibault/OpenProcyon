@@ -1,14 +1,13 @@
 //! The handshake of a network match (#369 phase 4, section 1): what each machine says about itself once its battle has loaded, and
-//! what the host refuses on. Data agreement is by digest (approved 2026-11-29): each machine hashes, locally, the gameplay data it
-//! loaded after the mod overlay (every `ships/<id>/ship.json`, `data/weapons/*.json`, and the chosen map's `maps/<id>/**/*.json`) and
-//! only file names and digests are exchanged, never the data. A digest is the 64-bit FNV-1a of the parsed JSON with object keys sorted,
-//! so two imports that differ only in spacing or key order agree. It hashes the player's own imported files, not any executable.
+//! what the host refuses on. Data agreement is by digest (approved 2026-11-29): each machine hashes, locally, the data its
+//! simulation loaded after the mod overlay, one digest per item (`digest.rs`), and only item names and digests are exchanged, never
+//! the data. Which mods supplied it does not count. A digest is the 64-bit FNV-1a of the values (of JSON: object keys sorted, so two
+//! imports that differ only in spacing or key order agree). It hashes the player's own imported data, not any executable.
 use crate::commands::desync::Fnv;
 use crate::commands::{PlayerId, local_player};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Most differences a refusal lists; the rest are counted.
 const LISTED: usize = 20;
@@ -26,11 +25,9 @@ pub struct Hello {
     /// The lobby slot this machine plays (`--as-player`).
     pub player: PlayerId,
     pub seed: u64,
-    /// The mod folders' names, in load order.
-    pub mods: Vec<String>,
     /// Digest of the lobby setup the battle was launched with (`menu::SkirmishSetup`).
     pub setup: String,
-    /// Digest of each gameplay data file, by its path in the asset folder.
+    /// Digest of each item of simulation data (`digest::sim_digests`), by item.
     pub data: BTreeMap<String, String>,
 }
 
@@ -45,9 +42,11 @@ impl Hello {
             os: platform(),
             player: local_player(world),
             seed: crate::combat::SimRng::configured_seed(),
-            mods: crate::commands::mod_names(),
             setup,
-            data: data_digests(crate::assets_dir(), &map),
+            data: world
+                .get_resource::<crate::combat::Library>()
+                .map(|lib| super::digest::sim_digests(crate::assets_dir(), lib, world.get_resource::<crate::collision::Shapes>(), &map))
+                .unwrap_or_default(),
         }
     }
 }
@@ -108,49 +107,6 @@ pub fn digest_value(v: &Value) -> String {
     format!("{:016x}", h.0)
 }
 
-/// The digest of a file: of its JSON when it parses, else of its bytes.
-fn digest_file(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(match serde_json::from_slice::<Value>(&bytes) {
-        Ok(v) => digest_value(&v),
-        Err(_) => {
-            let mut h = Fnv::new();
-            h.bytes(&bytes);
-            format!("raw {:016x}", h.0)
-        }
-    })
-}
-
-/// The JSON files under `dir`, recursively, sorted.
-fn json_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            json_files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "json") {
-            out.push(p);
-        }
-    }
-}
-
-/// The digests of the gameplay data under the asset folder `root` for map `map`, by path relative to `root` (`/`-separated).
-pub fn data_digests(root: &Path, map: &str) -> BTreeMap<String, String> {
-    let mut files: Vec<std::path::PathBuf> = crate::data::ship_ids(root).iter().map(|id| root.join("ships").join(id).join("ship.json")).collect();
-    json_files(&root.join("data/weapons"), &mut files);
-    if !map.is_empty() {
-        json_files(&root.join("maps").join(map), &mut files);
-    }
-    files
-        .into_iter()
-        .filter_map(|p| {
-            let rel = p.strip_prefix(root).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-            Some((rel, digest_file(&p)?))
-        })
-        .collect()
-}
-
 /// What differs between the host's hello and a joining machine's, as readable lines; empty when they may play together.
 pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     if host.protocol != joiner.protocol {
@@ -165,9 +121,6 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     }
     if host.seed != joiner.seed {
         out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
-    }
-    if host.mods != joiner.mods {
-        out.push(format!("mods: the host has {:?}, the joining machine {:?} (the same --mod folders, in the same order)", host.mods, joiner.mods));
     }
     if host.setup != joiner.setup {
         out.push("lobby setup: it differs (start both with the same --lobby)".into());
@@ -184,7 +137,7 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     let more = data.len().saturating_sub(LISTED);
     out.extend(data.into_iter().take(LISTED));
     if more > 0 {
-        out.push(format!("and {more} more data files differ (the same import and mods on both machines; python3 -m tools.compare_assets compares two imports)"));
+        out.push(format!("and {more} more data items differ (the same import and gameplay mods on both machines; python3 -m tools.compare_assets compares two imports)"));
     }
     out
 }
