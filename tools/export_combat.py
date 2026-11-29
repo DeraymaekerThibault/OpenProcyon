@@ -16,7 +16,6 @@ from tools.mdb import MdbError
 from tools.mdb import parse as parse_mdb
 from tools.mdb_to_glb import convert, hardpoints, layer_offsets, with_layer_offset
 from tools.models import model_path
-from tools.msb import parse as parse_msb
 from tools.msb import parse_scene, parse_scene_file
 from tools.wot import parse_lines, properties, read_wot
 
@@ -183,26 +182,25 @@ def bullet_record(root, b, outdir):
     mine = "MineAI" in [
         p["value"] for p in properties(bn) if p["name"] == "FactoryType"
     ]
-    if factory == "TorpedoCustomInfoFactory" or mine:
-        # The bullet scene name differs from its MDB layer name; use its authored MSB root mesh.
-        scene_nodes = parse_msb(
+    if bp.get("HasRender") and bp.get("Mesh Scene Name"):
+        # A rendered bullet draws its mesh scene's first mesh (torpedo, mine, plasma shell, lob shells, harpoon, carronade, ...):
+        # its MDB layer name differs from the scene name, and a mine's scene root is an empty node. Bullets without a render
+        # (cannon balls, lancers, energy nets) are their effect only.
+        meshes = parse_scene(
             ci_file(
                 Path(root) / "BD_MeshScenes", bp["Mesh Scene Name"] + ".msb"
             ).read_bytes()
-        )
-        mesh = next(n.name for n in scene_nodes if n.parent < 0)
-        if mine:  # the mine's scene root is an empty node; its mesh is the scene's first mesh element
-            mesh = parse_scene(
-                ci_file(
-                    Path(root) / "BD_MeshScenes", bp["Mesh Scene Name"] + ".msb"
-                ).read_bytes()
-            )["meshes"][0]["name"]
-        body = mesh + ".glb"
-        model_path(outdir, body, mkdir=True).write_bytes(
-            convert(
-                root, mesh, files=[ci_file(Path(root) / "BD_Meshes", mesh + ".mdb")]
+        )["meshes"]
+        if meshes:
+            mesh = meshes[0]["name"]
+            body = mesh + ".glb"
+            model_path(outdir, body, mkdir=True).write_bytes(
+                convert(
+                    root,
+                    mesh,
+                    files=[ci_file(Path(root) / "BD_Meshes", mesh + ".mdb")],
+                )
             )
-        )
     # Nova mortar shells author no Lifetime (they burst on landing); 30 s matches the other lob shells.
     rec = dict(
         lifetime=bp.get("Lifetime", 30.0),
@@ -257,7 +255,7 @@ def bullet_record(root, b, outdir):
         rec["ricochet_snd"] = ricochet
     if body:
         rec["glb"] = body
-    if body and not mine:
+    if factory == "TorpedoCustomInfoFactory":
         rec["physics"] = {
             k: bp[k]
             for k in (
