@@ -44,27 +44,6 @@ fn particle_axes(prim: &Prim, gt: &GlobalTransform, vel: Vec3, camera_axes: [Vec
     }
 }
 
-/// Half-extent (mesh units) of a host shell a glow still sitting on the emitter may occupy. A Grav Charge is about 1.44 long.
-pub(super) const HOST_MESH_RANGE: f32 = 3.0;
-
-/// Additive particles that still sit on a meshed shell (Grav Charge, Carronade) would fail the depth test against that
-/// shell's own mesh. Those are pulled toward the camera just past the mesh so the existing additive material can draw them;
-/// particles that have moved away (trails) stay put, so they do not show through ships.
-pub(super) fn over_host_mesh(world_pos: Vec3, effect_origin: Vec3, host_has_mesh: bool) -> bool {
-    host_has_mesh && world_pos.distance_squared(effect_origin) < HOST_MESH_RANGE * HOST_MESH_RANGE
-}
-
-/// World position a particle is drawn at: on a meshed shell, shifted along the line to the camera by `HOST_MESH_RANGE`
-/// so the glow clears the opaque shell and stays centred on it in screen space. Shifting along the camera's forward axis
-/// would push an off-screen-centre charge's glow sideways (and `+forward` is away from the camera).
-pub(super) fn host_glow_pos(world_pos: Vec3, cam_pos: Vec3, effect_origin: Vec3, host_has_mesh: bool) -> Vec3 {
-    if !over_host_mesh(world_pos, effect_origin, host_has_mesh) {
-        return world_pos;
-    }
-    let toward = (cam_pos - world_pos).normalize_or_zero();
-    if toward == Vec3::ZERO { world_pos } else { world_pos + toward * HOST_MESH_RANGE }
-}
-
 /// The pooled meshes, one per (texture, blend): the entity and its mesh.
 #[derive(Resource, Default)]
 pub(super) struct Groups(pub(super) HashMap<(usize, Blend), (Entity, Handle<Mesh>)>);
@@ -86,8 +65,7 @@ pub(super) fn render_fx(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut additive: ResMut<Assets<EffectMaterial>>,
     cam: Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
-    fx: Query<(&Fx, &GlobalTransform, Option<&ChildOf>), (Without<super::HiddenFx>, Without<crate::environment::Unseen>)>,
-    hosts: Query<(), With<bevy::world_serialization::WorldAssetRoot>>,
+    fx: Query<(&Fx, &GlobalTransform), (Without<super::HiddenFx>, Without<crate::environment::Unseen>)>,
     mut vis: Query<&mut Visibility>,
     // the quads of each pooled mesh, kept between frames
     mut batches: Local<HashMap<(usize, Blend), QuadBatch>>,
@@ -100,8 +78,7 @@ pub(super) fn render_fx(
         b.clear();
     }
     let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
-    for (f, gt, parent) in &fx {
-        let host_mesh = parent.is_some_and(|p| hosts.contains(p.parent()));
+    for (f, gt) in &fx {
         let eff = &lib.list[f.eff];
         for (prim, st) in eff.prims.iter().zip(&f.prims) {
             let Some(ti) = prim.tex else { continue };
@@ -112,7 +89,6 @@ pub(super) fn render_fx(
                     continue;
                 }
                 let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
-                let pos = if prim.blend == Blend::Add { host_glow_pos(pos, cam_pos, gt.translation(), host_mesh) } else { pos };
                 let size = prim.size.at(age, 1.0) * f.size_scale;
                 let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
                 let (x0, y0, x1, y1) = match &prim.rect {
@@ -194,23 +170,6 @@ mod tests {
     use super::*;
     use crate::assets_dir;
     use serde_json::Value;
-
-    #[test]
-    fn a_glow_on_a_meshed_shell_is_pulled_in_front_of_the_mesh() {
-        let cam = Vec3::new(0.0, 0.0, 10.0);
-        assert_eq!(host_glow_pos(Vec3::ZERO, cam, Vec3::ZERO, true), Vec3::Z * HOST_MESH_RANGE, "along the line to the camera");
-        let inside = Vec3::new(0.0, 0.0, 1.0);
-        let drawn = host_glow_pos(inside, cam, Vec3::ZERO, true);
-        assert!(((drawn - inside).normalize() - (cam - inside).normalize()).length() < 1e-5);
-        assert!(((drawn - inside).length() - HOST_MESH_RANGE).abs() < 1e-5);
-        // Off-axis: the glow stays on the camera-to-charge ray, not shifted along camera-forward.
-        let world = Vec3::new(5.0, 0.0, 0.0);
-        let drawn = host_glow_pos(world, cam, world, true);
-        assert!(((drawn - cam).normalize() - (world - cam).normalize()).length() < 1e-5, "stays centred on the charge");
-        assert!(((drawn - world).length() - HOST_MESH_RANGE).abs() < 1e-5);
-        assert_eq!(host_glow_pos(Vec3::new(0.0, 0.0, 8.0), cam, Vec3::ZERO, true), Vec3::new(0.0, 0.0, 8.0), "a trail that has left the shell stays put");
-        assert_eq!(host_glow_pos(Vec3::ZERO, cam, Vec3::ZERO, false), Vec3::ZERO, "fx-only shells have no host mesh to clear");
-    }
 
     #[test]
     #[ignore = "needs imported assets"]
