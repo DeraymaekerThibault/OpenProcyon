@@ -135,6 +135,15 @@ impl SkirmishSetup {
     /// Sets the lobby to this setup, as the lobby's own controls would have left it, checked against the lobby's rules and this
     /// game's data. The lobby is then ready for Launch.
     pub fn apply(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
+        self.set(sk, lib)?;
+        match sk.launch_error() {
+            Some(error) => Err(format!("lobby setup cannot launch: {error}")),
+            None => Ok(()),
+        }
+    }
+
+    /// `apply` without the launch check: a lobby still being set up (a network lobby's rows as the host sends them, `net::lobby`).
+    pub fn set(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
         let at = sk.maps.iter().position(|m| m.0 == self.map).ok_or_else(|| format!("lobby setup: no skirmish map {:?}", self.map))?;
         if !(VICTORY_LIMIT.min..=VICTORY_LIMIT.max).contains(&self.points) || !(self.points - VICTORY_LIMIT.min).is_multiple_of(VICTORY_LIMIT.step) {
             return Err(format!("lobby setup points {}: {}-{} in steps of {}", self.points, VICTORY_LIMIT.min, VICTORY_LIMIT.max, VICTORY_LIMIT.step));
@@ -195,10 +204,7 @@ impl SkirmishSetup {
             }
         }
         sk.map = None;
-        match sk.launch_error() {
-            Some(error) => Err(format!("lobby setup cannot launch: {error}")),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 

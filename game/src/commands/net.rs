@@ -1,7 +1,10 @@
-//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. No lobby screen yet: the host is
-//! started with `--lobby`, every machine with its own `--as-player` (the human slot it plays). A joining machine without `--lobby`
-//! asks the host for the setup before its window opens (`fetch_setup`: `ask`, answered by `setup`, the host's battle's
-//! `SkirmishSetup` and seed) and launches with them, on the same connection.
+//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. Two ways in:
+//! - A network lobby (`lobby.rs`, #750 phase 2): `--host <port>` without `--lobby` opens one; a joining machine asks before its
+//!   window opens (`fetch_setup`), is told the lobby's map (`lobby_open`), opens on the lobby screen and joins on the same connection.
+//!   The lobby cannot launch yet (phase 2 F).
+//! - The command line (tests, `battle_check net_match`): the host is started with `--lobby`, every machine with its own
+//!   `--as-player` (the human slot it plays). A joining machine without `--lobby` asks the host for the setup before its window
+//!   opens (`ask`, answered by `setup`, the host's battle's `SkirmishSetup` and seed) and launches with them, on the same connection.
 //!
 //! Transport: `std::net` TCP, one stream per joining machine, star topology: the host relays every turn to the other machines, a
 //! joining machine talks only to the host, so only the host needs a reachable port. Each message is one line of JSON (`Msg`), at most
@@ -31,12 +34,15 @@ use std::time::{Duration, Instant};
 
 mod digest;
 pub mod hello;
+pub mod lobby;
 pub use hello::Hello;
+use lobby::{Lobby, Refusal};
 
 /// Version of the messages below. Bump on any change a machine of the old version would misread; the handshake refuses a mismatch.
 /// 2: machines on different operating systems play together (portable maths, #745), so a build from before it, whose maths is the
 /// platform's, must not join. 3: `ask` and `setup`. 4: the hello's `data` digests simulation items, not files, and `mods` is gone.
-pub const PROTOCOL: u32 = 4;
+/// 5: the network lobby (`lobby.rs`: `lobby_open`, `join`, `welcome`, `lobby`, `change`, `ready`, `chat`, a refusal's `kind`).
+pub const PROTOCOL: u32 = 5;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
@@ -61,8 +67,30 @@ pub enum Msg {
     Hello(Hello),
     /// From the host: every machine is in; tick 0 runs.
     Start,
-    /// From the host: this machine may not play; what differs.
-    Refuse { reasons: Vec<String> },
+    /// From the host: this machine may not play; what differs, and (a network lobby) which of the original's refusals it is.
+    Refuse {
+        reasons: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<Refusal>,
+    },
+    /// From the host, the answer to `ask` while it is in a network lobby: the lobby's map. The machine then sends `join`.
+    LobbyOpen { map: String },
+    /// A machine joining a network lobby: its hello (`Hello::lobby`).
+    Join(Hello),
+    /// From the host: the machine is in, holding row `row` as machine `machine`.
+    Welcome { row: usize, machine: u32 },
+    /// From the host: the whole lobby, after every change.
+    Lobby(Lobby),
+    /// From a joined machine: its own row as it wants it (`Lobby::change`).
+    Change(crate::menu::SlotSetup),
+    /// From a joined machine: it is ready (one-way).
+    Ready,
+    /// A chat line: from a joined machine its text (`from` empty); from the host, every line with its speaker's name.
+    Chat {
+        #[serde(default)]
+        from: String,
+        text: String,
+    },
     /// One player's orders for one tick (`lockstep::Turn`), with the sender's newest state hash.
     Turn {
         player: PlayerId,
@@ -155,6 +183,15 @@ pub struct NetPeer {
     inbox: Vec<Turn>,
     /// The tick this machine runs next (`Peer::receive`): turns too far past it break a limit (`over_limit`).
     tick: u32,
+    /// A network lobby (`lobby.rs`): the host's, once it opened it; a joined machine's, as the host last sent it.
+    lobby: Option<Lobby>,
+    /// A joined machine: it joins a lobby (sends `join`, not the battle's hello); and the row and machine id the host gave it.
+    joins_lobby: bool,
+    seat: Option<(usize, u32)>,
+    /// The lobby's chat, oldest first: (speaker, line).
+    chat: Vec<(String, String)>,
+    /// Which refusal the host gave (a network lobby's).
+    refusal: Option<Refusal>,
 }
 
 impl NetPeer {
@@ -179,6 +216,11 @@ impl NetPeer {
             left: false,
             inbox: vec![],
             tick: 0,
+            lobby: None,
+            joins_lobby: false,
+            seat: None,
+            chat: vec![],
+            refusal: None,
         };
         (peer, tx)
     }
@@ -211,6 +253,104 @@ impl NetPeer {
         let (peer, tx) = Self::new(false);
         let _ = tx.send(Event::Connected(stream));
         peer
+    }
+
+    /// The host opens its network lobby (`lobby.rs`) with its own lobby hello `mine` (`Hello::lobby`); the machines that asked
+    /// meanwhile are told the map.
+    pub fn open_lobby(&mut self, mine: Hello, lobby: Lobby) {
+        info!("network: lobby open on {}", lobby.setup.map);
+        self.mine = Some(mine);
+        self.lobby = Some(lobby);
+        self.admit();
+    }
+
+    /// A machine joins the host's lobby with its lobby hello (`Hello::lobby`), on the connection it asked on.
+    pub fn join_lobby(&mut self, hello: Hello) {
+        self.joins_lobby = true;
+        self.mine = Some(hello);
+        self.greet();
+    }
+
+    /// The host's own lobby rows changed to `setup` (its controls): every joined machine gets them. A machine whose row is no
+    /// longer a human one is sent away; every machine is when the map changed (a lobby's map is fixed, module doc of `lobby.rs`).
+    pub fn set_lobby_setup(&mut self, setup: crate::menu::SkirmishSetup) {
+        let Some(lobby) = self.lobby.as_mut().filter(|l| l.setup != setup) else { return };
+        let (gone, why) = if lobby.setup.map == setup.map {
+            (lobby.set_setup(setup), "the host gave this machine's row to someone else")
+        } else {
+            let all = lobby.seats.iter().filter_map(|s| s.machine).filter(|&m| m != lobby::HOST).collect();
+            let name = lobby.row_of(lobby::HOST).map(|r| lobby.seats[r].name.clone()).unwrap_or_default();
+            *lobby = Lobby::new(setup, &name);
+            (all, "the host chose another map")
+        };
+        for m in gone {
+            let id = (m - 1) as usize;
+            self.write(id, &Msg::Refuse { reasons: vec![why.into()], kind: None });
+            self.drop_link(id);
+        }
+        self.send_lobby();
+    }
+
+    /// This machine's own row as it wants it: a joined machine sends it to the host (`Lobby::change`).
+    pub fn change(&mut self, want: crate::menu::SlotSetup) {
+        if let Some(id) = self.links.first().filter(|_| self.joins_lobby).map(|l| l.id) {
+            self.write(id, &Msg::Change(want));
+        }
+    }
+
+    /// This machine is ready (one-way).
+    pub fn ready(&mut self) {
+        if self.host {
+            if self.lobby.as_mut().is_some_and(|l| l.ready(lobby::HOST)) {
+                self.send_lobby();
+            }
+        } else if let Some(id) = self.links.first().filter(|_| self.joins_lobby).map(|l| l.id) {
+            self.write(id, &Msg::Ready);
+        }
+    }
+
+    /// A chat line from this machine's player.
+    pub fn chat(&mut self, text: &str) {
+        if self.host {
+            let me = self.lobby.as_ref().and_then(|l| l.row_of(lobby::HOST).map(|r| l.seats[r].name.clone())).unwrap_or_default();
+            self.say(me, text);
+        } else if let Some(id) = self.links.first().filter(|_| self.joins_lobby).map(|l| l.id) {
+            self.write(id, &Msg::Chat { from: String::new(), text: text.chars().take(lobby::MAX_CHAT).collect() });
+        }
+    }
+
+    /// Takes in what the other machines sent (a lobby's systems call it every frame; a battle's `Peer::receive` does).
+    pub fn update(&mut self) {
+        self.pump();
+    }
+
+    /// The lobby: the host's, or a joined machine's as the host last sent it.
+    pub fn lobby(&self) -> Option<&Lobby> {
+        self.lobby.as_ref()
+    }
+
+    /// The row and machine id this machine holds in the lobby.
+    pub fn seat(&self) -> Option<(usize, u32)> {
+        if self.host { self.lobby.as_ref()?.row_of(lobby::HOST).map(|r| (r, lobby::HOST)) } else { self.seat }
+    }
+
+    /// The lobby's chat, oldest first: (speaker, line).
+    pub fn chat_lines(&self) -> &[(String, String)] {
+        &self.chat
+    }
+
+    /// Why the host turned this machine away (and which refusal, in a lobby), or why it could not be reached.
+    pub fn refused(&self) -> Option<(&str, Option<Refusal>)> {
+        self.refused.as_deref().map(|r| (r, self.refusal))
+    }
+
+    /// Why the other side left (the host, for a joined machine).
+    pub fn left_why(&self) -> Option<&str> {
+        self.gone.as_deref()
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.host
     }
 
     /// Takes in what the threads reported.
@@ -279,8 +419,13 @@ impl NetPeer {
         if let Some(hello) = self.mine.clone() {
             self.greeted = true;
             let id = self.links[0].id;
-            self.write(id, &Msg::Hello(hello));
-            info!("network: handshake sent; waiting for the host to start the match");
+            if self.joins_lobby {
+                self.write(id, &Msg::Join(hello));
+                info!("network: asked to join the host's lobby");
+            } else {
+                self.write(id, &Msg::Hello(hello));
+                info!("network: handshake sent; waiting for the host to start the match");
+            }
         }
     }
 
@@ -298,7 +443,7 @@ impl NetPeer {
             (true, Msg::Ask { protocol }) if from.is_none() && protocol != PROTOCOL => {
                 let reasons = vec![format!("network protocol: the host speaks version {PROTOCOL}, the joining machine {protocol} (run the same game version)")];
                 warn!("network: refused a machine that asked for the setup:\n  {}", reasons[0]);
-                self.write(id, &Msg::Refuse { reasons });
+                self.write(id, &Msg::Refuse { reasons, kind: Some(Refusal::Version) });
                 self.drop_link(id);
             }
             (true, Msg::Ask { .. }) if from.is_none() && !asked => {
@@ -306,6 +451,21 @@ impl NetPeer {
                     l.asked = true;
                 }
                 self.asks.push(id);
+            }
+            (true, Msg::Join(hello)) if from.is_none() && self.lobby.is_some() => self.admit_to_lobby(id, &hello),
+            (true, Msg::Change(want)) if from.is_some() => {
+                if self.lobby.as_mut().is_some_and(|l| l.change(machine_of(id), &want)) {
+                    self.send_lobby();
+                }
+            }
+            (true, Msg::Ready) if from.is_some() => {
+                if self.lobby.as_mut().is_some_and(|l| l.ready(machine_of(id))) {
+                    self.send_lobby();
+                }
+            }
+            (true, Msg::Chat { text, .. }) if from.is_some() => {
+                let who = self.lobby.as_ref().and_then(|l| l.row_of(machine_of(id)).map(|r| l.seats[r].name.clone())).unwrap_or_default();
+                self.say(who, &text);
             }
             (true, Msg::Hello(hello)) if self.started && !hello_waiting => self.refuse(id, &hello, vec!["the match has already started".into()]),
             (true, Msg::Hello(hello)) if !hello_waiting => self.waiting.push((id, hello)),
@@ -323,7 +483,16 @@ impl NetPeer {
                 info!("network: the host starts the match");
                 self.started = true;
             }
-            (false, Msg::Refuse { reasons }) => self.refused = Some(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
+            (false, Msg::Refuse { reasons, kind }) => {
+                self.refusal = kind;
+                self.refused = Some(format!("the host refused this machine:\n  {}", reasons.join("\n  ")));
+            }
+            (false, Msg::Welcome { row, machine }) if self.joins_lobby => {
+                info!("network: joined the host's lobby on row {row}");
+                self.seat = Some((row, machine));
+            }
+            (false, Msg::Lobby(lobby)) if self.joins_lobby => self.lobby = Some(lobby),
+            (false, Msg::Chat { from, text }) if self.joins_lobby => self.chat.push((from, text)),
             (false, Msg::Turn { player, tick, orders, sync }) => self.inbox.push(Turn { player, tick, orders, sync }),
             (false, Msg::Bye { why, desync }) => {
                 self.desync = self.desync.or(desync);
@@ -349,9 +518,15 @@ impl NetPeer {
     /// The host: accepts or refuses the hellos waiting, and starts the match once every other human slot has a machine.
     fn admit(&mut self) {
         let Some(mine) = self.mine.clone() else { return };
+        if let Some(map) = self.lobby.as_ref().map(|l| l.setup.map.clone()) {
+            for id in std::mem::take(&mut self.asks) {
+                self.write(id, &Msg::LobbyOpen { map: map.clone() });
+            }
+            return;
+        }
         for id in std::mem::take(&mut self.asks) {
             let Some(lobby) = self.setup.clone() else {
-                self.write(id, &Msg::Refuse { reasons: vec!["the host's battle has no lobby setup to send (start the host with --lobby)".into()] });
+                self.write(id, &Msg::Refuse { reasons: vec!["the host's battle has no lobby setup to send (start the host with --lobby)".into()], kind: None });
                 self.drop_link(id);
                 continue;
             };
@@ -388,8 +563,51 @@ impl NetPeer {
 
     fn refuse(&mut self, id: usize, hello: &Hello, reasons: Vec<String>) {
         warn!("network: refused the machine for slot {}:\n  {}", hello.player.0, reasons.join("\n  "));
-        self.write(id, &Msg::Refuse { reasons: hello::capped(reasons) });
+        self.write(id, &Msg::Refuse { reasons: hello::capped(reasons), kind: None });
         self.drop_link(id);
+    }
+
+    /// The host: the machine on link `id` asks to join the lobby with `hello` (`lobby::check_join`).
+    fn admit_to_lobby(&mut self, id: usize, hello: &Hello) {
+        let (Some(mine), Some(lobby)) = (self.mine.as_ref(), self.lobby.as_mut()) else { return };
+        match lobby::check_join(mine, hello, self.started, lobby) {
+            Ok(row) => {
+                lobby.seat(row, machine_of(id), &hello.name);
+                info!("network: {} joined the lobby on row {row}", lobby.seats[row].name);
+                if let Some(l) = self.links.iter_mut().find(|l| l.id == id) {
+                    l.player = Some(PlayerId(row as u8));
+                }
+                self.write(id, &Msg::Welcome { row, machine: machine_of(id) });
+                self.send_lobby();
+            }
+            Err((kind, reasons)) => {
+                warn!("network: refused a machine joining the lobby ({kind:?}):\n  {}", reasons.join("\n  "));
+                self.write(id, &Msg::Refuse { reasons: hello::capped(reasons), kind: Some(kind) });
+                self.drop_link(id);
+            }
+        }
+    }
+
+    /// The host: every joined machine gets the whole lobby.
+    fn send_lobby(&mut self) {
+        let Some(lobby) = self.lobby.clone() else { return };
+        let msg = Msg::Lobby(lobby);
+        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
+            self.write(id, &msg);
+        }
+    }
+
+    /// The host: a chat line from `who`, cut to `lobby::MAX_CHAT` characters, goes to every joined machine and into the host's chat.
+    fn say(&mut self, who: String, text: &str) {
+        let text: String = text.chars().take(lobby::MAX_CHAT).collect();
+        if text.trim().is_empty() {
+            return;
+        }
+        let msg = Msg::Chat { from: who.clone(), text: text.clone() };
+        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
+            self.write(id, &msg);
+        }
+        self.chat.push((who, text));
     }
 
     /// The host: a turn from link `from` goes to every other machine in the match.
@@ -420,6 +638,11 @@ impl NetPeer {
     fn closed(&mut self, id: usize, why: &str) {
         let Some(player) = self.links.iter().find(|l| l.id == id).map(|l| l.player) else { return };
         self.drop_link(id);
+        if self.host && !self.started && self.lobby.as_mut().is_some_and(|l| l.leave(machine_of(id))) {
+            info!("network: a machine left the lobby ({why})");
+            self.send_lobby();
+            return;
+        }
         self.closed_as(player, why);
     }
 
@@ -444,6 +667,11 @@ impl NetPeer {
             }
         }
     }
+}
+
+/// The machine id the host gives the machine on link `id` (`lobby::HOST` is 0).
+fn machine_of(id: usize) -> u32 {
+    id as u32 + 1
 }
 
 /// The streams close with the peer (their reader threads hold clones, which would keep them open).
@@ -534,21 +762,25 @@ pub fn plugin(app: &mut App) {
     if host.is_some() && join.is_some() {
         fail("--host and --join: a machine either hosts the match or joins one");
     }
-    if host.is_some() && crate::cli::value("--lobby").is_none() {
-        fail("--host needs --lobby: the host sets the match up; a joining machine gets the setup from it");
-    }
     if crate::cli::has("--replay") {
         fail("--host and --join play a match; --replay plays a recording (a recorded match replays without the network)");
     }
+    let name = crate::cli::value("--name").unwrap_or_default();
     let peer = match (host, join) {
         (Some(port), _) => {
             let port: u16 = port.trim().parse().unwrap_or_else(|_| fail(&format!("--host {port}: not a port number")));
             let listener = TcpListener::bind(("0.0.0.0", port)).unwrap_or_else(|e| fail(&format!("--host {port}: cannot listen on that port ({e})")));
             info!("--host: listening on port {port}");
-            NetPeer::host(listener)
+            let peer = NetPeer::host(listener);
+            if crate::cli::value("--lobby").is_none() {
+                // No setup given: the host opens a network lobby on the map it picks (`--map`, or Create Skirmish's Next).
+                return lobby_plugin(app, lobby::NetLobby::new(peer, name, crate::cli::value("--map")));
+            }
+            peer
         }
         (None, Some(addr)) => match ASKED.lock().ok().and_then(|mut s| s.take()) {
-            Some(stream) => NetPeer::joined(stream),
+            Some((stream, Some(map))) => return lobby_plugin(app, lobby::NetLobby::new(NetPeer::joined(stream), name, Some(map))),
+            Some((stream, None)) => NetPeer::joined(stream),
             None => {
                 info!("--join: reaching the host at {addr}");
                 NetPeer::join(addr)
@@ -557,6 +789,11 @@ pub fn plugin(app: &mut App) {
         (None, None) => return,
     };
     app.insert_resource(super::lockstep::Turns::network(peer));
+}
+
+/// A network lobby (`lobby.rs`): its peer and the lobby screen's system.
+fn lobby_plugin(app: &mut App, net: lobby::NetLobby) {
+    app.insert_resource(net).add_systems(Update, lobby::sync.run_if(in_state(crate::menu::Screen::Lobby)));
 }
 
 /// Reaches `addr` (`host:port`), trying for up to `JOIN_FOR` (the host may be started after this machine).
@@ -575,8 +812,9 @@ fn reach(addr: &str) -> Result<TcpStream, String> {
     }
 }
 
-/// The connection `fetch_setup` asked on, which the match then uses (`plugin`).
-static ASKED: Mutex<Option<TcpStream>> = Mutex::new(None);
+/// The connection `fetch_setup` asked on, which the match then uses (`plugin`), and the map of the host's lobby when it answered with
+/// one (`lobby_open`).
+static ASKED: Mutex<Option<(TcpStream, Option<String>)>> = Mutex::new(None);
 
 /// A joining machine started without `--lobby` (`--join <addr:port>`): reaches the host, asks for the match's setup and returns the
 /// arguments to launch with: `args` plus the host's `--lobby <setup>` and, unless `args` has its own, `--seed`. None for any other
@@ -592,21 +830,41 @@ pub fn fetch_setup(args: &[String]) -> Option<Vec<String>> {
     };
     eprintln!("--join: reaching the host at {addr} for the match's setup");
     let stream = reach(&addr).unwrap_or_else(|e| fail(e));
-    let (lobby, seed) = ask(&stream).unwrap_or_else(|e| fail(e));
-    eprintln!("--join: the host sent the lobby setup (seed {seed})");
     let mut out = args.to_vec();
-    out.extend(["--lobby".into(), lobby.to_string()]);
-    if crate::cli::value_of(args, "--seed").is_none() {
-        out.extend(["--seed".into(), seed.to_string()]);
-    }
+    let map = match ask(&stream).unwrap_or_else(|e| fail(e)) {
+        Answer::Setup(lobby, seed) => {
+            eprintln!("--join: the host sent the lobby setup (seed {seed})");
+            out.extend(["--lobby".into(), lobby.to_string()]);
+            if crate::cli::value_of(args, "--seed").is_none() {
+                out.extend(["--seed".into(), seed.to_string()]);
+            }
+            None
+        }
+        Answer::Lobby(map) => {
+            eprintln!("--join: the host's lobby is open on {map}");
+            if crate::cli::value_of(args, "--menu").is_none() {
+                out.extend(["--menu".into(), "lobby".into()]);
+            }
+            Some(map)
+        }
+    };
     if let Ok(mut s) = ASKED.lock() {
-        *s = Some(stream);
+        *s = Some((stream, map));
     }
     Some(out)
 }
 
-/// Sends `ask` on `stream` and reads the host's answer: its lobby setup and seed, or why not.
-fn ask(stream: &TcpStream) -> Result<(serde_json::Value, u64), String> {
+/// The host's answer to `ask`.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    /// Its battle's lobby setup and seed (a host started with `--lobby`).
+    Setup(serde_json::Value, u64),
+    /// Its network lobby is open on this map (`lobby.rs`).
+    Lobby(String),
+}
+
+/// Sends `ask` on `stream` and reads the host's answer, or why not.
+fn ask(stream: &TcpStream) -> Result<Answer, String> {
     let _ = stream.set_nodelay(true);
     (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
     stream.set_read_timeout(Some(SETUP_FOR)).map_err(|e| e.to_string())?;
@@ -623,8 +881,9 @@ fn ask(stream: &TcpStream) -> Result<(serde_json::Value, u64), String> {
     }
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     match read_message(&mut line.as_slice()) {
-        Ok(Some(Msg::Setup { lobby, seed })) => Ok((lobby, seed)),
-        Ok(Some(Msg::Refuse { reasons })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
+        Ok(Some(Msg::Setup { lobby, seed })) => Ok(Answer::Setup(lobby, seed)),
+        Ok(Some(Msg::LobbyOpen { map })) => Ok(Answer::Lobby(map)),
+        Ok(Some(Msg::Refuse { reasons, .. })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
         Ok(other) => Err(format!("the host answered with something else ({other:?})")),
         Err(e) => Err(format!("the host sent {e}")),
     }

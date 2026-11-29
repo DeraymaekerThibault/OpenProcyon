@@ -383,6 +383,7 @@ pub fn plugin(app: &mut App) {
         view_slot: false,
         fleet_pick: 0,
         slot_scroll: 0,
+        seat_names: vec![],
         map_scroll: 0,
         scroll: 0,
         arms_open: false,

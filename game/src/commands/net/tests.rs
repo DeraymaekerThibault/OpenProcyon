@@ -10,6 +10,7 @@ fn hello(player: u8) -> Hello {
         build: "0.2.0".into(),
         os: "windows x86_64".into(),
         player: PlayerId(player),
+        name: String::new(),
         seed: 1,
         setup: "s".into(),
         data: [("ship Ship_A".to_string(), "1".to_string()), ("gun Cannon".into(), "2".into())].into(),
@@ -38,7 +39,13 @@ fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
         Msg::Setup { lobby: json!({"map": "border_dispute", "slots": [{"kind": "human"}]}), seed: 7 },
         Msg::Hello(hello(1)),
         Msg::Start,
-        Msg::Refuse { reasons: vec!["mods differ".into()] },
+        Msg::Refuse { reasons: vec!["mods differ".into()], kind: None },
+        Msg::Refuse { reasons: vec!["the lobby is full".into()], kind: Some(super::lobby::Refusal::Full) },
+        Msg::LobbyOpen { map: "border_dispute".into() },
+        Msg::Join(hello(1)),
+        Msg::Welcome { row: 1, machine: 2 },
+        Msg::Ready,
+        Msg::Chat { from: "Bob".into(), text: "hello".into() },
         Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![Saved::Stop { ship }, Saved::FleetAttack], sync: Some((30, u64::MAX)) },
         Msg::Turn { player: PlayerId(0), tick: 4, orders: vec![], sync: None },
         Msg::Bye { why: "player 1 left (it left the match)".into(), desync: None },
@@ -286,7 +293,7 @@ fn a_machine_that_asks_gets_the_hosts_setup_and_seed_once_its_battle_has_loaded_
         std::thread::sleep(Duration::from_millis(5));
     }
     let (stream, answer) = asker.join().unwrap();
-    assert_eq!(answer, Ok((setup, 1)), "the host's setup and seed");
+    assert_eq!(answer, Ok(Answer::Setup(setup, 1)), "the host's setup and seed");
     let mut a = NetPeer::joined(stream);
     a.mine = Some(hello(1));
     until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
@@ -307,7 +314,7 @@ fn a_machine_of_another_protocol_is_refused_when_it_asks() {
         h.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let Ok(Some(Msg::Refuse { reasons })) = asker.join().unwrap() else { panic!("a refusal") };
+    let Ok(Some(Msg::Refuse { reasons, .. })) = asker.join().unwrap() else { panic!("a refusal") };
     assert!(reasons[0].contains("protocol"), "{reasons:?}");
     assert_eq!(h.gone, None, "a refused machine does not end the match");
 }
