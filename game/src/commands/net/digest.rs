@@ -205,6 +205,8 @@ fn class(h: &mut H, c: &Class) {
         display_name: _,
         icon: _,
         crew_nodes: _,
+        // The camera distance at which the ship's own sails turn solid (`sail_fade`).
+        pick_distance: _,
     } = c;
     h.s(name);
     h.s(race);
