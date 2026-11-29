@@ -20,10 +20,11 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 28] = [
+pub const FLAGS: [Flag; 29] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
+    flag("--lockstep", true, false, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
     flag("--shot-frame", true, false, false),
@@ -131,6 +132,7 @@ Developer and smoke-test flags (docs/development.md):
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
   --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
+  --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
   --autolaunch                with --menu lobby: fill the human fleet and launch

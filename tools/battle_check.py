@@ -80,6 +80,8 @@ def lobby(name, spec, seconds, expect):
 # s, and on a side with computer ships one of them fires. "budget": every computer fleet spends most of its victory points.
 # "resolve": the battle ends (one side left) or a ship sinks within the time. "as-player": with --replay, a second replay plays
 # player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
+# "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
+# so the tick keeps waiting for them; it must give the same report (#369 phase 3 G).
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
@@ -108,7 +110,7 @@ SCENARIOS = [
         "two_humans",
         "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
         150,
-        {"patrol", "as-player"},
+        {"patrol", "as-player", "lockstep"},
     ),
 ]
 
@@ -359,6 +361,10 @@ def main():
                 log,
                 ["--as-player", "1", "--script", "commands"],
                 "as-player",
+            )
+        if passed and args.replay and "lockstep" in expect:
+            passed, summary = replay(
+                name, game_args, seconds, text, log, ["--lockstep", "8"], "lockstep"
             )
         if passed and args.twice:
             passed, summary = same_run(
