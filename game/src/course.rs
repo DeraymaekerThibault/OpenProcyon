@@ -1,5 +1,6 @@
 //! Predicted course of the player ship, drawn like the original with HUD_Waypointline2 (an additive 64x128 dash texture) laid
-//! along the path as one quad per dash. PROVISIONAL: dash width/length, colour fade and the end marker are tuned by eye.
+//! along the path as one quad per dash. The point spacing, the stop rules and the fade follow the original (docs/re/hud.md,
+//! "Course line"); PROVISIONAL: which HUD size is the dash's length, the colour falloff along the line and the end marker.
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
@@ -11,10 +12,19 @@ use crate::{
     step,
 };
 
-// One tile per PITCH of arc length: the 64x128 texture runs across the path (its long axis), so a tile is about twice as wide as long, with gaps between tiles.
-const TILE_W: f32 = 2.4;
-const TILE_L: f32 = 6.4;
-const PITCH: f32 = 8.8;
+// Retail hud.hdt, "Waypoint Path Segment Width" and "Segment Height": a dash's size across and along the path.
+const TILE_W: f32 = 2.0;
+const TILE_L: f32 = 6.0;
+/// The original stores a course point each time the prediction has moved 2 x the dash mesh's bounding radius + 3 from the last one;
+/// a dash is drawn on every point but the first (the ship) and the last. The dash is an authored mesh about 1.56 x 3.71, radius 1.92
+/// about its centre (PROVISIONAL: how the engine computes that radius is not read).
+const SPACING: f32 = 2.0 * 1.92 + 3.0;
+// Retail hud.hdt "Waypoint Path Fade In Time", "Visible Time" and "Fade Out Time" (s): after an order the line fades in, stays,
+// then fades out. PROVISIONAL: these are read from the retail file rather than exported (hud.json keeps no element-level
+// scalars), and only a new order (not a top-speed change) starts it again.
+const FADE_IN: f32 = 2.0;
+const VISIBLE: f32 = 6.0;
+const FADE_OUT: f32 = 4.0;
 const MARK: f32 = 9.0; // destination star size
 
 #[derive(Component)]
@@ -68,7 +78,7 @@ pub fn update(
     course: Query<&Mesh3d, With<Course>>,
     marks: Query<(&Mesh3d, &Marks), Without<Course>>,
     plot: Option<Res<Plot>>,
-    mut odo: Local<(Vec3, f32)>, // (last ship position, distance travelled)
+    time: Res<Time>,
     mut kept: Local<Kept>,
 ) {
     let Ok(mesh) = course.single() else {
@@ -103,28 +113,28 @@ pub fn update(
     let none = Plot::default();
     let plot = plot.as_deref().unwrap_or(&none);
     let shown = !docking && !crate::panels::cinematic(mission.as_deref());
-    // Dots sit at fixed arc distances in odometer terms, so they stay put in the world and vanish under the ship as it passes.
-    odo.1 += odo.0.distance(tf.translation);
-    odo.0 = tf.translation;
     let mut line: Vec<Vec3> = vec![];
-    let mut near = 0.0;
+    let mut fade = 1.0;
     // A pending plot previews its course instead of the one being sailed.
     let plotted = !plot.pending.is_empty();
     let ship = &if plotted { Ship { waypoints: plot.pending.clone(), order: ship.order.max(crate::EngineOrder::Slow), ..ship.clone() } } else { ship.clone() };
     if !ship.waypoints.is_empty() && shown {
         // Stop drawing where the ship's box would first touch scenery.
         let class = &lib.classes[ship.class];
-        let mut path = kept.course(ship, sim, class, health);
+        let mut path = kept.course(ship, sim, class, health, time.delta_secs());
         path[0] = *tf;
+        // A plot being drawn is shown in full; the course sailed fades after its order.
+        if !plotted {
+            fade = kept.fade();
+        }
         let scenery = collision::scenery(obstacles.iter());
         let keep = collision::clear_prefix(class.collision_bounds, &path, &scenery);
         line = path[..keep].iter().map(|t| t.translation + Vec3::Y * 0.1).collect();
-        near = class.radius.max(PITCH);
     } else {
         kept.orders = None;
     }
     let (mut pos, mut uv, mut col, mut idx) = (vec![], vec![], vec![], vec![]);
-    let samples = dashes(&line, odo.1 % PITCH, near);
+    let samples = if fade > 0.0 { dashes(&line) } else { vec![] };
     let n = samples.len();
     for (i, (p, t)) in samples.iter().enumerate() {
         let side = t.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
@@ -134,7 +144,7 @@ pub fn update(
         for (da, dc, u, v) in [(-1.0, -1.0, 0.0, 0.0), (1.0, -1.0, 0.0, 1.0), (1.0, 1.0, 1.0, 1.0), (-1.0, 1.0, 1.0, 0.0)] {
             pos.push((*p + *t * da * TILE_L / 2.0 + side * dc * TILE_W / 2.0).to_array());
             uv.push([u, v]);
-            col.push([1.0, 1.0, 1.0, a]);
+            col.push([1.0, 1.0, 1.0, a * fade]);
         }
         idx.extend([k, k + 1, k + 2, k, k + 2, k + 3]);
     }
@@ -169,91 +179,105 @@ pub fn update(
     }
 }
 
-/// The dashes along `line` (position, direction): one every `PITCH` of arc, the first `PITCH - carried` from its start, none within
-/// `near` of arc from the start. The start is the ship: its first stretch, to a sample of the course beside or just behind the
-/// turning ship, points every way while it steers, and a dash on it flipped around (#717); the hull covers that stretch anyway.
-fn dashes(line: &[Vec3], mut carried: f32, near: f32) -> Vec<(Vec3, Vec3)> {
-    let (mut samples, mut arc) = (vec![], 0.0);
-    for w in line.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        let len = a.distance(b);
-        let mut d = PITCH - carried;
-        while d <= len {
-            if arc + d >= near {
-                samples.push((a.lerp(b, d / len), (b - a).normalize_or_zero()));
-            }
-            d += PITCH;
-        }
-        carried = len - (d - PITCH);
-        arc += len;
-    }
-    samples
+/// The dashes along `line` (position, direction): one on every point but the first (the ship) and the last, each laid from the
+/// point before it to the point after it.
+fn dashes(line: &[Vec3]) -> Vec<(Vec3, Vec3)> {
+    line.windows(3).map(|w| (w[1], (w[2] - w[0]).normalize_or_zero())).collect()
 }
 
-/// Battle ticks between two samples of a predicted course (about 0.1 s).
-const SAMPLE_TICKS: usize = 3;
+// The original's limits on a prediction: at most this many points or ticks, and it ends once the ship is stopped (below
+// `STOPPED`) after the first `SETTLE_TICKS` ticks.
+const MAX_POINTS: usize = 100;
+const MAX_TICKS: usize = 3000;
+const STOPPED: f32 = 0.01;
+const SETTLE_TICKS: usize = 5;
 
-/// The ship's predicted path to its last waypoint: the real movement step run forward so the curve shows the turning radius.
-/// It runs the battle's own tick (`TICK_SECS`), so a ship under the same orders sails the path it shows, and the kept course
-/// (`Kept`) is not predicted again while it steers; a coarser step put the helm's half-second decisions elsewhere on a turn, and the
-/// line jumped as the ship left it. One sample every `SAMPLE_TICKS` ticks. PROVISIONAL: free motion only (no drift/steer-away), at
-/// most 60 s, and it ends once the ship has turned a full circle, so a ship circling a point inside its turning radius shows one
-/// loop instead of its dashes stacked lap over lap (#717; how far retail draws such a course is not measured).
+/// Whether `wp` lies inside the circle the ship at `st` is turning on (radius `r`, on either beam).
+fn inside_turn(st: &Transform, r: f32, wp: Vec3) -> bool {
+    let beam = (st.rotation * Vec3::X).with_y(0.0).normalize_or_zero() * r;
+    let p = st.translation;
+    (p + beam).with_y(0.0).distance(wp.with_y(0.0)).min((p - beam).with_y(0.0).distance(wp.with_y(0.0))) < r
+}
+
+/// The ship's predicted path to its last waypoint: the real movement step run forward on the battle's own tick (`TICK_SECS`), so a
+/// ship under the same orders sails the path it shows and the kept course (`Kept`) holds while it steers. A point is stored each
+/// time the prediction has moved `SPACING` from the last one, plus the end. It stops, as the original does, at the last waypoint,
+/// after `MAX_POINTS` points or `MAX_TICKS` ticks, once the ship has stopped, or once it has sailed a full turning circle with the waypoint inside that circle (a ship circling a point it cannot reach
+/// shows one loop, not its dashes stacked lap over lap, #717). A point that is never reached ends only by those rules. PROVISIONAL:
+/// the original runs on past the reached point until the ship is its distance there, less 1, from where it reached it; the remake
+/// ends at the reach. Free motion only (no drift/steer-away); the turning radius is the predicted ship's own speed
+/// over its turn rate.
 fn predict(ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health) -> Vec<Transform> {
     let (mut sim, mut st) = (ship.clone(), tf);
     let mut path = vec![st];
-    let mut turned = 0.0;
-    for tick in 1..=(60.0 / crate::TICK_SECS) as usize {
-        let heading = sim.heading;
+    let mut sailed = 0.0;
+    for tick in 1..=MAX_TICKS {
+        let before = st.translation;
         step(&mut sim, &mut st, class, health, crate::TICK_SECS);
-        turned += crate::geom::angdiff(sim.heading, heading).abs();
-        let end = sim.waypoints.is_empty() || turned >= std::f32::consts::TAU;
-        if tick % SAMPLE_TICKS == 0 || end {
+        sailed += before.distance(st.translation);
+        let stored = path.last().map_or(before, |t| t.translation);
+        let Some(&wp) = sim.waypoints.first() else {
+            path.push(st);
+            break;
+        };
+        let r = sim.speed.abs() / sim.ang_vel.abs().max(1e-6);
+        let looped = sim.ang_vel.abs() > 1e-3 && sailed >= std::f32::consts::TAU * r && inside_turn(&st, r, wp);
+        let stopped = tick > SETTLE_TICKS && sim.speed.abs() < STOPPED;
+        let end = looped || stopped || tick == MAX_TICKS;
+        if stored.distance(st.translation) >= SPACING || end {
             path.push(st);
         }
-        if end {
+        if end || path.len() >= MAX_POINTS {
             break;
         }
     }
     path
 }
 
-/// How far (units) the ship may stray from its kept prediction before the course is predicted again (PROVISIONAL).
-const STRAY: f32 = 3.0;
-/// How many prediction samples ahead of the last matched one the ship is looked for (0.1 s each).
-const LOOK_AHEAD: usize = 40;
-
 /// The predicted course kept from one frame to the next. Predicting it afresh every frame from the moving ship made the whole curve
-/// shift and shake for a moment after each order, longest on a loop (#717): the sampled prediction and the sailed motion differ by a
-/// little each frame. The course is predicted once per order and then followed: the part the ship has passed is dropped, and it is
-/// predicted again only when the orders change (reaching a waypoint does not count), the ship strays more than `STRAY` from it, or it
-/// reaches the end of a cut-off loop.
+/// shift and shake for a moment after each order (#717). As in the original it is predicted again only for a new order (other
+/// waypoints or engine order; reaching a waypoint does not count) or a change of the ship's top speed; the points the ship has
+/// passed are dropped (PROVISIONAL: retail's handling of passed points is not measured; the line has faded out by then anyway).
 #[derive(Default)]
 pub struct Kept {
-    /// The waypoints and engine order it was predicted for.
-    orders: Option<(Vec<Vec3>, crate::EngineOrder)>,
+    /// The waypoints, engine order and top speed it was predicted for.
+    orders: Option<(Vec<Vec3>, crate::EngineOrder, f32)>,
     path: Vec<Transform>,
-    /// The prediction sample the ship was last matched to.
+    /// The last point the ship has passed.
     at: usize,
+    /// Seconds since the order it shows.
+    age: f32,
 }
 impl Kept {
     /// The course from the ship's position on: the kept prediction while it still holds, otherwise a new one.
-    fn course(&mut self, ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health) -> Vec<Transform> {
-        let same = self.orders.as_ref().is_some_and(|(w, o)| *o == ship.order && w.ends_with(&ship.waypoints));
-        let end = self.path.len().min(self.at + LOOK_AHEAD);
-        let near = (self.at..end)
-            .map(|i| (i, self.path[i].translation.distance(tf.translation)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .filter(|&(i, d)| d <= STRAY && i + 1 < self.path.len());
-        match near.filter(|_| same) {
-            Some((i, _)) => self.at = i,
-            None => *self = Kept { orders: Some((ship.waypoints.clone(), ship.order)), path: predict(ship, tf, class, health), at: 0 },
+    fn course(&mut self, ship: &Ship, tf: Transform, class: &crate::combat::Class, health: &Health, dt: f32) -> Vec<Transform> {
+        let top = crate::ship::max_speed(ship, class, health);
+        let order = self.orders.as_ref().is_some_and(|(w, o, _)| *o == ship.order && w.ends_with(&ship.waypoints));
+        let speed = self.orders.as_ref().is_some_and(|(.., t)| (t - top).abs() < 1e-4);
+        if order && speed && self.path.len() >= 2 {
+            self.age += dt;
+        } else {
+            let age = if order { self.age + dt } else { 0.0 };
+            *self = Kept { orders: Some((ship.waypoints.clone(), ship.order, top)), path: predict(ship, tf, class, health), at: 0, age };
         }
-        // The nearest sample may still be ahead of the ship; it is dropped only once the ship has passed it.
-        let (a, b) = (self.path[self.at].translation, self.path[self.at + 1].translation);
-        let from = if (tf.translation - a).dot(b - a) > 0.0 { self.at + 1 } else { self.at };
-        std::iter::once(tf).chain(self.path[from..].iter().copied()).collect()
+        while self.at + 1 < self.path.len() {
+            let (a, b) = (self.path[self.at].translation, self.path[self.at + 1].translation);
+            if (tf.translation - b).dot(b - a) <= 0.0 {
+                break;
+            }
+            self.at += 1;
+        }
+        std::iter::once(tf).chain(self.path[(self.at + 1).min(self.path.len())..].iter().copied()).collect()
     }
+
+    /// The line's opacity: fading in, shown, then fading out after the order.
+    fn fade(&self) -> f32 {
+        fade_at(self.age)
+    }
+}
+
+fn fade_at(age: f32) -> f32 {
+    if age < FADE_IN { age / FADE_IN } else { (1.0 - (age - FADE_IN - VISIBLE) / FADE_OUT).clamp(0.0, 1.0) }
 }
 
 /// The course plot the player is drawing.
@@ -294,24 +318,31 @@ mod tests {
         let health = Health::new(&class);
         let ship = Ship { speed: 10.0, order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(10.0, 0.0, 0.0)], ..Ship::new(0, crate::Side::Player) };
         let mut kept = Kept::default();
-        let first = kept.course(&ship, Transform::default(), &class, &health);
+        let first = kept.course(&ship, Transform::default(), &class, &health, 0.0);
         let end = first.last().unwrap().translation;
-        // sail it at a finer step than the prediction samples, as the game does
+        // sail it at a finer step than the battle tick, as the drawn ship does
         let (mut sim, mut st) = (ship.clone(), Transform::default());
         for frame in 1..=120 {
             step(&mut sim, &mut st, &class, &health, 1.0 / 60.0);
-            let now = kept.course(&sim, st, &class, &health);
+            let now = kept.course(&sim, st, &class, &health, 1.0 / 60.0);
             assert_eq!(now.last().unwrap().translation, end, "frame {frame}: the far end does not move");
             assert_eq!(now[0].translation, st.translation, "it starts at the ship");
             assert!(first.iter().any(|t| t.translation == now[1].translation), "frame {frame}: the rest is the kept prediction");
         }
         let far = Transform::from_xyz(200.0, 0.0, 0.0);
-        let moved = kept.course(&sim, far, &class, &health);
-        assert_ne!(moved.last().unwrap().translation, end, "a ship far off its course gets a new prediction");
-        let new_order = Ship { order: crate::EngineOrder::Slow, ..sim.clone() };
         let before = kept.path.clone();
-        kept.course(&new_order, far, &class, &health);
+        kept.course(&sim, far, &class, &health, 0.0);
+        assert_eq!(kept.path, before, "only a new order or top speed predicts it again, not a ship off its course");
+        let new_order = Ship { order: crate::EngineOrder::Slow, ..sim.clone() };
+        kept.course(&new_order, far, &class, &health, 0.0);
         assert_ne!(kept.path, before, "another engine order, another prediction");
+        assert_eq!(kept.age, 0.0, "a new order shows the line again");
+        let hurt = Health { sections: health.sections.iter().map(|h| h * 0.1).collect(), core: health.core * 0.1, destroyed: false };
+        let slower = crate::ship::max_speed(&new_order, &class, &hurt) != crate::ship::max_speed(&new_order, &class, &health);
+        let before = kept.path.clone();
+        kept.course(&new_order, far, &class, &hurt, 1.0);
+        assert_eq!(kept.path != before, slower, "a top-speed change predicts it again");
+        assert_eq!(kept.age, 1.0, "without restarting the fade");
     }
 
     #[test]
@@ -321,30 +352,57 @@ mod tests {
         // The loop case: a point abeam, inside the turning circle, sailed on the battle tick as the game does.
         let ship = Ship { speed: 10.0, order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(10.0, 0.0, 0.0)], ..Ship::new(0, crate::Side::Player) };
         let mut kept = Kept::default();
-        kept.course(&ship, Transform::default(), &class, &health);
+        kept.course(&ship, Transform::default(), &class, &health, 0.0);
         let shown = kept.path.clone();
-        assert!(shown.len() > 20, "a loop of samples");
+        assert!(shown.len() > 5, "a loop of points: {}", shown.len());
         let (mut sim, mut st) = (ship.clone(), Transform::default());
-        for tick in 1..(shown.len() - 2) * SAMPLE_TICKS {
+        let mut sailed = vec![];
+        for tick in 1..3000 {
             step(&mut sim, &mut st, &class, &health, crate::TICK_SECS);
-            kept.course(&sim, st, &class, &health);
+            sailed.push(st.translation);
+            kept.course(&sim, st, &class, &health, crate::TICK_SECS);
             assert_eq!(kept.path, shown, "tick {tick}: steering round the loop, the course is not predicted again");
-            if tick % SAMPLE_TICKS == 0 {
-                assert!(st.translation.distance(shown[tick / SAMPLE_TICKS].translation) < 1e-3, "tick {tick}: the ship is on its course");
-            }
+        }
+        for p in &shown[1..] {
+            assert!(sailed.iter().any(|s| s.distance(p.translation) < 1e-3), "the ship sails through {}", p.translation);
         }
     }
 
     #[test]
-    fn no_dash_near_the_ship_and_one_every_pitch_after() {
-        let line = [Vec3::ZERO, Vec3::new(0.0, 0.0, -5.0), Vec3::new(3.0, 0.0, -100.0)];
-        let arc = |p: Vec3| if p.z > -5.0 { -p.z } else { 5.0 + p.distance(line[1]) };
-        let all = dashes(&line, 0.0, 0.0);
-        assert!((arc(all[0].0) - PITCH).abs() < 1e-3 && all.windows(2).all(|w| (arc(w[1].0) - arc(w[0].0) - PITCH).abs() < 1e-3));
-        let near = 20.0;
-        let trimmed = dashes(&line, 0.0, near);
-        assert!(trimmed.iter().all(|d| arc(d.0) >= near), "none within {near}");
-        assert_eq!(trimmed[..], all[all.len() - trimmed.len()..], "the rest stay where they were");
+    fn a_dash_on_every_point_but_the_ends_laid_from_its_neighbours() {
+        let line = [Vec3::ZERO, Vec3::new(0.0, 0.0, -7.0), Vec3::new(7.0, 0.0, -7.0), Vec3::new(14.0, 0.0, -7.0)];
+        let d = dashes(&line);
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].0, line[1]);
+        assert!((d[0].1 - Vec3::new(1.0, 0.0, -1.0).normalize()).length() < 1e-5, "{:?}", d[0].1);
+        assert_eq!(d[1], (line[2], Vec3::X));
+        assert!(dashes(&line[..2]).is_empty(), "the ship and its end point alone draw nothing");
+    }
+
+    #[test]
+    fn points_are_stored_every_spacing_and_the_line_fades_after_its_order() {
+        let class = crate::fixed_tests::synthetic_class();
+        let health = Health::new(&class);
+        let ship = Ship { order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(0.0, 0.0, -150.0)], ..Ship::new(0, crate::Side::Player) };
+        let path = predict(&ship, Transform::default(), &class, &health);
+        let gaps: Vec<f32> = path.windows(2).map(|w| w[0].translation.distance(w[1].translation)).collect();
+        assert!(gaps[..gaps.len() - 1].iter().all(|g| *g >= SPACING && *g < SPACING + 1.0), "{gaps:?}");
+        assert!(path.len() <= MAX_POINTS);
+        assert_eq!(fade_at(0.0), 0.0);
+        assert_eq!(fade_at(1.0), 0.5);
+        assert_eq!(fade_at(FADE_IN + VISIBLE), 1.0);
+        assert_eq!(fade_at(FADE_IN + VISIBLE + FADE_OUT / 2.0), 0.5);
+        assert_eq!(fade_at(FADE_IN + VISIBLE + FADE_OUT), 0.0);
+    }
+
+    #[test]
+    fn a_point_behind_is_predicted_round_the_turn_to_it() {
+        let class = crate::fixed_tests::synthetic_class();
+        let health = Health::new(&class);
+        let ship = Ship { speed: 5.0, order: crate::EngineOrder::Full, waypoints: vec![Vec3::new(0.0, 0.0, 150.0)], ..Ship::new(0, crate::Side::Player) };
+        let path = predict(&ship, Transform::default(), &class, &health);
+        // opening the distance while it turns round does not end the line
+        assert!(path.last().unwrap().translation.distance(Vec3::new(0.0, 0.0, 150.0)) < 75.0, "ends at {}", path.last().unwrap().translation);
     }
 
     #[test]
