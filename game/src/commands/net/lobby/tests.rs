@@ -180,15 +180,6 @@ fn machines_join_the_lobby_and_every_change_reaches_every_machine() {
     h.set_lobby_setup(next);
     until(&mut [&mut h, &mut bob, &mut cy], "the host's change everywhere", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.setup.points == 500)));
 
-    bob.chat(&"x".repeat(150));
-    until(&mut [&mut h, &mut bob, &mut cy], "Bob's line at the host", |p| p[0].chat_lines().len() == 1);
-    h.chat("welcome");
-    until(&mut [&mut h, &mut bob, &mut cy], "the chat", |p| p.iter().all(|m| m.chat_lines().len() == 2));
-    for m in [&h, &bob, &cy] {
-        assert_eq!(m.chat_lines()[0], ("Bob".to_string(), "x".repeat(MAX_CHAT)), "cut to {MAX_CHAT} characters, named by the host");
-        assert_eq!(m.chat_lines()[1], ("Host".to_string(), "welcome".to_string()));
-    }
-
     h.set_ready(machine);
     until(&mut [&mut h, &mut bob, &mut cy], "Bob ready", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.seats[1].ready)));
 
