@@ -550,4 +550,4 @@ tick for its first 0.1 s on random vertices of the mesh it is given and pulses t
 nearest the hit (`combat::shells::net_on_sails`), including a sail that is already destroyed (the leftover cloth mesh still takes
 the strands). A hull hit also uses the nearest cloth section. No net is drawn only when the ship has no cloth section. The net's
 speed effect still applies. A particle whose looped fade or size ends within its primitive's duration lives until it does. Not
-read: the original's spawn rule (one per hit, which mesh), the band's exact width and the strand order.
+read: whether the original spawns one net per hit, the band's exact width and the strand order.
