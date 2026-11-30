@@ -501,6 +501,18 @@ fn sail_on(ship: &mut Ship) {
     }
 }
 
+/// Record the last clicked move point for the green destination marker (`course::LastMoveMark`). Only this machine's player's
+/// orders place it: another player's orders reach every machine too.
+fn record_move_mark(world: &mut World, player: PlayerId, point: Vec3) {
+    if world.get_resource::<Players>().is_some_and(|p| p.local != player) {
+        return;
+    }
+    let now = world.get_resource::<Time>().map(|t| t.elapsed_secs()).unwrap_or(0.0);
+    if let Some(mut mark) = world.get_resource_mut::<crate::course::LastMoveMark>() {
+        mark.place(point, now);
+    }
+}
+
 /// Move, course and cancel orders.
 fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
     match kind {
@@ -517,6 +529,7 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             } else if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
                 p.move_to(to);
             }
+            record_move_mark(world, player, to);
         }
         Kind::Course { ship, points, release: ends } => {
             if *ends {
@@ -525,6 +538,9 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if let Some(mut s) = world.get_mut::<Ship>(*ship) {
                 s.waypoints.clone_from(points);
                 sail_on(&mut s);
+            }
+            if let Some(&last) = points.last() {
+                record_move_mark(world, player, last);
             }
         }
         &Kind::Cancel { ship } => {

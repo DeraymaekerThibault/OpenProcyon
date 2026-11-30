@@ -860,6 +860,8 @@ impl FleetPilot {
     pub fn move_to(&mut self, point: Vec3) {
         self.hold = false;
         self.destination = Some(point);
+        // A new order is taken at once; the 4.2 s cadence is only for a held formation slot.
+        self.replan_in = 0.0;
     }
     /// An attack order: its target goes into the ship's slot (`TargetSlot::order`), written by the caller.
     pub fn attack(&mut self) {
