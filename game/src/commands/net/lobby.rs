@@ -264,7 +264,7 @@ impl NetLobby {
         }
         if let Some((setup, seed)) = self.peer.launch_order().cloned() {
             // The host's Launch: this machine loads the battle with the host's final rows and seed.
-            crate::combat::set_match_seed(seed);
+            crate::combat::set_match_seed(Some(seed));
             world.resource_scope::<Skirmish, ()>(|world, mut sk| {
                 if let Err(e) = setup.set(&mut sk, world.resource::<crate::combat::Library>()) {
                     bevy::log::warn!("network: the host's launch setup: {e}");
@@ -274,7 +274,7 @@ impl NetLobby {
             return;
         }
         if let Some((row, _)) = self.peer.seat() {
-            crate::commands::set_lobby_row(crate::commands::PlayerId(row as u8));
+            crate::commands::set_lobby_row(Some(crate::commands::PlayerId(row as u8)));
         }
         world.resource_scope::<Skirmish, ()>(|world, mut sk| {
             let lib = world.resource::<crate::combat::Library>();
@@ -364,6 +364,13 @@ impl NetLobby {
             }
         });
     }
+}
+
+/// A network battle ends (`OnExit(Screen::Battle)`; a match never restarts in place): its row and seed are forgotten, so a later
+/// battle of this process (a skirmish after the main menu) plays the first human row and its own seed again.
+pub fn forget() {
+    crate::commands::set_lobby_row(None);
+    crate::combat::set_match_seed(None);
 }
 
 /// The battle of a network lobby starts (`OnEnter(Screen::Battle)`): the host sends its Launch (the rows its battle loads and the

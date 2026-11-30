@@ -257,13 +257,14 @@ impl SimRng {
     }
 }
 
-/// The seed a network lobby's launch gave (`commands::net`): the host's, the same on every machine. Like `--seed`, for the process.
+/// The seed a network lobby's launch gave (`commands::net`): the host's, the same on every machine. Like `--seed`, until that
+/// battle ends (`commands::net::lobby::forget`).
 static MATCH_SEED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
-/// A network lobby launched with `seed`: every battle of this process takes it (`SimRng::configured_seed`).
-pub fn set_match_seed(seed: u64) {
+/// A network lobby launched with `seed` (`Some`): the battles take it (`SimRng::configured_seed`) until it is forgotten (`None`).
+pub fn set_match_seed(seed: Option<u64>) {
     if let Ok(mut s) = MATCH_SEED.lock() {
-        *s = Some(seed);
+        *s = seed;
     }
 }
 

@@ -871,7 +871,8 @@ pub fn plugin(app: &mut App) {
     // The lobby screen's system, then the Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
     app.insert_resource(peer)
         .add_systems(Update, lobby::sync.run_if(in_state(crate::menu::Screen::Lobby)))
-        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
+        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>))
+        .add_systems(OnExit(crate::menu::Screen::Battle), lobby::forget);
 }
 
 /// Reaches `addr` (`host:port`), trying for up to `JOIN_FOR` (the host may be started after this machine).
