@@ -932,7 +932,8 @@ impl Skirmish {
     /// allied (`scenario::spawn`), every other pair hostile (The Maw: Navy, Procyon and Pirates all fight each other).
     /// Historical maps use their pre-placed ships and positions; open maps use the assembled (or auto-built computer) fleets.
     pub fn plan(&self, lib: &Library) -> Vec<crate::Group> {
-        let Some(h) = self.human() else { return vec![] };
+        // The first human row, not this machine's (`me`): a computer's fleet follows it, and must come out alike on every machine.
+        let Some(h) = self.slots.iter().find(|s| s.kind == Kind::Human) else { return vec![] };
         let open = self.open();
         // The computer slots' sides in slot order: Enemy for the first, then Side(2), Side(3), ... The first human row is the
         // player's side; a second human (#369 phase 2 E) takes the next side like a computer, the same on every machine.

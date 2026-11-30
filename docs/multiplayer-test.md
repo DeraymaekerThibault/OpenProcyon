@@ -55,19 +55,21 @@ CSVs and `p0.jsonl` to #369. A phase 0 failure means a network match will desync
    ```powershell
    & $game --join 192.168.1.20:7777 --as-player 1 *> local\match_m2.log
    ```
-   M2 needs no `--lobby` and no `--seed`: it asks the host for both (`--join: the host sent the lobby setup` in its log) and then
-   loads the battle, so its window opens once M1's battle has loaded.
+   M2 needs no `--lobby` and no `--seed`: M1 opens a network lobby filled in from `$lobby`, M2 joins it on row 1 (`--as-player 1`)
+   and says it is ready, and M1 launches by itself once every human row is held and ready. The launch sends M2 the rows and the
+   seed (`network: the host launched the match (seed N)` in its log); each machine loads the battle, and tick 0 waits until both
+   have (`network: Bob has loaded` in M1's log).
 5. Play: each player commands their own fleet. There is no pause and no speed control in a match. Quit from the in-game menu or
    by closing the window.
 
 For a match that plays itself and ends on its own, add `--fixed-step --script commands` on both (and `--seed 1` on M1) and set
 `$env:PROCYON_REPORT = "90"` first: each log then ends with one `battle report {...}` line.
 
-**Pass:** both logs say `the match starts` (M1: `network: every player is in; the match starts`; M2: `network: the host starts the
-match`), the battle plays on both screens alike, and there is no `desync at tick` in either log. With the scripted variant, the two
+**Pass:** both logs say `the match starts` (M1: `network: every player has loaded; the match starts`; M2: `network: the host starts
+the match`), the battle plays on both screens alike, and there is no `desync at tick` in either log. With the scripted variant, the two
 `battle report` lines are equal apart from `frame_ms` and `entities`.
 
-**The lobby (no launch yet, #750 phase 2):** a host started without `--lobby` opens a network lobby instead of a battle.
+**The lobby by hand (#750 phase 2):** a host started without `--lobby` opens an empty network lobby on its map.
 ```powershell
 & $game --host 7777 --map border_dispute --name Ann *> local\lobby_m1.log
 ```
@@ -76,7 +78,9 @@ match`), the battle plays on both screens alike, and there is no `desync at tick
 ```
 Without `--map` the host picks the map on Create Skirmish and presses Next. M2 opens on the lobby: both lobby screens show Bob
 on the first Open row, and M1's log says `network: Bob joined the lobby on row 1`. Closing M2 frees the row again. A machine the
-host refuses prints why and exits with code 2; the lobby cannot launch a battle yet.
+host refuses prints why and exits with code 2. Bob assembles a fleet and presses I'm Ready (until the lobby screen has its button,
+phase 4 J: start M2 with `--as-player 1`, which asks to be ready as soon as its row may be); M1's Launch then starts the match on
+both machines. Launch does nothing until every player is ready; a machine that tries to join after it is told the game started.
 
 **Failures, and what they say:**
 

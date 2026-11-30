@@ -7,12 +7,19 @@
 //! the machine digests that map's data, opens on the lobby screen and sends `join` with its hello on the same connection. The host
 //! checks in the original's order, the first failure deciding: versions, the match has started, the lobby is full, the simulation
 //! data (`Refusal`). An accepted machine takes the first Open row, as a human who is not ready. A machine that leaves the lobby
-//! frees its row. The map is fixed for the lobby's life (the original picks it on Create Network Game, before hosting): a host that
-//! picks another map sends every joined machine away.
+//! frees its row (a machine started with `--as-player N` asks for row N). The map is fixed for the lobby's life (the original picks
+//! it on Create Network Game, before hosting): a host that picks another map sends every joined machine away.
 //!
 //! A joined machine's changes and ready are requests (`Request`): the host's lobby screen applies them by the lobby rules
 //! (`menu::NetSeats`, #750 phase 2 E: own row only, fleet type where the map lets players pick it, nothing once ready) and the
 //! skirmish lobby's own checks, then sends the lobby on. The host kicks from its slot menu (`NetPeer::kick`, `Refusal::Kicked`).
+//!
+//! Launch (#750 phase 2 F): the host's Launch button (pressed only when `NetSeats::launch_error` lets it, `NetSeats::allows`) sends every seated machine the final
+//! setup and the seed (`NetPeer::launch`); each machine loads that battle with its own row (`commands::set_lobby_row`) and the
+//! host's seed (`combat::set_match_seed`), and the peer goes on to the battle's lock-step (`launch`), whose start waits for every
+//! row to load (Waiting For Players, `net.rs`). A host started with `--lobby <setup>` opens its lobby filled in from it, is ready,
+//! and launches by itself once every human row is held and ready; a joined machine started with `--as-player` presses Auto Assign
+//! if its row has no ships and asks to be ready as soon as the rules let it (`battle_check net_match`).
 //! PROVISIONAL: names are cut to `MAX_NAME` characters, chat lines to `MAX_CHAT`.
 use super::Hello;
 use crate::menu::{SkirmishSetup, SlotKind, SlotSetup};
@@ -34,6 +41,9 @@ pub struct Seat {
     pub ready: bool,
     /// The machine that holds the row (`HOST` or a joined machine's id); none for computers and empty rows.
     pub machine: Option<u32>,
+    /// After the Launch: that machine's battle has loaded (Waiting For Players).
+    #[serde(default)]
+    pub loaded: bool,
 }
 
 /// A network lobby: the rows and their seats, one each.
@@ -78,7 +88,7 @@ impl Lobby {
     pub fn new(setup: SkirmishSetup, name: &str) -> Self {
         let mut seats = vec![Seat::default(); setup.slots.len()];
         if let Some(row) = setup.slots.iter().position(|s| s.kind == SlotKind::Human) {
-            seats[row] = Seat { name: name_for(name, row), ready: false, machine: Some(HOST) };
+            seats[row] = Seat { name: name_for(name, row), machine: Some(HOST), ..Seat::default() };
         }
         Lobby { setup, seats }
     }
@@ -88,15 +98,17 @@ impl Lobby {
         self.seats.iter().position(|s| s.machine == Some(machine))
     }
 
-    /// The first row a joining machine may take.
-    pub fn free_row(&self) -> Option<usize> {
-        self.setup.slots.iter().position(|s| s.kind == SlotKind::Open)
+    /// The row a joining machine takes: `want` if it is free, else the first free one. A free row is Open, or a human row nobody
+    /// holds (a lobby filled in from a setup, `--lobby`, keeps its other human rows and their fleets for the machines that join).
+    pub fn free_row(&self, want: usize) -> Option<usize> {
+        let free = |i: usize| self.setup.slots[i].kind == SlotKind::Open || (self.setup.slots[i].kind == SlotKind::Human && self.seats[i].machine.is_none());
+        (want < self.setup.slots.len() && free(want)).then_some(want).or_else(|| (0..self.setup.slots.len()).find(|&i| free(i)))
     }
 
     /// Machine `machine` takes row `row` as a human who is not ready.
     pub fn seat(&mut self, row: usize, machine: u32, name: &str) {
         self.setup.slots[row].kind = SlotKind::Human;
-        self.seats[row] = Seat { name: name_for(name, row), ready: false, machine: Some(machine) };
+        self.seats[row] = Seat { name: name_for(name, row), machine: Some(machine), ..Seat::default() };
     }
 
     /// Machine `machine` left: its row is Open again, with no fleet. False when it held none.
@@ -150,7 +162,7 @@ pub fn check_join(host: &Hello, joiner: &Hello, started: bool, lobby: &Lobby) ->
     if started {
         return Err((Refusal::Started, vec!["the match has already started".into()]));
     }
-    let Some(row) = lobby.free_row() else {
+    let Some(row) = lobby.free_row(joiner.player.0 as usize) else {
         return Err((Refusal::Full, vec![format!("the lobby is full: every row of {} is taken or closed", lobby.setup.map)]));
     };
     let data = super::hello::data_differences(host, joiner);
@@ -162,8 +174,8 @@ pub fn check_join(host: &Hello, joiner: &Hello, started: bool, lobby: &Lobby) ->
 
 // ---- In the game: the lobby screen's systems ---------------------------------------------------------------------------------
 
-/// The network lobby's peer while the lobby screen is open (`net::plugin` inserts it for `--host <port>` without `--lobby` and for a
-/// machine that joins such a host). A launch (phase 2 F) hands the peer on to the battle.
+/// The network lobby's peer while the lobby screen is open (`net::plugin` inserts it for `--host <port>` and for a machine that joins
+/// such a host). The Launch hands the peer on to the battle (`launch`).
 #[derive(bevy::prelude::Resource)]
 pub struct NetLobby {
     peer: super::NetPeer,
@@ -176,11 +188,16 @@ pub struct NetLobby {
     joined: bool,
     /// `--script net-join`: how far the scripted joined machine has got.
     script: u8,
+    /// The host: its lobby was filled in from `--lobby`, and launches by itself once it may.
+    autolaunch: bool,
+    /// A joined machine started with `--as-player`: it pressed Auto Assign; it asked to be ready.
+    assembled: bool,
+    readied: bool,
 }
 
 impl NetLobby {
     pub fn new(peer: super::NetPeer, name: String, map: Option<String>) -> Self {
-        NetLobby { peer, name, map, last: None, joined: false, script: 0 }
+        NetLobby { peer, name, map, last: None, joined: false, script: 0, autolaunch: false, assembled: false, readied: false }
     }
 
     pub fn peer(&self) -> &super::NetPeer {
@@ -203,7 +220,18 @@ impl NetLobby {
         use crate::menu::Skirmish;
         let host = self.peer.is_host();
         if host && self.peer.lobby().is_none() {
-            if let Some(map) = self.map.take()
+            if world.contains_resource::<crate::menu::LobbyLaunch>() {
+                // `--lobby <setup>`: the lobby filled in from it (the host's row and the others' fleets), launching by itself.
+                let applied = world.resource_scope::<crate::menu::LobbyLaunch, _>(|world, launch| {
+                    world.resource_scope::<Skirmish, _>(|world, mut sk| launch.apply(&mut sk, world.resource::<crate::combat::Library>()))
+                });
+                if let Err(e) = applied {
+                    bevy::log::error!("{e}");
+                    world.write_message(crate::exit::app_exit(2));
+                    return;
+                }
+                self.autolaunch = true;
+            } else if let Some(map) = self.map.take()
                 && !world.resource_mut::<Skirmish>().select_map(&map)
             {
                 bevy::log::error!("--map {map}: no such skirmish map");
@@ -213,6 +241,9 @@ impl NetLobby {
             let Some(setup) = SkirmishSetup::capture(world.resource::<Skirmish>(), world.resource::<crate::combat::Library>()) else { return };
             let hello = Hello::lobby(world, &self.name, &setup.map);
             self.peer.open_lobby(hello, Lobby::new(setup, &self.name));
+            if self.autolaunch {
+                self.peer.set_ready(HOST);
+            }
         }
         if !host && !self.joined {
             let Some(map) = self.map.clone() else { return };
@@ -230,6 +261,20 @@ impl NetLobby {
             bevy::log::error!("network: {why}");
             world.write_message(crate::exit::app_exit(4));
             return;
+        }
+        if let Some((setup, seed)) = self.peer.launch_order().cloned() {
+            // The host's Launch: this machine loads the battle with the host's final rows and seed.
+            crate::combat::set_match_seed(seed);
+            world.resource_scope::<Skirmish, ()>(|world, mut sk| {
+                if let Err(e) = setup.set(&mut sk, world.resource::<crate::combat::Library>()) {
+                    bevy::log::warn!("network: the host's launch setup: {e}");
+                }
+                crate::menu::start_battle(&mut sk, &mut world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>());
+            });
+            return;
+        }
+        if let Some((row, _)) = self.peer.seat() {
+            crate::commands::set_lobby_row(crate::commands::PlayerId(row as u8));
         }
         world.resource_scope::<Skirmish, ()>(|world, mut sk| {
             let lib = world.resource::<crate::combat::Library>();
@@ -291,6 +336,27 @@ impl NetLobby {
             if !host && world.resource::<crate::Config>().script == Some(crate::smoke::Script::NetJoin) {
                 self.script_step(&mut sk, lib);
             }
+            if let Some(s) = seats.as_ref().filter(|_| !host && !self.readied && crate::cli::has("--as-player")) {
+                // As a player would: Auto Assign a row left without ships (once), then I'm Ready as soon as the rules let it.
+                match s.ready_error(&sk) {
+                    None => {
+                        bevy::log::info!("network: --as-player: asking to be ready");
+                        self.peer.ready();
+                        self.readied = true;
+                    }
+                    Some(crate::menu::READY_NO_FLEET) if !self.assembled && s.may_assemble(&sk) => {
+                        bevy::log::info!("network: --as-player: Auto Assign");
+                        crate::menu::auto_assign(&mut sk, lib);
+                        self.assembled = true;
+                    }
+                    _ => {}
+                }
+            }
+            if self.autolaunch && seats.as_ref().is_some_and(|s| s.launch_error(&sk).is_none()) {
+                bevy::log::info!("network: --lobby: every player is ready; launching");
+                self.autolaunch = false;
+                crate::menu::start_battle(&mut sk, &mut world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>());
+            }
             if let Some(seats) = seats
                 && world.get_resource::<crate::menu::NetSeats>() != Some(&seats)
             {
@@ -298,6 +364,21 @@ impl NetLobby {
             }
         });
     }
+}
+
+/// The battle of a network lobby starts (`OnEnter(Screen::Battle)`): the host sends its Launch (the rows its battle loads and the
+/// seed), and the peer goes on to the battle's lock-step, whose start waits for every machine to load (`net.rs`).
+pub fn launch(world: &mut bevy::prelude::World) {
+    let Some(mut net) = world.remove_resource::<NetLobby>() else { return };
+    if net.peer.is_host() {
+        let setup = SkirmishSetup::capture(world.resource::<crate::menu::Skirmish>(), world.resource::<crate::combat::Library>());
+        match setup {
+            Some(setup) => net.peer.launch(setup, crate::combat::SimRng::configured_seed()),
+            None => bevy::log::error!("network: the lobby has no setup to launch"),
+        }
+    }
+    world.remove_resource::<crate::menu::NetSeats>();
+    world.insert_resource(crate::commands::lockstep::Turns::network(net.peer));
 }
 
 impl NetLobby {

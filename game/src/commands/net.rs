@@ -1,26 +1,24 @@
-//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. Two ways in:
-//! - A network lobby (`lobby.rs`, #750 phase 2): `--host <port>` without `--lobby` opens one; a joining machine asks before its
-//!   window opens (`fetch_setup`), is told the lobby's map (`lobby_open`), opens on the lobby screen and joins on the same connection.
-//!   The lobby cannot launch yet (phase 2 F).
-//! - The command line (tests, `battle_check net_match`): the host is started with `--lobby`, every machine with its own
-//!   `--as-player` (the human slot it plays). A joining machine without `--lobby` asks the host for the setup before its window
-//!   opens (`ask`, answered by `setup`, the host's battle's `SkirmishSetup` and seed) and launches with them, on the same connection.
+//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. Every match starts in a network
+//! lobby (`lobby.rs`, #750 phase 2): `--host <port>` opens one (on the map `--map` or Create Skirmish picks, or filled in from
+//! `--lobby <setup>`, which then launches by itself, `battle_check net_match`); a joining machine asks before its window opens
+//! (`fetch_setup`), is told the lobby's map (`lobby_open`), opens on the lobby screen and joins on the same connection. The host's
+//! Launch sends every seated machine the final setup and the seed (`setup`, `launch`); each machine loads that battle.
 //!
 //! Transport: `std::net` TCP, one stream per joining machine, star topology: the host relays every turn to the other machines, a
 //! joining machine talks only to the host, so only the host needs a reachable port. Each message is one line of JSON (`Msg`), at most
 //! `MAX_LINE` bytes: a longer or broken line ends that machine's link. A reader thread per stream turns lines into events; the game
 //! takes them in before each tick (`lockstep::gate`), and writes from its own thread.
 //!
-//! The match: once a machine's battle has loaded it builds its `Hello` (protocol and game version, OS, seed, and digests of the
+//! The match (Waiting For Players): once a machine's battle has loaded it builds its `Hello` (protocol and game version, OS, seed, and digests of the
 //! lobby setup and of each item of simulation data it loaded: `hello.rs`, `digest.rs`). A joining machine sends it to the host; the host compares each with its
-//! own and refuses a machine whose hello differs, with the list of what differs, or whose slot is not a free human slot. When every
-//! other human slot has a machine the host sends `start` to all and tick 0 runs everywhere. Then each machine sends one `turn` per tick
+//! own and refuses a machine whose hello differs, with the list of what differs, or whose slot is not the row it holds (which ends
+//! the match: the others cannot play without it). Each row is marked loaded in the lobby (`Seat::loaded`). When every other human
+//! row has loaded the host sends `start` to all and tick 0 runs everywhere. Then each machine sends one `turn` per tick
 //! it runs (`lockstep::exchange`), with its newest state hash (`desync`). A machine that leaves (`bye`, a closed or broken stream, a bad
 //! message) ends the match for everyone (first version): the others run the ticks they already have the turns for, then stop.
 //!
 //! Only identifiers, orders, digests and hashes cross the wire, never game data (AGENTS.md hard rules 1 and 3). PROVISIONAL: the
-//! message layout (protocol 3), the line cap, the 60 s a joining machine keeps trying to reach the host, the 120 s it waits for the
-//! setup.
+//! message layout, the line cap, the 60 s a joining machine keeps trying to reach the host, the 120 s it waits for its answer.
 use super::lockstep::{Begin, Peer, Turn};
 use super::{PlayerId, Saved};
 use bevy::prelude::*;
@@ -42,12 +40,13 @@ use lobby::{Lobby, Refusal, Request};
 /// 2: machines on different operating systems play together (portable maths, #745), so a build from before it, whose maths is the
 /// platform's, must not join. 3: `ask` and `setup`. 4: the hello's `data` digests simulation items, not files, and `mods` is gone.
 /// 5: the network lobby (`lobby.rs`: `lobby_open`, `join`, `welcome`, `lobby`, `change`, `ready`, `chat`, a refusal's `kind`).
-pub const PROTOCOL: u32 = 5;
+/// 6: every match starts in a lobby: `setup` is the host's Launch, not an answer to `ask`; a seat's `loaded`.
+pub const PROTOCOL: u32 = 6;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
 const JOIN_FOR: Duration = Duration::from_secs(60);
-/// How long a joining machine waits for the host's answer to `ask`: the host answers once its own battle has loaded.
+/// How long a joining machine waits for the host's answer to `ask`: the host answers once its lobby is open.
 const SETUP_FOR: Duration = Duration::from_secs(120);
 /// Most messages of one link that the game has not taken in yet (#369 section 7): the reader thread drops a link over it, so a flood
 /// cannot use up memory, also before the battle has loaded (the host takes messages in only then). PROVISIONAL: an honest link has
@@ -58,12 +57,12 @@ const MAX_PENDING: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Msg {
-    /// From a joining machine started without `--lobby`, before it loads anything: what is the match?
+    /// From a joining machine, before it loads anything: what is the match? (The host answers `lobby_open`.)
     Ask { protocol: u32 },
-    /// From the host, the answer to `ask`: its battle's lobby setup (`menu::SkirmishSetup` as JSON, the computers' fleets drawn) and
-    /// seed. Identifiers and numbers only, as in a command log's header.
-    Setup { lobby: serde_json::Value, seed: u64 },
-    /// A joining machine's handshake, once its battle has loaded.
+    /// From the host to every seated machine, its Launch: the final lobby setup and the battle's seed. Identifiers and numbers only,
+    /// as in a command log's header; the computers' fleets are drawn from it alike on every machine (`Skirmish::plan`).
+    Setup { setup: crate::menu::SkirmishSetup, seed: u64 },
+    /// A machine's battle handshake, once that battle has loaded (Waiting For Players).
     Hello(Hello),
     /// From the host: every machine is in; tick 0 runs.
     Start,
@@ -141,7 +140,8 @@ enum Event {
     Connected(TcpStream),
     Message(usize, Msg),
     Closed(usize, String),
-    /// A joining machine could not reach the host.
+    /// A joining machine could not reach the host (`NetPeer::join`, the tests of the match).
+    #[cfg(test)]
     Unreachable(String),
 }
 
@@ -153,8 +153,10 @@ struct Link {
     player: Option<PlayerId>,
     /// Its messages the reader thread has passed on and the game has not taken in (`MAX_PENDING`).
     pending: std::sync::Arc<AtomicUsize>,
-    /// The host: it asked for the setup (once only).
+    /// The host: it asked what the match is (once only).
     asked: bool,
+    /// The host: its battle has loaded and its hello was accepted (Waiting For Players).
+    loaded: bool,
 }
 
 /// The network `Peer` (module doc).
@@ -166,8 +168,7 @@ pub struct NetPeer {
     next_id: usize,
     /// This machine's hello, once its battle has loaded, and (the host) the other human slots of the battle.
     mine: Option<Hello>,
-    /// The host: its battle's lobby setup (`hello::setup_of`), for the machines that ask; and the links that asked before it had loaded.
-    setup: Option<serde_json::Value>,
+    /// The host: the links that asked before its lobby was open.
     asks: Vec<usize>,
     expected: Vec<PlayerId>,
     /// The host: hellos that came before its own battle had loaded.
@@ -194,6 +195,10 @@ pub struct NetPeer {
     refusal: Option<Refusal>,
     /// The host: what joined machines asked of its lobby, for its lobby screen to decide (`take_requests`).
     requests: Vec<(u32, Request)>,
+    /// The lobby has launched (the host pressed Launch; a joined machine got `setup`): what each machine plays now is the battle.
+    launched: bool,
+    /// A joined machine: the host's Launch, for its lobby screen to load (`launch_order`).
+    launch_order: Option<(crate::menu::SkirmishSetup, u64)>,
 }
 
 impl NetPeer {
@@ -206,7 +211,6 @@ impl NetPeer {
             links: vec![],
             next_id: 0,
             mine: None,
-            setup: None,
             asks: vec![],
             expected: vec![],
             waiting: vec![],
@@ -224,6 +228,8 @@ impl NetPeer {
             chat: vec![],
             refusal: None,
             requests: vec![],
+            launched: false,
+            launch_order: None,
         };
         (peer, tx)
     }
@@ -241,7 +247,9 @@ impl NetPeer {
         peer
     }
 
-    /// A machine joining the match hosted at `addr` (`host:port`), trying for up to a minute.
+    /// A machine joining the match hosted at `addr` (`host:port`), trying for up to a minute, its battle loaded (the tests of the
+    /// match itself; a real one joins through a lobby, `joined`).
+    #[cfg(test)]
     pub fn join(addr: String) -> Self {
         let (peer, tx) = Self::new(false);
         std::thread::spawn(move || {
@@ -335,6 +343,26 @@ impl NetPeer {
         self.send_lobby();
     }
 
+    /// The host's Launch: every seated machine gets the final `setup` and `seed` and loads that battle; a machine that asks to join
+    /// from now on is told the game has started. The host's own battle loads next.
+    pub fn launch(&mut self, setup: crate::menu::SkirmishSetup, seed: u64) {
+        if !self.host || self.launched {
+            return;
+        }
+        info!("network: the host launches the match (seed {seed})");
+        self.launched = true;
+        self.mine = None;
+        let msg = Msg::Setup { setup, seed };
+        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
+            self.write(id, &msg);
+        }
+    }
+
+    /// A joined machine: the host's Launch (the final setup and the seed), once it came.
+    pub fn launch_order(&self) -> Option<&(crate::menu::SkirmishSetup, u64)> {
+        self.launch_order.as_ref()
+    }
+
     /// A chat line from this machine's player.
     pub fn chat(&mut self, text: &str) {
         if self.host {
@@ -395,6 +423,7 @@ impl NetPeer {
                     self.message(id, msg)
                 }
                 Event::Closed(id, why) => self.closed(id, &why),
+                #[cfg(test)]
                 Event::Unreachable(why) => self.refused = Some(why),
             }
         }
@@ -428,7 +457,7 @@ impl NetPeer {
                 }
             }
         });
-        self.links.push(Link { id, out: stream, player: None, pending, asked: false });
+        self.links.push(Link { id, out: stream, player: None, pending, asked: false, loaded: false });
         if self.host {
             info!("network: a machine connected");
         } else {
@@ -439,13 +468,14 @@ impl NetPeer {
 
     /// A joining machine's hello goes out once it has reached the host and its battle has loaded.
     fn greet(&mut self) {
-        if self.greeted || self.links.is_empty() {
+        // The host greets nobody: its own hello is what it checks the others' against.
+        if self.host || self.greeted || self.links.is_empty() {
             return;
         }
         if let Some(hello) = self.mine.clone() {
             self.greeted = true;
             let id = self.links[0].id;
-            if self.joins_lobby {
+            if self.joins_lobby && !self.launched {
                 self.write(id, &Msg::Join(hello));
                 info!("network: asked to join the host's lobby");
             } else {
@@ -478,6 +508,11 @@ impl NetPeer {
                 }
                 self.asks.push(id);
             }
+            (true, Msg::Join(_)) if from.is_none() && self.launched => {
+                warn!("network: refused a machine joining the lobby: the match has already started");
+                self.write(id, &Msg::Refuse { reasons: vec!["the match has already started".into()], kind: Some(Refusal::Started) });
+                self.drop_link(id);
+            }
             (true, Msg::Join(hello)) if from.is_none() && self.lobby.is_some() => self.admit_to_lobby(id, &hello),
             (true, Msg::Change(want)) if from.is_some() => self.requests.push((machine_of(id), Request::Change(want))),
             (true, Msg::Ready) if from.is_some() => self.requests.push((machine_of(id), Request::Ready)),
@@ -496,6 +531,13 @@ impl NetPeer {
                 self.drop_link(id);
                 self.desync = self.desync.or(desync);
                 self.announce(why);
+            }
+            (false, Msg::Setup { setup, seed }) if self.joins_lobby && !self.launched => {
+                info!("network: the host launched the match (seed {seed})");
+                self.launched = true;
+                self.mine = None;
+                self.greeted = false;
+                self.launch_order = Some((setup, seed));
             }
             (false, Msg::Start) => {
                 info!("network: the host starts the match");
@@ -533,50 +575,75 @@ impl NetPeer {
         (tick > self.tick + MAX_AHEAD).then(|| format!("it sent a turn for tick {tick}, more than {MAX_AHEAD} ticks past tick {}", self.tick))
     }
 
-    /// The host: accepts or refuses the hellos waiting, and starts the match once every other human slot has a machine.
+    /// The host: answers the machines that asked, accepts or refuses the battle hellos waiting (Waiting For Players), and starts
+    /// the match once every other human row has loaded.
     fn admit(&mut self) {
-        let Some(mine) = self.mine.clone() else { return };
-        if let Some(map) = self.lobby.as_ref().map(|l| l.setup.map.clone()) {
-            for id in std::mem::take(&mut self.asks) {
-                self.write(id, &Msg::LobbyOpen { map: map.clone() });
+        match (self.lobby.as_ref().map(|l| l.setup.map.clone()), self.mine.is_some()) {
+            (Some(map), _) => {
+                for id in std::mem::take(&mut self.asks) {
+                    self.write(id, &Msg::LobbyOpen { map: map.clone() });
+                }
             }
+            (None, true) => {
+                for id in std::mem::take(&mut self.asks) {
+                    self.write(id, &Msg::Refuse { reasons: vec!["the host has no network lobby open".into()], kind: None });
+                    self.drop_link(id);
+                }
+            }
+            // The host's lobby opens on its first frame: the machines that asked wait for it.
+            (None, false) => return,
+        }
+        if self.lobby.is_some() && !self.launched {
             return;
         }
-        for id in std::mem::take(&mut self.asks) {
-            let Some(lobby) = self.setup.clone() else {
-                self.write(id, &Msg::Refuse { reasons: vec!["the host's battle has no lobby setup to send (start the host with --lobby)".into()], kind: None });
-                self.drop_link(id);
-                continue;
-            };
-            info!("network: sent the lobby setup to a joining machine");
-            self.write(id, &Msg::Setup { lobby, seed: mine.seed });
-        }
+        let Some(mine) = self.mine.clone() else { return };
         for (id, hello) in std::mem::take(&mut self.waiting) {
             let mut reasons = hello::differences(&mine, &hello);
+            let seat = self.links.iter().find(|l| l.id == id).and_then(|l| l.player);
             if reasons.is_empty() {
-                if !self.expected.contains(&hello.player) {
+                if self.lobby.is_some() && seat != Some(hello.player) {
+                    reasons.push(format!("slot {} is not the row this machine holds in the lobby", hello.player.0));
+                } else if !self.expected.contains(&hello.player) {
                     reasons.push(format!("slot {} is not a human slot of this lobby, or the host plays it (start with --as-player <a free human slot>)", hello.player.0));
-                } else if self.links.iter().any(|l| l.player == Some(hello.player)) {
+                } else if self.links.iter().any(|l| l.id != id && l.player == Some(hello.player)) {
                     reasons.push(format!("slot {} is taken by another machine", hello.player.0));
                 }
             }
-            if reasons.is_empty() {
-                info!("network: player {} joined", hello.player.0);
-                if let Some(l) = self.links.iter_mut().find(|l| l.id == id) {
-                    l.player = Some(hello.player);
-                }
-            } else {
+            if !reasons.is_empty() {
                 self.refuse(id, &hello, reasons);
+                if self.lobby.is_some() {
+                    // A seated machine that cannot play this battle: the others cannot play it without that row.
+                    self.announce(format!("player {} could not load the same battle", hello.player.0));
+                }
+                continue;
             }
+            if let Some(l) = self.links.iter_mut().find(|l| l.id == id) {
+                (l.player, l.loaded) = (Some(hello.player), true);
+            }
+            self.mark_loaded(machine_of(id), hello.player);
         }
-        let all_in = self.expected.iter().all(|p| self.links.iter().any(|l| l.player == Some(*p)));
-        if !self.started && all_in {
+        let all_in = self.expected.iter().all(|p| self.links.iter().any(|l| l.loaded && l.player == Some(*p)));
+        if !self.started && all_in && self.gone.is_none() {
             self.started = true;
-            info!("network: every player is in; the match starts");
-            for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
+            info!("network: every player has loaded; the match starts");
+            for id in self.links.iter().filter(|l| l.loaded).map(|l| l.id).collect::<Vec<_>>() {
                 self.write(id, &Msg::Start);
             }
         }
+    }
+
+    /// The host: machine `machine` (`lobby::HOST` for itself) has loaded the battle as `player`: its row is marked in the lobby, which
+    /// every machine gets again (Waiting For Players).
+    fn mark_loaded(&mut self, machine: u32, player: PlayerId) {
+        let Some(lobby) = self.lobby.as_mut() else {
+            info!("network: player {} has loaded", player.0);
+            return;
+        };
+        let Some(row) = lobby.row_of(machine) else { return };
+        lobby.seats[row].loaded = true;
+        let waiting: Vec<&str> = lobby.seats.iter().filter(|s| s.machine.is_some() && !s.loaded).map(|s| s.name.as_str()).collect();
+        info!("network: {} has loaded{}", lobby.seats[row].name, if waiting.is_empty() { String::new() } else { format!("; waiting for {}", waiting.join(", ")) });
+        self.send_lobby();
     }
 
     fn refuse(&mut self, id: usize, hello: &Hello, reasons: Vec<String>) {
@@ -656,7 +723,7 @@ impl NetPeer {
     fn closed(&mut self, id: usize, why: &str) {
         let Some(player) = self.links.iter().find(|l| l.id == id).map(|l| l.player) else { return };
         self.drop_link(id);
-        if self.host && !self.started && self.lobby.as_mut().is_some_and(|l| l.leave(machine_of(id))) {
+        if self.host && !self.launched && self.lobby.as_mut().is_some_and(|l| l.leave(machine_of(id))) {
             info!("network: a machine left the lobby ({why})");
             self.send_lobby();
             return;
@@ -727,8 +794,11 @@ impl Peer for NetPeer {
                 hello.player.0,
                 if self.host { format!("waiting for players {:?}", self.expected.iter().map(|p| p.0).collect::<Vec<_>>()) } else { "waiting for the host".into() }
             );
+            let player = hello.player;
             self.mine = Some(hello);
-            self.setup = hello::setup_of(world);
+            if self.host {
+                self.mark_loaded(lobby::HOST, player);
+            }
             self.greet();
         }
         self.pump();
@@ -789,29 +859,19 @@ pub fn plugin(app: &mut App) {
             let port: u16 = port.trim().parse().unwrap_or_else(|_| fail(&format!("--host {port}: not a port number")));
             let listener = TcpListener::bind(("0.0.0.0", port)).unwrap_or_else(|e| fail(&format!("--host {port}: cannot listen on that port ({e})")));
             info!("--host: listening on port {port}");
-            let peer = NetPeer::host(listener);
-            if crate::cli::value("--lobby").is_none() {
-                // No setup given: the host opens a network lobby on the map it picks (`--map`, or Create Skirmish's Next).
-                return lobby_plugin(app, lobby::NetLobby::new(peer, name, crate::cli::value("--map")));
-            }
-            peer
+            // The lobby's map: `--map`, Create Skirmish's Next, or `--lobby`'s setup (which also launches by itself, `lobby::NetLobby`).
+            lobby::NetLobby::new(NetPeer::host(listener), name, crate::cli::value("--map"))
         }
         (None, Some(addr)) => match ASKED.lock().ok().and_then(|mut s| s.take()) {
-            Some((stream, Some(map))) => return lobby_plugin(app, lobby::NetLobby::new(NetPeer::joined(stream), name, Some(map))),
-            Some((stream, None)) => NetPeer::joined(stream),
-            None => {
-                info!("--join: reaching the host at {addr}");
-                NetPeer::join(addr)
-            }
+            Some((stream, map)) => lobby::NetLobby::new(NetPeer::joined(stream), name, Some(map)),
+            None => fail(&format!("--join {addr}: the host was not asked what the match is (leave out --lobby: the host's lobby gives the setup)")),
         },
         (None, None) => return,
     };
-    app.insert_resource(super::lockstep::Turns::network(peer));
-}
-
-/// A network lobby (`lobby.rs`): its peer and the lobby screen's system.
-fn lobby_plugin(app: &mut App, net: lobby::NetLobby) {
-    app.insert_resource(net).add_systems(Update, lobby::sync.run_if(in_state(crate::menu::Screen::Lobby)));
+    // The lobby screen's system, then the Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
+    app.insert_resource(peer)
+        .add_systems(Update, lobby::sync.run_if(in_state(crate::menu::Screen::Lobby)))
+        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
 }
 
 /// Reaches `addr` (`host:port`), trying for up to `JOIN_FOR` (the host may be started after this machine).
@@ -830,59 +890,40 @@ fn reach(addr: &str) -> Result<TcpStream, String> {
     }
 }
 
-/// The connection `fetch_setup` asked on, which the match then uses (`plugin`), and the map of the host's lobby when it answered with
-/// one (`lobby_open`).
-static ASKED: Mutex<Option<(TcpStream, Option<String>)>> = Mutex::new(None);
+/// The connection `fetch_setup` asked on, which the lobby then uses (`plugin`), and the map of the host's lobby (`lobby_open`).
+static ASKED: Mutex<Option<(TcpStream, String)>> = Mutex::new(None);
 
-/// A joining machine started without `--lobby` (`--join <addr:port>`): reaches the host, asks for the match's setup and returns the
-/// arguments to launch with: `args` plus the host's `--lobby <setup>` and, unless `args` has its own, `--seed`. None for any other
-/// launch. Runs before the window opens; a refusal or a host that cannot be reached ends the program (exit code 2).
+/// A joining machine (`--join <addr:port>`): reaches the host, asks what the match is and returns the arguments to open its lobby
+/// screen with: `args` plus `--menu lobby`. None for any other launch. Runs before the window opens; a refusal, a host that cannot be
+/// reached and a `--lobby` of its own (the host's lobby gives the setup) end the program (exit code 2).
 pub fn fetch_setup(args: &[String]) -> Option<Vec<String>> {
     let addr = crate::cli::value_of(args, "--join")?;
-    if crate::cli::value_of(args, "--lobby").is_some() || crate::cli::value_of(args, "--host").is_some() {
+    if crate::cli::value_of(args, "--host").is_some() {
         return None;
     }
     let fail = |why: String| -> ! {
         eprintln!("error: --join: {why}");
         crate::exit::quit(2)
     };
-    eprintln!("--join: reaching the host at {addr} for the match's setup");
+    if crate::cli::value_of(args, "--lobby").is_some() {
+        fail("--lobby: a joining machine takes the setup from the host's lobby; leave it out".into());
+    }
+    eprintln!("--join: reaching the host at {addr}");
     let stream = reach(&addr).unwrap_or_else(|e| fail(e));
+    let map = ask(&stream).unwrap_or_else(|e| fail(e));
+    eprintln!("--join: the host's lobby is open on {map}");
     let mut out = args.to_vec();
-    let map = match ask(&stream).unwrap_or_else(|e| fail(e)) {
-        Answer::Setup(lobby, seed) => {
-            eprintln!("--join: the host sent the lobby setup (seed {seed})");
-            out.extend(["--lobby".into(), lobby.to_string()]);
-            if crate::cli::value_of(args, "--seed").is_none() {
-                out.extend(["--seed".into(), seed.to_string()]);
-            }
-            None
-        }
-        Answer::Lobby(map) => {
-            eprintln!("--join: the host's lobby is open on {map}");
-            if crate::cli::value_of(args, "--menu").is_none() {
-                out.extend(["--menu".into(), "lobby".into()]);
-            }
-            Some(map)
-        }
-    };
+    if crate::cli::value_of(args, "--menu").is_none() {
+        out.extend(["--menu".into(), "lobby".into()]);
+    }
     if let Ok(mut s) = ASKED.lock() {
         *s = Some((stream, map));
     }
     Some(out)
 }
 
-/// The host's answer to `ask`.
-#[derive(Debug, PartialEq)]
-enum Answer {
-    /// Its battle's lobby setup and seed (a host started with `--lobby`).
-    Setup(serde_json::Value, u64),
-    /// Its network lobby is open on this map (`lobby.rs`).
-    Lobby(String),
-}
-
-/// Sends `ask` on `stream` and reads the host's answer, or why not.
-fn ask(stream: &TcpStream) -> Result<Answer, String> {
+/// Sends `ask` on `stream` and reads the host's answer: the map of its lobby, or why not.
+fn ask(stream: &TcpStream) -> Result<String, String> {
     let _ = stream.set_nodelay(true);
     (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
     stream.set_read_timeout(Some(SETUP_FOR)).map_err(|e| e.to_string())?;
@@ -891,16 +932,15 @@ fn ask(stream: &TcpStream) -> Result<Answer, String> {
     let mut byte = [0u8];
     while line.last() != Some(&b'\n') {
         match (&*stream).read(&mut byte) {
-            Ok(0) => return Err("the host closed the connection before it sent the setup".into()),
+            Ok(0) => return Err("the host closed the connection before it answered".into()),
             Ok(_) if line.len() >= MAX_LINE => return Err(format!("the host's answer is over {} KiB", MAX_LINE / 1024)),
             Ok(_) => line.push(byte[0]),
-            Err(e) => return Err(format!("no setup from the host within {} s ({e})", SETUP_FOR.as_secs())),
+            Err(e) => return Err(format!("no answer from the host within {} s ({e})", SETUP_FOR.as_secs())),
         }
     }
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     match read_message(&mut line.as_slice()) {
-        Ok(Some(Msg::Setup { lobby, seed })) => Ok(Answer::Setup(lobby, seed)),
-        Ok(Some(Msg::LobbyOpen { map })) => Ok(Answer::Lobby(map)),
+        Ok(Some(Msg::LobbyOpen { map })) => Ok(map),
         Ok(Some(Msg::Refuse { reasons, .. })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
         Ok(other) => Err(format!("the host answered with something else ({other:?})")),
         Err(e) => Err(format!("the host sent {e}")),

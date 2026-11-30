@@ -110,9 +110,20 @@ pub fn in_match(players: Option<Res<Players>>) -> bool {
     players.is_some_and(|p| p.is_match())
 }
 
-/// `--as-player N`: the lobby slot this machine plays (#369 decision 4; a developer and test flag until phase 4).
+/// The lobby slot this machine plays: the row it holds in a network lobby (`set_lobby_row`), else `--as-player N` (#369 decision 4;
+/// a developer and test flag; on a machine joining a network lobby, the row it asks for).
 pub fn as_player() -> Option<PlayerId> {
-    crate::cli::value("--as-player").and_then(|v| v.trim().parse().ok()).map(PlayerId)
+    LOBBY_ROW.lock().ok().and_then(|r| *r).or_else(|| crate::cli::value("--as-player").and_then(|v| v.trim().parse().ok()).map(PlayerId))
+}
+
+/// The row this machine holds in a network lobby (`net::lobby`), for the battle it launches. Like `--as-player`, for the process.
+static LOBBY_ROW: std::sync::Mutex<Option<PlayerId>> = std::sync::Mutex::new(None);
+
+/// This machine holds row `row` of a network lobby: its battles play that row (`as_player`).
+pub fn set_lobby_row(row: PlayerId) {
+    if let Ok(mut r) = LOBBY_ROW.lock() {
+        *r = Some(row);
+    }
 }
 
 /// The player this machine plays (0 without a table).

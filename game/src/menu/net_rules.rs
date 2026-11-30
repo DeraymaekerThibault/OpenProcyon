@@ -76,6 +76,8 @@ impl NetSeats {
             Action::Choose(cell, _) => self.may(sk, *cell),
             Action::Claim(_) | Action::PickMap(_) | Action::Historical(_) | Action::VictoryLimit(_) | Action::FleetSize(_) => false,
             Action::PickFlag(_) | Action::AddShip | Action::DropShip | Action::AutoAssign | Action::PickName(_) | Action::DoProfile => self.may_assemble(sk),
+            // Launch is the host's, once every player is ready (the view greys it by `launch_error`, phase 4 J).
+            Action::Launch => self.host && self.launch_error(sk).is_none(),
             _ => true,
         }
     }
