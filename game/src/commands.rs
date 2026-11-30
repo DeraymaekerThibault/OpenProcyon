@@ -117,7 +117,7 @@ pub fn as_player() -> Option<PlayerId> {
 }
 
 /// The row this machine holds in a network lobby (`net::lobby`), for the battle it launches. Like `--as-player`, until that battle
-/// ends (`net::lobby::forget`).
+/// ends (`net::lobby::forget_match`).
 static LOBBY_ROW: std::sync::Mutex<Option<PlayerId>> = std::sync::Mutex::new(None);
 
 /// This machine holds row `row` of a network lobby (`Some`): its battles play that row (`as_player`) until it is forgotten (`None`).

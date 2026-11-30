@@ -82,6 +82,14 @@ host refuses prints why and exits with code 2. Bob assembles a fleet and presses
 phase 4 J: start M2 with `--as-player 1`, which asks to be ready as soon as its row may be); M1's Launch then starts the match on
 both machines. Launch does nothing until every player is ready; a machine that tries to join after it is told the game started.
 
+**From the menus (#750 phase 4 I):** start the game normally on both machines. M1: Multiplayer, Create, pick a map (an open map:
+a historical map's other rows start as computers, so nobody can join until the host opens one), type a game name, Next: M1 hosts on
+TCP port 7777 and opens its lobby. M2: Multiplayer; the game appears in the list within ten seconds (Refresh asks at once) with
+its status; pick it and press Join (or double-click it). Type your name in the box on the left of the game list first; it is
+kept for next time. If M1's game never shows (a virtual LAN), type M1's address in the Address box and press Enter. A refusal,
+or M1 leaving, brings M2 back to the game list with why. The lobby screen is still the skirmish one (phase 4 J): Assemble Fleet
+works, I'm Ready has no button yet (below), and the lobby's back arrow leaves the game.
+
 **Finding the game (#750 phase 3):** while M1's lobby is open, M2 can list the games on the network instead of typing an address:
 ```powershell
 & $game --find-games

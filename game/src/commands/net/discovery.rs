@@ -275,6 +275,8 @@ pub enum Status {
     Ready,
     /// Different Versions: what differs (`hello::version_differences`).
     Version(Vec<String>),
+    /// Every row that is not closed is held (the original's Game Full refusal comes after the version check, before the data).
+    Full,
     MapMissing,
     /// The host plays with these mods (or these versions of them) and this machine does not: switching them on may make it Ready.
     Needs(Vec<String>),
@@ -282,15 +284,46 @@ pub enum Status {
 }
 
 impl Status {
-    /// The status column's text.
+    /// The status in full (`--find-games`): each mod needed.
     pub fn text(&self) -> String {
+        match self {
+            Status::Needs(mods) => format!("Needs {}", mods.iter().map(|m| mod_label(m)).collect::<Vec<_>>().join(", ")),
+            _ => self.short(),
+        }
+    }
+
+    /// The game list's status column: one mod by name, several counted.
+    pub fn short(&self) -> String {
         match self {
             Status::Ready => "Ready".into(),
             Status::Version(_) => "Different version".into(),
+            Status::Full => "Game full".into(),
             Status::MapMissing => "Map not installed".into(),
-            Status::Needs(mods) => format!("Needs {}", mods.join(", ")),
+            Status::Needs(mods) if mods.len() == 1 => format!("Needs {}", mod_label(&mods[0])),
+            Status::Needs(mods) => format!("Needs {} mods", mods.len()),
             Status::DataDiffers => "Game data differs".into(),
         }
+    }
+
+    /// What lies behind the status, a line each: the mods to switch on, or what differs in the versions.
+    pub fn details(&self) -> Vec<String> {
+        match self {
+            Status::Needs(mods) => mods.iter().map(|m| format!("Switch on {}", mod_label(m))).collect(),
+            Status::Version(why) => why.clone(),
+            Status::MapMissing => vec!["This machine has no such map: install the mod that adds it.".into()],
+            Status::Full => vec!["Every place in this game is taken.".into()],
+            Status::DataDiffers => vec!["The ship, weapon or map data differs: joining lists each difference.".into()],
+            Status::Ready => vec![],
+        }
+    }
+}
+
+/// A mod as players read it: `mod "<name>" <version>` (`digest::origins`) without the `mod` and the quotes.
+pub fn mod_label(source: &str) -> String {
+    let rest = source.strip_prefix("mod ").unwrap_or(source);
+    match rest.strip_prefix('"').and_then(|r| r.split_once('"')) {
+        Some((name, version)) => format!("{name}{version}"),
+        None => rest.to_string(),
     }
 }
 
@@ -301,6 +334,9 @@ pub fn status(info: &GameInfo, local: Option<&Local>) -> Status {
     let versions = super::hello::version_differences(&host, &me);
     if !versions.is_empty() {
         return Status::Version(versions);
+    }
+    if info.players >= info.max {
+        return Status::Full;
     }
     let Some(local) = local else { return Status::MapMissing };
     if local.data == info.data {

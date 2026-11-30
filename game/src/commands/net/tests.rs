@@ -281,8 +281,8 @@ fn a_machine_that_asks_before_the_hosts_lobby_is_open_is_told_its_map_once_it_op
     let (mut h, addr) = host(&[1]);
     let mine = h.mine.take();
     let asker = std::thread::spawn(move || {
-        let stream = reach(&addr).unwrap();
-        let answer = ask(&stream);
+        let stream = reach(&addr, JOIN_FOR).unwrap();
+        let answer = ask(&stream, SETUP_FOR);
         (stream, answer)
     });
     let start = Instant::now();
@@ -306,7 +306,7 @@ fn a_machine_that_asks_before_the_hosts_lobby_is_open_is_told_its_map_once_it_op
 fn a_machine_of_another_protocol_is_refused_when_it_asks() {
     let (mut h, addr) = host(&[1]);
     let asker = std::thread::spawn(move || {
-        let stream = reach(&addr).unwrap();
+        let stream = reach(&addr, JOIN_FOR).unwrap();
         (&stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL + 1 })).unwrap();
         read_message(&mut std::io::BufReader::new(&stream))
     });
@@ -356,7 +356,7 @@ fn a_turn_too_far_ahead_is_a_flood_and_ends_the_match() {
 fn a_flood_of_messages_before_the_host_has_loaded_drops_that_link() {
     let (mut h, addr) = host(&[1]);
     h.mine = None;
-    let stream = reach(&addr).unwrap();
+    let stream = reach(&addr, JOIN_FOR).unwrap();
     let wire: Vec<u8> = (0..MAX_PENDING + 10).flat_map(|_| encode(&Msg::Start)).collect();
     (&stream).write_all(&wire).unwrap();
     until(&mut [&mut h], "the drop", |p| p[0].links.is_empty() && p[0].next_id > 0);
@@ -367,7 +367,7 @@ fn a_flood_of_messages_before_the_host_has_loaded_drops_that_link() {
 fn a_second_ask_from_one_machine_is_out_of_turn() {
     let (mut h, addr) = host(&[1]);
     h.mine = None;
-    let stream = reach(&addr).unwrap();
+    let stream = reach(&addr, JOIN_FOR).unwrap();
     (&stream).write_all(&[encode(&Msg::Ask { protocol: PROTOCOL }), encode(&Msg::Ask { protocol: PROTOCOL })].concat()).unwrap();
     until(&mut [&mut h], "the drop", |p| p[0].next_id > 0 && p[0].links.is_empty());
     assert!(h.asks.is_empty(), "the first ask went with the link");
@@ -393,4 +393,18 @@ fn a_hello_of_the_whole_import_fits_in_a_message_line() {
     let line = encode(&Msg::Hello(modded));
     eprintln!("hello: {n} items, {vanilla} bytes vanilla, {} bytes all modded", line.len());
     assert!(line.len() < MAX_LINE / 2, "{} bytes of {MAX_LINE}", line.len());
+}
+
+#[test]
+fn a_host_that_is_dropped_frees_its_port_so_the_game_can_be_hosted_again() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = NetPeer::host(listener);
+    drop(peer);
+    // The listening thread notices within one poll and closes the port.
+    let start = Instant::now();
+    while TcpListener::bind(("127.0.0.1", port)).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(2), "port {port} still taken after the host was dropped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

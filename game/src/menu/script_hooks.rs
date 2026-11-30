@@ -12,7 +12,78 @@ pub(super) fn plugin(app: &mut App) {
     app.add_systems(Update, fleet_hook.run_if(in_state(Screen::Fleet)))
         .add_systems(Update, mods_bake_hook.run_if(in_state(Screen::Mods)))
         .add_systems(Update, missions_play_hook.after(BuildMenu).before(RunButtons).run_if(in_state(Screen::Missions)))
-        .add_systems(Update, map_info_hook.before(super::autolaunch).run_if(in_state(Screen::Lobby)));
+        .add_systems(Update, map_info_hook.before(super::autolaunch).run_if(in_state(Screen::Lobby)))
+        .add_systems(Update, net_menu_hook.after(BuildMenu).before(RunButtons));
+}
+
+/// Smoke hook (`--script net-menu-host` / `net-menu-join`, #750 phase 4 I): plays the network menus as a player clicks them, one
+/// press of a drawn button at a time. The host goes Multiplayer > Create > Next (hosting the first map listed); the joining machine
+/// goes Multiplayer, waits for a game it can join, picks it and presses Join. Each logs when it is in the lobby; the joining machine
+/// then leaves it (the lobby's Quit) and quits once back on the game list, so the host's log shows the join and the leave.
+#[allow(deprecated)] // Interaction, see pointer.rs
+#[allow(clippy::too_many_arguments)]
+fn net_menu_hook(
+    cfg: Res<crate::Config>,
+    state: Res<State<Screen>>,
+    net: Res<super::NetMenu>,
+    lobby: Option<Res<crate::commands::net::lobby::NetLobby>>,
+    (sk, notice): (Res<Skirmish>, Res<crate::commands::net::Notice>),
+    mut buttons: Query<(&mut Interaction, &Action)>,
+    mut last: Local<u32>,
+    mut frame: Local<u32>,
+    mut done: Local<(bool, bool)>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::smoke::Script as S;
+    let Some(script) = cfg.script.filter(|s| matches!(s, S::NetMenuHost | S::NetMenuJoin)) else { return };
+    let (hosted, left) = &mut *done;
+    // One press, then a pause for the screen to rebuild (frames counted here: `Config::frame` counts only screenshot runs).
+    *frame += 1;
+    if *frame < 30 || *frame < *last + 20 {
+        return;
+    }
+    let pick = net.rows.iter().find(|r| !r.greyed()).map(|r| r.id);
+    let want: Option<Box<dyn Fn(&Action) -> bool>> = match (*state.get(), script) {
+        (Screen::Main, _) => Some(Box::new(|a| matches!(a, Action::Goto(Screen::GameList)))),
+        (Screen::GameList, S::NetMenuHost) => Some(Box::new(|a| matches!(a, Action::Goto(Screen::CreateNetwork)))),
+        // An open map: a historical map's other rows start as computers, which leaves no place to join.
+        (Screen::CreateNetwork, S::NetMenuHost) if sk.historical => Some(Box::new(|a| matches!(a, Action::Historical(false)))),
+        (Screen::CreateNetwork, S::NetMenuHost) => Some(Box::new(|a| matches!(a, Action::HostGame))),
+        (Screen::GameList, S::NetMenuJoin) if notice.0.is_some() && !*left => {
+            error!("net-menu-join: the join failed: {}", notice.0.as_deref().unwrap_or_default());
+            exit.write(crate::exit::app_exit(1));
+            None
+        }
+        (Screen::GameList, S::NetMenuJoin) if *left => {
+            info!("net-menu-join: back on the game list; quitting");
+            exit.write(AppExit::Success);
+            None
+        }
+        (Screen::GameList, S::NetMenuJoin) if net.joinable().is_some() => Some(Box::new(|a| matches!(a, Action::JoinGame))),
+        (Screen::GameList, S::NetMenuJoin) => pick.map(|n| -> Box<dyn Fn(&Action) -> bool> { Box::new(move |a| matches!(a, Action::PickGame(i) if *i == n)) }),
+        (Screen::Lobby, _) => match lobby.as_ref().and_then(|l| l.peer().seat()).map(|(r, _)| r) {
+            Some(row) if script == S::NetMenuJoin && !*left => {
+                info!("net-menu-join: in the lobby on row {row}; leaving");
+                *left = true;
+                Some(Box::new(|a| matches!(a, Action::LeaveNetwork)))
+            }
+            Some(row) if script == S::NetMenuHost && !*hosted => {
+                info!("net-menu-host: hosting, in the lobby on row {row}");
+                *hosted = true;
+                None
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(want) = want else { return };
+    for (mut i, a) in &mut buttons {
+        if want(a) {
+            *i = Interaction::Pressed;
+            *last = *frame;
+            return;
+        }
+    }
 }
 
 /// Screenshot hook (`--menu lobby --script map-info`): opens the Map Description dialog.

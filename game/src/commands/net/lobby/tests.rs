@@ -36,6 +36,19 @@ fn mine(race: Race, flag: u8, ships: &[&str]) -> SlotSetup {
 }
 
 #[test]
+fn a_finished_match_leaves_its_connection_and_opens_the_tick_gate_for_the_next_battle() {
+    use crate::commands::lockstep::{FilePeer, Gate, Turns};
+    let mut world = bevy::prelude::World::new();
+    world.insert_resource(Turns::network(FilePeer::new([], vec![PlayerId(1)], 0)));
+    let mut gate = Gate::default();
+    gate.open = false;
+    world.insert_resource(gate);
+    forget_match(&mut world);
+    assert!(!world.contains_resource::<Turns>(), "a later skirmish must not wait on the old match's turns");
+    assert!(world.resource::<Gate>().open);
+}
+
+#[test]
 fn names_are_trimmed_cut_to_ten_and_default_to_player_n() {
     assert_eq!(name_for("  Ann", 1), "Ann");
     assert_eq!(name_for("Bartholomew Roberts", 0), "Bartholome");

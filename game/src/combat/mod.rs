@@ -258,7 +258,7 @@ impl SimRng {
 }
 
 /// The seed a network lobby's launch gave (`commands::net`): the host's, the same on every machine. Like `--seed`, until that
-/// battle ends (`commands::net::lobby::forget`).
+/// battle ends (`commands::net::lobby::forget_match`).
 static MATCH_SEED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
 /// A network lobby launched with `seed` (`Some`): the battles take it (`SimRng::configured_seed`) until it is forgotten (`None`).

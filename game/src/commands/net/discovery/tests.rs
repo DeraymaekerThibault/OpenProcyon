@@ -127,13 +127,17 @@ fn each_row_says_whether_this_machine_can_join_it() {
     let host = info(1);
     assert_eq!(status(&host, Some(&local("00000000000000aa", &[]))), Status::Ready);
     assert_eq!(status(&host, None), Status::MapMissing);
+    let full = GameInfo { players: 4, ..info(1) };
+    assert_eq!(status(&full, Some(&local("00000000000000aa", &[]))), Status::Full);
     assert_eq!(status(&host, Some(&local("00000000000000bb", &[]))), Status::DataDiffers);
     // The host's gameplay mods this machine lacks, or has in another version.
     let mut modded = info(1);
     modded.mods = vec!["mod \"Big Guns\" 1.2".into(), "mod \"Slow Sails\" 1.0".into()];
     let st = status(&modded, Some(&local("00000000000000bb", &["mod \"Big Guns\" 1.1", "mod \"Slow Sails\" 1.0"])));
     assert_eq!(st, Status::Needs(vec!["mod \"Big Guns\" 1.2".into()]));
-    assert_eq!(st.text(), "Needs mod \"Big Guns\" 1.2");
+    assert_eq!(st.text(), "Needs Big Guns 1.2");
+    assert_eq!(st.details(), ["Switch on Big Guns 1.2"]);
+    assert_eq!(Status::Needs(vec!["mod \"a\" 1".into(), "mod \"b\" 2".into()]).short(), "Needs 2 mods");
     // Versions come first: another protocol says nothing else.
     let mut old = info(1);
     old.protocol = PROTOCOL - 1;
