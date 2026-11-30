@@ -3,6 +3,7 @@
 //! `--lobby <setup>`, which then launches by itself, `battle_check net_match`); a joining machine asks before its window opens
 //! (`fetch_setup`), is told the lobby's map (`lobby_open`), opens on the lobby screen and joins on the same connection. The host's
 //! Launch sends every seated machine the final setup and the seed (`setup`, `launch`); each machine loads that battle.
+//! A host's lobby also answers the game list's queries on the local network (`discovery.rs`, `--find-games`).
 //!
 //! Transport: `std::net` TCP, one stream per joining machine, star topology: the host relays every turn to the other machines, a
 //! joining machine talks only to the host, so only the host needs a reachable port. Each message is one line of JSON (`Msg`), at most
@@ -31,6 +32,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 pub mod digest;
+pub mod discovery;
 pub mod hello;
 pub mod lobby;
 pub use hello::Hello;
@@ -273,6 +275,13 @@ impl NetPeer {
         self.mine = Some(mine);
         self.lobby = Some(lobby);
         self.admit();
+    }
+
+    /// The host's lobby hello for its lobby's new map (`lobby::NetLobby`): what joining machines are compared with.
+    pub fn set_hello(&mut self, hello: Hello) {
+        if self.host {
+            self.mine = Some(hello);
+        }
     }
 
     /// A machine joins the host's lobby with its lobby hello (`Hello::lobby`), on the connection it asked on.
@@ -840,6 +849,15 @@ impl Peer for NetPeer {
 /// `--host <port>` / `--join <addr:port>`: the match's network peer. Refuses, before any window opens, a launch that cannot be a match.
 pub fn plugin(app: &mut App) {
     let (host, join) = (crate::cli::value("--host"), crate::cli::value("--join"));
+    if crate::cli::has("--find-games") {
+        match discovery::FindGames::new() {
+            Ok(find) => app.insert_resource(find).add_systems(Update, discovery::find_games),
+            Err(e) => {
+                eprintln!("error: --find-games: cannot open a network socket ({e})");
+                crate::exit::quit(2)
+            }
+        };
+    }
     if host.is_none() && join.is_none() {
         return;
     }
@@ -860,7 +878,15 @@ pub fn plugin(app: &mut App) {
             let listener = TcpListener::bind(("0.0.0.0", port)).unwrap_or_else(|e| fail(&format!("--host {port}: cannot listen on that port ({e})")));
             info!("--host: listening on port {port}");
             // The lobby's map: `--map`, Create Skirmish's Next, or `--lobby`'s setup (which also launches by itself, `lobby::NetLobby`).
-            lobby::NetLobby::new(NetPeer::host(listener), name, crate::cli::value("--map"))
+            let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, crate::cli::value("--map"));
+            // The game list's answers (`discovery`); without them the game is still joined by its address.
+            match discovery::Advert::start(discovery::PORT) {
+                Ok(advert) => lobby.advertised(advert, port),
+                Err(e) => {
+                    warn!("--host: the game will not show in game lists: UDP port {} is taken ({e}); join it by its address", discovery::PORT);
+                    lobby
+                }
+            }
         }
         (None, Some(addr)) => match ASKED.lock().ok().and_then(|mut s| s.take()) {
             Some((stream, map)) => lobby::NetLobby::new(NetPeer::joined(stream), name, Some(map)),
