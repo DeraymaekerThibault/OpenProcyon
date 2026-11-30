@@ -41,7 +41,12 @@ class LifeboatMetadataTests(unittest.TestCase):
         )
         self.assertEqual(
             ship("Ship_Navy_Lifeboat")["sphere"],
-            {"center": [0.0, 0.0, 1.0], "radius": 2.0, "authored": True},
+            {
+                "center": [0.0, 0.0, 1.0],
+                "radius": 2.0,
+                "authored": True,
+                "pick_distance": 18.0,
+            },
         )
         self.assertEqual(ship("Ship_Navy_Cutter")["sphere"]["radius"], 12.0)
         derived = ship("Ship_Pirate_Lifeboat")[
