@@ -53,7 +53,6 @@ fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
             fleet: vec![crate::menu::ShipSetup { class: "Ship_A".into(), guns: [(29, "Gun_B".to_string())].into(), name: Some(1), crew: vec![] }],
         }),
         Msg::Ready,
-        Msg::Chat { from: "Bob".into(), text: "hello".into() },
         Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![Saved::Stop { ship }, Saved::FleetAttack], sync: Some((30, u64::MAX)) },
         Msg::Turn { player: PlayerId(0), tick: 4, orders: vec![], sync: None },
         Msg::Bye { why: "player 1 left (it left the match)".into(), desync: None },
@@ -80,11 +79,11 @@ fn a_line_over_the_cap_a_cut_off_line_and_garbage_are_errors_not_allocations() {
 
 #[test]
 fn a_hello_of_another_protocol_still_reads_and_is_refused_for_its_version_alone() {
-    let wire = b"{\"type\":\"hello\",\"protocol\":7,\"something_new\":[1,2]}\n";
+    let wire = b"{\"type\":\"hello\",\"protocol\":99,\"something_new\":[1,2]}\n";
     let Ok(Some(Msg::Hello(theirs))) = read_all(wire).remove(0) else { panic!("reads") };
     let reasons = differences(&hello(0), &theirs);
     assert_eq!(reasons.len(), 1);
-    assert!(reasons[0].contains("protocol") && reasons[0].contains(&format!("version {PROTOCOL}")) && reasons[0].contains('7'), "{reasons:?}");
+    assert!(reasons[0].contains("protocol") && reasons[0].contains(&format!("version {PROTOCOL}")) && reasons[0].contains("99"), "{reasons:?}");
 }
 
 #[test]

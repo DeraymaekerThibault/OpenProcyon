@@ -43,7 +43,8 @@ use lobby::{Lobby, Refusal, Request};
 /// platform's, must not join. 3: `ask` and `setup`. 4: the hello's `data` digests simulation items, not files, and `mods` is gone.
 /// 5: the network lobby (`lobby.rs`: `lobby_open`, `join`, `welcome`, `lobby`, `change`, `ready`, `chat`, a refusal's `kind`).
 /// 6: every match starts in a lobby: `setup` is the host's Launch, not an answer to `ask`; a seat's `loaded`.
-pub const PROTOCOL: u32 = 6;
+/// 7: no `chat` (#750: the lobby has no player chat unless players ask for it).
+pub const PROTOCOL: u32 = 7;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
@@ -86,12 +87,6 @@ pub enum Msg {
     Change(crate::menu::SlotSetup),
     /// From a joined machine: it is ready (one-way).
     Ready,
-    /// A chat line: from a joined machine its text (`from` empty); from the host, every line with its speaker's name.
-    Chat {
-        #[serde(default)]
-        from: String,
-        text: String,
-    },
     /// One player's orders for one tick (`lockstep::Turn`), with the sender's newest state hash.
     Turn {
         player: PlayerId,
@@ -191,8 +186,6 @@ pub struct NetPeer {
     /// A joined machine: it joins a lobby (sends `join`, not the battle's hello); and the row and machine id the host gave it.
     joins_lobby: bool,
     seat: Option<(usize, u32)>,
-    /// The lobby's chat, oldest first: (speaker, line).
-    chat: Vec<(String, String)>,
     /// Which refusal the host gave (a network lobby's).
     refusal: Option<Refusal>,
     /// The host: what joined machines asked of its lobby, for its lobby screen to decide (`take_requests`).
@@ -227,7 +220,6 @@ impl NetPeer {
             lobby: None,
             joins_lobby: false,
             seat: None,
-            chat: vec![],
             refusal: None,
             requests: vec![],
             launched: false,
@@ -372,16 +364,6 @@ impl NetPeer {
         self.launch_order.as_ref()
     }
 
-    /// A chat line from this machine's player.
-    pub fn chat(&mut self, text: &str) {
-        if self.host {
-            let me = self.lobby.as_ref().and_then(|l| l.row_of(lobby::HOST).map(|r| l.seats[r].name.clone())).unwrap_or_default();
-            self.say(me, text);
-        } else if let Some(id) = self.links.first().filter(|_| self.joins_lobby).map(|l| l.id) {
-            self.write(id, &Msg::Chat { from: String::new(), text: text.chars().take(lobby::MAX_CHAT).collect() });
-        }
-    }
-
     /// Takes in what the other machines sent (a lobby's systems call it every frame; a battle's `Peer::receive` does).
     pub fn update(&mut self) {
         self.pump();
@@ -395,11 +377,6 @@ impl NetPeer {
     /// The row and machine id this machine holds in the lobby.
     pub fn seat(&self) -> Option<(usize, u32)> {
         if self.host { self.lobby.as_ref()?.row_of(lobby::HOST).map(|r| (r, lobby::HOST)) } else { self.seat }
-    }
-
-    /// The lobby's chat, oldest first: (speaker, line).
-    pub fn chat_lines(&self) -> &[(String, String)] {
-        &self.chat
     }
 
     /// Why the host turned this machine away (and which refusal, in a lobby), or why it could not be reached.
@@ -525,10 +502,6 @@ impl NetPeer {
             (true, Msg::Join(hello)) if from.is_none() && self.lobby.is_some() => self.admit_to_lobby(id, &hello),
             (true, Msg::Change(want)) if from.is_some() => self.requests.push((machine_of(id), Request::Change(want))),
             (true, Msg::Ready) if from.is_some() => self.requests.push((machine_of(id), Request::Ready)),
-            (true, Msg::Chat { text, .. }) if from.is_some() => {
-                let who = self.lobby.as_ref().and_then(|l| l.row_of(machine_of(id)).map(|r| l.seats[r].name.clone())).unwrap_or_default();
-                self.say(who, &text);
-            }
             (true, Msg::Hello(hello)) if self.started && !hello_waiting => self.refuse(id, &hello, vec!["the match has already started".into()]),
             (true, Msg::Hello(hello)) if !hello_waiting => self.waiting.push((id, hello)),
             (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) => {
@@ -561,7 +534,6 @@ impl NetPeer {
                 self.seat = Some((row, machine));
             }
             (false, Msg::Lobby(lobby)) if self.joins_lobby => self.lobby = Some(lobby),
-            (false, Msg::Chat { from, text }) if self.joins_lobby => self.chat.push((from, text)),
             (false, Msg::Turn { player, tick, orders, sync }) => self.inbox.push(Turn { player, tick, orders, sync }),
             (false, Msg::Bye { why, desync }) => {
                 self.desync = self.desync.or(desync);
@@ -689,19 +661,6 @@ impl NetPeer {
         for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
             self.write(id, &msg);
         }
-    }
-
-    /// The host: a chat line from `who`, cut to `lobby::MAX_CHAT` characters, goes to every joined machine and into the host's chat.
-    fn say(&mut self, who: String, text: &str) {
-        let text: String = text.chars().take(lobby::MAX_CHAT).collect();
-        if text.trim().is_empty() {
-            return;
-        }
-        let msg = Msg::Chat { from: who.clone(), text: text.clone() };
-        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, &msg);
-        }
-        self.chat.push((who, text));
     }
 
     /// The host: a turn from link `from` goes to every other machine in the match.

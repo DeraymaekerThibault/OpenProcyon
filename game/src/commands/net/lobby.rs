@@ -1,7 +1,7 @@
 //! The network lobby (#750 phase 2 D, `docs/re/multiplayer-lobby.md`): machines join a lobby before any battle loads. The host's
 //! lobby is the authority: its rows are the skirmish lobby's (`menu::SkirmishSetup`, the same form a launch and a command log use)
 //! and each row's network part (`Seat`: the player's name, ready, which machine). It sends the whole lobby after every change; a
-//! joined machine sends only its own row's changes, its ready and its chat lines.
+//! joined machine sends only its own row's changes and its ready. There is no player chat (#750: only if players ask for it).
 //!
 //! Joining: the machine asks before its window opens (`net::fetch_setup`); a host in its lobby answers `lobby_open` with the map, so
 //! the machine digests that map's data, opens on the lobby screen and sends `join` with its hello on the same connection. The host
@@ -20,15 +20,13 @@
 //! row to load (Waiting For Players, `net.rs`). A host started with `--lobby <setup>` opens its lobby filled in from it, is ready,
 //! and launches by itself once every human row is held and ready; a joined machine started with `--as-player` presses Auto Assign
 //! if its row has no ships and asks to be ready as soon as the rules let it (`battle_check net_match`).
-//! PROVISIONAL: names are cut to `MAX_NAME` characters, chat lines to `MAX_CHAT`.
+//! PROVISIONAL: names are cut to `MAX_NAME` characters.
 use super::Hello;
 use crate::menu::{SkirmishSetup, SlotKind, SlotSetup};
 use serde::{Deserialize, Serialize};
 
 /// Longest player name (the original's profile names).
 pub const MAX_NAME: usize = 10;
-/// Longest chat line.
-pub const MAX_CHAT: usize = 100;
 
 /// The machine id of the host. A joined machine's is given by the host (`Msg::Welcome`).
 pub const HOST: u32 = 0;
