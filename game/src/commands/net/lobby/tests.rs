@@ -49,6 +49,17 @@ fn a_finished_match_leaves_its_connection_and_opens_the_tick_gate_for_the_next_b
 }
 
 #[test]
+fn the_lobby_notes_who_joined_or_left_but_not_this_machine() {
+    let seat = |name: &str, machine| Seat { name: name.into(), machine, ..Seat::default() };
+    let was = [seat("Host", Some(HOST)), seat("Ann", Some(1)), seat("", None), seat("Me", Some(3))];
+    let now = [seat("Host", Some(HOST)), seat("Bob", Some(2)), seat("Cy", Some(4)), seat("Me", Some(3))];
+    assert_eq!(seat_notices(&was, &now, Some(3)), ["Ann has left the game.", "Bob has joined the game.", "Cy has joined the game."], "a row that changed machine gives both");
+    assert!(seat_notices(&now, &now, Some(3)).is_empty());
+    let gone = [seat("Host", Some(HOST)), seat("", None), seat("Cy", Some(4)), seat("", None)];
+    assert_eq!(seat_notices(&now, &gone, Some(3)), ["Bob has left the game."], "this machine's own row is not noted");
+}
+
+#[test]
 fn names_are_trimmed_cut_to_ten_and_default_to_player_n() {
     assert_eq!(name_for("  Ann", 1), "Ann");
     assert_eq!(name_for("Bartholomew Roberts", 0), "Bartholome");
@@ -314,8 +325,4 @@ fn a_lobby_is_named_after_its_host_until_the_host_names_it_and_the_name_goes_wit
     let named = Lobby { game: "Friday night".into(), ..lobby.clone() };
     let wire = serde_json::to_string(&named).expect("json");
     assert_eq!(serde_json::from_str::<Lobby>(&wire).expect("lobby").game, "Friday night");
-    // A lobby from an older build has no name: it reads as none.
-    let mut old: serde_json::Value = serde_json::from_str(&wire).expect("json");
-    old.as_object_mut().expect("object").remove("game");
-    assert_eq!(serde_json::from_value::<Lobby>(old).expect("lobby").game, "");
 }

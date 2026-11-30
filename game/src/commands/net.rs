@@ -841,16 +841,20 @@ pub struct Notice(pub Option<String>);
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
 pub struct WaitingForPlayers(pub Vec<(String, bool)>);
 
-/// Keeps `WaitingForPlayers` in step with the match's start (`super::lockstep::Turns::waiting`).
-fn follow_waiting(mut commands: Commands, turns: Option<Res<super::lockstep::Turns>>, shown: Option<Res<WaitingForPlayers>>, cfg: Option<Res<crate::Config>>) {
-    if cfg.is_some_and(|c| c.script.as_deref() == Some("waiting-screen")) {
-        return;
-    }
+/// Keeps `WaitingForPlayers` in step with the match's start (`super::lockstep::Turns::waiting`). It removes only what it put there
+/// (`ours`), so a `WaitingForPlayers` inserted elsewhere (the `waiting-screen` smoke) stays.
+fn follow_waiting(mut commands: Commands, turns: Option<Res<super::lockstep::Turns>>, shown: Option<Res<WaitingForPlayers>>, mut ours: Local<bool>) {
     match (turns.and_then(|t| t.waiting()), shown) {
         (Some(rows), Some(shown)) if shown.0 == rows => {}
-        (Some(rows), _) => commands.insert_resource(WaitingForPlayers(rows)),
-        (None, Some(_)) => commands.remove_resource::<WaitingForPlayers>(),
-        (None, None) => {}
+        (Some(rows), _) => {
+            commands.insert_resource(WaitingForPlayers(rows));
+            *ours = true;
+        }
+        (None, Some(_)) if *ours => {
+            commands.remove_resource::<WaitingForPlayers>();
+            *ours = false;
+        }
+        _ => {}
     }
 }
 

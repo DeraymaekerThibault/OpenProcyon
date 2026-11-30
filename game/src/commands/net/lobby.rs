@@ -50,7 +50,6 @@ pub struct Lobby {
     pub setup: SkirmishSetup,
     pub seats: Vec<Seat>,
     /// The game's name (Create Network Game), for the lobby screens' information panel.
-    #[serde(default)]
     pub game: String,
 }
 
@@ -344,6 +343,24 @@ pub fn kick(world: &mut bevy::prelude::World, row: usize) {
     net.peer.kick(machine);
 }
 
+/// The lobby's notices between two lobbies a machine read (`was`, `now`): who joined or left a row, not this machine (`me`). A row
+/// that changed machine between the two (one left, another took it) gives both lines.
+pub fn seat_notices(was: &[Seat], now: &[Seat], me: Option<u32>) -> Vec<String> {
+    let mut lines = vec![];
+    for (was, now) in was.iter().zip(now) {
+        if was.machine == now.machine {
+            continue;
+        }
+        if was.machine.is_some_and(|m| Some(m) != me) {
+            lines.push(format!("{} has left the game.", was.name));
+        }
+        if now.machine.is_some_and(|m| Some(m) != me) {
+            lines.push(format!("{} has joined the game.", now.name));
+        }
+    }
+    lines
+}
+
 impl NetLobby {
     /// Adds a line to the lobby screen's notices (`menu::LobbyView`).
     fn note(&mut self, line: impl Into<String>) {
@@ -357,17 +374,15 @@ impl NetLobby {
     fn show(&mut self, lobby: &Lobby) {
         let me = self.peer.seat().map(|(_, m)| m);
         if !self.seen.is_empty() {
-            for (was, now) in self.seen.iter().zip(&lobby.seats) {
-                match (was.machine, now.machine) {
-                    (None, Some(m)) if Some(m) != me => self.view.note(format!("{} has joined the game.", now.name)),
-                    (Some(m), None) if Some(m) != me => self.view.note(format!("{} has left the game.", was.name)),
-                    _ => {}
-                }
+            for line in seat_notices(&self.seen, &lobby.seats, me) {
+                self.view.note(line);
             }
         }
         self.seen = lobby.seats.clone();
+        // This machine's gameplay mods: a joined machine's data matched the host's to get in, so they play the same rules (#750 3).
         let mods = self.local.as_ref().map(|(_, l)| l.mods.iter().map(|m| super::discovery::mod_label(m)).collect()).unwrap_or_default();
-        self.view.game = lobby.game.clone();
+        // The host's string, as received: cut as the game list cuts it.
+        self.view.game = lobby.game.chars().take(super::discovery::MAX_GAME_NAME).collect();
         self.view.mods = mods;
     }
 

@@ -23,6 +23,7 @@ pub fn plugin(app: &mut App) {
 const LIST: [f32; 4] = [175.0, 140.0, 625.0, 478.0];
 const BAR: [f32; 4] = [272.0, 520.0, 528.0, 548.0];
 
+#[allow(deprecated)] // Interaction, see pointer.rs
 fn draw(
     mut commands: Commands,
     waiting: Option<Res<WaitingForPlayers>>,
@@ -48,7 +49,9 @@ fn draw(
     let (node, scale) = canvas(&window);
     let ctx = Ctx { assets: &assets, hud: &hud, fonts: &fonts, scale, theme: crate::theme::Theme::current(), pad: pad(&window, scale) };
     let text = |id: &str| strings()[id].as_str().unwrap_or(id).to_string();
-    commands.spawn((WaitingRoot, full_screen(), BackgroundColor(Color::BLACK), GlobalZIndex(150))).with_children(|root| {
+    // Solid: clicks stop here, not on the battle under it. Below the in-game menu (100), so Escape's Quit stays in reach while a
+    // machine never loads.
+    commands.spawn((WaitingRoot, Interaction::None, crate::panels::Solid, full_screen(), BackgroundColor(Color::BLACK), GlobalZIndex(95))).with_children(|root| {
         root.spawn(node).with_children(|c| {
             ctx.backdrop(c, "menu/gamelobby.png");
             stretched_window(&ctx, c, LIST);

@@ -23,7 +23,7 @@ pub(super) fn plugin(app: &mut App) {
 /// - `net-menu-join` then leaves the lobby (Quit) and quits once back on the game list, so the host's log shows the join and the leave.
 /// - `net-play-host` / `net-play-join` pick a fleet type when their row has none, Assemble Fleet > Auto Assign > back, then I'm
 ///   Ready; the host then presses Launch once it lights. Both log when the match starts (after Waiting For Players) and quit a little later, the joining
-///   machine first.
+///   machine first: it exits with 0, the host then sees it leave and exits with 4 ("a player left"), as any match a player quits.
 #[allow(deprecated)] // Interaction, see pointer.rs
 #[allow(clippy::too_many_arguments)]
 fn net_menu_hook(

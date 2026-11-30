@@ -886,7 +886,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
             cells.push((571.0, 772.0, team, team_pull, team_arrow));
         }
         // PROVISIONAL (the spec does not say how the original marks it): a ready player's name in gold.
-        let ready = net.is_some_and(|n| n.is_ready(i));
+        let ready = net.is_some_and(|n| n.ready(i));
         for (k, (x0, x1, label, action, drop)) in cells.into_iter().enumerate() {
             let tint = if k == 0 && ready { GOLD } else { Color::WHITE };
             tinted_pulldown_cell(ctx, c, [x0, cy - 14.5, x1, cy + 14.5], &label, tint, false, action, drop);

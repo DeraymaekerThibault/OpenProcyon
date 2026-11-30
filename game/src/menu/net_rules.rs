@@ -58,11 +58,6 @@ impl LobbyView {
 }
 
 impl NetSeats {
-    /// Row `i` is ready.
-    pub fn is_ready(&self, i: usize) -> bool {
-        self.ready(i)
-    }
-
     /// This machine is ready (I'm Ready was taken: one-way).
     pub fn me_ready(&self) -> bool {
         self.ready(self.me)
@@ -99,7 +94,8 @@ impl NetSeats {
         }
     }
 
-    fn ready(&self, i: usize) -> bool {
+    /// Row `i` is ready.
+    pub fn ready(&self, i: usize) -> bool {
         self.rows.get(i).is_some_and(|r| r.ready)
     }
 
