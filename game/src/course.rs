@@ -5,7 +5,6 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 
 use crate::{
     PlayerShip, Scenario, Ship,
@@ -107,9 +106,7 @@ pub struct CourseFrame<'w, 's> {
     >,
     obstacles: Query<'w, 's, (&'static Obstacle, Option<&'static Visibility>), Without<Ship>>,
     mission: Option<Res<'w, crate::campaign::Mission>>,
-    window: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-    cam: Query<'w, 's, (&'static Camera, &'static GlobalTransform)>,
-    focus: crate::panels::UiFocus<'w, 's>,
+    hover: Option<Res<'w, crate::view::MoveHover>>,
 }
 
 pub fn update(
@@ -126,7 +123,7 @@ pub fn update(
     time: Res<Time>,
     mut kept: Local<Kept>,
 ) {
-    let CourseFrame { fleets, primary, ships, obstacles, mission, window, cam, focus } = frame;
+    let CourseFrame { fleets, primary, ships, obstacles, mission, hover } = frame;
     let Ok(mesh) = course.single() else {
         let mesh = meshes.add(crate::fx::placeholder_mesh());
         let mat = mats.add(StandardMaterial {
@@ -162,16 +159,8 @@ pub fn update(
     let plot = plot.as_deref().unwrap_or(&none);
     let cinematic = crate::panels::cinematic(mission.as_deref());
     let selected_docking = selected.and_then(|e| ships.get(e).ok()).is_some_and(|s| s.4);
-    let hover = if !cinematic && !selected_docking && !focus.blocks_hover() {
-        window
-            .single()
-            .ok()
-            .and_then(|w| w.cursor_position())
-            .and_then(|cursor| cam.single().ok().and_then(|(camera, gt)| crate::view::cursor_ray(camera, gt, cursor)))
-            .and_then(crate::view::ray_on_sea)
-    } else {
-        None
-    };
+    // The gold star under the cursor where a click would give a move order (`view::MoveHover`, decided by the click code).
+    let hover = hover.and_then(|h| h.0).filter(|_| !cinematic && !selected_docking);
     let mut line: Vec<Vec3> = vec![];
     let mut fade = 1.0;
     // The line is only for the command ship, and only while it is moving. A pending plot previews its course instead of the one being sailed.
@@ -359,7 +348,7 @@ fn fade_at(age: f32) -> f32 {
 
 /// The course plot the player is drawing.
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Plot>().init_resource::<LastMoveMark>();
+    app.init_resource::<Plot>().init_resource::<LastMoveMark>().init_resource::<crate::view::MoveHover>();
 }
 
 #[cfg(test)]
