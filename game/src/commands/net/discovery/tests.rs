@@ -175,3 +175,20 @@ fn the_lists_data_digest_is_of_every_item_not_of_who_supplied_it() {
     let hello = Hello { sources: vec!["mod \"a\" 1, then mod \"b\" 2".into(), "mod \"a\" 1".into()], ..Hello::default() };
     assert_eq!(Local::of(&hello).mods, ["mod \"a\" 1", "mod \"b\" 2"]);
 }
+
+#[test]
+fn one_update_reads_at_most_max_reads_answers_and_the_rest_come_next_frame() {
+    let mut list = GameList::with_targets(vec![]).unwrap();
+    let to = localhost(list.socket.local_addr().unwrap().port());
+    let host = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let extra = 6;
+    for id in 0..(MAX_READS + extra) as u64 {
+        host.send_to(&answer(info(id)).unwrap(), to).unwrap();
+    }
+    // Localhost delivers them all well within this.
+    std::thread::sleep(Duration::from_millis(200));
+    list.update(Instant::now());
+    assert_eq!(list.rows().len(), MAX_READS, "one frame stops at MAX_READS");
+    wait_rows(&mut list, MAX_READS + extra);
+    assert_eq!(list.rows().len(), MAX_READS + extra, "the rest are read on the next frames");
+}

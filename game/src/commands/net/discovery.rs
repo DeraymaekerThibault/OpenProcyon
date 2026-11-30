@@ -28,6 +28,9 @@ pub const MAX_GAME_NAME: usize = 20;
 /// The smallest query a host answers, and the largest answer: one datagram of an Ethernet frame.
 const MIN_QUERY: usize = 1200;
 const MAX_ANSWER: usize = MIN_QUERY;
+/// Most datagrams the game list reads in one `update` (the rest wait for the next frame): a socket that keeps failing, or a flood of
+/// answers, cannot hold a frame. PROVISIONAL: a LAN has a handful of games.
+const MAX_READS: usize = 64;
 /// Marks our datagrams, so a host ignores other programs' traffic on its port.
 const GAME: &str = "openprocyon";
 
@@ -206,7 +209,7 @@ impl GameList {
             self.next_query = Some(now + QUERY_EVERY);
         }
         let mut buf = vec![0u8; MAX_ANSWER * 2];
-        loop {
+        for _ in 0..MAX_READS {
             match self.socket.recv_from(&mut buf) {
                 Ok((n, from)) => {
                     if let Some(Datagram::Answer { info, .. }) = decode(&buf[..n]) {
@@ -215,7 +218,9 @@ impl GameList {
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 // Windows reports an earlier query's unreachable target here: read on.
-                Err(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                // Anything else (the network went down): nothing more to read this frame.
+                Err(_) => break,
             }
         }
         self.rows.retain(|r| now.duration_since(r.seen) < STALE_AFTER);

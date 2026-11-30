@@ -471,9 +471,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
         .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions).before(BuildMenu).run_if(menu_active))
         .add_systems(Update, scroll_skirmish.after(RunButtons).run_if(menu_active))
-        .add_plugins((script_hooks::plugin, net_menu::plugin))
-        // A finished network match returns here: this process's battles play their own row and seed again.
-        .add_systems(OnEnter(Screen::Main), crate::commands::net::lobby::forget_match.run_if(not(resource_exists::<crate::commands::net::lobby::NetLobby>)));
+        .add_plugins((script_hooks::plugin, net_menu::plugin));
 }
 
 #[derive(Component)]

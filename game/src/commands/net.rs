@@ -288,7 +288,6 @@ impl NetPeer {
         self.admit();
     }
 
-    /// A machine joins the host's lobby with its lobby hello (`Hello::lobby`), on the connection it asked on.
     /// The host's lobby hello for its lobby's new map (`lobby::NetLobby`): what joining machines are compared with.
     pub fn set_hello(&mut self, hello: Hello) {
         if self.host {
@@ -296,6 +295,7 @@ impl NetPeer {
         }
     }
 
+    /// A machine joins the host's lobby with its lobby hello (`Hello::lobby`), on the connection it asked on.
     pub fn join_lobby(&mut self, hello: Hello) {
         self.joins_lobby = true;
         self.mine = Some(hello);
@@ -867,7 +867,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, poll_join.run_if(resource_exists::<Joining>))
         .add_systems(Update, follow_waiting)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
-        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
+        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>))
+        // A match never restarts in place: when its battle ends, its row, seed and connections go (`lobby::forget_match`).
+        .add_systems(OnExit(crate::menu::Screen::Battle), lobby::forget_match);
     let (host, join) = (crate::cli::value("--host"), crate::cli::value("--join"));
     if crate::cli::has("--find-games") {
         match discovery::FindGames::new() {
