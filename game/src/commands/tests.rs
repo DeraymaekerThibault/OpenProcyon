@@ -523,7 +523,8 @@ fn the_recorded_arguments_are_the_ones_that_decide_the_battle() {
     let args: Vec<String> =
         ["game", "--lobby", "map=x", "--speed", "16", "--script", "commands", "--fixed-step", "--seed", "3", "--replay", "f.jsonl"].iter().map(|s| s.to_string()).collect();
     assert_eq!(scenario_args(&args), ["--lobby", "map=x", "--seed", "3"]);
-    let header = Header { format: FORMAT, version: "x".into(), seed: 3, args: scenario_args(&args), mods: vec![], from_menu: false, skirmish: None, difficulty: None };
+    let header =
+        Header { format: FORMAT, version: "x".into(), seed: 3, args: scenario_args(&args), mods: vec![], from_menu: false, skirmish: None, difficulty: None, tick_clock: false };
     assert_eq!(mismatch(&header, &args, 3, &[]), None);
     assert!(mismatch(&header, &args, 4, &[]).unwrap().contains("--seed 3"));
     assert!(mismatch(&header, &["game".to_string(), "--map".to_string(), "y".to_string()], 3, &[]).is_some());
@@ -614,8 +615,18 @@ fn orders_work_the_same_in_a_second_battle() {
 fn live_orders_work_again_after_the_end_of_a_replay() {
     let mut app = battle();
     let (me, ..) = fleet(&mut app);
-    app.insert_resource(Replay { frames: vec![(Duration::from_millis(40), 1); 2], commands: vec![], finished: false, live: None, lockstep: false, syncs: default(), source: None })
-        .add_systems(Last, replay_clock);
+    app.insert_resource(Replay {
+        frames: vec![(Duration::from_millis(40), 1); 2],
+        commands: vec![],
+        finished: false,
+        live: None,
+        lockstep: false,
+        syncs: default(),
+        source: None,
+        handovers: vec![],
+        tick_clock: false,
+    })
+    .add_systems(Last, replay_clock);
     loaded(&mut app);
     for _ in 0..4 {
         app.update();
@@ -636,7 +647,7 @@ fn a_recorded_session_replays_tick_for_tick_on_another_frame_rate() {
     let (me, _, enemy) = fleet(&mut app);
     let file = std::fs::File::create(&path).unwrap();
     let mut rec = Recorder { out: std::io::BufWriter::new(file), pending: None, frames: vec![], warned: false };
-    let header = Header { format: FORMAT, version: "test".into(), seed: 1, args: vec![], mods: vec![], from_menu: false, skirmish: None, difficulty: None };
+    let header = Header { format: FORMAT, version: "test".into(), seed: 1, args: vec![], mods: vec![], from_menu: false, skirmish: None, difficulty: None, tick_clock: false };
     serde_json::to_writer(&mut rec.out, &header).unwrap();
     rec.out.write_all(b"\n").unwrap();
     app.insert_resource(rec);
@@ -998,4 +1009,20 @@ fn only_the_local_players_move_order_places_the_destination_marker() {
     through(&mut app);
     assert_eq!(app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination, Some(Vec3::Z), "the other player's order is applied");
     assert_eq!(app.world().resource::<crate::course::LastMoveMark>().point, None, "but places no marker here");
+}
+
+/// Format 5 (#750 phase 5 L): a network match's recording says its clock was the tick count and when each player was handed to the
+/// computer; a format 4 recording still reads, with neither.
+#[test]
+fn a_network_recording_reads_back_with_its_handovers_and_its_tick_clock() {
+    let header = r#"{"format":5,"version":"0.0.0","seed":1,"args":["--seed","1"],"mods":[],"tick_clock":true}"#;
+    let text = format!("{header}\n{}\n{}\n", r#"{"frames":[[33000000,1]]}"#, r#"{"handover":{"tick":916,"player":2}}"#);
+    let (h, replay, _) = Replay::read(text.as_bytes()).unwrap();
+    assert!(h.tick_clock && replay.tick_clock);
+    assert_eq!(replay.handovers, [(916, PlayerId(2))]);
+    let line = serde_json::to_string(&Line::Handover { tick: 916, player: PlayerId(2) }).unwrap();
+    assert_eq!(line, r#"{"handover":{"tick":916,"player":2}}"#);
+    let old = r#"{"format":4,"version":"0.0.0","seed":1,"args":[],"mods":[]}"#;
+    let (h, replay, _) = Replay::read(old.as_bytes()).unwrap();
+    assert!(!h.tick_clock && replay.handovers.is_empty());
 }

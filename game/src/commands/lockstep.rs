@@ -330,8 +330,7 @@ pub(super) fn gate(world: &mut World) {
     if !open && clock.active {
         clock.skipped += 1;
     }
-    let network = active && world.get_resource::<Turns>().is_some_and(|t| t.exchanges_hashes());
-    if open && network {
+    if open && active && tick_clock(world) {
         // A network match: the tick's clock is its tick count, the same on every machine. The fixed clock also counts the passes
         // before the battle's first tick (loading, waiting for the others), which differ per machine, and a timer kept as an absolute
         // time then rounds differently on each (an f32 at another offset): a gun or a mine a tick apart, a desync (#750 phase 5 L).
@@ -347,6 +346,11 @@ pub(super) fn gate(world: &mut World) {
         time.advance_by(delta);
         *world.resource_mut::<Time>() = time;
     }
+}
+
+/// Whether a tick's clock is its tick count: in a network match, and in a replay of one (`Header::tick_clock`).
+pub(super) fn tick_clock(world: &World) -> bool {
+    world.get_resource::<Turns>().is_some_and(|t| t.exchanges_hashes()) || world.get_resource::<super::Replay>().is_some_and(|r| r.tick_clock)
 }
 
 /// After the fixed loop: a frame whose passes all waited ran no tick, so messages written by one tick for a later one stay readable.
@@ -374,7 +378,7 @@ pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -
     }
     let handed = world.get_resource_mut::<Turns>().map(|mut t| t.handovers_at(tick)).unwrap_or_default();
     for (player, name) in handed {
-        hand_to_computer(world, player, &name);
+        hand_to_computer(world, tick, player, &name);
     }
     // In a network match only this machine's own player's orders: a turn carries one player's, and a player whose machine left is
     // neither remote nor this machine's while its handover waits for its tick (#750 phase 5 L). Otherwise (one machine playing every
@@ -419,11 +423,12 @@ pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -
 
 /// From this tick the computer plays `player` (named `name`), whose machine left the battle (#750 phase 5 L): it is no longer a human
 /// player, so its command ship loses its mark (`Commander`) and every ship of its fleet, that one included, is a computer captain's
-/// (`ship::ai`). Runs at the start of the tick on every machine, before its orders.
-pub fn hand_to_computer(world: &mut World, player: PlayerId, name: &str) {
+/// (`ship::ai`). Runs at the start of tick `tick` on every machine, before its orders; a recording keeps it (`handover` line).
+pub fn hand_to_computer(world: &mut World, tick: u32, player: PlayerId, name: &str) {
     let Some(mut players) = world.get_resource_mut::<Players>() else { return };
     let Some(p) = players.list.get_mut(&player).filter(|p| p.human) else { return };
     p.human = false;
+    super::record_handover(world, tick, player);
     let command: Vec<Entity> = world.query::<(Entity, &super::Commander)>().iter(world).filter(|(_, c)| c.0 == player).map(|(e, _)| e).collect();
     for e in command {
         world.entity_mut(e).remove::<super::Commander>();
@@ -456,6 +461,8 @@ pub(super) fn reset(world: &mut World) {
 /// out before the next and the tick waits about half the time. Players the recording has no orders for still send their empty turns.
 pub struct FilePeer {
     orders: BTreeMap<u32, Vec<(PlayerId, Saved)>>,
+    /// The recording's handovers (tick, player), handed out with the first turns.
+    handovers: Vec<(u32, PlayerId)>,
     players: Vec<PlayerId>,
     burst: u32,
     calls: u32,
@@ -472,7 +479,12 @@ impl FilePeer {
                 orders.entry(tick).or_default().push((player, order));
             }
         }
-        FilePeer { orders, players, burst, calls: 0, sent: INPUT_DELAY }
+        FilePeer { orders, handovers: vec![], players, burst, calls: 0, sent: INPUT_DELAY }
+    }
+    /// The recording's handovers (tick, player) come too, as a network peer's would (`Peer::handovers`).
+    pub fn with_handovers(mut self, handovers: Vec<(u32, PlayerId)>) -> Self {
+        self.handovers = handovers;
+        self
     }
 }
 
@@ -497,6 +509,9 @@ impl Peer for FilePeer {
         turns
     }
     fn send(&mut self, _turn: Turn) {}
+    fn handovers(&mut self) -> Vec<(PlayerId, u32, String)> {
+        std::mem::take(&mut self.handovers).into_iter().map(|(t, p)| (p, t, format!("player {}", p.0))).collect()
+    }
 }
 
 #[cfg(test)]

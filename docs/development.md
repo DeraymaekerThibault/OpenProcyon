@@ -89,7 +89,8 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside
    `PROCYON_COMMANDS`) and stops with exit code 3. A joined machine that leaves hands its player to the computer from the tick the host names (`Msg::Handover`,
-   `lockstep::hand_to_computer`; #750 phase 5 L) and the match goes on; the host leaving ends it (exit code 4 on the others); a refused
+   `lockstep::hand_to_computer`; #750 phase 5 L) and the match goes on (a recording keeps it, `handover` lines, and that the
+   battle's clock was its tick count, `tick_clock`: command-log format 5, so the host's recording replays alike); the host leaving ends it (exit code 4 on the others); a refused
    machine exits with 2. Limits (#369 section 7): at most `lockstep::MAX_ORDERS` orders in a turn (this machine keeps its own to it),
    no turn more than `lockstep::MAX_AHEAD` ticks past this machine's next, at most `net::MAX_PENDING` messages of a link not yet taken in;
    a machine over one is dropped, and the computer takes its player (the host over one ends the match). Every machine drops an order naming a point beyond `commands::MAX_COORD`
