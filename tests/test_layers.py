@@ -92,6 +92,10 @@ VIEW_STATE_OK = {
     ("docking.rs", "cancel_input"): "the local player's Backspace",
     ("environment.rs", "sensor_smoke"): "smoke hook",
     (
+        "environment.rs",
+        "refresh_sensors",
+    ): "the primary for the player's view (sees_now); the sight test itself takes its observer",
+    (
         "rules/systems/dev_console.rs",
         "run",
     ): "the developer console acts as the local player",
