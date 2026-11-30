@@ -35,11 +35,18 @@ fn a_wedged_bot_backs_off_sideways_then_resumes_its_goal() {
     assert_eq!(unstick(60.0, at, Some(Vec3::new(100.0, 0.0, 0.0)), &mut cell), None);
     // A tower hold stalls only when the target's damage stays put for HOLD_STALL_SECS of continuous holding.
     let mut hold = None;
-    let mut ticks = |from: f32, to: f32, damage: f32| (0..=((to - from) as i32)).any(|i| hold_stalled(from + i as f32, damage, &mut hold));
+    let mut ticks = |from: f32, to: f32, damage: f32| (0..=((to - from) as i32)).any(|i| hold_stalled(from + i as f32, damage, HOLD_STALL_SECS, &mut hold));
     assert!(!ticks(0.0, 20.0, 0.5));
     assert!(!ticks(21.0, 45.0, 0.6), "damage rising restarts the clock");
     assert!(ticks(46.0, 60.0, 0.6));
     assert!(!ticks(100.0, 120.0, 0.6), "leaving the hold starts over");
+    // A fight stalls the same way, and a new foe starts its clock over.
+    let (a, b) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
+    let mut fight = None;
+    let mut fights = |foe: Entity, from: f32, to: f32| (0..=((to - from) as i32)).any(|i| fight_stalled(from + i as f32, foe, 0.3, &mut fight));
+    assert!(!fights(a, 0.0, 60.0));
+    assert!(!fights(b, 61.0, 140.0), "switching foes restarts the clock");
+    assert!(fights(b, 141.0, 160.0));
 }
 
 #[test]
