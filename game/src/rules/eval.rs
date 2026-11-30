@@ -94,7 +94,7 @@ impl Script {
             hold_fire: HashSet::new(),
             alliances,
             player,
-            tows: vec![],
+            tows: default(),
             tow_specs: vec![],
             docked: HashSet::new(),
             dock_times: HashMap::new(),
@@ -235,8 +235,6 @@ impl Script {
         self.cam.attach_e = first(self.cam.attach.as_ref().map(|a| a.0.as_str()));
         self.cam.focus_e = first(self.cam.focus_unit.as_deref());
         self.point_pos = self.point_on.as_deref().and_then(|sp| members(&w, sp).into_iter().find(|u| u.alive)).map(|u| u.pos);
-        // A tow ends when either ship is destroyed (mission 10: the Plunder sunk with the SS Spirit of the West in tow).
-        self.tows.retain(|t| [t.0, t.1].iter().all(|e| w.iter().any(|u| u.e == *e && u.alive)));
         for (tower, towed) in std::mem::take(&mut self.tow_specs) {
             if let (Some(a), Some(bb)) = (ids(&w, &tower).first(), ids(&w, &towed).first()) {
                 out.push(Fx::Tow(*a, *bb));

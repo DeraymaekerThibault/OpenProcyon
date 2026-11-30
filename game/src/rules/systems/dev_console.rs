@@ -190,9 +190,12 @@ pub(super) fn run(
     } else {
         (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE, String::new())
     };
-    // The console's alliance commands edit the battle's table, as the rules' 'Set alliance' does.
+    // The console's alliance commands edit the battle's table, as the rules' 'Set alliance' does; its tow commands, the battle's tows.
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
     let lines = std::mem::take(&mut console.pending);
     // `Extra` holds the read side of `Cheats` (the points gate in `update`), so changes go through the command queue.
@@ -273,6 +276,9 @@ pub(super) fn run(
     }
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
 }
 

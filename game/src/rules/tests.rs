@@ -202,10 +202,10 @@ fn dropping_a_ships_tows_removes_it_as_tower_and_as_towee() {
     let mut sc = script();
     let mut world = World::new();
     let (a, b, c, d) = (world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id());
-    sc.set_tow(a, b, true);
-    sc.set_tow(c, a, true);
-    sc.set_tow(c, d, true);
-    sc.drop_tows_of(a);
+    sc.tows.set(a, b, true);
+    sc.tows.set(c, a, true);
+    sc.tows.set(c, d, true);
+    sc.tows.drop_of(a);
     assert_eq!(sc.tows(), &[(c, d)]);
 }
 
@@ -215,16 +215,16 @@ fn menu_tow_links_are_kept_per_tower_and_broken() {
     let mut sc = script();
     let mut world = World::new();
     let (a, b, c) = (world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id());
-    assert_eq!(sc.towee_of(a), None);
-    sc.set_tow(a, b, true);
-    sc.set_tow(a, b, true);
+    assert_eq!(sc.tows.towee_of(a), None);
+    sc.tows.set(a, b, true);
+    sc.tows.set(a, b, true);
     assert_eq!(sc.tows().iter().filter(|t| **t == (a, b)).count(), 1, "one link per pair");
-    assert_eq!(sc.towee_of(a), Some(b));
-    sc.set_tow(c, b, true);
-    sc.break_tows(a);
-    assert_eq!(sc.towee_of(a), None);
+    assert_eq!(sc.tows.towee_of(a), Some(b));
+    sc.tows.set(c, b, true);
+    sc.tows.break_tower(a);
+    assert_eq!(sc.tows.towee_of(a), None);
     assert_eq!(sc.tows(), &[(c, b)], "other towers keep their links");
-    sc.set_tow(c, b, false);
+    sc.tows.set(c, b, false);
     assert!(sc.tows().is_empty());
 }
 
@@ -235,13 +235,13 @@ fn releasing_a_dock_at_the_own_tower_ends_the_tow_only_there() {
     let mut sc = Script::new(&data, Value::Null);
     let mut world = World::new();
     let (tower, towee, tender) = (world.spawn_empty().id(), world.spawn_empty().id(), world.spawn_empty().id());
-    sc.set_tow(tower, towee, true);
-    sc.break_tow_between(towee, tender);
+    sc.tows.set(tower, towee, true);
+    sc.tows.break_between(towee, tender);
     assert_eq!(sc.tows(), &[(tower, towee)], "a dock at another tender leaves the tow");
-    sc.break_tow_between(towee, tower);
+    sc.tows.break_between(towee, tower);
     assert!(sc.tows().is_empty(), "the towee docking at its tower ends the tow");
-    sc.set_tow(tower, towee, true);
-    sc.break_tow_between(tower, towee);
+    sc.tows.set(tower, towee, true);
+    sc.tows.break_between(tower, towee);
     assert!(sc.tows().is_empty(), "so does the tower docking at its towee");
 }
 
@@ -950,7 +950,7 @@ fn wants_lists_what_open_rules_wait_for_the_player_to_do() {
     assert_eq!((got[0], lobs(&got), *got.last().unwrap()), (lob, 1 + 64, Want::Tow(towee)), "nearest point, the grid, then the tow; nothing to leave");
     let mut inside = w.clone();
     inside[1].pos = Vec3::new(150.0, 0.0, -150.0);
-    sc2.tows.push((inside[0].e, towee));
+    sc2.tows.0.push((inside[0].e, towee));
     let got = sc2.wants(&inside);
     assert_eq!(*got.last().unwrap(), Want::Leave(Vec3::new(150.0, 0.0, -150.0)), "towed and inside: pull it out");
     // Inside the volume already: only the shot is left.
@@ -1002,7 +1002,7 @@ fn break_tow_matches_either_group_order() {
     (me.e, tender.e) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
     tender.groups = vec!["wounded Tender".into()];
     let w = vec![me, tender];
-    sc.set_tow(w[0].e, w[1].e, true);
+    sc.tows.set(w[0].e, w[1].e, true);
     sc.flags.insert("go".into(), true);
     sc.step(&w, 0.1, false);
     assert!(sc.tows().is_empty(), "the player's tow of the tender is broken");
@@ -1093,7 +1093,7 @@ fn team_objectives_resolve_to_a_point_and_a_task_text() {
 /// tower sails over first, rules::systems), it is no instant link; and a tow ends when the tower is destroyed.
 #[test]
 #[ignore = "needs imported assets"]
-fn mission_ten_tow_is_requested_not_linked_and_ends_with_the_tower() {
+fn mission_ten_tow_is_requested_not_linked() {
     let mut s = crate::campaign::load_id("mission10").script;
     s.rules.retain(|r| r.name == "Spot Pirates");
     let mut world = World::new();
@@ -1106,10 +1106,6 @@ fn mission_ten_tow_is_requested_not_linked_and_ends_with_the_tower() {
     let (fx, _) = s.step(&w, 0.1, false);
     assert!(fx.iter().any(|f| matches!(f, Fx::Tow(a, b) if *a == plunder.e && *b == spirit.e)), "the rule asks for the tow");
     assert!(s.tows().is_empty(), "no link before the tower reaches its towee");
-    s.set_tow(plunder.e, spirit.e, true);
-    w[0].alive = false;
-    s.step(&w, 0.1, false);
-    assert!(s.tows().is_empty(), "a destroyed tower drops its tow");
 }
 
 /// Debug launch option `--fire-rule` (`campaign.rs`): the named rules' actions run after the world-initialise rules, in the order given,

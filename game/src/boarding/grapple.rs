@@ -32,6 +32,7 @@ pub(super) fn ropes(
     mut out: ResMut<Ropes>,
     lib: Res<Library>,
     mission: Option<Res<Mission>>,
+    tows: Option<Res<crate::docking::Tows>>,
     sensors: Option<Res<crate::environment::Sensors>>,
     hooks: Query<&Grapple>,
     ships: Query<(&Ship, &Transform, &Health, Option<&crate::combat::GunStates>, Option<&Boardable>)>,
@@ -47,7 +48,7 @@ pub(super) fn ropes(
         let to = tb.into_iter().flat_map(|b| &b.points).map(|p| ttf.transform_point(*p)).nearest_to(from, |a| *a).unwrap_or(ttf.translation);
         out.0.push((from, to, (g.length - tf.translation.distance(ttf.translation)).max(0.0)));
     }
-    for &(tower, towee) in mission.as_deref().map_or(&[][..], |m| m.script.tows()) {
+    for &(tower, towee) in tows.as_deref().map_or(&[][..], |t| &t.0[..]) {
         if let (Ok((a, ta, ..)), Ok((b, tb, ..))) = (ships.get(tower), ships.get(towee))
             && shown(tower, towee)
         {

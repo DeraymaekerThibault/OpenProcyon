@@ -55,6 +55,8 @@ struct Extra<'w, 's> {
     cheats: Option<Res<'w, console::Cheats>>,
     /// The battle's alliance table, lent to the script while it runs.
     alliances: Option<ResMut<'w, crate::alliance::Alliances>>,
+    /// The battle's tow links, lent to the script while it runs.
+    tows: Option<ResMut<'w, crate::docking::Tows>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -249,6 +251,9 @@ fn update(
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
     }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
+    }
     let world = build_world(script, WorldKind::Battle { campaign }, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
     for h in hits.read() {
@@ -295,6 +300,9 @@ fn update(
     apply::apply(fxs, &mut env, &mut commands, &mut ships, &mut animals);
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
     if let Some(mission) = mission.as_deref_mut() {
         if let Some(values) = mission.script.campaign_commit()

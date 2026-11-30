@@ -56,7 +56,7 @@ pub fn drive(
     mut ships: Query<RuleShip>,
     mut command: Query<(&mut crate::ship::TargetSlot, &mut crate::combat::ManualFire), With<crate::PlayerShip>>,
     rocks: Rocks,
-    alliances: Option<ResMut<crate::alliance::Alliances>>,
+    (alliances, tows): (Option<ResMut<crate::alliance::Alliances>>, Option<ResMut<crate::docking::Tows>>),
     mut extra: Extra,
 ) {
     let Some(mut mission) = mission else { return };
@@ -67,10 +67,13 @@ pub fn drive(
     }
     // The script holds the battle's alliance table only while the rule update runs: borrow it for this frame too, or every
     // `Script::hostile` reads an empty table (the bot chased mission 2's allied Lyoness instead of sailing for the objective).
-    let Some(mut alliances) = alliances else { return };
+    // The same for the tow links (`Script::tows`, the kidnapper and tow tasks).
+    let (Some(mut alliances), Some(mut tows)) = (alliances, tows) else { return };
     mission.script.lend(&mut alliances);
+    mission.script.lend_tows(&mut tows);
     drive_lent(&lib, mission, &snapshot, &mut commands, &mut ships, &mut command, &rocks, &mut extra);
     mission.script.lend(&mut alliances);
+    mission.script.lend_tows(&mut tows);
 }
 
 #[allow(clippy::too_many_arguments)]

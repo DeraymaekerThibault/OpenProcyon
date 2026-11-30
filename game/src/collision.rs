@@ -489,7 +489,7 @@ pub fn sail(
     lib: Res<crate::Library>,
     obstacles: Query<(Entity, &Obstacle, Option<&Visibility>), (Without<crate::Ship>, Without<crate::combat::Asteroid>)>,
     mut rocks: Query<(Entity, &mut crate::combat::Asteroid, &mut Transform, &mut Obstacle, &mut Drift, Option<&Visibility>), Without<crate::Ship>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    (mission, tows): (Option<Res<crate::campaign::Mission>>, Option<Res<crate::docking::Tows>>),
     mut cables: Local<HashMap<(Entity, Entity), f32>>,
     human: Query<(), With<crate::commands::Commander>>,
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,
@@ -557,7 +557,7 @@ pub fn sail(
             sfx.write(crate::audio::Sfx { name: format!("Ship_Collision_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 700.0 });
         }
     };
-    let tows = mission.as_ref().map_or(&[][..], |m| m.script.tows());
+    let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
     cables.retain(|link, _| tows.contains(link));
     for &(tower, towee) in tows {
         if cables.contains_key(&(tower, towee)) {
