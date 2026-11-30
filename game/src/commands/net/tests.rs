@@ -1,7 +1,8 @@
-use super::hello::{data_digests, differences, digest_value};
+use super::hello::{capped, differences, digest_value};
 use super::*;
 use crate::commands::{NetId, NetKind};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 fn hello(player: u8) -> Hello {
     Hello {
@@ -9,10 +10,11 @@ fn hello(player: u8) -> Hello {
         build: "0.2.0".into(),
         os: "windows x86_64".into(),
         player: PlayerId(player),
+        name: String::new(),
         seed: 1,
-        mods: vec![],
         setup: "s".into(),
-        data: [("ships/Ship_A/ship.json".to_string(), "1".to_string()), ("data/weapons/guns.json".into(), "2".into())].into(),
+        data: [("ship Ship_A".to_string(), "1".to_string()), ("gun Cannon".into(), "2".into())].into(),
+        sources: vec![],
     }
 }
 
@@ -34,10 +36,23 @@ fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
     let ship = NetId { kind: NetKind::Ship, index: 3 };
     let msgs = [
         Msg::Ask { protocol: PROTOCOL },
-        Msg::Setup { lobby: json!({"map": "border_dispute", "slots": [{"kind": "human"}]}), seed: 7 },
+        Msg::Setup { setup: crate::menu::SkirmishSetup { map: "border_dispute".into(), points: 1000, limit: 10, draw: 3, slots: vec![] }, seed: 7 },
         Msg::Hello(hello(1)),
         Msg::Start,
-        Msg::Refuse { reasons: vec!["mods differ".into()] },
+        Msg::Refuse { reasons: vec!["mods differ".into()], kind: None },
+        Msg::Refuse { reasons: vec!["the lobby is full".into()], kind: Some(super::lobby::Refusal::Full) },
+        Msg::LobbyOpen { map: "border_dispute".into() },
+        Msg::Join(hello(1)),
+        Msg::Welcome { row: 1, machine: 2 },
+        // A fleet with gun swaps: banks are map keys, which JSON writes as strings.
+        Msg::Change(crate::menu::SlotSetup {
+            kind: crate::menu::SlotKind::Human,
+            race: crate::scenario::Race::Pirate,
+            team: 1,
+            flag: 2,
+            fleet: vec![crate::menu::ShipSetup { class: "Ship_A".into(), guns: [(29, "Gun_B".to_string())].into(), name: Some(1), crew: vec![] }],
+        }),
+        Msg::Ready,
         Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![Saved::Stop { ship }, Saved::FleetAttack], sync: Some((30, u64::MAX)) },
         Msg::Turn { player: PlayerId(0), tick: 4, orders: vec![], sync: None },
         Msg::Bye { why: "player 1 left (it left the match)".into(), desync: None },
@@ -64,11 +79,11 @@ fn a_line_over_the_cap_a_cut_off_line_and_garbage_are_errors_not_allocations() {
 
 #[test]
 fn a_hello_of_another_protocol_still_reads_and_is_refused_for_its_version_alone() {
-    let wire = b"{\"type\":\"hello\",\"protocol\":7,\"something_new\":[1,2]}\n";
+    let wire = b"{\"type\":\"hello\",\"protocol\":99,\"something_new\":[1,2]}\n";
     let Ok(Some(Msg::Hello(theirs))) = read_all(wire).remove(0) else { panic!("reads") };
     let reasons = differences(&hello(0), &theirs);
     assert_eq!(reasons.len(), 1);
-    assert!(reasons[0].contains("protocol") && reasons[0].contains(&format!("version {PROTOCOL}")) && reasons[0].contains('7'), "{reasons:?}");
+    assert!(reasons[0].contains("protocol") && reasons[0].contains(&format!("version {PROTOCOL}")) && reasons[0].contains("99"), "{reasons:?}");
 }
 
 #[test]
@@ -79,30 +94,69 @@ fn the_refusal_lists_each_difference_readably() {
     assert!(differences(&host, &linux).is_empty(), "another operating system on the same CPU is not a difference (portable maths, #745)");
     let mut other = hello(1);
     other.os = "linux aarch64".into();
-    other.mods = vec!["remaster".into()];
     other.seed = 2;
     other.setup = "t".into();
-    other.data.insert("ships/Ship_A/ship.json".into(), "9".into());
-    other.data.remove("data/weapons/guns.json");
-    other.data.insert("ships/Ship_B/ship.json".into(), "3".into());
+    other.data.insert("ship Ship_A".into(), "9".into());
+    other.data.remove("gun Cannon");
+    other.data.insert("ship Ship_B".into(), "3".into());
     let reasons = differences(&host, &other);
     let expect = [
         "CPU: the host is windows x86_64, the joining machine linux aarch64",
         "seed: the host has 1, the joining machine 2",
-        "mods: the host has [], the joining machine [\"remaster\"]",
         "lobby setup",
-        "only the host has data/weapons/guns.json",
-        "ships/Ship_A/ship.json differs",
-        "only the joining machine has ships/Ship_B/ship.json",
+        "only the host has gun Cannon (from the base import)",
+        "ship Ship_A differs, on both machines from the base import",
+        "only the joining machine has ship Ship_B (from the base import)",
+        "3 of these come from the base import itself, so the imports differ: re-import on both machines from the same game version",
     ];
     assert_eq!(reasons.len(), expect.len(), "{reasons:#?}");
     for (r, e) in reasons.iter().zip(expect) {
         assert!(r.contains(e), "{r:?} should say {e:?}");
     }
+}
+
+#[test]
+fn a_refusal_names_the_mod_behind_each_sides_value() {
+    let origins = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>();
+    let mut host = hello(0);
+    host.set_origins(&origins(&[("gun Cannon", "mod \"Big Guns\" 1.2")]));
+    let mut joiner = hello(1);
+    joiner.data.insert("gun Cannon".into(), "9".into());
+    joiner.data.insert("ship Ship_A".into(), "8".into());
+    joiner.data.insert("ship Ship_Silver".into(), "7".into());
+    joiner.set_origins(&origins(&[("ship Ship_A", "mod \"Hulls\" 1.0, then mod \"More Hulls\" 2.0"), ("ship Ship_Silver", "mod \"Silver\" 1.0")]));
+    assert_eq!(
+        differences(&host, &joiner),
+        [
+            "gun Cannon differs: the host's from mod \"Big Guns\" 1.2, the joining machine's from the base import",
+            "ship Ship_A differs: the host's from the base import, the joining machine's from mod \"Hulls\" 1.0, then mod \"More Hulls\" 2.0",
+            "only the joining machine has ship Ship_Silver (from mod \"Silver\" 1.0)",
+        ],
+        "a mod difference gives no re-import advice"
+    );
+    let mut same = hello(1);
+    same.set_origins(&origins(&[("ship Ship_A", "mod \"Hulls\" 1.0")]));
+    assert!(differences(&hello(0), &same).is_empty(), "a mod that supplies the same values is no difference");
+    let mut older = joiner.clone();
+    older.set_origins(&origins(&[("gun Cannon", "mod \"Big Guns\" 1.1")]));
+    assert!(differences(&host, &older)[0].ends_with("the joining machine's from mod \"Big Guns\" 1.1"), "another version of the same mod reads as such");
+}
+
+#[test]
+fn the_sent_refusal_is_capped_with_a_count_and_keeps_the_re_import_advice() {
+    let host = hello(0);
     let mut many = hello(1);
-    many.data = (0..30).map(|i| (format!("ships/S{i}/ship.json"), "x".to_string())).collect();
-    let reasons = differences(&host, &many);
-    assert!(reasons.last().unwrap().starts_with("and 12 more"), "{reasons:?}");
+    many.data = (0..30).map(|i| (format!("ship S{i}"), "x".to_string())).collect();
+    many.data.insert("ship Ship_A".into(), "9".into());
+    let all = differences(&host, &many);
+    assert_eq!(all.len(), 33, "the host logs every one: gun Cannon, ship Ship_A, 30 new ships and the advice");
+    let sent = capped(all.clone());
+    assert_eq!(sent.len(), 22, "{sent:#?}");
+    assert_eq!(sent[..20], all[..20]);
+    assert_eq!(sent[20], "and 12 more differences (the host's log lists them all)");
+    assert!(sent[21].contains("re-import"), "{sent:?}");
+    let short: Vec<String> = all[..21].to_vec();
+    assert_eq!(capped(short.clone()), short, "21 lines fit");
 }
 
 #[test]
@@ -112,34 +166,6 @@ fn a_digest_is_of_the_meaning_not_the_spelling() {
     assert_eq!(digest_value(&a), digest_value(&b), "key order, spacing and number spelling do not count");
     assert_ne!(digest_value(&a), digest_value(&json!({"Speed": 1, "Guns": ["b", "a"], "Hull": {"x": 2.5}})), "array order does");
     assert_ne!(digest_value(&json!({"a": "1"})), digest_value(&json!({"a": 1})), "a string is not a number");
-}
-
-#[test]
-fn the_data_digests_cover_the_ships_the_weapons_and_the_chosen_map_only() {
-    let root = std::env::temp_dir().join(format!("procyon-net-digest-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let file = |rel: &str, text: &str| {
-        let p = root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, text).unwrap();
-    };
-    file("ships/Ship_A/ship.json", r#"{"a": 1}"#);
-    file("ships/Ship_A/geometry.json", r#"{"big": true}"#);
-    file("data/weapons/guns.json", "{}");
-    file("data/weapons/bullets.json", "{}");
-    file("maps/red_rover/map.json", "{}");
-    file("maps/red_rover/script.json", "{}");
-    file("maps/red_rover/sky.png", "not json");
-    file("maps/ambush/map.json", "{}");
-    file("data/asteroids.json", "{}");
-    let keys: Vec<String> = data_digests(&root, "red_rover").into_keys().collect();
-    assert_eq!(keys, ["data/weapons/bullets.json", "data/weapons/guns.json", "maps/red_rover/map.json", "maps/red_rover/script.json", "ships/Ship_A/ship.json"]);
-    let before = data_digests(&root, "red_rover");
-    file("ships/Ship_A/ship.json", r#"{"a": 2}"#);
-    let after = data_digests(&root, "red_rover");
-    assert_ne!(before["ships/Ship_A/ship.json"], after["ships/Ship_A/ship.json"]);
-    assert_eq!(before["data/weapons/guns.json"], after["data/weapons/guns.json"]);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ---- Real peers over localhost ---------------------------------------------------------------------------------------------
@@ -203,11 +229,11 @@ fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_h
 fn the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting() {
     let (mut h, addr) = host(&[1]);
     let mut wrong = hello(1);
-    wrong.mods = vec!["remaster".into()];
+    wrong.data.insert("ship Ship_A".into(), "9".into());
     let mut w = joiner(&addr, wrong);
     until(&mut [&mut h, &mut w], "the refusal", |p| p[1].refused.is_some());
     let why = w.refused.clone().unwrap();
-    assert!(why.contains("refused") && why.contains("mods"), "{why}");
+    assert!(why.contains("refused") && why.contains("ship Ship_A differs"), "{why}");
     assert_eq!(h.gone, None, "a refused machine does not end the match");
     let mut host_slot = joiner(&addr, hello(0));
     until(&mut [&mut h, &mut host_slot], "the slot refusal", |p| p[1].refused.is_some());
@@ -251,13 +277,12 @@ fn a_turn_for_another_player_ends_that_machines_link() {
 }
 
 #[test]
-fn a_machine_that_asks_gets_the_hosts_setup_and_seed_once_its_battle_has_loaded_then_plays_on_the_same_connection() {
+fn a_machine_that_asks_before_the_hosts_lobby_is_open_is_told_its_map_once_it_opens() {
     let (mut h, addr) = host(&[1]);
     let mine = h.mine.take();
-    let setup = json!({"map": "border_dispute", "points": 1000});
     let asker = std::thread::spawn(move || {
-        let stream = reach(&addr).unwrap();
-        let answer = ask(&stream);
+        let stream = reach(&addr, JOIN_FOR).unwrap();
+        let answer = ask(&stream, SETUP_FOR);
         (stream, answer)
     });
     let start = Instant::now();
@@ -265,27 +290,23 @@ fn a_machine_that_asks_gets_the_hosts_setup_and_seed_once_its_battle_has_loaded_
         h.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!asker.is_finished(), "no answer before the host's battle has loaded");
-    h.mine = mine;
-    h.setup = Some(setup.clone());
+    assert!(!asker.is_finished(), "no answer before the host's lobby is open");
+    let setup = crate::menu::SkirmishSetup { map: "border_dispute".into(), points: 1000, limit: 10, draw: 0, slots: vec![] };
+    h.open_lobby(mine.unwrap(), lobby::Lobby::new(setup, "Host"));
     while !asker.is_finished() {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the setup");
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the answer");
         h.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let (stream, answer) = asker.join().unwrap();
-    assert_eq!(answer, Ok((setup, 1)), "the host's setup and seed");
-    let mut a = NetPeer::joined(stream);
-    a.mine = Some(hello(1));
-    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    let (_, answer) = asker.join().unwrap();
+    assert_eq!(answer, Ok("border_dispute".to_string()), "the lobby's map");
 }
 
 #[test]
 fn a_machine_of_another_protocol_is_refused_when_it_asks() {
     let (mut h, addr) = host(&[1]);
-    h.setup = Some(json!({}));
     let asker = std::thread::spawn(move || {
-        let stream = reach(&addr).unwrap();
+        let stream = reach(&addr, JOIN_FOR).unwrap();
         (&stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL + 1 })).unwrap();
         read_message(&mut std::io::BufReader::new(&stream))
     });
@@ -295,7 +316,7 @@ fn a_machine_of_another_protocol_is_refused_when_it_asks() {
         h.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let Ok(Some(Msg::Refuse { reasons })) = asker.join().unwrap() else { panic!("a refusal") };
+    let Ok(Some(Msg::Refuse { reasons, .. })) = asker.join().unwrap() else { panic!("a refusal") };
     assert!(reasons[0].contains("protocol"), "{reasons:?}");
     assert_eq!(h.gone, None, "a refused machine does not end the match");
 }
@@ -335,7 +356,7 @@ fn a_turn_too_far_ahead_is_a_flood_and_ends_the_match() {
 fn a_flood_of_messages_before_the_host_has_loaded_drops_that_link() {
     let (mut h, addr) = host(&[1]);
     h.mine = None;
-    let stream = reach(&addr).unwrap();
+    let stream = reach(&addr, JOIN_FOR).unwrap();
     let wire: Vec<u8> = (0..MAX_PENDING + 10).flat_map(|_| encode(&Msg::Start)).collect();
     (&stream).write_all(&wire).unwrap();
     until(&mut [&mut h], "the drop", |p| p[0].links.is_empty() && p[0].next_id > 0);
@@ -346,8 +367,44 @@ fn a_flood_of_messages_before_the_host_has_loaded_drops_that_link() {
 fn a_second_ask_from_one_machine_is_out_of_turn() {
     let (mut h, addr) = host(&[1]);
     h.mine = None;
-    let stream = reach(&addr).unwrap();
+    let stream = reach(&addr, JOIN_FOR).unwrap();
     (&stream).write_all(&[encode(&Msg::Ask { protocol: PROTOCOL }), encode(&Msg::Ask { protocol: PROTOCOL })].concat()).unwrap();
     until(&mut [&mut h], "the drop", |p| p[0].next_id > 0 && p[0].links.is_empty());
     assert!(h.asks.is_empty(), "the first ask went with the link");
+}
+
+/// A hello with every item of the real import, each one from a mod, fits in one message line with room to spare.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_hello_of_the_whole_import_fits_in_a_message_line() {
+    let root = crate::assets_dir();
+    if crate::data::ship_ids(root).is_empty() {
+        eprintln!("skipped: no imported ships");
+        return;
+    }
+    let lib = crate::combat::Library::load(root);
+    let data = super::digest::sim_digests(root, &lib, None, "border_dispute");
+    let vanilla = encode(&Msg::Hello(Hello { data: data.clone(), ..hello(1) })).len();
+    let n = data.len();
+    let mut modded = Hello { data, ..hello(1) };
+    // The worst case: every item from a mod, two stacked mods for half of them.
+    let origins = modded.data.keys().enumerate().map(|(i, k)| (k.clone(), format!("mod \"A Long Gameplay Mod Name {}\" 10.20.30", i % 2))).collect();
+    modded.set_origins(&origins);
+    let line = encode(&Msg::Hello(modded));
+    eprintln!("hello: {n} items, {vanilla} bytes vanilla, {} bytes all modded", line.len());
+    assert!(line.len() < MAX_LINE / 2, "{} bytes of {MAX_LINE}", line.len());
+}
+
+#[test]
+fn a_host_that_is_dropped_frees_its_port_so_the_game_can_be_hosted_again() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = NetPeer::host(listener);
+    drop(peer);
+    // The listening thread notices within one poll and closes the port.
+    let start = Instant::now();
+    while TcpListener::bind(("127.0.0.1", port)).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(2), "port {port} still taken after the host was dropped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

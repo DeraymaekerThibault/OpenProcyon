@@ -6,7 +6,7 @@ LAN match. Commands are for PowerShell, run from the root of the checkout on eac
 Windows and Linux machines play each other (the simulation's maths is portable since #745); both need the same CPU architecture
 (x86_64). On Linux run the same commands in a POSIX shell: `game/target/fast/openprocyon`, environment variables as
 `PROCYON_REPORT=90 ...` before the command, and open the host's port in its firewall if it has one (Fedora:
-`sudo firewall-cmd --add-port=7777/tcp`, until the next reboot).
+`sudo firewall-cmd --add-port=7777/tcp --add-port=47624/udp`, until the next reboot).
 
 ## Before you start (both machines)
 
@@ -15,7 +15,9 @@ Windows and Linux machines play each other (the simulation's maths is portable s
   (`game\target\fast\openprocyon`) is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
 - **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
   Never copy `assets\` from one machine to the other.
-- **The same mods**, in the same order (`--mod <dir>` on both), or none on both.
+- **The same gameplay data.** Mods that change only looks (`remaster`, `faction-colors`, a sky, sounds) may differ between the
+  machines; mods that change ships, weapons, maps or other simulation data must be the same on both. The host compares what each
+  machine's simulation loaded, item by item (`commands/net/digest.rs`), not the list of mods.
 - The lobby used below: `$lobby = "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer"` (two human slots, 0 and 1).
 - Set `$game = "game\target\fast\openprocyon"` in each PowerShell window.
 
@@ -53,24 +55,64 @@ CSVs and `p0.jsonl` to #369. A phase 0 failure means a network match will desync
    ```powershell
    & $game --join 192.168.1.20:7777 --as-player 1 *> local\match_m2.log
    ```
-   M2 needs no `--lobby` and no `--seed`: it asks the host for both (`--join: the host sent the lobby setup` in its log) and then
-   loads the battle, so its window opens once M1's battle has loaded.
+   M2 needs no `--lobby` and no `--seed`: M1 opens a network lobby filled in from `$lobby`, M2 joins it on row 1 (`--as-player 1`)
+   and says it is ready, and M1 launches by itself once every human row is held and ready. The launch sends M2 the rows and the
+   seed (`network: the host launched the match (seed N)` in its log); each machine loads the battle, and tick 0 waits until both
+   have (`network: Bob has loaded` in M1's log).
 5. Play: each player commands their own fleet. There is no pause and no speed control in a match. Quit from the in-game menu or
    by closing the window.
 
 For a match that plays itself and ends on its own, add `--fixed-step --script commands` on both (and `--seed 1` on M1) and set
 `$env:PROCYON_REPORT = "90"` first: each log then ends with one `battle report {...}` line.
 
-**Pass:** both logs say `the match starts` (M1: `network: every player is in; the match starts`; M2: `network: the host starts the
-match`), the battle plays on both screens alike, and there is no `desync at tick` in either log. With the scripted variant, the two
+**Pass:** both logs say `the match starts` (M1: `network: every player has loaded; the match starts`; M2: `network: the host starts
+the match`), the battle plays on both screens alike, and there is no `desync at tick` in either log. With the scripted variant, the two
 `battle report` lines are equal apart from `frame_ms` and `entities`.
+
+**The lobby by hand (#750 phase 2):** a host started without `--lobby` opens an empty network lobby on its map.
+```powershell
+& $game --host 7777 --map border_dispute --name Ann *> local\lobby_m1.log
+```
+```powershell
+& $game --join 192.168.1.20:7777 --name Bob *> local\lobby_m2.log
+```
+Without `--map` the host picks the map on Create Skirmish and presses Next. M2 opens on the lobby: both lobby screens show Bob
+on the first Open row, and M1's log says `network: Bob joined the lobby on row 1`. Closing M2 frees the row again. A machine the
+host refuses prints why and exits with code 2. Bob assembles a fleet and presses I'm Ready (or start M2 with `--as-player 1`, which asks
+to be ready as soon as its row may be); M1 presses I'm Ready too, and its Launch then starts the match on both machines. Launch does nothing until every player is ready; a machine that tries to join after it is told the game started.
+
+**From the menus (#750 phase 4 I):** start the game normally on both machines. M1: Multiplayer, Create, pick a map (an open map:
+a historical map's other rows start as computers, so nobody can join until the host opens one), type a game name, Next: M1 hosts on
+TCP port 7777 and opens its lobby. M2: Multiplayer; the game appears in the list within ten seconds (Refresh asks at once) with
+its status; pick it and press Join (or double-click it). Type your name in the box on the left of the game list first; it is
+kept for next time. If M1's game never shows (a virtual LAN), type M1's address in the Address box and press Enter. A refusal,
+or M1 leaving, brings M2 back to the game list with why.
+
+**The lobby screens (#750 phase 4 J):** M1 sees the Host Game Lobby (Launch Game, Abort Game), M2 the Join Game Lobby (no Launch,
+Quit). Each can change only what the rules let it: M2 its own fleet type (free-for-all maps) and fleet; M1 every team and, from the
+name cell's arrow, opens, closes or fills the other rows, or kicks M2. Under the player list the lobby notes who joined or left,
+"The host has changed your team", and why I'm Ready was refused; the gold line under it says what the lobby waits for (on M1 why
+Launch is grey). I'm Ready greys once pressed and the player's name turns gold. The information panel shows the map, the game name,
+the open map's limits and the gameplay mods. After Launch each machine shows Waiting For Players over its loaded battle until every
+machine has loaded (usually a moment; a slow machine shows as Loading). Two processes on one machine play this route by themselves:
+`--script net-play-host` on M1 and `--script net-play-join` on M2 (both started from the main menu; they need the same mods).
+
+**Finding the game (#750 phase 3):** while M1's lobby is open, M2 can list the games on the network instead of typing an address:
+```powershell
+& $game --find-games
+```
+It listens for 3 seconds, prints each game (name, map, type, players, victory points and fleet size, whether this machine can join
+it, and the address to give `--join`) and quits. The status says `Ready`, `Different version`, `Map not installed`,
+`Needs mod "<name>" <version>` (the host plays with a gameplay mod this machine lacks) or `Game data differs`. Hosts answer on UDP
+port 47624: if M1's game is missing from the list, allow that port inbound on M1 as well (or use the address directly; a virtual LAN
+often does not carry broadcasts). Only one host per machine answers the list (the others log that the port is taken).
 
 **Failures, and what they say:**
 
 | On screen / in the log | Meaning | What to do |
 |---|---|---|
 | M2: `cannot reach the host at ...` (after a minute) | wrong address, firewall, M1 not running | check the IP, the firewall prompt, start M1 first |
-| M2: `the host refused this machine:` and a list (exit code 2) | builds, mods, seed, lobby or data differ | fix what the list names: same commit, same mods, re-import if a data file differs |
+| M2: `the host refused this machine:` and a list (exit code 2) | builds, seed, lobby or simulation data differ | fix what the list names: same commit; each data line names the item (`ship <id>`, `gun <id>`, `map <id>`, a table) and the mod, or the base import, behind each side's value: switch on the same gameplay mods, at the same version; when the last line says to re-import, the imports themselves differ. The joining machine gets 20 lines and a count; the host's log has them all |
 | Both: `desync at tick N` (exit code 3) | the battles parted ways | attach both logs and both `desync-N-p0.csv` / `desync-N-p1.csv` (or `*.jsonl.desync-N.csv` when recording) and the recordings |
 | `the match ends at tick N: player K left (...)` (exit code 4) | the other machine quit, crashed or lost the connection | the reason in brackets says which; attach both logs |
 | One side stops with `lock-step: tick N waits for a turn` and never moves on | a hang | attach both logs |

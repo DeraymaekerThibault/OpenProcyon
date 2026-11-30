@@ -115,6 +115,7 @@ pub fn reset_sim(world: &mut World) {
     // counts started over only on the first battle; a mission sets no lobby roster or end rules, so a skirmish's stayed; the
     // nebula module only replaces what the next map has (meteor plans and the in-nebula set were kept).
     world.insert_resource(crate::stats::GameStats::default());
+    world.insert_resource(crate::docking::Tows::default());
     world.remove_resource::<crate::alliance::Roster>();
     world.remove_resource::<crate::victory::Victory>();
     crate::nebula::reset(world);

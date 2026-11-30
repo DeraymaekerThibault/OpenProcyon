@@ -163,6 +163,12 @@ impl Console {
         self.key_with(key, false)
     }
     /// `key`, knowing whether Ctrl is held (Ctrl+Home / Ctrl+End jump to the top and bottom of the output).
+    /// Pasted text joins the line: line breaks and tabs become spaces, other control characters are dropped, up to `MAX_LINE`.
+    pub fn paste(&mut self, text: &str) {
+        let room = MAX_LINE.saturating_sub(self.line.chars().count());
+        let clean = text.trim_end().chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control());
+        self.line.extend(clean.take(room));
+    }
     pub fn key_with(&mut self, key: &Key, ctrl: bool) -> Edit {
         match key {
             Key::Escape => return Edit::Close,

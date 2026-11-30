@@ -68,7 +68,7 @@ fn sensor_snapshot_tracks_ship_spheres_script_changes_and_cleanup() {
     let mut app = App::new();
     let lib = crate::testutil::lib();
     let class = lib.index("Ship_Navy_Cutter");
-    let health = Health::new(&lib.classes[class]);
+    let (health, other_health) = (Health::new(&lib.classes[class]), Health::new(&lib.classes[class]));
     let sphere = lib.classes[class].sphere;
     app.insert_resource(lib).init_resource::<Sensors>().add_systems(Update, refresh_sensors);
     let tf = Transform::from_xyz(10.0, 20.0, 30.0).with_rotation(Quat::from_rotation_y(0.8));
@@ -76,6 +76,11 @@ fn sensor_snapshot_tracks_ship_spheres_script_changes_and_cleanup() {
     let e = app
         .world_mut()
         .spawn((ship, tf, health, crate::PlayerShip, crate::ship::FleetMember("Player".into(), 0), crate::campaign::MissionShip { visible: true, ..default() }))
+        .id();
+    // Another human's command ship (a match, #744): the view stays the local player's, whichever ship the query meets last.
+    let other = app
+        .world_mut()
+        .spawn((Ship::new(class, crate::Side(1)), Transform::from_xyz(5000.0, 0.0, 0.0), other_health, crate::commands::Commander(crate::commands::PlayerId(1))))
         .id();
     app.update();
     let sensors = app.world().resource::<Sensors>();
@@ -92,6 +97,7 @@ fn sensor_snapshot_tracks_ship_spheres_script_changes_and_cleanup() {
     app.update();
     assert!(!app.world().resource::<Sensors>().player_sees(e, None));
     app.world_mut().despawn(e);
+    app.world_mut().despawn(other);
     app.world_mut().despawn(dock);
     app.update();
     assert!(app.world().resource::<Sensors>().objects.is_empty());

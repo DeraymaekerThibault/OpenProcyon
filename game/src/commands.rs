@@ -110,9 +110,21 @@ pub fn in_match(players: Option<Res<Players>>) -> bool {
     players.is_some_and(|p| p.is_match())
 }
 
-/// `--as-player N`: the lobby slot this machine plays (#369 decision 4; a developer and test flag until phase 4).
+/// The lobby slot this machine plays: the row it holds in a network lobby (`set_lobby_row`), else `--as-player N` (#369 decision 4;
+/// a developer and test flag; on a machine joining a network lobby, the row it asks for).
 pub fn as_player() -> Option<PlayerId> {
-    crate::cli::value("--as-player").and_then(|v| v.trim().parse().ok()).map(PlayerId)
+    LOBBY_ROW.lock().ok().and_then(|r| *r).or_else(|| crate::cli::value("--as-player").and_then(|v| v.trim().parse().ok()).map(PlayerId))
+}
+
+/// The row this machine holds in a network lobby (`net::lobby`), for the battle it launches. Like `--as-player`, until that battle
+/// ends (`net::lobby::forget_match`).
+static LOBBY_ROW: std::sync::Mutex<Option<PlayerId>> = std::sync::Mutex::new(None);
+
+/// This machine holds row `row` of a network lobby (`Some`): its battles play that row (`as_player`) until it is forgotten (`None`).
+pub fn set_lobby_row(row: Option<PlayerId>) {
+    if let Ok(mut r) = LOBBY_ROW.lock() {
+        *r = row;
+    }
 }
 
 /// The player this machine plays (0 without a table).
@@ -454,6 +466,10 @@ fn direct(world: &World, ship: Entity, player: PlayerId) -> bool {
 fn release(world: &mut World, ship: Entity) {
     dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
     release_hold(world, ship);
+    // A grapple still on its way ends too, as a dock does (#693); hooks already fast stay (Backspace drops them).
+    if let Ok(mut e) = world.get_entity_mut(ship) {
+        e.remove::<crate::boarding::GrappleOrder>();
+    }
 }
 
 /// A move, dock, tow or board order ends a hold (`ship::release_hold`).

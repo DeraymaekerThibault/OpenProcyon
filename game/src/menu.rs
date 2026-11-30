@@ -6,6 +6,8 @@
 mod lobby_scenario;
 mod missions;
 mod mods;
+pub mod net_menu;
+mod net_rules;
 mod preview;
 mod saves;
 mod script_hooks;
@@ -16,6 +18,8 @@ mod skirmish_setup;
 pub use lobby_scenario::*;
 pub use missions::*;
 pub use mods::*;
+pub use net_menu::{Field, GameRow, NetMenu};
+pub use net_rules::*;
 pub use preview::*;
 pub use saves::*;
 pub use scroll::*;
@@ -51,6 +55,10 @@ pub enum Screen {
     /// Options > Sound Options (`Audio_Options.tst`) and Display Options (`Display Options Screen.tst`).
     Audio,
     Display,
+    /// Main menu > Multiplayer: the LAN game list (`Multiplayer Lan Screen.tst`, `net_menu`).
+    GameList,
+    /// The game list's Create (`Create Network Game Screen.tst`).
+    CreateNetwork,
     Battle,
 }
 
@@ -133,6 +141,18 @@ pub enum Action {
     ModFilter(usize),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
     BakeSkies,
+    /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
+    /// Picks the game with this id (`net_menu::GameRow::id`).
+    PickGame(u64),
+    JoinGame,
+    RefreshGames,
+    Focus(Option<Field>),
+    /// Create Network Game's Next: host the game and open its lobby.
+    HostGame,
+    /// A network lobby's Abort (host) / Quit (joined): leave it for the game list.
+    LeaveNetwork,
+    /// A network lobby's I'm Ready (one-way; `NetSeats::ready_error` may refuse it).
+    Ready,
 }
 
 impl Action {
@@ -217,6 +237,12 @@ pub struct ButtonContext<'a> {
     pub page: Option<Page>,
     pub skirmish: &'a Skirmish,
     pub outcome: crate::scenario::Outcome,
+    /// The game list and Create Network Game (`net_menu`).
+    pub net: Option<&'a NetMenu>,
+    /// This machine is in a network lobby (`commands::net::lobby::NetLobby`).
+    pub net_lobby: bool,
+    /// That lobby's rules as this machine sees it, once the host sent the lobby (`NetSeats`).
+    pub seats: Option<&'a NetSeats>,
 }
 
 /// The action table of the retail buttons and when they are enabled. `None`: not a button of this table (a backdrop, a list, a label,
@@ -228,6 +254,14 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
     Some(match (screen, impl_) {
         (Screen::Main, "Open Single Player Menu Button") => Run(Action::Goto(Screen::SinglePlayer)),
         (Screen::Main, "Open Option Screen") => Run(Action::Goto(Screen::Options)),
+        (Screen::Main, "Open Multiplayer Screen") => Run(Action::Goto(Screen::GameList)),
+        (Screen::GameList, "Open Create Network Game Screen") => Run(Action::Goto(Screen::CreateNetwork)),
+        // Join: with a game picked whose map is installed here (`NetMenu::joinable`).
+        (Screen::GameList, "Open Next Screen Button") => enabled_if(cx.net.is_some_and(|n| n.joinable().is_some()), Action::JoinGame),
+        (Screen::GameList, "Refresh List Of Available Games") => Run(Action::RefreshGames),
+        (Screen::GameList, "Open Prev Arrow Button") => Run(Action::Goto(Screen::Main)),
+        (Screen::CreateNetwork, "Open Prev Arrow Button") => Run(Action::Goto(Screen::GameList)),
+        (Screen::CreateNetwork, "Open Next Arrow Button") if cx.net.is_some_and(|n| n.may_host(sk)) => Run(Action::HostGame),
         (Screen::Main, "Open Tutorial Button") => Run(Action::Goto(Screen::Tutorial)),
         (Screen::Main, "Open Next Screen Button") => Run(Action::Quit),
         (Screen::Tutorial, "Start Basic Training Tutorial Button") => Run(Action::Tutorial("basic_tutorial")),
@@ -250,6 +284,13 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
         (Screen::Battle, "Open Load Campaign Screen Button") => Run(Action::Ingame(Some(Page::Load))),
         (Screen::Battle, "InGameMenu QuitGame Button") => Run(Action::QuitToMenu),
         (Screen::Battle, "Open Previous Screen Button") => Run(Action::Ingame(if cx.page == Some(Page::Menu) { None } else { Some(Page::Menu) })),
+        // A network lobby: Launch is the host's, once every player is ready (`NetSeats::launch_error`); I'm Ready until it is taken
+        // (one-way); Assemble Fleet while the rules let this machine change its fleet; a joined machine's Map Info goes grey once it
+        // is ready. Before the host's lobby came, all of them wait.
+        (Screen::Lobby, "Open Next Screen Button") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| n.host && n.launch_error(sk).is_none()), Action::Launch),
+        (Screen::Lobby, "Player Ready Button") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| !n.me_ready()), Action::Ready),
+        (Screen::Lobby, "Open Ship Selection Screen") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| n.may_assemble(sk)), Action::Goto(Screen::Fleet)),
+        (Screen::Lobby, "Open Map Description Dialog Button") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| n.host || !n.me_ready()), Action::MapInfo(true)),
         // Retail greys Launch Game until a computer opponent is in and (open maps) a fleet is assembled.
         (Screen::Lobby, "Open Next Screen Button") => {
             if sk.launch_error().is_some() {
@@ -259,6 +300,7 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
             }
         }
         (Screen::Lobby, "Open Map Description Dialog Button") => Run(Action::MapInfo(true)),
+        (Screen::Lobby, "Open Previous Screen Button") if cx.net_lobby => Run(Action::LeaveNetwork),
         (Screen::Lobby, "Open Previous Screen Button") => Run(Action::Goto(Screen::CreateSkirmish)),
         (Screen::Lobby, "Open Ship Selection Screen") if sk.open() => Run(Action::Goto(Screen::Fleet)),
         (Screen::Fleet, "Open Ship Selection Screen") => CurrentTab,
@@ -383,6 +425,8 @@ pub fn plugin(app: &mut App) {
         view_slot: false,
         fleet_pick: 0,
         slot_scroll: 0,
+        seat_names: vec![],
+        seat: None,
         map_scroll: 0,
         scroll: 0,
         arms_open: false,
@@ -404,14 +448,16 @@ pub fn plugin(app: &mut App) {
         .insert_resource(ModList::load())
         .insert_resource(MissionList::load())
         .init_resource::<BakeJob>()
-        .add_systems(Update, (apply_settings, poll_bake))
+        .init_resource::<KindCheck>()
+        .add_systems(OnEnter(Screen::Mods), start_kind_check)
+        .add_systems(Update, (apply_settings, poll_bake, poll_kind_check))
         .add_systems(Last, stop_bake_on_exit)
         .configure_sets(Update, BuildMenu.after(capture_key).before(RunButtons).run_if(menu_active))
         .add_systems(
             Update,
             (
                 capture_key,
-                slider_drag.run_if(in_state(Screen::CreateSkirmish)),
+                slider_drag.run_if(|s: Res<State<Screen>>| matches!(s.get(), Screen::CreateSkirmish | Screen::CreateNetwork)),
                 scroll_drag,
                 dropdown_release,
                 buttons.in_set(RunButtons).run_if(menu_active),
@@ -425,7 +471,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
         .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions).before(BuildMenu).run_if(menu_active))
         .add_systems(Update, scroll_skirmish.after(RunButtons).run_if(menu_active))
-        .add_plugins(script_hooks::plugin);
+        .add_plugins((script_hooks::plugin, net_menu::plugin));
 }
 
 #[derive(Component)]
@@ -487,6 +533,12 @@ pub struct MenuModel<'w> {
     pub stats: Res<'w, crate::stats::GameStats>,
     pub outcome: Res<'w, crate::scenario::Outcome>,
     pub end_message: Res<'w, crate::scenario::EndMessage>,
+    pub net: Res<'w, NetMenu>,
+    pub notice: Res<'w, crate::commands::net::Notice>,
+    pub net_lobby: Option<Res<'w, crate::commands::net::lobby::NetLobby>>,
+    /// A network lobby's rules and what its screens show beyond the rows.
+    pub seats: Option<Res<'w, NetSeats>>,
+    pub lobby: Option<Res<'w, LobbyView>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -495,12 +547,25 @@ pub struct ListEntry(pub bool);
 /// Retail pull-downs stay open while the button is held: press the cell, drag to an entry, release to pick it. The lobby's current
 /// value (a plain click) does not pick on release, so that click keeps the list open.
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn dropdown_release(mouse: Res<ButtonInput<MouseButton>>, entries: Query<(&Action, &Interaction, &ListEntry)>, mut sk: ResMut<Skirmish>, lib: Res<Library>) {
+fn dropdown_release(
+    mouse: Res<ButtonInput<MouseButton>>,
+    entries: Query<(&Action, &Interaction, &ListEntry)>,
+    mut sk: ResMut<Skirmish>,
+    lib: Res<Library>,
+    net: Option<Res<NetSeats>>,
+    mut net_actions: MessageWriter<net_menu::NetAction>,
+) {
     if !mouse.just_released(MouseButton::Left) {
         return;
     }
-    if let Some((action, ..)) = entries.iter().find(|(_, i, e)| e.0 && crate::pointer::over(i)) {
-        apply(&mut sk, &lib, action);
+    let Some((action, ..)) = entries.iter().find(|(_, i, e)| e.0 && crate::pointer::over(i)) else { return };
+    // A network lobby: the same rules as a click (`buttons`).
+    if net.as_ref().is_some_and(|n| !n.allows(&sk, action)) {
+        return;
+    }
+    apply(&mut sk, &lib, action);
+    if let Action::Choose(Cell::Player(i), Choice::Kick) = action {
+        net_actions.write(net_menu::NetAction::Kick(*i));
     }
 }
 
@@ -616,6 +681,10 @@ impl MenuModel<'_> {
             || self.mods.is_changed()
             || self.missions.is_changed()
             || self.stats.is_changed()
+            || self.net.is_changed()
+            || self.notice.is_changed()
+            || self.seats.as_ref().is_some_and(|r| r.is_changed())
+            || self.lobby.as_ref().is_some_and(|r| r.is_changed())
     }
     pub fn key(&self, window: &Window) -> MenuKey {
         let (sk, ui, cui) = (&self.sk, &self.saves, &self.ctrl);
@@ -644,7 +713,8 @@ impl MenuModel<'_> {
                 sk.flag_picker,
                 sk.map_scroll,
                 sk.slot_scroll
-            ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() },
+            ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
+                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref()),
         )
     }
 }
@@ -657,7 +727,8 @@ fn launch(sk: &mut Skirmish, next: &mut NextState<Screen>) {
     }
 }
 
-fn start_battle(sk: &mut Skirmish, next: &mut NextState<Screen>) {
+/// The lobby's battle loads (Launch, or a network lobby's launch on every machine, `commands::net::lobby`).
+pub fn start_battle(sk: &mut Skirmish, next: &mut NextState<Screen>) {
     sk.map = sk.maps.get(sk.selected).map(|m| m.0.clone());
     next.set(Screen::Battle);
 }
@@ -674,6 +745,10 @@ fn lobby_scenario(
 ) {
     let Some(scenario) = scenario.filter(|_| !*done) else { return };
     *done = true;
+    if crate::cli::has("--host") {
+        // A network lobby's host: its lobby is filled in from the setup and launches when every player is ready (`commands::net::lobby`).
+        return;
+    }
     if let Err(err) = scenario.apply(&mut sk, &lib) {
         error!("{err}");
         exit.write(crate::exit::app_exit(2));
@@ -807,7 +882,7 @@ pub fn capture_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut cui: ResMut<CtrlU
 /// The lobby / fleet-screen choices (everything that only edits the `Skirmish`).
 /// Auto Assign for the human fleet (see `auto_build`).
 pub fn auto_assign(sk: &mut Skirmish, lib: &Library) {
-    let Some(i) = sk.slots.iter().position(|s| s.kind == Kind::Human) else { return };
+    let Some(i) = sk.me() else { return };
     let mut slot = sk.slots[i].clone();
     let race = slot.race;
     auto_build(&mut slot, sk.victory_limit, sk.fleet_size, lib, 0, false, race);
@@ -860,7 +935,7 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::FlagPicker(open) => sk.flag_picker = *open,
         Action::PickFlag(n) => {
             let n = (*n).min(9);
-            if let Some(i) = sk.slots.iter().position(|s| s.kind == Kind::Human)
+            if let Some(i) = sk.me()
                 && !sk.flag_taken(i, sk.slots[i].race, n)
             {
                 sk.slots[i].flag = n;
@@ -893,7 +968,7 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
             sk.name_open = false;
             let (limit, pick, left) = (sk.fleet_size, sk.ship_pick, sk.points_left(lib));
             let mut error = None;
-            if let Some(h) = sk.slots.iter_mut().find(|s| s.kind == Kind::Human).filter(|h| h.fleet.len() < limit)
+            if let Some(h) = sk.human_mut().filter(|h| h.fleet.len() < limit)
                 && let Some(&ci) = offered(lib, h.race).get(pick)
             {
                 if i64::from(lib.classes[ci].points) <= left {
@@ -913,10 +988,10 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::DropShip => {
             sk.name_open = false;
             let pick = sk.fleet_pick;
-            if let Some(h) = sk.slots.iter_mut().find(|s| s.kind == Kind::Human).filter(|h| pick < h.fleet.len()) {
-                h.remove_ship(pick);
+            if let Some(i) = sk.me().filter(|&i| pick < sk.slots[i].fleet.len()) {
+                sk.slots[i].remove_ship(pick);
                 sk.fleet_pick = pick.saturating_sub(1);
-                sk.view_slot = !h.fleet.is_empty();
+                sk.view_slot = !sk.slots[i].fleet.is_empty();
             }
         }
         _ => {}
@@ -961,9 +1036,15 @@ fn buttons(
     ),
     time: Res<Time<Real>>,
     mut clicks: Local<ClickClock>,
+    net: Option<Res<NetSeats>>,
+    (mut games, mut net_menu, mut net_actions, mut notice): (ResMut<net_menu::Games>, ResMut<NetMenu>, MessageWriter<net_menu::NetAction>, ResMut<crate::commands::net::Notice>),
 ) {
     for (i, action) in &q {
         if !crate::pointer::down(i) {
+            continue;
+        }
+        // A network lobby: what this machine may not change, it cannot press (`NetSeats::allows`).
+        if net.as_ref().is_some_and(|n| !n.allows(&sk, action)) {
             continue;
         }
         let profile = matches!(action, Action::OpenProfile(..) | Action::PickProfile(_) | Action::DoProfile | Action::CloseProfile);
@@ -1026,6 +1107,38 @@ fn buttons(
                 }
             }
             Action::Launch => launch(&mut sk, &mut next),
+            Action::PickGame(id) => {
+                games.pick(*id);
+                net_menu.field = None;
+                // The picked game's details show, not why the last game ended.
+                notice.0 = None;
+                // Double-click a game: join it (`run_actions` ignores it while a join is on its way).
+                if clicks.double(3, *id as usize, time.elapsed_secs_f64()) && net_menu.rows.iter().any(|r| r.id == *id && !r.greyed()) {
+                    net_actions.write(net_menu::NetAction::Join(*id));
+                }
+            }
+            Action::JoinGame => {
+                if let Some(n) = net_menu.joinable() {
+                    net_actions.write(net_menu::NetAction::Join(n));
+                }
+            }
+            Action::RefreshGames => {
+                notice.0 = None;
+                games.refresh();
+            }
+            Action::Focus(f) => net_menu.field = *f,
+            Action::HostGame => {
+                net_actions.write(net_menu::NetAction::Host);
+            }
+            Action::LeaveNetwork => {
+                net_actions.write(net_menu::NetAction::Leave);
+            }
+            Action::Ready => {
+                net_actions.write(net_menu::NetAction::Ready);
+            }
+            Action::Choose(Cell::Player(i), Choice::Kick) => {
+                net_actions.write(net_menu::NetAction::Kick(*i));
+            }
             _ => {}
         }
     }

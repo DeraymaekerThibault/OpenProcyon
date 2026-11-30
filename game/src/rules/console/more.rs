@@ -233,7 +233,7 @@ impl Script {
                         }
                     }
                     let name = |e: Entity| w.iter().find(|x| x.e == e).map_or("?".to_string(), |x| x.name.to_string());
-                    for (tower, towed) in self.tows.iter().filter(|t| t.0 == u.e || t.1 == u.e) {
+                    for (tower, towed) in self.tows.0.iter().filter(|t| t.0 == u.e || t.1 == u.e) {
                         o.lines.push(if *tower == u.e { format!("  towing {}", name(*towed)) } else { format!("  towed by {}", name(*tower)) });
                     }
                 }

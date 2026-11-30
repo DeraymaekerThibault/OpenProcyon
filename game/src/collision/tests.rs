@@ -380,11 +380,11 @@ fn a_tow_moves_the_pair_back_together_by_a_quarter_and_three_quarters() {
     let mut app = App::new();
     let a = app.world_mut().spawn((hull.clone(), health(), Transform::default(), Drift::default())).id();
     let b = app.world_mut().spawn((crate::Ship { order: EngineOrder::Stop, ..hull }, health(), Transform::from_xyz(0.0, 0.0, 40.0), Drift::default())).id();
-    let mut mission = crate::campaign::load();
-    mission.script.set_tow(a, b, true);
+    let mut tows = crate::docking::Tows::default();
+    tows.set(a, b, true);
     let mut time = Time::<()>::default();
     time.advance_by(std::time::Duration::from_secs_f32(0.033));
-    app.insert_resource(time).insert_resource(lib).insert_resource(mission).add_systems(Update, sail);
+    app.insert_resource(time).insert_resource(lib).insert_resource(tows).add_systems(Update, sail);
     for _ in 0..600 {
         app.update();
     }
@@ -398,7 +398,7 @@ fn a_tow_moves_the_pair_back_together_by_a_quarter_and_three_quarters() {
     assert!((at(&app, a) - at(&app, b)).with_y(0.0).length() < 40.0 + 1.0, "the rope holds: {}", (at(&app, a) - at(&app, b)).length());
     assert!(at(&app, b).z < 40.0 - 20.0, "the towee follows: {}", at(&app, b).z);
     let before = at(&app, b);
-    app.world_mut().resource_mut::<crate::campaign::Mission>().script.break_tows(a);
+    app.world_mut().resource_mut::<crate::docking::Tows>().break_tower(a);
     app.world_mut().get_mut::<Transform>(a).unwrap().translation.x += 500.0;
     app.update();
     assert!(at(&app, b).distance(before) < 1.0);

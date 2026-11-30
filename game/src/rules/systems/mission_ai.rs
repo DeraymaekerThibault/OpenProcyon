@@ -24,10 +24,12 @@ pub(super) fn mission_ai(
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,
     held: Query<(), With<crate::ship::HoldPosition>>,
     (spawn_order, table, captains): (Query<&crate::scenario::SpawnIndex>, crate::alliance::Hostility, Query<&crate::ship::TargetSlot>),
+    tows: Option<Res<crate::docking::Tows>>,
 ) {
     let key = |e: Entity| crate::scenario::SpawnIndex::of(&spawn_order, e);
     let Some(mission) = mission else { return };
     let sc = &mission.script;
+    let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
     // Targets for orders and hostility: ships, then rocks (rocks only answer attack orders, never hostility); tagged with TWT groups.
     let unit = |e, id, name: &str, owner: &str, pos, alive| Unit { name: name.into(), owner: owner.into(), alive, visible: alive, ..Unit::new(e, id, pos) };
     // Lifeboats (mission 4's pre-placed ones) are never an enemy or a target, whoever owns them.
@@ -71,7 +73,7 @@ pub(super) fn mission_ai(
             ms.ordered = None;
             continue;
         }
-        if sc.tows().iter().any(|link| link.1 == e) {
+        if tows.iter().any(|link| link.1 == e) {
             // PROVISIONAL: the original's towee after release is not traced; it resumes its course (mission 10's convoy leader).
             if ms.towed_course.is_none() && ship.order == EngineOrder::Full && !ship.waypoints.is_empty() {
                 ms.towed_course = Some(std::mem::take(&mut ship.waypoints));
@@ -113,7 +115,7 @@ pub(super) fn mission_ai(
             ship.waypoints = p;
             ship.order = EngineOrder::Full;
         }
-        let partner = |x: Entity| sc.tows().iter().any(|t| (t.0 == e && t.1 == x) || (t.1 == e && t.0 == x));
+        let partner = |x: Entity| tows.iter().any(|t| (t.0 == e && t.1 == x) || (t.1 == e && t.0 == x));
         let near = |pool: &[Unit], pred: &dyn Fn(&Unit) -> bool| {
             pool.iter().filter(|s| s.e != e && s.alive && pred(s) && !partner(s.e)).nearest_to(tf.translation, |a| a.pos).map(|s| s.e)
         };

@@ -620,7 +620,7 @@ pub fn overlay_report(base: &Path, mods: &[PathBuf], own: Option<PathBuf>) -> (P
         assert!(disposable(dir), "PROCYON_OVERLAY {} holds files that are not an overlay; refusing to delete it", dir.display());
     }
     let root = own.clone().unwrap_or_else(|| base.join("../local/overlay"));
-    let report = build_overlay(base, mods, &root, own.is_some());
+    let report = build_overlay(base, mods, &root, own.is_some(), &|_| true);
     (root, report)
 }
 
@@ -634,11 +634,21 @@ pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModRepo
     if !disposable(out) {
         return Err(format!("{} holds files that are not an overlay; refusing to delete it", out.display()));
     }
-    Ok(build_overlay(base, mods, out, true))
+    Ok(build_overlay(base, mods, out, true, &|_| true))
 }
 
-/// The shared core: replaces `root` with base links plus the mods' files. `marked` writes the overlay mark (a folder the caller chose).
-fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool) -> ModReport {
+/// `overlay_into` of only the files `keep` takes (paths relative to the base or the mod): a partial tree, quick to build, for a
+/// tool that reads a few folders of it (the Mods screen's gameplay check reads what the simulation reads, `net::digest::sim_path`).
+pub fn overlay_some_into(base: &Path, mods: &[PathBuf], out: &Path, keep: &dyn Fn(&Path) -> bool) -> Result<ModReport, String> {
+    if !disposable(out) {
+        return Err(format!("{} holds files that are not an overlay; refusing to delete it", out.display()));
+    }
+    Ok(build_overlay(base, mods, out, true, keep))
+}
+
+/// The shared core: replaces `root` with base links plus the mods' files, those `keep` takes. `marked` writes the overlay mark (a
+/// folder the caller chose).
+fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep: &dyn Fn(&Path) -> bool) -> ModReport {
     let _one_at_a_time = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut report = ModReport::default();
     if let (Ok(old), Ok(mut all)) = (std::fs::canonicalize(root), ORIGINS.lock()) {
@@ -651,6 +661,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool) -> Mo
     }
     let mut files = vec![];
     walk(base, Path::new(""), &mut files);
+    files.retain(|rel| keep(rel));
     for rel in &files {
         let to = root.join(rel);
         std::fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -665,6 +676,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool) -> Mo
         let mut entry = ModEntry { name: modname.clone(), dir: m.clone(), ..Default::default() };
         let mut mf = vec![];
         walk(m, Path::new(""), &mut mf);
+        mf.retain(|rel| keep(rel) || rel == Path::new("mod.json"));
         // A JSON file that does not parse is skipped with one error line naming file and mod (the base file stays); the
         // rest of the mod still loads. Parsed once here: extends detection and the merge below reuse it.
         let mut docs: HashMap<PathBuf, Value> = HashMap::new();

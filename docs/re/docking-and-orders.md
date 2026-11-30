@@ -206,11 +206,14 @@ half damaged, next to RLS Bounty; `dock` sends the order like the D key, `dock-c
 menu with synthetic mouse input): order accepted, approach ends on a dock point, Docked, repair to full, "Jim Has Docked With Tender" →
 M01AMELIA12 → Objective 6 and the small ships leave for the asteroids, the player is released. On Wayland the synthetic cursor warp logs a
 harmless winit error (the in-app cursor position is still set).
-Tow (added): the Friendly menu's Tow start / stop (the tow / break-tow modes of the dock order) makes the player's ship steer for the towee and
-registers the rules' tow link inside 50 units of surface distance; Tow stop breaks the links of the player's ship. Approach aligns the
+Tow (added): the Friendly menu's Tow start / stop (the tow / break-tow modes of the dock order) makes the selected ship steer for the towee and
+registers the tow link inside 50 units of surface distance; Tow stop breaks the links of the selected ship. Tow works in every battle,
+skirmish included, needs no weapon, and is greyed while the selected ship is held in a grapple (hook bitten) or a boarding fight, either
+end (#774; read from the original's menu, PROVISIONAL until checked in a running game). A tow ends when either ship sinks. Approach aligns the
 tower stern node with the cargo bow node. `collision.rs` replaces rigid following with a mass/torque-aware slack cable between those
 points, preserving independent hull motion. PROVISIONAL: registration-distance cable length and inelastic tension instead of the
-retail springs; every friendly ship counts as towable (the towable flag is not modelled); campaign-only links live in the rules' `Script`.
+retail springs; a ship no `Set Towable` rule touches is towable (the owner's recollection of the original, not read from its data: PROVISIONAL). The links are one list for the
+battle (`docking::Tows`), which the rules borrow while they run.
 Docking status: the primary ship's looping `ShipStatus_Icon_Docking_Frame0..5` sits on its bottom-bar portrait, using
 `PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT`. Placement follows a retail playtest observation;
 8 fps remains PROVISIONAL and the `_Start` / `_Stop` icons are unused. It shows while waiting, approaching and docked, inherits

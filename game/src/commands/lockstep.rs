@@ -68,6 +68,11 @@ pub trait Peer: Send + Sync + 'static {
     fn exchanges_hashes(&self) -> bool {
         false
     }
+    /// Before the start: each seated player's name and whether that machine's battle has loaded (Waiting For Players); none when
+    /// the peer does not know.
+    fn waiting(&self) -> Option<Vec<(String, bool)>> {
+        None
+    }
 }
 
 /// Why a lock-step match stopped on this machine.
@@ -132,6 +137,10 @@ impl Turns {
     /// Turns from a network peer: the remote players are every other human of the battle (`Players`), known once it has loaded.
     pub fn network(peer: impl Peer) -> Self {
         Turns { learn: true, ..Self::new(peer, []) }
+    }
+    /// Until tick 0 may run: who plays and whether each machine has loaded (`Peer::waiting`).
+    pub fn waiting(&self) -> Option<Vec<(String, bool)>> {
+        if self.started { None } else { self.peer.waiting() }
     }
     /// Whether the turns carry state hashes to compare (`Peer::exchanges_hashes`).
     pub fn exchanges_hashes(&self) -> bool {

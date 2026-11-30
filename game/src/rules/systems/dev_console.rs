@@ -66,6 +66,8 @@ fn keys(
     binds: Option<Res<crate::bindings::Bindings>>,
     mut wheel: ResMut<bevy::input::mouse::AccumulatedMouseScroll>,
     mut ctrl: Local<bool>,
+    mut shift: Local<bool>,
+    mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
 ) {
     if !console.available() {
         return;
@@ -75,6 +77,9 @@ fn keys(
     for k in input.read() {
         if matches!(k.key_code, KeyCode::ControlLeft | KeyCode::ControlRight) {
             *ctrl = k.state.is_pressed();
+        }
+        if matches!(k.key_code, KeyCode::ShiftLeft | KeyCode::ShiftRight) {
+            *shift = k.state.is_pressed();
         }
         if !k.state.is_pressed() {
             continue;
@@ -93,6 +98,14 @@ fn keys(
         if toggle {
             close(&mut console, &mut vtime);
             break;
+        }
+        // Ctrl+V or Shift+Insert pastes the system clipboard into the line (#694).
+        let paste = (*ctrl && k.key_code == KeyCode::KeyV) || (*shift && k.key_code == KeyCode::Insert);
+        if paste {
+            if let Some(Ok(text)) = clipboard.as_mut().and_then(|c| c.fetch_text().poll_result()) {
+                console.paste(&text);
+            }
+            continue;
         }
         match console.key_with(&k.logical_key, *ctrl) {
             Edit::Submit(line) => console.pending.push(line),
@@ -177,9 +190,12 @@ pub(super) fn run(
     } else {
         (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE, String::new())
     };
-    // The console's alliance commands edit the battle's table, as the rules' 'Set alliance' does.
+    // The console's alliance commands edit the battle's table, as the rules' 'Set alliance' does; its tow commands, the battle's tows.
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
     let lines = std::mem::take(&mut console.pending);
     // `Extra` holds the read side of `Cheats` (the points gate in `update`), so changes go through the command queue.
@@ -260,6 +276,9 @@ pub(super) fn run(
     }
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
 }
 

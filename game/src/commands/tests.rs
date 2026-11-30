@@ -298,6 +298,11 @@ fn dock_tow_board_and_grapple_orders_send_what_the_menu_sent() {
     send(&mut app, Kind::DropGrapple { ship: me });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::boarding::GrappleOrder>(me).is_none());
+    // A new waypoint ends a grapple still on its way, as it ends a dock (#693).
+    app.world_mut().entity_mut(me).insert(crate::boarding::GrappleOrder(enemy));
+    send(&mut app, Kind::Move { ship: me, to: Vec3::new(50.0, 0.0, 50.0), append: false });
+    frame(&mut app, 40);
+    assert!(app.world().get::<crate::boarding::GrappleOrder>(me).is_none(), "a move cancels the grapple order");
 }
 
 /// Panic fire and indirect shots act on the command ship's own gunnery state only.

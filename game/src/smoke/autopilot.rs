@@ -56,6 +56,7 @@ pub fn drive(
     mut ships: Query<RuleShip>,
     mut command: Query<(&mut crate::ship::TargetSlot, &mut crate::combat::ManualFire), With<crate::PlayerShip>>,
     rocks: Rocks,
+    (alliances, tows): (Option<ResMut<crate::alliance::Alliances>>, Option<ResMut<crate::docking::Tows>>),
     mut extra: Extra,
 ) {
     let Some(mut mission) = mission else { return };
@@ -64,13 +65,35 @@ pub fn drive(
     if cfg.script != Some(super::Script::Mission) || mission.opening.is_some() {
         return;
     }
+    // The script holds the battle's alliance table only while the rule update runs: borrow it for this frame too, or every
+    // `Script::hostile` reads an empty table (the bot chased mission 2's allied Lyoness instead of sailing for the objective).
+    // The same for the tow links (`Script::tows`, the kidnapper and tow tasks).
+    let (Some(mut alliances), Some(mut tows)) = (alliances, tows) else { return };
+    mission.script.lend(&mut alliances);
+    mission.script.lend_tows(&mut tows);
+    drive_lent(&lib, mission, &snapshot, &mut commands, &mut ships, &mut command, &rocks, &mut extra);
+    mission.script.lend(&mut alliances);
+    mission.script.lend_tows(&mut tows);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drive_lent(
+    lib: &Library,
+    mission: &mut Mission,
+    snapshot: &RuleWorld,
+    commands: &mut Commands,
+    ships: &mut Query<RuleShip>,
+    command: &mut Query<(&mut crate::ship::TargetSlot, &mut crate::combat::ManualFire), With<crate::PlayerShip>>,
+    rocks: &Rocks,
+    extra: &mut Extra,
+) {
     let world = snapshot.0.as_slice();
     let loaded = command.single().ok().map_or_else(Target::default, |(slot, fire)| {
         let o = slot.ordered();
         Target(o.map(|o| o.0), o.and_then(|o| o.1), Shot { shot: fire.shot })
     });
     let mut manual = loaded.clone();
-    let (commands, ships, target, rocks, lib, extra) = (&mut commands, &mut ships, &mut manual, &rocks, &*lib, &mut extra);
+    let target = &mut manual;
     mission.script.crew_screen = false; // keep the default crew and arms (missions 3+ open the screen after their first NIS)
     // PROCYON_AUTOINVULN also keeps the player's fleet from being boarded: a pirate captured mission 4's flagship while the
     // invulnerable bot fought it, leaving the run on a stranded stand-in ship.
@@ -317,6 +340,9 @@ pub(super) struct State {
     stuck: Option<Stuck>,
     /// (last call, since when, the damage then) for the tower hold.
     tower_stall: Option<(f32, f32, f32)>,
+    /// The ship being fought and its stall cell (as `tower_stall`), and a ship given up on until a game time (`FIGHT_GIVE_UP_SECS`).
+    fight_stall: Option<(Entity, Option<(f32, f32, f32)>)>,
+    given_up: Option<(Entity, f32)>,
     /// The game minute last logged.
     minute: u32,
     /// What the bot did last frame (`autopilot` logs a change).
@@ -466,23 +492,36 @@ const DETOUR_SECS: f32 = 30.0;
 
 /// PROVISIONAL bot tuning: a tower hold whose target's damage has not changed for HOLD_STALL_SECS moves TOWER_ROUND radians round it.
 const HOLD_STALL_SECS: f32 = 30.0;
+/// PROVISIONAL bot tuning: a fight that lands no damage for FIGHT_STALL_SECS (an invulnerable or unreachable ship) is left for
+/// FIGHT_GIVE_UP_SECS so the bot gets on with the objectives instead of circling that ship for the rest of the run.
+const FIGHT_STALL_SECS: f32 = 90.0;
+const FIGHT_GIVE_UP_SECS: f32 = 120.0;
 /// A tower hold or firing spot this close counts as reached: stop and turn a gun on (PROVISIONAL).
 const SPOT_REACHED: f32 = 20.0;
 const TOWER_ROUND: f32 = 1.0;
 
-/// True once a hold has gone HOLD_STALL_SECS without the target's damage changing; a gap in the calls (the hold was left) starts over.
-fn hold_stalled(time: f32, damage: f32, cell: &mut Option<(f32, f32, f32)>) -> bool {
+/// True once a hold has gone `secs` without the target's damage changing; a gap in the calls (the hold was left) starts over.
+fn hold_stalled(time: f32, damage: f32, secs: f32, cell: &mut Option<(f32, f32, f32)>) -> bool {
     let lock = cell;
     let (last, since, then) = lock.get_or_insert((time, time, damage));
     if time < *last || time - *last > 2.0 || (damage - *then).abs() > 1e-4 {
         (*since, *then) = (time, damage);
     }
     *last = time;
-    if time - *since >= HOLD_STALL_SECS {
+    if time - *since >= secs {
         *since = time;
         return true;
     }
     false
+}
+
+/// True once the fight with `foe` has gone FIGHT_STALL_SECS without its damage changing; a new foe or a gap in the calls starts over.
+fn fight_stalled(time: f32, foe: Entity, damage: f32, cell: &mut Option<(Entity, Option<(f32, f32, f32)>)>) -> bool {
+    let (e, stall) = cell.get_or_insert((foe, None));
+    if *e != foe {
+        (*e, *stall) = (foe, None);
+    }
+    hold_stalled(time, damage, FIGHT_STALL_SECS, stall)
 }
 
 /// Sends the bot to `d` for DETOUR_SECS, whatever its goal.
@@ -640,8 +679,9 @@ fn autopilot(
         return;
     }
     let Some(p) = w.iter().find(|u| u.primary && u.alive) else { return };
+    let skipped = st.given_up.filter(|(_, until)| sc.time < *until).map(|(e, _)| e);
     // Ships only: whales count as hostile until the reprimand rule (PROVISIONAL default), and chasing them stalled the run after Objective 3.
-    let foe = w.iter().filter(|u| u.alive && u.visible && sc.hostile(&u.owner, &p.owner) && ships.contains(u.e)).nearest_to(p.pos, |a| a.pos);
+    let foe = w.iter().filter(|u| u.alive && u.visible && sc.hostile(&u.owner, &p.owner) && ships.contains(u.e) && Some(u.e) != skipped).nearest_to(p.pos, |a| a.pos);
     // An enemy towing a friendly ship away (mission 10's Plunder takes the convoy's lead ship) comes first, wherever it is: the convoy
     // waits until the tow breaks. Only once it is visible: mission 1's hidden Pirate Schooner tows the tender in distress from the start,
     // and chasing it then pulls the player away from the fleet before the opening is over.
@@ -746,6 +786,10 @@ fn autopilot(
     } else if let Some(foe) = kidnapper.filter(|_| !flee).or(foe.filter(|f| f.pos.distance(p.pos) < 700.0)) {
         intent = "fight a ship";
         target.0 = Some(foe.e);
+        if fight_stalled(sc.time, foe.e, foe.damage, &mut st.fight_stall) {
+            info!("autopilot fight with {} stalled; back to the objectives for {FIGHT_GIVE_UP_SECS:.0} s", foe.name);
+            st.given_up = Some((foe.e, sc.time + FIGHT_GIVE_UP_SECS));
+        }
         // A ship moored behind an island (mission 6's pirates round the stockade) is not shot through it: sail round to a spot that
         // sees it once close; farther out, straight at it.
         let hidden = foe.pos.distance(p.pos) < FOE_SIGHT_RANGE && !sight.clear(p.pos + Vec3::Y * GUN_HEIGHT, foe.pos + Vec3::Y * GUN_HEIGHT);
@@ -788,7 +832,7 @@ fn autopilot(
             face = Some(tower_face(crate::geom::heading_of(at - p.pos), &sight.guns));
             // A hold that lands no hit (hull pinned on the island with the tower out of the gun's reach) moves round the tower.
             let damage = w.iter().find(|u| u.e == e).map_or(0.0, |u| u.damage);
-            if hold_stalled(sc.time, damage, &mut st.tower_stall) {
+            if hold_stalled(sc.time, damage, HOLD_STALL_SECS, &mut st.tower_stall) {
                 let round = Quat::from_rotation_y(TOWER_ROUND) * off.normalize_or(Vec3::X);
                 start_detour(sc.time, at + round * TOWER_HOLD * 1.3, &mut st.stuck);
             }

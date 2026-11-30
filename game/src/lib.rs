@@ -128,10 +128,6 @@ fn is_scripted(args: &[String]) -> bool {
 /// Runs the game with one presentation (a view plugin such as the binary's `classic::plugin`); without imported assets it opens
 /// the first-run import screen instead (`setup.rs`, drawn by `setup_view`), which starts the game again once the import is done.
 pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
-    // A machine joining a match without `--lobby` asks the host for the setup and seed before anything reads the arguments.
-    if let Some(with_setup) = commands::net::fetch_setup(&std::env::args().collect::<Vec<_>>()) {
-        cli::set_args(with_setup);
-    }
     let args = cli::args();
     // Mission authoring (docs/modding.md): the rule schema needs no assets.
     if let Some(code) = rules::cli::dump_schema(args) {
@@ -267,6 +263,16 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("display") => menu::Screen::Display,
             Some("tutorial") => menu::Screen::Tutorial,
             Some("missions") => menu::Screen::Missions,
+            Some("games") => menu::Screen::GameList,
+            Some("create-network") => menu::Screen::CreateNetwork,
+            // A network lobby's host (`commands::net::lobby`): Create Network Game picks the map, unless --map did.
+            _ if arg("--host").is_some() => {
+                if arg("--map").is_some() {
+                    menu::Screen::Lobby
+                } else {
+                    menu::Screen::CreateNetwork
+                }
+            }
             _ if args.iter().any(|a| a == "--menu") || (shot.is_none() && arg("--map").is_none() && arg("--mission").is_none()) => menu::Screen::Main,
             _ => menu::Screen::Battle,
         })

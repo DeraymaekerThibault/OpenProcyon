@@ -320,7 +320,9 @@ pub fn input(
     if !briefing::active(mission.as_deref()) && !rules::locked(mission.as_deref()) {
         let c = Controlled { actor, direct };
         // The focus's bounding radius sets the retail zoom limits (collision sphere for the mesh bounds, PROVISIONAL; others 0).
-        let radius = orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok()).map_or(0.0, |(_, s, ..)| lib.classes[s.class].sphere.1);
+        // Scenery (an island) uses its sight sphere so the camera does not start inside it.
+        let radius =
+            orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok().map(|(_, s, ..)| lib.classes[s.class].sphere.1).or_else(|| sensors.sphere(e).map(|s| s.1))).unwrap_or(0.0);
         camera_input(&mouse, &keys, &pointer, &mut orbit, time.delta_secs(), radius);
         let pause = crate::gametime::pausable(players.as_deref()).then_some(&mut *vtime);
         keyboard_orders(&c, &keys, &mut pointer, pause, &mut armed, &mut orders);

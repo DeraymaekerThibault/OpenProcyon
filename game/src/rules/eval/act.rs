@@ -147,7 +147,7 @@ impl Script {
             T::BreakTow => {
                 let (ga, gb) = (s(a, "TowerGroupA"), s(a, "TowerGroupB"));
                 let (x, y) = (ids(w, ga), ids(w, gb));
-                self.tows.retain(|t| !((x.contains(&t.0) && y.contains(&t.1)) || (y.contains(&t.0) && x.contains(&t.1))));
+                self.tows.0.retain(|t| !((x.contains(&t.0) && y.contains(&t.1)) || (y.contains(&t.0) && x.contains(&t.1))));
                 self.tow_specs.retain(|p| !((p.0 == ga && p.1 == gb) || (p.0 == gb && p.1 == ga)));
             }
             T::NISStart => {

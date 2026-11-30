@@ -570,6 +570,21 @@
       },
       {
         "match": [
+          "metal",
+          "cannon hull",
+          "damage_engine",
+          "plating",
+          "chains",
+          "_rust"
+        ],
+        "metallic": 0.65,
+        "roughness": 0.45,
+        "bump": 0.32,
+        "cavity": 0.17,
+        "gloss": 0.35
+      },
+      {
+        "match": [
           "wood",
           "deck",
           "hull",
@@ -582,7 +597,6 @@
           "bow",
           "stern",
           "keel",
-          "cresentia",
           "porthole",
           "damage_"
         ],
@@ -645,7 +659,8 @@
           "path",
           "fields",
           "edge",
-          "trail"
+          "trail",
+          "cresentia"
         ],
         "roughness": 0.95,
         "bump": 0.77,
