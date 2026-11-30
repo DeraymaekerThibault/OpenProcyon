@@ -155,7 +155,7 @@ pub fn refresh_sensors(
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
         Option<&crate::cloak::Cloak>,
-        Has<crate::commands::Commander>,
+        Has<crate::PlayerShip>,
         Option<&ScanFactor>,
     )>,
     objects: Query<
