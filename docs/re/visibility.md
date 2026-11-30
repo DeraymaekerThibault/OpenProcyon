@@ -28,7 +28,7 @@ Retail ranges vary: the inspected ship catalogue includes 300, 400, 450, 500, 60
 
 Islands are treated separately by the UI list: they carry their own distance/occlusion rule rather than the ship sight test, and its constants are unknown.
 
-The remake therefore retains scenery as known UI objects with nebula gating, rather than applying an unverified ship-range disappearance rule. Dock/Focus actions still require the ship group's sight. Context selection and the context cursor also use the sight test.
+The remake therefore retains scenery as known UI objects with nebula gating, rather than applying an unverified ship-range disappearance rule. Dock/Focus actions still require the ship group's sight, except Focus on an uninhabited island (no guns, no docks), which follows the player's view like its hover cursor (PROVISIONAL). Context selection and the context cursor also use the sight test.
 
 ## 2. Occlusion: authored polygons, not island triangle raycasts
 
