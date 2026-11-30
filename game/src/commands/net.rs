@@ -277,7 +277,6 @@ impl NetPeer {
         self.admit();
     }
 
-    /// A machine joins the host's lobby with its lobby hello (`Hello::lobby`), on the connection it asked on.
     /// The host's lobby hello for its lobby's new map (`lobby::NetLobby`): what joining machines are compared with.
     pub fn set_hello(&mut self, hello: Hello) {
         if self.host {
@@ -285,6 +284,7 @@ impl NetPeer {
         }
     }
 
+    /// A machine joins the host's lobby with its lobby hello (`Hello::lobby`), on the connection it asked on.
     pub fn join_lobby(&mut self, hello: Hello) {
         self.joins_lobby = true;
         self.mine = Some(hello);
