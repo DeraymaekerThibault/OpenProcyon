@@ -3,8 +3,8 @@
 //! and each row's network part (`Seat`: the player's name, ready, which machine). It sends the whole lobby after every change; a
 //! joined machine sends only its own row's changes and its ready. There is no player chat (#750: only if players ask for it).
 //!
-//! Joining: the machine asks before its window opens (`net::fetch_setup`); a host in its lobby answers `lobby_open` with the map, so
-//! the machine digests that map's data, opens on the lobby screen and sends `join` with its hello on the same connection. The host
+//! Joining: the machine asks what the match is (`net::start_join`); a host in its lobby answers `lobby_open` with the map, so the
+//! machine digests that map's data, opens the lobby screen and sends `join` with its hello on the same connection. The host
 //! checks in the original's order, the first failure deciding: versions, the match has started, the lobby is full, the simulation
 //! data (`Refusal`). An accepted machine takes the first Open row, as a human who is not ready. A machine that leaves the lobby
 //! frees its row (a machine started with `--as-player N` asks for row N). The map is fixed for the lobby's life (the original picks
@@ -194,11 +194,51 @@ pub struct NetLobby {
     /// The host: its answers to the game list (`discovery`), its TCP port, the game's id, and its data for the lobby's map.
     advert: Option<(super::discovery::Advert, u16, u64)>,
     local: Option<(String, super::discovery::Local)>,
+    /// The host: the game's name (Create Network Game; none: `discovery::default_name`).
+    game: Option<String>,
+    /// Started from the command line (`--host`, `--join`): a refusal or the host leaving ends the program with an exit code (the
+    /// tests read it) instead of going back to the game list.
+    command_line: bool,
+    /// The lobby ended (a refusal, the host left): `sync` takes it away and opens the game list.
+    ended: bool,
 }
 
 impl NetLobby {
     pub fn new(peer: super::NetPeer, name: String, map: Option<String>) -> Self {
-        NetLobby { peer, name, map, last: None, joined: false, script: 0, autolaunch: false, assembled: false, readied: false, advert: None, local: None }
+        NetLobby {
+            peer,
+            name,
+            map,
+            last: None,
+            joined: false,
+            script: 0,
+            autolaunch: false,
+            assembled: false,
+            readied: false,
+            advert: None,
+            local: None,
+            game: None,
+            command_line: false,
+            ended: false,
+        }
+    }
+
+    /// The host's game is named `game` (none: the player's name's game).
+    pub fn named(mut self, game: Option<String>) -> Self {
+        self.game = game;
+        self
+    }
+
+    /// The lobby of `--host` or `--join` (exit codes instead of the game list).
+    pub fn from_command_line(mut self) -> Self {
+        self.command_line = true;
+        self
+    }
+
+    /// The host's lobby opens on map `map` (`--map`) instead of the one Create Network Game picked.
+    pub fn on_map(mut self, map: Option<String>) -> Self {
+        self.map = map;
+        self
     }
 
     /// The host answers the game list with its lobby (`discovery`); joining machines connect on TCP port `port`.
@@ -218,7 +258,7 @@ impl NetLobby {
         }
         let (Some((advert, port, id)), Some(lobby), Some((_, local))) = (&self.advert, self.peer.lobby(), &self.local) else { return };
         let host = lobby.row_of(HOST).map(|r| lobby.seats[r].name.clone()).unwrap_or_default();
-        let name = super::discovery::default_name(&host);
+        let name = self.game.clone().unwrap_or_else(|| super::discovery::default_name(&host));
         advert.set(Some(super::discovery::game_info(*id, &name, lobby, sk.historical, local, *port)));
     }
 
@@ -232,9 +272,42 @@ impl NetLobby {
 }
 
 /// Every frame of the lobby screen: opens or joins the lobby, takes in what came, and keeps the lobby screen (`menu::Skirmish`) and
-/// the network lobby alike. A refusal ends the program with code 2, the host leaving with code 4 (until the dialogs, phase 4 K).
+/// the network lobby alike. A refusal or the host leaving goes back to the game list with why (`net::Notice`; the dialogs are
+/// phase 4 K); from the command line it ends the program, a refusal with code 2, the host leaving with code 4.
 pub fn sync(world: &mut bevy::prelude::World) {
     world.resource_scope::<NetLobby, ()>(|world, mut net| net.sync(world));
+    if world.resource::<NetLobby>().ended {
+        leave(world);
+    }
+}
+
+/// This machine leaves its network lobby (the lobby's Abort or Quit, or the lobby ended): the connections close and the game list
+/// opens.
+pub fn leave(world: &mut bevy::prelude::World) {
+    world.remove_resource::<NetLobby>();
+    world.remove_resource::<crate::menu::NetSeats>();
+    forget_match();
+    world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>().set(crate::menu::Screen::GameList);
+}
+
+/// No network lobby or match any more: this process's battles play its own row and seed again (`commands::set_lobby_row`,
+/// `combat::set_match_seed`). Run on leaving a lobby and on the menus a finished match returns to.
+pub fn forget_match() {
+    crate::commands::clear_lobby_row();
+    crate::combat::clear_match_seed();
+}
+
+impl NetLobby {
+    /// The lobby ended for `why`: from the command line the program exits with `code`; else the game list shows why.
+    fn end(&mut self, world: &mut bevy::prelude::World, why: String, code: u8) {
+        bevy::log::error!("network: {why}");
+        if self.command_line {
+            world.write_message(crate::exit::app_exit(code));
+        } else {
+            world.resource_mut::<super::Notice>().0 = Some(why);
+            self.ended = true;
+        }
+    }
 }
 
 impl NetLobby {
@@ -276,13 +349,13 @@ impl NetLobby {
         }
         self.peer.update();
         if let Some((why, _)) = self.peer.refused() {
-            bevy::log::error!("{why}");
-            world.write_message(crate::exit::app_exit(2));
+            let why = why.to_string();
+            self.end(world, why, 2);
             return;
         }
         if let Some(why) = self.peer.left_why() {
-            bevy::log::error!("network: {why}");
-            world.write_message(crate::exit::app_exit(4));
+            let why = why.to_string();
+            self.end(world, why, 4);
             return;
         }
         if let Some((setup, seed)) = self.peer.launch_order().cloned() {

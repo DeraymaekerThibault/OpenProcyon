@@ -126,6 +126,13 @@ pub fn set_lobby_row(row: PlayerId) {
     }
 }
 
+/// This machine holds no network lobby row any more (it left the lobby, or the match ended).
+pub fn clear_lobby_row() {
+    if let Ok(mut r) = LOBBY_ROW.lock() {
+        *r = None;
+    }
+}
+
 /// The player this machine plays (0 without a table).
 pub fn local_player(world: &World) -> PlayerId {
     world.get_resource::<Players>().map_or_else(PlayerId::default, |p| p.local)

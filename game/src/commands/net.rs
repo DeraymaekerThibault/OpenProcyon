@@ -1,7 +1,8 @@
-//! The network peer of a lock-step match (#369 phase 4): `--host <port>` / `--join <addr:port>`. Every match starts in a network
-//! lobby (`lobby.rs`, #750 phase 2): `--host <port>` opens one (on the map `--map` or Create Skirmish picks, or filled in from
-//! `--lobby <setup>`, which then launches by itself, `battle_check net_match`); a joining machine asks before its window opens
-//! (`fetch_setup`), is told the lobby's map (`lobby_open`), opens on the lobby screen and joins on the same connection. The host's
+//! The network peer of a lock-step match (#369 phase 4). Every match starts in a network lobby (`lobby.rs`, #750 phase 2), opened
+//! from the menus (the game list and Create Network Game, `menu::net_menu`) or the command line: `--host <port>` opens one (on the
+//! map `--map` or Create Network Game picks, or filled in from `--lobby <setup>`, which then launches by itself,
+//! `battle_check net_match`), `--join <addr:port>` joins one. A joining machine reaches the host from a thread (`start_join`), asks
+//! what the match is, is told the lobby's map (`lobby_open`), opens the lobby screen and joins on the same connection. The host's
 //! Launch sends every seated machine the final setup and the seed (`setup`, `launch`); each machine loads that battle.
 //! A host's lobby also answers the game list's queries on the local network (`discovery.rs`, `--find-games`).
 //!
@@ -26,9 +27,9 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub mod digest;
@@ -49,6 +50,8 @@ pub const PROTOCOL: u32 = 7;
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
 const JOIN_FOR: Duration = Duration::from_secs(60);
+/// The TCP port a game hosted from the menus listens on (`--host <port>` picks another). PROVISIONAL: ours, not the original's.
+pub const DEFAULT_PORT: u16 = 7777;
 /// How long a joining machine waits for the host's answer to `ask`: the host answers once its lobby is open.
 const SETUP_FOR: Duration = Duration::from_secs(120);
 /// Most messages of one link that the game has not taken in yet (#369 section 7): the reader thread drops a link over it, so a flood
@@ -194,6 +197,8 @@ pub struct NetPeer {
     launched: bool,
     /// A joined machine: the host's Launch, for its lobby screen to load (`launch_order`).
     launch_order: Option<(crate::menu::SkirmishSetup, u64)>,
+    /// The host: tells its listening thread to stop (and free the port) once the peer is gone.
+    stop: Arc<AtomicBool>,
 }
 
 impl NetPeer {
@@ -224,6 +229,7 @@ impl NetPeer {
             requests: vec![],
             launched: false,
             launch_order: None,
+            stop: Arc::new(AtomicBool::new(false)),
         };
         (peer, tx)
     }
@@ -231,10 +237,20 @@ impl NetPeer {
     /// The host of a match, taking the machines that connect to `listener` (`--host <port>` listens on every interface).
     pub fn host(listener: TcpListener) -> Self {
         let (peer, tx) = Self::new(true);
+        let stop = peer.stop.clone();
+        // Polled, so the thread (and the port) ends with the peer: a game hosted again from the menus binds the port anew.
+        let _ = listener.set_nonblocking(true);
         std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if tx.send(Event::Connected(stream)).is_err() {
-                    return;
+            while !stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        if tx.send(Event::Connected(stream)).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
                 }
             }
         });
@@ -253,7 +269,7 @@ impl NetPeer {
         peer
     }
 
-    /// A machine joining the match on `stream`, the connection it asked the host for the setup on (`fetch_setup`).
+    /// A machine joining the match on `stream`, the connection it asked the host what the match is on (`start_join`).
     pub fn joined(stream: TcpStream) -> Self {
         let (peer, tx) = Self::new(false);
         let _ = tx.send(Event::Connected(stream));
@@ -730,6 +746,7 @@ fn machine_of(id: usize) -> u32 {
 /// The streams close with the peer (their reader threads hold clones, which would keep them open).
 impl Drop for NetPeer {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
         for l in &self.links {
             let _ = l.out.shutdown(Shutdown::Both);
         }
@@ -805,8 +822,20 @@ impl Peer for NetPeer {
     }
 }
 
-/// `--host <port>` / `--join <addr:port>`: the match's network peer. Refuses, before any window opens, a launch that cannot be a match.
+/// Why the last network game ended or could not start, for the game list to show (a refusal, a host that left, a port in use).
+/// Until the dialogs (#750 phase 4 K) it is a line on the game list.
+#[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub struct Notice(pub Option<String>);
+
+/// The command line's network flags and the network systems: `--find-games` lists games; `--host <port>` hosts (at once with `--map`
+/// or `--lobby`, else from Create Network Game on that port); `--join <addr:port>` joins. Refuses, before any window opens, a launch
+/// that cannot be a match.
 pub fn plugin(app: &mut App) {
+    app.init_resource::<Notice>()
+        .add_systems(Update, lobby::sync.run_if(resource_exists::<lobby::NetLobby>).run_if(in_state(crate::menu::Screen::Lobby)))
+        .add_systems(Update, poll_join.run_if(resource_exists::<Joining>))
+        // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
+        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
     let (host, join) = (crate::cli::value("--host"), crate::cli::value("--join"));
     if crate::cli::has("--find-games") {
         match discovery::FindGames::new() {
@@ -831,32 +860,94 @@ pub fn plugin(app: &mut App) {
         fail("--host and --join play a match; --replay plays a recording (a recorded match replays without the network)");
     }
     let name = crate::cli::value("--name").unwrap_or_default();
-    let peer = match (host, join) {
-        (Some(port), _) => {
-            let port: u16 = port.trim().parse().unwrap_or_else(|_| fail(&format!("--host {port}: not a port number")));
-            let listener = TcpListener::bind(("0.0.0.0", port)).unwrap_or_else(|e| fail(&format!("--host {port}: cannot listen on that port ({e})")));
-            info!("--host: listening on port {port}");
-            // The lobby's map: `--map`, Create Skirmish's Next, or `--lobby`'s setup (which also launches by itself, `lobby::NetLobby`).
-            let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, crate::cli::value("--map"));
-            // The game list's answers (`discovery`); without them the game is still joined by its address.
-            match discovery::Advert::start(discovery::PORT) {
-                Ok(advert) => lobby.advertised(advert, port),
-                Err(e) => {
-                    warn!("--host: the game will not show in game lists: UDP port {} is taken ({e}); join it by its address", discovery::PORT);
-                    lobby
-                }
-            }
+    if let Some(port) = host {
+        let port: u16 = port.trim().parse().unwrap_or_else(|_| fail(&format!("--host {port}: not a port number")));
+        if crate::cli::value("--map").is_none() && !crate::cli::has("--lobby") {
+            // Create Network Game picks the map; its Next hosts on this port (`menu::net_menu`).
+            return;
         }
-        (None, Some(addr)) => match ASKED.lock().ok().and_then(|mut s| s.take()) {
-            Some((stream, map)) => lobby::NetLobby::new(NetPeer::joined(stream), name, Some(map)),
-            None => fail(&format!("--join {addr}: the host was not asked what the match is (leave out --lobby: the host's lobby gives the setup)")),
-        },
-        (None, None) => return,
+        // The lobby's map: `--map`, or `--lobby`'s setup (which also launches by itself, `lobby::NetLobby`).
+        let lobby = host_lobby(port, name, None).unwrap_or_else(|e| fail(&e)).from_command_line().on_map(crate::cli::value("--map"));
+        app.insert_resource(lobby);
+    } else if let Some(addr) = join {
+        if crate::cli::has("--lobby") {
+            fail(&format!("--join {addr} --lobby: a joining machine takes the setup from the host's lobby; leave it out"));
+        }
+        app.insert_resource(start_join(addr, name, true));
+    }
+}
+
+/// Hosts a network lobby on TCP port `port` for the player `name`, the game named `game` (none: the player's name's game,
+/// `discovery::default_name`). Its map is the one Create Network Game picked (`menu::Skirmish`) when the lobby opens.
+pub fn host_lobby(port: u16, name: String, game: Option<String>) -> Result<lobby::NetLobby, String> {
+    let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("cannot host on TCP port {port}: {e}"))?;
+    info!("network: hosting on port {port}");
+    let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, None).named(game);
+    // The game list's answers (`discovery`); without them the game is still joined by its address.
+    Ok(match discovery::Advert::start(discovery::PORT) {
+        Ok(advert) => lobby.advertised(advert, port),
+        Err(e) => {
+            warn!("network: the game will not show in game lists: UDP port {} is taken ({e}); join it by its address", discovery::PORT);
+            lobby
+        }
+    })
+}
+
+/// A machine on its way into a host's lobby: reaching the host and asking what the match is, on a thread (`start_join`).
+#[derive(Resource)]
+pub struct Joining {
+    addr: String,
+    answer: Mutex<Receiver<Result<(TcpStream, String), String>>>,
+    name: String,
+    /// Started by `--join`: a failure ends the program (exit code 2) instead of going back to the game list.
+    command_line: bool,
+}
+
+/// Starts joining the lobby hosted at `addr` (`host:port`) as the player `name`: reaches the host (for up to `JOIN_FOR`) and asks.
+pub fn start_join(addr: String, name: String, command_line: bool) -> Joining {
+    let (tx, rx) = channel();
+    let addr_shown = addr.clone();
+    std::thread::spawn(move || {
+        info!("network: reaching the host at {addr}");
+        let _ = tx.send(reach(&addr).and_then(|stream| ask(&stream).map(|map| (stream, map))));
+    });
+    Joining { addr: addr_shown, answer: Mutex::new(rx), name, command_line }
+}
+
+impl Joining {
+    /// The address being joined.
+    pub fn address(&self) -> &str {
+        &self.addr
+    }
+}
+
+/// Each frame while joining: once the host answered, the lobby screen opens on its map and the machine joins (`lobby::NetLobby`);
+/// a host that cannot be reached or refuses sends the player back to the game list with why (the command line: exit code 2).
+fn poll_join(world: &mut World) {
+    let answer = world.resource::<Joining>().answer.lock().ok().map(|rx| rx.try_recv());
+    let Some(Ok(answer)) = answer else {
+        if matches!(answer, Some(Err(std::sync::mpsc::TryRecvError::Disconnected))) {
+            world.remove_resource::<Joining>();
+        }
+        return;
     };
-    // The lobby screen's system, then the Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
-    app.insert_resource(peer)
-        .add_systems(Update, lobby::sync.run_if(in_state(crate::menu::Screen::Lobby)))
-        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
+    let joining = world.remove_resource::<Joining>().expect("checked");
+    match answer {
+        Ok((stream, map)) => {
+            info!("network: the host's lobby is open on {map}");
+            let lobby = lobby::NetLobby::new(NetPeer::joined(stream), joining.name, Some(map));
+            world.insert_resource(if joining.command_line { lobby.from_command_line() } else { lobby });
+            world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Lobby);
+        }
+        Err(why) if joining.command_line => {
+            error!("--join: {why}");
+            world.write_message(crate::exit::app_exit(2));
+        }
+        Err(why) => {
+            warn!("network: {why}");
+            world.resource_mut::<Notice>().0 = Some(why);
+        }
+    }
 }
 
 /// Reaches `addr` (`host:port`), trying for up to `JOIN_FOR` (the host may be started after this machine).
@@ -873,38 +964,6 @@ fn reach(addr: &str) -> Result<TcpStream, String> {
             Err(_) => std::thread::sleep(Duration::from_millis(500)),
         }
     }
-}
-
-/// The connection `fetch_setup` asked on, which the lobby then uses (`plugin`), and the map of the host's lobby (`lobby_open`).
-static ASKED: Mutex<Option<(TcpStream, String)>> = Mutex::new(None);
-
-/// A joining machine (`--join <addr:port>`): reaches the host, asks what the match is and returns the arguments to open its lobby
-/// screen with: `args` plus `--menu lobby`. None for any other launch. Runs before the window opens; a refusal, a host that cannot be
-/// reached and a `--lobby` of its own (the host's lobby gives the setup) end the program (exit code 2).
-pub fn fetch_setup(args: &[String]) -> Option<Vec<String>> {
-    let addr = crate::cli::value_of(args, "--join")?;
-    if crate::cli::value_of(args, "--host").is_some() {
-        return None;
-    }
-    let fail = |why: String| -> ! {
-        eprintln!("error: --join: {why}");
-        crate::exit::quit(2)
-    };
-    if crate::cli::value_of(args, "--lobby").is_some() {
-        fail("--lobby: a joining machine takes the setup from the host's lobby; leave it out".into());
-    }
-    eprintln!("--join: reaching the host at {addr}");
-    let stream = reach(&addr).unwrap_or_else(|e| fail(e));
-    let map = ask(&stream).unwrap_or_else(|e| fail(e));
-    eprintln!("--join: the host's lobby is open on {map}");
-    let mut out = args.to_vec();
-    if crate::cli::value_of(args, "--menu").is_none() {
-        out.extend(["--menu".into(), "lobby".into()]);
-    }
-    if let Ok(mut s) = ASKED.lock() {
-        *s = Some((stream, map));
-    }
-    Some(out)
 }
 
 /// Sends `ask` on `stream` and reads the host's answer: the map of its lobby, or why not.

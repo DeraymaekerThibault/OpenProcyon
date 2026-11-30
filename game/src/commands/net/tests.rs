@@ -394,3 +394,17 @@ fn a_hello_of_the_whole_import_fits_in_a_message_line() {
     eprintln!("hello: {n} items, {vanilla} bytes vanilla, {} bytes all modded", line.len());
     assert!(line.len() < MAX_LINE / 2, "{} bytes of {MAX_LINE}", line.len());
 }
+
+#[test]
+fn a_host_that_is_dropped_frees_its_port_so_the_game_can_be_hosted_again() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = NetPeer::host(listener);
+    drop(peer);
+    // The listening thread notices within one poll and closes the port.
+    let start = Instant::now();
+    while TcpListener::bind(("127.0.0.1", port)).is_err() {
+        assert!(start.elapsed() < Duration::from_secs(2), "port {port} still taken after the host was dropped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

@@ -45,6 +45,9 @@ pub struct Settings {
     pub console: bool,
     /// The console's `fps` command: the frame-rate counter is shown. Off by default.
     pub fps: bool,
+    /// The player's name in network games (#750 decision 6: at most `lobby::MAX_NAME` characters, no leading space). Empty: the
+    /// lobby shows "Player N".
+    pub player_name: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -62,6 +65,7 @@ impl Default for Settings {
             difficulty: 1,
             console: false,
             fps: false,
+            player_name: String::new(),
         }
     }
 }
@@ -139,12 +143,14 @@ impl Settings {
             difficulty: n("difficulty", d.difficulty, 2),
             console: b("console", d.console),
             fps: b("fps", d.fps),
+            // A hand-edited name is cleaned as a typed one would be.
+            player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
         }
     }
     pub(crate) fn save(&self) {
         let Some(p) = Self::path() else { return };
         let v = serde_json::json!({"master": self.master, "music": self.music, "effects": self.effects, "dialogue": self.dialogue,
-            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps});
+            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps, "player_name": self.player_name});
         if let Err(e) = crate::data::write_atomic(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()) {
             warn!("could not save settings: {e}");
         }
@@ -242,5 +248,12 @@ mod tests {
         let d = Settings::default();
         assert_eq!((s.master, s.music, s.effects, s.dialogue, s.aa, s.detail), (10, 10, 10, d.dialogue, 2, d.detail));
         assert_eq!(Settings::from_json(&serde_json::json!({"master": 7})).master, 7);
+    }
+
+    #[test]
+    fn the_player_name_is_read_as_a_typed_one_would_be() {
+        assert_eq!(Settings::from_json(&serde_json::json!({"player_name": "  Bartholomew"})).player_name, "Bartholome");
+        assert_eq!(Settings::from_json(&serde_json::json!({})).player_name, "", "an older settings file has none");
+        assert_eq!(Settings::from_json(&serde_json::json!({"player_name": 5})).player_name, "");
     }
 }

@@ -782,6 +782,8 @@ fn dialog_and_panel_flags_change_the_menu_key() {
     world.init_resource::<crate::stats::GameStats>();
     world.insert_resource(crate::scenario::Outcome::Playing);
     world.init_resource::<crate::scenario::EndMessage>();
+    world.init_resource::<NetMenu>();
+    world.init_resource::<crate::commands::net::Notice>();
     let window = Window::default();
     let mut model: SystemState<MenuModel> = SystemState::new(&mut world);
     let mut last = model.get(&world).unwrap().key(&window);
@@ -792,6 +794,12 @@ fn dialog_and_panel_flags_change_the_menu_key() {
         assert_ne!(key, last, "flag {i} must change the key, or the screen does not redraw");
         last = key;
     }
+    // The game list's rows and a notice (#750 phase 4 I) redraw it too.
+    world.resource_mut::<NetMenu>().address = "10.0.0.5".into();
+    let key = model.get(&world).unwrap().key(&window);
+    assert_ne!(key, last, "the game list's state must change the key");
+    world.resource_mut::<crate::commands::net::Notice>().0 = Some("the host left".into());
+    assert_ne!(model.get(&world).unwrap().key(&window), key, "a notice must change the key");
 }
 
 /// A skirmish with a human and a computer slot on an open or historical map, no assets needed (the retail button table reads only this).
@@ -830,7 +838,7 @@ pub(super) fn bare_skirmish(open: bool, human_ships: usize) -> Skirmish {
 }
 
 fn button(screen: Screen, impl_: &str, sk: &Skirmish) -> Option<RetailButton> {
-    retail_button(screen, impl_, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing })
+    retail_button(screen, impl_, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: false })
 }
 
 #[test]
@@ -886,7 +894,7 @@ fn fleet_screen_buttons_follow_the_pick_and_the_fleet() {
 #[test]
 fn in_game_menu_buttons_depend_on_the_page_and_the_outcome() {
     let sk = bare_skirmish(true, 1);
-    let with = |page, outcome, n: &str| retail_button(Screen::Battle, n, &ButtonContext { page, skirmish: &sk, outcome });
+    let with = |page, outcome, n: &str| retail_button(Screen::Battle, n, &ButtonContext { page, skirmish: &sk, outcome, net: None, net_lobby: false });
     use crate::scenario::Outcome;
     assert!(matches!(with(Some(Page::Menu), Outcome::Playing, "Open Previous Screen Button"), Some(RetailButton::Run(Action::Ingame(None)))));
     assert!(matches!(with(Some(Page::Options), Outcome::Playing, "Open Previous Screen Button"), Some(RetailButton::Run(Action::Ingame(Some(Page::Menu))))));

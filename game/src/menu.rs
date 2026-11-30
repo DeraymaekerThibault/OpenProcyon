@@ -6,6 +6,7 @@
 mod lobby_scenario;
 mod missions;
 mod mods;
+pub mod net_menu;
 mod net_rules;
 mod preview;
 mod saves;
@@ -17,6 +18,7 @@ mod skirmish_setup;
 pub use lobby_scenario::*;
 pub use missions::*;
 pub use mods::*;
+pub use net_menu::{Field, GameRow, NetMenu};
 pub use net_rules::*;
 pub use preview::*;
 pub use saves::*;
@@ -53,6 +55,10 @@ pub enum Screen {
     /// Options > Sound Options (`Audio_Options.tst`) and Display Options (`Display Options Screen.tst`).
     Audio,
     Display,
+    /// Main menu > Multiplayer: the LAN game list (`Multiplayer Lan Screen.tst`, `net_menu`).
+    GameList,
+    /// The game list's Create (`Create Network Game Screen.tst`).
+    CreateNetwork,
     Battle,
 }
 
@@ -135,6 +141,15 @@ pub enum Action {
     ModFilter(usize),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
     BakeSkies,
+    /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
+    PickGame(usize),
+    JoinGame,
+    RefreshGames,
+    Focus(Option<Field>),
+    /// Create Network Game's Next: host the game and open its lobby.
+    HostGame,
+    /// A network lobby's Abort (host) / Quit (joined): leave it for the game list.
+    LeaveNetwork,
 }
 
 impl Action {
@@ -219,6 +234,10 @@ pub struct ButtonContext<'a> {
     pub page: Option<Page>,
     pub skirmish: &'a Skirmish,
     pub outcome: crate::scenario::Outcome,
+    /// The game list and Create Network Game (`net_menu`).
+    pub net: Option<&'a NetMenu>,
+    /// This machine is in a network lobby (`commands::net::lobby::NetLobby`).
+    pub net_lobby: bool,
 }
 
 /// The action table of the retail buttons and when they are enabled. `None`: not a button of this table (a backdrop, a list, a label,
@@ -230,6 +249,14 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
     Some(match (screen, impl_) {
         (Screen::Main, "Open Single Player Menu Button") => Run(Action::Goto(Screen::SinglePlayer)),
         (Screen::Main, "Open Option Screen") => Run(Action::Goto(Screen::Options)),
+        (Screen::Main, "Open Multiplayer Screen") => Run(Action::Goto(Screen::GameList)),
+        (Screen::GameList, "Open Create Network Game Screen") => Run(Action::Goto(Screen::CreateNetwork)),
+        // Join: with a game picked whose map is installed here (`NetMenu::joinable`).
+        (Screen::GameList, "Open Next Screen Button") => enabled_if(cx.net.is_some_and(|n| n.joinable().is_some()), Action::JoinGame),
+        (Screen::GameList, "Refresh List Of Available Games") => Run(Action::RefreshGames),
+        (Screen::GameList, "Open Prev Arrow Button") => Run(Action::Goto(Screen::Main)),
+        (Screen::CreateNetwork, "Open Prev Arrow Button") => Run(Action::Goto(Screen::GameList)),
+        (Screen::CreateNetwork, "Open Next Arrow Button") if cx.net.is_some_and(|n| n.may_host(sk)) => Run(Action::HostGame),
         (Screen::Main, "Open Tutorial Button") => Run(Action::Goto(Screen::Tutorial)),
         (Screen::Main, "Open Next Screen Button") => Run(Action::Quit),
         (Screen::Tutorial, "Start Basic Training Tutorial Button") => Run(Action::Tutorial("basic_tutorial")),
@@ -261,6 +288,7 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
             }
         }
         (Screen::Lobby, "Open Map Description Dialog Button") => Run(Action::MapInfo(true)),
+        (Screen::Lobby, "Open Previous Screen Button") if cx.net_lobby => Run(Action::LeaveNetwork),
         (Screen::Lobby, "Open Previous Screen Button") => Run(Action::Goto(Screen::CreateSkirmish)),
         (Screen::Lobby, "Open Ship Selection Screen") if sk.open() => Run(Action::Goto(Screen::Fleet)),
         (Screen::Fleet, "Open Ship Selection Screen") => CurrentTab,
@@ -417,7 +445,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 capture_key,
-                slider_drag.run_if(in_state(Screen::CreateSkirmish)),
+                slider_drag.run_if(|s: Res<State<Screen>>| matches!(s.get(), Screen::CreateSkirmish | Screen::CreateNetwork)),
                 scroll_drag,
                 dropdown_release,
                 buttons.in_set(RunButtons).run_if(menu_active),
@@ -431,7 +459,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
         .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions).before(BuildMenu).run_if(menu_active))
         .add_systems(Update, scroll_skirmish.after(RunButtons).run_if(menu_active))
-        .add_plugins(script_hooks::plugin);
+        .add_plugins((script_hooks::plugin, net_menu::plugin))
+        // A finished network match returns here: this process's battles play their own row and seed again.
+        .add_systems(OnEnter(Screen::Main), crate::commands::net::lobby::forget_match.run_if(not(resource_exists::<crate::commands::net::lobby::NetLobby>)));
 }
 
 #[derive(Component)]
@@ -493,6 +523,9 @@ pub struct MenuModel<'w> {
     pub stats: Res<'w, crate::stats::GameStats>,
     pub outcome: Res<'w, crate::scenario::Outcome>,
     pub end_message: Res<'w, crate::scenario::EndMessage>,
+    pub net: Res<'w, NetMenu>,
+    pub notice: Res<'w, crate::commands::net::Notice>,
+    pub net_lobby: Option<Res<'w, crate::commands::net::lobby::NetLobby>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -622,6 +655,8 @@ impl MenuModel<'_> {
             || self.mods.is_changed()
             || self.missions.is_changed()
             || self.stats.is_changed()
+            || self.net.is_changed()
+            || self.notice.is_changed()
     }
     pub fn key(&self, window: &Window) -> MenuKey {
         let (sk, ui, cui) = (&self.sk, &self.saves, &self.ctrl);
@@ -650,7 +685,8 @@ impl MenuModel<'_> {
                 sk.flag_picker,
                 sk.map_scroll,
                 sk.slot_scroll
-            ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() },
+            ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
+                + &format!("|{:?}|{:?}|{}", self.net, self.notice, self.net_lobby.is_some()),
         )
     }
 }
@@ -973,6 +1009,7 @@ fn buttons(
     time: Res<Time<Real>>,
     mut clicks: Local<ClickClock>,
     net: Option<Res<NetSeats>>,
+    (mut games, mut net_menu, mut net_actions, mut notice): (ResMut<net_menu::Games>, ResMut<NetMenu>, MessageWriter<net_menu::NetAction>, ResMut<crate::commands::net::Notice>),
 ) {
     for (i, action) in &q {
         if !crate::pointer::down(i) {
@@ -1042,6 +1079,30 @@ fn buttons(
                 }
             }
             Action::Launch => launch(&mut sk, &mut next),
+            Action::PickGame(n) => {
+                games.pick(*n);
+                net_menu.field = None;
+                // Double-click a game: join it.
+                if clicks.double(3, *n, time.elapsed_secs_f64()) && net_menu.rows.get(*n).is_some_and(|r| !r.greyed()) {
+                    net_actions.write(net_menu::NetAction::Join(*n));
+                }
+            }
+            Action::JoinGame => {
+                if let Some(n) = net_menu.joinable() {
+                    net_actions.write(net_menu::NetAction::Join(n));
+                }
+            }
+            Action::RefreshGames => {
+                notice.0 = None;
+                games.refresh();
+            }
+            Action::Focus(f) => net_menu.field = *f,
+            Action::HostGame => {
+                net_actions.write(net_menu::NetAction::Host);
+            }
+            Action::LeaveNetwork => {
+                net_actions.write(net_menu::NetAction::Leave);
+            }
             _ => {}
         }
     }

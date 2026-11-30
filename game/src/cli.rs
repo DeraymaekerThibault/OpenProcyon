@@ -87,11 +87,6 @@ static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 pub fn args() -> &'static [String] {
     ARGS.get_or_init(|| std::env::args().collect())
 }
-/// Sets the process's arguments before anything has read them: a joining machine adds `--menu lobby`
-/// (`commands::net::fetch_setup`). False if they were read already.
-pub fn set_args(args: Vec<String>) -> bool {
-    ARGS.set(args).is_ok()
-}
 /// The argument after the first `flag`, if any (the lookup `--seed N`, `--look x,y`, `--lobby spec` use).
 pub fn value_of(args: &[String], flag: &str) -> Option<String> {
     args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned()
@@ -115,7 +110,7 @@ Usage: openprocyon [FLAGS]
 Play:
   --map <id>                  start a skirmish battle on the map <id>
   --mission <n>               start campaign mission <n>
-  --menu <name>               open the front end at the screen <name> (skirmish, ...)
+  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
@@ -144,7 +139,7 @@ Developer and smoke-test flags (docs/development.md):
   --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log;
                               with --join, take row n of the host's lobby, Auto Assign it if empty, and be ready
   --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
-  --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Skirmish);
+  --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Network Game);
                               with --lobby, the lobby filled in from it, launching once every human row is held and ready
   --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
   --find-games                list the network games on the local network (and this machine) with whether this machine can
