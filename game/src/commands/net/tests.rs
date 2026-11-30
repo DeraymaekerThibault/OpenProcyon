@@ -44,6 +44,14 @@ fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
         Msg::LobbyOpen { map: "border_dispute".into() },
         Msg::Join(hello(1)),
         Msg::Welcome { row: 1, machine: 2 },
+        // A fleet with gun swaps: banks are map keys, which JSON writes as strings.
+        Msg::Change(crate::menu::SlotSetup {
+            kind: crate::menu::SlotKind::Human,
+            race: crate::scenario::Race::Pirate,
+            team: 1,
+            flag: 2,
+            fleet: vec![crate::menu::ShipSetup { class: "Ship_A".into(), guns: [(29, "Gun_B".to_string())].into(), name: Some(1), crew: vec![] }],
+        }),
         Msg::Ready,
         Msg::Chat { from: "Bob".into(), text: "hello".into() },
         Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![Saved::Stop { ship }, Saved::FleetAttack], sync: Some((30, u64::MAX)) },

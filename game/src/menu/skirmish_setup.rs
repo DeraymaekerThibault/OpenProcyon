@@ -63,7 +63,7 @@ pub struct ShipSetup {
     /// Ship class id.
     pub class: String,
     /// Swapped guns: weapon bank (`Mount::bank`) to gun key.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "bank_keys")]
     pub guns: BTreeMap<usize, String>,
     /// The picked name: its position in the hull's name list. Left out: the default name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +71,13 @@ pub struct ShipSetup {
     /// Named crew keys per post (`crew_arms::ROLES` order), trailing empty posts left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crew: Vec<Vec<String>>,
+}
+
+/// The gun swaps as JSON writes them, banks as string keys (`"29"`). Read through strings, so they also read inside a network message
+/// (an internally tagged enum, which serde buffers, and whose buffer no longer turns a string key into a number).
+fn bank_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<usize, String>, D::Error> {
+    let raw = BTreeMap::<String, String>::deserialize(d)?;
+    raw.into_iter().map(|(k, v)| k.parse().map(|k| (k, v)).map_err(|_| serde::de::Error::custom(format!("weapon bank {k:?} is not a number")))).collect()
 }
 
 fn unchosen(r: &Race) -> bool {
@@ -105,6 +112,8 @@ impl SkirmishSetup {
     /// What the lobby holds now (the map it shows, its sliders and every row).
     pub fn capture(sk: &Skirmish, lib: &Library) -> Option<Self> {
         let map = sk.maps.get(sk.selected)?.0.clone();
+        // A historical map's fleets are its placed ships, not the players' picks: they stay out of the setup.
+        let open = sk.open();
         let slots = sk
             .slots
             .iter()
@@ -116,6 +125,7 @@ impl SkirmishSetup {
                 fleet: s
                     .fleet
                     .iter()
+                    .filter(|_| open)
                     .enumerate()
                     .map(|(i, class)| {
                         let pool = lib.names.get(class);
@@ -188,6 +198,9 @@ impl SkirmishSetup {
         }
         for (s, want) in sk.slots.iter_mut().zip(&self.slots) {
             (s.kind, s.race, s.team, s.flag) = (want.kind.kind(), want.race, want.team, want.flag);
+            if !open {
+                continue; // the map's placed ships stay
+            }
             s.clear_fleet();
             for (n, ship) in want.fleet.iter().enumerate() {
                 s.push_ship(&ship.class);
@@ -198,7 +211,8 @@ impl SkirmishSetup {
                 }
             }
         }
-        for (i, s) in sk.slots.iter().enumerate() {
+        // Fleets of a type fly different flags where players pick them (open maps); a historical map opens with every row on flag 0.
+        for (i, s) in sk.slots.iter().enumerate().filter(|_| open) {
             if s.kind.live() && sk.flag_taken(i, s.race, s.flag) {
                 return Err(format!("lobby setup row {i}: another fleet of its type flies flag {}", s.flag));
             }
@@ -262,6 +276,22 @@ mod tests {
 
     /// A lobby set up by hand (fleet type, a gun swap, a picked name, named crew, a second flag) captures to a setup that sets a
     /// fresh lobby up so that it plans the same battle.
+    /// A historical map's rows keep the map's ships: a captured lobby sets again (a network lobby mirrors the host's rows so).
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_historical_lobby_captures_and_sets_again() {
+        let lib = Library::load(crate::assets_dir());
+        let mut sk = crate::menu::tests::skirmish("ambush");
+        sk.load_map();
+        let ships: Vec<Vec<String>> = sk.slots.iter().map(|s| s.fleet.clone()).collect();
+        assert!(ships.iter().any(|f| !f.is_empty()), "ambush places ships");
+        let setup = SkirmishSetup::capture(&sk, &lib).unwrap();
+        assert!(setup.slots.iter().all(|s| s.fleet.is_empty()), "a historical map's fleets are the map's, not the setup's");
+        setup.set(&mut sk, &lib).unwrap();
+        assert_eq!(sk.slots.iter().map(|s| s.fleet.clone()).collect::<Vec<_>>(), ships, "the map's ships stay");
+        assert_eq!(SkirmishSetup::capture(&sk, &lib), Some(setup));
+    }
+
     #[test]
     #[ignore = "needs imported assets"]
     fn a_captured_lobby_plans_the_same_battle() {

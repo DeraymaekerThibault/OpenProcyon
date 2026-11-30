@@ -6,6 +6,7 @@
 mod lobby_scenario;
 mod missions;
 mod mods;
+mod net_rules;
 mod preview;
 mod saves;
 mod script_hooks;
@@ -16,6 +17,7 @@ mod skirmish_setup;
 pub use lobby_scenario::*;
 pub use missions::*;
 pub use mods::*;
+pub use net_rules::*;
 pub use preview::*;
 pub use saves::*;
 pub use scroll::*;
@@ -384,6 +386,7 @@ pub fn plugin(app: &mut App) {
         fleet_pick: 0,
         slot_scroll: 0,
         seat_names: vec![],
+        seat: None,
         map_scroll: 0,
         scroll: 0,
         arms_open: false,
@@ -810,7 +813,7 @@ pub fn capture_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut cui: ResMut<CtrlU
 /// The lobby / fleet-screen choices (everything that only edits the `Skirmish`).
 /// Auto Assign for the human fleet (see `auto_build`).
 pub fn auto_assign(sk: &mut Skirmish, lib: &Library) {
-    let Some(i) = sk.slots.iter().position(|s| s.kind == Kind::Human) else { return };
+    let Some(i) = sk.me() else { return };
     let mut slot = sk.slots[i].clone();
     let race = slot.race;
     auto_build(&mut slot, sk.victory_limit, sk.fleet_size, lib, 0, false, race);
@@ -863,7 +866,7 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::FlagPicker(open) => sk.flag_picker = *open,
         Action::PickFlag(n) => {
             let n = (*n).min(9);
-            if let Some(i) = sk.slots.iter().position(|s| s.kind == Kind::Human)
+            if let Some(i) = sk.me()
                 && !sk.flag_taken(i, sk.slots[i].race, n)
             {
                 sk.slots[i].flag = n;
@@ -896,7 +899,7 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
             sk.name_open = false;
             let (limit, pick, left) = (sk.fleet_size, sk.ship_pick, sk.points_left(lib));
             let mut error = None;
-            if let Some(h) = sk.slots.iter_mut().find(|s| s.kind == Kind::Human).filter(|h| h.fleet.len() < limit)
+            if let Some(h) = sk.human_mut().filter(|h| h.fleet.len() < limit)
                 && let Some(&ci) = offered(lib, h.race).get(pick)
             {
                 if i64::from(lib.classes[ci].points) <= left {
@@ -916,10 +919,10 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::DropShip => {
             sk.name_open = false;
             let pick = sk.fleet_pick;
-            if let Some(h) = sk.slots.iter_mut().find(|s| s.kind == Kind::Human).filter(|h| pick < h.fleet.len()) {
-                h.remove_ship(pick);
+            if let Some(i) = sk.me().filter(|&i| pick < sk.slots[i].fleet.len()) {
+                sk.slots[i].remove_ship(pick);
                 sk.fleet_pick = pick.saturating_sub(1);
-                sk.view_slot = !h.fleet.is_empty();
+                sk.view_slot = !sk.slots[i].fleet.is_empty();
             }
         }
         _ => {}
@@ -964,9 +967,14 @@ fn buttons(
     ),
     time: Res<Time<Real>>,
     mut clicks: Local<ClickClock>,
+    net: Option<Res<NetSeats>>,
 ) {
     for (i, action) in &q {
         if !crate::pointer::down(i) {
+            continue;
+        }
+        // A network lobby: what this machine may not change, it cannot press (`NetSeats::allows`).
+        if net.as_ref().is_some_and(|n| !n.allows(&sk, action)) {
             continue;
         }
         let profile = matches!(action, Action::OpenProfile(..) | Action::PickProfile(_) | Action::DoProfile | Action::CloseProfile);

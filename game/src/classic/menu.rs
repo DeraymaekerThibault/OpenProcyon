@@ -712,7 +712,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
     let teams = &sk.map_doc.teams;
     for (i, slot) in sk.slots.iter().enumerate() {
         let cy = 184.0 + i as f32 * 32.0;
-        let me = slot.kind == Kind::Human;
+        let me = sk.me() == Some(i);
         let live = slot.kind.live();
         let base = slot.race.flag_base();
         if live {
@@ -763,7 +763,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
             for k in 0..10usize {
                 let (x, y) = (87.0 + (k % 5) as f32 * 75.0 - 33.5, 76.0 + (k / 5) as f32 * 75.0 - 33.5);
                 // A flag another fleet of this type already flies is shown dimmed and cannot be taken.
-                let taken = sk.human().is_some_and(|h| sk.flag_taken(sk.slots.iter().position(|s| s.kind == Kind::Human).unwrap_or(0), h.race, k as u8));
+                let taken = sk.human().is_some_and(|h| sk.flag_taken(sk.me().unwrap_or(0), h.race, k as u8));
                 let mut b = c.spawn((ctx.node(x, y, 67.0, 67.0), Interaction::None, bevy::ui::FocusPolicy::Block));
                 if !taken {
                     b.insert(Action::PickFlag(k as u8));
@@ -861,7 +861,7 @@ fn ship_name_field(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, lib: 
     let w = ctx.fonts.0.get("Univers10").map_or(120.0, |f| f.width(&name)) + 44.0;
     pulldown_cell(ctx, c, [55.0, 94.0, 55.0 + w, 116.0], &name, false, Some(Action::NameList(!sk.name_open)), true);
     if sk.name_open {
-        let names = sk.slots.iter().find(|s| s.kind == Kind::Human).map_or_else(Vec::new, |h| h.name_choices(lib, sk.fleet_pick));
+        let names = sk.human().map_or_else(Vec::new, |h| h.name_choices(lib, sk.fleet_pick));
         let entries = names.into_iter().map(|n| (n.clone(), Action::PickName(n))).collect();
         dropdown(ctx, c, Action::NameList(false), [55.0, 118.5, 140.0, 19.0], entries, None);
     }

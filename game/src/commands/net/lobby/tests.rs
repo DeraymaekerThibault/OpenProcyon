@@ -70,19 +70,25 @@ fn the_join_checks_go_in_the_originals_order_and_the_first_failure_decides() {
 }
 
 #[test]
-fn a_joined_machine_changes_only_its_own_row_and_only_until_it_is_ready() {
+fn ready_is_one_way_until_the_host_changes_that_rows_fleet_type_and_a_leaver_frees_its_row() {
     let mut lobby = Lobby::new(setup(2), "Host");
     assert_eq!(lobby.seats[0], Seat { name: "Host".into(), ready: false, machine: Some(HOST) });
     lobby.seat(1, 7, "Bob");
     assert_eq!((lobby.setup.slots[1].kind, lobby.seats[1].machine), (SlotKind::Human, Some(7)));
-    assert!(lobby.change(7, &mine(Race::Pirate, 3, &["Ship_A"])));
-    let r = &lobby.setup.slots[1];
-    assert_eq!((r.race, r.flag, r.fleet.len(), r.team, r.kind), (Race::Pirate, 3, 1, -1, SlotKind::Human), "the team and kind stay the host's");
-    assert!(!lobby.change(7, &mine(Race::Pirate, 3, &["Ship_A"])), "nothing new");
-    assert!(!lobby.change(9, &mine(Race::Navy, 0, &[])), "a machine without a row changes nothing");
     assert!(lobby.ready(7));
     assert!(!lobby.ready(7), "ready is one-way");
-    assert!(!lobby.change(7, &mine(Race::Navy, 0, &[])), "a ready row is fixed");
+    assert!(!lobby.ready(9), "a machine without a row");
+    let mut same_type = lobby.setup.clone();
+    same_type.points = 500;
+    lobby.set_setup(same_type);
+    assert!(lobby.seats[1].ready, "other changes leave it ready");
+    let mut new_type = lobby.setup.clone();
+    new_type.slots[1] = mine(Race::Procyon, 0, &[]);
+    lobby.set_setup(new_type);
+    assert!(!lobby.seats[1].ready, "the host changed its fleet type: the original resets the fleet and the ready");
+    let seats = lobby.seats_for(7);
+    assert_eq!((seats.host, seats.me, seats.rows[1].remote, seats.rows[0].remote), (false, 1, true, false));
+    assert!(lobby.seats_for(HOST).host);
     assert!(lobby.leave(7));
     assert_eq!((lobby.setup.slots[1].kind, &lobby.seats[1], lobby.setup.slots[1].fleet.len()), (SlotKind::Open, &Seat::default(), 0), "the row is free again");
     assert!(!lobby.leave(7));
@@ -141,9 +147,18 @@ fn machines_join_the_lobby_and_every_change_reaches_every_machine() {
     until(&mut [&mut h, &mut bob, &mut cy], "Cy's seat", |p| p[2].seat().is_some() && p[1].lobby() == p[0].lobby() && p[2].lobby() == p[0].lobby());
     assert_eq!(h.lobby().unwrap().seats[2].name, "Player 3", "a machine without a name");
 
+    // A joined machine's change is a request: the host's lobby screen decides by the rules (`menu::NetSeats`).
     bob.change(mine(Race::Pirate, 4, &["Ship_A", "Ship_A"]));
-    until(&mut [&mut h, &mut bob, &mut cy], "Bob's change everywhere", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.setup.slots[1].race == Race::Pirate)));
-    assert_eq!(h.lobby().unwrap().setup.slots[1].fleet.len(), 2);
+    bob.ready();
+    let start = Instant::now();
+    let mut asked = vec![];
+    while asked.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for Bob's requests: {asked:?}");
+        h.update();
+        asked.extend(h.take_requests());
+    }
+    assert_eq!(asked, [(machine, Request::Change(mine(Race::Pirate, 4, &["Ship_A", "Ship_A"]))), (machine, Request::Ready)]);
+    assert_eq!(h.lobby().unwrap().setup.slots[1].race, Race::Unchosen, "nothing changes by itself");
 
     let mut next = h.lobby().unwrap().setup.clone();
     next.points = 500;
@@ -159,11 +174,20 @@ fn machines_join_the_lobby_and_every_change_reaches_every_machine() {
         assert_eq!(m.chat_lines()[1], ("Host".to_string(), "welcome".to_string()));
     }
 
-    bob.ready();
+    h.set_ready(machine);
     until(&mut [&mut h, &mut bob, &mut cy], "Bob ready", |p| p.iter().all(|m| m.lobby().is_some_and(|l| l.seats[1].ready)));
 
-    drop(cy);
-    until(&mut [&mut h, &mut bob], "Cy's row free again", |p| p[1].lobby().is_some_and(|l| l.setup.slots[2].kind == SlotKind::Open && l.seats[2] == Seat::default()));
+    let (_, cy_machine) = cy.seat().unwrap();
+    h.kick(cy_machine);
+    until(&mut [&mut h, &mut bob, &mut cy], "Cy kicked", |p| p[2].refused().is_some() && p[1].lobby().is_some_and(|l| l.setup.slots[2].kind == SlotKind::Open));
+    assert_eq!(cy.refused().unwrap().1, Some(Refusal::Kicked));
+    h.kick(HOST);
+    assert_eq!(h.lobby().unwrap().seats[0].name, "Host", "the host cannot kick itself");
+
+    let mut dan = joiner(&addr, hello("Dan"));
+    until(&mut [&mut h, &mut bob, &mut dan], "Dan's seat", |p| p[2].seat().is_some());
+    drop(dan);
+    until(&mut [&mut h, &mut bob], "Dan's row free again", |p| p[1].lobby().is_some_and(|l| l.setup.slots[2].kind == SlotKind::Open && l.seats[2] == Seat::default()));
     assert_eq!(h.left_why(), None, "a machine leaving the lobby ends nothing");
 }
 
