@@ -288,6 +288,10 @@ pub(super) fn sails(
         let cells = span / span.max_element().max(1e-6) * s.cells;
         let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
         base.perceptual_roughness = base.perceptual_roughness.max(0.7);
+        // Both cloth layers draw from both sides: the fold bends the two layers apart, so the one-sided copies (`sail_sides`) left
+        // see-through patches from behind. Stopgap until the layers bend alike (#775).
+        base.cull_mode = None;
+        base.double_sided = true;
         if s.opaque {
             base.alpha_mode = AlphaMode::Opaque;
             base.base_color = base.base_color.with_alpha(1.0);

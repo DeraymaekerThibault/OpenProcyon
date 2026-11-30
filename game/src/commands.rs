@@ -466,6 +466,10 @@ fn direct(world: &World, ship: Entity, player: PlayerId) -> bool {
 fn release(world: &mut World, ship: Entity) {
     dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
     release_hold(world, ship);
+    // A grapple still on its way ends too, as a dock does (#693); hooks already fast stay (Backspace drops them).
+    if let Ok(mut e) = world.get_entity_mut(ship) {
+        e.remove::<crate::boarding::GrappleOrder>();
+    }
 }
 
 /// A move, dock, tow or board order ends a hold (`ship::release_hold`).
