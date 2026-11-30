@@ -248,9 +248,23 @@ impl SimRng {
     pub fn clone_state(&self) -> (u64, u64, u64, u64) {
         (self.seed, self.battle.0, self.nebula.0, self.cloak.0)
     }
-    /// The seed of the next battle: `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
+    /// The seed of the next battle: a network match's (`set_match_seed`), else `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
     pub fn configured_seed() -> u64 {
+        if let Some(seed) = MATCH_SEED.lock().ok().and_then(|s| *s) {
+            return seed;
+        }
         crate::cli::value("--seed").or_else(|| std::env::var("PROCYON_SEED").ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(Self::DEFAULT_SEED)
+    }
+}
+
+/// The seed a network lobby's launch gave (`commands::net`): the host's, the same on every machine. Like `--seed`, until that
+/// battle ends (`commands::net::lobby::forget`).
+static MATCH_SEED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// A network lobby launched with `seed` (`Some`): the battles take it (`SimRng::configured_seed`) until it is forgotten (`None`).
+pub fn set_match_seed(seed: Option<u64>) {
+    if let Ok(mut s) = MATCH_SEED.lock() {
+        *s = seed;
     }
 }
 

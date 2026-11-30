@@ -325,6 +325,20 @@ mod tests {
         assert_eq!(SkirmishSetup::capture(&again, &lib), Some(setup));
     }
 
+    /// Every machine of a network match draws the same computer fleets from the same setup, whichever row it plays (`Skirmish::me`).
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_computers_fleets_do_not_depend_on_which_human_row_this_machine_plays() {
+        let lib = crate::testutil::lib();
+        let mut sk = crate::menu::tests::skirmish("border_dispute");
+        LobbyScenario::parse("map=border_dispute;points=1000;limit=10;slots=human,human,2*computer").unwrap().apply(&mut sk, &lib).unwrap();
+        (sk.slots[0].race, sk.slots[1].race) = (Race::Navy, Race::Pirate);
+        sk.map = None;
+        let host = sk.plan(&lib);
+        sk.seat = Some(1);
+        assert_eq!(sk.plan(&lib), host, "the joined machine playing the Pirate row");
+    }
+
     #[test]
     #[ignore = "needs imported assets"]
     fn setups_this_lobby_would_not_allow_are_refused() {

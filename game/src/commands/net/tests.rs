@@ -36,7 +36,7 @@ fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
     let ship = NetId { kind: NetKind::Ship, index: 3 };
     let msgs = [
         Msg::Ask { protocol: PROTOCOL },
-        Msg::Setup { lobby: json!({"map": "border_dispute", "slots": [{"kind": "human"}]}), seed: 7 },
+        Msg::Setup { setup: crate::menu::SkirmishSetup { map: "border_dispute".into(), points: 1000, limit: 10, draw: 3, slots: vec![] }, seed: 7 },
         Msg::Hello(hello(1)),
         Msg::Start,
         Msg::Refuse { reasons: vec!["mods differ".into()], kind: None },
@@ -278,10 +278,9 @@ fn a_turn_for_another_player_ends_that_machines_link() {
 }
 
 #[test]
-fn a_machine_that_asks_gets_the_hosts_setup_and_seed_once_its_battle_has_loaded_then_plays_on_the_same_connection() {
+fn a_machine_that_asks_before_the_hosts_lobby_is_open_is_told_its_map_once_it_opens() {
     let (mut h, addr) = host(&[1]);
     let mine = h.mine.take();
-    let setup = json!({"map": "border_dispute", "points": 1000});
     let asker = std::thread::spawn(move || {
         let stream = reach(&addr).unwrap();
         let answer = ask(&stream);
@@ -292,25 +291,21 @@ fn a_machine_that_asks_gets_the_hosts_setup_and_seed_once_its_battle_has_loaded_
         h.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(!asker.is_finished(), "no answer before the host's battle has loaded");
-    h.mine = mine;
-    h.setup = Some(setup.clone());
+    assert!(!asker.is_finished(), "no answer before the host's lobby is open");
+    let setup = crate::menu::SkirmishSetup { map: "border_dispute".into(), points: 1000, limit: 10, draw: 0, slots: vec![] };
+    h.open_lobby(mine.unwrap(), lobby::Lobby::new(setup, "Host"));
     while !asker.is_finished() {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the setup");
+        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for the answer");
         h.pump();
         std::thread::sleep(Duration::from_millis(5));
     }
-    let (stream, answer) = asker.join().unwrap();
-    assert_eq!(answer, Ok(Answer::Setup(setup, 1)), "the host's setup and seed");
-    let mut a = NetPeer::joined(stream);
-    a.mine = Some(hello(1));
-    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    let (_, answer) = asker.join().unwrap();
+    assert_eq!(answer, Ok("border_dispute".to_string()), "the lobby's map");
 }
 
 #[test]
 fn a_machine_of_another_protocol_is_refused_when_it_asks() {
     let (mut h, addr) = host(&[1]);
-    h.setup = Some(json!({}));
     let asker = std::thread::spawn(move || {
         let stream = reach(&addr).unwrap();
         (&stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL + 1 })).unwrap();

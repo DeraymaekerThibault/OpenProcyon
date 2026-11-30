@@ -70,9 +70,24 @@ fn the_join_checks_go_in_the_originals_order_and_the_first_failure_decides() {
 }
 
 #[test]
+fn a_joining_machine_takes_the_row_it_asks_for_when_free_and_a_filled_in_lobby_keeps_its_human_rows_for_joiners() {
+    let host = hello("Host");
+    let lobby = Lobby::new(setup(2), "Host");
+    let asks = |row: u8| check_join(&host, &Hello { player: PlayerId(row), ..hello("Bob") }, false, &lobby);
+    assert_eq!((asks(2), asks(0), asks(9)), (Ok(2), Ok(1), Ok(1)), "row 2 is Open; the host's row and no row: the first free one");
+    // `--lobby <setup>` with two human rows: the host holds the first, the second waits for a machine, its fleet kept.
+    let mut filled = setup(0);
+    filled.slots.insert(1, mine(Race::Pirate, 2, &["Ship_A"]));
+    let mut lobby = Lobby::new(filled, "Host");
+    assert_eq!(lobby.free_row(1), Some(1));
+    lobby.seat(1, 7, "Bob");
+    assert_eq!((lobby.setup.slots[1].fleet.len(), lobby.free_row(1)), (1, None), "taken, with the setup's fleet");
+}
+
+#[test]
 fn ready_is_one_way_until_the_host_changes_that_rows_fleet_type_and_a_leaver_frees_its_row() {
     let mut lobby = Lobby::new(setup(2), "Host");
-    assert_eq!(lobby.seats[0], Seat { name: "Host".into(), ready: false, machine: Some(HOST) });
+    assert_eq!(lobby.seats[0], Seat { name: "Host".into(), ready: false, machine: Some(HOST), loaded: false });
     lobby.seat(1, 7, "Bob");
     assert_eq!((lobby.setup.slots[1].kind, lobby.seats[1].machine), (SlotKind::Human, Some(7)));
     assert!(lobby.ready(7));
@@ -140,7 +155,7 @@ fn machines_join_the_lobby_and_every_change_reaches_every_machine() {
     until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some() && p[1].lobby() == p[0].lobby());
     let (row, machine) = bob.seat().unwrap();
     assert_eq!(row, 1);
-    assert_eq!(h.lobby().unwrap().seats[1], Seat { name: "Bob".into(), ready: false, machine: Some(machine) });
+    assert_eq!(h.lobby().unwrap().seats[1], Seat { name: "Bob".into(), ready: false, machine: Some(machine), loaded: false });
     assert_eq!(h.seat(), Some((0, HOST)));
 
     let mut cy = joiner(&addr, hello(""));
@@ -229,6 +244,53 @@ fn a_host_that_picks_another_map_sends_every_joined_machine_away() {
     let lobby = h.lobby().unwrap();
     assert_eq!((lobby.setup.map.as_str(), lobby.seats[0].name.as_str()), ("n", "Host"));
     assert!(lobby.seats.iter().skip(1).all(|s| s.machine.is_none()));
+}
+
+/// The battle hello of the machine playing row `row`, once its battle has loaded (`Hello::of`).
+fn loaded(row: u8) -> Hello {
+    Hello { player: PlayerId(row), seed: 42, setup: "s".into(), ..hello("") }
+}
+
+#[test]
+fn the_hosts_launch_loads_every_seated_machine_and_the_match_starts_once_every_row_has_loaded() {
+    let (mut h, addr) = host(setup(2));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    let launched = h.lobby().unwrap().setup.clone();
+    h.launch(launched.clone(), 42);
+    until(&mut [&mut h, &mut bob], "the launch at Bob's", |p| p[1].launch_order().is_some());
+    assert_eq!(bob.launch_order(), Some(&(launched, 42)), "the final rows and the seed");
+    let mut late = joiner(&addr, hello("Cy"));
+    until(&mut [&mut h, &mut late], "the late machine refused", |p| p[1].refused().is_some());
+    assert_eq!(late.refused().unwrap().1, Some(Refusal::Started), "row 2 is Open, but the game has started");
+
+    // Waiting For Players: each machine's battle loads (`Peer::begin`); the host marks the rows and starts once all have.
+    (h.mine, h.expected) = (Some(loaded(0)), vec![PlayerId(1)]);
+    h.mark_loaded(HOST, PlayerId(0));
+    h.greet();
+    until(&mut [&mut h, &mut bob], "the host's mark at Bob's", |p| p[1].lobby().is_some_and(|l| l.seats[0].loaded && !l.seats[1].loaded));
+    assert!(!h.started && bob.left_why().is_none(), "Bob has not loaded; the host greets nobody (its hello would be out of turn)");
+    bob.mine = Some(loaded(1));
+    bob.greet();
+    until(&mut [&mut h, &mut bob], "the start", |p| p.iter().all(|m| m.started));
+    assert!(bob.lobby().unwrap().seats.iter().take(2).all(|s| s.loaded));
+    assert_eq!(h.left_why(), None);
+}
+
+#[test]
+fn a_seated_machine_that_loads_another_row_or_battle_ends_the_match() {
+    let (mut h, addr) = host(setup(1));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    h.launch(h.lobby().unwrap().setup.clone(), 42);
+    until(&mut [&mut h, &mut bob], "the launch at Bob's", |p| p[1].launch_order().is_some());
+    (h.mine, h.expected) = (Some(loaded(0)), vec![PlayerId(1), PlayerId(2)]);
+    bob.mine = Some(Hello { seed: 7, ..loaded(1) });
+    bob.greet();
+    until(&mut [&mut h, &mut bob], "the refusal", |p| p[1].refused().is_some() && p[0].left_why().is_some());
+    assert!(bob.refused().unwrap().0.contains("seed"), "{:?}", bob.refused());
+    assert_eq!(h.left_why(), Some("player 1 could not load the same battle"));
+    assert!(!h.started);
 }
 
 #[test]

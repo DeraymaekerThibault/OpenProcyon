@@ -128,7 +128,7 @@ fn is_scripted(args: &[String]) -> bool {
 /// Runs the game with one presentation (a view plugin such as the binary's `classic::plugin`); without imported assets it opens
 /// the first-run import screen instead (`setup.rs`, drawn by `setup_view`), which starts the game again once the import is done.
 pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
-    // A machine joining a match without `--lobby` asks the host for the setup and seed before anything reads the arguments.
+    // A machine joining a network lobby asks the host for its map before anything reads the arguments (it opens on the lobby).
     if let Some(with_setup) = commands::net::fetch_setup(&std::env::args().collect::<Vec<_>>()) {
         cli::set_args(with_setup);
     }

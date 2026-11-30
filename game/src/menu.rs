@@ -663,7 +663,8 @@ fn launch(sk: &mut Skirmish, next: &mut NextState<Screen>) {
     }
 }
 
-fn start_battle(sk: &mut Skirmish, next: &mut NextState<Screen>) {
+/// The lobby's battle loads (Launch, or a network lobby's launch on every machine, `commands::net::lobby`).
+pub fn start_battle(sk: &mut Skirmish, next: &mut NextState<Screen>) {
     sk.map = sk.maps.get(sk.selected).map(|m| m.0.clone());
     next.set(Screen::Battle);
 }
@@ -680,6 +681,10 @@ fn lobby_scenario(
 ) {
     let Some(scenario) = scenario.filter(|_| !*done) else { return };
     *done = true;
+    if crate::cli::has("--host") {
+        // A network lobby's host: its lobby is filled in from the setup and launches when every player is ready (`commands::net::lobby`).
+        return;
+    }
     if let Err(err) = scenario.apply(&mut sk, &lib) {
         error!("{err}");
         exit.write(crate::exit::app_exit(2));

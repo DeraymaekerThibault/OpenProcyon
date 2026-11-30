@@ -86,7 +86,7 @@ static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 pub fn args() -> &'static [String] {
     ARGS.get_or_init(|| std::env::args().collect())
 }
-/// Sets the process's arguments before anything has read them: a joining machine adds the host's `--lobby` and `--seed`
+/// Sets the process's arguments before anything has read them: a joining machine adds `--menu lobby`
 /// (`commands::net::fetch_setup`). False if they were read already.
 pub fn set_args(args: Vec<String>) -> bool {
     ARGS.set(args).is_ok()
@@ -140,10 +140,11 @@ Developer and smoke-test flags (docs/development.md):
   --speed <x>                 game speed multiplier (default 1)
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
-  --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
+  --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log;
+                              with --join, take row n of the host's lobby, Auto Assign it if empty, and be ready
   --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
-  --host <port>               host a network match on that port: without --lobby a lobby others join (--map picks its map, else
-                              Create Skirmish); with --lobby a battle (every machine: the same --lobby, its own --as-player)
+  --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Skirmish);
+                              with --lobby, the lobby filled in from it, launching once every human row is held and ready
   --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
   --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)

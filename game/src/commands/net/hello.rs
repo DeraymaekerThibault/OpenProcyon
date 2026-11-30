@@ -56,10 +56,11 @@ impl Hello {
         .with_data(world, &map)
     }
 
-    /// This machine's hello for a network lobby on map `map` (`lobby.rs`): versions, `name` and the simulation data; no slot, seed or
-    /// setup yet (the host gives them).
+    /// This machine's hello for a network lobby on map `map` (`lobby.rs`): versions, `name`, the simulation data and the row it asks
+    /// for (`--as-player`, else 0: the first free one); no seed or setup yet (the host gives them).
     pub fn lobby(world: &bevy::prelude::World, name: &str, map: &str) -> Self {
-        Hello { protocol: super::PROTOCOL, build: env!("CARGO_PKG_VERSION").into(), os: platform(), name: name.into(), ..Hello::default() }.with_data(world, map)
+        let player = super::super::as_player().unwrap_or_default();
+        Hello { protocol: super::PROTOCOL, build: env!("CARGO_PKG_VERSION").into(), os: platform(), name: name.into(), player, ..Hello::default() }.with_data(world, map)
     }
 
     fn with_data(mut self, world: &bevy::prelude::World, map: &str) -> Self {
@@ -95,8 +96,7 @@ impl Hello {
     }
 }
 
-/// The lobby setup this machine's battle was launched with (`menu::SkirmishSetup`, the computers' fleets drawn), as JSON: what the
-/// host sends a joining machine that asks (`Msg::Setup`), and what the hello's `setup` digest is of.
+/// The lobby setup this machine's battle was launched with (`menu::SkirmishSetup`), as JSON: what the hello's `setup` digest is of.
 pub fn setup_of(world: &bevy::prelude::World) -> Option<Value> {
     let (sk, lib) = (world.get_resource::<crate::menu::Skirmish>()?, world.get_resource::<crate::combat::Library>()?);
     crate::menu::SkirmishSetup::capture(sk, lib).and_then(|s| serde_json::to_value(s).ok())
@@ -161,7 +161,7 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
         out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
     }
     if host.setup != joiner.setup {
-        out.push("lobby setup: it differs (start both with the same --lobby)".into());
+        out.push("lobby setup: it differs (the machines loaded different lobby rows)".into());
     }
     out.extend(data_differences(host, joiner));
     out
