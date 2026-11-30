@@ -130,6 +130,7 @@ struct NetLike {
     turns: TestPeer,
     go: Arc<Mutex<bool>>,
     gone: Arc<Mutex<Option<String>>>,
+    handovers: Arc<Mutex<Vec<(PlayerId, u32, String)>>>,
 }
 
 impl Peer for NetLike {
@@ -147,6 +148,9 @@ impl Peer for NetLike {
     }
     fn exchanges_hashes(&self) -> bool {
         true
+    }
+    fn handovers(&mut self) -> Vec<(PlayerId, u32, String)> {
+        std::mem::take(&mut *self.handovers.lock().unwrap())
     }
 }
 
@@ -289,4 +293,79 @@ fn a_menu_match_that_stops_shows_connection_lost_and_leaving_the_battle_ends_the
     crate::commands::net::end_match(app.world_mut());
     assert!(!app.world().contains_resource::<Turns>() && !app.world().contains_resource::<MenuMatch>());
     assert!(!app.world().resource::<Gate>().stopped);
+}
+
+/// #750 phase 5 L: a player whose machine left is handed to the computer from the tick the host names. The ticks before it still wait
+/// for that player's turns; from it on nobody waits, the player is no longer human and its command ship loses its mark, and the
+/// match goes on (no exit) even with one human left.
+#[test]
+fn a_player_whose_machine_left_is_the_computers_from_the_tick_the_host_names() {
+    let mut app = battle();
+    fleet(&mut app);
+    let enemy_command = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Enemy), crate::scenario::SpawnIndex(3), crate::commands::Commander(PlayerId(1)))).id();
+    app.insert_resource(a_match());
+    let peer = NetLike { go: Arc::new(Mutex::new(true)), ..default() };
+    app.insert_resource(Turns::network(peer.clone()));
+    loaded(&mut app);
+    let empty = |t: u32| Turn { player: PlayerId(1), tick: t, orders: vec![], sync: None };
+    let from = INPUT_DELAY + 2;
+    // The handover comes first; the leaver's last turn (for `from - 1`) is still on its way.
+    peer.handovers.lock().unwrap().push((PlayerId(1), from, "Bob".into()));
+    peer.turns.inbox.lock().unwrap().push(empty(INPUT_DELAY));
+    for _ in 0..INPUT_DELAY + 3 {
+        step(&mut app);
+    }
+    assert_eq!(tick(&app), INPUT_DELAY + 1, "tick {} waits for the leaver's last turn", INPUT_DELAY + 1);
+    assert!(app.world().resource::<Turns>().remote(PlayerId(1)));
+    peer.turns.inbox.lock().unwrap().push(empty(INPUT_DELAY + 1));
+    step(&mut app);
+    assert!(!app.world().resource::<Turns>().remote(PlayerId(1)), "no more turns are waited for");
+    assert!(app.world().resource::<Players>().list[&PlayerId(1)].human, "still human until its tick");
+    // Until then the player is neither remote nor this machine's: an order given here for it is not this machine's to send (it would
+    // run under this machine's player on the others: the desync this guards against).
+    let ordered = Kind::Engine { ship: enemy_command, engine: Engine::To(crate::EngineOrder::Full) };
+    app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: ordered });
+    step(&mut app);
+    assert!(peer.turns.sent.lock().unwrap().iter().all(|t| t.orders.is_empty()), "no order of player 1 goes out");
+    for _ in 0..2 {
+        step(&mut app);
+    }
+    assert!(tick(&app) > from, "the match goes on");
+    assert!(!app.world().resource::<Players>().list[&PlayerId(1)].human, "the computer's from its tick");
+    assert!(app.world().get::<crate::commands::Commander>(enemy_command).is_none(), "its command ship is a computer captain's");
+    assert_eq!(app.world().resource::<crate::commands::net::BattleNotice>().text.as_deref(), Some("Connection lost with Bob."));
+    assert!(exits(&app).is_empty());
+}
+
+/// #750 phase 5 L: in a network match a tick's game time is its tick count, whatever this machine spent before the first tick (its
+/// own loading, waiting for the others to load, frames of another length): every machine reads the same clock in the same tick.
+#[test]
+fn a_network_ticks_clock_is_its_tick_count_on_every_machine() {
+    let clock_after = |early_frames: u32| {
+        let mut app = battle();
+        fleet(&mut app);
+        app.insert_resource(a_match());
+        let peer = NetLike::default();
+        app.insert_resource(Turns::network(peer.clone()));
+        app.init_resource::<Seen>().add_systems(FixedUpdate, (|time: Res<Time>, mut seen: ResMut<Seen>| seen.0.push(time.elapsed())).in_set(crate::BattleSet::Tick));
+        // Frames before the battle has loaded, then waiting for the others.
+        for _ in 0..early_frames {
+            frame(&mut app, 50);
+        }
+        loaded(&mut app);
+        for _ in 0..early_frames {
+            frame(&mut app, 50);
+        }
+        *peer.go.lock().unwrap() = true;
+        let empty = |t: u32| Turn { player: PlayerId(1), tick: t, orders: vec![], sync: None };
+        peer.turns.inbox.lock().unwrap().extend((INPUT_DELAY..INPUT_DELAY + 4).map(empty));
+        for _ in 0..INPUT_DELAY + 4 {
+            step(&mut app);
+        }
+        (tick(&app), app.world().resource::<Seen>().0.clone())
+    };
+    let (quick, slow) = (clock_after(1), clock_after(37));
+    assert_eq!(quick.0, slow.0);
+    assert_eq!(quick.1, slow.1, "the same clock in every tick");
+    assert_eq!(quick.1.last(), Some(&(crate::BATTLE_TICK * quick.0)), "tick n ends at n ticks");
 }

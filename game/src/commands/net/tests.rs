@@ -266,13 +266,16 @@ fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left() {
 }
 
 #[test]
-fn a_turn_for_another_player_ends_that_machines_link() {
+fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player() {
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
     until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
     a.send(turn(0, 4, None));
-    until(&mut [&mut h], "the drop", |p| p[0].gone.is_some());
-    assert!(h.gone().unwrap().contains("out of turn"), "{:?}", h.gone());
+    until(&mut [&mut h], "the drop", |p| !p[0].handovers.is_empty());
+    assert!(h.links.is_empty(), "that machine's link ends");
+    let from = crate::commands::lockstep::INPUT_DELAY;
+    assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(1), from)], "no turn of it came: from the first tick with turns");
+    assert_eq!(h.gone(), None, "the match goes on (#750 phase 5 L)");
     assert!(h.receive(0).is_empty(), "the forged turn is not taken in");
 }
 
@@ -322,20 +325,22 @@ fn a_machine_of_another_protocol_is_refused_when_it_asks() {
 }
 
 #[test]
-fn a_machine_that_sends_too_many_orders_in_one_turn_is_dropped_and_the_others_hear_why() {
-    use crate::commands::lockstep::MAX_ORDERS;
+fn a_machine_that_sends_too_many_orders_in_one_turn_is_dropped_and_the_others_hand_its_player_to_the_computer() {
+    use crate::commands::lockstep::{INPUT_DELAY, MAX_ORDERS};
     let (mut h, addr) = host(&[1, 2]);
     let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
     until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started));
     a.send(Turn { player: PlayerId(1), tick: 4, orders: vec![Saved::CeaseFire; MAX_ORDERS + 1], sync: None });
-    until(&mut [&mut h, &mut b], "the news", |p| p[0].gone.is_some() && p[1].gone.is_some());
-    assert_eq!(h.gone(), Some(format!("player 1 left (it sent {} orders in one turn; at most {MAX_ORDERS})", MAX_ORDERS + 1)));
-    assert_eq!(b.gone(), h.gone(), "the host tells the others");
+    until(&mut [&mut h, &mut b], "the news", |p| !p[0].handovers.is_empty() && !p[1].handovers.is_empty());
+    let (hh, bh) = (h.handovers(), b.handovers());
+    assert_eq!(hh, bh, "the host tells the others the same player, tick and name");
+    assert_eq!((hh[0].0, hh[0].1), (PlayerId(1), INPUT_DELAY));
+    assert_eq!((h.gone(), b.gone()), (None, None), "the match goes on");
     assert!(h.receive(0).is_empty() && b.receive(0).is_empty(), "the turn is neither taken in nor relayed");
 }
 
 #[test]
-fn a_turn_too_far_ahead_is_a_flood_and_ends_the_match() {
+fn a_turn_too_far_ahead_is_a_flood_and_hands_that_player_over_after_its_last_honest_turn() {
     use crate::commands::lockstep::MAX_AHEAD;
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
@@ -348,8 +353,9 @@ fn a_turn_too_far_ahead_is_a_flood_and_ends_the_match() {
         got.extend(h.receive(0));
     }
     a.send(turn(1, MAX_AHEAD + 1, None));
-    until(&mut [&mut h], "the drop", |p| p[0].gone.is_some());
-    assert_eq!(h.gone(), Some(format!("player 1 left (it sent a turn for tick {}, more than {MAX_AHEAD} ticks past tick 0)", MAX_AHEAD + 1)));
+    until(&mut [&mut h], "the drop", |p| !p[0].handovers.is_empty());
+    assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(1), MAX_AHEAD + 1)], "from the tick after the last turn relayed");
+    assert_eq!(h.gone(), None);
 }
 
 #[test]

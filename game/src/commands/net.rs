@@ -44,8 +44,9 @@ use lobby::{Lobby, Refusal, Request};
 /// platform's, must not join. 3: `ask` and `setup`. 4: the hello's `data` digests simulation items, not files, and `mods` is gone.
 /// 5: the network lobby (`lobby.rs`: `lobby_open`, `join`, `welcome`, `lobby`, `change`, `ready`, `chat`, a refusal's `kind`).
 /// 6: every match starts in a lobby: `setup` is the host's Launch, not an answer to `ask`; a seat's `loaded`.
-/// 7: no `chat` (#750: the lobby has no player chat unless players ask for it). 8: a lobby's `game` (its name).
-pub const PROTOCOL: u32 = 8;
+/// 7: no `chat` (#750: the lobby has no player chat unless players ask for it). 8: a lobby's `game` (its name). 9: `handover`
+/// (a machine that leaves the battle hands its player to the computer).
+pub const PROTOCOL: u32 = 9;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
@@ -101,6 +102,9 @@ pub enum Msg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sync: Option<(u32, u64)>,
     },
+    /// From the host (#750 phase 5 L): the machine playing `player` (named `name`) left the battle. Its last turn is the one for tick
+    /// `from - 1`; from tick `from` on every machine the computer captains its fleet, and the match goes on.
+    Handover { player: PlayerId, from: u32, name: String },
     /// A machine leaves the match: who and why, as a sentence ("player 1 left (it left the match)"), and the tick of the desync if
     /// that is why, so every machine writes its own state at that tick.
     Bye {
@@ -202,6 +206,10 @@ pub struct NetPeer {
     launch_order: Option<(crate::menu::SkirmishSetup, u64)>,
     /// The host: tells its listening thread to stop (and free the port) once the peer is gone.
     stop: Arc<AtomicBool>,
+    /// The host: each joined player's next tick to relay a turn for (the tick a handover starts from).
+    next_turn: std::collections::BTreeMap<PlayerId, u32>,
+    /// Players handed to the computer and the tick it starts, with their names, not yet taken by the lock-step (`Peer::handovers`).
+    handovers: Vec<(PlayerId, u32, String)>,
 }
 
 impl NetPeer {
@@ -221,6 +229,8 @@ impl NetPeer {
             started: false,
             refused: None,
             gone: None,
+            next_turn: Default::default(),
+            handovers: vec![],
             desync: None,
             left: false,
             inbox: vec![],
@@ -526,14 +536,20 @@ impl NetPeer {
             (true, Msg::Hello(hello)) if self.started && !hello_waiting => self.refuse(id, &hello, vec!["the match has already started".into()]),
             (true, Msg::Hello(hello)) if !hello_waiting => self.waiting.push((id, hello)),
             (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) => {
+                self.next_turn.insert(player, tick + 1);
                 let msg = Msg::Turn { player, tick, orders: orders.clone(), sync };
                 self.relay(id, &msg);
                 self.inbox.push(Turn { player, tick, orders, sync });
             }
             (true, Msg::Bye { why, desync }) if from.is_some() => {
                 self.drop_link(id);
-                self.desync = self.desync.or(desync);
-                self.announce(why);
+                match from {
+                    Some(player) if self.started && desync.is_none() => self.hand_over(player, &why),
+                    _ => {
+                        self.desync = self.desync.or(desync);
+                        self.announce(why);
+                    }
+                }
             }
             (false, Msg::Setup { setup, seed }) if self.joins_lobby && !self.launched => {
                 info!("network: the host launched the match (seed {seed})");
@@ -556,6 +572,10 @@ impl NetPeer {
             }
             (false, Msg::Lobby(lobby)) if self.joins_lobby => self.lobby = Some(lobby),
             (false, Msg::Turn { player, tick, orders, sync }) => self.inbox.push(Turn { player, tick, orders, sync }),
+            (false, Msg::Handover { player, from, name }) => {
+                info!("network: {name} left; the computer captains player {} from tick {from}", player.0);
+                self.handovers.push((player, from, name));
+            }
             (false, Msg::Bye { why, desync }) => {
                 self.desync = self.desync.or(desync);
                 self.gone.get_or_insert(why);
@@ -721,12 +741,36 @@ impl NetPeer {
     }
 
     fn closed_as(&mut self, player: Option<PlayerId>, why: &str) {
+        if let (true, Some(p), true) = (self.host, player, self.started) {
+            self.hand_over(p, why);
+            return;
+        }
         let what = match (self.host, player) {
             (true, Some(p)) => format!("player {} left ({why})", p.0),
             (true, None) => return,
             (false, _) => format!("the host left ({why})"),
         };
         self.announce(what);
+    }
+
+    /// The host: the machine playing `player` left the battle (`why`), which goes on (#750 phase 5 L): its last turn was the one
+    /// before `next_turn` (relayed to every machine before this), so from that tick on the computer captains its fleet. Every machine
+    /// still in the match is told, then this machine's own lock-step takes it (`Peer::handovers`). The host leaving still ends the
+    /// match (#750 decision 5).
+    fn hand_over(&mut self, player: PlayerId, why: &str) {
+        if self.handovers.iter().any(|h| h.0 == player) || self.next_turn.get(&player) == Some(&u32::MAX) {
+            return;
+        }
+        let from = self.next_turn.get(&player).copied().unwrap_or(super::lockstep::INPUT_DELAY);
+        self.next_turn.insert(player, u32::MAX);
+        let name = self.lobby.as_ref().and_then(|l| l.seats.get(player.0 as usize)).map(|s| s.name.clone()).filter(|n| !n.is_empty());
+        let name = name.unwrap_or_else(|| format!("player {}", player.0));
+        warn!("network: {name} left ({why}); the computer captains player {} from tick {from}", player.0);
+        let msg = Msg::Handover { player, from, name: name.clone() };
+        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
+            self.write(id, &msg);
+        }
+        self.handovers.push((player, from, name));
     }
 
     /// The match is over (`what`: who left and why); the host tells every machine still in it.
@@ -759,6 +803,10 @@ impl Drop for NetPeer {
 }
 
 impl Peer for NetPeer {
+    fn handovers(&mut self) -> Vec<(PlayerId, u32, String)> {
+        std::mem::take(&mut self.handovers)
+    }
+
     fn waiting(&self) -> Option<Vec<(String, bool)>> {
         self.lobby.as_ref().map(|l| l.seats.iter().filter(|s| s.machine.is_some()).map(|s| (s.name.clone(), s.loaded)).collect())
     }
@@ -883,6 +931,22 @@ impl NetDialog {
     }
 }
 
+/// A line about the network match for the battle screen (#750 phase 5 L): "Connection lost with <name>." when a player's machine
+/// leaves and the computer takes its fleet (the original's message). The view shows the newest for a few seconds.
+#[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub struct BattleNotice {
+    pub text: Option<String>,
+    /// Counts the lines shown, so the same line twice shows twice.
+    pub count: u32,
+}
+
+impl BattleNotice {
+    pub fn show(&mut self, text: &str) {
+        self.text = Some(text.to_string());
+        self.count += 1;
+    }
+}
+
 /// A network match started from the menus (not `--host` / `--join`): when it stops, Connection Lost shows instead of the program
 /// ending with an exit code.
 #[derive(Resource, Default)]
@@ -927,6 +991,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, poll_join.run_if(resource_exists::<Joining>))
         .add_systems(Update, follow_waiting)
         .init_resource::<NetDialog>()
+        .init_resource::<BattleNotice>()
         .add_systems(OnExit(crate::menu::Screen::Battle), end_match)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
         .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
