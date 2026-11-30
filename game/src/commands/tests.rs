@@ -975,3 +975,22 @@ fn engine_orders_and_courses_are_for_the_command_ship_only() {
     frame(&mut app, 40);
     assert_eq!((order(&app, me), waypoints(&app, me)), (EngineOrder::Full, vec![Vec3::X, Vec3::Z]), "the command ship takes both");
 }
+
+/// #708: the green destination marker is the local player's last click; another player's move order, which every machine applies,
+/// does not place it.
+#[test]
+fn only_the_local_players_move_order_places_the_destination_marker() {
+    let mut app = battle();
+    app.add_message::<crate::docking::DockMsg>();
+    app.init_resource::<crate::course::LastMoveMark>();
+    let (_, captain, _) = fleet(&mut app);
+    let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
+    app.world_mut().insert_resource(Players { list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(), local: PlayerId(0) });
+    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
+    loaded(&mut app);
+    let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
+    app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Move { ship: captain, to: Vec3::Z, append: false } });
+    through(&mut app);
+    assert_eq!(app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination, Some(Vec3::Z), "the other player's order is applied");
+    assert_eq!(app.world().resource::<crate::course::LastMoveMark>().point, None, "but places no marker here");
+}

@@ -265,6 +265,7 @@ fn player_docks_repairs_and_leaves_its_slot_free() {
     app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<crate::course::LastMoveMark>()
         .add_systems(Update, crate::course::update.after(routine));
     let line = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
     let marks = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
@@ -323,9 +324,8 @@ fn player_docks_repairs_and_leaves_its_slot_free() {
         ship.waypoints = vec![position + Vec3::NEG_Z * 100.0];
     }
     tick(&mut app, 0.1);
-    for mesh in [&line, &marks] {
-        assert!(app.world().resource::<Assets<Mesh>>().get(mesh).unwrap().count_vertices() > 0, "ordinary routes return after docking");
-    }
+    // The line only: the green star is the player's last click (#708), and setting waypoints here is no click.
+    assert!(app.world().resource::<Assets<Mesh>>().get(&line).unwrap().count_vertices() > 0, "ordinary routes return after docking");
 }
 
 #[test]
