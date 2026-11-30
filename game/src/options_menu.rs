@@ -204,6 +204,13 @@ struct MenuScene<'w, 's> {
     ships: Query<'w, 's, (Entity, &'static Transform, &'static Ship, &'static Health)>,
     flags: Query<'w, 's, (Has<crate::ship::HoldPosition>, Option<&'static crate::cloak::Cloak>)>,
     scenery: Query<'w, 's, ScenerySpot, (Without<Ship>, Or<(With<crate::combat::Asteroid>, With<crate::environment::SpaceAnimal>, With<crate::collision::Obstacle>)>)>,
+    /// Uninhabited islands: a hull, no guns, no docks, not a rock.
+    islands: Query<
+        'w,
+        's,
+        (),
+        (With<crate::collision::Obstacle>, Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>),
+    >,
 }
 
 /// Scenery a right click can open the menu on: an asteroid, a space animal or an island (its collision hull).
@@ -363,7 +370,9 @@ fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target:
         Hooks { board: (on, on || b.can_board(actor, target)), grapple: (grappling, grappling || b.can_grapple(actor)), ..default() }
     };
     (hooks.hold, hooks.cloak) = (held, cloak);
-    hooks.focus_unavailable = target != actor && !scene.sensors.in_sight(actor, target, mission);
+    // An uninhabited island can be focused whenever the player sees it (scenery has its own view policy, docs/re/visibility.md §1).
+    // PROVISIONAL: from play; the original's island focus rule is not decoded.
+    hooks.focus_unavailable = target != actor && !scene.islands.contains(target) && !scene.sensors.in_sight(actor, target, mission);
     hooks
 }
 
@@ -621,6 +630,7 @@ fn context_cursor(
     fleets: Res<crate::ship::Fleets>,
     docks: Dockees,
     mut hover: ResMut<HoverCursor>,
+    islands: Query<(Entity, &crate::collision::Obstacle), (Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>)>,
     (armed, guns, mut lob): (Res<crate::combat::ArmedBank>, Query<&crate::combat::GunStates>, ResMut<crate::combat::LobAim>),
 ) {
     let mut aim = None;
@@ -672,6 +682,9 @@ fn context_cursor(
             } else {
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
             }
+        } else if islands.iter().any(|(e, hull)| sensors.player_sees(e, mission.as_deref()) && hull.ray_hit(ray).is_some()) {
+            // An uninhabited island: its right click offers Focus. PROVISIONAL: which cursor the original shows here is not decoded.
+            "Cursor_Focus_On_WorldObject_Under_Cursor"
         } else {
             return None;
         };
