@@ -212,7 +212,7 @@ skirmish included, needs no weapon, and is greyed while the selected ship is hel
 end (#774; read from the original's menu, PROVISIONAL until checked in a running game). A tow ends when either ship sinks. Approach aligns the
 tower stern node with the cargo bow node. `collision.rs` replaces rigid following with a mass/torque-aware slack cable between those
 points, preserving independent hull motion. PROVISIONAL: registration-distance cable length and inelastic tension instead of the
-retail springs; a ship no `Set Towable` rule touches counts as towable (its starting flag is not read). The links are one list for the
+retail springs; a ship no `Set Towable` rule touches is towable (the owner's recollection of the original, not read from its data: PROVISIONAL). The links are one list for the
 battle (`docking::Tows`), which the rules borrow while they run.
 Docking status: the primary ship's looping `ShipStatus_Icon_Docking_Frame0..5` sits on its bottom-bar portrait, using
 `PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT`. Placement follows a retail playtest observation;
