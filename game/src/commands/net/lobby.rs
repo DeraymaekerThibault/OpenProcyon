@@ -292,10 +292,10 @@ pub fn leave(world: &mut bevy::prelude::World) {
 
 /// No network lobby or match any more: this process's battles play its own row and seed again (`commands::set_lobby_row`,
 /// `combat::set_match_seed`), the match's connections close (the other machines are told it left) and the tick gate opens again.
-/// Run on leaving a lobby and on the menus a finished match returns to.
+/// Run on leaving a lobby and when a battle ends (`OnExit(Screen::Battle)`; a match never restarts in place).
 pub fn forget_match(world: &mut bevy::prelude::World) {
-    crate::commands::clear_lobby_row();
-    crate::combat::clear_match_seed();
+    crate::commands::set_lobby_row(None);
+    crate::combat::set_match_seed(None);
     if let Some(mut turns) = world.remove_resource::<crate::commands::lockstep::Turns>() {
         turns.leave("it left the match", None);
     }
@@ -365,7 +365,7 @@ impl NetLobby {
         }
         if let Some((setup, seed)) = self.peer.launch_order().cloned() {
             // The host's Launch: this machine loads the battle with the host's final rows and seed.
-            crate::combat::set_match_seed(seed);
+            crate::combat::set_match_seed(Some(seed));
             world.resource_scope::<Skirmish, ()>(|world, mut sk| {
                 if let Err(e) = setup.set(&mut sk, world.resource::<crate::combat::Library>()) {
                     bevy::log::warn!("network: the host's launch setup: {e}");
@@ -375,7 +375,7 @@ impl NetLobby {
             return;
         }
         if let Some((row, _)) = self.peer.seat() {
-            crate::commands::set_lobby_row(crate::commands::PlayerId(row as u8));
+            crate::commands::set_lobby_row(Some(crate::commands::PlayerId(row as u8)));
         }
         world.resource_scope::<Skirmish, ()>(|world, mut sk| {
             let lib = world.resource::<crate::combat::Library>();

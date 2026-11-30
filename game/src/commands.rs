@@ -116,20 +116,14 @@ pub fn as_player() -> Option<PlayerId> {
     LOBBY_ROW.lock().ok().and_then(|r| *r).or_else(|| crate::cli::value("--as-player").and_then(|v| v.trim().parse().ok()).map(PlayerId))
 }
 
-/// The row this machine holds in a network lobby (`net::lobby`), for the battle it launches. Like `--as-player`, for the process.
+/// The row this machine holds in a network lobby (`net::lobby`), for the battle it launches. Like `--as-player`, until that battle
+/// ends (`net::lobby::forget_match`).
 static LOBBY_ROW: std::sync::Mutex<Option<PlayerId>> = std::sync::Mutex::new(None);
 
-/// This machine holds row `row` of a network lobby: its battles play that row (`as_player`).
-pub fn set_lobby_row(row: PlayerId) {
+/// This machine holds row `row` of a network lobby (`Some`): its battles play that row (`as_player`) until it is forgotten (`None`).
+pub fn set_lobby_row(row: Option<PlayerId>) {
     if let Ok(mut r) = LOBBY_ROW.lock() {
-        *r = Some(row);
-    }
-}
-
-/// This machine holds no network lobby row any more (it left the lobby, or the match ended).
-pub fn clear_lobby_row() {
-    if let Ok(mut r) = LOBBY_ROW.lock() {
-        *r = None;
+        *r = row;
     }
 }
 
