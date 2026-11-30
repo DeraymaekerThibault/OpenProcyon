@@ -459,8 +459,13 @@ fn ship_body(ship: &crate::Ship, tf: &Transform, drift: &Drift, class: &crate::d
 
 /// The index of `class`'s damage section (placed by `tf`) whose box centre is nearest `at`.
 pub fn nearest_section(class: &crate::data::Class, tf: &Transform, at: Vec3) -> Option<usize> {
+    nearest_section_matching(class, tf, at, |_| true)
+}
+
+/// Like [`nearest_section`], considering only sections for which `ok` is true.
+pub fn nearest_section_matching(class: &crate::data::Class, tf: &Transform, at: Vec3, ok: impl Fn(usize) -> bool) -> Option<usize> {
     let d = |k: &usize| tf.transform_point((class.sections[*k].min + class.sections[*k].max) * 0.5).distance_squared(at);
-    (0..class.sections.len()).min_by(|a, b| d(a).total_cmp(&d(b)))
+    (0..class.sections.len()).filter(|k| ok(*k)).min_by(|a, b| d(a).total_cmp(&d(b)))
 }
 
 /// Contact damage `damage` to ship `a` from ship or rock `b` at `at` (docs/re/collision.md):
