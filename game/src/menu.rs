@@ -142,7 +142,8 @@ pub enum Action {
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
     BakeSkies,
     /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
-    PickGame(usize),
+    /// Picks the game with this id (`net_menu::GameRow::id`).
+    PickGame(u64),
     JoinGame,
     RefreshGames,
     Focus(Option<Field>),
@@ -1079,12 +1080,14 @@ fn buttons(
                 }
             }
             Action::Launch => launch(&mut sk, &mut next),
-            Action::PickGame(n) => {
-                games.pick(*n);
+            Action::PickGame(id) => {
+                games.pick(*id);
                 net_menu.field = None;
-                // Double-click a game: join it.
-                if clicks.double(3, *n, time.elapsed_secs_f64()) && net_menu.rows.get(*n).is_some_and(|r| !r.greyed()) {
-                    net_actions.write(net_menu::NetAction::Join(*n));
+                // The picked game's details show, not why the last game ended.
+                notice.0 = None;
+                // Double-click a game: join it (`run_actions` ignores it while a join is on its way).
+                if clicks.double(3, *id as usize, time.elapsed_secs_f64()) && net_menu.rows.iter().any(|r| r.id == *id && !r.greyed()) {
+                    net_actions.write(net_menu::NetAction::Join(*id));
                 }
             }
             Action::JoinGame => {

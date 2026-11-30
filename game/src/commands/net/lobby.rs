@@ -77,7 +77,7 @@ pub enum Request {
 
 /// A name as the lobby shows it: no leading spaces, at most `MAX_NAME` characters; `Player N` (N = row + 1) when that leaves nothing.
 pub fn name_for(name: &str, row: usize) -> String {
-    let name: String = name.trim_start().chars().take(MAX_NAME).collect();
+    let name = crate::menu::net_menu::clean_name(name, MAX_NAME);
     if name.is_empty() { format!("Player {}", row + 1) } else { name }
 }
 
@@ -286,15 +286,20 @@ pub fn sync(world: &mut bevy::prelude::World) {
 pub fn leave(world: &mut bevy::prelude::World) {
     world.remove_resource::<NetLobby>();
     world.remove_resource::<crate::menu::NetSeats>();
-    forget_match();
+    forget_match(world);
     world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>().set(crate::menu::Screen::GameList);
 }
 
 /// No network lobby or match any more: this process's battles play its own row and seed again (`commands::set_lobby_row`,
-/// `combat::set_match_seed`). Run on leaving a lobby and on the menus a finished match returns to.
-pub fn forget_match() {
+/// `combat::set_match_seed`), the match's connections close (the other machines are told it left) and the tick gate opens again.
+/// Run on leaving a lobby and on the menus a finished match returns to.
+pub fn forget_match(world: &mut bevy::prelude::World) {
     crate::commands::clear_lobby_row();
     crate::combat::clear_match_seed();
+    if let Some(mut turns) = world.remove_resource::<crate::commands::lockstep::Turns>() {
+        turns.leave("it left the match", None);
+    }
+    world.insert_resource(crate::commands::lockstep::Gate::default());
 }
 
 impl NetLobby {

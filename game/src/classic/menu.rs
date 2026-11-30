@@ -765,7 +765,7 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         let tint = if row.greyed() { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE };
         let mut cell = c.spawn((ctx.node(l + 4.0, y, r - l - 8.0, 19.0), BackgroundColor(if row.selected { picked() } else { Color::NONE })));
         if !row.greyed() {
-            cell.insert((Interaction::None, Action::PickGame(i)));
+            cell.insert((Interaction::None, Action::PickGame(row.id)));
         }
         let kind = text_of(strings, if row.historical { "IDGS_TPFRONTENDTEXT01_HISTORICAL" } else { "IDGS_TPFRONTENDTEXT01_OPEN" });
         let texts = [row.name.clone(), row.map.clone(), kind, format!("{}/{}", row.players, row.max), row.status.short()];

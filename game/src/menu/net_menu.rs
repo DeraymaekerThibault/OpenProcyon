@@ -32,6 +32,8 @@ pub enum Field {
 /// One row of the game list as the screen shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameRow {
+    /// The game's id (`GameInfo::id`): picks and joins name the game by it, as rows move when a game goes.
+    pub id: u64,
     pub name: String,
     /// The map's display name (its id when the map is not installed here).
     pub map: String,
@@ -64,9 +66,9 @@ pub struct NetMenu {
 }
 
 impl NetMenu {
-    /// The selected row, if it can be joined.
-    pub fn joinable(&self) -> Option<usize> {
-        self.rows.iter().position(|r| r.selected).filter(|&i| !self.rows[i].greyed() && self.joining.is_none())
+    /// The selected game's id, if it can be joined.
+    pub fn joinable(&self) -> Option<u64> {
+        self.rows.iter().find(|r| r.selected && !r.greyed()).filter(|_| self.joining.is_none()).map(|r| r.id)
     }
 
     /// Create Network Game's Next: a map is chosen and the game has a name.
@@ -86,14 +88,14 @@ pub struct Games {
 }
 
 impl Games {
-    /// Picks row `i` of the list as last shown.
-    pub fn pick(&mut self, i: usize) {
-        self.selected = self.list.as_ref().and_then(|l| l.rows().get(i)).map(|r| (r.info.id, r.info.clone()));
+    /// Picks the game `id`.
+    pub fn pick(&mut self, id: u64) {
+        self.selected = self.list.as_ref().and_then(|l| l.rows().iter().find(|r| r.info.id == id)).map(|r| (id, r.info.clone()));
     }
 
-    /// The address to join row `i` on.
-    pub fn address(&self, i: usize) -> Option<SocketAddr> {
-        self.list.as_ref().and_then(|l| l.rows().get(i)).map(|r| r.addr)
+    /// The address to join the game `id` on.
+    pub fn address(&self, id: u64) -> Option<SocketAddr> {
+        self.list.as_ref().and_then(|l| l.rows().iter().find(|r| r.info.id == id)).map(|r| r.addr)
     }
 
     pub fn refresh(&mut self) {
@@ -114,6 +116,7 @@ pub fn rows(games: &[(GameInfo, SocketAddr)], selected: Option<u64>, maps: &[(St
     games
         .iter()
         .map(|(info, _)| GameRow {
+            id: info.id,
             name: info.name.chars().take(MAX_GAME_NAME).collect(),
             map: maps.iter().find(|m| m.0 == info.map).map_or_else(|| info.map.clone(), |m| m.1.clone()),
             historical: info.historical,
@@ -142,6 +145,7 @@ pub(super) fn update_games(world: &mut World) {
     }
     let mut games = std::mem::take(&mut *world.resource_mut::<Games>());
     let mut no_network = None;
+    // ponytail: retried every frame while there is no network (one failed bind); throttle it if that ever shows in a profile.
     if games.list.is_none() {
         match GameList::new() {
             Ok(l) => games.list = Some(l),
@@ -171,7 +175,8 @@ pub(super) fn update_games(world: &mut World) {
     if menu.rows != shown {
         menu.rows = shown;
     }
-    if menu.no_network != no_network && no_network.is_some() {
+    // Some exactly while the socket cannot open: cleared once the network comes up.
+    if menu.no_network != no_network {
         menu.no_network = no_network;
     }
     if menu.joining != joining {
@@ -213,6 +218,7 @@ pub(super) fn type_text(
             Key::Backspace => {
                 text.pop();
             }
+            Key::Enter if field == Field::Address && menu.address.is_empty() => continue,
             Key::Enter if field == Field::Address => {
                 notice.0 = games.add_address(&menu.address).err();
                 if notice.0.is_none() {
@@ -247,8 +253,8 @@ pub(super) fn type_text(
 /// What the game list's and Create Network Game's buttons ask of the network (they need the world: `run_actions`).
 #[derive(Message, Clone, Debug, PartialEq)]
 pub enum NetAction {
-    /// Join the game on row `.0`.
-    Join(usize),
+    /// Join the game whose id is `.0`.
+    Join(u64),
     /// Create Network Game's Next.
     Host,
     /// The lobby's Abort / Quit.
@@ -263,11 +269,13 @@ pub(super) fn run_actions(world: &mut World) {
         let name = world.resource::<super::Settings>().player_name.clone();
         let name = crate::cli::value("--name").unwrap_or(name);
         match action {
-            NetAction::Join(i) => {
-                let Some(addr) = world.resource::<Games>().address(i) else { continue };
+            NetAction::Join(id) => {
+                let Some(addr) = world.resource::<Games>().address(id).filter(|_| !world.contains_resource::<crate::commands::net::Joining>()) else { continue };
                 world.resource_mut::<crate::commands::net::Notice>().0 = None;
                 world.insert_resource(crate::commands::net::start_join(addr.to_string(), name, false));
             }
+            // A second Next of the same frame (key repeat, Enter and a click): the game is already hosted.
+            NetAction::Host if world.contains_resource::<crate::commands::net::lobby::NetLobby>() => {}
             NetAction::Host => {
                 let port = crate::cli::value("--host").and_then(|p| p.trim().parse().ok()).unwrap_or(crate::commands::net::DEFAULT_PORT);
                 let game = world.resource::<NetMenu>().game_name.trim().to_string();
@@ -289,6 +297,11 @@ pub(super) fn run_actions(world: &mut World) {
     }
 }
 
+/// The game list opens with no text box in focus (Create Network Game's Prev leaves the game name's).
+pub(super) fn open_list(mut menu: ResMut<NetMenu>) {
+    menu.field = None;
+}
+
 /// Create Network Game opens with the game's name as the player's name's game, until the player types one.
 pub(super) fn open_create(mut menu: ResMut<NetMenu>, settings: Res<super::Settings>) {
     if menu.game_name.is_empty() {
@@ -302,6 +315,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Games>()
         .add_message::<NetAction>()
         .add_systems(OnEnter(Screen::CreateNetwork), open_create)
+        .add_systems(OnEnter(Screen::GameList), open_list)
         .add_systems(Update, (update_games, type_text, run_actions).chain());
 }
 

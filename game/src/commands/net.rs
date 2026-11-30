@@ -54,6 +54,9 @@ const JOIN_FOR: Duration = Duration::from_secs(60);
 pub const DEFAULT_PORT: u16 = 7777;
 /// How long a joining machine waits for the host's answer to `ask`: the host answers once its lobby is open.
 const SETUP_FOR: Duration = Duration::from_secs(120);
+/// A join from the game list reaches and asks a host that just answered the list, so it gives up much sooner than `--join` (whose
+/// host may be started after it). PROVISIONAL: ours.
+const MENU_JOIN_FOR: Duration = Duration::from_secs(10);
 /// Most messages of one link that the game has not taken in yet (#369 section 7): the reader thread drops a link over it, so a flood
 /// cannot use up memory, also before the battle has loaded (the host takes messages in only then). PROVISIONAL: an honest link has
 /// a few turns per player waiting (`lockstep::MAX_AHEAD`).
@@ -263,7 +266,7 @@ impl NetPeer {
     pub fn join(addr: String) -> Self {
         let (peer, tx) = Self::new(false);
         std::thread::spawn(move || {
-            let event = reach(&addr).map_or_else(Event::Unreachable, Event::Connected);
+            let event = reach(&addr, JOIN_FOR).map_or_else(Event::Unreachable, Event::Connected);
             let _ = tx.send(event);
         });
         peer
@@ -903,13 +906,15 @@ pub struct Joining {
     command_line: bool,
 }
 
-/// Starts joining the lobby hosted at `addr` (`host:port`) as the player `name`: reaches the host (for up to `JOIN_FOR`) and asks.
+/// Starts joining the lobby hosted at `addr` (`host:port`) as the player `name`: reaches the host and asks (from the command line
+/// for up to `JOIN_FOR` and `SETUP_FOR`, from the game list `MENU_JOIN_FOR` each).
 pub fn start_join(addr: String, name: String, command_line: bool) -> Joining {
     let (tx, rx) = channel();
     let addr_shown = addr.clone();
+    let (reach_for, answer_for) = if command_line { (JOIN_FOR, SETUP_FOR) } else { (MENU_JOIN_FOR, MENU_JOIN_FOR) };
     std::thread::spawn(move || {
         info!("network: reaching the host at {addr}");
-        let _ = tx.send(reach(&addr).and_then(|stream| ask(&stream).map(|map| (stream, map))));
+        let _ = tx.send(reach(&addr, reach_for).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
     });
     Joining { addr: addr_shown, answer: Mutex::new(rx), name, command_line }
 }
@@ -922,14 +927,19 @@ impl Joining {
 }
 
 /// Each frame while joining: once the host answered, the lobby screen opens on its map and the machine joins (`lobby::NetLobby`);
-/// a host that cannot be reached or refuses sends the player back to the game list with why (the command line: exit code 2).
+/// a host that cannot be reached or refuses sends the player back to the game list with why (the command line: exit code 2). A
+/// join from the game list is dropped when the player leaves the game list (its answer, if any, closes unread).
 fn poll_join(world: &mut World) {
-    let answer = world.resource::<Joining>().answer.lock().ok().map(|rx| rx.try_recv());
-    let Some(Ok(answer)) = answer else {
-        if matches!(answer, Some(Err(std::sync::mpsc::TryRecvError::Disconnected))) {
-            world.remove_resource::<Joining>();
-        }
+    let on_list = world.get_resource::<State<crate::menu::Screen>>().is_none_or(|s| *s.get() == crate::menu::Screen::GameList);
+    if !world.resource::<Joining>().command_line && !on_list {
+        world.remove_resource::<Joining>();
         return;
+    }
+    let answer = world.resource::<Joining>().answer.lock().ok().map(|rx| rx.try_recv());
+    let answer = match answer {
+        Some(Ok(answer)) => answer,
+        Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
+        _ => Err("the join stopped".to_string()),
     };
     let joining = world.remove_resource::<Joining>().expect("checked");
     match answer {
@@ -950,8 +960,8 @@ fn poll_join(world: &mut World) {
     }
 }
 
-/// Reaches `addr` (`host:port`), trying for up to `JOIN_FOR` (the host may be started after this machine).
-fn reach(addr: &str) -> Result<TcpStream, String> {
+/// Reaches `addr` (`host:port`), trying for up to `patience` (the host may be started after this machine).
+fn reach(addr: &str, patience: Duration) -> Result<TcpStream, String> {
     let start = Instant::now();
     loop {
         let tried = addr.to_socket_addrs().map_err(|e| e.to_string()).and_then(|mut a| {
@@ -960,17 +970,17 @@ fn reach(addr: &str) -> Result<TcpStream, String> {
         });
         match tried {
             Ok(stream) => return Ok(stream),
-            Err(e) if start.elapsed() >= JOIN_FOR => return Err(format!("cannot reach the host at {addr}: {e}")),
+            Err(e) if start.elapsed() >= patience => return Err(format!("cannot reach the host at {addr}: {e}")),
             Err(_) => std::thread::sleep(Duration::from_millis(500)),
         }
     }
 }
 
 /// Sends `ask` on `stream` and reads the host's answer: the map of its lobby, or why not.
-fn ask(stream: &TcpStream) -> Result<String, String> {
+fn ask(stream: &TcpStream, patience: Duration) -> Result<String, String> {
     let _ = stream.set_nodelay(true);
     (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
-    stream.set_read_timeout(Some(SETUP_FOR)).map_err(|e| e.to_string())?;
+    stream.set_read_timeout(Some(patience)).map_err(|e| e.to_string())?;
     // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here.
     let mut line = Vec::new();
     let mut byte = [0u8];
@@ -979,7 +989,7 @@ fn ask(stream: &TcpStream) -> Result<String, String> {
             Ok(0) => return Err("the host closed the connection before it answered".into()),
             Ok(_) if line.len() >= MAX_LINE => return Err(format!("the host's answer is over {} KiB", MAX_LINE / 1024)),
             Ok(_) => line.push(byte[0]),
-            Err(e) => return Err(format!("no answer from the host within {} s ({e})", SETUP_FOR.as_secs())),
+            Err(e) => return Err(format!("no answer from the host within {} s ({e})", patience.as_secs())),
         }
     }
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;

@@ -42,7 +42,7 @@ fn net_menu_hook(
     if *frame < 30 || *frame < *last + 20 {
         return;
     }
-    let pick = net.rows.iter().position(|r| !r.greyed());
+    let pick = net.rows.iter().find(|r| !r.greyed()).map(|r| r.id);
     let want: Option<Box<dyn Fn(&Action) -> bool>> = match (*state.get(), script) {
         (Screen::Main, _) => Some(Box::new(|a| matches!(a, Action::Goto(Screen::GameList)))),
         (Screen::GameList, S::NetMenuHost) => Some(Box::new(|a| matches!(a, Action::Goto(Screen::CreateNetwork)))),
