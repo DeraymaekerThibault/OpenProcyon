@@ -306,3 +306,16 @@ fn a_joined_machine_hears_when_the_host_leaves() {
     until(&mut [&mut bob], "the host gone", |p| p[0].left_why().is_some());
     assert!(bob.left_why().unwrap().contains("the host left"));
 }
+
+#[test]
+fn a_lobby_is_named_after_its_host_until_the_host_names_it_and_the_name_goes_with_it() {
+    let lobby = Lobby::new(setup(1), "Ann");
+    assert_eq!(lobby.game, "Ann's game");
+    let named = Lobby { game: "Friday night".into(), ..lobby.clone() };
+    let wire = serde_json::to_string(&named).expect("json");
+    assert_eq!(serde_json::from_str::<Lobby>(&wire).expect("lobby").game, "Friday night");
+    // A lobby from an older build has no name: it reads as none.
+    let mut old: serde_json::Value = serde_json::from_str(&wire).expect("json");
+    old.as_object_mut().expect("object").remove("game");
+    assert_eq!(serde_json::from_value::<Lobby>(old).expect("lobby").game, "");
+}

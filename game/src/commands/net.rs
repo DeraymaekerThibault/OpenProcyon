@@ -44,8 +44,8 @@ use lobby::{Lobby, Refusal, Request};
 /// platform's, must not join. 3: `ask` and `setup`. 4: the hello's `data` digests simulation items, not files, and `mods` is gone.
 /// 5: the network lobby (`lobby.rs`: `lobby_open`, `join`, `welcome`, `lobby`, `change`, `ready`, `chat`, a refusal's `kind`).
 /// 6: every match starts in a lobby: `setup` is the host's Launch, not an answer to `ask`; a seat's `loaded`.
-/// 7: no `chat` (#750: the lobby has no player chat unless players ask for it).
-pub const PROTOCOL: u32 = 7;
+/// 7: no `chat` (#750: the lobby has no player chat unless players ask for it). 8: a lobby's `game` (its name).
+pub const PROTOCOL: u32 = 8;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
@@ -311,7 +311,9 @@ impl NetPeer {
         } else {
             let all = lobby.seats.iter().filter_map(|s| s.machine).filter(|&m| m != lobby::HOST).collect();
             let name = lobby.row_of(lobby::HOST).map(|r| lobby.seats[r].name.clone()).unwrap_or_default();
+            let game = std::mem::take(&mut lobby.game);
             *lobby = Lobby::new(setup, &name);
+            lobby.game = game;
             (all, "the host chose another map")
         };
         for m in gone {
@@ -757,6 +759,10 @@ impl Drop for NetPeer {
 }
 
 impl Peer for NetPeer {
+    fn waiting(&self) -> Option<Vec<(String, bool)>> {
+        self.lobby.as_ref().map(|l| l.seats.iter().filter(|s| s.machine.is_some()).map(|s| (s.name.clone(), s.loaded)).collect())
+    }
+
     fn receive(&mut self, tick: u32) -> Vec<Turn> {
         self.tick = tick;
         self.pump();
@@ -830,6 +836,24 @@ impl Peer for NetPeer {
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
 pub struct Notice(pub Option<String>);
 
+/// Waiting For Players (#750 phase 4 J): from the Launch until tick 0 runs, each seated player's name and whether that machine's
+/// battle has loaded, for the view to draw over the loaded battle. Present only while a network match waits to start.
+#[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub struct WaitingForPlayers(pub Vec<(String, bool)>);
+
+/// Keeps `WaitingForPlayers` in step with the match's start (`super::lockstep::Turns::waiting`).
+fn follow_waiting(mut commands: Commands, turns: Option<Res<super::lockstep::Turns>>, shown: Option<Res<WaitingForPlayers>>, cfg: Option<Res<crate::Config>>) {
+    if cfg.is_some_and(|c| c.script.as_deref() == Some("waiting-screen")) {
+        return;
+    }
+    match (turns.and_then(|t| t.waiting()), shown) {
+        (Some(rows), Some(shown)) if shown.0 == rows => {}
+        (Some(rows), _) => commands.insert_resource(WaitingForPlayers(rows)),
+        (None, Some(_)) => commands.remove_resource::<WaitingForPlayers>(),
+        (None, None) => {}
+    }
+}
+
 /// The command line's network flags and the network systems: `--find-games` lists games; `--host <port>` hosts (at once with `--map`
 /// or `--lobby`, else from Create Network Game on that port); `--join <addr:port>` joins. Refuses, before any window opens, a launch
 /// that cannot be a match.
@@ -837,6 +861,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Notice>()
         .add_systems(Update, lobby::sync.run_if(resource_exists::<lobby::NetLobby>).run_if(in_state(crate::menu::Screen::Lobby)))
         .add_systems(Update, poll_join.run_if(resource_exists::<Joining>))
+        .add_systems(Update, follow_waiting)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
         .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
     let (host, join) = (crate::cli::value("--host"), crate::cli::value("--join"));

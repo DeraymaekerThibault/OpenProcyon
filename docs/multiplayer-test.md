@@ -78,17 +78,24 @@ the match`), the battle plays on both screens alike, and there is no `desync at 
 ```
 Without `--map` the host picks the map on Create Skirmish and presses Next. M2 opens on the lobby: both lobby screens show Bob
 on the first Open row, and M1's log says `network: Bob joined the lobby on row 1`. Closing M2 frees the row again. A machine the
-host refuses prints why and exits with code 2. Bob assembles a fleet and presses I'm Ready (until the lobby screen has its button,
-phase 4 J: start M2 with `--as-player 1`, which asks to be ready as soon as its row may be); M1's Launch then starts the match on
-both machines. Launch does nothing until every player is ready; a machine that tries to join after it is told the game started.
+host refuses prints why and exits with code 2. Bob assembles a fleet and presses I'm Ready (or start M2 with `--as-player 1`, which asks
+to be ready as soon as its row may be); M1 presses I'm Ready too, and its Launch then starts the match on both machines. Launch does nothing until every player is ready; a machine that tries to join after it is told the game started.
 
 **From the menus (#750 phase 4 I):** start the game normally on both machines. M1: Multiplayer, Create, pick a map (an open map:
 a historical map's other rows start as computers, so nobody can join until the host opens one), type a game name, Next: M1 hosts on
 TCP port 7777 and opens its lobby. M2: Multiplayer; the game appears in the list within ten seconds (Refresh asks at once) with
 its status; pick it and press Join (or double-click it). Type your name in the box on the left of the game list first; it is
 kept for next time. If M1's game never shows (a virtual LAN), type M1's address in the Address box and press Enter. A refusal,
-or M1 leaving, brings M2 back to the game list with why. The lobby screen is still the skirmish one (phase 4 J): Assemble Fleet
-works, I'm Ready has no button yet (below), and the lobby's back arrow leaves the game.
+or M1 leaving, brings M2 back to the game list with why.
+
+**The lobby screens (#750 phase 4 J):** M1 sees the Host Game Lobby (Launch Game, Abort Game), M2 the Join Game Lobby (no Launch,
+Quit). Each can change only what the rules let it: M2 its own fleet type (free-for-all maps) and fleet; M1 every team and, from the
+name cell's arrow, opens, closes or fills the other rows, or kicks M2. Under the player list the lobby notes who joined or left,
+"The host has changed your team", and why I'm Ready was refused; the gold line under it says what the lobby waits for (on M1 why
+Launch is grey). I'm Ready greys once pressed and the player's name turns gold. The information panel shows the map, the game name,
+the open map's limits and the gameplay mods. After Launch each machine shows Waiting For Players over its loaded battle until every
+machine has loaded (usually a moment; a slow machine shows as Loading). Two processes on one machine play this route by themselves:
+`--script net-play-host` on M1 and `--script net-play-join` on M2 (both started from the main menu; they need the same mods).
 
 **Finding the game (#750 phase 3):** while M1's lobby is open, M2 can list the games on the network instead of typing an address:
 ```powershell

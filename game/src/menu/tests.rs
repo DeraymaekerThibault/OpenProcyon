@@ -838,7 +838,7 @@ pub(super) fn bare_skirmish(open: bool, human_ships: usize) -> Skirmish {
 }
 
 fn button(screen: Screen, impl_: &str, sk: &Skirmish) -> Option<RetailButton> {
-    retail_button(screen, impl_, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: false })
+    retail_button(screen, impl_, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: false, seats: None })
 }
 
 #[test]
@@ -894,7 +894,7 @@ fn fleet_screen_buttons_follow_the_pick_and_the_fleet() {
 #[test]
 fn in_game_menu_buttons_depend_on_the_page_and_the_outcome() {
     let sk = bare_skirmish(true, 1);
-    let with = |page, outcome, n: &str| retail_button(Screen::Battle, n, &ButtonContext { page, skirmish: &sk, outcome, net: None, net_lobby: false });
+    let with = |page, outcome, n: &str| retail_button(Screen::Battle, n, &ButtonContext { page, skirmish: &sk, outcome, net: None, net_lobby: false, seats: None });
     use crate::scenario::Outcome;
     assert!(matches!(with(Some(Page::Menu), Outcome::Playing, "Open Previous Screen Button"), Some(RetailButton::Run(Action::Ingame(None)))));
     assert!(matches!(with(Some(Page::Options), Outcome::Playing, "Open Previous Screen Button"), Some(RetailButton::Run(Action::Ingame(Some(Page::Menu))))));

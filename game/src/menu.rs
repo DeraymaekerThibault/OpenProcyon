@@ -151,6 +151,8 @@ pub enum Action {
     HostGame,
     /// A network lobby's Abort (host) / Quit (joined): leave it for the game list.
     LeaveNetwork,
+    /// A network lobby's I'm Ready (one-way; `NetSeats::ready_error` may refuse it).
+    Ready,
 }
 
 impl Action {
@@ -239,6 +241,8 @@ pub struct ButtonContext<'a> {
     pub net: Option<&'a NetMenu>,
     /// This machine is in a network lobby (`commands::net::lobby::NetLobby`).
     pub net_lobby: bool,
+    /// That lobby's rules as this machine sees it, once the host sent the lobby (`NetSeats`).
+    pub seats: Option<&'a NetSeats>,
 }
 
 /// The action table of the retail buttons and when they are enabled. `None`: not a button of this table (a backdrop, a list, a label,
@@ -280,6 +284,13 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
         (Screen::Battle, "Open Load Campaign Screen Button") => Run(Action::Ingame(Some(Page::Load))),
         (Screen::Battle, "InGameMenu QuitGame Button") => Run(Action::QuitToMenu),
         (Screen::Battle, "Open Previous Screen Button") => Run(Action::Ingame(if cx.page == Some(Page::Menu) { None } else { Some(Page::Menu) })),
+        // A network lobby: Launch is the host's, once every player is ready (`NetSeats::launch_error`); I'm Ready until it is taken
+        // (one-way); Assemble Fleet while the rules let this machine change its fleet; a joined machine's Map Info goes grey once it
+        // is ready. Before the host's lobby came, all of them wait.
+        (Screen::Lobby, "Open Next Screen Button") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| n.host && n.launch_error(sk).is_none()), Action::Launch),
+        (Screen::Lobby, "Player Ready Button") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| !n.me_ready()), Action::Ready),
+        (Screen::Lobby, "Open Ship Selection Screen") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| n.may_assemble(sk)), Action::Goto(Screen::Fleet)),
+        (Screen::Lobby, "Open Map Description Dialog Button") if cx.net_lobby => enabled_if(cx.seats.is_some_and(|n| n.host || !n.me_ready()), Action::MapInfo(true)),
         // Retail greys Launch Game until a computer opponent is in and (open maps) a fleet is assembled.
         (Screen::Lobby, "Open Next Screen Button") => {
             if sk.launch_error().is_some() {
@@ -527,6 +538,9 @@ pub struct MenuModel<'w> {
     pub net: Res<'w, NetMenu>,
     pub notice: Res<'w, crate::commands::net::Notice>,
     pub net_lobby: Option<Res<'w, crate::commands::net::lobby::NetLobby>>,
+    /// A network lobby's rules and what its screens show beyond the rows.
+    pub seats: Option<Res<'w, NetSeats>>,
+    pub lobby: Option<Res<'w, LobbyView>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -535,12 +549,25 @@ pub struct ListEntry(pub bool);
 /// Retail pull-downs stay open while the button is held: press the cell, drag to an entry, release to pick it. The lobby's current
 /// value (a plain click) does not pick on release, so that click keeps the list open.
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn dropdown_release(mouse: Res<ButtonInput<MouseButton>>, entries: Query<(&Action, &Interaction, &ListEntry)>, mut sk: ResMut<Skirmish>, lib: Res<Library>) {
+fn dropdown_release(
+    mouse: Res<ButtonInput<MouseButton>>,
+    entries: Query<(&Action, &Interaction, &ListEntry)>,
+    mut sk: ResMut<Skirmish>,
+    lib: Res<Library>,
+    net: Option<Res<NetSeats>>,
+    mut net_actions: MessageWriter<net_menu::NetAction>,
+) {
     if !mouse.just_released(MouseButton::Left) {
         return;
     }
-    if let Some((action, ..)) = entries.iter().find(|(_, i, e)| e.0 && crate::pointer::over(i)) {
-        apply(&mut sk, &lib, action);
+    let Some((action, ..)) = entries.iter().find(|(_, i, e)| e.0 && crate::pointer::over(i)) else { return };
+    // A network lobby: the same rules as a click (`buttons`).
+    if net.as_ref().is_some_and(|n| !n.allows(&sk, action)) {
+        return;
+    }
+    apply(&mut sk, &lib, action);
+    if let Action::Choose(Cell::Player(i), Choice::Kick) = action {
+        net_actions.write(net_menu::NetAction::Kick(*i));
     }
 }
 
@@ -658,6 +685,8 @@ impl MenuModel<'_> {
             || self.stats.is_changed()
             || self.net.is_changed()
             || self.notice.is_changed()
+            || self.seats.as_ref().is_some_and(|r| r.is_changed())
+            || self.lobby.as_ref().is_some_and(|r| r.is_changed())
     }
     pub fn key(&self, window: &Window) -> MenuKey {
         let (sk, ui, cui) = (&self.sk, &self.saves, &self.ctrl);
@@ -687,7 +716,7 @@ impl MenuModel<'_> {
                 sk.map_scroll,
                 sk.slot_scroll
             ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
-                + &format!("|{:?}|{:?}|{}", self.net, self.notice, self.net_lobby.is_some()),
+                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref()),
         )
     }
 }
@@ -1105,6 +1134,12 @@ fn buttons(
             }
             Action::LeaveNetwork => {
                 net_actions.write(net_menu::NetAction::Leave);
+            }
+            Action::Ready => {
+                net_actions.write(net_menu::NetAction::Ready);
+            }
+            Action::Choose(Cell::Player(i), Choice::Kick) => {
+                net_actions.write(net_menu::NetAction::Kick(*i));
             }
             _ => {}
         }

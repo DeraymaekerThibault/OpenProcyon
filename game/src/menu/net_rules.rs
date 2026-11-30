@@ -35,7 +35,70 @@ pub enum SlotAction {
 /// The original's I'm Ready refusal on an open map with no fleet.
 pub const READY_NO_FLEET: &str = "You must select a fleet to continue.";
 
+/// What the network lobby screens show beyond the rows (#750 phase 4 J): the game's name, the gameplay mods its data comes from, and
+/// the lobby's notices (who joined or left, "The host has changed your team", why I'm Ready was refused), oldest first. Present
+/// only while a network lobby is open (`commands::net::lobby` keeps it). Not retail: the original's chat list showed the left-game
+/// line; this lobby has no chat (#750 decision 7), so its notices stand in that place alone.
+#[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LobbyView {
+    pub game: String,
+    pub mods: Vec<String>,
+    pub notices: Vec<String>,
+}
+
+/// Notices a lobby keeps (the oldest go first).
+pub const MAX_NOTICES: usize = 32;
+
+impl LobbyView {
+    pub fn note(&mut self, line: impl Into<String>) {
+        self.notices.push(line.into());
+        let extra = self.notices.len().saturating_sub(MAX_NOTICES);
+        self.notices.drain(..extra);
+    }
+}
+
 impl NetSeats {
+    /// Row `i` is ready.
+    pub fn is_ready(&self, i: usize) -> bool {
+        self.ready(i)
+    }
+
+    /// This machine is ready (I'm Ready was taken: one-way).
+    pub fn me_ready(&self) -> bool {
+        self.ready(self.me)
+    }
+
+    /// The entries of the pull-down of `cell` as this machine may pick them (the current value first, as `Skirmish::choices`): the
+    /// host's slot menu on another row's name cell (a joined machine's row: its name, then Kick); a fleet type or team cell this
+    /// machine may change; nothing else.
+    pub fn choices(&self, sk: &Skirmish, cell: Cell) -> Vec<Choice> {
+        match cell {
+            Cell::Player(i) => {
+                let menu = self.slot_menu(sk, i);
+                if menu == [SlotAction::Kick] {
+                    return vec![Choice::Seated, Choice::Kick];
+                }
+                let now = match sk.slots.get(i).map(|s| s.kind) {
+                    Some(Kind::Computer) => Choice::Computer,
+                    Some(Kind::Closed) => Choice::Close,
+                    _ => Choice::Open,
+                };
+                let all: Vec<Choice> = menu
+                    .iter()
+                    .filter_map(|a| match a {
+                        SlotAction::Open => Some(Choice::Open),
+                        SlotAction::Close => Some(Choice::Close),
+                        SlotAction::Computer => Some(Choice::Computer),
+                        SlotAction::Kick => None,
+                    })
+                    .collect();
+                all.iter().copied().filter(|&c| c == now).chain(all.iter().copied().filter(|&c| c != now)).collect()
+            }
+            _ if self.may(sk, cell) => sk.choices(cell),
+            _ => vec![],
+        }
+    }
+
     fn ready(&self, i: usize) -> bool {
         self.rows.get(i).is_some_and(|r| r.ready)
     }

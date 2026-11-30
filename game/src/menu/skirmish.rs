@@ -41,6 +41,10 @@ pub enum Choice {
     Close,
     Fleet(Race),
     Team(i32),
+    /// The host's slot menu on a joined machine's row: the player's name (the current value; picks nothing).
+    Seated,
+    /// The host's slot menu on a joined machine's row: send that machine away (`NetSeats::slot_menu`).
+    Kick,
 }
 
 /// The original's lobby has eight teams to pick from on free-for-all maps.

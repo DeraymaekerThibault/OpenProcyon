@@ -157,3 +157,69 @@ fn a_joined_machines_request_changes_its_row_by_the_rules() {
     assert!(sk.request_row(&ready, &navy_now, &lib).is_err(), "a ready row is fixed");
     assert_eq!(SkirmishSetup::capture(&sk, &lib), before, "every refusal left the lobby as it was");
 }
+
+#[test]
+fn each_machines_pull_downs_offer_only_what_it_may_pick() {
+    let sk = lobby();
+    let host = seats(true, 0, [false; 4]);
+    let joined = seats(false, 1, [false; 4]);
+    // The host's slot menu: a joined machine's row shows the name, then Kick; other rows their kind first.
+    assert_eq!(host.choices(&sk, Cell::Player(1)), [Choice::Seated, Choice::Kick]);
+    assert_eq!(host.choices(&sk, Cell::Player(2)), [Choice::Computer, Choice::Open, Choice::Close]);
+    assert_eq!(host.choices(&sk, Cell::Player(3)), [Choice::Open, Choice::Close, Choice::Computer]);
+    assert!(host.choices(&sk, Cell::Player(0)).is_empty(), "not its own row");
+    // Fleet type and team: as the skirmish lobby offers them, where the rules let this machine change the cell.
+    assert_eq!(host.choices(&sk, Cell::Team(1)), sk.choices(Cell::Team(1)));
+    assert!(host.choices(&sk, Cell::Fleet(1)).is_empty(), "never a remote human's fleet type");
+    assert_eq!(joined.choices(&sk, Cell::Fleet(1)), sk.choices(Cell::Fleet(1)));
+    assert!((0..4).all(|i| joined.choices(&sk, Cell::Player(i)).is_empty() && joined.choices(&sk, Cell::Team(i)).is_empty()));
+    // Ready: nothing of one's own row any more.
+    assert!(seats(false, 1, [false, true, false, false]).choices(&sk, Cell::Fleet(1)).is_empty());
+    // Kick and the name pick nothing in the lobby itself (the network sends the machine away).
+    let mut picked = lobby();
+    picked.choose(Cell::Player(1), Choice::Kick);
+    picked.choose(Cell::Player(1), Choice::Seated);
+    assert_eq!(picked.slots, lobby().slots);
+}
+
+#[test]
+fn the_lobby_keeps_its_newest_notices() {
+    let mut view = LobbyView::default();
+    for i in 0..MAX_NOTICES + 5 {
+        view.note(format!("line {i}"));
+    }
+    assert_eq!(view.notices.len(), MAX_NOTICES);
+    assert_eq!(view.notices[0], "line 5");
+    assert_eq!(view.notices.last().map(String::as_str), Some(&*format!("line {}", MAX_NOTICES + 4)));
+}
+
+#[test]
+fn the_network_lobbys_buttons_follow_the_rules() {
+    use crate::menu::{ButtonContext, RetailButton, retail_button};
+    let mut sk = lobby();
+    let press = |name: &str, sk: &Skirmish, seats: Option<&NetSeats>| {
+        retail_button(Screen::Lobby, name, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: true, seats })
+    };
+    let enabled = |b: Option<RetailButton>| matches!(b, Some(RetailButton::Run(_)));
+    // Before the host's lobby came, everything waits.
+    for name in ["Open Next Screen Button", "Player Ready Button", "Open Ship Selection Screen", "Open Map Description Dialog Button"] {
+        assert!(!enabled(press(name, &sk, None)), "{name}");
+    }
+    // The host: Launch only once every player is ready; I'm Ready until pressed.
+    let host = seats(true, 0, [false; 4]);
+    assert!(!enabled(press("Open Next Screen Button", &sk, Some(&host))));
+    assert!(matches!(press("Player Ready Button", &sk, Some(&host)), Some(RetailButton::Run(Action::Ready))));
+    assert!(enabled(press("Open Ship Selection Screen", &sk, Some(&host))));
+    sk.slots[1].fleet = sk.slots[0].fleet.clone();
+    sk.slots[1].race = sk.slots[0].race;
+    let all_ready = seats(true, 0, [true, true, false, false]);
+    assert_eq!(all_ready.launch_error(&sk), None);
+    assert!(matches!(press("Open Next Screen Button", &sk, Some(&all_ready)), Some(RetailButton::Run(Action::Launch))));
+    assert!(!enabled(press("Player Ready Button", &sk, Some(&all_ready))), "ready is one-way");
+    assert!(!enabled(press("Open Ship Selection Screen", &sk, Some(&all_ready))), "a ready row's fleet is fixed");
+    assert!(enabled(press("Open Map Description Dialog Button", &sk, Some(&all_ready))), "the host's Map Info stays");
+    // A ready joined machine: Map Info greys too (the original).
+    let joined_ready = seats(false, 1, [false, true, false, false]);
+    assert!(!enabled(press("Open Map Description Dialog Button", &sk, Some(&joined_ready))));
+    assert!(!enabled(press("Open Next Screen Button", &sk, Some(&joined_ready))), "Launch is the host's");
+}

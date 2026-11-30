@@ -802,7 +802,22 @@ pub(super) fn cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [x, y, w, h]: [f32; 
 /// A drawn pull-down box (theme.json `pulldown`, its selected look for the local player) with centred Univers10 text and, for
 /// drop-downs, the retail `FrontEnd_PullDown_Arrow` at its right end.
 #[allow(deprecated)] // Interaction, see pointer.rs
-pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], label: &str, selected: bool, action: Option<impl Bundle>, arrow: bool) {
+pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], label: &str, selected: bool, action: Option<impl Bundle>, arrow: bool) {
+    tinted_pulldown_cell(ctx, c, rect, label, Color::WHITE, selected, action, arrow);
+}
+
+/// `pulldown_cell` with its text in `tint`.
+#[allow(deprecated, clippy::too_many_arguments)] // Interaction, see pointer.rs
+pub(super) fn tinted_pulldown_cell(
+    ctx: &Ctx,
+    c: &mut ChildSpawnerCommands,
+    [l, t, r, b]: [f32; 4],
+    label: &str,
+    tint: Color,
+    selected: bool,
+    action: Option<impl Bundle>,
+    arrow: bool,
+) {
     let state = state_of(Pointer::Off, selected);
     let (root, fill) = ctx.pill(c, Family::Pulldown, state, [l, t, r - l, b - t], false);
     let mut cmds = c.commands();
@@ -814,7 +829,7 @@ pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b
     e.with_children(|c| {
         let (w, h) = (r - l, b - t);
         let text_w = if arrow { w - 24.0 } else { w };
-        ctx.text(c, "Univers10", label, 0.0, text_w, h / 2.0, true, Color::WHITE);
+        ctx.text(c, "Univers10", label, 0.0, text_w, h / 2.0, true, tint);
         if arrow {
             piece(ctx, c, "FrontEnd_PullDown_Arrow", [w - 20.0, h / 2.0 - 8.5, w, h / 2.0 + 8.5]);
         }

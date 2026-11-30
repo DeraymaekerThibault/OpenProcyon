@@ -259,10 +259,15 @@ pub enum NetAction {
     Host,
     /// The lobby's Abort / Quit.
     Leave,
+    /// The lobby's I'm Ready.
+    Ready,
+    /// The host's slot menu: send the machine on row `.0` away.
+    Kick(usize),
 }
 
 /// Runs the network buttons: Join starts joining the picked game, Next hosts on the `--host` port (else `DEFAULT_PORT`) and opens the
-/// lobby, Leave leaves the network lobby for the game list. A port in use stays on Create Network Game with why.
+/// lobby, Leave leaves the network lobby for the game list, Ready and Kick go to the network lobby (`commands::net::lobby`). A port
+/// in use stays on Create Network Game with why.
 pub(super) fn run_actions(world: &mut World) {
     let actions: Vec<NetAction> = world.resource_mut::<Messages<NetAction>>().drain().collect();
     for action in actions {
@@ -293,6 +298,8 @@ pub(super) fn run_actions(world: &mut World) {
                 }
             }
             NetAction::Leave => crate::commands::net::lobby::leave(world),
+            NetAction::Ready => crate::commands::net::lobby::press_ready(world),
+            NetAction::Kick(row) => crate::commands::net::lobby::kick(world, row),
         }
     }
 }
@@ -305,7 +312,8 @@ pub(super) fn open_list(mut menu: ResMut<NetMenu>) {
 /// Create Network Game opens with the game's name as the player's name's game, until the player types one.
 pub(super) fn open_create(mut menu: ResMut<NetMenu>, settings: Res<super::Settings>) {
     if menu.game_name.is_empty() {
-        menu.game_name = crate::commands::net::discovery::default_name(&crate::commands::net::lobby::name_for(&settings.player_name, 0));
+        let name = crate::cli::value("--name").unwrap_or_else(|| settings.player_name.clone());
+        menu.game_name = crate::commands::net::discovery::default_name(&crate::commands::net::lobby::name_for(&name, 0));
     }
     menu.field = Some(Field::GameName);
 }

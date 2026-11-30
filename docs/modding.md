@@ -334,6 +334,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Auto fire *on* (#703): the command ship's direct-fire guns also fire at the clicked target on every reload (the original fires one volley per click or bank click); the weapon panel says so | always (A, rebindable as "Auto Fire On / Off"; off by default) | control | `game/src/combat/mod.rs`, `game/src/commands.rs`, `game/src/bindings.rs`, `game/src/panels.rs`, `game/src/classic/panels.rs` |
 | Mods page and its main-menu button, the HD skies bake | always | control | `game/src/menu/mods.rs`, `game/src/classic/menu.rs` |
 | Game list additions: the player's name box, the address box for virtual LANs, the status column, why a game ended | always | control | `game/src/menu/net_menu.rs`, `game/src/classic/menu.rs` |
+| Network lobby notices where the original's chat was, and the gameplay mods line of its information panel | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
 | Free camera | `data/camera.json` (the bundled `free-camera` mod, on by default) | presentation | `game/src/view.rs` |
 | Cube-map skies | `models/sky/<sky>_cube.png` | presentation | `game/src/view.rs` |
 | Wake tint per fleet type | `data/fx/wake_tint.json` | presentation | `game/src/wake.rs` |
