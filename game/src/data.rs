@@ -731,6 +731,16 @@ impl Library {
 
     /// `load` that returns the first error (it names the file, the mod that provided it and the field) instead of panicking.
     pub fn try_load(root: &std::path::Path) -> Result<Library, String> {
+        let lib = Self::read(root)?;
+        for c in &lib.classes {
+            crate::boarding::register(&c.name, c.crew, &c.boarding_points);
+        }
+        Ok(lib)
+    }
+
+    /// `try_load` without telling the boarding tables about its ships: for a library that is only looked at, not played (the Mods
+    /// screen's gameplay check of a mod that is not on).
+    pub fn read(root: &std::path::Path) -> Result<Library, String> {
         let ids = ship_ids(root);
         if ids.is_empty() {
             return Err(format!("no ships in {}/ships; run tools/build_assets.sh", root.display()));
@@ -738,9 +748,6 @@ impl Library {
         let (guns, bullets) = weapons::try_load_weapons(root)?;
         let classes = ids.iter().map(|n| try_load_class(root, n, &guns)).collect::<Result<Vec<Class>, String>>()?;
         weapons::check_weapon_refs(classes.iter().flat_map(|c| c.mounts.iter().map(|m| (c.name.as_str(), m.gun.as_str()))), &guns, &bullets)?;
-        for c in &classes {
-            crate::boarding::register(&c.name, c.crew, &c.boarding_points);
-        }
         let names = ids.iter().filter_map(|n| Some((n.clone(), try_load_at(&root.join(format!("ships/{n}/names.json")))?))).collect();
         Ok(Library { classes, guns, bullets, names, clips: crate::clips::load(root) })
     }
