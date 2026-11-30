@@ -97,6 +97,12 @@ the open map's limits and the gameplay mods. After Launch each machine shows Wai
 machine has loaded (usually a moment; a slow machine shows as Loading). Two processes on one machine play this route by themselves:
 `--script net-play-host` on M1 and `--script net-play-join` on M2 (both started from the main menu; they need the same mods).
 
+**When it fails (#750 phase 4 K):** a refusal shows the original's dialog on M2 (Different Versions, Game Started, Game Full, Bad
+Game Data, or Connection Lost Kicked), with why under it (Bad Game Data lists each item that differs); a host that cannot be
+reached, or that leaves, shows Connection Lost; hosting without a network shows No LAN Connection. In a battle started from the
+menus, a machine that leaves shows Connection Lost over the battle (not once the battle has ended). OK goes back to the game list.
+From the command line the program still exits with codes 2 and 4 instead.
+
 **Finding the game (#750 phase 3):** while M1's lobby is open, M2 can list the games on the network instead of typing an address:
 ```powershell
 & $game --find-games

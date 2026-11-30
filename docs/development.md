@@ -84,7 +84,8 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    and the `--lobby`, the others with `--join <addr:port>`: a joining machine asks the host what the match is (`net::start_join`),
    joins its lobby, and gets the setup and seed at the host's Launch (players do the same from Multiplayer: the game list and
    Create Network Game, `menu::net_menu`; the lobby screens draw by the rules of `menu::NetSeats`, with `menu::LobbyView` for the
-   notices; Waiting For Players is `net::WaitingForPlayers`). The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
+   notices; Waiting For Players is `net::WaitingForPlayers`; the dialogs are `net::NetDialog`, and a match from the menus
+   (`net::MenuMatch`) shows Connection Lost where the command line exits). The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside
    `PROCYON_COMMANDS`) and stops with exit code 3. A machine that leaves ends the match (exit code 4 on the others); a refused

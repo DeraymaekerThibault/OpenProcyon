@@ -175,12 +175,16 @@ pub(super) fn update_games(world: &mut World) {
     if menu.rows != shown {
         menu.rows = shown;
     }
-    // Some exactly while the socket cannot open: cleared once the network comes up.
+    // Some exactly while the socket cannot open: cleared once the network comes up. The dialog shows when it is lost.
+    let lost = (menu.no_network != no_network).then(|| no_network.clone()).flatten();
     if menu.no_network != no_network {
         menu.no_network = no_network;
     }
     if menu.joining != joining {
         menu.joining = joining;
+    }
+    if let Some(why) = lost {
+        world.resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::NoLan, &why);
     }
 }
 
@@ -293,6 +297,7 @@ pub(super) fn run_actions(world: &mut World) {
                     }
                     Err(why) => {
                         warn!("network: {why}");
+                        world.resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::NoLan, &why);
                         world.resource_mut::<crate::commands::net::Notice>().0 = Some(why);
                     }
                 }

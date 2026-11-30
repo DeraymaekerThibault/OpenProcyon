@@ -7,6 +7,7 @@ mod console;
 pub mod crew_arms;
 pub mod menu;
 mod mission_ui;
+mod net_dialog;
 pub mod options_menu;
 pub mod panels;
 mod player_names;
@@ -34,5 +35,6 @@ pub fn plugin(app: &mut App) {
         mission_ui::plugin,
         ropes::plugin,
         waiting::plugin,
+        net_dialog::plugin,
     ));
 }

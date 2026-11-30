@@ -702,7 +702,7 @@ fn ingame_window(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4]
 /// centred on the screen, top at the area's top, scaled by 653/485 x 256/242. Fitted on the in-game menu (area [101,185,586,427]
 /// measured at x 74..727, y 185..441); it puts the frame's inner area around the dialog's content (in-game menu buttons x 174..629,
 /// map description text x 146..641). PROVISIONAL: one measured dialog.
-fn dialog_frame([l, t, r, b]: [f32; 4]) -> [f32; 4] {
+pub(super) fn dialog_frame([l, t, r, b]: [f32; 4]) -> [f32; 4] {
     let (w, h) = ((r - l) * 653.0 / 485.0, (b - t) * 256.0 / 242.0);
     [400.0 - w / 2.0, t, w, h]
 }

@@ -836,6 +836,69 @@ impl Peer for NetPeer {
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
 pub struct Notice(pub Option<String>);
 
+/// The network dialogs (#750 phase 4 K, `docs/re/multiplayer-lobby.md`): why joining, hosting or the match failed, each with the
+/// original's message. Every one has one button, OK, back to the game list (leaving the battle when one is loaded).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogKind {
+    /// Connection Failed Different Versions: the protocol, game version or CPU differs.
+    DifferentVersions,
+    /// Connection Failed Game Started.
+    GameStarted,
+    /// Connection Failed Game Full.
+    GameFull,
+    /// Connection Failed Bad Game Data: the simulation data differs (the details list each item).
+    BadGameData,
+    /// Connection Lost Kicked: the host sent this machine away.
+    Kicked,
+    /// Connection Lost: the host could not be reached, left, or the match stopped.
+    ConnectionLost,
+    /// No LAN Connection: this machine cannot host or list games.
+    NoLan,
+}
+
+impl DialogKind {
+    /// The dialog for a host's refusal (none: the connection was lost).
+    pub fn of(refusal: Option<lobby::Refusal>) -> Self {
+        match refusal {
+            Some(lobby::Refusal::Version) => DialogKind::DifferentVersions,
+            Some(lobby::Refusal::Started) => DialogKind::GameStarted,
+            Some(lobby::Refusal::Full) => DialogKind::GameFull,
+            Some(lobby::Refusal::Data) => DialogKind::BadGameData,
+            Some(lobby::Refusal::Kicked) => DialogKind::Kicked,
+            None => DialogKind::ConnectionLost,
+        }
+    }
+}
+
+/// The network dialog showing, if any: its kind and why, line by line. The original says only the kind; #750 decision 2: refusals
+/// say exactly what differs.
+#[derive(Resource, Default, Clone, Debug, PartialEq)]
+pub struct NetDialog(pub Option<(DialogKind, Vec<String>)>);
+
+impl NetDialog {
+    /// Shows `kind` for `why` (a message whose lines after the first are the details, as refusals come).
+    pub fn show(&mut self, kind: DialogKind, why: &str) {
+        info!("network: dialog {kind:?}");
+        self.0 = Some((kind, why.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()));
+    }
+}
+
+/// A network match started from the menus (not `--host` / `--join`): when it stops, Connection Lost shows instead of the program
+/// ending with an exit code.
+#[derive(Resource, Default)]
+pub struct MenuMatch;
+
+/// Leaving a network battle: the match's lock-step goes (a later battle plays alone again), with its row and seed.
+pub(crate) fn end_match(world: &mut World) {
+    if world.get_resource::<super::lockstep::Turns>().is_some_and(|t| t.exchanges_hashes()) {
+        world.remove_resource::<super::lockstep::Turns>();
+        world.insert_resource(super::lockstep::Gate::default());
+        world.remove_resource::<MenuMatch>();
+        world.remove_resource::<WaitingForPlayers>();
+        lobby::forget_match();
+    }
+}
+
 /// Waiting For Players (#750 phase 4 J): from the Launch until tick 0 runs, each seated player's name and whether that machine's
 /// battle has loaded, for the view to draw over the loaded battle. Present only while a network match waits to start.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -866,6 +929,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, lobby::sync.run_if(resource_exists::<lobby::NetLobby>).run_if(in_state(crate::menu::Screen::Lobby)))
         .add_systems(Update, poll_join.run_if(resource_exists::<Joining>))
         .add_systems(Update, follow_waiting)
+        .init_resource::<NetDialog>()
+        .add_systems(OnExit(crate::menu::Screen::Battle), end_match)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
         .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>))
         // A match never restarts in place: when its battle ends, its row, seed and connections go (`lobby::forget_match`).
@@ -986,6 +1051,7 @@ fn poll_join(world: &mut World) {
         }
         Err(why) => {
             warn!("network: {why}");
+            world.resource_mut::<NetDialog>().show(DialogKind::ConnectionLost, &why);
             world.resource_mut::<Notice>().0 = Some(why);
         }
     }
