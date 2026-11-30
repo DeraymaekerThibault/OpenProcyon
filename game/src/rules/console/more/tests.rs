@@ -130,7 +130,7 @@ fn inspect_shows_orders_and_tow_of_the_target() {
     let mut sc = script();
     let info = ShipInfo { e: Some(e(3)), order: 2, waypoints: 4, attack: vec!["Hero".into()], ram: true, speed: 7.5, ..ShipInfo::default() };
     let env = Env { target: Some(e(3)), ships: vec![info], ..Env::default() };
-    sc.set_tow(e(1), e(3), true);
+    sc.tows.set(e(1), e(3), true);
     let text = run(&mut sc, "inspect", &env).1.lines.join("\n");
     assert!(
         text.contains("Raider") && text.contains("order 2, 4 waypoint(s)") && text.contains("ramming") && text.contains("attacking Hero") && text.contains("towed by Flagship"),

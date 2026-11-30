@@ -88,7 +88,8 @@ pub struct Script {
     /// built outside a battle (tests, `--check-mission`) keeps the one its data starts with.
     pub alliances: crate::alliance::Alliances,
     pub(in crate::rules) player: String,
-    pub(in crate::rules) tows: Vec<(Entity, Entity)>,
+    /// The battle's tow links while the script steps (the ECS lends it the `docking::Tows` resource: `lend_tows`).
+    pub(in crate::rules) tows: crate::docking::Tows,
     pub(in crate::rules) tow_specs: Vec<(String, String)>,
     pub(in crate::rules) docked: HashSet<(Entity, Entity)>,
     pub(in crate::rules) dock_times: HashMap<Entity, f32>,
@@ -259,29 +260,10 @@ impl Script {
     pub fn is_docked(&self, docker: Entity, dockee: Entity) -> bool {
         self.docked.contains(&(docker, dockee))
     }
-    /// The ship `tower` is towing (the first link), if any.
-    pub fn towee_of(&self, tower: Entity) -> Option<Entity> {
-        self.tows.iter().find(|t| t.0 == tower).map(|t| t.1)
-    }
-    /// Called by docking.rs when a tow is registered (`on`) or broken: links are the same list the rules' Tow / Break Tow use.
-    pub fn set_tow(&mut self, tower: Entity, towee: Entity, on: bool) {
-        self.tows.retain(|t| *t != (tower, towee));
-        if on {
-            self.tows.push((tower, towee));
-        }
-    }
-    /// Ends the tow joining two ships, whichever of them is the tower: a dock release removes any link between docker and dockee,
-    /// so docking at one's own tower (or tower docking at its towee) ends the tow.
-    pub fn break_tow_between(&mut self, a: Entity, b: Entity) {
-        self.tows.retain(|t| *t != (a, b) && *t != (b, a));
-    }
-    /// Breaks every link `tower` has (the menu's Tow stop).
-    pub fn break_tows(&mut self, tower: Entity) {
-        self.tows.retain(|t| t.0 != tower);
-    }
-    /// Drops every tow link `ship` is in, as tower or towee (a won boarding fight).
-    pub fn drop_tows_of(&mut self, ship: Entity) {
-        self.tows.retain(|t| t.0 != ship && t.1 != ship);
+    /// Swaps the battle's tow links in (or back out), as `lend` does the alliance table: Tow Ship, Break Tow and Is Ship In Tow work
+    /// on the same list the menu's Tow and the cable physics use.
+    pub fn lend_tows(&mut self, tows: &mut crate::docking::Tows) {
+        std::mem::swap(&mut self.tows, tows);
     }
     pub fn dock_time(&self, docker: Entity) -> Option<f32> {
         self.dock_times.get(&docker).copied()
@@ -401,7 +383,7 @@ impl Script {
         self.lifeboats_saved.iter().find(|r| r.0 == collector && r.1 == owner).map_or(0, |r| r.2)
     }
     pub fn tows(&self) -> &[(Entity, Entity)] {
-        &self.tows
+        &self.tows.0
     }
     pub(in crate::rules) fn warn(&mut self, what: &str) {
         if self.warned.insert(what.into()) {
@@ -537,14 +519,14 @@ impl Script {
                         out.extend(members(w, s(c, "GroupB Name")).iter().filter(|u| u.alive && u.visible && u.owner != p.owner).map(|u| Want::Hit(u.e)));
                     }
                     Some(T::IsShipInTow) if b(c, "Boolean") && player_in(s(c, "Towing Group")) => {
-                        let towed = |e: Entity| self.tows.iter().any(|t| t.0 == p.e && t.1 == e);
+                        let towed = |e: Entity| self.tows.0.iter().any(|t| t.0 == p.e && t.1 == e);
                         out.extend(members(w, s(c, "Target to Tow")).iter().filter(|u| u.alive && u.e != p.e && !towed(u.e)).map(|u| Want::Tow(u.e)));
                     }
                     Some(T::ExitVolume) => {
                         let vol = self.volume(s(c, "Volume Name"));
                         // Only a ship the player tows: the player's own ship starts inside big area volumes (mission 2), and
                         // running from their centre took the bot off its objective.
-                        let mine = |u: &Unit| self.tows.iter().any(|t| t.0 == p.e && t.1 == u.e);
+                        let mine = |u: &Unit| self.tows.0.iter().any(|t| t.0 == p.e && t.1 == u.e);
                         if members(w, s(c, "Group Name")).iter().any(|u| mine(u) && u.alive && in_volume(vol, u.pos))
                             && let Some(m) = vol.centroid()
                         {
