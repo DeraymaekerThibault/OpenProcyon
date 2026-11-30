@@ -683,8 +683,8 @@ fn context_cursor(
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
             }
         } else if islands.iter().any(|(e, hull)| sensors.player_sees(e, mission.as_deref()) && hull.ray_hit(ray).is_some()) {
-            // An uninhabited island: its right click offers Focus. PROVISIONAL: which cursor the original shows here is not decoded.
-            "Cursor_Focus_On_WorldObject_Under_Cursor"
+            // An uninhabited island: the same cursor as a friendly ship of another fleet (owner's recollection of the original).
+            "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
         } else {
             return None;
         };
