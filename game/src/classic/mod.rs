@@ -14,6 +14,7 @@ mod ropes;
 pub mod setup;
 mod ship_preview;
 mod starmap;
+mod waiting;
 mod widgets;
 mod world_hud;
 
@@ -32,5 +33,6 @@ pub fn plugin(app: &mut App) {
         world_hud::plugin,
         mission_ui::plugin,
         ropes::plugin,
+        waiting::plugin,
     ));
 }

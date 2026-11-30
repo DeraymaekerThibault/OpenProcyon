@@ -63,7 +63,7 @@ fn the_network_screens_buttons() {
     sk.maps = maps();
     let mut menu = NetMenu::default();
     let press = |screen, name: &str, menu: &NetMenu, sk: &Skirmish, net_lobby| {
-        retail_button(screen, name, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: Some(menu), net_lobby })
+        retail_button(screen, name, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: Some(menu), net_lobby, seats: None })
     };
     assert!(matches!(press(Screen::Main, "Open Multiplayer Screen", &menu, &sk, false), Some(RetailButton::Run(Action::Goto(Screen::GameList)))));
     assert!(matches!(press(Screen::GameList, "Open Create Network Game Screen", &menu, &sk, false), Some(RetailButton::Run(Action::Goto(Screen::CreateNetwork)))));

@@ -49,6 +49,8 @@ pub struct Seat {
 pub struct Lobby {
     pub setup: SkirmishSetup,
     pub seats: Vec<Seat>,
+    /// The game's name (Create Network Game), for the lobby screens' information panel.
+    pub game: String,
 }
 
 /// Why a host turns a joining machine away, in the original's order (each has its own dialog, phase 4 K).
@@ -88,7 +90,8 @@ impl Lobby {
         if let Some(row) = setup.slots.iter().position(|s| s.kind == SlotKind::Human) {
             seats[row] = Seat { name: name_for(name, row), machine: Some(HOST), ..Seat::default() };
         }
-        Lobby { setup, seats }
+        let game = seats.iter().find(|s| s.machine == Some(HOST)).map(|s| super::discovery::default_name(&s.name)).unwrap_or_default();
+        Lobby { setup, seats, game }
     }
 
     /// The row machine `machine` holds.
@@ -201,6 +204,10 @@ pub struct NetLobby {
     command_line: bool,
     /// The lobby ended (a refusal, the host left): `sync` takes it away and opens the game list.
     ended: bool,
+    /// The seats as this machine last saw them (who joined or left, for the notices).
+    seen: Vec<Seat>,
+    /// What the lobby screens show beyond the rows; `sync` publishes it as the resource `menu::LobbyView`.
+    view: crate::menu::LobbyView,
 }
 
 impl NetLobby {
@@ -220,6 +227,8 @@ impl NetLobby {
             game: None,
             command_line: false,
             ended: false,
+            seen: vec![],
+            view: crate::menu::LobbyView::default(),
         }
     }
 
@@ -257,9 +266,7 @@ impl NetLobby {
             self.peer.set_hello(hello);
         }
         let (Some((advert, port, id)), Some(lobby), Some((_, local))) = (&self.advert, self.peer.lobby(), &self.local) else { return };
-        let host = lobby.row_of(HOST).map(|r| lobby.seats[r].name.clone()).unwrap_or_default();
-        let name = self.game.clone().unwrap_or_else(|| super::discovery::default_name(&host));
-        advert.set(Some(super::discovery::game_info(*id, &name, lobby, sk.historical, local, *port)));
+        advert.set(Some(super::discovery::game_info(*id, &lobby.game, lobby, sk.historical, local, *port)));
     }
 
     pub fn peer(&self) -> &super::NetPeer {
@@ -278,6 +285,16 @@ pub fn sync(world: &mut bevy::prelude::World) {
     world.resource_scope::<NetLobby, ()>(|world, mut net| net.sync(world));
     if world.resource::<NetLobby>().ended {
         leave(world);
+        return;
+    }
+    publish(world);
+}
+
+/// The lobby's view (`NetLobby::view`) as the resource the lobby screens draw from, when it changed.
+fn publish(world: &mut bevy::prelude::World) {
+    let Some(view) = world.get_resource::<NetLobby>().map(|n| n.view.clone()) else { return };
+    if world.get_resource::<crate::menu::LobbyView>() != Some(&view) {
+        world.insert_resource(view);
     }
 }
 
@@ -286,6 +303,7 @@ pub fn sync(world: &mut bevy::prelude::World) {
 pub fn leave(world: &mut bevy::prelude::World) {
     world.remove_resource::<NetLobby>();
     world.remove_resource::<crate::menu::NetSeats>();
+    world.remove_resource::<crate::menu::LobbyView>();
     forget_match(world);
     world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>().set(crate::menu::Screen::GameList);
 }
@@ -302,7 +320,72 @@ pub fn forget_match(world: &mut bevy::prelude::World) {
     world.insert_resource(crate::commands::lockstep::Gate::default());
 }
 
+/// The lobby's I'm Ready (`menu::Action::Ready`): the host is ready at once, a joined machine asks the host; refused with why (in the
+/// notices) when this machine may not be ready now (`NetSeats::ready_error`: an open map's row without a fleet). Ready is one-way.
+pub fn press_ready(world: &mut bevy::prelude::World) {
+    let Some(seats) = world.get_resource::<crate::menu::NetSeats>().cloned() else { return };
+    let refused = seats.ready_error(world.resource::<crate::menu::Skirmish>());
+    let Some(mut net) = world.get_resource_mut::<NetLobby>() else { return };
+    if let Some(why) = refused {
+        net.note(why);
+    } else if net.peer.is_host() {
+        net.peer.set_ready(HOST);
+    } else {
+        net.peer.ready();
+    }
+    publish(world);
+}
+
+/// The host's slot menu Kick on row `row` (`menu::Choice::Kick`): the machine on that row is sent away; the others see it leave.
+pub fn kick(world: &mut bevy::prelude::World, row: usize) {
+    let Some(mut net) = world.get_resource_mut::<NetLobby>().filter(|n| n.peer.is_host()) else { return };
+    let Some(machine) = net.peer.lobby().and_then(|l| l.seats.get(row)).and_then(|s| s.machine).filter(|&m| m != HOST) else { return };
+    net.peer.kick(machine);
+}
+
+/// The lobby's notices between two lobbies a machine read (`was`, `now`): who joined or left a row, not this machine (`me`). A row
+/// that changed machine between the two (one left, another took it) gives both lines.
+pub fn seat_notices(was: &[Seat], now: &[Seat], me: Option<u32>) -> Vec<String> {
+    let mut lines = vec![];
+    for (was, now) in was.iter().zip(now) {
+        if was.machine == now.machine {
+            continue;
+        }
+        if was.machine.is_some_and(|m| Some(m) != me) {
+            lines.push(format!("{} has left the game.", was.name));
+        }
+        if now.machine.is_some_and(|m| Some(m) != me) {
+            lines.push(format!("{} has joined the game.", now.name));
+        }
+    }
+    lines
+}
+
 impl NetLobby {
+    /// Adds a line to the lobby screen's notices (`menu::LobbyView`).
+    fn note(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        bevy::log::info!("network: {line}");
+        self.view.note(line);
+    }
+
+    /// What the lobby screens show beyond the rows (`menu::LobbyView`): the game's name, the gameplay mods of the lobby's data, and a
+    /// notice for each player who joined or left since the last lobby.
+    fn show(&mut self, lobby: &Lobby) {
+        let me = self.peer.seat().map(|(_, m)| m);
+        if !self.seen.is_empty() {
+            for line in seat_notices(&self.seen, &lobby.seats, me) {
+                self.view.note(line);
+            }
+        }
+        self.seen = lobby.seats.clone();
+        // This machine's gameplay mods: a joined machine's data matched the host's to get in, so they play the same rules (#750 3).
+        let mods = self.local.as_ref().map(|(_, l)| l.mods.iter().map(|m| super::discovery::mod_label(m)).collect()).unwrap_or_default();
+        // The host's string, as received: cut as the game list cuts it.
+        self.view.game = lobby.game.chars().take(super::discovery::MAX_GAME_NAME).collect();
+        self.view.mods = mods;
+    }
+
     /// The lobby ended for `why`: from the command line the program exits with `code`; else the game list shows why.
     fn end(&mut self, world: &mut bevy::prelude::World, why: String, code: u8) {
         bevy::log::error!("network: {why}");
@@ -341,7 +424,11 @@ impl NetLobby {
             let Some(setup) = SkirmishSetup::capture(world.resource::<Skirmish>(), world.resource::<crate::combat::Library>()) else { return };
             let hello = Hello::lobby(world, &self.name, &setup.map);
             self.local = Some((setup.map.clone(), super::discovery::Local::of(&hello)));
-            self.peer.open_lobby(hello, Lobby::new(setup, &self.name));
+            let mut lobby = Lobby::new(setup, &self.name);
+            if let Some(game) = self.game.clone() {
+                lobby.game = game;
+            }
+            self.peer.open_lobby(hello, lobby);
             if self.autolaunch {
                 self.peer.set_ready(HOST);
             }
@@ -350,6 +437,7 @@ impl NetLobby {
             let Some(map) = self.map.clone() else { return };
             self.joined = true;
             let hello = Hello::lobby(world, &self.name, &map);
+            self.local = Some((map, super::discovery::Local::of(&hello)));
             self.peer.join_lobby(hello);
         }
         self.peer.update();
@@ -413,15 +501,16 @@ impl NetLobby {
                 self.last = Some(mine.clone());
                 return;
             }
-            let Some(lobby) = self.peer.lobby() else { return };
+            let Some(lobby) = self.peer.lobby().cloned() else { return };
             if let (false, Some((row, _)), Some(last)) = (host, self.peer.seat(), &self.last)
                 && let (Some(was), Some(now)) = (last.slots.get(row), lobby.setup.slots.get(row))
                 && was.race != now.race
                 && sk.free_teams()
                 && !was.fleet.is_empty()
             {
-                bevy::log::info!("network: The host has changed your team, resetting your fleet.");
+                self.note("The host has changed your team, resetting your fleet.");
             }
+            self.show(&lobby);
             if mine.as_ref() != Some(&lobby.setup)
                 && let Err(e) = lobby.setup.set(&mut sk, lib)
             {
@@ -482,6 +571,7 @@ pub fn launch(world: &mut bevy::prelude::World) {
         }
     }
     world.remove_resource::<crate::menu::NetSeats>();
+    world.remove_resource::<crate::menu::LobbyView>();
     world.insert_resource(crate::commands::lockstep::Turns::network(net.peer));
 }
 

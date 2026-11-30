@@ -19,7 +19,7 @@ use crate::sprites::{BODY_FONT, Fonts, HudData};
 
 use super::widgets::{
     Ctx, GOLD, Rest, arrow, canvas, cell, check_box, disabled, dropdown, fleet_bar, full_screen, heading, info_panel, list_row_cost, modal_blocker, pad, picked, piece,
-    piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, victory_points, wrapped,
+    piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, tinted_pulldown_cell, victory_points, wrapped,
 };
 
 pub fn plugin(app: &mut App) {
@@ -82,7 +82,12 @@ fn build(
         Screen::CreateSkirmish => "create_skirmish_game_screen",
         Screen::GameList => "multiplayer_lan_screen",
         Screen::CreateNetwork => "create_network_game_screen",
-        Screen::Lobby => "skirmish_game_lobby",
+        // A network lobby: the host's or the joined machine's layout (a taller player list, no chat here: #750 decision 7).
+        Screen::Lobby => match model.net_lobby.as_ref().map(|n| n.peer().is_host()) {
+            Some(true) => "host_game_lobby",
+            Some(false) => "join_game_lobby",
+            None => "skirmish_game_lobby",
+        },
         Screen::Fleet => "ship_selection_screen",
         Screen::Battle => return,
     };
@@ -150,7 +155,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
         Color::srgba(k(0), k(1), k(2), k(3))
     });
     // The buttons of the retail table (`menu::retail_button`) are only drawn here; the rest of the elements are art and lists.
-    let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome, net: Some(&m.net), net_lobby: m.net_lobby.is_some() };
+    let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome, net: Some(&m.net), net_lobby: m.net_lobby.is_some(), seats: m.seats.as_deref() };
     let action = match crate::menu::retail_button(*state.get(), impl_, &cx) {
         Some(RetailButton::Run(a)) if impl_.contains("Arrow") => {
             arrow(ctx, c, rect, if impl_.contains("Prev") { "FrontEnd_Prev_Button" } else { "FrontEnd_Next_Button" }, a);
@@ -308,10 +313,21 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 // Measured: a gold Univers10 'Map' label and the map name in Univers12 under the title.
                 ctx.text(c, "Univers10", &text_of(strings, "IDGS_TPFRONTENDTEXT01_SERVER_MAPNAME"), r[0], r[2] - r[0], 84.0, true, GOLD);
                 ctx.text(c, BODY_FONT, sk.map_doc.name_or_empty(), r[0], r[2] - r[0], 101.0, true, Color::WHITE);
+                if let Some(view) = m.lobby.as_deref() {
+                    lobby_information(ctx, c, r[0], r[2] - r[0], sk, view, strings);
+                }
+                None
+            }
+            (Screen::Lobby, "Lobby Chat Backdrop") if m.lobby.is_some() => {
+                stretched_window(ctx, c, [222.0, 381.0, 782.0, 558.0]);
+                None
+            }
+            (Screen::Lobby, "Lobby Chat Scrollable List") if m.lobby.is_some() => {
+                lobby_notices(ctx, c, sk, m.lobby.as_deref(), m.seats.as_deref());
                 None
             }
             (Screen::Lobby, "Lobby Player List Button") => {
-                players_list(ctx, c, rect, sk, strings);
+                players_list(ctx, c, rect, sk, m.seats.as_deref(), strings);
                 None
             }
             (Screen::Fleet, "Assemble Fleet Backdrop") => {
@@ -805,22 +821,24 @@ fn team_label(s: &dyn Fn(&str) -> String, team: i32) -> String {
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &Skirmish, strings: &Value) {
+fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Skirmish, net: Option<&crate::menu::NetSeats>, strings: &Value) {
     let s = |id: &str| strings[id].as_str().unwrap_or(id).to_string();
     let open = sk.open();
-    stretched_window(ctx, c, [222.0, 122.0, 782.0, 448.0]);
-    c.spawn((ctx.node(226.0, 124.0, 552.0, 30.0), BackgroundColor(heading())));
+    // The skirmish layout's list area starts at y 155; the network lobbies' is taller and starts higher (y 78): the whole list moves.
+    let dy = rect[1] - 155.0;
+    stretched_window(ctx, c, [222.0, 122.0 + dy, 782.0, 448.0 + dy]);
+    c.spawn((ctx.node(226.0, 124.0 + dy, 552.0, 30.0), BackgroundColor(heading())));
     for (id, x0, x1) in [
         ("IDGS_TPFRONTENDTEXT03_FLAG", 236.0, 292.0),
         ("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER", 287.0, 460.0),
         ("IDGS_TPFRONTENDTEXT03_FLEET", 470.0, 561.0),
         ("IDGS_TPFRONTENDTEXT02_TEAM", 571.0, 779.0),
     ] {
-        ctx.text(c, "UniversBold14", &s(id), x0, x1 - x0, 138.0, true, Color::WHITE);
+        ctx.text(c, "UniversBold14", &s(id), x0, x1 - x0, 138.0 + dy, true, Color::WHITE);
     }
     let teams = &sk.map_doc.teams;
     for (i, slot) in sk.slots.iter().enumerate() {
-        let cy = 184.0 + i as f32 * 32.0;
+        let cy = 184.0 + dy + i as f32 * 32.0;
         let me = sk.me() == Some(i);
         let live = slot.kind.live();
         let base = slot.race.flag_base();
@@ -851,16 +869,27 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
             Kind::Open => s("IDGS_TPFRONTENDTEXT01_OPEN"),
             Kind::Closed => s("IDGS_TPFRONTENDTEXT01_CLOSED"),
         };
-        let pull = |cell: Cell| (!sk.choices(cell).is_empty()).then_some(Action::Dropdown(Some(cell)));
-        // Historical maps: clicking a name takes that side (no pull-down there).
-        let player = pull(Cell::Player(i)).or((!open && live && !me).then_some(Action::Claim(i)));
-        let mut cells = vec![(287.0, 460.0, kind, player.clone(), player.is_some() && open)];
+        // A network lobby offers only what this machine may change (`NetSeats::choices`): those cells alone open and show an arrow.
+        let pull = |cell: Cell| {
+            let choices = net.map_or_else(|| sk.choices(cell), |n| n.choices(sk, cell));
+            (!choices.is_empty()).then_some(Action::Dropdown(Some(cell)))
+        };
+        // Historical maps: clicking a name takes that side (no pull-down there); not in a network lobby (each machine has its row).
+        let player = pull(Cell::Player(i)).or((!open && live && !me && net.is_none()).then_some(Action::Claim(i)));
+        let player_drop = player.is_some() && (open || net.is_some());
+        let mut cells = vec![(287.0, 460.0, kind, player.clone(), player_drop)];
         if live {
-            cells.push((470.0, 561.0, race, pull(Cell::Fleet(i)), sk.free_teams()));
-            cells.push((571.0, 772.0, team, pull(Cell::Team(i)), sk.free_teams()));
+            let (fleet_pull, team_pull) = (pull(Cell::Fleet(i)), pull(Cell::Team(i)));
+            let arrows = |a: &Option<Action>| sk.free_teams() && (net.is_none() || a.is_some());
+            let (fleet_arrow, team_arrow) = (arrows(&fleet_pull), arrows(&team_pull));
+            cells.push((470.0, 561.0, race, fleet_pull, fleet_arrow));
+            cells.push((571.0, 772.0, team, team_pull, team_arrow));
         }
-        for (x0, x1, label, action, drop) in cells {
-            pulldown_cell(ctx, c, [x0, cy - 14.5, x1, cy + 14.5], &label, false, action, drop);
+        // PROVISIONAL (the spec does not say how the original marks it): a ready player's name in gold.
+        let ready = net.is_some_and(|n| n.ready(i));
+        for (k, (x0, x1, label, action, drop)) in cells.into_iter().enumerate() {
+            let tint = if k == 0 && ready { GOLD } else { Color::WHITE };
+            tinted_pulldown_cell(ctx, c, [x0, cy - 14.5, x1, cy + 14.5], &label, tint, false, action, drop);
         }
     }
     if sk.flag_picker {
@@ -893,20 +922,62 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
             Cell::Fleet(i) => (470.0, 561.0, i),
             Cell::Team(i) => (571.0, 779.0, i),
         };
-        let entries = sk.choices(cell).into_iter().map(|choice| {
+        let choices = net.map_or_else(|| sk.choices(cell), |n| n.choices(sk, cell));
+        let entries = choices.into_iter().map(|choice| {
             let label = match choice {
                 Choice::Computer => s("IDGS_TPFRONTENDTEXT01_COMPUTER"),
                 Choice::Open => s("IDGS_TPFRONTENDTEXT01_OPEN"),
                 Choice::Close => s("IDGS_TPFRONTENDTEXT_SCREENS_CLOSE"),
                 Choice::Fleet(r) => r.fleet_text().map_or_else(String::new, s),
                 Choice::Team(t) => team_label(&s, t),
+                Choice::Seated => sk.seat_names.get(row).cloned().unwrap_or_default(),
+                Choice::Kick => s("IDGS_TPFRONTENDTEXT01_KICK"),
             };
             (label, Action::Choose(cell, choice))
         });
-        dropdown(ctx, c, Action::Dropdown(None), [x0, 184.0 + row as f32 * 32.0 - 14.5, x1 - x0, 28.0], entries.collect(), Some(0));
+        dropdown(ctx, c, Action::Dropdown(None), [x0, 184.0 + dy + row as f32 * 32.0 - 14.5, x1 - x0, 28.0], entries.collect(), Some(0));
     }
     if let Some(e) = sk.error {
-        ctx.text(c, BODY_FONT, &s(e), 236.0, 540.0, 184.0 + 8.0 * 32.0, false, Color::srgb(1.0, 0.4, 0.3));
+        ctx.text(c, BODY_FONT, &s(e), 236.0, 540.0, 184.0 + dy + 8.0 * 32.0, false, Color::srgb(1.0, 0.4, 0.3));
+    }
+}
+
+/// A network lobby's information panel under the map name (the spec: the game name, and Victory Points and Fleet Size Limit on
+/// open maps), and a line the original does not have: the gameplay mods the lobby's data comes from. PROVISIONAL: positions.
+fn lobby_information(ctx: &Ctx, c: &mut ChildSpawnerCommands, x: f32, w: f32, sk: &Skirmish, view: &crate::menu::LobbyView, strings: &Value) {
+    let s = |id: &str| text_of(strings, id);
+    ctx.text(c, "Univers10", &s("IDGS_TPFRONTENDTEXT02_GAME_NAME"), x, w, 121.0, true, GOLD);
+    ctx.text(c, BODY_FONT, &view.game, x, w, 137.0, true, Color::WHITE);
+    let mut y = 157.0;
+    if sk.open() {
+        for line in [format!("{}: {}", s("IDGS_TPFRONTENDTEXT_VICTORY_POINTS"), sk.victory_limit), format!("{}: {}", s("IDGS_TPFRONTENDTEXT01_FLEET_SIZE_LIMIT"), sk.fleet_size)] {
+            ctx.text(c, "Univers10", &line, x, w, y, true, Color::WHITE);
+            y += 16.0;
+        }
+    }
+    let mods = if view.mods.is_empty() { "Mods: none".to_string() } else { format!("Mods: {}", view.mods.join(", ")) };
+    ctx.text(c, "Univers10", &mods, x + 8.0, w - 16.0, y + 4.0, true, Color::srgb(0.75, 0.75, 0.75));
+}
+
+/// Lines of the lobby's notices shown at once (the newest).
+const NOTICE_ROWS: usize = 8;
+
+/// Where the original's lobby chat was: the lobby's notices, newest last (`menu::LobbyView`; no chat, #750 decision 7), and under
+/// them what the lobby waits for: on the host why Launch is greyed (`NetSeats::launch_error`), on a ready joined machine the host.
+fn lobby_notices(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, view: Option<&crate::menu::LobbyView>, net: Option<&crate::menu::NetSeats>) {
+    let Some(view) = view else { return };
+    let first = view.notices.len().saturating_sub(NOTICE_ROWS);
+    for (k, line) in view.notices[first..].iter().enumerate() {
+        ctx.text(c, "Univers10", line, 240.0, 530.0, 396.0 + k as f32 * 16.0, false, Color::WHITE);
+    }
+    let waiting = match net {
+        Some(n) if n.host => n.launch_error(sk).map(str::to_string),
+        Some(n) if n.me_ready() => Some("Waiting for the host to launch the game.".into()),
+        Some(_) => Some("Press I'm Ready when your fleet is set.".into()),
+        None => Some("Joining the game...".into()),
+    };
+    if let Some(line) = waiting {
+        ctx.text(c, "Univers10", &line, 240.0, 530.0, 538.0, false, GOLD);
     }
 }
 
