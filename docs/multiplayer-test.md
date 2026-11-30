@@ -6,7 +6,7 @@ LAN match. Commands are for PowerShell, run from the root of the checkout on eac
 Windows and Linux machines play each other (the simulation's maths is portable since #745); both need the same CPU architecture
 (x86_64). On Linux run the same commands in a POSIX shell: `game/target/fast/openprocyon`, environment variables as
 `PROCYON_REPORT=90 ...` before the command, and open the host's port in its firewall if it has one (Fedora:
-`sudo firewall-cmd --add-port=7777/tcp`, until the next reboot).
+`sudo firewall-cmd --add-port=7777/tcp --add-port=47624/udp`, until the next reboot).
 
 ## Before you start (both machines)
 
@@ -81,6 +81,16 @@ on the first Open row, and M1's log says `network: Bob joined the lobby on row 1
 host refuses prints why and exits with code 2. Bob assembles a fleet and presses I'm Ready (until the lobby screen has its button,
 phase 4 J: start M2 with `--as-player 1`, which asks to be ready as soon as its row may be); M1's Launch then starts the match on
 both machines. Launch does nothing until every player is ready; a machine that tries to join after it is told the game started.
+
+**Finding the game (#750 phase 3):** while M1's lobby is open, M2 can list the games on the network instead of typing an address:
+```powershell
+& $game --find-games
+```
+It listens for 3 seconds, prints each game (name, map, type, players, victory points and fleet size, whether this machine can join
+it, and the address to give `--join`) and quits. The status says `Ready`, `Different version`, `Map not installed`,
+`Needs mod "<name>" <version>` (the host plays with a gameplay mod this machine lacks) or `Game data differs`. Hosts answer on UDP
+port 47624: if M1's game is missing from the list, allow that port inbound on M1 as well (or use the address directly; a virtual LAN
+often does not carry broadcasts). Only one host per machine answers the list (the others log that the port is taken).
 
 **Failures, and what they say:**
 

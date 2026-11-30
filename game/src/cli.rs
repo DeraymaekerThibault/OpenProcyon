@@ -20,13 +20,14 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 31] = [
+pub const FLAGS: [Flag; 32] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
     flag("--lockstep", true, false, false),
     flag("--host", true, false, false),
     flag("--join", true, false, false),
+    flag("--find-games", false, true, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
     flag("--shot-frame", true, false, false),
@@ -146,6 +147,8 @@ Developer and smoke-test flags (docs/development.md):
   --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Skirmish);
                               with --lobby, the lobby filled in from it, launching once every human row is held and ready
   --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --find-games                list the network games on the local network (and this machine) with whether this machine can
+                              join each, then quit
   --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
@@ -324,7 +327,7 @@ mod tests {
             assert!(HELP.contains(f.name) || INTERNAL.contains(&f.name), "{} is in the table but neither in --help nor internal", f.name);
         }
         let scripted: Vec<&str> = FLAGS.iter().filter(|f| f.scripted).map(|f| f.name).collect();
-        assert_eq!(scripted, ["--script", "--shot", "--menu", "--map", "--mission"]);
+        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission"]);
         assert_eq!(flag_named("--seed").map(|f| (f.value, f.recorded)), Some((true, true)));
         assert!(flag_named("nonsense").is_none());
     }

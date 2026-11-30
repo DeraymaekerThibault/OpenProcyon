@@ -193,11 +193,35 @@ pub struct NetLobby {
     /// A joined machine started with `--as-player`: it pressed Auto Assign; it asked to be ready.
     assembled: bool,
     readied: bool,
+    /// The host: its answers to the game list (`discovery`), its TCP port, the game's id, and its data for the lobby's map.
+    advert: Option<(super::discovery::Advert, u16, u64)>,
+    local: Option<(String, super::discovery::Local)>,
 }
 
 impl NetLobby {
     pub fn new(peer: super::NetPeer, name: String, map: Option<String>) -> Self {
-        NetLobby { peer, name, map, last: None, joined: false, script: 0, autolaunch: false, assembled: false, readied: false }
+        NetLobby { peer, name, map, last: None, joined: false, script: 0, autolaunch: false, assembled: false, readied: false, advert: None, local: None }
+    }
+
+    /// The host answers the game list with its lobby (`discovery`); joining machines connect on TCP port `port`.
+    pub fn advertised(mut self, advert: super::discovery::Advert, port: u16) -> Self {
+        self.advert = Some((advert, port, super::discovery::new_id()));
+        self
+    }
+
+    /// The host, each frame: its lobby hello follows the lobby's map (a host that picks another map compares joining machines with
+    /// that map's data), and the game list's answer follows the lobby.
+    fn advertise(&mut self, world: &bevy::prelude::World, sk: &crate::menu::Skirmish) {
+        let Some(map) = self.peer.lobby().map(|l| l.setup.map.clone()) else { return };
+        if self.local.as_ref().is_none_or(|(m, _)| *m != map) {
+            let hello = Hello::lobby(world, &self.name, &map);
+            self.local = Some((map, super::discovery::Local::of(&hello)));
+            self.peer.set_hello(hello);
+        }
+        let (Some((advert, port, id)), Some(lobby), Some((_, local))) = (&self.advert, self.peer.lobby(), &self.local) else { return };
+        let host = lobby.row_of(HOST).map(|r| lobby.seats[r].name.clone()).unwrap_or_default();
+        let name = super::discovery::default_name(&host);
+        advert.set(Some(super::discovery::game_info(*id, &name, lobby, sk.historical, local, *port)));
     }
 
     pub fn peer(&self) -> &super::NetPeer {
@@ -240,6 +264,7 @@ impl NetLobby {
             }
             let Some(setup) = SkirmishSetup::capture(world.resource::<Skirmish>(), world.resource::<crate::combat::Library>()) else { return };
             let hello = Hello::lobby(world, &self.name, &setup.map);
+            self.local = Some((setup.map.clone(), super::discovery::Local::of(&hello)));
             self.peer.open_lobby(hello, Lobby::new(setup, &self.name));
             if self.autolaunch {
                 self.peer.set_ready(HOST);
@@ -301,6 +326,9 @@ impl NetLobby {
             let edited = mine.is_some() && self.last.is_some() && mine != self.last;
             if host && edited {
                 self.peer.set_lobby_setup(mine.clone().expect("captured"));
+            }
+            if host {
+                self.advertise(world, &sk);
             } else if edited && let (Some(mine), Some((row, _))) = (&mine, self.peer.seat()) {
                 // This machine's controls changed its row: the host decides; its answer comes as the next lobby.
                 if let Some(want) = mine.slots.get(row) {

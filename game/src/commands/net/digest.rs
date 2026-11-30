@@ -90,6 +90,19 @@ pub fn sim_digests(root: &Path, lib: &Library, shapes: Option<&crate::collision:
     out
 }
 
+/// One digest of all the items of `data` (a hello's: item -> digest, a mod's source mark ignored): what the game list compares
+/// (`discovery`), where the join check compares item by item.
+pub fn summary(data: &BTreeMap<String, String>) -> String {
+    let mut h = Fnv::new();
+    for (item, digest) in data {
+        for part in [item.as_str(), digest.split('@').next().unwrap_or_default()] {
+            h.word(part.len() as u64);
+            h.bytes(part.as_bytes());
+        }
+    }
+    format!("{:016x}", h.0)
+}
+
 /// Whether the simulation digest may read the asset file `rel` (relative to the asset folder): ships (their geometry may come from
 /// the model), the `data/` tables, the maps' JSON files and the meteor storm effect. A sim-only overlay (`mod_changes`) links these.
 pub fn sim_path(rel: &Path) -> bool {
