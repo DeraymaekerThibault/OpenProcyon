@@ -53,7 +53,7 @@ fn every_message_survives_the_wire_and_the_stream_ends_cleanly() {
             fleet: vec![crate::menu::ShipSetup { class: "Ship_A".into(), guns: [(29, "Gun_B".to_string())].into(), name: Some(1), crew: vec![] }],
         }),
         Msg::Ready,
-        Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![Saved::Stop { ship }, Saved::FleetAttack], sync: Some((30, u64::MAX)) },
+        Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![Saved::Stop { ship }, Saved::FleetAttack], sync: Some((30, u64::MAX, 7)) },
         Msg::Turn { player: PlayerId(0), tick: 4, orders: vec![], sync: None },
         Msg::Bye { why: "player 1 left (it left the match)".into(), desync: None },
         Msg::Bye { why: "player 0 left (desync at tick 120)".into(), desync: Some(120) },
@@ -199,7 +199,7 @@ fn until(peers: &mut [&mut NetPeer], what: &str, done: impl Fn(&[&mut NetPeer]) 
     }
 }
 
-fn turn(player: u8, tick: u32, sync: Option<(u32, u64)>) -> Turn {
+fn turn(player: u8, tick: u32, sync: Option<(u32, u64, u64)>) -> Turn {
     Turn { player: PlayerId(player), tick, orders: vec![Saved::CeaseFire], sync }
 }
 
@@ -210,7 +210,7 @@ fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_h
     until(&mut [&mut h, &mut a], "player 1's hello", |p| p[0].links.iter().any(|l| l.player == Some(PlayerId(1))));
     assert!(!h.started && !a.started, "player 2 is not in yet: no start");
     until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started));
-    a.send(turn(1, 4, Some((0, 7))));
+    a.send(turn(1, 4, Some((0, 7, 3))));
     h.send(turn(0, 4, None));
     let (mut at_host, mut at_b, mut at_a) = (vec![], vec![], vec![]);
     let start = Instant::now();
@@ -220,8 +220,8 @@ fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_h
         at_b.extend(b.receive(0));
         at_a.extend(a.receive(0));
     }
-    assert_eq!(at_host, [turn(1, 4, Some((0, 7)))]);
-    assert!(at_b.contains(&turn(1, 4, Some((0, 7)))) && at_b.contains(&turn(0, 4, None)), "the host relays player 1's turn: {at_b:?}");
+    assert_eq!(at_host, [turn(1, 4, Some((0, 7, 3)))]);
+    assert!(at_b.contains(&turn(1, 4, Some((0, 7, 3)))) && at_b.contains(&turn(0, 4, None)), "the host relays player 1's turn: {at_b:?}");
     assert_eq!(at_a, [turn(0, 4, None)], "a machine does not get its own turns back");
 }
 
@@ -543,4 +543,29 @@ fn a_host_that_pings_but_never_answers_does_not_hold_the_join() {
     }
     let answer = asking.join().unwrap();
     assert!(answer.as_ref().is_err_and(|e| e.contains("no answer")), "{answer:?}");
+}
+
+/// #750 O (owner 2026-12-01): a player whose turn the host's next tick waits for, for `TURN_FOR`, is handed to the computer (its
+/// game hangs while its connection pings); a player whose turns are ahead, itself waiting, is left alone.
+#[test]
+fn a_player_whose_turn_never_comes_is_handed_over_and_one_ahead_is_not() {
+    use crate::commands::lockstep::INPUT_DELAY;
+    let (mut h, addr) = host(&[1, 2]);
+    let (mut a, mut hung) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
+    until(&mut [&mut h, &mut a, &mut hung], "the start", |p| p.iter().all(|p| p.started));
+    for t in INPUT_DELAY..INPUT_DELAY + 4 {
+        a.send(turn(1, t, None));
+    }
+    let start = Instant::now();
+    while h.handovers.is_empty() {
+        assert!(start.elapsed() < TURN_FOR + Duration::from_secs(5), "no handover");
+        h.receive(INPUT_DELAY);
+        a.pump();
+        hung.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(start.elapsed() >= TURN_FOR, "not before {} s", TURN_FOR.as_secs());
+    assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(2), INPUT_DELAY)], "the hung player alone");
+    assert!(h.links.iter().any(|l| l.player == Some(PlayerId(1))), "the machine ahead stays");
+    assert_eq!(h.gone(), None);
 }

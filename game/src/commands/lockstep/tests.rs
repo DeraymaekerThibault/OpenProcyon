@@ -207,19 +207,24 @@ fn hashes_go_out_with_the_next_turn_and_a_different_one_is_a_mismatch() {
     let peer = NetLike::default();
     let mut turns = Turns::new(peer.clone(), [PlayerId(1)]);
     turns.take_in(0);
-    turns.record_sync(0, 11, "snapshot 0".into());
-    assert_eq!(turns.pending_sync, Some((0, 11)));
+    turns.record_sync(0, 11, 5, "snapshot 0".into());
+    assert_eq!(turns.pending_sync, Some((0, 11, 5)));
     let theirs = |tick: u32, sync| Turn { player: PlayerId(1), tick, orders: vec![], sync: Some(sync) };
-    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY, (0, 11)));
+    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY, (0, 11, 5)));
     turns.take_in(0);
-    assert_eq!(turns.mismatch(), None, "the same hash");
-    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY + 1, (30, 99)));
+    assert_eq!(turns.mismatch(), None, "the same hashes");
+    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY + 1, (30, 99, 6)));
     turns.take_in(0);
     assert_eq!(turns.mismatch(), None, "this machine has not hashed tick 30 yet");
-    turns.record_sync(30, 12, "snapshot 30".into());
+    turns.record_sync(30, 12, 6, "snapshot 30".into());
     let m = turns.mismatch().expect("tick 30 differs");
-    assert_eq!((m.tick, m.player, m.theirs, m.mine, m.snapshot.as_str()), (30, PlayerId(1), 99, 12, "snapshot 30"));
+    assert_eq!((m.tick, m.player, m.theirs, m.mine, m.orders_differ, m.snapshot.as_str()), (30, PlayerId(1), 99, 12, false, "snapshot 30"), "same orders: the simulation");
     assert_eq!(turns.mismatch(), None, "reported once");
+    // #750 O: different orders are a mismatch too, and say so (how turns reached the machines), even with equal state hashes.
+    peer.turns.inbox.lock().unwrap().push(theirs(INPUT_DELAY + 2, (60, 13, 8)));
+    turns.take_in(0);
+    turns.record_sync(60, 13, 7, "snapshot 60".into());
+    assert!(turns.mismatch().is_some_and(|m| m.orders_differ && m.theirs == m.mine));
 }
 
 /// More orders in one tick than a turn may carry (`MAX_ORDERS`): this machine keeps the first ones, before it schedules or sends them,
@@ -311,7 +316,7 @@ fn a_menu_match_after_another_battle_still_finds_a_desync_and_says_so() {
     app.insert_resource(Turns::network(peer.clone()));
     loaded(&mut app);
     let theirs = |t: u32, sync| Turn { player: PlayerId(1), tick: t, orders: vec![], sync };
-    peer.turns.inbox.lock().unwrap().extend((INPUT_DELAY..INPUT_DELAY + 4).map(|t| theirs(t, (t == INPUT_DELAY).then_some((0, 1)))));
+    peer.turns.inbox.lock().unwrap().extend((INPUT_DELAY..INPUT_DELAY + 4).map(|t| theirs(t, (t == INPUT_DELAY).then_some((0, 1, 0)))));
     for _ in 0..INPUT_DELAY + 2 {
         step(&mut app);
     }

@@ -712,6 +712,7 @@ pub fn apply_tick(world: &mut World) {
         todo.extend(lockstep::exchange(world, tick, own));
         // Every machine applies a tick's commands in one order: by player, then in the order that player sent them (#369 section 3).
         todo.sort_by_key(|c| c.player);
+        lockstep::fold_orders(world, tick, &todo);
         for c in todo {
             record(world, At::Tick(tick), &c);
             apply(world, c.player, &c.kind);

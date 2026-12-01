@@ -145,7 +145,7 @@ pub(super) fn check(
     rng: Option<Res<SimRng>>,
     ships: Query<(&SpawnIndex, &Ship, &Transform, &Health)>,
     shells: Query<(&SpawnIndex, &Transform), With<Shell>>,
-    (rec, replay, turns): (Option<ResMut<Recorder>>, Option<Res<Replay>>, Option<ResMut<Turns>>),
+    (rec, replay, turns, world_orders): (Option<ResMut<Recorder>>, Option<Res<Replay>>, Option<ResMut<Turns>>, Option<Res<super::lockstep::OrderHash>>),
     mut exit: MessageWriter<AppExit>,
     mut stopped: Local<bool>,
 ) {
@@ -173,7 +173,8 @@ pub(super) fn check(
         rec.line(&Line::Sync { tick, hash });
     }
     if let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) {
-        turns.record_sync(tick, hash, snapshot(&mut state(), tick));
+        let orders = world_orders.map_or(0, |o| o.0);
+        turns.record_sync(tick, hash, orders, snapshot(&mut state(), tick));
     }
     let Some(replay) = replay.filter(|r| first && !r.finished) else { return };
     if let Err(theirs) = compare(replay.syncs.get(&tick).copied(), hash) {
@@ -222,7 +223,9 @@ pub(super) fn peers(
     let Some(m) = turns.mismatch() else { return };
     turns.desynced = true;
     let me = players.map_or_else(Default::default, |p| p.local);
-    let why = format!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}", m.tick, m.player.0, m.theirs, m.mine);
+    // #750 O: whether the machines ran the same orders says where to look.
+    let cause = if m.orders_differ { "the orders run differ (how turns reached the machines)" } else { "the same orders came out differently (the simulation)" };
+    let why = format!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}; {cause}", m.tick, m.player.0, m.theirs, m.mine);
     error!("{why}; the match stops");
     write_snapshot(m.tick, &m.snapshot, me);
     turns.leave(&format!("desync at tick {}", m.tick), Some(m.tick));

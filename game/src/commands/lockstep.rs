@@ -28,8 +28,8 @@ pub struct Turn {
     pub player: PlayerId,
     pub tick: u32,
     pub orders: Vec<Saved>,
-    /// The sender's newest state hash not sent yet (`desync`): (tick, hash). Only a network peer sends them.
-    pub sync: Option<(u32, u64)>,
+    /// The sender's newest hashes not sent yet (`desync`): (tick, state hash, order hash: `OrderHash`). Only a network peer sends them.
+    pub sync: Option<(u32, u64, u64)>,
 }
 
 /// Whether the match may start (`Peer::begin`).
@@ -102,6 +102,9 @@ pub struct Mismatch {
     pub player: PlayerId,
     pub theirs: u64,
     pub mine: u64,
+    /// The order hashes then (`OrderHash`): different, the machines did not run the same orders (a fault in how turns reached them);
+    /// the same, one simulation came out differently from the same orders.
+    pub orders_differ: bool,
     /// This machine's state at that tick (`desync::snapshot`).
     pub snapshot: String,
 }
@@ -123,9 +126,9 @@ pub struct Turns {
     /// The remote players are the battle's other humans, learnt at the start (a network peer), not given up front.
     learn: bool,
     /// This machine's newest hash, for its next turn; its kept hashes with their snapshots; the others' hashes by tick.
-    pending_sync: Option<(u32, u64)>,
-    mine: BTreeMap<u32, (u64, String)>,
-    theirs: BTreeMap<u32, Vec<(PlayerId, u64)>>,
+    pending_sync: Option<(u32, u64, u64)>,
+    mine: BTreeMap<u32, (u64, u64, String)>,
+    theirs: BTreeMap<u32, Vec<(PlayerId, u64, u64)>>,
     /// Handovers (`Peer::handovers`) waiting for that player's last turns, and those due, by tick (`exchange` runs them).
     pending_handovers: Vec<(PlayerId, u32, String)>,
     handovers: BTreeMap<u32, Vec<(PlayerId, String)>>,
@@ -166,10 +169,10 @@ impl Turns {
     pub fn leave(&mut self, why: &str, desync: Option<u32>) {
         self.peer.leave(why, desync);
     }
-    /// This machine's state hash at the end of `tick` and its state then: sent with the next turn, kept to compare.
-    pub fn record_sync(&mut self, tick: u32, hash: u64, snapshot: String) {
-        self.pending_sync = Some((tick, hash));
-        self.mine.insert(tick, (hash, snapshot));
+    /// This machine's state hash and order hash at the end of `tick` and its state then: sent with the next turn, kept to compare.
+    pub fn record_sync(&mut self, tick: u32, hash: u64, orders: u64, snapshot: String) {
+        self.pending_sync = Some((tick, hash, orders));
+        self.mine.insert(tick, (hash, orders, snapshot));
         while self.mine.len() > KEPT_SYNCS {
             self.mine.pop_first();
         }
@@ -181,10 +184,11 @@ impl Turns {
         self.theirs.retain(|&t, _| t >= oldest);
         let ticks: Vec<u32> = self.theirs.keys().copied().filter(|t| self.mine.contains_key(t)).collect();
         for tick in ticks {
-            let (mine, snapshot) = &self.mine[&tick];
-            for (player, theirs) in self.theirs.remove(&tick).unwrap_or_default() {
-                if theirs != *mine {
-                    return Some(Mismatch { tick, player, theirs, mine: *mine, snapshot: snapshot.clone() });
+            let (mine, my_orders, snapshot) = &self.mine[&tick];
+            for (player, theirs, their_orders) in self.theirs.remove(&tick).unwrap_or_default() {
+                if theirs != *mine || their_orders != *my_orders {
+                    let orders_differ = their_orders != *my_orders;
+                    return Some(Mismatch { tick, player, theirs, mine: *mine, orders_differ, snapshot: snapshot.clone() });
                 }
             }
         }
@@ -212,7 +216,7 @@ impl Turns {
         self.take_handovers();
         match self.peer.gone() {
             Some(why) if !self.ready(tick) => {
-                let desync = self.peer.desync().and_then(|t| self.mine.get(&t).map(|(_, snapshot)| (t, snapshot.clone())));
+                let desync = self.peer.desync().and_then(|t| self.mine.get(&t).map(|(_, _, snapshot)| (t, snapshot.clone())));
                 Err(Stop::Left(why, desync))
             }
             _ => Ok(self.ready(tick)),
@@ -250,8 +254,8 @@ impl Turns {
                 continue;
             }
             *next += 1;
-            if let Some((t, hash)) = turn.sync {
-                self.theirs.entry(t).or_default().push((turn.player, hash));
+            if let Some((t, hash, orders)) = turn.sync {
+                self.theirs.entry(t).or_default().push((turn.player, hash, orders));
             }
             self.orders.entry(turn.tick).or_default().extend(turn.orders.into_iter().map(|o| (turn.player, o)));
         }
@@ -480,6 +484,31 @@ pub(super) fn leave_on_exit(mut exits: MessageReader<AppExit>, turns: Option<Res
 /// A new battle: no order of this machine is waiting. (A lock-step match is one battle: it has no restart, so the turns stay.)
 pub(super) fn reset(world: &mut World) {
     world.remove_resource::<Scheduled>();
+    world.remove_resource::<OrderHash>();
+}
+
+/// Every order a network match has run so far, hashed in the order the machines run them (#750 O): the tick, the player and the
+/// order in its network form (`Saved`). Sent beside the state hash (`Turn::sync`), so a desync says whether the machines ran
+/// different orders (how turns reached them) or the same orders came out differently (the simulation).
+#[derive(Resource, Default)]
+pub struct OrderHash(pub u64);
+
+/// Folds tick `tick`'s orders, in the order they run, into `OrderHash` (a network match only: `apply_tick`).
+pub(super) fn fold_orders(world: &mut World, tick: u32, todo: &[PlayerCommand]) {
+    if !world.get_resource::<Turns>().is_some_and(|t| t.exchanges_hashes()) || todo.is_empty() {
+        return;
+    }
+    let mut h = super::desync::Fnv(world.get_resource::<OrderHash>().map_or(super::desync::Fnv::new().0, |o| o.0));
+    h.word(u64::from(tick));
+    for c in todo {
+        h.word(u64::from(c.player.0));
+        // Every order of a network match has a network form (`exchange` drops the rest); a marker keeps the count if one had not.
+        match Saved::save(world, &c.kind).ok().and_then(|s| serde_json::to_vec(&s).ok()) {
+            Some(bytes) => h.bytes(&bytes),
+            None => h.bytes(b"?"),
+        }
+    }
+    world.insert_resource(OrderHash(h.0));
 }
 
 /// `--lockstep N` with `--replay <log>`: the recording's orders, each player's as one turn per tick, released in bursts: every `burst`
