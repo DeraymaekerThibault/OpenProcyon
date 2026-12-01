@@ -346,8 +346,13 @@ fn net_dialogs(
             if dialog.0.as_ref().map(|d| d.0) != Some(kind) {
                 let why = match kind {
                     K::BadGameData => {
+                        // Long enough to wrap and to be counted (#750 M).
                         "the host refused this machine:
-ship Ship_Navy_Frigate differs: the host's from mod \"Tweak\" 0.1, the joining machine's from the base import"
+ship Ship_Navy_Frigate differs: the host's from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, the joining machine's from the base import
+gun Gun_Long_Nine differs: the host's from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, the joining machine's from the base import
+map border_dispute differs
+table collision differs
+table crew differs"
                     }
                     K::NoLan => "No LAN connection: the address is in use",
                     _ => "an example reason",

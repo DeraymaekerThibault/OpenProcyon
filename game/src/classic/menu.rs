@@ -233,9 +233,12 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                     (None, None, None, Some(row)) => std::iter::once(format!("{}: {}", row.name, row.status.short())).chain(row.status.details()).collect(),
                     (None, None, None, None) => vec!["Games on your local network are listed above. On a virtual LAN, type the host's address below.".into()],
                 };
-                for (i, l) in lines.iter().take(5).enumerate() {
+                // Each line wrapped to the area (#750 M), five in all; the first line of the text in white.
+                let w = r[2] - r[0] - 16.0;
+                let shown = lines.iter().enumerate().flat_map(|(i, l)| ctx.lines(BODY_FONT, l, w).into_iter().map(move |l| (i, l)));
+                for (row, (i, l)) in shown.take(5).enumerate() {
                     let tint = if i == 0 { Color::WHITE } else { Color::srgb(0.85, 0.85, 0.85) };
-                    ctx.text(c, BODY_FONT, l, r[0] + 8.0, r[2] - r[0] - 16.0, r[1] + 24.0 + 18.0 * i as f32, false, tint);
+                    ctx.text(c, BODY_FONT, &l, r[0] + 8.0, w, r[1] + 24.0 + 18.0 * row as f32, false, tint);
                 }
                 None
             }
@@ -252,7 +255,10 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
             (Screen::CreateNetwork, "Multiplayer Game Name Text Entry") => {
                 text_box(ctx, c, rect, "", &m.net.game_name, m.net.field == Some(crate::menu::Field::GameName), crate::menu::Field::GameName);
                 if let Some(why) = &m.notice.0 {
-                    ctx.text(c, BODY_FONT, why, r[0] - 40.0, 260.0, r[3] + 62.0, false, Color::srgb(1.0, 0.6, 0.5));
+                    // Wrapped (#750 M): a refusal or a port in use can be long. Three lines at most.
+                    for (k, line) in why.lines().flat_map(|l| ctx.lines(BODY_FONT, l.trim(), 260.0)).take(3).enumerate() {
+                        ctx.text(c, BODY_FONT, &line, r[0] - 40.0, 260.0, r[3] + 62.0 + 16.0 * k as f32, false, Color::srgb(1.0, 0.6, 0.5));
+                    }
                 }
                 None
             }
@@ -773,8 +779,9 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         text_of(strings, "IDGS_TPFRONTENDTEXT01_PLAYERS"),
         "Status".into(),
     ];
-    for (x, h) in cols.iter().zip(&heads) {
-        ctx.text(c, "UniversBold14", h, l + x, 140.0, t + 15.0, false, Color::WHITE);
+    let widths = [145.0, 135.0, 75.0, 65.0, r - l - 460.0];
+    for ((x, h), w) in cols.iter().zip(&heads).zip(widths) {
+        ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", h, w - 4.0), l + x, w, t + 15.0, false, Color::WHITE);
     }
     for (i, row) in net.rows.iter().enumerate().take(GAME_ROWS) {
         let y = t + 32.0 + i as f32 * 19.0;
@@ -785,10 +792,10 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         }
         let kind = text_of(strings, if row.historical { "IDGS_TPFRONTENDTEXT01_HISTORICAL" } else { "IDGS_TPFRONTENDTEXT01_OPEN" });
         let texts = [row.name.clone(), row.map.clone(), kind, format!("{}/{}", row.players, row.max), row.status.short()];
-        let widths = [145.0, 135.0, 75.0, 65.0, r - l - 460.0];
         cell.with_children(|c| {
+            // Cut to the column (#750 M): a game's name and status can be longer than its column; the status area below shows it whole.
             for ((x, w), t) in cols.iter().zip(widths).zip(&texts) {
-                ctx.text(c, BODY_FONT, t, x - 4.0, w, 9.5, false, tint);
+                ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, t, w - 6.0), x - 4.0, w, 9.5, false, tint);
             }
         });
     }
@@ -806,7 +813,12 @@ fn text_box(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], cap
         ctx.text(c, BODY_FONT, caption, l, 70.0, (t + b) / 2.0, false, GOLD);
         l + 72.0
     };
-    let shown = if typing { format!("{text}_") } else { text.to_string() };
+    // #750 M: a long address or name: while typing its end shows (the caret), else its beginning.
+    let room = r - x - 16.0;
+    let shown = match ctx.fonts.0.get(BODY_FONT) {
+        Some(f) if typing => super::widgets::fit_start(&format!("{text}_"), room, |s| f.width(s)),
+        _ => ctx.fit(BODY_FONT, text, room),
+    };
     cell(ctx, c, [x, t + 4.0, r - x, b - t - 8.0], &shown, typing, Some(Action::Focus(Some(field))));
 }
 
@@ -889,6 +901,8 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
         let ready = net.is_some_and(|n| n.ready(i));
         for (k, (x0, x1, label, action, drop)) in cells.into_iter().enumerate() {
             let tint = if k == 0 && ready { GOLD } else { Color::WHITE };
+            // Cut to the box, left of its arrow (#750 M).
+            let label = ctx.fit("Univers10", &label, x1 - x0 - if drop { 30.0 } else { 8.0 });
             tinted_pulldown_cell(ctx, c, [x0, cy - 14.5, x1, cy + 14.5], &label, tint, false, action, drop);
         }
     }
@@ -938,7 +952,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
         dropdown(ctx, c, Action::Dropdown(None), [x0, 184.0 + dy + row as f32 * 32.0 - 14.5, x1 - x0, 28.0], entries.collect(), Some(0));
     }
     if let Some(e) = sk.error {
-        ctx.text(c, BODY_FONT, &s(e), 236.0, 540.0, 184.0 + dy + 8.0 * 32.0, false, Color::srgb(1.0, 0.4, 0.3));
+        ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &s(e), 540.0), 236.0, 540.0, 184.0 + dy + 8.0 * 32.0, false, Color::srgb(1.0, 0.4, 0.3));
     }
 }
 
@@ -947,7 +961,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
 fn lobby_information(ctx: &Ctx, c: &mut ChildSpawnerCommands, x: f32, w: f32, sk: &Skirmish, view: &crate::menu::LobbyView, strings: &Value) {
     let s = |id: &str| text_of(strings, id);
     ctx.text(c, "Univers10", &s("IDGS_TPFRONTENDTEXT02_GAME_NAME"), x, w, 121.0, true, GOLD);
-    ctx.text(c, BODY_FONT, &view.game, x, w, 137.0, true, Color::WHITE);
+    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &view.game, w - 8.0), x, w, 137.0, true, Color::WHITE);
     let mut y = 157.0;
     if sk.open() {
         for line in [format!("{}: {}", s("IDGS_TPFRONTENDTEXT_VICTORY_POINTS"), sk.victory_limit), format!("{}: {}", s("IDGS_TPFRONTENDTEXT01_FLEET_SIZE_LIMIT"), sk.fleet_size)] {
@@ -956,7 +970,15 @@ fn lobby_information(ctx: &Ctx, c: &mut ChildSpawnerCommands, x: f32, w: f32, sk
         }
     }
     let mods = if view.mods.is_empty() { "Mods: none".to_string() } else { format!("Mods: {}", view.mods.join(", ")) };
-    ctx.text(c, "Univers10", &mods, x + 8.0, w - 16.0, y + 4.0, true, Color::srgb(0.75, 0.75, 0.75));
+    // Wrapped (#750 M): a lobby can have several gameplay mods with long names. Three lines; a cut last line ends in dots.
+    let mut lines = ctx.lines("Univers10", &mods, w - 16.0);
+    if lines.len() > 3 {
+        lines.truncate(3);
+        lines[2] = ctx.fit("Univers10", &format!("{} ...", lines[2]), w - 16.0);
+    }
+    for (k, line) in lines.iter().enumerate() {
+        ctx.text(c, "Univers10", line, x + 8.0, w - 16.0, y + 4.0 + 14.0 * k as f32, true, Color::srgb(0.75, 0.75, 0.75));
+    }
 }
 
 /// Lines of the lobby's notices shown at once (the newest).
@@ -966,18 +988,24 @@ const NOTICE_ROWS: usize = 8;
 /// them what the lobby waits for: on the host why Launch is greyed (`NetSeats::launch_error`), on a ready joined machine the host.
 fn lobby_notices(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, view: Option<&crate::menu::LobbyView>, net: Option<&crate::menu::NetSeats>) {
     let Some(view) = view else { return };
-    let first = view.notices.len().saturating_sub(NOTICE_ROWS);
-    for (k, line) in view.notices[first..].iter().enumerate() {
-        ctx.text(c, "Univers10", line, 240.0, 530.0, 396.0 + k as f32 * 16.0, false, Color::WHITE);
-    }
     let waiting = match net {
         Some(n) if n.host => n.launch_error(sk).map(str::to_string),
         Some(n) if n.me_ready() => Some("Waiting for the host to launch the game.".into()),
         Some(_) => Some("Press I'm Ready when your fleet is set.".into()),
         None => Some("Joining the game...".into()),
     };
-    if let Some(line) = waiting {
-        ctx.text(c, "Univers10", &line, 240.0, 530.0, 538.0, false, GOLD);
+    // Wrapped to the panel (#750 M): a refusal's reason or a launch rule can be longer than a line. The gold line ends at the bottom
+    // (two lines at most); the newest notice lines fill the rows above it.
+    let gold: Vec<String> = waiting.map(|l| ctx.lines("Univers10", &l, 530.0)).unwrap_or_default().into_iter().take(2).collect();
+    let bottom = 538.0 - 16.0 * gold.len().saturating_sub(1) as f32;
+    for (k, line) in gold.iter().enumerate() {
+        ctx.text(c, "Univers10", line, 240.0, 530.0, bottom + 16.0 * k as f32, false, GOLD);
+    }
+    let lines: Vec<String> = view.notices.iter().flat_map(|n| ctx.lines("Univers10", n, 530.0)).collect();
+    let rows = NOTICE_ROWS + 1 - gold.len().max(1);
+    let first = lines.len().saturating_sub(rows);
+    for (k, line) in lines[first..].iter().enumerate() {
+        ctx.text(c, "Univers10", line, 240.0, 530.0, 396.0 + k as f32 * 16.0, false, Color::WHITE);
     }
 }
 
