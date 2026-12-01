@@ -9,7 +9,7 @@ use bevy::math::ops::FloatPow;
 use bevy::prelude::*;
 use serde_json::Value;
 
-use crate::campaign::{Mission, MissionShip};
+use crate::campaign::MissionShip;
 use crate::combat::Health;
 use crate::environment::SpaceAnimal;
 use crate::rules::Stance;
@@ -155,8 +155,7 @@ fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transfor
 
 fn think(
     time: Res<Time>,
-    mission: Option<Res<Mission>>,
-    skirmish: Option<Res<crate::rules::skirmish::SkirmishScript>>,
+    active: crate::rules::active::ActiveScript,
     fxl: Option<Res<crate::fx::FxLib>>,
     mut commands: Commands,
     mut dragons: Query<(Entity, &mut Dragon, &mut SpaceAnimal, &Transform, &mut Visibility, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
@@ -164,11 +163,8 @@ fn think(
     mut sfx: MessageWriter<crate::audio::Sfx>,
     (mut shoot, table): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility),
 ) {
-    let (sc, def) = match (&mission, &skirmish) {
-        (Some(m), _) => (&m.script, &m.data["environment"]["dragon"]),
-        (_, Some(s)) => (&s.script, &s.environment["dragon"]),
-        _ => return,
-    };
+    let Some(sc) = active.script() else { return };
+    let def = &active.environment()["dragon"];
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
     let max_speed = def["physics"]["MaxSpeed"].as_f64().unwrap_or(12.0) as f32;

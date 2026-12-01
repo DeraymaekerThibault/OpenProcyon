@@ -689,16 +689,16 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
 
 fn update(
     time: Res<Time>,
-    mission: Option<Res<Mission>>,
+    active: crate::rules::active::ActiveScript,
     mut animals: Query<(&mut SpaceAnimal, &mut Transform, Has<crate::dragons::Dragon>), (Without<Ship>, Without<crate::combat::Asteroid>)>,
     ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
     rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
     lib: Option<Res<crate::combat::Library>>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
 ) {
-    let Some(mission) = mission else { return };
     let dt = time.delta_secs();
-    let def = &mission.data["environment"]["whale"];
+    // The mission's or the skirmish map's whale (#707: a skirmish map's whales used to wait for a mission and never swam).
+    let def = &active.environment()["whale"];
     // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
     let mut bodies = vec![];
     if animals.iter().any(|(a, _, dragon)| !dragon && a.visible && !a.paused && a.speed > 0.0) {
