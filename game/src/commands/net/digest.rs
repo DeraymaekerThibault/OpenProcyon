@@ -9,6 +9,14 @@
 //! field does not compile until it is sorted into the digest or into the looks. When unsure, a field counts as simulation, which can
 //! only refuse a join that would have worked, never let through one that desyncs. PROVISIONAL: the split below was read from which
 //! modules use each field (2026-11-29); the rule is #750 section 3.
+//!
+//! Checked 2026-12-01 (#750 O), every data file the game reads outside the views: the ones not digested are presentation only. Black
+//! holes' `fx/BlackHoleRibbons_*` are their drawn ribbons (the pull is in code, keyed on the map's terrain); a nebula's
+//! `fx/<effect>.json` and mesh shape its drawn cloud (the drift that carries its volume follows `fx/MeteorStorm.json`, digested);
+//! `data/crew_nodes.json` places scenery crews for the deckhands view; a map's `media.json` holds lines, end messages and labels;
+//! `data/hud/*`, `data/camera.json`, `data/decals.json`, `data/island_sounds.json`, `data/mesh_effects.json`, `data/fx/*` and the
+//! user settings are the view's (the effect detail setting scales particles on the view's random stream, `fx::FxRng`; difficulty
+//! has no effect in a match). Each ship's `ships/<id>/docks.json` is digested with the ship, `data/docks.json` with the tables.
 use super::hello::digest_value;
 use crate::commands::desync::Fnv;
 use crate::data::{BeamDef, BulletDef, Class, Destruct, GunDef, Library, Mount, Payload, Physics, Section};
