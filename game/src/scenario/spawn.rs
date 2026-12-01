@@ -111,7 +111,6 @@ fn spawn_map_objects(
     let scenery = load_scenery();
     let island_sounds = data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default();
     let mesh_effects = data::try_json(&crate::assets_dir().join("data/mesh_effects.json")).unwrap_or_default();
-    let lamps = data::lamps::load_scenery(crate::assets_dir());
     for (i, o) in map["objects"].as_array().into_iter().flatten().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
         let glb = format!("{}.glb", o["scene"].as_str().unwrap_or_default());
@@ -137,9 +136,6 @@ fn spawn_map_objects(
                 let local = Transform::from_translation(game_to_bevy(&p["pos"]));
                 fx::spawn(commands, fxl, effect, Some(e), local, tf * local, false);
             }
-        }
-        if let Some(l) = lamps.get(ty) {
-            crate::lamps::spawn(commands, e, l);
         }
         if ty.starts_with("Terrain_BlackHole") {
             // The funnel mesh is not drawn: the reference video shows only the effect's glow, beam and ribbons.

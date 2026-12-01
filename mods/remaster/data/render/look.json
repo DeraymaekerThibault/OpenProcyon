@@ -132,6 +132,9 @@
     "lit": true,
     "wind": true
   },
+  "placed_lights": {
+    "budget": 128
+  },
   "lights": [
     {
       "effects": "Lightning",

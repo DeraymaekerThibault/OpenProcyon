@@ -1,22 +1,26 @@
 //! Not retail: the point lights a mod places on scenery (`data/lights.json`) and on ships (`lights` in `ship.json`), read by
 //! `data/lamps.rs`. Each is a child of its model, so a ship's lights move with it; a ship's light goes out when the section it names
-//! is destroyed, and all of them when the ship is. Presentation only: the simulation never reads them. Without such data nothing is
-//! spawned and a battle is lit as before.
+//! is destroyed, and all of them when the ship is. Presentation only: the simulation never reads them. Part of the render profile's
+//! look (render/mod.rs): only a profile with a `placed_lights` block spawns and lights them, so they come and go with the graphics mod
+//! (the classic look has none). Without such data nothing is spawned and a battle is lit as before.
 //!
 //! Cost: these lights cast no shadows and each is cut off at its `range`. A light farther from the camera than its `view` distance
-//! is off (it fades out over the last fifth of it), and of the rest at most [`BUDGET`] are lit at once: the ones whose reach comes
+//! is off (it fades out over the last fifth of it), and of the rest at most the block's `budget` are lit at once: the ones whose reach comes
 //! nearest the camera. Lights that are off are hidden, so the renderer neither clusters nor shades them. The farthest lit ones fade
 //! out as they near the budget's cut, so no light is switched off in one frame as the camera moves.
 
 use bevy::prelude::*;
 
+use std::collections::HashMap;
+
+use crate::data::crew_nodes::SceneryType;
 use crate::data::lamps::Lamp;
 use crate::{Health, Library, MainCamera, Ship};
 
-/// At most this many placed lights are lit at once. Engine choice (PROVISIONAL): a town's lamps around the camera plus a few ships'
+/// At most this many placed lights are lit at once when the profile's block gives no `budget`. Engine choice (PROVISIONAL): a town's lamps around the camera plus a few ships'
 /// lanterns, well inside what clustered lighting shades without a visible cost on a desktop GPU (measured in the pull request
 /// that added it). A light's share of the screen, not this count, is what costs, hence also `data::lamps::MAX_RANGE`.
-pub const BUDGET: usize = 128;
+pub const DEFAULT_BUDGET: usize = 128;
 /// The lit lights farther than this share of the cut-off distance fade out towards it. Engine choice.
 const FADE_FROM: f32 = 0.75;
 /// A light fades out over this last share of its `view` distance. Engine choice.
@@ -25,8 +29,17 @@ const VIEW_FADE: f32 = 0.2;
 const PHASE_STEP: f32 = 0.37;
 const PHASE_WRAP: f32 = 7.0;
 
-pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (light_ships, light_budget).chain());
+/// The profile's `placed_lights` block switched on: how many may be lit at once, and the scenery lights by type (`data/lights.json`).
+#[derive(Resource, Default)]
+pub struct PlacedLights {
+    pub budget: usize,
+    pub scenery: HashMap<String, Vec<Lamp>>,
+}
+
+/// Switched on by the render profile (`render::plugin`) when its look has a `placed_lights` block.
+pub fn plugin(app: &mut App, budget: usize) {
+    let scenery = crate::data::lamps::load_scenery(crate::assets_dir());
+    app.insert_resource(PlacedLights { budget, scenery }).add_systems(Update, ((light_ships, light_scenery), light_budget).chain());
 }
 
 /// A placed light: what it shines at full strength and what puts it out.
@@ -56,6 +69,15 @@ fn light_ships(mut commands: Commands, lib: Option<Res<Library>>, ships: Query<(
     for (e, s) in &ships {
         if let Some(class) = lib.classes.get(s.class).filter(|c| !c.lamps.is_empty()) {
             spawn(&mut commands, e, &class.lamps);
+        }
+    }
+}
+
+/// Map scenery that is spawned gets its type's lights.
+fn light_scenery(mut commands: Commands, placed: Res<PlacedLights>, scenery: Query<(Entity, &SceneryType), Added<SceneryType>>) {
+    for (e, ty) in &scenery {
+        if let Some(l) = placed.scenery.get(&ty.0) {
+            spawn(&mut commands, e, l);
         }
     }
 }
@@ -97,10 +119,11 @@ fn fade(d: f32, cut: Option<f32>) -> f32 {
     if d <= from || cut <= 0.0 { 1.0 } else { 1.0 - (d - from) / (cut - from) }
 }
 
-/// Lights the [`BUDGET`] placed lights nearest the camera among those within their `view` distance, at their strength times their
+/// Lights the `budget` placed lights nearest the camera among those within their `view` distance, at their strength times their
 /// flicker times both fades; hides the others and every light that is out.
 fn light_budget(
     time: Res<Time>,
+    placed: Res<PlacedLights>,
     camera: Option<Single<&GlobalTransform, With<MainCamera>>>,
     mut lights: Query<(&PlacedLight, &GlobalTransform, &ChildOf, &mut PointLight, &mut Visibility)>,
     health: Query<&Health>,
@@ -112,7 +135,7 @@ fn light_budget(
         let seen = view_fade(eye.distance(at.translation()), p.view);
         (seen > 0.0 && !is_out(p, health.get(parent.parent()).ok())).then(|| (reach_distance(eye, at.translation(), range), seen))
     };
-    let cut = cut_off(lights.iter().filter_map(|(p, at, parent, l, _)| distance(p, at, parent, l.range).map(|d| d.0)).collect(), BUDGET);
+    let cut = cut_off(lights.iter().filter_map(|(p, at, parent, l, _)| distance(p, at, parent, l.range).map(|d| d.0)).collect(), placed.budget);
     let t = time.elapsed_secs();
     for (p, at, parent, mut light, mut vis) in &mut lights {
         let share = distance(p, at, parent, light.range).map_or(0.0, |(d, seen)| fade(d, cut) * seen);
@@ -152,6 +175,7 @@ mod tests {
         assert_eq!(view_fade(500.0, 100.0), 0.0);
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlacedLights { budget: DEFAULT_BUDGET, ..default() });
         world.spawn((MainCamera, GlobalTransform::default()));
         let town = world.spawn(GlobalTransform::default()).id();
         let placed = |x: f32, w: &mut World| {
@@ -163,6 +187,18 @@ mod tests {
         assert_eq!(world.get::<PointLight>(near).unwrap().intensity, 100.0);
         assert!((world.get::<PointLight>(edge).unwrap().intensity - 50.0).abs() < 1e-3, "fading near its view distance");
         assert_eq!(world.get::<Visibility>(far), Some(&Visibility::Hidden), "past its view distance: off, and not clustered");
+    }
+
+    #[test]
+    fn scenery_gets_the_lights_of_its_type() {
+        let mut world = World::new();
+        let lamp = Lamp { pos: Vec3::Z, color: Color::WHITE, lumens: 1.0, range: 5.0, radius: 0.0, flicker: 0.0, view: 100.0, section: None };
+        world.insert_resource(PlacedLights { budget: 4, scenery: HashMap::from([("Town".to_string(), vec![lamp.clone(), lamp])]) });
+        let town = world.spawn(SceneryType("Town".into())).id();
+        let rock = world.spawn(SceneryType("Rock".into())).id();
+        world.run_system_once(light_scenery).unwrap();
+        assert_eq!(world.get::<Children>(town).map(|c| c.len()), Some(2));
+        assert!(world.get::<Children>(rock).is_none());
     }
 
     #[test]
@@ -181,6 +217,7 @@ mod tests {
     fn placed_lights_are_lit_near_the_camera_and_hidden_when_out() {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlacedLights { budget: DEFAULT_BUDGET, ..default() });
         world.spawn((MainCamera, GlobalTransform::default()));
         let ship = world.spawn((Health { sections: vec![5.0, 5.0], core: 1.0, destroyed: false }, GlobalTransform::default())).id();
         let lamp = |x: f32, section| Lamp { pos: Vec3::X * x, color: Color::WHITE, lumens: 100.0, range: 10.0, radius: 0.0, flicker: 0.0, view: 100.0, section };
@@ -207,9 +244,10 @@ mod tests {
     fn past_the_budget_the_farthest_lights_are_hidden() {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlacedLights { budget: DEFAULT_BUDGET, ..default() });
         world.spawn((MainCamera, GlobalTransform::default()));
         let town = world.spawn(GlobalTransform::default()).id();
-        for n in 0..BUDGET + 10 {
+        for n in 0..DEFAULT_BUDGET + 10 {
             let at = Vec3::X * (100.0 + n as f32);
             world.spawn((
                 PointLight { range: 10.0, ..default() },
@@ -223,8 +261,8 @@ mod tests {
         let mut lit: Vec<f32> =
             world.query::<(&GlobalTransform, &Visibility)>().iter(&world).filter(|(_, v)| **v == Visibility::Inherited).map(|(g, _)| g.translation().x).collect();
         lit.sort_by(f32::total_cmp);
-        assert!(lit.len() < BUDGET && lit.len() > BUDGET / 2, "{} lit", lit.len());
+        assert!(lit.len() < DEFAULT_BUDGET && lit.len() > DEFAULT_BUDGET / 2, "{} lit", lit.len());
         assert_eq!(lit[0], 100.0, "the nearest is lit");
-        assert!(*lit.last().unwrap() < 100.0 + BUDGET as f32, "the farthest are hidden");
+        assert!(*lit.last().unwrap() < 100.0 + DEFAULT_BUDGET as f32, "the farthest are hidden");
     }
 }
