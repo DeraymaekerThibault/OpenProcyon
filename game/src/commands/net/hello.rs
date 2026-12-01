@@ -44,7 +44,7 @@ impl Hello {
         let map = world.get_resource::<crate::Config>().and_then(|c| c.map.clone()).unwrap_or_default();
         Hello {
             protocol: super::PROTOCOL,
-            build: env!("CARGO_PKG_VERSION").into(),
+            build: crate::commands::net::hello::build(),
             os: platform(),
             player: local_player(world),
             name: String::new(),
@@ -60,7 +60,7 @@ impl Hello {
     /// for (`--as-player`, else 0: the first free one); no seed or setup yet (the host gives them).
     pub fn lobby(world: &bevy::prelude::World, name: &str, map: &str) -> Self {
         let player = super::super::as_player().unwrap_or_default();
-        Hello { protocol: super::PROTOCOL, build: env!("CARGO_PKG_VERSION").into(), os: platform(), name: name.into(), player, ..Hello::default() }.with_data(world, map)
+        Hello { protocol: super::PROTOCOL, build: crate::commands::net::hello::build(), os: platform(), name: name.into(), player, ..Hello::default() }.with_data(world, map)
     }
 
     fn with_data(mut self, world: &bevy::prelude::World, map: &str) -> Self {
@@ -100,6 +100,15 @@ impl Hello {
 pub fn setup_of(world: &bevy::prelude::World) -> Option<Value> {
     let (sk, lib) = (world.get_resource::<crate::menu::Skirmish>()?, world.get_resource::<crate::combat::Library>()?);
     crate::menu::SkirmishSetup::capture(sk, lib).and_then(|s| serde_json::to_value(s).ok())
+}
+
+/// The game's version and the commit it was built from (`build.rs`), which every machine of a match must share: two development builds
+/// of one version can simulate differently (#750 N). PROVISIONAL: a build from a source without git carries the version alone.
+pub fn build() -> String {
+    match env!("PROCYON_COMMIT") {
+        "" => env!("CARGO_PKG_VERSION").to_string(),
+        commit => format!("{} ({commit})", env!("CARGO_PKG_VERSION")),
+    }
 }
 
 /// This machine's operating system and CPU.

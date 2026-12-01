@@ -151,7 +151,10 @@ pub(super) fn check(
 ) {
     // The tick that just ran (the clock counted it at its start).
     let Some(tick) = clock.tick.checked_sub(1) else { return };
-    if !clock.active || clock.battle != 0 || !tick.is_multiple_of(SYNC_EVERY) || *stopped {
+    // Only a run's first battle is recorded or replayed; a network match hashes whichever battle of the run it is (#750 N: one started
+    // from the menus after another battle).
+    let (first, network) = (clock.battle == 0, turns.as_ref().is_some_and(|t| t.exchanges_hashes()));
+    if !clock.active || !(first || network) || !tick.is_multiple_of(SYNC_EVERY) || *stopped {
         return;
     }
     let state = || ships.iter().map(|(i, ship, transform, health)| ShipState { index: *i, ship, transform, health }).collect::<Vec<_>>();
@@ -165,14 +168,14 @@ pub(super) fn check(
             warn!("PROCYON_SYNC_DUMP: cannot write {path}: {e}");
         }
     }
-    if let Some(mut rec) = rec {
+    if let Some(mut rec) = rec.filter(|_| first) {
         rec.flush();
         rec.line(&Line::Sync { tick, hash });
     }
     if let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) {
         turns.record_sync(tick, hash, snapshot(&mut state(), tick));
     }
-    let Some(replay) = replay.filter(|r| !r.finished) else { return };
+    let Some(replay) = replay.filter(|r| first && !r.finished) else { return };
     if let Err(theirs) = compare(replay.syncs.get(&tick).copied(), hash) {
         *stopped = true;
         error!("desync at tick {tick}: this machine's state hash is {hash:016x}, the recording's {theirs:016x}; the battle stops");
@@ -204,19 +207,41 @@ pub(super) fn write_snapshot(tick: u32, snapshot: &str, me: super::PlayerId) {
     }
 }
 
-/// Every tick of a network match: another machine's state hash that differs from this machine's for the same tick stops the match.
-pub(super) fn peers(turns: Option<ResMut<Turns>>, players: Option<Res<super::Players>>, mut exit: MessageWriter<AppExit>, mut stopped: Local<bool>) {
-    let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) else { return };
-    if *stopped {
-        return;
-    }
+/// Every tick of a network match: another machine's state hash that differs from this machine's for the same tick stops the match:
+/// from the command line with exit code 3, from the menus (#750 N) with Connection Lost, as every other stop of a menu match.
+pub(super) fn peers(
+    turns: Option<ResMut<Turns>>,
+    players: Option<Res<super::Players>>,
+    menu: Option<Res<super::net::MenuMatch>>,
+    outcome: Option<Res<crate::scenario::Outcome>>,
+    gate: Option<ResMut<super::lockstep::Gate>>,
+    dialog: Option<ResMut<super::net::NetDialog>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let Some(mut turns) = turns.filter(|t| t.exchanges_hashes() && !t.desynced) else { return };
     let Some(m) = turns.mismatch() else { return };
-    *stopped = true;
+    turns.desynced = true;
     let me = players.map_or_else(Default::default, |p| p.local);
-    error!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}; the match stops", m.tick, m.player.0, m.theirs, m.mine);
+    let why = format!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}", m.tick, m.player.0, m.theirs, m.mine);
+    error!("{why}; the match stops");
     write_snapshot(m.tick, &m.snapshot, me);
     turns.leave(&format!("desync at tick {}", m.tick), Some(m.tick));
-    exit.write(crate::exit::app_exit(3));
+    if menu.is_some() {
+        if let Some(mut gate) = gate {
+            gate.stop();
+        }
+        if let Some(mut dialog) = dialog.filter(|_| outcome.is_none_or(|o| *o == crate::scenario::Outcome::Playing)) {
+            dialog.show(
+                super::net::DialogKind::ConnectionLost,
+                &format!(
+                    "the match stopped
+{why}"
+                ),
+            );
+        }
+    } else {
+        exit.write(crate::exit::app_exit(3));
+    }
 }
 
 #[cfg(test)]

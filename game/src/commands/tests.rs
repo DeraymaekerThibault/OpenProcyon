@@ -60,7 +60,7 @@ pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
 /// A players table with two humans: a match (#369 phase 3).
 pub(crate) fn a_match() -> Players {
     let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    Players { list: [(PlayerId(0), human("Player", Side::Player)), (PlayerId(1), human("Enemy", Side::Enemy))].into(), local: PlayerId(0) }
+    Players { list: [(PlayerId(0), human("Player", Side::Player)), (PlayerId(1), human("Enemy", Side::Enemy))].into(), local: PlayerId(0), ..Default::default() }
 }
 
 /// #369 phase 3 F: in a match no frame is paused, and an order sent while the clock stands still (the loading screen's pause) waits for
@@ -729,7 +729,7 @@ fn an_attack_or_fire_when_possible_order_makes_the_ship_aggressive() {
 fn two_humans() -> (World, [Entity; 6]) {
     let (mut w, ids) = crate::ship::movement_tests::fleet_world();
     let player = |owner: &str| Player { owner: owner.into(), side: Side::Player, human: true };
-    w.insert_resource(Players { list: [(PlayerId(0), player("Player")), (PlayerId(1), player("Ally"))].into(), local: PlayerId(0) });
+    w.insert_resource(Players { list: [(PlayerId(0), player("Player")), (PlayerId(1), player("Ally"))].into(), local: PlayerId(0), ..Default::default() });
     w.entity_mut(ids[3]).insert(crate::ship::FleetMember("Ally".into(), 1));
     w.entity_mut(ids[4]).insert(crate::ship::FleetMember("Ally".into(), 0));
     crate::ship::reconcile_fleets(&mut w);
@@ -850,7 +850,11 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     app.add_message::<crate::docking::DockMsg>();
     let (_, captain, _) = fleet(&mut app);
     let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    app.world_mut().insert_resource(Players { list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(), local: PlayerId(0) });
+    app.world_mut().insert_resource(Players {
+        list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(),
+        local: PlayerId(0),
+        ..Default::default()
+    });
     app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Player".into(), 1));
     loaded(&mut app);
     let push = |app: &mut App, player: u8, to: Vec3| {
@@ -884,6 +888,7 @@ fn a_human_players_ships_are_human_on_any_team_and_an_allied_computers_are_not()
     let players = Players {
         list: [(PlayerId(0), entry("Hero", Side::Player, true)), (PlayerId(1), entry("Rival", Side(3), true)), (PlayerId(2), entry("Ally", Side::Player, false))].into(),
         local: PlayerId(0),
+        ..Default::default()
     };
     let fleets = Fleets { local: "Hero".into(), ..default() };
     let ship = |owner: &str| FleetMember(owner.into(), 0);
@@ -1001,7 +1006,11 @@ fn only_the_local_players_move_order_places_the_destination_marker() {
     app.init_resource::<crate::course::LastMoveMark>();
     let (_, captain, _) = fleet(&mut app);
     let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    app.world_mut().insert_resource(Players { list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(), local: PlayerId(0) });
+    app.world_mut().insert_resource(Players {
+        list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(),
+        local: PlayerId(0),
+        ..Default::default()
+    });
     app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
     loaded(&mut app);
     let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));

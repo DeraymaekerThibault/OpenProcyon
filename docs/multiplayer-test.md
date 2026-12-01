@@ -13,6 +13,7 @@ Windows and Linux machines play each other (the simulation's maths is portable s
 - **The same build.** Both on the same commit (`git rev-parse HEAD` prints the same hash), built with
   `cargo build --profile fast --manifest-path game/Cargo.toml`. Between two machines with the same OS, copying the built program
   (`game\target\fast\openprocyon`) is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
+  The handshake checks it: a build of another commit is refused as Different Versions (#750 N).
 - **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
   Never copy `assets\` from one machine to the other.
 - **The same gameplay data.** Mods that change only looks (`remaster`, `faction-colors`, a sky, sounds) may differ between the
@@ -100,7 +101,8 @@ machine has loaded (usually a moment; a slow machine shows as Loading). Two proc
 **When it fails (#750 phase 4 K):** a refusal shows the original's dialog on M2 (Different Versions, Game Started, Game Full, Bad
 Game Data, or Connection Lost Kicked), with why under it (Bad Game Data lists each item that differs); a host that cannot be
 reached, or that leaves, shows Connection Lost; hosting without a network shows No LAN Connection. In a battle started from the
-menus, the host leaving shows Connection Lost over the battle (not once the battle has ended).
+menus, the host leaving or a desync shows Connection Lost over the battle (not once the battle has ended). A machine that falls
+silent for 30 s without closing its connection (its network or power gone) counts as having left (#750 N).
 
 **A player who leaves the battle (#750 phase 5 L):** when M2 quits mid-battle, M1 shows "Connection lost with <name>." and the
 computer captains M2's fleet from then on, on every machine still playing; the battle goes on. `python3 -m tools.battle_check

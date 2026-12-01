@@ -295,6 +295,34 @@ fn a_menu_match_that_stops_shows_connection_lost_and_leaving_the_battle_ends_the
     assert!(!app.world().resource::<Gate>().stopped);
 }
 
+/// #750 N: a network match started from the menus after another battle of the run still hashes its state, and another machine's
+/// different hash stops it with Connection Lost, not by ending the program.
+#[test]
+fn a_menu_match_after_another_battle_still_finds_a_desync_and_says_so() {
+    use crate::commands::net::{DialogKind, MenuMatch, NetDialog};
+    let mut app = battle();
+    fleet(&mut app);
+    app.insert_resource(a_match());
+    app.insert_resource(MenuMatch);
+    app.insert_resource(crate::scenario::Outcome::Playing);
+    app.init_resource::<NetDialog>();
+    app.world_mut().resource_mut::<Clock>().battle = 1;
+    let peer = NetLike { go: Arc::new(Mutex::new(true)), ..default() };
+    app.insert_resource(Turns::network(peer.clone()));
+    loaded(&mut app);
+    let theirs = |t: u32, sync| Turn { player: PlayerId(1), tick: t, orders: vec![], sync };
+    peer.turns.inbox.lock().unwrap().extend((INPUT_DELAY..INPUT_DELAY + 4).map(|t| theirs(t, (t == INPUT_DELAY).then_some((0, 1)))));
+    for _ in 0..INPUT_DELAY + 2 {
+        step(&mut app);
+    }
+    let _ = std::fs::remove_file("desync-0-p0.csv");
+    assert!(app.world().resource::<Turns>().desynced, "this machine hashed tick 0 and compared it");
+    let shown = app.world().resource::<NetDialog>().0.clone();
+    assert!(shown.as_ref().is_some_and(|(kind, why)| *kind == DialogKind::ConnectionLost && why.iter().any(|l| l.contains("desync at tick 0"))), "{shown:?}");
+    assert!(exits(&app).is_empty(), "a menu match does not end the program");
+    assert!(app.world().resource::<Gate>().stopped, "the battle stops");
+}
+
 /// #750 phase 5 L: a player whose machine left is handed to the computer from the tick the host names. The ticks before it still wait
 /// for that player's turns; from it on nobody waits, the player is no longer human and its command ship loses its mark, and the
 /// match goes on (no exit) even with one human left.
@@ -335,6 +363,8 @@ fn a_player_whose_machine_left_is_the_computers_from_the_tick_the_host_names() {
     assert!(app.world().get::<crate::commands::Commander>(enemy_command).is_none(), "its command ship is a computer captain's");
     assert_eq!(app.world().resource::<crate::commands::net::BattleNotice>().text.as_deref(), Some("Connection lost with Bob."));
     assert!(exits(&app).is_empty());
+    // #750 N: still a match with one human left, so this machine gets no pause, speed, restart or difficulty factor mid-battle.
+    assert!(app.world().resource::<Players>().is_match(), "a match stays a match");
 }
 
 /// #750 phase 5 L: in a network match a tick's game time is its tick count, whatever this machine spent before the first tick (its

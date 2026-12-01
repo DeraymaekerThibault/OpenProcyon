@@ -1228,6 +1228,7 @@ pub mod tests {
         let players = crate::commands::Players {
             list: [(crate::commands::PlayerId(0), human("Reds", crate::Side::Player)), (crate::commands::PlayerId(1), human("Blues", crate::Side::Enemy))].into(),
             local: crate::commands::PlayerId(0),
+            ..Default::default()
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)

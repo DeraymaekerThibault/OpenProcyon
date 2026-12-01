@@ -330,7 +330,7 @@ pub fn mod_label(source: &str) -> String {
 /// The status of a game `info` for this machine, whose data for that game's map is `local` (none: the map is not installed).
 pub fn status(info: &GameInfo, local: Option<&Local>) -> Status {
     let host = Hello { protocol: info.protocol, build: info.build.clone(), os: info.os.clone(), ..Hello::default() };
-    let me = Hello { protocol: PROTOCOL, build: env!("CARGO_PKG_VERSION").into(), os: super::hello::platform(), ..Hello::default() };
+    let me = Hello { protocol: PROTOCOL, build: crate::commands::net::hello::build(), os: super::hello::platform(), ..Hello::default() };
     let versions = super::hello::version_differences(&host, &me);
     if !versions.is_empty() {
         return Status::Version(versions);
@@ -362,7 +362,7 @@ pub fn game_info(id: u64, name: &str, lobby: &super::Lobby, historical: bool, lo
         points: lobby.setup.points,
         limit: lobby.setup.limit,
         protocol: PROTOCOL,
-        build: env!("CARGO_PKG_VERSION").into(),
+        build: crate::commands::net::hello::build(),
         os: super::hello::platform(),
         data: local.data.clone(),
         mods: local.mods.clone(),
