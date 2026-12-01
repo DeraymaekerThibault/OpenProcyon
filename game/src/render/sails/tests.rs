@@ -1,6 +1,11 @@
 use super::*;
 use bevy::math::ops;
 
+/// `subdivide` of one mesh.
+fn cut(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Billow)> {
+    subdivide(&[mesh], fan, mast).map(|(mut m, b)| (m.remove(0), b))
+}
+
 fn quad(w: f32, h: f32) -> Mesh {
     let mut quad = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     quad.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [w, 0.0, 0.0], [w, h, 0.0], [0.0, h, 0.0]]);
@@ -25,7 +30,7 @@ fn sail_rules_match_by_name_and_take_shader_numbers_either_way() {
 
 #[test]
 fn a_sail_quad_is_cut_finely_with_its_edges_pinned() {
-    let (fine, b) = subdivide(&quad(10.0, 10.0), None, &[]).unwrap();
+    let (fine, b) = cut(&quad(10.0, 10.0), None, &[]).unwrap();
     let tris = fine.indices().unwrap().len() / 3;
     assert!(tris >= 2 * 10 * 10, "two triangles become many: {tris}");
     assert!(fine.indices().unwrap().iter().all(|i| i < b.rest.len()));
@@ -48,7 +53,7 @@ fn each_sail_of_a_mesh_folds_up_to_its_own_top() {
     two.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 8]);
     two.insert_attribute(Mesh::ATTRIBUTE_UV_0, [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].repeat(2));
     two.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]));
-    let (_, b) = subdivide(&two, None, &[]).unwrap();
+    let (_, b) = cut(&two, None, &[]).unwrap();
     for (p, top) in b.rest.iter().zip(&b.top) {
         assert_eq!(*top, if p.y >= 20.0 { 25.0 } else { 10.0 }, "{p}");
         let f = furled(*p, *top, 0.9);
@@ -77,7 +82,7 @@ fn fan_mesh() -> Mesh {
 #[test]
 fn a_fan_sail_folds_from_both_sides_onto_its_middle_rib_keeping_every_ribs_length() {
     let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
-    let (_, b) = subdivide(&fan_mesh(), Some(&fan), &[]).unwrap();
+    let (_, b) = cut(&fan_mesh(), Some(&fan), &[]).unwrap();
     assert_eq!(b.fan.len(), b.rest.len());
     let pivot = Vec3::ZERO;
     for (rest, pt) in b.rest.iter().zip(&b.fan) {
@@ -164,7 +169,7 @@ fn a_jib_sized_fan_keeps_the_roller_fold() {
     m.insert_attribute(Mesh::ATTRIBUTE_UV_0, (0..13).map(|i| [i as f32 / 13.0, 0.5 * (i % 2) as f32]).collect::<Vec<_>>());
     m.insert_indices(Indices::U32((1..12).flat_map(|k| [0, k, k + 1]).collect()));
     let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
-    let (_, b) = subdivide(&m, Some(&fan), &[]).unwrap();
+    let (_, b) = cut(&m, Some(&fan), &[]).unwrap();
     assert!(b.fan.iter().all(Option::is_none), "too small to be a fan sail");
 }
 
@@ -176,7 +181,7 @@ fn a_side_fan_standing_on_a_vertical_edge_closes_to_horizontal() {
         pos.iter_mut().for_each(|p| *p = [p[1], -p[0], 0.0]);
     }
     let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
-    let (_, b) = subdivide(&m, Some(&fan), &[]).unwrap();
+    let (_, b) = cut(&m, Some(&fan), &[]).unwrap();
     for pt in b.fan.iter().flatten() {
         let shut = fanned(pt, 1.0, 4.0, 0.0);
         assert!(shut.y.abs() < 1e-3 && shut.x >= -1e-3, "closed flat along the spar: {shut}");
@@ -201,7 +206,7 @@ fn the_belly_never_passes_its_bound_and_its_slope_is_the_shaders() {
 
 #[test]
 fn gradients_are_exact_for_a_plane_ramp() {
-    let (fine, b) = subdivide(&quad(10.0, 10.0), None, &[]).unwrap();
+    let (fine, b) = cut(&quad(10.0, 10.0), None, &[]).unwrap();
     let g = gradients(&b.rest, &triangles(&fine, b.rest.len()), |i| Some(2.0 * b.rest[i].x - 3.0 * b.rest[i].y));
     assert!(g.iter().all(|g| (*g - Vec3::new(2.0, -3.0, 0.0)).length() < 1e-3));
     let none = gradients(&b.rest, &triangles(&fine, b.rest.len()), |_| None);
@@ -211,8 +216,8 @@ fn gradients_are_exact_for_a_plane_ramp() {
 #[test]
 fn the_fold_data_is_laid_out_as_the_vertex_stage_reads_it() {
     // a roller sail: no fans, five rows a vertex
-    let (fine, b) = subdivide(&quad(10.0, 10.0), None, &[]).unwrap();
-    let d = fold_data(&b, &triangles(&fine, b.rest.len()));
+    let (_, b) = cut(&quad(10.0, 10.0), None, &[]).unwrap();
+    let d = fold_data(&b);
     assert_eq!(d.len(), 1 + FOLD_ROWS * b.rest.len());
     assert_eq!(d[0].x, 0.0);
     for i in 0..b.rest.len() {
@@ -223,8 +228,8 @@ fn the_fold_data_is_laid_out_as_the_vertex_stage_reads_it() {
     }
     // a fan: its table first, then each point's span, rim, fan and turn
     let fan = Fan { matching: vec![], races: vec![], pleats: 6.0, depth: 0.02 };
-    let (fine, b) = subdivide(&fan_mesh(), Some(&fan), &[]).unwrap();
-    let d = fold_data(&b, &triangles(&fine, b.rest.len()));
+    let (_, b) = cut(&fan_mesh(), Some(&fan), &[]).unwrap();
+    let d = fold_data(&b);
     let fans = d[0].x as usize;
     assert!(fans >= 1);
     assert_eq!(d.len(), 1 + 3 * fans + FOLD_ROWS * b.rest.len());
@@ -243,7 +248,7 @@ fn the_bounds_hold_the_sail_open_bellied_and_shut() {
     let s = parse(&serde_json::json!({"billow": 0.04, "furl": 0.9, "fan": {}})).unwrap();
     let fan = s.fan.clone().unwrap();
     for (mesh, fan) in [(quad(10.0, 10.0), None), (fan_mesh(), Some(&fan))] {
-        let (_, b) = subdivide(&mesh, fan, &[]).unwrap();
+        let (_, b) = cut(&mesh, fan, &[]).unwrap();
         let bounds = fold_bounds(&b, &s);
         let (lo, hi) = (Vec3::from(bounds.min()), Vec3::from(bounds.max()));
         let inside = |q: Vec3| q.cmpge(lo - 1e-4).all() && q.cmple(hi + 1e-4).all();
@@ -272,7 +277,7 @@ fn a_sail_eases_its_bulge_out_as_it_folds() {
 #[test]
 fn a_fan_pleats_out_of_its_plane_only_while_it_is_closing() {
     let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.1 };
-    let (_, b) = subdivide(&fan_mesh(), Some(&fan), &[]).unwrap();
+    let (_, b) = cut(&fan_mesh(), Some(&fan), &[]).unwrap();
     let depth = b.depth * b.size;
     assert!(depth > 0.0);
     let open = b.fan.iter().flatten().map(|pt| fanned(pt, 0.0, 4.0, depth).z.abs()).fold(0.0, f32::max);
@@ -289,13 +294,14 @@ fn fan_rules_match_by_material_or_race_and_stay_off_without_the_key() {
     assert!(fan.applies(&name("gold sails.tga"), None) && fan.applies(&name("sail.tga"), Some("Navy")) && !fan.applies(&name("sail.tga"), Some("Pirate")));
     assert!(parse(&serde_json::json!({})).unwrap().fan.is_none());
     // a sail that does not fan keeps the roller-blind fold
-    let (_, b) = subdivide(&quad(10.0, 10.0), None, &[]).unwrap();
+    let (_, b) = cut(&quad(10.0, 10.0), None, &[]).unwrap();
     assert!(b.fan.is_empty());
 }
 
-/// Every sail primitive (material name contains "sail") of a ship GLB: positions, normals and triangles.
+/// Every sail primitive (material name contains "sail") of a ship GLB: positions, normals, triangles, the mast points of its
+/// mesh and the mesh's index.
 #[allow(clippy::type_complexity)]
-fn glb_sails(bytes: &[u8]) -> Vec<(String, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[usize; 3]>, Vec<Vec3>)> {
+fn glb_sails(bytes: &[u8]) -> Vec<(String, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[usize; 3]>, Vec<Vec3>, usize)> {
     let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let doc: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
     let bin_at = 20 + json_len + 8;
@@ -308,7 +314,7 @@ fn glb_sails(bytes: &[u8]) -> Vec<(String, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[us
     };
     let f3 = |b: Vec<u8>| -> Vec<[f32; 3]> { b.as_chunks::<12>().0.iter().map(|c| std::array::from_fn(|i| f32::from_le_bytes(c[4 * i..4 * i + 4].try_into().unwrap()))).collect() };
     let mut out = vec![];
-    for mesh in doc["meshes"].as_array().unwrap() {
+    for (index, mesh) in doc["meshes"].as_array().unwrap().iter().enumerate() {
         let prims = mesh["primitives"].as_array().unwrap();
         let name_of = |p: &Value| doc["materials"][p["material"].as_u64().unwrap_or(0) as usize]["name"].as_str().unwrap_or("").to_string();
         let mast: Vec<Vec3> = prims
@@ -333,7 +339,7 @@ fn glb_sails(bytes: &[u8]) -> Vec<(String, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[us
             } else {
                 raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c) as usize).collect()
             };
-            out.push((name, pos, nor, idx.as_chunks::<3>().0.to_vec(), mast.clone()));
+            out.push((name, pos, nor, idx.as_chunks::<3>().0.to_vec(), mast.clone(), index));
         }
     }
     out
@@ -349,7 +355,7 @@ fn every_navy_sail_is_one_connected_fan() {
             continue;
         }
         let Ok(bytes) = std::fs::read(dir.path().join("model.glb")) else { continue };
-        for (name, pos, nor, tris, mast) in glb_sails(&bytes) {
+        for (name, pos, nor, tris, mast, _) in glb_sails(&bytes) {
             let groups = fan_groups(&pos, &tris);
             let mut by: std::collections::BTreeMap<usize, (Vec3, Vec<(Vec3, Vec3)>)> = Default::default();
             let mut scraps = 0;
@@ -424,7 +430,7 @@ fn belly_slope(rest: Vec3, size: f32, phase: f32, clock: f32, wind: f32) -> Vec3
 fn a_cut_sail_maps_its_cloth_from_the_hub_for_the_shader() {
     let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
     for (mesh, fan) in [(fan_mesh(), Some(&fan)), (quad(10.0, 10.0), None)] {
-        let (fine, b) = subdivide(&mesh, fan, &[]).unwrap();
+        let (fine, b) = cut(&mesh, fan, &[]).unwrap();
         let Some(VertexAttributeValues::Float32x2(place)) = fine.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!("no uv_b") };
         for (i, [d, around]) in place.iter().enumerate() {
             match b.fan.get(i).copied().flatten() {
@@ -433,4 +439,164 @@ fn a_cut_sail_maps_its_cloth_from_the_hub_for_the_shader() {
             }
         }
     }
+}
+
+/// `mesh`'s other layer: every triangle wound the other way, the normals turned round and other art (UVs) on it.
+fn back_of(mesh: &Mesh) -> Mesh {
+    let mut back = mesh.clone();
+    let Some(VertexAttributeValues::Float32x3(n)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!() };
+    back.insert_attribute(Mesh::ATTRIBUTE_NORMAL, n.iter().map(|n| n.map(|c| -c)).collect::<Vec<_>>());
+    let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
+    back.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv.iter().map(|t| [0.5 + 0.25 * t[1], 0.1 * t[0]]).collect::<Vec<_>>());
+    let tris = triangles(mesh, n.len());
+    back.insert_indices(Indices::U32(tris.iter().flat_map(|&[a, b, c]| [a, c, b]).map(|i| i as u32).collect()));
+    back
+}
+
+/// Both layers of one mesh: `mesh`'s triangles, then its other layer's.
+fn two_layers(mesh: &Mesh) -> Mesh {
+    let back = back_of(mesh);
+    let attr = |m: &Mesh, a| m.attribute(a).cloned().unwrap();
+    let mut both = mesh.clone();
+    let n = mesh.count_vertices();
+    for a in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL] {
+        let (VertexAttributeValues::Float32x3(f), VertexAttributeValues::Float32x3(b)) = (attr(mesh, a), attr(&back, a)) else { panic!() };
+        both.insert_attribute(a, [f, b].concat());
+    }
+    let (VertexAttributeValues::Float32x2(f), VertexAttributeValues::Float32x2(b)) = (attr(mesh, Mesh::ATTRIBUTE_UV_0), attr(&back, Mesh::ATTRIBUTE_UV_0)) else { panic!() };
+    both.insert_attribute(Mesh::ATTRIBUTE_UV_0, [f, b].concat());
+    let tris = [triangles(mesh, n), triangles(&back, n).into_iter().map(|t| t.map(|i| i + n)).collect()].concat();
+    both.insert_indices(Indices::U32(tris.into_iter().flatten().map(|i| i as u32).collect()));
+    both
+}
+
+/// Where the cut cloth's vertex `i` is with the cloth bellied (`amp` mesh units) and folded (`furl`), as the vertex stage puts
+/// it from the fold data (`sail_fold.wesl`).
+fn shaped(b: &Billow, d: &[Vec4], i: usize, amp: f32, furl: f32) -> Vec3 {
+    let at = 1 + 3 * d[0].x as usize + FOLD_ROWS * i;
+    let (r0, r1, n) = (d[at], d[at + 1], d[at + 4].truncate());
+    let bellied = b.rest[i] + n * amp * r0.x * belly(b.rest[i], b.size, 0.4, 1.7, 0.8);
+    if r1.w > 0.5 {
+        let f = 1 + 3 * d[at + 2].w as usize;
+        let p = FanPoint {
+            pivot: d[f].truncate(),
+            n: d[f + 1].truncate(),
+            span: r0.z,
+            rim: r0.w,
+            rest: b.rest[i] - d[f].truncate(),
+            shut: Quat::from_vec4(d[at + 3]),
+            to_mast: d[f + 2].truncate(),
+        };
+        fanned(&p, furl, b.pleats, b.depth * b.size) + (bellied - b.rest[i])
+    } else {
+        furled(bellied, r0.y, furl)
+    }
+}
+
+/// The cloth's two layers in one mesh or in two (emblem and plain cloth): cut and folded together, every vertex of the back
+/// layer moves exactly as the front one at its place, however the cloth bellies and folds.
+#[test]
+fn both_layers_of_a_sail_belly_and_fold_as_one() {
+    let fan = Fan { matching: vec![], races: vec![], pleats: 6.0, depth: 0.05 };
+    for (front, fan) in [(quad(10.0, 8.0), None), (fan_mesh(), Some(&fan))] {
+        let back = back_of(&front);
+        let one = two_layers(&front);
+        for parts in [vec![&one], vec![&front, &back]] {
+            let (meshes, b) = subdivide(&parts, fan, &[]).unwrap();
+            assert_eq!(meshes.len(), parts.len());
+            assert_eq!(b.tris.len(), meshes.iter().map(|m| m.indices().unwrap().len() / 3).sum::<usize>(), "no copies: every triangle has its twin");
+            let twins = (0..b.rest.len()).filter(|&i| b.leader[i] != i).count();
+            assert_eq!(2 * twins, b.rest.len(), "half the cut vertices are the other layer's");
+            let d = fold_data(&b);
+            for i in 0..b.rest.len() {
+                let l = b.leader[i];
+                assert!(b.rest[i].distance(b.rest[l]) < 1e-5, "a twin lies on its leader: {} {}", b.rest[i], b.rest[l]);
+                for (amp, furl) in [(0.0, 0.0), (0.4, 0.0), (0.4, 0.5), (0.1, 0.9), (0.0, 1.0)] {
+                    let (q, ql) = (shaped(&b, &d, i, amp, furl), shaped(&b, &d, l, amp, furl));
+                    assert!(q.distance(ql) < 1e-5, "billow {amp}, furl {furl}: the layers part, {q} vs {ql}");
+                }
+            }
+            // each part's buffer holds the fan table, then its own vertices' rows
+            for (k, part) in b.parts.iter().enumerate() {
+                let own = part_data(&d, part);
+                assert_eq!(own.len(), 1 + 3 * d[0].x as usize + FOLD_ROWS * meshes[k].count_vertices());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_triangle_with_no_twin_gets_a_reversed_copy_so_the_sail_shows_from_behind() {
+    let (fine, b) = cut(&quad(10.0, 10.0), None, &[]).unwrap();
+    let tris = triangles(&fine, b.rest.len());
+    let facing = |t: &[usize; 3]| (b.rest[t[1]] - b.rest[t[0]]).cross(b.rest[t[2]] - b.rest[t[0]]).z;
+    let (front, behind) = (tris.iter().filter(|t| facing(t) > 0.0).count(), tris.iter().filter(|t| facing(t) < 0.0).count());
+    assert!(front > 0 && front == behind, "{front} facing forward, {behind} back");
+    // the copy is the same cloth: it moves with the original
+    assert!((0..b.rest.len()).all(|i| b.pin[i] == b.pin[b.leader[i]] && b.normal[i] == b.normal[b.leader[i]]));
+}
+
+#[test]
+fn sail_meshes_sharing_triangles_are_one_cloth() {
+    let front = quad(10.0, 10.0);
+    let back = back_of(&front);
+    let mut apart = quad(4.0, 4.0);
+    let Some(VertexAttributeValues::Float32x3(p)) = apart.attribute(Mesh::ATTRIBUTE_POSITION).cloned() else { panic!() };
+    apart.insert_attribute(Mesh::ATTRIBUTE_POSITION, p.iter().map(|q| [q[0] + 20.0, q[1], q[2]]).collect::<Vec<_>>());
+    assert_eq!(layer_groups(&[&front, &apart, &back]), vec![vec![0, 2], vec![1]]);
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn on_every_ship_the_cloth_stays_whole_however_it_bellies_and_folds() {
+    let (mut vertices, mut lone, mut cloths) = (0, 0, 0);
+    for dir in std::fs::read_dir(crate::assets_dir().join("ships")).unwrap().flatten() {
+        let ship: Value = crate::data::read_json(&dir.path().join("ship.json"));
+        let Ok(bytes) = std::fs::read(dir.path().join("model.glb")) else { continue };
+        let fan = (ship["race"] == "Navy").then_some(Fan { matching: vec![], races: vec![], pleats: 7.0, depth: 0.03 });
+        let mut by_node: std::collections::BTreeMap<usize, (Vec<Mesh>, Vec<Vec3>)> = Default::default();
+        for (_, pos, nor, tris, mast, node) in glb_sails(&bytes) {
+            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos.clone());
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, pos.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>());
+            m.insert_indices(Indices::U32(tris.iter().flatten().map(|&i| i as u32).collect()));
+            let e = by_node.entry(node).or_insert((vec![], mast));
+            e.0.push(m);
+        }
+        for (meshes, mast) in by_node.values() {
+            let all: Vec<&Mesh> = meshes.iter().collect();
+            for group in layer_groups(&all) {
+                let parts: Vec<&Mesh> = group.iter().map(|&k| all[k]).collect();
+                let Some((_, b)) = subdivide(&parts, fan.as_ref(), mast) else { continue };
+                cloths += 1;
+                let d = fold_data(&b);
+                let mut paired = vec![false; b.rest.len()];
+                let mut at: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
+                for i in 0..b.rest.len() {
+                    if b.leader[i] != i {
+                        (paired[i], paired[b.leader[i]]) = (true, true);
+                    }
+                    at.entry(spot(b.rest[i].to_array())).or_default().push(i);
+                }
+                // every vertex at a place stays with the others of its sail there: the other layer, and the next wedge of a fan
+                // (two sails that touch fold apart, and a seam in the art's UVs, where the cloth is pinned differently on either
+                // side, may open)
+                let table = 1 + 3 * d[0].x as usize;
+                let sail = |i: usize| (b.pin[i], b.top[i], d[table + FOLD_ROWS * i + 1].w, d[table + FOLD_ROWS * i + 2].w);
+                for v in at.values() {
+                    for &i in v.iter().filter(|&&i| sail(i) == sail(v[0])) {
+                        for (amp, furl) in [(0.3, 0.0), (0.2, 0.6), (0.0, 0.9)] {
+                            let (q, q0) = (shaped(&b, &d, i, amp, furl), shaped(&b, &d, v[0], amp, furl));
+                            assert!(q.distance(q0) < 1e-4, "{:?}: the cloth tears at {q} vs {q0}", dir.file_name());
+                        }
+                    }
+                }
+                vertices += b.rest.len();
+                lone += paired.iter().filter(|p| !**p).count();
+            }
+        }
+    }
+    println!("{cloths} cloths, {vertices} cut vertices, {lone} with no twin");
+    assert!(cloths > 100 && lone * 1000 < vertices, "{lone} of {vertices} cut vertices have no other layer");
 }
