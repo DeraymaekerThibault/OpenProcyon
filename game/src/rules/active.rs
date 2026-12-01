@@ -1,6 +1,6 @@
 //! The script a battle runs, whichever kind of battle it is: a campaign mission (`campaign::Mission`) or a skirmish map's script
 //! (`skirmish::SkirmishScript`). The two resources stay (a `Mission` also means "this is the campaign"); consumers that only need the
-//! script, its `paths`, its map text or its environment read it here instead of branching on both.
+//! script, its `paths`, its map text, its environment or its volumes read it here instead of branching on both.
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use serde_json::Value;
@@ -50,6 +50,14 @@ impl ActiveScript<'_> {
         match (&self.mission, &self.skirmish) {
             (Some(m), _) => &m.data["environment"],
             (None, Some(s)) => &s.environment,
+            _ => &Value::Null,
+        }
+    }
+    /// The script's named polygons (`volumes`: nebula outlines, zones).
+    pub fn volumes(&self) -> &Value {
+        match (&self.mission, &self.skirmish) {
+            (Some(m), _) => &m.data["volumes"],
+            (None, Some(s)) => &s.volumes,
             _ => &Value::Null,
         }
     }
