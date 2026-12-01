@@ -84,13 +84,16 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    and the `--lobby`, the others with `--join <addr:port>`: a joining machine asks the host what the match is (`net::start_join`),
    joins its lobby, and gets the setup and seed at the host's Launch (players do the same from Multiplayer: the game list and
    Create Network Game, `menu::net_menu`; the lobby screens draw by the rules of `menu::NetSeats`, with `menu::LobbyView` for the
-   notices; Waiting For Players is `net::WaitingForPlayers`). The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
+   notices; Waiting For Players is `net::WaitingForPlayers`; the dialogs are `net::NetDialog`, and a match from the menus
+   (`net::MenuMatch`) shows Connection Lost where the command line exits). The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside
-   `PROCYON_COMMANDS`) and stops with exit code 3. A machine that leaves ends the match (exit code 4 on the others); a refused
+   `PROCYON_COMMANDS`) and stops with exit code 3. A joined machine that leaves hands its player to the computer from the tick the host names (`Msg::Handover`,
+   `lockstep::hand_to_computer`; #750 phase 5 L) and the match goes on (a recording keeps it, `handover` lines, and that the
+   battle's clock was its tick count, `tick_clock`: command-log format 5, so the host's recording replays alike); the host leaving ends it (exit code 4 on the others); a refused
    machine exits with 2. Limits (#369 section 7): at most `lockstep::MAX_ORDERS` orders in a turn (this machine keeps its own to it),
    no turn more than `lockstep::MAX_AHEAD` ticks past this machine's next, at most `net::MAX_PENDING` messages of a link not yet taken in;
-   a machine over one is dropped, which ends the match. Every machine drops an order naming a point beyond `commands::MAX_COORD`
+   a machine over one is dropped, and the computer takes its player (the host over one ends the match). Every machine drops an order naming a point beyond `commands::MAX_COORD`
    (`commands::apply`, the same for its own orders, a peer's and a replay's), an order to a destroyed ship, and a dock at a ship or base hostile to
    the ordered ship, and an engine order or a course for a ship that is not the sender's command ship (#708). `python3 -m tools.battle_check net_match` plays one on localhost (host and joiner at once) and fails on a
    desync, a hang, a refusal or two reports that differ; `docs/multiplayer-test.md` is the checklist for two machines. Simulation code must not read `GlobalTransform`: it is propagated once per

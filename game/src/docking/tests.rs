@@ -189,7 +189,7 @@ fn repair_docking_is_for_computer_players_whatever_their_team() {
     let dock = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), dockable_for(&docks, "Base_Safetytown").unwrap())).id();
     let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
     let list = [(PlayerId(0), player("Hero", Side::Player, true)), (PlayerId(1), player("Rival", Side::Enemy, true)), (PlayerId(2), player("Ally", Side::Player, false))];
-    app.insert_resource(Players { list: list.into(), local: PlayerId(0) });
+    app.insert_resource(Players { list: list.into(), local: PlayerId(0), ..Default::default() });
     let hurt = |app: &mut App, owner: &str, side: Side| {
         let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", side);
         h.sections[0] *= 0.5;

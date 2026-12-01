@@ -308,6 +308,25 @@ fn a_seated_machine_that_loads_another_row_or_battle_ends_the_match() {
     assert!(!h.started);
 }
 
+/// #750 N: while the battle loads, a battle hello from a connection that holds no row (a stray or out-of-date machine) is refused,
+/// and the match of the seated machines goes on.
+#[test]
+fn a_battle_hello_from_a_machine_without_a_row_is_refused_without_ending_the_match() {
+    let (mut h, addr) = host(setup(1));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    h.launch(h.lobby().unwrap().setup.clone(), 42);
+    until(&mut [&mut h, &mut bob], "the launch at Bob's", |p| p[1].launch_order().is_some());
+    (h.mine, h.expected) = (Some(loaded(0)), vec![PlayerId(1)]);
+    let mut stray = NetPeer::join(addr.clone());
+    stray.mine = Some(Hello { seed: 7, ..loaded(1) });
+    until(&mut [&mut h, &mut bob, &mut stray], "the stray refused", |p| p[2].refused().is_some());
+    assert_eq!(h.left_why(), None, "the match goes on");
+    bob.mine = Some(loaded(1));
+    bob.greet();
+    until(&mut [&mut h, &mut bob], "the start", |p| p.iter().all(|m| m.started));
+}
+
 #[test]
 fn a_joined_machine_hears_when_the_host_leaves() {
     let (mut h, addr) = host(setup(1));

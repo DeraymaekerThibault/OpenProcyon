@@ -11,7 +11,7 @@ fn info(id: u64, map: &str, data: &str) -> GameInfo {
         players: 2,
         max: 4,
         protocol: PROTOCOL,
-        build: env!("CARGO_PKG_VERSION").into(),
+        build: crate::commands::net::hello::build(),
         os: crate::commands::net::hello::platform(),
         data: data.into(),
         port: 7777,

@@ -223,10 +223,14 @@ fn ai(
     mut ships: Query<(Entity, &mut Cloak, &Ship, &Transform, &Health, Has<crate::commands::Commander>, Option<&ScanFactor>, Option<&crate::scenario::SpawnIndex>)>,
     others: Query<(Entity, &Ship, &Transform, &Health)>,
     table: crate::alliance::Hostility,
+    (members, players): (Query<&crate::ship::FleetMember>, Option<Res<crate::commands::Players>>),
 ) {
     for (e, mut c, ship, tf, health, primary, scan, number) in &mut ships {
         c.ai_in -= time.delta_secs();
-        if c.ai_in > 0.0 || !c.ai_modify || primary || health.destroyed || fleets.roster().contains(&e) {
+        // Not a human's ship: any human player's fleet, judged alike on every machine of a match (this machine's own fleet alone, as
+        // before, cloaked another player's subs here and not on their machine: #750 phase 5 L found the desync).
+        let human = crate::ship::is_human_ship(ship.side, members.get(e).ok(), players.as_deref(), Some(&fleets));
+        if c.ai_in > 0.0 || !c.ai_modify || primary || health.destroyed || human {
             continue;
         }
         // Staggered by ship: by its spawn number, which every machine and build shares (not the entity id, #369 section 3).
@@ -500,7 +504,7 @@ mod tests {
         let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
         let list: std::collections::BTreeMap<_, _> = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
         for (local, seen, gone) in [(PlayerId(1), second, first), (PlayerId(0), first, second)] {
-            app.insert_resource(Players { list: list.clone(), local });
+            app.insert_resource(Players { list: list.clone(), local, ..Default::default() });
             app.update();
             assert_eq!(*app.world().get::<Visibility>(seen).unwrap(), Visibility::Inherited, "as {local:?}: its own ship stays drawn");
             assert_eq!(*app.world().get::<Visibility>(gone).unwrap(), Visibility::Hidden, "as {local:?}: the other human's is gone");
@@ -515,7 +519,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<StandardMaterial>>().add_systems(Update, fade);
         let player = Player { owner: "A".into(), side: Side::Player, human: true };
-        app.insert_resource(Players { list: [(PlayerId(0), player)].into(), local: PlayerId(0) });
+        app.insert_resource(Players { list: [(PlayerId(0), player)].into(), local: PlayerId(0), ..Default::default() });
         let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
         let (sail_mat, hull_mat) = (mats.add(StandardMaterial::default()), mats.add(StandardMaterial::default()));
         let ship = app.world_mut().spawn((Visibility::Inherited, crate::sail_fade::SailOpacity(0.5))).id();

@@ -57,7 +57,7 @@ scripts! {
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
@@ -68,7 +68,7 @@ pub fn plugin(app: &mut App) {
     trace::plugin(app);
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
-        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen));
+        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs));
 }
 
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
@@ -322,6 +322,61 @@ fn waiting_screen(cfg: Res<Config>, mut commands: Commands, shown: Option<Res<cr
     if cfg.script.as_deref() == Some("waiting-screen") && shown.is_none() {
         let rows = [("Ann", true), ("Bob", false), ("Cyd", true)].map(|(n, l)| (n.to_string(), l)).to_vec();
         commands.insert_resource(crate::commands::net::WaitingForPlayers(rows));
+    }
+}
+
+/// `--script net-dialogs`: shows each network dialog in turn, 60 frames each (Different Versions from frame 0, then Game Started, Game
+/// Full, Bad Game Data, Kicked, Connection Lost, No LAN Connection), with example reasons, for screenshots of the view.
+/// `--script net-dialog-battle`: in a battle, Connection Lost at frame 40; its OK is pressed at frame 80; at frame 130 the run ends,
+/// with code 1 unless the game list is then open and the battle's ships are gone (take pictures before then, e.g. 60,120).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn net_dialogs(
+    cfg: Res<Config>,
+    mut dialog: ResMut<crate::commands::net::NetDialog>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    state: Res<State<crate::menu::Screen>>,
+    ships: Query<(), With<crate::Ship>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::commands::net::DialogKind as K;
+    match cfg.script {
+        Some(Script::NetDialogs) => {
+            let kinds = [K::DifferentVersions, K::GameStarted, K::GameFull, K::BadGameData, K::Kicked, K::ConnectionLost, K::NoLan];
+            let kind = kinds[(cfg.frame / 60) as usize % kinds.len()];
+            if dialog.0.as_ref().map(|d| d.0) != Some(kind) {
+                let why = match kind {
+                    K::BadGameData => {
+                        // Long enough to wrap and to be counted (#750 M).
+                        "the host refused this machine:
+ship Ship_Navy_Frigate differs: the host's from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, the joining machine's from the base import
+gun Gun_Long_Nine differs: the host's from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, the joining machine's from the base import
+map border_dispute differs
+table collision differs
+table crew differs"
+                    }
+                    K::NoLan => "No LAN connection: the address is in use",
+                    _ => "an example reason",
+                };
+                dialog.show(kind, why);
+            }
+        }
+        Some(Script::NetDialogBattle) => match cfg.frame {
+            40 if dialog.0.is_none() => dialog.show(K::ConnectionLost, "player 1 left (it closed the connection)"),
+            80 => {
+                for (mut i, a) in &mut buttons {
+                    if matches!(a, crate::menu::Action::NetDialogOk) {
+                        *i = Interaction::Pressed;
+                    }
+                }
+            }
+            130 => {
+                let ok = *state.get() == crate::menu::Screen::GameList && dialog.0.is_none() && ships.is_empty();
+                info!("net-dialog-battle: {}", if ok { "OK left the battle for the game list" } else { "OK did not leave the battle for the game list" });
+                exit.write(if ok { AppExit::Success } else { crate::exit::app_exit(1) });
+            }
+            _ => {}
+        },
+        _ => {}
     }
 }
 

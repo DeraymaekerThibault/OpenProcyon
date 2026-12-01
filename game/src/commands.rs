@@ -36,8 +36,9 @@ pub mod net;
 
 /// Version of the command-log format. Bump on any change a reader of the old format would misread. 3: state hashes (`sync` lines,
 /// `desync`). 4: the simulation's maths is portable (`bevy::math::ops` with Bevy's `libm`, #369 phase 0), so a battle recorded before
-/// it plays out a little differently (last-bit rounding) and its state hashes no longer match.
-pub const FORMAT: u32 = 4;
+/// it plays out a little differently (last-bit rounding) and its state hashes no longer match. 5: `handover` lines (a network match's
+/// player handed to the computer, #750 phase 5 L) and the header's `tick_clock` (the battle's clock was its tick count).
+pub const FORMAT: u32 = 5;
 /// The oldest format this game still reads: older recordings were made with the platform's maths library (format 4).
 const OLDEST_FORMAT: u32 = 4;
 
@@ -82,13 +83,16 @@ pub struct Player {
 pub struct Players {
     pub list: std::collections::BTreeMap<PlayerId, Player>,
     pub local: PlayerId,
+    /// Players whose machine left a network match: the computer plays them now (`lockstep::hand_to_computer`), but the battle is
+    /// still a match (`is_match`).
+    pub left: std::collections::BTreeSet<PlayerId>,
 }
 
 impl Players {
     /// A battle with one human, player 0, commanding `owner`'s fleet (campaign missions, the test arena).
     pub fn single(world: &mut World, owner: crate::names::Owner) {
         let list = [(PlayerId(0), Player { owner, side: crate::Side::Player, human: true })].into();
-        world.insert_resource(Players { list, local: PlayerId(0) });
+        world.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
     }
     /// The side of the player this machine plays (`Side::Player` when it is not in the table).
     pub fn local_side(&self) -> crate::Side {
@@ -98,10 +102,11 @@ impl Players {
     pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
         self.list.values().any(|p| p.human && &p.owner == owner)
     }
-    /// A match: more than one human player (#369 phase 3). PROVISIONAL: until phase 4 has a network flag this is the only kind of match
-    /// (there is no hot seat), so it is also what "networked" means for the difficulty factor.
+    /// A match: more than one human player (#369 phase 3), counting those whose machine left (#750 N: a match stays one when the
+    /// computer takes a leaver's fleet, so the last machine gets no pause, restart or difficulty factor mid-battle). PROVISIONAL:
+    /// there is no hot seat, so this is also what "networked" means for the difficulty factor.
     pub fn is_match(&self) -> bool {
-        self.list.values().filter(|p| p.human).count() > 1
+        self.list.values().filter(|p| p.human).count() + self.left.len() > 1
     }
 }
 
@@ -693,6 +698,9 @@ pub fn apply_tick(world: &mut World) {
     if live {
         // The recording's orders for this tick (a replay), then this machine's: in a match they wait for their tick and join the
         // other players' turns (`lockstep`).
+        for player in replayed_handovers(world, tick) {
+            lockstep::hand_to_computer(world, tick, player, &format!("player {}", player.0));
+        }
         let replay = replayed(world, At::Tick(tick));
         let own = if replay.is_some() { live_in_replay(world, sent) } else { sent };
         let mut todo = replay.unwrap_or_default();
@@ -928,6 +936,9 @@ struct Header {
     /// level (#692). Older recordings have none; a replay of one uses the local option.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     difficulty: Option<u8>,
+    /// The battle's clock was its tick count (a network match, `lockstep::gate`), not the frame clock: a replay keeps it so (format 5).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tick_clock: bool,
 }
 
 /// The difficulty a `--replay` recording was played at: the battle takes it instead of the local option (`scenario::reset_sim`).
@@ -944,7 +955,7 @@ impl Header {
             args.drain(i..(i + 2).min(args.len()));
         }
         let from_menu = skirmish.is_none() && !sets_up_battle(&args);
-        Header { format: FORMAT, version: env!("CARGO_PKG_VERSION").into(), seed, args, mods: mod_names(), from_menu, skirmish, difficulty }
+        Header { format: FORMAT, version: env!("CARGO_PKG_VERSION").into(), seed, args, mods: mod_names(), from_menu, skirmish, difficulty, tick_clock: false }
     }
 }
 
@@ -985,6 +996,11 @@ enum Line {
     Sync {
         tick: u32,
         hash: u64,
+    },
+    /// From this tick the computer plays `player`, whose machine left a network match (`lockstep::hand_to_computer`, format 5).
+    Handover {
+        tick: u32,
+        player: PlayerId,
     },
 }
 
@@ -1152,7 +1168,8 @@ fn write_header(world: &mut World) {
         (Some(sk), Some(lib)) if sk.map.is_some() => crate::menu::SkirmishSetup::capture(sk, lib),
         _ => None,
     };
-    let header = Header::new(seed, &args, skirmish, world.get_resource::<crate::scenario::Difficulty>().map(|d| d.0));
+    let mut header = Header::new(seed, &args, skirmish, world.get_resource::<crate::scenario::Difficulty>().map(|d| d.0));
+    header.tick_clock = lockstep::tick_clock(world);
     if header.from_menu {
         warn!("PROCYON_COMMANDS: this battle was set up in the menus without a skirmish setup (a campaign mission): --replay will refuse it");
     }
@@ -1180,6 +1197,25 @@ fn record(world: &mut World, at: At, c: &PlayerCommand) {
         }
     }
     rec.flush();
+}
+
+/// From tick `tick` the computer plays `player` (`lockstep::hand_to_computer`): a line of the recording.
+pub(crate) fn record_handover(world: &mut World, tick: u32, player: PlayerId) {
+    if !world.contains_resource::<Recorder>() || world.resource::<Clock>().battle != 0 {
+        return;
+    }
+    let mut rec = world.resource_mut::<Recorder>();
+    rec.flush();
+    rec.line(&Line::Handover { tick, player });
+    rec.flush();
+}
+
+/// In a replay (not `--lockstep`, whose turns carry them), the players the recording hands to the computer at `tick`.
+fn replayed_handovers(world: &World, tick: u32) -> Vec<PlayerId> {
+    if world.resource::<Clock>().battle != 0 {
+        return vec![];
+    }
+    world.get_resource::<Replay>().filter(|r| !r.lockstep).map(|r| r.handovers.iter().filter(|h| h.0 == tick).map(|h| h.1).collect()).unwrap_or_default()
 }
 
 /// End of each frame: the battle frame goes into the recording (its game-time advance and ticks).
@@ -1236,6 +1272,10 @@ pub struct Replay {
     /// The recording's state hashes by tick (`desync`), and the file it came from.
     syncs: std::collections::BTreeMap<u32, u64>,
     source: Option<String>,
+    /// The players the recording hands to the computer, by tick (format 5).
+    handovers: Vec<(u32, PlayerId)>,
+    /// The recorded battle's clock was its tick count (`Header::tick_clock`).
+    pub tick_clock: bool,
 }
 
 impl Replay {
@@ -1253,7 +1293,17 @@ impl Replay {
         if !(OLDEST_FORMAT..=FORMAT).contains(&header.format) {
             return Err(format!("format {} (this game reads {OLDEST_FORMAT} to {FORMAT})", header.format));
         }
-        let mut replay = Replay { frames: vec![], commands: vec![], finished: false, live: None, lockstep: false, syncs: default(), source: None };
+        let mut replay = Replay {
+            frames: vec![],
+            commands: vec![],
+            finished: false,
+            live: None,
+            lockstep: false,
+            syncs: default(),
+            source: None,
+            handovers: vec![],
+            tick_clock: header.tick_clock,
+        };
         let mut unrecorded = 0;
         for (i, l) in lines {
             let l = l.map_err(|e| e.to_string())?;
@@ -1277,6 +1327,7 @@ impl Replay {
                 Line::Sync { tick, hash } => {
                     replay.syncs.insert(tick, hash);
                 }
+                Line::Handover { tick, player } => replay.handovers.push((tick, player)),
             }
         }
         Ok((header, replay, unrecorded))
@@ -1398,7 +1449,8 @@ pub fn plugin(app: &mut App) {
                     At::Frame(_) => None,
                 });
                 info!("--lockstep {burst}: players {:?} send their turns from the log, late", remote.iter().map(|p| p.0).collect::<Vec<_>>());
-                app.insert_resource(lockstep::Turns::new(lockstep::FilePeer::new(recorded, remote.clone(), burst), remote));
+                let peer = lockstep::FilePeer::new(recorded, remote.clone(), burst).with_handovers(replay.handovers.clone());
+                app.insert_resource(lockstep::Turns::new(peer, remote));
                 replay.lockstep = true;
                 app.insert_resource(replay);
             }

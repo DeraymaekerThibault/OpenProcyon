@@ -386,12 +386,14 @@ impl NetLobby {
         self.view.mods = mods;
     }
 
-    /// The lobby ended for `why`: from the command line the program exits with `code`; else the game list shows why.
-    fn end(&mut self, world: &mut bevy::prelude::World, why: String, code: u8) {
+    /// The lobby ended for `why`: from the command line the program exits with `code`; else the game list shows why, under the
+    /// dialog `kind`.
+    fn end(&mut self, world: &mut bevy::prelude::World, why: String, kind: super::DialogKind, code: u8) {
         bevy::log::error!("network: {why}");
         if self.command_line {
             world.write_message(crate::exit::app_exit(code));
         } else {
+            world.resource_mut::<super::NetDialog>().show(kind, &why);
             world.resource_mut::<super::Notice>().0 = Some(why);
             self.ended = true;
         }
@@ -441,14 +443,14 @@ impl NetLobby {
             self.peer.join_lobby(hello);
         }
         self.peer.update();
-        if let Some((why, _)) = self.peer.refused() {
+        if let Some((why, refusal)) = self.peer.refused() {
             let why = why.to_string();
-            self.end(world, why, 2);
+            self.end(world, why, super::DialogKind::of(refusal), 2);
             return;
         }
         if let Some(why) = self.peer.left_why() {
             let why = why.to_string();
-            self.end(world, why, 4);
+            self.end(world, why, super::DialogKind::ConnectionLost, 4);
             return;
         }
         if let Some((setup, seed)) = self.peer.launch_order().cloned() {
@@ -572,6 +574,9 @@ pub fn launch(world: &mut bevy::prelude::World) {
     }
     world.remove_resource::<crate::menu::NetSeats>();
     world.remove_resource::<crate::menu::LobbyView>();
+    if !net.command_line {
+        world.insert_resource(super::MenuMatch);
+    }
     world.insert_resource(crate::commands::lockstep::Turns::network(net.peer));
 }
 

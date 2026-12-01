@@ -177,7 +177,7 @@ runs no such service (#369 section 1). These parts are left out:
 | Bad Game Data | the handshake's simulation data differences, item by item (ours compares more than a count; mods that change only looks never count) |
 | Game Started | "the match has already started" |
 | Game Full | no free human slot |
-| Connection Lost | host unreachable; a machine leaving mid-battle |
+| Connection Lost | host unreachable; the host leaving mid-battle |
 | Kicked | the host's slot menu Kick (`NetPeer::kick`); the machine is refused with the kicked kind |
 
 Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready player's name is drawn in gold; Waiting For Players
@@ -185,7 +185,8 @@ shows on every machine (ours loads first and waits after, so it appears once thi
 machines that have); the chat area shows only the lobby's notices (no chat, #750 decision 7). All PROVISIONAL.
 
 Two places where ours differs from the original:
-- A machine leaving ends our match; in the original the battle goes on with the computer captaining its fleet.
+- The host leaving ends our match (ours relays every turn through the host); in the original another machine takes over as host.
+  A joined machine leaving hands its fleet to the computer, as in the original (#750 phase 5 L).
 - Our desync check stops the match. The original's reaction to a detected desync was not followed.
 
 ## Not read / open

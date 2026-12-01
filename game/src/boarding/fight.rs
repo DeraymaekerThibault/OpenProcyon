@@ -381,7 +381,7 @@ mod local_owner_tests {
     fn the_crew_speaks_only_for_the_local_players_ships() {
         use crate::commands::{Player, PlayerId, Players};
         let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-        let mut players = Players { list: [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into(), local: PlayerId(1) };
+        let mut players = Players { list: [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into(), local: PlayerId(1), ..Default::default() };
         let member = |o: &str| crate::ship::FleetMember(o.into(), 0);
         assert!(local_owns(Some(&players), None, Some(&member("B"))) && !local_owns(Some(&players), None, Some(&member("A"))));
         players.local = PlayerId(0);

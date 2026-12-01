@@ -88,6 +88,10 @@ def lobby(name, spec, seconds, expect):
 # rows and the seed from the host's launch (#750 phase 2 F), fixed-step with `--script commands` on both (each machine gives
 # only its own player's orders). It fails on a desync (either machine), a refused or broken match, a hang (no report) or two reports
 # that differ. The battle's rules are not judged (the other scenarios do that); skipped with --twice and --replay.
+# "leave" (with "network"): a third machine (`--join`, row 2) plays the first third of the battle and quits; the host hands its
+# player to the computer (#750 phase 5 L) and the other two machines play on and must give the same report.
+# BATTLE_CHECK_TRACE=1: each machine of a network match also writes its trace, command log and hash dump beside its log
+# (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv), for finding where two machines first differ (tools/tracediff.py, diff).
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
@@ -124,7 +128,14 @@ SCENARIOS = [
         90,
         {"network"},
     ),
+    lobby(
+        "net_leave",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,human,computer",
+        90,
+        {"network", "leave"},
+    ),
 ]
+HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
     r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
 )
@@ -137,8 +148,18 @@ def free_port():
         return s.getsockname()[1]
 
 
-def match_outcome(texts):
-    """(passed, summary) for the host's and the joining machine's logs of one network match."""
+def match_outcome(texts, leaver=None):
+    """(passed, summary) for the host's and the joining machine's logs of one network match; `leaver`: the log of a third machine
+    that quit early, whose player the computer must take over on both."""
+    if leaver is not None:
+        if "panicked at" in leaver:
+            return False, "PANIC on the machine that leaves"
+        for role, text in zip(("host", "joining machine"), texts, strict=True):
+            if not HANDOVER.search(text):
+                return (
+                    False,
+                    f"the {role} never handed the leaving player to the computer",
+                )
     for role, text in zip(("host", "joining machine"), texts, strict=True):
         if "panicked at" in text:
             return False, f"PANIC on the {role}"
@@ -386,8 +407,10 @@ def main():
                     True,
                     f"skip {name:<16} (a network match; not with --twice or --replay)",
                 )
-            texts = play_match(name, game_args, seconds)
-            passed, summary = match_outcome(texts)
+            texts = play_match(name, game_args, seconds, "leave" in expect)
+            passed, summary = match_outcome(
+                texts[:2], texts[2] if "leave" in expect else None
+            )
             line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
             if not passed:
                 line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
@@ -471,8 +494,9 @@ def main():
             f"{what} gave a different report",
         )
 
-    def play_match(name, game_args, seconds):
-        """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs."""
+    def play_match(name, game_args, seconds, leave=False):
+        """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs
+        (`leave`: and a third machine's, which quits after a third of the battle)."""
         port = free_port()
         base = [*deterministic(True)[0], "--script", "commands"]
         # The joining machine starts without --lobby and --seed: the host's lobby launches with them (#750 phase 2 F).
@@ -489,16 +513,30 @@ def main():
                 [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "1"],
             ),
         ]
-        with ThreadPoolExecutor(2) as pool:
+        if leave:
+            roles.append(
+                (
+                    "leave",
+                    replay_args(game_args),
+                    [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "2"],
+                )
+            )
+        with ThreadPoolExecutor(len(roles)) as pool:
             futures = [
                 pool.submit(
                     play,
                     name,
                     args,
-                    seconds,
+                    seconds // 3 if role == "leave" else seconds,
                     out / f"{name}.{role}.log",
                     extra,
-                    {},
+                    {
+                        "PROCYON_TRACE": str(out / f"{name}.{role}.trace.csv"),
+                        "PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl"),
+                        "PROCYON_SYNC_DUMP": str(out / f"{name}.{role}.sync.csv"),
+                    }
+                    if os.environ.get("BATTLE_CHECK_TRACE")
+                    else {},
                 )
                 for role, args, extra in roles
             ]
