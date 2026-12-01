@@ -8,7 +8,8 @@
 //   per fan, 3 rows: pivot (xyz), the fan's plane normal (xyz), where its pivot goes when it is shut (xyz)
 //   per vertex, 5 rows: (pin, top, span, rim), (gradient of pin xyz, 1 for a fan point), (gradient of span xyz, fan index), the
 //   quaternion that swings the point about its pivot onto the line the fan closes onto (`FanPoint::shut`), the direction the cloth
-//   bellies out along (xyz: the retail normal; here because the depth and shadow passes get no normals)
+//   bellies out along (xyz: the cloth's facing there, one way for both its layers; here because the depth and shadow passes get
+//   no normals)
 // The mesh's own normals are the cut cloth's geometric ones at rest (so each fan wedge shades as a facet); the bulge and the fold
 // tilt and turn them.
 // The normals follow the bulge and the fold analytically (gradients baked once), so nothing is rebuilt on the CPU.
