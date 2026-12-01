@@ -1416,8 +1416,7 @@ fn tower_aim_point_is_reachable_over_the_island_terrain() {
     let class = &lib.classes[lib.index("Base_SmugglersCamp")];
     let map: serde_json::Value = serde_json::from_slice(&std::fs::read(assets_dir().join("maps/mission02/map.json")).unwrap()).unwrap();
     let o = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == "Base_SmugglersCamp").unwrap();
-    let docks = crate::docking::load_docks();
-    let tf = crate::scenario::scenery_transform(o, crate::scenario::game_rotation(&o["rot"]), &docks);
+    let tf = crate::scenario::scenery_transform(o, crate::scenario::game_rotation(&o["rot"]), &crate::scenario::load_scenery());
     let ob = shapes.obstacle("Base_SmugglersCamp", &tf).unwrap();
     for (i, s) in class.sections.iter().enumerate().filter(|(_, s)| s.mission) {
         let c = (s.min + s.max) * 0.5;

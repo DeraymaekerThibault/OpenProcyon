@@ -108,12 +108,13 @@ fn spawn_map_objects(
 ) -> Vec<(Entity, serde_json::Value)> {
     let mut bases = vec![];
     let docks = crate::docking::load_docks();
+    let scenery = load_scenery();
     let island_sounds = data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default();
     let mesh_effects = data::try_json(&crate::assets_dir().join("data/mesh_effects.json")).unwrap_or_default();
     for (i, o) in map["objects"].as_array().into_iter().flatten().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
         let glb = format!("{}.glb", o["scene"].as_str().unwrap_or_default());
-        let tf = scenery_transform(o, game_rotation(&o["rot"]), &docks);
+        let tf = scenery_transform(o, game_rotation(&o["rot"]), &scenery);
         let e = commands.spawn((Scenario, crate::data::scene(assets, &glb), tf, super::SceneryIndex(i as u32))).id();
         commands.entity(e).insert((crate::clips::SceneLoop(o["scene"].as_str().unwrap_or_default().into()), data::crew_nodes::SceneryType(ty.into())));
         if let Some(clip) = crate::environment::Clip::scenery(assets, &glb) {
@@ -587,18 +588,18 @@ pub const HOSTILE_TO_ALL: Side = Side(u8::MAX);
 /// Boarding strength of a skirmish base whose map script gives none (the retail strengths are the script's 'Combat Strength'). PROVISIONAL.
 const SKIRMISH_BASE_STRENGTH: i32 = 50;
 
-/// Keep meshes, gun mounts, dock points and collision in the same placed scene frame.
-// PROVISIONAL: anchor the first dock to the authored map altitude; docks already carry their layer offset, so this shifts only
-// scenery whose dock stays off the flight plane after it (docs/re/scenery-placement.md section 2).
-pub fn scenery_transform(object: &serde_json::Value, rotation: Quat, docks: &serde_json::Value) -> Transform {
-    let origin = object.get("scene_origin").map_or_else(
-        || {
-            let kind = object["type"].as_str().unwrap_or_default();
-            Vec3::Y * docks[kind]["points"][0]["pos"][2].as_f64().unwrap_or(0.0) as f32
-        },
-        game_to_bevy,
-    );
+/// Where a map object sits: `pos - rotation * origin`, so meshes, gun mounts, dock points and collision move together. `origin` is
+/// the model-frame point placed at `pos` (game axes): the object's own `scene_origin`, else its type's in `scenery`
+/// (`data/scenery.json`, `load_scenery`: the scene's root node offset, docs/re/scenery-placement.md section 2), else the model's origin.
+pub fn scenery_transform(object: &serde_json::Value, rotation: Quat, scenery: &serde_json::Value) -> Transform {
+    let kind = object["type"].as_str().unwrap_or_default();
+    let origin = object.get("scene_origin").or_else(|| scenery[kind].get("scene_origin")).map_or(Vec3::ZERO, game_to_bevy);
     Transform::from_translation(game_to_bevy(&object["pos"]) - rotation * origin).with_rotation(rotation)
+}
+
+/// Scene origins by world object type (`data/scenery.json`, `tools/export_scenery.py`); empty when the import has none.
+pub fn load_scenery() -> serde_json::Value {
+    data::try_json(&crate::assets_dir().join("data/scenery.json")).unwrap_or_default()
 }
 
 /// TWT stores native matrix columns without reordering; B = C M Cᵀ, C(x,y,z) = (x,z,-y).

@@ -286,10 +286,11 @@ pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) 
 
 /// A `rot` of a map object (the nine native matrix values) as the rotation the spawner uses (Bevy axes).
 pub use crate::scenario::game_rotation;
+/// The scene origins of the world object types (the parsed `data/scenery.json`), for [`scenery_transform`].
+pub use crate::scenario::load_scenery;
 /// A map object (`maps/<id>/map.json` `objects` entry: `pos`, `rot`, `type`, optional `scene_origin`) placed in the world: the
-/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `docks` (the parsed
-/// `data/docks.json`, whose first dock point sets the default origin). Anchoring on the first dock is PROVISIONAL
-/// (docs/re/scenery-placement.md).
+/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (see [`load_scenery`]: each
+/// type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).
 pub use crate::scenario::scenery_transform;
 /// The fleet formations and the slot offsets of each, in the leader's frame (Bevy axes); `radii` are the ships' bounding-sphere radii.
 pub use crate::ship::{Formation, formation_slots};
@@ -380,10 +381,10 @@ mod tests {
 
     #[test]
     fn scenery_is_placed_as_the_spawner_places_it() {
-        let docks = json!({"Rock": {"points": [{"pos": [0, 0, 4]}]}});
+        let scenery = json!({"Rock": {"scene_origin": [0, 0, 4]}});
         let object = json!({"type": "Rock", "pos": [10, 20, 30], "rot": [0, 1, 0, -1, 0, 0, 0, 0, 1]});
         let q = game_rotation(&object["rot"]);
-        let tf = scenery_transform(&object, q, &docks);
+        let tf = scenery_transform(&object, q, &scenery);
         let origin = bevy::math::Vec3::Y * 4.0;
         assert!((tf.translation - (game_to_bevy([10.0, 20.0, 30.0]) - q * origin)).length() < 1e-4);
         // a quarter turn about game z: the game's +y (forward) leads to Bevy's -z

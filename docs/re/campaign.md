@@ -218,6 +218,9 @@ the previous two island corrections remain +17.2 / -27. The two-scene whitelist/
 regression were removed. No converted models, dock data, authored placements or installation/mod combat values were regenerated.
 Explicit `scene_origin` remains an optional mod override, taking precedence over the automatic dock datum.
 
+**Superseded (#642):** the first-dock datum was replaced by the scene's root node offset (`docs/re/scenery-placement.md` section 2),
+which gives the same heights for these three bases (+17.2, -27, -2) and also places scenery without docks (Mission 4's Mega island).
+
 This is still **PROVISIONAL**, not executable-confirmed retail assembly: aligning the functional dock plane fixes the reported
 placement fault but does not establish every scene's retail assembly, hierarchy or animated-prop placement. The catalogue test
 checks the shared placement invariant, not the correctness of existing converted dock coordinates; those still include the

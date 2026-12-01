@@ -295,7 +295,8 @@ pub struct ObjectDoc {
     /// The script group a campaign asteroid belongs to.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub group: Option<String>,
-    /// Engine-added, not written by the exporter: the model-frame point that sits at `pos` (game axes), overriding the first dock's height datum.
+    /// Engine-added, not written by the exporter: the model-frame point that sits at `pos` (game axes), overriding the type's own
+    /// (`data/scenery.json`, the scene's root node offset).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub scene_origin: Option<Numbers>,
 }

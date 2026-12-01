@@ -2,7 +2,8 @@
 
 ## Status
 
-**Implemented:** retail matrix convention and full scenery orientation. **Still provisional:** retail mesh-scene assembly/height. The first-dock height workaround is retained; this change does not claim to resolve every island/base height mismatch.
+**Implemented:** retail matrix convention and full scenery orientation; scenery placed by its scene's root node offset (section 2,
+replacing the earlier first-dock height workaround). **Still provisional:** rotations and deeper hierarchy below the root.
 
 Evidence comes from the current exporters/runtime, the owner's retail WOT/MSB files read-only, all exported `assets/maps/*/map.json`, and observed behaviour of the original game, described in our own words. No new side-by-side retail comparison was made.
 
@@ -38,16 +39,49 @@ Catalogue scan: **637 Base_/Island placements, 76 distinct types, seven non-yaw 
 
 The correction also changes yaw on otherwise upright scenery and campaign units. Mission approaches and NIS compositions therefore need renewed owner playtesting; old screenshots are not a parity reference for the corrected convention.
 
-## 2. Height: retained workaround, not retail assembly
+## 2. Height and place: the scene's root node
 
-`scenario::scenery_transform` still does:
+The original places a scene's root node like every other node: at its position minus its pivot (the rule of "Ship models" below,
+applied to the root too). Everything the importer writes for a scene (meshes, docks, guns, boarding and effect points, collision)
+is in the frame under the root, so the whole object moves by the root's offset. `tools/export_scenery.py` writes, per world object
+type, `scene_origin` = root pivot minus root position (game axes) to `data/scenery.json`, and `scenario::scenery_transform` places a
+map object at
 
 ```
 placed translation = converted TWT position - placed rotation * scene origin
-scene origin = explicit mod scene_origin, otherwise (0, first dock local Z, 0) in Bevy axes
+scene origin = the object's own scene_origin (map.json), else its type's (data/scenery.json), else 0
 ```
 
-For upright scenery this forces the first dock to the map object's authored altitude. It fixed reachable docking in owner playtests, but **no retail first-dock normalization rule has been established**. Existing catalogue tests verify the workaround, not original-game height parity. See [campaign.md — Mission 2 owner-playtest fixes](campaign.md#mission-2-owner-playtest-fixes-islands-and-gun-towers).
+No retail scene's root is rotated; a rotation would not be applied (the exporter logs one).
+
+**Evidence (retail data, read by the importer).** The root offsets reproduce, independently, the per-base corrections the earlier
+first-dock workaround had found by playtest: AbandonedCamp +17.2, SmugglersCamp -27, Safetytown -2, Whocaresville -4.5, Depot -1,
+MiningCamp -1.75, Procyon1 -1, Grant -0.8, Dolinor +1 (the root's z, against the first dock's height). Mission 4's `Island_Mega_01`
+(no docks, so the workaround never moved it) is placed at altitude 80 with a root pivot of 57: it sits at 23, where the RLS Yorkshire
+is run aground on it; the tutorial places the same island at exactly 57. Several roots are horizontal too, and the map-authored ships
+next to those bases confirm them: Bayles Stand's RLS Flyer is 44 from Montgomery's dock without the root offset and 4.9 with it;
+Mission 3's player ship 66 and 25 from it; Mission 5's Waystation Grant player 114 and 50 from Grant's dock. Grant's mesh spans x
+-141..263 about its origin, centred by its root's -75.
+
+| Type | `scene_origin` (x, y, z) | First dock after it (z) |
+|---|---|---:|
+| `Base_AbandonedCamp` | (0, 0, -17.2) | 0 |
+| `Base_SmugglersCamp` | (0, 0, 27) | 0 |
+| `Base_Safetytown` | (0, 0, 2) | 0 |
+| `Base_ShipyardFreemason` | (0, -1.4, 59.55) | -0.25 |
+| `Base_PortIvy` | (-60, 0, 57.5) | -0.58 |
+| `Base_Grant` | (75.1, 0, 0.8) | 0 |
+| `Base_Dolinor` | (-47, 25, -1) | 0 |
+| `Base_Montgomery` | (5.4, -42.9, 0) | 1.39 |
+| `Base_Whocaresville` | (-15, 0, 4.5) | 0 |
+| `Base_PirateStockade` | (0, 0, 3.75) | -2.5 |
+| `Island_Mega_01` | (0, 0, 57) | no docks |
+| `Island07` | (-23.75, -10.25, 17.25) | no docks |
+| `Terrain_BlackHole_Big` / `_Med` / `_Small` | (0, 0, 32.5) / 18 / 9 | no docks |
+
+PROVISIONAL: the few bases whose first dock now sits 0.25 to 2.5 off the flight plane (Stockade, Montgomery, PortIvy, Shipyard,
+Pirate 0.1, Regina 0.65) are taken as the original's own placement, not corrected. Docking reaches them from the flight plane.
+Live ships are not placed by this rule (see "Ship models": their root pivots are not applied).
 
 **Points move with their mesh layer.** Each mesh layer is placed at its scene node's position minus its pivot (the layer offset,
 read and measured for collision, see [collision.md](collision.md)). A dock or gun point stored in that layer's frame moves by the same
@@ -62,26 +96,11 @@ to 20 below the flight plane, out of the 15-unit boarding range of a ship alongs
 scenes only the lighthouse's beam moves (8.6 down, from above the tower's top into the lamp). Flag points on bases and islands are
 not used: only ships fly flags in the remake.
 
-First docks that are still off the flight plane after the layer offset (the workaround still shifts these):
+### Why only the root, not every MSB translation?
 
-| Type | First dock local Z | Upright translation correction |
-|---|---:|---:|
-| `Base_AbandonedCamp` | -17.2 | +17.2 |
-| `Base_SmugglersCamp` | 27 | -27 |
-| `Base_Safetytown` (Norville in Mission 2) | 2 | -2 |
-| `Base_ShipyardFreemason` | 59.3 | -59.3 |
-| `Base_PortIvy` | 56.917 | -56.917 |
-
-These layers have position equal to pivot (offset 0), so their vertices themselves sit at the dock's height. These are exported coordinates/corrections, **not measured original height errors**. Scenery without docks is not normalized. Nonzero map altitude and explicit mod `scene_origin` remain supported.
-
-### Why not simply apply all MSB translations?
-
-- `tools/mdb_to_glb.py::convert` places each scenery layer by its offset only (position minus pivot); parent node rotations and deeper hierarchy are not applied.
-- `hardpoints` places each node at its parent's place plus its own position minus its pivot (see "Ship models" below) and ignores rotations. Bases and islands still take their guns, docks and boarding points from the layer offset of the immediate parent only.
-- Retail Layer1 pivots are Z=-17.2 for AbandonedCamp and Z=27 for SmugglersCamp, matching their docks. Safetytown's Layer1 Z=39 does **not** match its docks' Z=9. Its WindMill child also has yaw approximately -0.568977 and a nonzero position.
-- Node assembly links parents and applies pose data: a node's pose subtracts a **rotated pivot** from the pose translation, and the hierarchy applies parent orientation and translation. This is not simply “add every MSB position”. The parser's node fields still need to be mapped to retail pivot versus pose data.
-
-Applying raw MSB translations to already-baked MDB positions risks double-counting pivots. Replacing the current height rule without that evidence would exchange a known workaround for another guess.
+- `tools/mdb_to_glb.py::convert` already places each scenery layer at its node's position minus its pivot, relative to the root;
+  the root's own offset was the one missing term. Parent rotations below the root and deeper hierarchy are still not applied.
+- Bases and islands take their guns, docks and boarding points from the layer offset of the immediate parent only (PROVISIONAL).
 
 ## Ship models
 
@@ -118,4 +137,4 @@ z 1.2, Assault Cutters). Whether that moves the drawn ship is not read; it is no
 - Focused Storm Front runtime screenshot: `local/scenery-rotation.png`. Ignored scratch mod `local/scenery-smoke` moves the starting ship near island 21 and removes nebula drawing to inspect scenery. The isolated run completed; an earlier unmodified-nebula attempt captured a frame but timed out before normal screenshot-driver exit. This is a rendering smoke, **not a retail visual comparison**.
 - Shared sight ECS/HUD smoke completes in both presentations; see [visibility.md](visibility.md).
 
-**Next:** establish retail default poses/pivots for the three Mission 2 bases and an asymmetric island; replace the height workaround only after that evidence. Keep meshes, guns, dock/boarding/flag/effect points and collision in one frame. Any introduced GLB node transforms must also reach collision extraction. Recheck normal Mission 1/2 approaches, firing origins and NIS against original evidence before claiming full placement parity.
+**Next:** playtest the maps the root rule moves (missions 1-5, 8, 11, the tutorial, the skirmish maps with those bases, a black hole map). Keep meshes, guns, dock/boarding/flag/effect points and collision in one frame; any introduced GLB node transforms must also reach collision extraction.

@@ -485,6 +485,7 @@ pub const MERGED: &[&str] = &[
     "hud/scales.json",
     "data/collision.json",
     "data/docks.json",
+    "data/scenery.json",
     "data/crew_nodes.json",
     "data/weapons/guns.json",
     "data/weapons/bullets.json",

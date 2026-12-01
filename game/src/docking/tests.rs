@@ -29,7 +29,7 @@ fn mission_two_base_docking_from_the_far_side_reaches_the_dock_round_the_island(
     let mut dockee = None;
     let mut start = Vec3::ZERO;
     for object in map["objects"].as_array().unwrap() {
-        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &docks);
+        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &crate::scenario::load_scenery());
         let kind = object["type"].as_str().unwrap();
         let body = app.world().resource::<crate::collision::Shapes>().obstacle(kind, &tf);
         let e = app.world_mut().spawn(tf).id();
@@ -71,7 +71,7 @@ fn docks_at_island(map: &str, island: &str, class: &str, start: Vec3, secs: u32)
     let docks = load_docks();
     let mut dockee = None;
     for object in map["objects"].as_array().unwrap() {
-        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &docks);
+        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &crate::scenario::load_scenery());
         let kind = object["type"].as_str().unwrap();
         let body = app.world().resource::<crate::collision::Shapes>().obstacle(kind, &tf);
         let e = app.world_mut().spawn(tf).id();
@@ -110,7 +110,7 @@ fn coventry_docks_and_repairs_at_norville_on_the_flight_plane() {
     let kind = "Base_Safetytown";
     let object = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == kind).unwrap();
     let docks = load_docks();
-    let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &docks);
+    let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &crate::scenario::load_scenery());
     let dk = dockable_for(&docks, kind).unwrap();
     let (point, axis) = dk.world(&tf, 0);
     assert!(point.y.abs() < 0.01);
