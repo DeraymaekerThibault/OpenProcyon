@@ -46,8 +46,8 @@ use lobby::{Lobby, Refusal, Request};
 /// 6: every match starts in a lobby: `setup` is the host's Launch, not an answer to `ask`; a seat's `loaded`.
 /// 7: no `chat` (#750: the lobby has no player chat unless players ask for it). 8: a lobby's `game` (its name). 9: `handover`
 /// (a machine that leaves the battle hands its player to the computer). 10: `ping` (a link idle for `PING_EVERY`; one silent for
-/// `SILENT_FOR` ends).
-pub const PROTOCOL: u32 = 10;
+/// `SILENT_FOR` ends). 11: a turn's `sync` carries the order hash beside the state hash (`lockstep::OrderHash`).
+pub const PROTOCOL: u32 = 11;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
@@ -75,6 +75,10 @@ const MAX_QUEUED: usize = 1024;
 /// Most connections a host keeps at once: eight seats and as many machines on their way in (#750 O: each connection costs two
 /// threads, so a flood of connections could use them up). PROVISIONAL.
 const MAX_LINKS: usize = 16;
+/// How long the host waits for a player's turn before the computer takes that player (#750 O, owner 2026-12-01): a machine whose game
+/// hangs while its connection still pings would otherwise stall the match for ever (the original has no such limit). Only the players
+/// whose turn the host's own next tick waits for are handed over, not a machine that is itself waiting on them. PROVISIONAL: 30 s.
+const TURN_FOR: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(30) };
 /// How long a connection may stay without a row (it has not joined the lobby, or its hello was not accepted) before the host closes
 /// it (#750 O: a connection that only pings would otherwise hold a place for ever). PROVISIONAL.
 const UNSEATED_FOR: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(30) };
@@ -119,7 +123,7 @@ pub enum Msg {
         tick: u32,
         orders: Vec<Saved>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sync: Option<(u32, u64)>,
+        sync: Option<(u32, u64, u64)>,
     },
     /// From the host (#750 phase 5 L): the machine playing `player` (named `name`) left the battle. Its last turn is the one for tick
     /// `from - 1`; from tick `from` on every machine the computer captains its fleet, and the match goes on.
@@ -239,6 +243,8 @@ pub struct NetPeer {
     handovers: Vec<(PlayerId, u32, String)>,
     /// The writer threads of the links this machine left on (`Peer::leave`): `Peer::flush` waits for them when the program exits.
     leaving: Vec<Arc<AtomicBool>>,
+    /// The host in a battle: the tick its lock-step last asked for and since when (`TURN_FOR`).
+    stall: Option<(u32, Instant)>,
 }
 
 impl NetPeer {
@@ -261,6 +267,7 @@ impl NetPeer {
             next_turn: Default::default(),
             handovers: vec![],
             leaving: vec![],
+            stall: None,
             desync: None,
             left: false,
             inbox: vec![],
@@ -849,6 +856,30 @@ impl NetPeer {
         self.handovers.push((player, from, name));
     }
 
+    /// The host in a battle, before tick `tick`: once it has waited `TURN_FOR` for that tick, every player whose turn for it has not come
+    /// (its machine hangs, or its turns stopped) is dropped and handed to the computer. A player whose turns are ahead is waiting itself
+    /// and is left alone.
+    fn hand_over_stalled(&mut self, tick: u32) {
+        if !self.host || !self.started || self.gone.is_some() {
+            return;
+        }
+        match self.stall {
+            Some((t, since)) if t == tick && since.elapsed() >= TURN_FOR => {}
+            Some((t, _)) if t == tick => return,
+            _ => {
+                self.stall = Some((tick, Instant::now()));
+                return;
+            }
+        }
+        let late: Vec<(usize, PlayerId)> =
+            self.links.iter().filter_map(|l| Some((l.id, l.player?))).filter(|(_, p)| self.next_turn.get(p).copied().unwrap_or(super::lockstep::INPUT_DELAY) <= tick).collect();
+        for (id, player) in late {
+            self.drop_link(id);
+            self.hand_over(player, &format!("no turn from it for {} s", TURN_FOR.as_secs()));
+        }
+        self.stall = Some((tick, Instant::now()));
+    }
+
     /// The match is over (`what`: who left and why); the host tells every machine still in it.
     fn announce(&mut self, what: String) {
         if self.gone.is_none() {
@@ -924,6 +955,7 @@ impl Peer for NetPeer {
     fn receive(&mut self, tick: u32) -> Vec<Turn> {
         self.tick = tick;
         self.pump();
+        self.hand_over_stalled(tick);
         std::mem::take(&mut self.inbox)
     }
 
