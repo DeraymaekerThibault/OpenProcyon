@@ -426,7 +426,8 @@ impl Checker<'_> {
     /// An error text of the loader with the folders taken out of its paths (the scratch overlay and the mod), and the
     /// `(source <path>)` the loader adds to a path it has already named.
     fn tidy(&self, text: &str) -> String {
-        let mut text = text.replace(&format!("{}/", self.root.display()), "").replace(&format!("{}/", self.dir.display()), "");
+        // `join("")` ends a folder with the platform's separator (`\` on Windows), the one a joined path has after it.
+        let mut text = text.replace(&self.root.join("").display().to_string(), "").replace(&self.dir.join("").display().to_string(), "");
         while let Some(i) = text.find(" (source ") {
             let Some(len) = text[i..].find(')') else { break };
             text.replace_range(i..=i + len, "");
@@ -985,6 +986,17 @@ mod tests {
             assert!(has(&found, Level::Warning, file, path, needle), "missing {file} {path} {needle:?} in\n{all}");
         }
         std::fs::remove_dir_all(mod_dir).unwrap();
+    }
+
+    /// A loader message names the file inside the scratch overlay or the mod; the check shows the mod-relative name, on
+    /// every platform (on Windows the folder ends in `\`, and the scratch folder's name changes on every check).
+    #[test]
+    fn loader_messages_name_files_relative_to_the_mod_not_the_scratch_overlay() {
+        let (root, dir) = (std::env::temp_dir().join("procyon-check-mod-1-2").join("overlay"), std::env::temp_dir().join("my_mod"));
+        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0 };
+        let parent = root.join("ships/Ship_Nowhere/ship.json");
+        assert_eq!(c.tidy(&format!("extends unknown 'Ship_Nowhere' (no {})", parent.display())), "extends unknown 'Ship_Nowhere' (no ships/Ship_Nowhere/ship.json)");
+        assert_eq!(c.tidy(&format!("{}: bad", dir.join("ships/A/ship.json").display())), "ships/A/ship.json: bad");
     }
 
     /// #677: a map.json the loader reads silently (an unknown key; a string where a list is expected) is told to the modder.
