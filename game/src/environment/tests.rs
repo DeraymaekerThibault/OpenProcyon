@@ -192,14 +192,13 @@ fn whale_paths_loop_and_duplicate_points_do_not_hang() {
     assert_eq!(tf.translation, Vec3::ZERO);
 }
 
-/// A skirmish has no `Mission`: its whales (the map script's environment) still take their route and swim, so their clip plays (`clip_rates` reads the velocity).
+/// A skirmish has no `Mission`: its whales still take their route and swim, so their clip plays (`clip_rates` reads the velocity).
 /// They used to wait for a mission and float still on Shadow Dance (#707).
 #[test]
 fn a_skirmish_maps_whales_swim_without_a_mission() {
     let mut app = App::new();
     app.add_plugins(bevy::time::TimePlugin)
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(crate::BATTLE_TICK))
-        .insert_resource(crate::rules::skirmish::SkirmishScript::load("test", &serde_json::json!({ "environment": { "whale": {} } }), vec![]))
         .add_message::<crate::audio::Sfx>()
         .add_systems(Update, update);
     let mut animal = SpaceAnimal { speed: 8.0, ..SpaceAnimal::new("whales", 3.0, Vec3::ZERO, 24, true) };
