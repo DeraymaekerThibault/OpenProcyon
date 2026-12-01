@@ -505,8 +505,12 @@ def main():
             for i, a in enumerate(base)
             if a != "--seed" and base[i - 1 : i] != ["--seed"]
         ]
+        # With a leaver, the host is not given a seed either: it picks a new one for the match, as from the menus, and sends it with
+        # the Launch (#750), so that path is played too. The machines are compared with each other, so any seed will do; the host's
+        # log names it ("launches the match (seed N)").
+        host = unseeded if leave else base
         roles = [
-            ("host", game_args, [*base, "--host", str(port), "--as-player", "0"]),
+            ("host", game_args, [*host, "--host", str(port), "--as-player", "0"]),
             (
                 "join",
                 replay_args(game_args),

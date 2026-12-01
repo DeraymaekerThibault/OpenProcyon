@@ -253,7 +253,27 @@ impl SimRng {
         if let Some(seed) = MATCH_SEED.lock().ok().and_then(|s| *s) {
             return seed;
         }
-        crate::cli::value("--seed").or_else(|| std::env::var("PROCYON_SEED").ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(Self::DEFAULT_SEED)
+        Self::given_seed().unwrap_or(Self::DEFAULT_SEED)
+    }
+    /// The seed the run was given: `--seed N`, else `PROCYON_SEED`.
+    pub fn given_seed() -> Option<u64> {
+        crate::cli::value("--seed").or_else(|| std::env::var("PROCYON_SEED").ok()).and_then(|s| s.trim().parse().ok())
+    }
+    /// A network match's seed (#750: chosen by the host when its lobby opens, sent to every machine at the Launch): the run's own
+    /// (`given_seed`, so tests and recordings stay repeatable), else a new one each match, so two matches of one setup do not roll
+    /// alike. The single player battle keeps `DEFAULT_SEED` (PROVISIONAL, the original seeds from the map).
+    pub fn new_match_seed() -> u64 {
+        Self::given_seed().unwrap_or_else(|| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            // splitmix64 of the clock, the process and a count of calls: two hosts on one clock tick, or two calls in one, still differ.
+            static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut z = now ^ (u64::from(std::process::id()) << 32) ^ call.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        })
     }
 }
 

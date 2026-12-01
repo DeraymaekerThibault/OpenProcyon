@@ -2057,3 +2057,16 @@ fn order_target(w: &mut World, target: Option<Entity>, spot: Option<Vec3>, fire:
     let e = w.query_filtered::<Entity, With<crate::PlayerShip>>().single(w).expect("a command ship");
     w.entity_mut(e).insert((crate::ship::TargetSlot::order(target, spot), fire));
 }
+
+/// #750: a network match gets a new seed each time unless the run was given one (tests and recordings stay repeatable).
+#[test]
+fn a_network_match_seed_is_new_each_time_unless_the_run_has_one() {
+    use crate::combat::SimRng;
+    match SimRng::given_seed() {
+        Some(seed) => assert_eq!(SimRng::new_match_seed(), seed),
+        None => {
+            let seeds: std::collections::BTreeSet<u64> = (0..8).map(|_| SimRng::new_match_seed()).collect();
+            assert!(seeds.len() > 1, "{seeds:?}");
+        }
+    }
+}

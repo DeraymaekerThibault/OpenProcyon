@@ -474,6 +474,9 @@ impl NetLobby {
             if let Some(game) = self.game.clone() {
                 lobby.game = game;
             }
+            // The match's seed, chosen now so the host's own battle and the one it sends at the Launch agree (`launch`). A new one per
+            // match unless the run was given one (#750).
+            crate::combat::set_match_seed(Some(crate::combat::SimRng::new_match_seed()));
             self.peer.open_lobby(hello, lobby);
             if self.autolaunch {
                 self.peer.set_ready(HOST);
