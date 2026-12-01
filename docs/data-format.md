@@ -197,7 +197,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 | `crew_posts` | retail | object | no | one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two |
 | `lifeboats` | retail | integer | no | `0` |
 | `is_lifeboat` | retail | bool | no | `false` |
-| `sphere` | retail | `{center, radius}` | no | from the model |
+| `sphere` | retail | `{center, radius, pick_distance}` (`pick_distance`: retail's "Distance to Start Sphere Picking", optional; the camera distance at which the ship's own sails are solid) | no | from the model; `pick_distance` 2.5 radii |
 
 ## Where a missing key comes from
 

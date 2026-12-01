@@ -68,6 +68,7 @@ EXTRAS = [
     "Explosion_Light",
     "SuperGravCharge",
     "SuperGravCharge_Bullet",
+    "EnergyNetOnSail",  # the net an energy net hit drapes over the ship's sails (combat/shells.rs)
     # Ambient mesh-scene effects (PlayEffect / VolcanoSmoke attributes, data/mesh_effects.json): fire stacks on bases, smoke, the
     # lighthouse and buoy lights, the volcanoes. Not every descriptor names a file (Volcano_Effect1-4, lighthouse_light2/3).
     "FireStack",

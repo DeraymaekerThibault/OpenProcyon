@@ -1,6 +1,7 @@
 //! Shells in flight: motion, torpedo guidance, point defence, hits on ships, bases, scenery and asteroids, and their damage.
 use super::*;
 use crate::Nearest;
+use bevy::math::ops;
 
 #[derive(Component)]
 pub struct Shell {
@@ -31,8 +32,6 @@ pub struct Shell {
     pub(super) ricochet: f32,
     /// A mine's last target pick (`MINE_RESCAN`).
     pub(super) mine_scan: MineScan,
-    /// A torpedo whose target was destroyed, released or cloaked: it cuts its thrust and slows to rest.
-    pub(super) lost_target: bool,
 }
 /// When a mine last picked a target (its age then) and whom.
 #[derive(Clone, Copy, Default)]
@@ -114,7 +113,7 @@ pub(super) fn guide_torpedo(
         *spin += acceleration.clamp(-60.0, 60.0) * h;
         heading += *spin * h;
         let speed = crate::approach_speed(speed, if thrust { physics.max_speed } else { 0.0 }, physics.thrust / physics.mass / physics.max_speed, h);
-        *velocity = Vec3::new(-heading.sin(), 0.0, -heading.cos()) * speed;
+        *velocity = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * speed;
         position += *velocity * h;
     }
     position
@@ -416,7 +415,7 @@ pub(super) fn shells(
             let prey = s.mine_scan.prey.and_then(|c| ships.get(c).ok()).filter(|(_, _, _, h, _, m, _)| !h.destroyed && m.is_none_or(|m| m.visible)).map(|(_, t, ..)| t.translation);
             s.vel = match prey {
                 Some(p) => s.vel.lerp((p - p0).normalize_or_zero() * speed, (3.0 * dt).min(1.0)),
-                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * (-1.5 * dt).exp(),
+                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * ops::exp(-1.5 * dt),
                 None => s.vel,
             };
         }
@@ -427,20 +426,22 @@ pub(super) fn shells(
                 .filter(|(_, _, ship, health, _, mission, _)| !health.destroyed && table.hostile(ship.side, s.side) && mission.is_none_or(|m| m.visible))
                 .map(|(_, tf, ship, _, _, _, drift)| {
                     let point = tf.transform_point(lib.classes[ship.class].homing_point);
-                    let velocity = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
+                    let velocity = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
                     (point, velocity)
                 })
                 .or_else(|| {
                     s.target.and_then(|target| rocks.get(target).ok()).filter(|(_, _, rock, _)| rock.hp > 0.0).map(|(_, tf, rock, drift)| (tf.translation, rock.velocity + drift.0))
                 })
                 .or_else(|| s.target.and_then(|target| animals.get(target).ok()).filter(|(_, _, animal)| animal.visible).map(|(_, tf, animal)| (tf.translation, animal.velocity)));
+            // A torpedo whose target is gone (destroyed, despawned, released or cloaked) keeps its thrust and flies straight on until
+            // its lifetime ends, then goes off with its impact (#712). PROVISIONAL: the reporter's play of the original; the decoded
+            // reading had it cut thrust and come to rest, which in play reads as a torpedo hanging in space.
             if target.is_none() {
-                s.lost_target |= s.target.is_some();
                 s.target = None;
             }
             let mut velocity = s.vel;
             let mut spin = s.angular_velocity;
-            let position = guide_torpedo(p0, &mut velocity, &mut spin, s.age, target, !s.lost_target, physics, dt);
+            let position = guide_torpedo(p0, &mut velocity, &mut spin, s.age, target, true, physics, dt);
             s.vel = velocity;
             s.angular_velocity = spin;
             position
@@ -582,7 +583,7 @@ pub(super) fn shells(
         {
             let class = &lib.classes[ship.class];
             let inv = stf.to_matrix().inverse();
-            let hull = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
+            let hull = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed + drift.map_or(Vec3::ZERO, |d| d.0);
             let key = material_key(&class.sections[k].material);
             hull_normal = seg_mesh_hit(inv.transform_point3(p0), inv.transform_point3(p1), &class.sections[k]).map(|(_, n)| (stf.rotation * n).normalize());
             // A mine bounces off any ship allied with the mine's side (its own included).
@@ -631,6 +632,12 @@ pub(super) fn shells(
             }
             crate::queue_removal(&mut commands, e);
         } else if s.age > s.lifetime {
+            // A torpedo that runs out of time goes off where it is: its impact effect and sound, no damage (docs/re/gunnery.md
+            // "Shell lifetime"). Its sound pools are the same for every material; "Wood" is the damage table's default.
+            if s.torpedo {
+                sfx.write_batch(bd.impact_sound("Wood", p0, &mut rng));
+                hit_fx(&mut commands, &fxl, bd, p0, s.vel, None, Surface::default());
+            }
             crate::queue_removal(&mut commands, e);
         } else {
             tf.translation = p1;
@@ -646,6 +653,39 @@ pub(super) fn shells(
         if let Some(&hp) = threat_hp.get(&e) {
             s.hp = hp;
         }
+    }
+}
+
+/// The net a hit drapes over the ship: the original's `EnergyNetOnSail` effect, one per hit, riding on the hull, its strands strung
+/// between random vertices of the nearest cloth section's own mesh (the effect's ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES).
+pub(super) const NET_ON_SAIL: &str = "EnergyNetOnSail";
+
+fn is_cloth(s: &crate::data::Section) -> bool {
+    material_key(&s.material) == "Cloth"
+}
+
+/// Vertices of the single cloth section whose box centre is nearest the hit, including a sail that is already
+/// destroyed. A hull hit also uses the nearest cloth section. Empty when the ship has no cloth section.
+fn net_sail_vertices(class: &crate::data::Class, tf: &Transform, local: Vec3) -> Vec<Vec3> {
+    let at = tf.transform_point(local);
+    let Some(i) = crate::collision::nearest_section_matching(class, tf, at, |i| is_cloth(&class.sections[i])) else {
+        return vec![];
+    };
+    class.sections[i].tris.iter().flatten().copied().collect()
+}
+
+fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform, local: Vec3) {
+    let vertices = net_sail_vertices(class, stf, local);
+
+    if vertices.is_empty() {
+        return;
+    }
+    if let Some(net) = fx::spawn(commands, fxl, NET_ON_SAIL, Some(ship), Transform::IDENTITY, *stf, true) {
+        commands.entity(net).queue(move |mut w: EntityWorldMut| {
+            if let Some(mut f) = w.get_mut::<fx::Fx>() {
+                f.vertices = vertices;
+            }
+        });
     }
 }
 
@@ -698,6 +738,8 @@ pub(super) fn hit_ship(
                 w.insert(status::Netted(vec![(duration, dissipated)]));
             }
         });
+        let local = stf.to_matrix().inverse().transform_point3(at);
+        net_on_sails(commands, fxl, class, se, stf, local);
     }
     if s.torpedo {
         info!("Torpedo hit {} ({}){}", class.name, sec.label, if invuln >= 1.0 { " [training: invulnerable]" } else { "" });
@@ -737,5 +779,65 @@ pub(super) fn hit_ship(
             sfx.write(damage_sfx(p, at, rng));
         }
         info!("{} of {} destroyed", sec.label, class.name);
+    }
+}
+
+#[cfg(test)]
+mod net_sail_tests {
+    use super::net_sail_vertices;
+    use crate::data::{Class, Section};
+    use bevy::prelude::{Transform, Vec3};
+
+    fn tri(at: Vec3) -> [Vec3; 3] {
+        [at, at + Vec3::X, at + Vec3::Z]
+    }
+
+    fn cloth(label: &str, at: Vec3) -> Section {
+        Section { label: label.into(), material: "Sail Cloth".into(), min: at - Vec3::ONE, max: at + Vec3::ONE, tris: vec![tri(at)], ..Default::default() }
+    }
+
+    fn hull(at: Vec3) -> Section {
+        Section { label: "Bow_wood".into(), material: "Hull Wood".into(), min: at - Vec3::ONE, max: at + Vec3::ONE, tris: vec![tri(at)], ..Default::default() }
+    }
+
+    fn class(sections: Vec<Section>) -> Class {
+        let mut c = crate::fixed_tests::synthetic_class();
+        c.sections = sections;
+        c
+    }
+
+    fn verts(class: &Class, local: Vec3) -> Vec<Vec3> {
+        net_sail_vertices(class, &Transform::IDENTITY, local)
+    }
+
+    #[test]
+    fn a_hit_uses_only_the_nearest_cloth_section() {
+        let class = class(vec![
+            hull(Vec3::ZERO),
+            cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)),
+            cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0)),
+            cloth("Mast_2_top", Vec3::new(0.0, 4.0, 10.0)),
+        ]);
+        let v = verts(&class, Vec3::new(0.0, 0.0, 10.0));
+        assert_eq!(v.len(), 3, "only the nearest section, not the rest of the mast");
+        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5 && p.y.abs() < 1.5), "{v:?}");
+        let hull_hit = verts(&class, Vec3::new(0.0, 0.0, 8.0));
+        assert_eq!(hull_hit.len(), 3);
+        assert!(hull_hit.iter().all(|p| (p.z - 10.0).abs() < 1.5 && p.y.abs() < 1.5), "{hull_hit:?}");
+    }
+
+    #[test]
+    fn a_destroyed_sail_still_takes_the_net() {
+        let class = class(vec![hull(Vec3::ZERO), cloth("mast_1_cloth", Vec3::new(0.0, 0.0, -10.0)), cloth("mast_2_cloth", Vec3::new(0.0, 0.0, 10.0))]);
+        // The helper no longer reads hit points: a destroyed sail is still the nearest cloth section.
+        let v = verts(&class, Vec3::new(0.0, 0.0, 10.0));
+        assert_eq!(v.len(), 3, "the destroyed sail still takes the net");
+        assert!(v.iter().all(|p| (p.z - 10.0).abs() < 1.5), "{v:?}");
+    }
+
+    #[test]
+    fn no_net_is_drawn_when_the_ship_has_no_cloth() {
+        let class = class(vec![hull(Vec3::ZERO)]);
+        assert!(verts(&class, Vec3::ZERO).is_empty());
     }
 }

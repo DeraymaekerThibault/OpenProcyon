@@ -28,6 +28,15 @@ pub(super) fn end_line_id(outcome: Outcome, message: Option<&str>) -> Option<Str
     (outcome != Outcome::Playing).then(|| message.map_or_else(|| format!("IDGS_TPINGAMEMESSAGE_GAME_{}", if outcome == Outcome::Victory { "WON" } else { "LOST" }), str::to_string))
 }
 
+/// A battle starts undecided: no outcome, no end message and no end line. The end line and message of the last battle stay in their
+/// resources until something replaces them, and a map with end rules writes them only once it is decided, so without this the last
+/// battle's "Game Won!  Exiting..." showed over the next one.
+pub fn start_undecided(commands: &mut Commands) {
+    commands.insert_resource(Outcome::Playing);
+    commands.insert_resource(EndMessage::default());
+    commands.insert_resource(EndLine::default());
+}
+
 /// How often the original tests the battle's end rules: a pass runs once the game clock is more than this many seconds past the last pass.
 pub const RULE_PASS_SECS: f32 = 1.0;
 

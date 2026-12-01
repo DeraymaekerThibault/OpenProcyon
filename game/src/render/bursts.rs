@@ -8,6 +8,7 @@
 //! CPU only places camera-facing quads each frame: every glowing kind in one additive mesh (`shaders/burst.wesl`), the
 //! smoke in one blended mesh sorted far to near (`shaders/smoke.wesl`). See `quad` for the vertex contract.
 
+use bevy::math::ops;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::post_process::effect_stack::ChromaticAberration;
@@ -284,7 +285,7 @@ pub struct Particle {
 impl Particle {
     /// Offset from the launch point after `t` seconds, and the velocity then.
     pub fn motion(&self, t: f32) -> (Vec3, Vec3) {
-        let (travel, slow) = if self.drag > 1e-4 { ((1.0 - (-self.drag * t).exp()) / self.drag, (-self.drag * t).exp()) } else { (t, 1.0) };
+        let (travel, slow) = if self.drag > 1e-4 { ((1.0 - ops::exp(-self.drag * t)) / self.drag, ops::exp(-self.drag * t)) } else { (t, 1.0) };
         (self.vel * travel + Vec3::Y * self.rise * t, self.vel * slow + Vec3::Y * self.rise)
     }
 }
@@ -306,11 +307,11 @@ impl Particles {
 
     /// A direction within `spread` of `forward`.
     fn direction(&mut self, forward: Vec3, spread: f32) -> Vec3 {
-        let cos = 1.0 - (1.0 - spread.min(std::f32::consts::PI).cos()) * self.next();
+        let cos = 1.0 - (1.0 - ops::cos(spread.min(std::f32::consts::PI))) * self.next();
         let sin = (1.0 - cos * cos).max(0.0).sqrt();
         let a = self.next() * std::f32::consts::TAU;
         let (x, y) = forward.any_orthonormal_pair();
-        forward * cos + (x * a.cos() + y * a.sin()) * sin
+        forward * cos + (x * ops::cos(a) + y * ops::sin(a)) * sin
     }
 
     /// Throws one part at `at` (world, or ship-local when `host`), facing `forward`.
@@ -531,7 +532,7 @@ fn place(b: &mut QuadBatch, p: &Particle, at: Vec3, t: f32, cam: &GlobalTransfor
     let (right, up, back) = (cam.right().as_vec3(), cam.up().as_vec3(), cam.back().as_vec3());
     let grow = match p.kind {
         Kind::Flash => FLASH_GROW_FROM + FLASH_GROW_BY * age,
-        Kind::Fireball => FIREBALL_GROW_FROM + FIREBALL_GROW_BY * (1.0 - (-FIREBALL_GROW_RATE * age).exp()),
+        Kind::Fireball => FIREBALL_GROW_FROM + FIREBALL_GROW_BY * (1.0 - ops::exp(-FIREBALL_GROW_RATE * age)),
         Kind::Smoke => SMOKE_GROW_FROM + SMOKE_GROW_BY * age.sqrt(),
         Kind::Scorch => 1.0 - SCORCH_SHRINK * age,
         _ => 1.0,
@@ -546,7 +547,7 @@ fn place(b: &mut QuadBatch, p: &Particle, at: Vec3, t: f32, cam: &GlobalTransfor
         }
         Kind::Splinter | Kind::Fiber => {
             let seed = p.seed as f32;
-            let (sn, cs) = (seed * 2.4 + t * (5.0 + seed % 7.0)).sin_cos();
+            let (sn, cs) = ops::sin_cos(seed * 2.4 + t * (5.0 + seed % 7.0));
             let along = right * cs + up * sn;
             let side = up * cs - right * sn;
             let width = if p.kind == Kind::Splinter { SPLINTER_WIDTH } else { FIBER_WIDTH };
@@ -672,7 +673,8 @@ fn shake(mut commands: Commands, time: Res<Time>, parts: Res<Particles>, mut cam
         return;
     }
     let t = time.elapsed_secs();
-    let j = Vec3::new((t * SHAKE_RATES[0]).sin() + (t * SHAKE_RATES[1]).sin() * 0.5, (t * SHAKE_RATES[2]).sin(), (t * SHAKE_RATES[3]).sin()) * parts.shake * SHAKE_AMPLITUDE;
+    let j =
+        Vec3::new(ops::sin(t * SHAKE_RATES[0]) + ops::sin(t * SHAKE_RATES[1]) * 0.5, ops::sin(t * SHAKE_RATES[2]), ops::sin(t * SHAKE_RATES[3])) * parts.shake * SHAKE_AMPLITUDE;
     for mut tf in &mut cams {
         tf.translation += j;
     }

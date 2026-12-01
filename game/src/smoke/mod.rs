@@ -57,7 +57,7 @@ scripts! {
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
@@ -68,7 +68,7 @@ pub fn plugin(app: &mut App) {
     trace::plugin(app);
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
-        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders));
+        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen));
 }
 
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
@@ -314,6 +314,15 @@ fn stormflash(
     let t = Transform::from_translation(at);
     crate::fx::spawn(&mut commands, &fxl, "Lightning", None, t, t, true);
     flashes.write(crate::nebula::StormFlash { at, from: at + Vec3::new(-150.0, 120.0, -60.0), to: at + Vec3::new(150.0, -60.0, 70.0), hit: true });
+}
+
+/// `--script waiting-screen`: a single-player battle shows Waiting For Players with example rows (one machine still loading), for
+/// a screenshot of the view; a real wait lasts only while the slowest machine loads.
+fn waiting_screen(cfg: Res<Config>, mut commands: Commands, shown: Option<Res<crate::commands::net::WaitingForPlayers>>) {
+    if cfg.script.as_deref() == Some("waiting-screen") && shown.is_none() {
+        let rows = [("Ann", true), ("Bob", false), ("Cyd", true)].map(|(n, l)| (n.to_string(), l)).to_vec();
+        commands.insert_resource(crate::commands::net::WaitingForPlayers(rows));
+    }
 }
 
 /// `--script allstop`: the player's ship is held at All Stop from frame `--shot-frame / 2` on (open sails before, then the crew

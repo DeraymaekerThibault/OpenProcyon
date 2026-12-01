@@ -1,4 +1,5 @@
 //! Retail WOT boxes for ships/asteroids, mesh triangles for static objects (docs/re/collision.md).
+use bevy::math::ops;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -32,6 +33,44 @@ fn layer(l: &serde_json::Value, name: &str) -> Layer {
 }
 #[derive(Resource)]
 pub struct Shapes(HashMap<String, Shape>);
+impl Shapes {
+    /// The digest of every value of every shape, in name order: `data/collision.json` as loaded, for a network match's data agreement
+    /// (`commands::net::digest`). Quicker than reading the file again (it is the largest table).
+    pub(crate) fn digest(&self) -> u64 {
+        use crate::commands::desync::Fnv;
+        fn f(h: &mut Fnv, xs: impl IntoIterator<Item = f32>) {
+            xs.into_iter().for_each(|x| h.word(u64::from(x.to_bits())));
+        }
+        fn n(h: &mut Fnv, xs: impl IntoIterator<Item = usize>) {
+            xs.into_iter().for_each(|x| h.word(x as u64));
+        }
+        let mut h = Fnv::new();
+        let mut names: Vec<&String> = self.0.keys().collect();
+        names.sort();
+        n(&mut h, [names.len()]);
+        for name in names {
+            let Shape { layers, min, max, vertices, indices } = &self.0[name];
+            n(&mut h, [name.len()]);
+            h.bytes(name.as_bytes());
+            n(&mut h, [layers.len()]);
+            for Layer { offset, nodes } in layers {
+                f(&mut h, offset.to_array());
+                n(&mut h, [nodes.len()]);
+                for tree::BoxNode { b: tree::Box3 { centre, axes, half }, level, kids } in nodes {
+                    f(&mut h, [*centre, axes[0], axes[1], axes[2], *half].iter().flat_map(|v| v.to_array()));
+                    n(&mut h, [*level as usize, kids.len()]);
+                    n(&mut h, kids.iter().copied());
+                }
+            }
+            f(&mut h, min.iter().chain(max).copied());
+            n(&mut h, [vertices.len()]);
+            f(&mut h, vertices.iter().flatten().copied());
+            n(&mut h, [indices.len()]);
+            n(&mut h, indices.iter().flatten().copied());
+        }
+        h.0
+    }
+}
 impl FromWorld for Shapes {
     fn from_world(_: &mut World) -> Self {
         let path = crate::assets_dir().join("data/collision.json");
@@ -394,7 +433,7 @@ fn hull_push(a: &tree::Box3, b: &tree::Box3) -> Option<Vec3> {
 }
 
 fn forward(ship: &crate::Ship) -> Vec3 {
-    Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos())
+    Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading))
 }
 pub fn set_velocity(ship: &mut crate::Ship, drift: &mut Drift, velocity: Vec3) {
     let f = forward(ship);
@@ -420,8 +459,13 @@ fn ship_body(ship: &crate::Ship, tf: &Transform, drift: &Drift, class: &crate::d
 
 /// The index of `class`'s damage section (placed by `tf`) whose box centre is nearest `at`.
 pub fn nearest_section(class: &crate::data::Class, tf: &Transform, at: Vec3) -> Option<usize> {
+    nearest_section_matching(class, tf, at, |_| true)
+}
+
+/// Like [`nearest_section`], considering only sections for which `ok` is true.
+pub fn nearest_section_matching(class: &crate::data::Class, tf: &Transform, at: Vec3, ok: impl Fn(usize) -> bool) -> Option<usize> {
     let d = |k: &usize| tf.transform_point((class.sections[*k].min + class.sections[*k].max) * 0.5).distance_squared(at);
-    (0..class.sections.len()).min_by(|a, b| d(a).total_cmp(&d(b)))
+    (0..class.sections.len()).filter(|k| ok(*k)).min_by(|a, b| d(a).total_cmp(&d(b)))
 }
 
 /// Contact damage `damage` to ship `a` from ship or rock `b` at `at` (docs/re/collision.md):
@@ -450,7 +494,7 @@ pub fn sail(
     lib: Res<crate::Library>,
     obstacles: Query<(Entity, &Obstacle, Option<&Visibility>), (Without<crate::Ship>, Without<crate::combat::Asteroid>)>,
     mut rocks: Query<(Entity, &mut crate::combat::Asteroid, &mut Transform, &mut Obstacle, &mut Drift, Option<&Visibility>), Without<crate::Ship>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    (mission, tows): (Option<Res<crate::campaign::Mission>>, Option<Res<crate::docking::Tows>>),
     mut cables: Local<HashMap<(Entity, Entity), f32>>,
     human: Query<(), With<crate::commands::Commander>>,
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,
@@ -518,7 +562,7 @@ pub fn sail(
             sfx.write(crate::audio::Sfx { name: format!("Ship_Collision_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 700.0 });
         }
     };
-    let tows = mission.as_ref().map_or(&[][..], |m| m.script.tows());
+    let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
     cables.retain(|link, _| tows.contains(link));
     for &(tower, towee) in tows {
         if cables.contains_key(&(tower, towee)) {
@@ -561,7 +605,7 @@ pub fn sail(
             let Ok((_, s, tf, h, ..)) = ships.get(oe) else { continue };
             if !h.destroyed && !ghost(oe) {
                 let class = &lib.classes[s.class];
-                let shape = Shape::Ship { bounds: class.collision_bounds, heading: s.heading, velocity: Vec3::new(-s.heading.sin(), 0.0, -s.heading.cos()) * s.speed };
+                let shape = Shape::Ship { bounds: class.collision_bounds, heading: s.heading, velocity: Vec3::new(-ops::sin(s.heading), 0.0, -ops::cos(s.heading)) * s.speed };
                 others.push(Other { key: Key::Entity(oe), centre: tf.translation, radius: class.radius, priority: priority(oe, s), lifeboat: boats.contains(oe), shape });
             }
         }
@@ -594,7 +638,7 @@ pub fn sail(
                     lifeboat: boats.contains(e),
                     moved: moved.get(&e).map_or(0.0, |m| m.length_squared()),
                 };
-                let ahead = |h: f32| tf.translation + Vec3::new(-h.sin(), 0.0, -h.cos()) * (s.speed.abs() * 2.0 * avoid::LOOK + class.radius + 1.0);
+                let ahead = |h: f32| tf.translation + Vec3::new(-ops::sin(h), 0.0, -ops::cos(h)) * (s.speed.abs() * 2.0 * avoid::LOOK + class.radius + 1.0);
                 let dest = s.waypoints.first().copied().or(s.goal.map(ahead));
                 match dest {
                     Some(dest) => a.think(&me, dest, &others, Key::Entity(e)),
@@ -671,7 +715,7 @@ pub fn sail(
             drift.0 += c.force(tf.translation) / class.phys.mass * substep;
         }
         // PROVISIONAL lateral damping; the original has lateral drag but its full mapping is not recovered.
-        drift.0 *= (-2.0 * substep).exp();
+        drift.0 *= ops::exp(-2.0 * substep);
         tf.translation += drift.0 * substep;
         // The ship's own move is its last position change unless a push below writes after it (the wedged test, avoid.rs).
         moved.insert(e, tf.translation - before);

@@ -1,5 +1,6 @@
 //! The boarding fight: boarders, messages, casualties per tick and capture.
 use super::*;
+use bevy::math::ops;
 
 /// What the menu and the AI need to know about boarding; the original's boarding tests in one place.
 #[derive(SystemParam)]
@@ -54,6 +55,10 @@ impl Boarders<'_, '_> {
     }
     pub fn grappled(&self, a: Entity, b: Entity) -> bool {
         self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
+    }
+    /// `e` is held in a link with another ship: a grapple whose hook has bitten, or a boarding fight, either end (the menu greys Tow).
+    pub fn held(&self, e: Entity) -> bool {
+        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
     }
     pub fn boarding(&self, boarder: Entity, target: Entity) -> bool {
         self.fighters.iter().any(|(e, f)| e == boarder && f.target == target)
@@ -185,7 +190,7 @@ pub(super) fn set_flags(mut msgs: MessageReader<BoardMsg>, mut flags: Query<&mut
 
 /// A chance per tick (0.033 s) turned into one for a frame of `dt` seconds.
 pub(super) fn per_tick(chance: f32, dt: f32) -> f32 {
-    1.0 - (1.0 - chance).powf(dt / crate::TICK_SECS)
+    1.0 - ops::powf(1.0 - chance, dt / crate::TICK_SECS)
 }
 
 /// Runs the casualties of every fight and ends those whose conditions lapsed.
@@ -288,7 +293,7 @@ pub(super) fn settled(
     mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable, Option<&mut crate::combat::BaseFlag>)>,
     (members, spawn_order, players): (Query<&crate::ship::FleetMember>, Query<&crate::scenario::SpawnIndex>, Option<Res<crate::commands::Players>>),
     grapples: Query<(Entity, &Grapple)>,
-    mut mission: Option<ResMut<Mission>>,
+    mut tows: Option<ResMut<crate::docking::Tows>>,
 ) {
     for s in msgs.read() {
         let Ok([(bship, bms, _, bflag, _), (tship, tms, tbase, mut tflag, tbanner)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
@@ -341,8 +346,8 @@ pub(super) fn settled(
                     commands.entity(h).despawn();
                 }
                 // The captor's tow links go with the grapple.
-                if let Some(m) = mission.as_mut() {
-                    m.script.drop_tows_of(s.boarder);
+                if let Some(t) = tows.as_mut() {
+                    t.drop_of(s.boarder);
                 }
                 if ours {
                     sfx.write(Sfx::ui("HUD_Options_Dock"));

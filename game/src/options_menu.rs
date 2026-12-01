@@ -122,6 +122,11 @@ fn restore_pointer(mut pointer: Single<&mut CursorOptions, With<PrimaryWindow>>,
     }
 }
 
+/// The Tow item's enabled test: a towable ship, while the tower is not held in a grapple or boarding link. No weapon is needed and
+/// any battle allows it (#774; read from the original's menu, not yet checked in a running game: PROVISIONAL).
+fn tow_allowed(towable: bool, ship: bool, held: bool) -> bool {
+    towable && ship && !held
+}
 /// (action, hud sprite, enabled) per slot, in the original's slot order. `can_dock`: the dock test passed.
 fn items(kind: Kind, can_dock: bool, tow: Tow, hooks: Hooks) -> Vec<(Act, &'static str, bool)> {
     use Act::*;
@@ -199,6 +204,13 @@ struct MenuScene<'w, 's> {
     ships: Query<'w, 's, (Entity, &'static Transform, &'static Ship, &'static Health)>,
     flags: Query<'w, 's, (Has<crate::ship::HoldPosition>, Option<&'static crate::cloak::Cloak>)>,
     scenery: Query<'w, 's, ScenerySpot, (Without<Ship>, Or<(With<crate::combat::Asteroid>, With<crate::environment::SpaceAnimal>, With<crate::collision::Obstacle>)>)>,
+    /// Uninhabited islands: a hull, no guns, no docks, not a rock.
+    islands: Query<
+        'w,
+        's,
+        (),
+        (With<crate::collision::Obstacle>, Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>),
+    >,
 }
 
 /// Scenery a right click can open the menu on: an asteroid, a space animal or an island (its collision hull).
@@ -358,7 +370,9 @@ fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target:
         Hooks { board: (on, on || b.can_board(actor, target)), grapple: (grappling, grappling || b.can_grapple(actor)), ..default() }
     };
     (hooks.hold, hooks.cloak) = (held, cloak);
-    hooks.focus_unavailable = target != actor && !scene.sensors.in_sight(actor, target, mission);
+    // An uninhabited island can be focused whenever the player sees it (scenery has its own view policy, docs/re/visibility.md §1).
+    // PROVISIONAL: from play; the original's island focus rule is not decoded.
+    hooks.focus_unavailable = target != actor && !scene.islands.contains(target) && !scene.sensors.in_sight(actor, target, mission);
     hooks
 }
 
@@ -473,8 +487,13 @@ fn menu(
     let (camera, gt) = *cam;
     let Some(ray) = crate::view::cursor_ray(camera, gt, cursor) else { return };
     let Some((target, kind, can_dock)) = pick_target(&scene, &docks, ray, actor, player.1.class, player.2, bar_target) else { return };
-    // The player's ship already towing this one gets Stop; any other ship gets Start, enabled for ships when a tow can be made.
-    let tow = if docks.towee_of(player.0) == Some(target) { Tow::Stop } else { Tow::Start(docks.can_tow() && docks.towable(target) && scene.ships.get(target).is_ok()) };
+    // The selected ship already towing this one gets Stop; any other ship gets Start, enabled for a towable ship while the selected
+    // ship is not held in a grapple or boarding link (#774).
+    let tow = if docks.towee_of(actor) == Some(target) {
+        Tow::Stop
+    } else {
+        Tow::Start(tow_allowed(docks.towable(target), scene.ships.get(target).is_ok(), boarding.boarders.held(actor)))
+    };
     let hooks = slot_hooks(&scene, &boarding, actor, target, player.1.class);
     let (root, rects) = spawn_menu(&mut commands, &hud, &window, cursor, kind, can_dock, tow, hooks);
     *open_menu = Some(Open { actor, target, root, items: rects });
@@ -611,6 +630,7 @@ fn context_cursor(
     fleets: Res<crate::ship::Fleets>,
     docks: Dockees,
     mut hover: ResMut<HoverCursor>,
+    islands: Query<(Entity, &crate::collision::Obstacle), (Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>)>,
     (armed, guns, mut lob): (Res<crate::combat::ArmedBank>, Query<&crate::combat::GunStates>, ResMut<crate::combat::LobAim>),
 ) {
     let mut aim = None;
@@ -662,6 +682,9 @@ fn context_cursor(
             } else {
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
             }
+        } else if islands.iter().any(|(e, hull)| sensors.player_sees(e, mission.as_deref()) && hull.ray_hit(ray).is_some()) {
+            // An uninhabited island: the same cursor as a friendly ship of another fleet (owner's recollection of the original).
+            "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
         } else {
             return None;
         };
@@ -726,6 +749,14 @@ mod tests {
         assert_eq!(enabled(&linked, Act::TowStop), Some(true));
         assert_eq!(enabled(&linked, Act::Dock), Some(true));
         assert_eq!(enabled(&items(Kind::Friendly, false, Tow::Start(false), Hooks::default()), Act::TowStart), Some(false), "not towable: greyed");
+    }
+
+    #[test]
+    fn tow_needs_a_towable_ship_and_a_tower_held_in_no_link() {
+        assert!(tow_allowed(true, true, false));
+        assert!(!tow_allowed(true, true, true), "grappled or boarding: greyed");
+        assert!(!tow_allowed(false, true, false), "Set Towable off: greyed");
+        assert!(!tow_allowed(true, false, false), "a base is never towed");
     }
 
     /// A right click on an island or a space animal finds it by its hull or its sphere; one the player does not see is passed over.

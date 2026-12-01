@@ -49,6 +49,8 @@ pub mod profiles;
 pub mod render;
 pub mod retail_tex;
 pub mod rules;
+pub mod sail_fade;
+pub mod sail_sides;
 pub mod scenario;
 pub mod setup;
 pub mod ship;
@@ -234,6 +236,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             starmap::plugin,
         ))
         .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
+        .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)
         .add_plugins(|app: &mut App| {
@@ -260,6 +263,16 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("display") => menu::Screen::Display,
             Some("tutorial") => menu::Screen::Tutorial,
             Some("missions") => menu::Screen::Missions,
+            Some("games") => menu::Screen::GameList,
+            Some("create-network") => menu::Screen::CreateNetwork,
+            // A network lobby's host (`commands::net::lobby`): Create Network Game picks the map, unless --map did.
+            _ if arg("--host").is_some() => {
+                if arg("--map").is_some() {
+                    menu::Screen::Lobby
+                } else {
+                    menu::Screen::CreateNetwork
+                }
+            }
             _ if args.iter().any(|a| a == "--menu") || (shot.is_none() && arg("--map").is_none() && arg("--mission").is_none()) => menu::Screen::Main,
             _ => menu::Screen::Battle,
         })

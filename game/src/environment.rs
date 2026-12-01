@@ -1,5 +1,6 @@
 //! Mission environment: retail nebula mesh/point sets and space-whale placements, paths and calls.
 //! PROVISIONAL: whale bind-pose swimming, nebula energy rates and sensor occlusion; retail skeletal/mesh-shifting animation is not decoded.
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -154,7 +155,7 @@ pub fn refresh_sensors(
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
         Option<&crate::cloak::Cloak>,
-        Has<crate::commands::Commander>,
+        Has<crate::PlayerShip>,
         Option<&ScanFactor>,
     )>,
     objects: Query<
@@ -450,7 +451,7 @@ impl SpaceAnimal {
         self.velocity = (tf.translation - before) / dt.max(0.0001);
         if self.velocity.length_squared() > 0.001 {
             let heading = crate::geom::heading_of(self.velocity);
-            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - (-2.0 * dt).exp());
+            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - ops::exp(-2.0 * dt));
         }
     }
 }

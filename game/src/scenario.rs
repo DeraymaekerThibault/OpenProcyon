@@ -9,7 +9,7 @@ mod spawn;
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 #[cfg(test)]
 use outcome::end_line_id;
-pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome};
+pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, scenery_transform, spawn_scenario, spawn_ship};
 #[cfg(test)]
@@ -115,6 +115,7 @@ pub fn reset_sim(world: &mut World) {
     // counts started over only on the first battle; a mission sets no lobby roster or end rules, so a skirmish's stayed; the
     // nebula module only replaces what the next map has (meteor plans and the in-nebula set were kept).
     world.insert_resource(crate::stats::GameStats::default());
+    world.insert_resource(crate::docking::Tows::default());
     world.remove_resource::<crate::alliance::Roster>();
     world.remove_resource::<crate::victory::Victory>();
     crate::nebula::reset(world);
@@ -328,7 +329,15 @@ pub fn restart(
     asteroids: Res<data::AsteroidDefs>,
     old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>,
     loading: Option<Res<crate::loading::Loading>>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
+    // Not in a match (#369 phase 3 F): a restart on one machine would leave the others in the old battle. The menu's request is dropped.
+    if players.is_some_and(|p| p.is_match()) {
+        if let Some(r) = request.as_mut() {
+            r.0 = false;
+        }
+        return;
+    }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
     let scripted = cfg.script.as_deref() == Some("restart") && cfg.frame == 400 && loading.is_none();
     // N after a won mission continues the campaign.

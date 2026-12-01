@@ -40,8 +40,11 @@ pub fn orders(
     let due = |t: f32| p.time >= t;
     // The step's clock and pause actions, once a frame; then the step's order for each live command ship.
     let at_time = [1.0, 4.0, 8.0, 0.0, 0.0, 14.0, 20.0, 26.0, 32.0, 36.0, 38.0, 44.0, 48.0, 52.0, 54.0, 58.0, 60.0, 64.0, 68.0, 70.0, 71.0, 76.0, 78.0];
+    // In a match the battle does not pause (#369 phase 3 F): the paused steps' orders go out on running frames and land on a tick.
+    let pausable = crate::gametime::pausable(players.as_deref());
     match p.step {
-        2 if due(at_time[2]) => vtime.pause(),
+        2 if due(at_time[2]) && pausable => vtime.pause(),
+        2 if due(at_time[2]) => {}
         3 => {
             p.paused_frames += 1;
             if p.paused_frames < 3 {
@@ -53,7 +56,9 @@ pub fn orders(
             if p.paused_frames < 6 {
                 return;
             }
-            vtime.unpause();
+            if pausable {
+                vtime.unpause();
+            }
         }
         n if n < at_time.len() && due(at_time[n]) => {}
         _ => return,

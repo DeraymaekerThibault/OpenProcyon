@@ -479,6 +479,7 @@ pub struct BulletDef {
     /// `is_torpedo_bullet(name)`, read once at load.
     pub torpedo: bool,
 }
+#[derive(Clone)]
 pub struct Mount {
     pub pos: Vec3,
     pub rot: Quat, // mount orientation in the ship frame (yaw, plus roll for inverted mounts)
@@ -487,7 +488,7 @@ pub struct Mount {
     pub bank: usize,           // weapon-panel slot (WOT `BankNN`; indexes WeaponBar_SlotOffset_From_TopLeft_NN)
     pub parent: Option<usize>, // damage section that carries this gun; destroyed section => gun disabled
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Section {
     pub label: String,
     pub layer: String, // section mesh node, e.g. NavyCutterShip_Layer1
@@ -533,6 +534,7 @@ pub struct Physics {
     pub rot_friction: f32,
     pub max_ang_acc: f32,
 }
+#[derive(Clone)]
 pub struct Class {
     pub name: String,
     pub race: String,   // "Navy", "Pirate", ...
@@ -583,6 +585,9 @@ pub struct Class {
     pub is_lifeboat: bool,
     /// Collision bounding sphere (Bevy-frame centre, radius): the lifeboat pickup contact test.
     pub sphere: (Vec3, f32),
+    /// Retail's "Distance to Start Sphere Picking": the camera distance from the sphere's centre at which the ship's own sails are
+    /// solid (`sail_fade`). 0 when the data has none.
+    pub pick_distance: f32,
     pub tow_points: [Vec3; 2], // TowerPoint (stern), ToweePoint (bow)
     pub homing_point: Vec3,
     /// Crew per post in boarding order (Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts) and the
@@ -726,6 +731,16 @@ impl Library {
 
     /// `load` that returns the first error (it names the file, the mod that provided it and the field) instead of panicking.
     pub fn try_load(root: &std::path::Path) -> Result<Library, String> {
+        let lib = Self::read(root)?;
+        for c in &lib.classes {
+            crate::boarding::register(&c.name, c.crew, &c.boarding_points);
+        }
+        Ok(lib)
+    }
+
+    /// `try_load` without telling the boarding tables about its ships: for a library that is only looked at, not played (the Mods
+    /// screen's gameplay check of a mod that is not on).
+    pub fn read(root: &std::path::Path) -> Result<Library, String> {
         let ids = ship_ids(root);
         if ids.is_empty() {
             return Err(format!("no ships in {}/ships; run tools/build_assets.sh", root.display()));
@@ -733,9 +748,6 @@ impl Library {
         let (guns, bullets) = weapons::try_load_weapons(root)?;
         let classes = ids.iter().map(|n| try_load_class(root, n, &guns)).collect::<Result<Vec<Class>, String>>()?;
         weapons::check_weapon_refs(classes.iter().flat_map(|c| c.mounts.iter().map(|m| (c.name.as_str(), m.gun.as_str()))), &guns, &bullets)?;
-        for c in &classes {
-            crate::boarding::register(&c.name, c.crew, &c.boarding_points);
-        }
         let names = ids.iter().filter_map(|n| Some((n.clone(), try_load_at(&root.join(format!("ships/{n}/names.json")))?))).collect();
         Ok(Library { classes, guns, bullets, names, clips: crate::clips::load(root) })
     }

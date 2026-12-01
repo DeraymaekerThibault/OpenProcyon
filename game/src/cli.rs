@@ -20,10 +20,14 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 28] = [
+pub const FLAGS: [Flag; 32] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
+    flag("--lockstep", true, false, false),
+    flag("--host", true, false, false),
+    flag("--join", true, false, false),
+    flag("--find-games", false, true, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
     flag("--shot-frame", true, false, false),
@@ -58,7 +62,7 @@ pub fn flag_named(arg: &str) -> Option<&'static Flag> {
 
 /// The environment variables the game reads, with what they do (a test checks each is still read somewhere in the sources).
 /// Reads stay where they are used; this is the one list.
-pub const ENV_VARS: [(&str, &str); 15] = [
+pub const ENV_VARS: [(&str, &str); 16] = [
     ("PROCYON_ASSETS", "folder of the imported assets (default: the checkout's assets/, else the per-user folder)"),
     ("PROCYON_OVERLAY", "where this launch builds its overlay of assets, content and mods"),
     ("PROCYON_FIXED_STEP", "1 or 0: one 33 ms tick per frame (also --fixed-step); 0 switches it off even for --shot"),
@@ -69,6 +73,7 @@ pub const ENV_VARS: [(&str, &str); 15] = [
     ("PROCYON_CONSOLE", "open the developer console in a release build (also --console)"),
     ("PROCYON_RULE_TRACE", "1: log why rules have not fired (also --rule-trace)"),
     ("PROCYON_TRACE", "<file.csv>: log every ship and shell once per simulation step"),
+    ("PROCYON_SYNC_DUMP", "<file.csv>: every value the desync hash covers, bit for bit, at each hash tick (diff two machines)"),
     ("PROCYON_REPORT", "<game seconds>: watch a skirmish and log one summary line when a side is gone or the time is up"),
     ("PROCYON_END_SHOT", "<png>: a screenshot 3 s after the mission ends, then quit"),
     ("PROCYON_NIS_SHOT", "<png>: a screenshot 4 s into a cutscene, then quit"),
@@ -76,9 +81,10 @@ pub const ENV_VARS: [(&str, &str); 15] = [
     ("PROCYON_AUTOKILL", "autopilot: sink the pirate once the player is close"),
 ];
 
+static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
 /// The process's arguments, read once. The readers of single flags below use it instead of scanning `std::env::args()` each.
 pub fn args() -> &'static [String] {
-    static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     ARGS.get_or_init(|| std::env::args().collect())
 }
 /// The argument after the first `flag`, if any (the lookup `--seed N`, `--look x,y`, `--lobby spec` use).
@@ -104,7 +110,7 @@ Usage: openprocyon [FLAGS]
 Play:
   --map <id>                  start a skirmish battle on the map <id>
   --mission <n>               start campaign mission <n>
-  --menu <name>               open the front end at the screen <name> (skirmish, ...)
+  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
@@ -130,7 +136,15 @@ Developer and smoke-test flags (docs/development.md):
   --speed <x>                 game speed multiplier (default 1)
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
-  --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
+  --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log;
+                              with --join, take row n of the host's lobby, Auto Assign it if empty, and be ready
+  --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
+  --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Network Game);
+                              with --lobby, the lobby filled in from it, launching once every human row is held and ready
+  --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --find-games                list the network games on the local network (and this machine) with whether this machine can
+                              join each, then quit
+  --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
   --autolaunch                with --menu lobby: fill the human fleet and launch
@@ -308,7 +322,7 @@ mod tests {
             assert!(HELP.contains(f.name) || INTERNAL.contains(&f.name), "{} is in the table but neither in --help nor internal", f.name);
         }
         let scripted: Vec<&str> = FLAGS.iter().filter(|f| f.scripted).map(|f| f.name).collect();
-        assert_eq!(scripted, ["--script", "--shot", "--menu", "--map", "--mission"]);
+        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission"]);
         assert_eq!(flag_named("--seed").map(|f| (f.value, f.recorded)), Some((true, true)));
         assert!(flag_named("nonsense").is_none());
     }

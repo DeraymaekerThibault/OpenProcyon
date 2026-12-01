@@ -11,6 +11,7 @@
 use crate::EngineOrder;
 use crate::Nearest;
 use bevy::ecs::system::{ParamSet, SystemParam};
+use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 use std::f32::consts::PI;
@@ -280,12 +281,49 @@ impl Docker {
         self.dockee == other && (matches!(self.phase, Phase::Docked | Phase::Clear | Phase::Away) || (self.phase == Phase::Approach && self.final_leg))
     }
 }
+/// The battle's tow links (tower, towee), in every battle: the menu's Tow, the rules' Tow Ship / Break Tow / Is Ship In Tow, the cable
+/// physics and the tow line read this one list. The rules borrow it while they run (`rules::Script::lend_tows`). Cleared at each battle
+/// start (`scenario::reset_sim`).
+#[derive(Resource, Default, Debug, Clone, PartialEq)]
+pub struct Tows(pub Vec<(Entity, Entity)>);
+impl Tows {
+    /// The ship `tower` is towing (the first link), if any.
+    pub fn towee_of(&self, tower: Entity) -> Option<Entity> {
+        self.0.iter().find(|t| t.0 == tower).map(|t| t.1)
+    }
+    /// Registers (`on`) or breaks the link `tower` -> `towee`; one link per pair.
+    pub fn set(&mut self, tower: Entity, towee: Entity, on: bool) {
+        self.0.retain(|t| *t != (tower, towee));
+        if on {
+            self.0.push((tower, towee));
+        }
+    }
+    /// Ends the tow joining two ships, whichever of them is the tower: a dock release removes any link between docker and dockee,
+    /// so docking at one's own tower (or tower docking at its towee) ends the tow.
+    pub fn break_between(&mut self, a: Entity, b: Entity) {
+        self.0.retain(|t| *t != (a, b) && *t != (b, a));
+    }
+    /// Breaks every link `tower` has (the menu's Tow stop).
+    pub fn break_tower(&mut self, tower: Entity) {
+        self.0.retain(|t| t.0 != tower);
+    }
+    /// Drops every tow link `ship` is in, as tower or towee (a won boarding fight).
+    pub fn drop_of(&mut self, ship: Entity) {
+        self.0.retain(|t| t.0 != ship && t.1 != ship);
+    }
+    /// Whether `ship` is in tow.
+    pub fn towed(&self, ship: Entity) -> bool {
+        self.0.iter().any(|t| t.1 == ship)
+    }
+}
+
 pub fn plugin(app: &mut App) {
     // Where the original runs each part: the player's orders only record an order (step 3); the link keeper holds a docked ship to its
     // dock (7.1); the dock's glide is part of the ship's movement (7.2); the routine's decisions and the AI's repair and tow decisions
     // run after collision (8); the repair heal is an upkeep armed by the dock decision.
     // Backspace's dock cancel is an order (`commands::Kind::CancelDock`).
     app.add_message::<DockMsg>()
+        .init_resource::<Tows>()
         .init_resource::<crate::commands::Outbox>()
         .add_systems(FixedUpdate, handle_messages.in_set(crate::battle::Step::Orders).in_set(crate::battle::BattleActive))
         .add_systems(FixedUpdate, docked_hold.in_set(crate::battle::Step::Links).in_set(crate::battle::BattleActive))
@@ -358,13 +396,12 @@ fn handle_messages(
     pos: Query<&Transform, With<Ship>>,
     mut dockables: Query<&mut Dockable>,
     dockers: Query<&Docker>,
-    mut mission: Option<ResMut<Mission>>,
+    mut tows: ResMut<Tows>,
 ) {
     for m in msgs.read() {
         match *m {
             DockMsg::TowStart { tower, towee } => {
-                // Tow links live in the rules, so only campaign missions (the ones with a `Mission`) can register one.
-                if tower == towee || mission.is_none() || !pos.contains(towee) {
+                if tower == towee || !pos.contains(towee) {
                     continue;
                 }
                 info!("tow: {tower} sails to tow {towee}");
@@ -372,9 +409,7 @@ fn handle_messages(
             }
             DockMsg::TowBreak { tower } => {
                 commands.entity(tower).remove::<Tower>();
-                if let Some(m) = mission.as_mut() {
-                    m.script.break_tows(tower);
-                }
+                tows.break_tower(tower);
             }
             DockMsg::Dock { docker, dockee } | DockMsg::Repair { docker, dockee } => {
                 let chosen = matches!(*m, DockMsg::Repair { .. });
@@ -429,14 +464,16 @@ fn handle_messages(
     }
 }
 
-/// Towers steer for their towee; inside `TOW_RANGE` (surface distance) the link is registered in the rules and the tower is free again.
+/// Towers steer for their towee; inside `TOW_RANGE` (surface distance) the link is registered and the tower is free again. A tow ends
+/// when either ship is destroyed or gone (mission 10: the Plunder sunk with the SS Spirit of the West in tow).
 fn tow_routine(
     mut commands: Commands,
     lib: Res<Library>,
-    mut mission: Option<ResMut<Mission>>,
+    mut tows: ResMut<Tows>,
     mut ships: ParamSet<(Query<(Entity, &Transform, &Ship, &Health)>, Query<(Entity, &Tower, &mut Ship)>)>,
 ) {
-    let Some(m) = mission.as_mut() else { return };
+    let live = ships.p0();
+    tows.0.retain(|t| [t.0, t.1].iter().all(|e| live.get(*e).is_ok_and(|s| !s.3.destroyed)));
     let snap: Vec<_> = ships
         .p0()
         .iter()
@@ -460,7 +497,7 @@ fn tow_routine(
         let Ok((_, _, mut sh)) = movers.get_mut(tower) else { continue };
         if tow_in_range(here, there, rh, rt) {
             info!("tow: {tower} tows {towee}");
-            m.script.set_tow(tower, towee, true);
+            tows.set(tower, towee, true);
             commands.entity(tower).remove::<Tower>();
             sh.halt();
         } else {
@@ -526,13 +563,13 @@ fn glide(ship: &mut Ship, tf: &mut Transform, to: Vec3, top: f32, turn_only: boo
         GLIDE_TURNING
     };
     (ship.waypoints, ship.goal, ship.order) = (vec![], None, EngineOrder::Stop);
-    tf.translation += Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos()) * ship.speed * dt;
+    tf.translation += Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed * dt;
     tf.rotation = Quat::from_rotation_y(ship.heading);
 }
 
 /// Where the move-away leg glides to: out along the dock axis (the way the bow already points), a fraction of both lengths.
 fn away_target(p: Vec3, fwd: Vec3, heading: f32, lengths: f32, y: f32) -> Vec3 {
-    let bow = Vec3::new(-heading.sin(), 0.0, -heading.cos());
+    let bow = Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading));
     let dir = if bow.dot(fwd) >= 0.0 { fwd } else { -fwd };
     (p + dir * AWAY_FRAC * lengths).with_y(y)
 }
@@ -611,13 +648,13 @@ struct Step<'a> {
 }
 
 /// `e` leaves its dock: the point is released and the rules' docked and tow links between the pair end.
-fn release_dock(mission: &mut Option<ResMut<Mission>>, e: Entity, dockable: &mut Dockable, docker: &Docker) {
+fn release_dock(mission: &mut Option<ResMut<Mission>>, tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
     dockable.release(e);
     if let Some(m) = mission.as_mut() {
         m.script.set_docked(e, docker.dockee, false);
-        // Retail: releasing (or cancelling) a dock removes any link between the pair, so docking at one's own tower ends the tow.
-        m.script.break_tow_between(e, docker.dockee);
     }
+    // Retail: releasing (or cancelling) a dock removes any link between the pair, so docking at one's own tower ends the tow.
+    tows.break_between(e, docker.dockee);
 }
 
 /// Waiting for a point: reserve the nearest free one, else compete for the nearest taken one or hold short of it. Returns the ship
@@ -791,6 +828,7 @@ fn routine(
     mut commands: Commands,
     mut sfx: MessageWriter<Sfx>,
     mut mission: Option<ResMut<Mission>>,
+    mut tows: ResMut<Tows>,
     mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
 ) {
@@ -804,7 +842,7 @@ fn routine(
             continue;
         };
         if health.destroyed || dockee_health.is_some_and(|h| h.destroyed) || (!dockable.open() && matches!(docker.phase, Phase::Wait | Phase::Approach)) {
-            release_dock(&mut mission, e, &mut dockable, &docker);
+            release_dock(&mut mission, &mut tows, e, &mut dockable, &docker);
             commands.entity(e).remove::<Docker>();
             continue;
         }
@@ -837,7 +875,7 @@ fn routine(
             }
             Phase::Docked => {
                 if docked_phase(&st, &mut docker, &mut ship) {
-                    release_dock(&mut mission, e, &mut dockable, &docker);
+                    release_dock(&mut mission, &mut tows, e, &mut dockable, &docker);
                     leave_dock(&st, &mut docker);
                 }
             }
@@ -977,6 +1015,7 @@ pub struct Dockees<'w, 's> {
     lib: Res<'w, Library>,
     sensors: Res<'w, crate::environment::Sensors>,
     mission: Option<Res<'w, Mission>>,
+    tows: Option<Res<'w, Tows>>,
     table: crate::alliance::Viewer<'w>,
 }
 /// A base hostile to the human in the alliance table.
@@ -1033,13 +1072,9 @@ impl<'w> Dockees<'w, '_> {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
     }
-    /// The ship `tower` is towing, if any (links are kept by the rules: campaign missions only).
+    /// The ship `tower` is towing, if any.
     pub fn towee_of(&self, tower: Entity) -> Option<Entity> {
-        self.mission.as_deref()?.script.towee_of(tower)
-    }
-    /// Whether tows can be made at all here (campaign missions only, see `DockMsg::TowStart`).
-    pub fn can_tow(&self) -> bool {
-        self.mission.is_some()
+        self.tows.as_deref()?.towee_of(tower)
     }
     pub fn towable(&self, e: Entity) -> bool {
         !self.untowable.contains(e)

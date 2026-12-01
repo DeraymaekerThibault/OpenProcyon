@@ -8,6 +8,7 @@ use crate::{
 };
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::mouse::AccumulatedMouseScroll;
+use bevy::math::ops;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -53,7 +54,7 @@ impl FreeCamera {
 
 /// Retail camera (`docs/re/camera.md`): height above the target point for a back distance `d`; the pitch follows from it.
 pub fn retail_height(d: f32) -> f32 {
-    0.065 * d.max(0.0).powf(1.4)
+    0.065 * ops::powf(d.max(0.0), 1.4)
 }
 /// Retail zoom limits for a focus of this bounding radius: 1.2 radii (at least 2) out to 300 more.
 pub fn retail_zoom_limits(radius: f32) -> (f32, f32) {
@@ -143,7 +144,8 @@ struct ClickScene<'a> {
 }
 
 /// Speed, course and order keys of the selected ship.
-fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: &mut Time<Virtual>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
+/// `vtime`: the clock the Pause key toggles, none where the player may not pause (a match, `gametime::pausable`).
+fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, vtime: Option<&mut Time<Virtual>>, armed: &mut combat::ArmedBank, orders: &mut Orders) {
     let b = &pointer.binds;
     let direct = c.direct;
     // Engine orders: +/- step through All Stop .. Emergency.
@@ -169,7 +171,9 @@ fn keyboard_orders(c: &Controlled, keys: &ButtonInput<KeyCode>, pointer: &mut Po
         orders.send(Kind::Target { ship: c.actor, target: None, spot: None });
     }
     // Not retail: the Pause key toggles the pause too, beside the HUD pause button.
-    if keys.just_pressed(KeyCode::Pause) {
+    if let Some(vtime) = vtime
+        && keys.just_pressed(KeyCode::Pause)
+    {
         toggle_pause(vtime);
     }
 }
@@ -206,48 +210,71 @@ fn nearest_ship(others: &[Clickable], lib: &Library, ray: Ray3d, keep: impl Fn(&
     others.iter().filter(|o| keep(o)).filter_map(|(e, tf, s, _, _)| combat::ray_hit(&lib.classes[s.class], tf, ray).map(|t| (*e, t))).min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
+/// The player's own ship under the ray, which a left click selects.
+fn own_ship_under(ray: Ray3d, scene: &ClickScene, fleets: &ship::Fleets) -> Option<Entity> {
+    nearest_ship(scene.others, scene.lib, ray, |(e, _, _, h, m)| fleets.roster().contains(e) && !*h && *m).map(|(e, _)| e)
+}
+
 /// A left click on one of the player's own ships selects it.
 fn select_own(ray: Ray3d, scene: &ClickScene, fleets: &mut ship::Fleets, orbit: &mut Orbit) -> bool {
-    let own = nearest_ship(scene.others, scene.lib, ray, |(e, _, _, h, m)| fleets.roster().contains(e) && !*h && *m);
-    let Some((e, _)) = own else { return false };
+    let Some(e) = own_ship_under(ray, scene, fleets) else { return false };
     fleets.select(e, orbit);
     true
 }
 
-/// A left click that is not a selection: dock, pick a target or give a move order.
-fn left_click(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &mut Pointer, docks: &docking::Dockees, orders: &mut Orders) {
-    let (actor, direct) = (c.actor, c.direct);
+/// What a left click that is not a selection would do.
+enum Click {
+    /// Dock at this ship or base (`true` when it can be docked with now; the cursor shows whether it can).
+    Dock(Entity, bool),
+    /// Pick this target; on the command ship, with the clicked spot on its hull (ship-local) so the guns aim there.
+    Target(Entity, Option<Vec3>),
+    /// Plot a course point or order the ship to this point on the water.
+    Move(Vec3),
+    Nothing,
+}
+
+/// The click's decision, also read every frame for the move cursor star (`MoveHover`), so the two cannot disagree.
+fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointer, docks: &docking::Dockees) -> Click {
     // Attack Only Mode (held key): a click only picks targets, never a dock or a destination.
     let attack_only = pointer.binds.pressed(scene.keys, Act::AttackOnly);
-    // An allied ship or base with dock points: left-click docks when it is dockable and in sight (the cursor shows whether it can).
-    if let Some((e, ok)) = docks.under(ray, actor).filter(|_| !attack_only) {
-        if ok {
-            // PROVISIONAL: unlike the menu's Dock, the click leaves a hold on (as before); not observed in the original.
-            orders.send(Kind::Dock { ship: actor, dockee: e, release: false });
-        }
-        return;
+    // An allied ship or base with dock points: left-click docks when it is dockable and in sight.
+    if let Some((e, ok)) = docks.under(ray, c.actor).filter(|_| !attack_only) {
+        return Click::Dock(e, ok);
     }
     let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| docks.viewer().aimable(s.side) && !*h && *m && scene.sensors.player_sees(*e, scene.mission));
     let object = object_hit(scene.objects.iter(), ray, scene.sensors, scene.mission, docks.viewer());
     let base = docks.hostile_base_hit(ray, scene.player_pos);
     let pick = [hit, object, base.map(|(e, t, _)| (e, t))].into_iter().flatten().min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((e, t)) = pick {
-        // On the command ship, remember the clicked spot on the hull (ship-local) so the guns aim there; a captain just attacks.
         let at = ray.origin + *ray.direction * t;
-        let spot = if direct {
+        let spot = if c.direct {
             scene.others.iter().find(|o| o.0 == e).map(|o| o.1.to_matrix().inverse().transform_point3(at)).or_else(|| base.filter(|b| b.0 == e).map(|b| b.2))
         } else {
             None
         };
-        orders.send(Kind::Target { ship: actor, target: Some(e), spot });
-        return;
+        return Click::Target(e, spot);
     }
     if attack_only {
-        return;
+        return Click::Nothing;
     }
-    let Some(point) = ray_on_sea(ray) else { return };
-    move_order(c, point, scene.keys, pointer, orders);
+    ray_on_sea(ray).map_or(Click::Nothing, Click::Move)
 }
+
+/// A left click that is not a selection: dock, pick a target or give a move order.
+fn left_click(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &mut Pointer, docks: &docking::Dockees, orders: &mut Orders) {
+    match click_intent(c, ray, scene, pointer, docks) {
+        // PROVISIONAL: unlike the menu's Dock, the click leaves a hold on (as before); not observed in the original.
+        Click::Dock(e, true) => orders.send(Kind::Dock { ship: c.actor, dockee: e, release: false }),
+        Click::Target(e, spot) => orders.send(Kind::Target { ship: c.actor, target: Some(e), spot }),
+        Click::Move(point) => move_order(c, point, scene.keys, pointer, orders),
+        Click::Dock(_, false) | Click::Nothing => {}
+    }
+}
+
+/// Where a left click would give the selected ship a move order (or plot a course point) this frame: the gold cursor star
+/// (`course::update`). None when the click would select, target, dock, lob or do nothing.
+#[derive(Resource, Default)]
+pub struct MoveHover(pub Option<Vec3>);
 
 /// A click on empty water: plot a course point (advanced movement) or order the ship there (Shift appends).
 fn move_order(c: &Controlled, p: Vec3, keys: &ButtonInput<KeyCode>, pointer: &mut Pointer, orders: &mut Orders) {
@@ -279,28 +306,39 @@ pub fn input(
     docks: docking::Dockees,
     (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<campaign::Mission>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
     objects: ObjectQuery,
+    (players, mut hover): (Option<Res<crate::commands::Players>>, ResMut<MoveHover>),
 ) {
+    hover.0 = None;
     let Some(actor) = pointer.fleets.selected else { return };
     let direct = pointer.fleets.direct();
     let clicking = mouse.just_pressed(MouseButton::Left) && !focus.blocks_world_click();
+    let hovering = !focus.blocks_hover() && armed.0.is_none();
+    // ponytail: rebuilt every frame for the hover star; borrow the ships instead of cloning if this shows up in frame time (#516).
     let others: Vec<Clickable> =
-        if clicking { ships.iter().map(|(e, s, tf, h, m)| (e, tf.compute_transform(), s.clone(), h.destroyed, m.is_none_or(|m| m.visible))).collect() } else { vec![] };
+        if clicking || hovering { ships.iter().map(|(e, s, tf, h, m)| (e, tf.compute_transform(), s.clone(), h.destroyed, m.is_none_or(|m| m.visible))).collect() } else { vec![] };
     let Ok((_, _, player_tf, ..)) = ships.get(actor) else { return };
     if !briefing::active(mission.as_deref()) && !rules::locked(mission.as_deref()) {
         let c = Controlled { actor, direct };
         // The focus's bounding radius sets the retail zoom limits (collision sphere for the mesh bounds, PROVISIONAL; others 0).
-        let radius = orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok()).map_or(0.0, |(_, s, ..)| lib.classes[s.class].sphere.1);
+        // Scenery (an island) uses its sight sphere so the camera does not start inside it.
+        let radius =
+            orbit.focus.or(Some(actor)).and_then(|e| ships.get(e).ok().map(|(_, s, ..)| lib.classes[s.class].sphere.1).or_else(|| sensors.sphere(e).map(|s| s.1))).unwrap_or(0.0);
         camera_input(&mouse, &keys, &pointer, &mut orbit, time.delta_secs(), radius);
-        keyboard_orders(&c, &keys, &mut pointer, &mut vtime, &mut armed, &mut orders);
+        let pause = crate::gametime::pausable(players.as_deref()).then_some(&mut *vtime);
+        keyboard_orders(&c, &keys, &mut pointer, pause, &mut armed, &mut orders);
         // Left click: an enemy ship selects it as target, otherwise set a destination on the plane (Shift appends).
-        if clicking {
-            let (camera, gt) = *cam;
-            if let Some(ray) = window.cursor_position().and_then(|cursor| cursor_ray(camera, gt, cursor)) {
-                let scene =
-                    ClickScene { keys: &keys, lib: &lib, sensors: &sensors, mission: mission.as_deref(), others: &others, objects: &objects, player_pos: player_tf.translation() };
-                if !armed_shot(&c, ray, &mut armed, &lob, &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
-                    left_click(&c, ray, &scene, &mut pointer, &docks, &mut orders);
-                }
+        let (camera, gt) = *cam;
+        if let Some(ray) = window.cursor_position().and_then(|cursor| cursor_ray(camera, gt, cursor)) {
+            let scene =
+                ClickScene { keys: &keys, lib: &lib, sensors: &sensors, mission: mission.as_deref(), others: &others, objects: &objects, player_pos: player_tf.translation() };
+            if hovering
+                && own_ship_under(ray, &scene, &pointer.fleets).is_none()
+                && let Click::Move(p) = click_intent(&c, ray, &scene, &pointer, &docks)
+            {
+                hover.0 = Some(p);
+            }
+            if clicking && !armed_shot(&c, ray, &mut armed, &lob, &mut sfx, &mut orders) && !select_own(ray, &scene, &mut pointer.fleets, &mut orbit) {
+                left_click(&c, ray, &scene, &mut pointer, &docks, &mut orders);
             }
         }
     }
@@ -479,7 +517,7 @@ impl StarRng {
         let z = self.unit() * 2.0 - 1.0;
         let phi = self.unit() * std::f32::consts::TAU;
         let r = (1.0 - z * z).max(0.0).sqrt();
-        Vec3::new(phi.cos() * r, phi.sin() * r, z)
+        Vec3::new(ops::cos(phi) * r, ops::sin(phi) * r, z)
     }
 }
 
@@ -548,11 +586,11 @@ pub fn camera(
         let d = shown.map_or(orbit.dist, |s| s + (orbit.dist - s) * (6.5 * dt).min(1.0));
         *shown = Some(d);
         let h = retail_height(d);
-        let pitch = h.atan2(d);
+        let pitch = ops::atan2(h, d);
         if orbit.pitch != pitch {
             orbit.pitch = pitch;
         }
-        d.hypot(h)
+        ops::hypot(d, h)
     };
     let off = Quat::from_rotation_y(orbit.yaw) * Quat::from_rotation_x(-orbit.pitch) * Vec3::new(0.0, 0.0, len);
     cam.translation = focus + off;
@@ -687,6 +725,7 @@ mod camera_tests {
         world.init_resource::<AccumulatedMouseScroll>();
         world.init_resource::<crate::bindings::Bindings>();
         world.init_resource::<course::Plot>();
+        world.init_resource::<super::MoveHover>();
         world.init_resource::<panels::UiClick>();
         world.init_resource::<crate::options_menu::OptionsMenu>();
         world.init_resource::<environment::Sensors>();
@@ -703,7 +742,7 @@ mod camera_tests {
     fn retail_height_and_limits_follow_the_originals_numbers() {
         // the retail save: 100 back, 41.02 up
         assert!((retail_height(100.0) - 41.01).abs() < 0.01);
-        let pitch = |d: f32| retail_height(d).atan2(d).to_degrees();
+        let pitch = |d: f32| ops::atan2(retail_height(d), d).to_degrees();
         assert!((pitch(100.0) - 22.3).abs() < 0.1 && (pitch(7.67) - 8.4).abs() < 0.1 && (pitch(307.67) - 32.7).abs() < 0.1);
         assert_eq!(retail_zoom_limits(1.0), (2.0, 302.0));
         assert_eq!(retail_zoom_limits(10.0), (12.0, 312.0));
@@ -744,7 +783,7 @@ mod camera_tests {
         system.run((), &mut world).unwrap();
         let t = world.get::<Transform>(cam).unwrap().translation;
         assert!((t - Vec3::new(0.0, 2.0 + retail_height(100.0), 100.0)).length() < 1e-3, "{t}");
-        assert!((world.resource::<Orbit>().pitch - retail_height(100.0).atan2(100.0)).abs() < 1e-6);
+        assert!((world.resource::<Orbit>().pitch - ops::atan2(retail_height(100.0), 100.0)).abs() < 1e-6);
         // the wanted distance jumps; the shown one closes 6.5 x dt of the gap
         world.resource_mut::<Orbit>().dist = 200.0;
         let mut real = Time::<Real>::default();
@@ -773,6 +812,7 @@ mod camera_tests {
         world.init_resource::<AccumulatedMouseScroll>();
         world.init_resource::<crate::bindings::Bindings>();
         world.init_resource::<course::Plot>();
+        world.init_resource::<super::MoveHover>();
         world.init_resource::<panels::UiClick>();
         world.init_resource::<crate::options_menu::OptionsMenu>();
         world.init_resource::<environment::Sensors>();

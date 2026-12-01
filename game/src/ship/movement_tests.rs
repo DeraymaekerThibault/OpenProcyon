@@ -1250,3 +1250,10 @@ fn promotion_leaves_both_target_slots_alone() {
     assert_eq!(w.get::<TargetSlot>(ids[1]).unwrap().0, Some(picked), "the new one keeps its captain's pick");
     assert_eq!(*w.get::<crate::combat::ManualFire>(ids[1]).unwrap(), crate::combat::ManualFire::default());
 }
+
+#[test]
+fn a_new_move_order_is_taken_at_once() {
+    let mut p = FleetPilot { replan_in: 4.2, hold: true, ..Default::default() };
+    p.move_to(Vec3::X * 50.0);
+    assert_eq!((p.destination, p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
+}

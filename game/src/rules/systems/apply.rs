@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::EngineOrder;
+use bevy::math::ops;
 
 /// Base queries as the rule dispatcher reads them (bases carry no `Ship`).
 pub(in crate::rules) type Bases<'w, 's> = Query<
@@ -22,7 +23,7 @@ pub(in crate::rules) type Mines<'w, 's> = Query<
 
 /// Everything the effects write to besides the ships and animals.
 pub(in crate::rules) struct FxEnv<'a, 'w, 's> {
-    /// The script the effects came from (tows, dock times and hit counts live there).
+    /// The script the effects came from (dock times and hit counts live there; it holds the lent tow links).
     pub script: &'a mut Script,
     /// The map's or mission's `paths`.
     pub paths: &'a Value,
@@ -234,7 +235,7 @@ pub(in crate::rules) fn apply(
                 if let (Some((p, rp)), Some((q, rq))) = (at(tower), at(towee))
                     && crate::docking::tow_in_range(p, q, rp, rq)
                 {
-                    env.script.set_tow(tower, towee, true); // tugs placed alongside their tow (missions 1, 4, 5, 13)
+                    env.script.tows.set(tower, towee, true); // tugs placed alongside their tow (missions 1, 4, 5, 13)
                 } else {
                     // Mission 10's Plunder starts ~700 units from the merchant it tows. PROVISIONAL: the original's approach is not traced.
                     env.dock.write(DockMsg::TowStart { tower, towee });
@@ -500,7 +501,7 @@ pub(in crate::rules) fn apply(
                 if let Some((p, heading, r)) = from {
                     for (k, e) in u.into_iter().enumerate() {
                         if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, .. }) = ships.get_mut(e) {
-                            let side = Vec3::new(heading.cos(), 0.0, -heading.sin());
+                            let side = Vec3::new(ops::cos(heading), 0.0, -ops::sin(heading));
                             tf.translation = p + side * (r + 8.0 + 6.0 * k as f32);
                             sh.heading = heading;
                             sh.waypoints.clear();

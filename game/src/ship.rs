@@ -1,6 +1,7 @@
 //! Shared ship state, movement integration and skirmish AI.
 use crate::commands::{Commander, PlayerId};
 use crate::*;
+use bevy::math::ops;
 
 /// A ship's engine order: All Stop, Ahead Slow, Ahead Full, Emergency Speed. The discriminants are the retail dial and sound
 /// indices (0..=3), and the order of the variants is the order of the speeds.
@@ -691,7 +692,7 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         ship.ang_vel += a * dt;
         ship.heading += ship.ang_vel * dt;
         ship.speed = approach_speed(ship.speed, target, drag, dt);
-        let fwd = Vec3::new(-ship.heading.sin(), 0.0, -ship.heading.cos());
+        let fwd = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading));
         tf.translation += fwd * ship.speed * dt;
         // Roll about the bow axis toward the rudder, rate-limited; none at Emergency Speed (measured, docs/re/movement.md) and none
         // at Stop: a stopped ship cannot turn, so a rudder still over for a course it cannot reach must not keep it heeled.
@@ -705,7 +706,7 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
 }
 
 pub fn approach_speed(speed: f32, target: f32, rate: f32, dt: f32) -> f32 {
-    let next = target + (speed - target) * (-rate * dt).exp();
+    let next = target + (speed - target) * ops::exp(-rate * dt);
     // The snap is the engine braking through STOP_SNAP; a slow push (collision, tow) still settles gradually.
     if target == 0.0 && (next.abs() < 0.01 || speed.abs() >= STOP_SNAP && next.abs() < STOP_SNAP) { 0.0 } else { next }
 }
@@ -859,6 +860,8 @@ impl FleetPilot {
     pub fn move_to(&mut self, point: Vec3) {
         self.hold = false;
         self.destination = Some(point);
+        // A new order is taken at once; the 4.2 s cadence is only for a held formation slot.
+        self.replan_in = 0.0;
     }
     /// An attack order: its target goes into the ship's slot (`TargetSlot::order`), written by the caller.
     pub fn attack(&mut self) {
@@ -880,11 +883,11 @@ pub fn formation_slots(kind: Formation, radii: &[f32]) -> Vec<Vec3> {
             Formation::Column => (i - 1, Vec3::Z * (2.0 * r + 30.0)),
             Formation::EchelonLeft | Formation::EchelonRight => {
                 let sign = if kind == Formation::EchelonLeft { -1.0 } else { 1.0 };
-                (i - 1, Vec3::new(sign * 35f32.to_radians().cos(), 0.0, 35f32.to_radians().sin()) * (r + 30.0))
+                (i - 1, Vec3::new(sign * ops::cos(35f32.to_radians()), 0.0, ops::sin(35f32.to_radians())) * (r + 30.0))
             }
             Formation::Diamond | Formation::Convoy => {
                 let angle = if kind == Formation::Diamond { 35f32 } else { 45f32 }.to_radians();
-                (i.saturating_sub(2), Vec3::new(sign * angle.cos(), 0.0, angle.sin()) * (r + 30.0))
+                (i.saturating_sub(2), Vec3::new(sign * ops::cos(angle), 0.0, ops::sin(angle)) * (r + 30.0))
             }
             _ => (0, Vec3::ZERO),
         };
@@ -1288,7 +1291,7 @@ pub fn fleet_follow(world: &mut World) {
             let full = world.get::<Health>(e).map_or(0.0, |h| max_speed(ship, &world.resource::<Library>().classes[ship.class], h));
             let max = full * EngineOrder::Emergency.fraction();
             let (class_index, heading) = (ship.class, ship.heading);
-            let leader_velocity = world.get::<Ship>(leader).map_or(Vec3::ZERO, |l| Vec3::new(-l.heading.sin(), 0.0, -l.heading.cos()) * l.speed);
+            let leader_velocity = world.get::<Ship>(leader).map_or(Vec3::ZERO, |l| Vec3::new(-ops::sin(l.heading), 0.0, -ops::cos(l.heading)) * l.speed);
             let dt = world.get_resource::<Time>().map_or(0.0, |t| t.delta_secs());
             let pilot = {
                 let mut p = pilot;
