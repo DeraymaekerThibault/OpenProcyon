@@ -241,7 +241,7 @@ fn a_full_lobby_a_started_match_other_versions_and_other_data_are_each_refused_w
     let mut bob = joiner(&addr, hello("Bob"));
     until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
     assert_eq!(refused(&mut h, &addr, hello("Cy")).1, Some(Refusal::Full));
-    h.started = true;
+    h.phase = super::super::Phase::Started;
     assert_eq!(refused(&mut h, &addr, hello("Cy")).1, Some(Refusal::Started));
     assert_eq!(h.lobby().unwrap().seats[1].name, "Bob", "the refusals left Bob's seat alone");
 }
@@ -284,10 +284,10 @@ fn the_hosts_launch_loads_every_seated_machine_and_the_match_starts_once_every_r
     h.mark_loaded(HOST, PlayerId(0));
     h.greet();
     until(&mut [&mut h, &mut bob], "the host's mark at Bob's", |p| p[1].lobby().is_some_and(|l| l.seats[0].loaded && !l.seats[1].loaded));
-    assert!(!h.started && bob.left_why().is_none(), "Bob has not loaded; the host greets nobody (its hello would be out of turn)");
+    assert!(!h.started() && bob.left_why().is_none(), "Bob has not loaded; the host greets nobody (its hello would be out of turn)");
     bob.mine = Some(loaded(1));
     bob.greet();
-    until(&mut [&mut h, &mut bob], "the start", |p| p.iter().all(|m| m.started));
+    until(&mut [&mut h, &mut bob], "the start", |p| p.iter().all(|m| m.started()));
     assert!(bob.lobby().unwrap().seats.iter().take(2).all(|s| s.loaded));
     assert_eq!(h.left_why(), None);
 }
@@ -305,7 +305,7 @@ fn a_seated_machine_that_loads_another_row_or_battle_ends_the_match() {
     until(&mut [&mut h, &mut bob], "the refusal", |p| p[1].refused().is_some() && p[0].left_why().is_some());
     assert!(bob.refused().unwrap().0.contains("seed"), "{:?}", bob.refused());
     assert_eq!(h.left_why(), Some("player 1 could not load the same battle"));
-    assert!(!h.started);
+    assert!(!h.started());
 }
 
 /// #750 N: while the battle loads, a battle hello from a connection that holds no row (a stray or out-of-date machine) is refused,
@@ -324,7 +324,7 @@ fn a_battle_hello_from_a_machine_without_a_row_is_refused_without_ending_the_mat
     assert_eq!(h.left_why(), None, "the match goes on");
     bob.mine = Some(loaded(1));
     bob.greet();
-    until(&mut [&mut h, &mut bob], "the start", |p| p.iter().all(|m| m.started));
+    until(&mut [&mut h, &mut bob], "the start", |p| p.iter().all(|m| m.started()));
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn a_seated_machine_out_of_turn_in_the_lobby_frees_its_row_and_the_lobby_goes_on
     let (mut h, addr) = host(setup(2));
     let mut bob = joiner(&addr, hello("Bob"));
     until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
-    let id = bob.links[0].id;
+    let id = bob.net.links[0].id;
     bob.write(id, &Msg::Start);
     until(&mut [&mut h, &mut bob], "Bob's row freed", |p| p[0].lobby().is_some_and(|l| l.seats.iter().all(|s| s.machine != Some(1))));
     assert_eq!(h.left_why(), None, "the host's lobby goes on");
@@ -400,4 +400,33 @@ fn an_ask_after_the_launch_is_refused_as_game_started() {
     }
     let answer = asking.join().unwrap();
     assert!(answer.as_ref().is_err_and(|e| e.contains("already started")), "{answer:?}");
+}
+
+/// #750 O: the session runs without sockets (`Transport::test_link`, `inject`): one connection through each phase, and what each
+/// phase takes.
+#[test]
+fn the_session_runs_without_sockets_and_each_phase_takes_only_its_messages() {
+    use super::super::read_message;
+    let (mut h, _) = NetPeer::new(true);
+    h.open_lobby(hello("Host"), Lobby::new(setup(2), "Host"));
+    let (id, out) = h.net.test_link();
+    let sent = |out: &std::sync::mpsc::Receiver<Vec<u8>>| -> Vec<Msg> { out.try_iter().filter_map(|line| read_message(&mut line.as_slice()).ok().flatten()).collect() };
+    h.net.inject(id, Msg::Ask { protocol: PROTOCOL });
+    h.update();
+    assert!(matches!(sent(&out)[..], [Msg::LobbyOpen { .. }]), "a lobby answers the ask with its map");
+    h.net.inject(id, Msg::Join(hello("Bob")));
+    h.update();
+    assert!(matches!(sent(&out)[..], [Msg::Welcome { row: 1, .. }, Msg::Lobby(_)]), "the join takes the first open row");
+    h.net.inject(id, Msg::Ready);
+    h.update();
+    assert_eq!(h.take_requests().len(), 1, "in the lobby a request waits for the lobby screen");
+    h.launch(h.lobby().unwrap().setup.clone(), 42);
+    assert!(matches!(sent(&out)[..], [Msg::Setup { seed: 42, .. }]));
+    h.net.inject(id, Msg::Change(mine(Race::Navy, 1, &[])));
+    h.update();
+    assert!(h.take_requests().is_empty() && h.left_why().is_none(), "after the Launch a request is dropped, quietly");
+    h.net.inject(id, Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![], sync: None });
+    h.update();
+    assert!(h.net.link(id).is_none(), "a turn for the wrong tick drops the machine");
+    assert_eq!(h.left_why(), Some("player 1 left (it sent a turn for tick 9 when tick 4 was due)"), "before the start the others cannot play without it");
 }

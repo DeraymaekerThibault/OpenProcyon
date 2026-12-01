@@ -3,6 +3,7 @@ use super::*;
 use crate::commands::{NetId, NetKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use transport::{MAX_LINKS, MAX_PENDING, MAX_QUEUED};
 
 fn hello(player: u8) -> Hello {
     Hello {
@@ -207,9 +208,9 @@ fn turn(player: u8, tick: u32, sync: Option<(u32, u64, u64)>) -> Turn {
 fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_hash() {
     let (mut h, addr) = host(&[1, 2]);
     let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
-    until(&mut [&mut h, &mut a], "player 1's hello", |p| p[0].links.iter().any(|l| l.player == Some(PlayerId(1))));
-    assert!(!h.started && !a.started, "player 2 is not in yet: no start");
-    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a], "player 1's hello", |p| p[0].net.links.iter().any(|l| l.player == Some(PlayerId(1))));
+    assert!(!h.started() && !a.started(), "player 2 is not in yet: no start");
+    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started()));
     a.send(turn(1, 4, Some((0, 7, 3))));
     h.send(turn(0, 4, None));
     let (mut at_host, mut at_b, mut at_a) = (vec![], vec![], vec![]);
@@ -239,14 +240,14 @@ fn the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting() 
     until(&mut [&mut h, &mut host_slot], "the slot refusal", |p| p[1].refused.is_some());
     assert!(host_slot.refused.as_ref().unwrap().contains("slot 0"), "{:?}", host_slot.refused);
     let mut ok = joiner(&addr, hello(1));
-    until(&mut [&mut h, &mut ok], "the start", |p| p[0].started && p[1].started);
+    until(&mut [&mut h, &mut ok], "the start", |p| p[0].started() && p[1].started());
 }
 
 #[test]
 fn a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason() {
     let (mut h, addr) = host(&[1, 2]);
     let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
-    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started()));
     a.leave("desync at tick 30", Some(30));
     drop(a);
     until(&mut [&mut h, &mut b], "the news", |p| p[0].gone.is_some() && p[1].gone.is_some());
@@ -259,7 +260,7 @@ fn a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason() {
 fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left() {
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
-    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started()));
     drop(h);
     until(&mut [&mut a], "the news", |p| p[0].gone.is_some());
     assert!(a.gone().unwrap().starts_with("the host left"), "{:?}", a.gone());
@@ -269,10 +270,10 @@ fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left() {
 fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player() {
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
-    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started()));
     a.send(turn(0, 4, None));
     until(&mut [&mut h], "the drop", |p| !p[0].handovers.is_empty());
-    assert!(h.links.is_empty(), "that machine's link ends");
+    assert!(h.net.links.is_empty(), "that machine's link ends");
     let from = crate::commands::lockstep::INPUT_DELAY;
     assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(1), from)], "no turn of it came: from the first tick with turns");
     assert_eq!(h.gone(), None, "the match goes on (#750 phase 5 L)");
@@ -329,7 +330,7 @@ fn a_machine_that_sends_too_many_orders_in_one_turn_is_dropped_and_the_others_ha
     use crate::commands::lockstep::{INPUT_DELAY, MAX_ORDERS};
     let (mut h, addr) = host(&[1, 2]);
     let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
-    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started()));
     a.send(Turn { player: PlayerId(1), tick: 4, orders: vec![Saved::CeaseFire; MAX_ORDERS + 1], sync: None });
     until(&mut [&mut h, &mut b], "the news", |p| !p[0].handovers.is_empty() && !p[1].handovers.is_empty());
     let (hh, bh) = (h.handovers(), b.handovers());
@@ -344,7 +345,7 @@ fn a_turn_too_far_ahead_is_a_flood_and_hands_that_player_over_after_its_last_hon
     use crate::commands::lockstep::{INPUT_DELAY, MAX_AHEAD};
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
-    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started()));
     // Turns come one per tick, in order (#750 O): every one up to `MAX_AHEAD` ticks ahead is honest.
     for t in INPUT_DELAY..=MAX_AHEAD {
         a.send(turn(1, t, None));
@@ -368,7 +369,7 @@ fn a_flood_of_messages_before_the_host_has_loaded_drops_that_link() {
     let stream = reach(&addr, JOIN_FOR).unwrap();
     let wire: Vec<u8> = (0..MAX_PENDING + 10).flat_map(|_| encode(&Msg::Start)).collect();
     (&stream).write_all(&wire).unwrap();
-    until(&mut [&mut h], "the drop", |p| p[0].links.is_empty() && p[0].next_id > 0);
+    until(&mut [&mut h], "the drop", |p| p[0].net.links.is_empty() && p[0].net.next_id > 0);
     assert_eq!(h.gone, None, "a machine that never joined does not end the match");
 }
 
@@ -378,7 +379,7 @@ fn a_second_ask_from_one_machine_is_out_of_turn() {
     h.mine = None;
     let stream = reach(&addr, JOIN_FOR).unwrap();
     (&stream).write_all(&[encode(&Msg::Ask { protocol: PROTOCOL }), encode(&Msg::Ask { protocol: PROTOCOL })].concat()).unwrap();
-    until(&mut [&mut h], "the drop", |p| p[0].next_id > 0 && p[0].links.is_empty());
+    until(&mut [&mut h], "the drop", |p| p[0].net.next_id > 0 && p[0].net.links.is_empty());
     assert!(h.asks.is_empty(), "the first ask went with the link");
 }
 
@@ -436,9 +437,9 @@ fn a_silent_machine_is_dropped_and_a_quiet_one_stays() {
     let (mut h, addr) = host(&[1]);
     let silent = reach(&addr, JOIN_FOR).unwrap();
     let mut quiet = joiner(&addr, hello(1));
-    until(&mut [&mut h, &mut quiet], "both connected, the quiet one playing", |p| p[0].next_id == 2 && p[1].started);
+    until(&mut [&mut h, &mut quiet], "both connected, the quiet one playing", |p| p[0].net.next_id == 2 && p[1].started());
     let start = Instant::now();
-    until(&mut [&mut h, &mut quiet], "the silent one dropped", |p| p[0].links.len() == 1);
+    until(&mut [&mut h, &mut quiet], "the silent one dropped", |p| p[0].net.links.len() == 1);
     assert!(start.elapsed() >= SILENT_FOR / 2, "dropped for its silence, not at once");
     let deadline = Instant::now() + SILENT_FOR + Duration::from_secs(1);
     while Instant::now() < deadline {
@@ -446,7 +447,7 @@ fn a_silent_machine_is_dropped_and_a_quiet_one_stays() {
         quiet.pump();
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(h.links.len(), 1, "the quiet machine is still connected");
+    assert_eq!(h.net.links.len(), 1, "the quiet machine is still connected");
     assert!(quiet.left_why().is_none(), "and still hears the host");
     drop(silent);
 }
@@ -456,15 +457,15 @@ fn a_silent_machine_is_dropped_and_a_quiet_one_stays() {
 fn writing_to_a_machine_that_stopped_reading_never_blocks_and_ends_its_link() {
     let (mut h, addr) = host(&[1]);
     let deaf = reach(&addr, JOIN_FOR).unwrap();
-    until(&mut [&mut h], "connected", |p| p[0].next_id == 1);
-    let id = h.links[0].id;
+    until(&mut [&mut h], "connected", |p| p[0].net.next_id == 1);
+    let id = h.net.links[0].id;
     let big = Msg::Refuse { reasons: vec!["x".repeat(16 * 1024)], kind: None };
     let start = Instant::now();
     for _ in 0..MAX_QUEUED * 4 {
         h.write(id, &big);
     }
     assert!(start.elapsed() < Duration::from_secs(2), "writes took {:?}", start.elapsed());
-    until(&mut [&mut h], "the link dropped", |p| p[0].links.is_empty());
+    until(&mut [&mut h], "the link dropped", |p| p[0].net.links.is_empty());
     drop(deaf);
 }
 
@@ -475,7 +476,7 @@ fn a_turn_that_skips_a_tick_drops_that_machine_and_hands_its_player_over() {
     use crate::commands::lockstep::INPUT_DELAY;
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
-    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started()));
     a.send(turn(1, INPUT_DELAY, None));
     a.send(turn(1, INPUT_DELAY + 2, None));
     until(&mut [&mut h], "the drop", |p| !p[0].handovers.is_empty());
@@ -490,9 +491,9 @@ fn a_connection_that_joins_nothing_is_closed_in_time() {
     let (mut h, addr) = host(&[1]);
     let mut idle = joiner(&addr, hello(1));
     idle.mine = None;
-    until(&mut [&mut h, &mut idle], "connected", |p| p[0].next_id == 1 && !p[1].links.is_empty());
+    until(&mut [&mut h, &mut idle], "connected", |p| p[0].net.next_id == 1 && !p[1].net.links.is_empty());
     let start = Instant::now();
-    while !h.links.is_empty() {
+    while !h.net.links.is_empty() {
         assert!(start.elapsed() < UNSEATED_FOR + Duration::from_secs(5), "still connected");
         h.pump();
         idle.pump();
@@ -507,13 +508,13 @@ fn a_connection_that_joins_nothing_is_closed_in_time() {
 fn the_host_keeps_at_most_max_links_connections() {
     let (mut h, addr) = host(&[1]);
     let streams: Vec<_> = (0..MAX_LINKS + 3).map(|_| reach(&addr, JOIN_FOR).unwrap()).collect();
-    until(&mut [&mut h], "every connection seen", |p| p[0].next_id >= MAX_LINKS);
+    until(&mut [&mut h], "every connection seen", |p| p[0].net.next_id >= MAX_LINKS);
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(300) {
         h.pump();
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(h.links.len(), MAX_LINKS);
+    assert_eq!(h.net.links.len(), MAX_LINKS);
     drop(streams);
 }
 
@@ -542,7 +543,7 @@ fn a_player_whose_turn_never_comes_is_handed_over_and_one_ahead_is_not() {
     use crate::commands::lockstep::INPUT_DELAY;
     let (mut h, addr) = host(&[1, 2]);
     let (mut a, mut hung) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
-    until(&mut [&mut h, &mut a, &mut hung], "the start", |p| p.iter().all(|p| p.started));
+    until(&mut [&mut h, &mut a, &mut hung], "the start", |p| p.iter().all(|p| p.started()));
     for t in INPUT_DELAY..INPUT_DELAY + 4 {
         a.send(turn(1, t, None));
     }
@@ -556,6 +557,6 @@ fn a_player_whose_turn_never_comes_is_handed_over_and_one_ahead_is_not() {
     }
     assert!(start.elapsed() >= TURN_FOR, "not before {} s", TURN_FOR.as_secs());
     assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(2), INPUT_DELAY)], "the hung player alone");
-    assert!(h.links.iter().any(|l| l.player == Some(PlayerId(1))), "the machine ahead stays");
+    assert!(h.net.links.iter().any(|l| l.player == Some(PlayerId(1))), "the machine ahead stays");
     assert_eq!(h.gone(), None);
 }
