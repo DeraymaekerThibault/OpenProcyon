@@ -42,6 +42,15 @@ pub struct Sensors {
     retested: Option<f64>,
     /// Re-test on the next frame whatever the time (the smoke script, after it moves ships).
     pub retest_now: bool,
+    /// The battle's nebulae (campaign mission or skirmish map), read from its script by `refresh_sensors`.
+    nebulae: Vec<SensorNebula>,
+}
+
+/// A nebula as sight and the crew see it: its outline, whether it blocks sight, and the crew's hazard word for it.
+struct SensorNebula {
+    outline: Value,
+    occludes: bool,
+    hazard: Option<&'static str>,
 }
 impl Sensors {
     /// The collision sphere (centre, radius) of a ship or base, as the sight test sees it.
@@ -50,12 +59,20 @@ impl Sensors {
     }
     /// Any live member of the observer's group can supply sight, using collision surface distance.
     pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&Mission>) -> bool {
+        self.sight(observer, target, crate::briefing::active(mission) || crate::rules::nis(mission), true)
+    }
+    /// The computer captain's scan: `in_sight` without nebulae. PROVISIONAL: whether nebulae block the original's AI scan is not
+    /// read; the captain has never been blocked by them here.
+    pub fn in_scan(&self, observer: Entity, target: Entity) -> bool {
+        self.sight(observer, target, false, false)
+    }
+    fn sight(&self, observer: Entity, target: Entity, cinematic: bool, nebulae: bool) -> bool {
         let (Some(from), Some(to)) = (self.objects.get(&observer), self.objects.get(&target)) else { return false };
         if !to.shown {
             return false;
         }
         // shortcut: cinematics reveal scripted-visible targets; decode native NIS visibility flags before narrowing this exception.
-        if crate::briefing::active(mission) || crate::rules::nis(mission) {
+        if cinematic {
             return true;
         }
         self.objects.iter().any(|(e, member)| {
@@ -64,7 +81,7 @@ impl Sensors {
                 && member.sight.is_some_and(|range| {
                     crate::lifeboats::surface_distance(member.sphere, to.sphere) < range
                         && to.cloak.as_ref().is_none_or(|knows| knows.contains(&member.side))
-                        && can_see(mission, member.at, to.at)
+                        && (!nebulae || self.can_see(member.at, to.at))
                 })
         })
     }
@@ -90,7 +107,7 @@ impl Sensors {
         }
         // Native islands have a separate UI distance policy; do not range-hide scenery on an unverified ship rule.
         if to.scenery {
-            return can_see(mission, from.at, to.at);
+            return self.can_see(from.at, to.at);
         }
         self.in_sight(primary, target, mission)
     }
@@ -173,7 +190,10 @@ pub fn refresh_sensors(
         (Without<Ship>, Or<(With<crate::combat::ArmedBase>, With<crate::collision::Obstacle>, With<SpaceAnimal>, With<crate::combat::Asteroid>, With<crate::docking::Dockable>)>),
     >,
     table: crate::alliance::Hostility,
+    active: crate::rules::active::ActiveScript,
 ) {
+    // ponytail: the few nebula outlines are copied every snapshot; keep them across snapshots if this shows in a profile.
+    sensors.set_nebulae(active.environment(), active.volumes());
     // Allies share cloak knowledge: a ship is known to every side the table allies with one in its list, read afresh each tick.
     let mut sides: Vec<crate::Side> = ships.iter().map(|s| s.2.side).collect();
     sides.sort_by_key(|s| s.0);
@@ -734,13 +754,28 @@ fn update(
     }
 }
 
-/// Nebula clear-line test, separate from sensing range; no unverified close-range bypass.
-pub fn can_see(mission: Option<&Mission>, from: Vec3, to: Vec3) -> bool {
-    let Some(mission) = mission else { return true };
-    !mission.data["environment"]["nebulae"].as_array().into_iter().flatten().any(|n| {
-        crate::data::wot_flag(&n["Nebula Occlusion On/Off"])
-            && crosses(&mission.data["volumes"][n["Polygon Name"].as_str().unwrap_or("")], Vec2::new(from.x, -from.z), Vec2::new(to.x, -to.z))
-    })
+impl Sensors {
+    /// Nebula clear-line test, separate from sensing range; no unverified close-range bypass.
+    pub fn can_see(&self, from: Vec3, to: Vec3) -> bool {
+        !self.nebulae.iter().any(|n| n.occludes && crosses(&n.outline, Vec2::new(from.x, -from.z), Vec2::new(to.x, -to.z)))
+    }
+    /// The crew's hazard words ("nebula", "solar_storm") for the nebulae a point is inside.
+    pub fn hazards_at(&self, at: Vec3) -> impl Iterator<Item = &'static str> + '_ {
+        self.nebulae.iter().filter(move |n| crate::rules::in_game_volume(&n.outline, at.x, -at.z)).filter_map(|n| n.hazard)
+    }
+    /// The battle's nebulae from its script's environment and volumes.
+    fn set_nebulae(&mut self, environment: &Value, volumes: &Value) {
+        self.nebulae = environment["nebulae"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|n| SensorNebula {
+                outline: volumes[n["Polygon Name"].as_str().unwrap_or("")].clone(),
+                occludes: crate::data::wot_flag(&n["Nebula Occlusion On/Off"]),
+                hazard: if n["Solar Storm Effect Name"] == "SolarStorm" { Some("solar_storm") } else { (n["Nebula Cloud Effect Name"] == "Nebula").then_some("nebula") },
+            })
+            .collect();
+    }
 }
 fn crosses(polygon: &Value, a: Vec2, b: Vec2) -> bool {
     let Some(points) = polygon.as_array().filter(|p| p.len() >= 3) else { return false };

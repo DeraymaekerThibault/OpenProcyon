@@ -153,26 +153,28 @@ fn cloud_blocks_crossing_and_interior_not_exterior_segments() {
     let concave = serde_json::json!([[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [4, 4], [4, 10], [0, 10]]);
     assert!(crosses(&concave, Vec2::new(2.0, 8.0), Vec2::new(8.0, 8.0)), "same cloud endpoints can cross its boundary");
 }
+/// The nebulae come from the battle's script, a campaign mission's or a skirmish map's alike (skirmish maps used to have none).
 #[test]
-#[ignore = "needs imported assets"]
 fn enabled_nebula_gates_short_sight_and_group_members_can_see_around_it() {
-    let mut mission = crate::campaign::load_id("mission02");
-    mission.opening = None;
-    mission.script.nis = false;
-    mission.data["volumes"]["Sensor test"] = serde_json::json!([[0, 0], [10, 0], [10, 10], [0, 10]]);
-    mission.data["environment"]["nebulae"] = serde_json::json!([{"Polygon Name": "Sensor test", "Nebula Occlusion On/Off": "TRUE"}]);
-    assert!(!can_see(Some(&mission), Vec3::new(-1.0, 0.0, -5.0), Vec3::new(1.0, 0.0, -5.0)), "no invented 40-unit bypass");
-    assert!(can_see(Some(&mission), Vec3::new(2.0, 0.0, -5.0), Vec3::new(8.0, 0.0, -5.0)));
+    let volumes = serde_json::json!({ "Sensor test": [[0, 0], [10, 0], [10, 10], [0, 10]] });
+    let mut env = serde_json::json!({ "nebulae": [{ "Polygon Name": "Sensor test", "Nebula Occlusion On/Off": "TRUE", "Nebula Cloud Effect Name": "Nebula" }] });
     let (a, b, c) = (Entity::from_bits(1), Entity::from_bits(2), Entity::from_bits(3));
     let mut sensors = Sensors { primary: Some(a), ..default() };
+    sensors.set_nebulae(&env, &volumes);
+    assert!(!sensors.can_see(Vec3::new(-1.0, 0.0, -5.0), Vec3::new(1.0, 0.0, -5.0)), "no invented 40-unit bypass");
+    assert!(sensors.can_see(Vec3::new(2.0, 0.0, -5.0), Vec3::new(8.0, 0.0, -5.0)));
+    assert_eq!(sensors.hazards_at(Vec3::new(5.0, 0.0, -5.0)).collect::<Vec<_>>(), ["nebula"]);
+    assert_eq!(sensors.hazards_at(Vec3::new(15.0, 0.0, -5.0)).count(), 0);
     sensors.objects.insert(a, sensor_object(Vec3::new(-5.0, 0.0, -5.0), 0.0, "A", 100.0));
     sensors.objects.insert(b, sensor_object(Vec3::new(15.0, 0.0, -5.0), 0.0, "B", 100.0));
-    assert!(!sensors.sees_now(b, Some(&mission)));
+    assert!(!sensors.sees_now(b, None));
+    assert!(sensors.in_scan(a, b), "the computer captain's scan is not blocked (not read)");
     sensors.objects.insert(c, sensor_object(Vec3::new(15.0, 0.0, -15.0), 0.0, "A", 100.0));
-    assert!(sensors.sees_now(b, Some(&mission)));
+    assert!(sensors.sees_now(b, None));
     sensors.objects.remove(&c);
-    mission.data["environment"]["nebulae"][0]["Nebula Occlusion On/Off"] = Value::from("FALSE");
-    assert!(sensors.sees_now(b, Some(&mission)));
+    env["nebulae"][0]["Nebula Occlusion On/Off"] = Value::from("FALSE");
+    sensors.set_nebulae(&env, &volumes);
+    assert!(sensors.sees_now(b, None));
 }
 
 #[test]
