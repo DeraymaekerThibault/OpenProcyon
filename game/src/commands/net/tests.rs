@@ -408,3 +408,14 @@ fn a_host_that_is_dropped_frees_its_port_so_the_game_can_be_hosted_again() {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn each_refusal_has_its_dialog_and_the_reason_comes_line_by_line() {
+    use lobby::Refusal as R;
+    let kinds = [R::Version, R::Started, R::Full, R::Data, R::Kicked].map(|r| DialogKind::of(Some(r)));
+    assert_eq!(kinds, [DialogKind::DifferentVersions, DialogKind::GameStarted, DialogKind::GameFull, DialogKind::BadGameData, DialogKind::Kicked]);
+    assert_eq!(DialogKind::of(None), DialogKind::ConnectionLost);
+    let mut dialog = NetDialog::default();
+    dialog.show(DialogKind::BadGameData, "the host refused this machine:\n  ship A differs\n\n  ship B differs\n");
+    assert_eq!(dialog.0, Some((DialogKind::BadGameData, vec!["the host refused this machine:".into(), "ship A differs".into(), "ship B differs".into()])));
+}

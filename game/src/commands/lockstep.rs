@@ -275,7 +275,18 @@ pub(super) fn gate(world: &mut World) {
                     }
                 };
                 world.resource_mut::<Gate>().stopped = true;
-                crate::exit::request(world, code);
+                if world.contains_resource::<super::net::MenuMatch>() {
+                    // From the menus: Connection Lost, whose OK leaves the battle for the game list; ignored once the battle has ended
+                    // (the original).
+                    if world.get_resource::<crate::scenario::Outcome>().is_none_or(|o| *o == crate::scenario::Outcome::Playing) {
+                        let why = match &stop {
+                            Stop::Refused(why) | Stop::Left(why, _) => why.clone(),
+                        };
+                        world.get_resource_or_insert_with(super::net::NetDialog::default).show(super::net::DialogKind::ConnectionLost, &why);
+                    }
+                } else {
+                    crate::exit::request(world, code);
+                }
                 false
             }
         }

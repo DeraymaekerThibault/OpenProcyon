@@ -153,6 +153,8 @@ pub enum Action {
     LeaveNetwork,
     /// A network lobby's I'm Ready (one-way; `NetSeats::ready_error` may refuse it).
     Ready,
+    /// A network dialog's OK (`commands::net::NetDialog`): it closes and the game list opens, leaving the battle if one is loaded.
+    NetDialogOk,
 }
 
 impl Action {

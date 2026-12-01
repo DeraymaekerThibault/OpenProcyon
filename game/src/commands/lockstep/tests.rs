@@ -258,3 +258,35 @@ fn an_order_without_a_network_form_runs_on_no_machine() {
     let scheduled = app.world().resource::<Scheduled>().0.get(&INPUT_DELAY).map_or(0, Vec::len);
     assert_eq!(scheduled, 1, "and only it runs here");
 }
+
+/// A match started from the menus (#750 phase 4 K): when it stops, Connection Lost shows and the program goes on; once the battle
+/// has ended the stop is ignored (the original); leaving the battle drops the match, so a later battle plays alone.
+#[test]
+fn a_menu_match_that_stops_shows_connection_lost_and_leaving_the_battle_ends_the_match() {
+    use crate::commands::net::{DialogKind, MenuMatch, NetDialog};
+    let lost = |outcome: crate::scenario::Outcome| {
+        let mut app = battle();
+        fleet(&mut app);
+        app.insert_resource(a_match());
+        app.insert_resource(MenuMatch);
+        app.insert_resource(outcome);
+        app.init_resource::<NetDialog>();
+        let peer = NetLike { go: Arc::new(Mutex::new(true)), ..default() };
+        app.insert_resource(Turns::network(peer.clone()));
+        loaded(&mut app);
+        *peer.gone.lock().unwrap() = Some("player 1 left (it closed the connection)".into());
+        for _ in 0..INPUT_DELAY + 2 {
+            step(&mut app);
+        }
+        assert!(exits(&app).is_empty(), "a menu match does not end the program");
+        app
+    };
+    let mut app = lost(crate::scenario::Outcome::Playing);
+    assert_eq!(app.world().resource::<NetDialog>().0, Some((DialogKind::ConnectionLost, vec!["player 1 left (it closed the connection)".to_string()])));
+    let app2 = lost(crate::scenario::Outcome::Victory);
+    assert_eq!(app2.world().resource::<NetDialog>().0, None, "ignored during the end of the battle");
+    // Leaving the battle: no lock-step, no menu match, the gate open again.
+    crate::commands::net::end_match(app.world_mut());
+    assert!(!app.world().contains_resource::<Turns>() && !app.world().contains_resource::<MenuMatch>());
+    assert!(!app.world().resource::<Gate>().stopped);
+}
