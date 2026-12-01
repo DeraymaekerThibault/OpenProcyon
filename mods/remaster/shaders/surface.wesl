@@ -143,7 +143,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out.color = apply_pbr_lighting(pbr_input);
     let to_cam = normalize(view.world_position.xyz - in.world_position.xyz);
     let rim = pow(1.0 - clamp(dot(pbr_input.N, to_cam), 0.0, 1.0), 3.0);
-    out.color = vec4<f32>(out.color.rgb + surface.rim.rgb * surface.rim.a * rim * pbr_input.material.base_color.rgb * view.exposure, out.color.a);
+    // the rim's own colour, not tinted by the hull: the darkest hulls need lifting off the sky the most
+    out.color = vec4<f32>(out.color.rgb + surface.rim.rgb * surface.rim.a * rim * view.exposure, out.color.a);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

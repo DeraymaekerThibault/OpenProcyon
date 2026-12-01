@@ -12,6 +12,7 @@ import bevy_pbr::render::{
 };
 // the battle clock (game/src/render/frame.rs)
 import openprocyon::render::frame::frame;
+import super::noise::{hash2, noise};
 
 struct WakeGlow {
     // rgb: the wake's colour (the faction tint), a: brightness
@@ -23,17 +24,6 @@ struct WakeGlow {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> wake: WakeGlow;
-
-fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
-}
-
-fn noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let w = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), w.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), w.x), w.y);
-}
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {

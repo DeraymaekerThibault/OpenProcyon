@@ -11,6 +11,7 @@ import bevy_pbr::render::{
 };
 // the battle clock (game/src/render/frame.rs)
 import openprocyon::render::frame::frame;
+import super::noise::{hash2, noise};
 
 struct Ribbon {
     // xyz: the hole's centre (world), w: the pull radius
@@ -22,17 +23,6 @@ struct Ribbon {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ribbon: Ribbon;
-
-fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
-}
-
-fn noise2(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
-}
 
 // holes.rs `funnel_drop`: 0 at the pull radius, 1 at the throat
 fn funnel_drop(share: f32, throat: f32) -> f32 {
@@ -78,7 +68,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // a thin bright thread with a faint fringe, broken into streaks that run along the strip
     let thread = exp(-across * across * 38.0);
     let fringe = pow(max(1.0 - across, 0.0), 4.0) * 0.18;
-    let n = noise2(vec2<f32>(in.uv.x * 5.0 + floor(in.uv.y) * 3.7, in.uv.y * 0.9 - t * 1.4));
+    let n = noise(vec2<f32>(in.uv.x * 5.0 + floor(in.uv.y) * 3.7, in.uv.y * 0.9 - t * 1.4));
     let streak = (thread + fringe) * (0.35 + 1.1 * n);
     // hot and white toward the core, red-orange out at the rim
     let heat = 1.0 - smoothstep(core, 0.9 * radius, rho);

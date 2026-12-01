@@ -366,12 +366,14 @@ fn expire(points: &mut VecDeque<(Vec3, f32)>, oldest: f32, alive: bool) {
 /// One streak into the mesh. The streak: a strip facing the camera, u across (0..1), v its age (0 at the head, 1 the
 /// oldest point drawn); colour rgb the tracer's, a how much is left of a gone shell's streak. The head (live shells only):
 /// a camera-facing quad stretched along the flight, u 2..3 along it (3 at the front) and v 0..1 across, so the shader
-/// tells the two apart by u.
+/// tells the two apart by u. Both carry the shell's seed (0..63, the same all its flight) in uv.y = seed * 2 + v, as the
+/// smoke does.
 fn ribbon(b: &mut QuadBatch, s: &Streak, now: f32, cam: &GlobalTransform) {
     let tr = &s.tracer;
     let eye = cam.translation();
     let left = s.gone.map_or(1.0, |g| (1.0 - (now - g) / tr.seconds).clamp(0.0, 1.0));
     let col = tr.color.extend(left).to_array();
+    let seed = s.seed as f32 * 2.0;
     let pts: Vec<Vec3> = s.points.iter().rev().map(|p| p.0).collect();
     if tr.width > 0.0 && pts.len() >= 2 {
         let first = b.pos.len() as u32;
@@ -381,7 +383,7 @@ fn ribbon(b: &mut QuadBatch, s: &Streak, now: f32, cam: &GlobalTransform) {
             let side = along.cross(to_cam).normalize_or(Vec3::X) * (tr.width * 0.5);
             let v = ((now - p.1) / tr.seconds).clamp(0.0, 1.0);
             for (end, u) in [(1.0, 0.0), (-1.0, 1.0)] {
-                b.vertex(p.0 + side * end, to_cam, Vec2::new(u, v), col);
+                b.vertex(p.0 + side * end, to_cam, Vec2::new(u, seed + v), col);
             }
         }
         b.strip(first, (pts.len() - 1) as u32);
@@ -394,7 +396,7 @@ fn ribbon(b: &mut QuadBatch, s: &Streak, now: f32, cam: &GlobalTransform) {
         let length = along * (tr.head * 0.5 * (1.0 + tr.stretch));
         // the front of the head at the shell, the rest trailing
         let centre = pts[0] - along * (tr.head * 0.5 * tr.stretch);
-        b.quad(centre, length, side, to_cam, Rect::new(2.0, 0.0, 3.0, 1.0), col);
+        b.quad(centre, length, side, to_cam, Rect::new(2.0, seed, 3.0, seed + 1.0), col);
     }
 }
 
@@ -509,6 +511,24 @@ mod tests {
     }
 
     #[test]
+    fn every_vertex_of_a_shell_carries_its_seed_however_far_it_flies() {
+        // the shader reads the seed as floor(uv.y / 2) and the age or the place across the head from the rest, so a shell's
+        // flicker and wisps stay in step all its flight instead of jumping with its position
+        let tracer = tracers().default;
+        let cam = GlobalTransform::from(Transform::from_xyz(0.0, 50.0, 0.0).looking_at(Vec3::ZERO, Vec3::NEG_Z));
+        for far in [0.0, 37.0, 1234.5] {
+            let at = Vec3::new(far, 0.0, -far);
+            let s = Streak { tracer, points: [(at, 0.0), (at + Vec3::new(0.0, 0.0, -5.0), 0.1)].into(), trail: VecDeque::new(), gone: None, seed: 21 };
+            let mut b = QuadBatch::with_normals();
+            ribbon(&mut b, &s, 0.1, &cam);
+            for uv in &b.uv {
+                assert_eq!((uv[1] * 0.5).floor(), 21.0, "{uv:?}");
+                assert!((0.0..=1.0).contains(&(uv[1] - 42.0)), "{uv:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_ribbon_faces_the_camera_with_its_head_marked_by_u() {
         let tracer = tracers().default;
         let s = Streak { tracer, points: [(Vec3::ZERO, 0.0), (Vec3::new(0.0, 0.0, -5.0), 0.1)].into(), trail: VecDeque::new(), gone: None, seed: 0 };
@@ -519,7 +539,7 @@ mod tests {
         assert!(b.idx.iter().all(|&i| (i as usize) < b.pos.len()));
         assert!(b.pos[..4].iter().all(|p| p[1].abs() < 1e-4), "seen from above the strip lies flat");
         assert!((b.pos[0][0] - b.pos[1][0]).abs() > 0.49, "and spans its width across the flight");
-        assert_eq!((b.uv[0][1], b.uv[2][1]), (0.0, 0.1 / tracer.seconds), "v: 0 at the head, then the age over `seconds`");
+        assert_eq!((b.uv[0][1], b.uv[2][1]), (0.0, 0.1 / tracer.seconds), "v: 0 at the head, then the age over `seconds` (seed 0)");
         assert!(b.uv[4..].iter().all(|uv| uv[0] >= 2.0), "head vertices have u >= 2");
         let gone = Streak { gone: Some(0.1), ..s };
         let mut b = QuadBatch::with_normals();
