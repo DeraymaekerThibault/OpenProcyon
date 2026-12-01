@@ -75,38 +75,39 @@ mod rotation_tests {
     #[ignore = "needs imported assets"]
     fn all_mission_two_base_docks_meet_the_authored_flight_plane() {
         let map: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::assets_dir().join("maps/mission02/map.json")).unwrap()).unwrap();
-        let docks = crate::docking::load_docks();
+        let (docks, scenery) = (crate::docking::load_docks(), load_scenery());
         for kind in ["Base_AbandonedCamp", "Base_SmugglersCamp", "Base_Safetytown"] {
             let object = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == kind).unwrap();
-            let tf = scenery_transform(object, game_rotation(&object["rot"]), &docks);
-            let dock = crate::docking::dockable_for(&docks, kind).unwrap();
-            assert!(tf.transform_point(dock.points[0].pos).y.abs() < 0.01, "{kind} dock must meet the ship's flight plane");
-            for point in &dock.points {
+            let tf = scenery_transform(object, game_rotation(&object["rot"]), &scenery);
+            for point in &crate::docking::dockable_for(&docks, kind).unwrap().points {
                 assert!(tf.transform_point(point.pos).y.abs() < 0.01, "{kind}: all its docks must be reachable at flight height");
             }
         }
         let custom = serde_json::json!({"pos": [1, 2, 3]});
-        assert_eq!(scenery_transform(&custom, Quat::IDENTITY, &docks).translation, crate::game_to_bevy(&custom["pos"]));
+        assert_eq!(scenery_transform(&custom, Quat::IDENTITY, &scenery).translation, crate::game_to_bevy(&custom["pos"]));
     }
 
     #[test]
-    fn scenery_datum_preserves_map_altitude_horizontal_coordinates_and_dock_spacing() {
-        let docks = serde_json::json!({"Island_Test": {"points": [{"pos": [100, 200, 9]}, {"pos": [0, 0, 12]}]}});
+    fn scenery_sits_by_its_scene_origin_turned_with_it_and_a_map_may_override_it() {
+        let scenery = serde_json::json!({"Island_Test": {"scene_origin": [4, -2, 9]}});
         let mut object = serde_json::json!({"type": "Island_Test", "pos": [10, 20, 30]});
         let rotation = Quat::from_rotation_y(0.7);
-        let tf = scenery_transform(&object, rotation, &docks);
-        assert_eq!(tf.translation, Vec3::new(10.0, 21.0, -20.0));
+        let tf = scenery_transform(&object, rotation, &scenery);
         assert_eq!(tf.rotation, rotation);
-        assert_eq!(tf.transform_point(Vec3::new(100.0, 9.0, -200.0)).y, 30.0);
-        assert_eq!(tf.transform_point(Vec3::new(0.0, 12.0, 0.0)).y, 33.0);
+        // the scene origin is the model point at `pos`
+        assert!((tf.transform_point(game_to_bevy(&serde_json::json!([4, -2, 9]))) - game_to_bevy(&object["pos"])).length() < 1e-4);
         object["scene_origin"] = serde_json::json!([1, 2, 3]);
-        assert_eq!(scenery_transform(&object, rotation, &docks).translation, game_to_bevy(&object["pos"]) - rotation * Vec3::new(1.0, 3.0, -2.0));
+        assert_eq!(scenery_transform(&object, rotation, &scenery).translation, game_to_bevy(&object["pos"]) - rotation * Vec3::new(1.0, 3.0, -2.0));
+        let other = serde_json::json!({"type": "Island_Other", "pos": [10, 20, 30]});
+        assert_eq!(scenery_transform(&other, rotation, &scenery).translation, game_to_bevy(&other["pos"]), "no origin: the model's own");
     }
 
     #[test]
     #[ignore = "needs imported assets"]
-    fn every_shipped_dockable_scenery_uses_its_first_dock_as_height_datum() {
-        let docks = crate::docking::load_docks();
+    fn every_shipped_base_docks_near_the_flight_plane_by_its_scene_root() {
+        // The root rule puts the first dock of every dockable base within a few units of the map's altitude (on most exactly on it;
+        // Pirate Stockade 2.5 below, Montgomery 1.4); the old rule forced it there.
+        let (docks, scenery) = (crate::docking::load_docks(), load_scenery());
         let mut checked = std::collections::HashSet::new();
         for entry in std::fs::read_dir(crate::assets_dir().join("maps")).unwrap().flatten() {
             let Ok(bytes) = std::fs::read(entry.path().join("map.json")) else { continue };
@@ -114,8 +115,9 @@ mod rotation_tests {
             for object in map["objects"].as_array().into_iter().flatten() {
                 let kind = object["type"].as_str().unwrap_or_default();
                 let Some(dock) = crate::docking::dockable_for(&docks, kind) else { continue };
-                let tf = scenery_transform(object, game_rotation(&object["rot"]), &docks);
-                assert!((tf.transform_point(dock.points[0].pos).y - game_to_bevy(&object["pos"]).y).abs() < 0.01, "{kind}: {}", entry.path().display());
+                let tf = scenery_transform(object, game_rotation(&object["rot"]), &scenery);
+                let off = tf.transform_point(dock.points[0].pos).y - game_to_bevy(&object["pos"]).y;
+                assert!(off.abs() < 3.0, "{kind}: first dock {off:.2} off the flight plane in {}", entry.path().display());
                 checked.insert(kind.to_owned());
             }
         }
@@ -124,13 +126,32 @@ mod rotation_tests {
 
     #[test]
     #[ignore = "needs imported assets"]
+    fn mission_four_mega_island_sits_by_its_scene_root() {
+        // Island_Mega_01 is placed at altitude 80 and its root node's pivot is 57 up: it sits at 23, where the RLS Yorkshire is
+        // run aground on it.
+        let map: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::assets_dir().join("maps/mission04/map.json")).unwrap()).unwrap();
+        let island = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == "Island_Mega_01").unwrap();
+        let tf = scenery_transform(island, game_rotation(&island["rot"]), &load_scenery());
+        assert!((tf.translation.y - 23.0).abs() < 0.01, "{}", tf.translation);
+        // the stuck point the mission teleports the RLS Yorkshire to is inside the island's collision: ground above and below it
+        let shapes = <crate::collision::Shapes as bevy::ecs::world::FromWorld>::from_world(&mut World::new());
+        let body = shapes.obstacle("Island_Mega_01", &tf).unwrap();
+        let mission: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::assets_dir().join("maps/mission04/mission.json")).unwrap()).unwrap();
+        let at = game_to_bevy(&mission["environment"]["point_sets"]["stuck point"][0]["pos"]);
+        let (up, down) = (at + Vec3::Y * 300.0, at - Vec3::Y * 300.0);
+        let top = body.segment_hit(up, at).map(|t| up.y - 300.0 * t);
+        let bottom = body.segment_hit(down, at).map(|t| down.y + 300.0 * t);
+        assert!(top.is_some_and(|y| y > at.y) && bottom.is_some_and(|y| y < at.y), "the stuck point at {at} is not in the island: ground at {top:?} above, {bottom:?} below");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
     fn border_dispute_central_island_hangs_by_its_layer_offset_only() {
         // Island_Large01's mesh layer already sits 29.25 below the object (scene position minus pivot) and its dock comes
-        // down with it to the flight plane, so the placement adds no second shift.
-        let docks = crate::docking::load_docks();
+        // down with it to the flight plane; its root sits at the scene's origin.
         let map: serde_json::Value = serde_json::from_slice(&std::fs::read(crate::assets_dir().join("maps/border_dispute/map.json")).unwrap()).unwrap();
         let island = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == "Island_Large01").unwrap();
-        assert!(scenery_transform(island, game_rotation(&island["rot"]), &docks).translation.y.abs() < 0.05);
+        assert!(scenery_transform(island, game_rotation(&island["rot"]), &load_scenery()).translation.y.abs() < 0.05);
     }
 
     #[test]

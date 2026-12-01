@@ -316,6 +316,7 @@ def steps(root, out, want, part=lambda i, k: None):
         # Mission-start saves (counters from retail SavedGames).
         ("saves", lambda: tool("tools.export_saves", root, out)),
         ("docks", lambda: tool("tools.export_docks", root, out)),
+        ("scenery", lambda: tool("tools.export_scenery", root, out)),
         ("mesh detail", lambda: tool("tools.export_mesh_detail", root, out)),
         ("mesh effects", lambda: tool("tools.export_mesh_effects", root, out)),
         ("animations", lambda: tool("tools.export_animations", root, out)),
