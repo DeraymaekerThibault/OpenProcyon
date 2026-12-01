@@ -83,13 +83,16 @@ pub struct Player {
 pub struct Players {
     pub list: std::collections::BTreeMap<PlayerId, Player>,
     pub local: PlayerId,
+    /// Players whose machine left a network match: the computer plays them now (`lockstep::hand_to_computer`), but the battle is
+    /// still a match (`is_match`).
+    pub left: std::collections::BTreeSet<PlayerId>,
 }
 
 impl Players {
     /// A battle with one human, player 0, commanding `owner`'s fleet (campaign missions, the test arena).
     pub fn single(world: &mut World, owner: crate::names::Owner) {
         let list = [(PlayerId(0), Player { owner, side: crate::Side::Player, human: true })].into();
-        world.insert_resource(Players { list, local: PlayerId(0) });
+        world.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
     }
     /// The side of the player this machine plays (`Side::Player` when it is not in the table).
     pub fn local_side(&self) -> crate::Side {
@@ -99,10 +102,11 @@ impl Players {
     pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
         self.list.values().any(|p| p.human && &p.owner == owner)
     }
-    /// A match: more than one human player (#369 phase 3). PROVISIONAL: until phase 4 has a network flag this is the only kind of match
-    /// (there is no hot seat), so it is also what "networked" means for the difficulty factor.
+    /// A match: more than one human player (#369 phase 3), counting those whose machine left (#750 N: a match stays one when the
+    /// computer takes a leaver's fleet, so the last machine gets no pause, restart or difficulty factor mid-battle). PROVISIONAL:
+    /// there is no hot seat, so this is also what "networked" means for the difficulty factor.
     pub fn is_match(&self) -> bool {
-        self.list.values().filter(|p| p.human).count() > 1
+        self.list.values().filter(|p| p.human).count() + self.left.len() > 1
     }
 }
 

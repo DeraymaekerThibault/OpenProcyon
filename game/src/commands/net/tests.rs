@@ -425,3 +425,43 @@ fn each_refusal_has_its_dialog_and_the_reason_comes_line_by_line() {
     dialog.show(DialogKind::BadGameData, "the host refused this machine:\n  ship A differs\n\n  ship B differs\n");
     assert_eq!(dialog.0, Some((DialogKind::BadGameData, vec!["the host refused this machine:".into(), "ship A differs".into(), "ship B differs".into()])));
 }
+
+/// #750 N: a machine that connected and then fell silent (no message, not even a ping: its network or power gone without closing the
+/// connection) is dropped after `SILENT_FOR`; a machine with nothing to say stays, its writer thread pinging.
+#[test]
+fn a_silent_machine_is_dropped_and_a_quiet_one_stays() {
+    let (mut h, addr) = host(&[1]);
+    let silent = reach(&addr, JOIN_FOR).unwrap();
+    let mut quiet = joiner(&addr, Hello { seed: 7, ..hello(1) });
+    quiet.mine = None;
+    until(&mut [&mut h, &mut quiet], "both connected", |p| p[0].next_id == 2 && !p[1].links.is_empty());
+    let start = Instant::now();
+    until(&mut [&mut h, &mut quiet], "the silent one dropped", |p| p[0].links.len() == 1);
+    assert!(start.elapsed() >= SILENT_FOR / 2, "dropped for its silence, not at once");
+    let deadline = Instant::now() + SILENT_FOR + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        h.pump();
+        quiet.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(h.links.len(), 1, "the quiet machine is still connected");
+    assert!(quiet.left_why().is_none(), "and still hears the host");
+    drop(silent);
+}
+
+/// #750 N: the game never waits on a machine that stopped reading: a write only queues, and a link whose queue fills ends.
+#[test]
+fn writing_to_a_machine_that_stopped_reading_never_blocks_and_ends_its_link() {
+    let (mut h, addr) = host(&[1]);
+    let deaf = reach(&addr, JOIN_FOR).unwrap();
+    until(&mut [&mut h], "connected", |p| p[0].next_id == 1);
+    let id = h.links[0].id;
+    let big = Msg::Refuse { reasons: vec!["x".repeat(16 * 1024)], kind: None };
+    let start = Instant::now();
+    for _ in 0..MAX_QUEUED * 4 {
+        h.write(id, &big);
+    }
+    assert!(start.elapsed() < Duration::from_secs(2), "writes took {:?}", start.elapsed());
+    until(&mut [&mut h], "the link dropped", |p| p[0].links.is_empty());
+    drop(deaf);
+}

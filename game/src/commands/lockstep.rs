@@ -126,6 +126,8 @@ pub struct Turns {
     /// Handovers (`Peer::handovers`) waiting for that player's last turns, and those due, by tick (`exchange` runs them).
     pending_handovers: Vec<(PlayerId, u32, String)>,
     handovers: BTreeMap<u32, Vec<(PlayerId, String)>>,
+    /// This machine found a desync (`desync::peers`): the match has stopped and no more hashes are compared.
+    pub(super) desynced: bool,
 }
 
 impl Turns {
@@ -142,6 +144,7 @@ impl Turns {
             theirs: BTreeMap::new(),
             pending_handovers: vec![],
             handovers: BTreeMap::new(),
+            desynced: false,
         }
     }
     /// Turns from a network peer: the remote players are every other human of the battle (`Players`), known once it has loaded.
@@ -259,6 +262,14 @@ pub struct Gate {
     waited: u32,
     /// The match stopped (`Stop`): the tick stays shut.
     stopped: bool,
+}
+
+impl Gate {
+    /// The match stopped: the tick stays shut until the battle is left (`net::end_match` puts a fresh gate in).
+    pub(super) fn stop(&mut self) {
+        self.stopped = true;
+        self.open = false;
+    }
 }
 
 impl Default for Gate {
@@ -428,6 +439,7 @@ pub fn hand_to_computer(world: &mut World, tick: u32, player: PlayerId, name: &s
     let Some(mut players) = world.get_resource_mut::<Players>() else { return };
     let Some(p) = players.list.get_mut(&player).filter(|p| p.human) else { return };
     p.human = false;
+    players.left.insert(player);
     super::record_handover(world, tick, player);
     let command: Vec<Entity> = world.query::<(Entity, &super::Commander)>().iter(world).filter(|(_, c)| c.0 == player).map(|(e, _)| e).collect();
     for e in command {

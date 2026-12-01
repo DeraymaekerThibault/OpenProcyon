@@ -504,7 +504,7 @@ mod tests {
         let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
         let list: std::collections::BTreeMap<_, _> = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
         for (local, seen, gone) in [(PlayerId(1), second, first), (PlayerId(0), first, second)] {
-            app.insert_resource(Players { list: list.clone(), local });
+            app.insert_resource(Players { list: list.clone(), local, ..Default::default() });
             app.update();
             assert_eq!(*app.world().get::<Visibility>(seen).unwrap(), Visibility::Inherited, "as {local:?}: its own ship stays drawn");
             assert_eq!(*app.world().get::<Visibility>(gone).unwrap(), Visibility::Hidden, "as {local:?}: the other human's is gone");
@@ -519,7 +519,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<Assets<StandardMaterial>>().add_systems(Update, fade);
         let player = Player { owner: "A".into(), side: Side::Player, human: true };
-        app.insert_resource(Players { list: [(PlayerId(0), player)].into(), local: PlayerId(0) });
+        app.insert_resource(Players { list: [(PlayerId(0), player)].into(), local: PlayerId(0), ..Default::default() });
         let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
         let (sail_mat, hull_mat) = (mats.add(StandardMaterial::default()), mats.add(StandardMaterial::default()));
         let ship = app.world_mut().spawn((Visibility::Inherited, crate::sail_fade::SailOpacity(0.5))).id();

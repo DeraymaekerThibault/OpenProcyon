@@ -13,7 +13,7 @@ fn info(id: u64) -> GameInfo {
         points: 1000,
         limit: 10,
         protocol: PROTOCOL,
-        build: env!("CARGO_PKG_VERSION").into(),
+        build: crate::commands::net::hello::build(),
         os: crate::commands::net::hello::platform(),
         data: "00000000000000aa".into(),
         port: 4000,

@@ -231,6 +231,7 @@ mod tests {
             ]
             .into(),
             local: PlayerId(0),
+            ..Default::default()
         };
         assert!(locally_owned(Some(&navy), None, true, Some(&players), None), "our command ship");
         assert!(locally_owned(Some(&navy), None, false, Some(&players), None), "a secondary of our fleet");

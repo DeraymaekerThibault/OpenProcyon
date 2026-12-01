@@ -389,7 +389,7 @@ mod tests {
         assert!(v.side() == Side::Player && v.friendly(Side::Player) && !v.friendly(Side(1)) && v.aimable(Side(1)));
         let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
         let list = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
-        world.insert_resource(Players { list, local: PlayerId(1) });
+        world.insert_resource(Players { list, local: PlayerId(1), ..Default::default() });
         let v = viewer.get(&world).unwrap();
         assert_eq!(v.side(), Side(1));
         assert!(v.friendly(Side(1)) && !v.friendly(Side::Player), "its own ships are friends, the other human's foes");
@@ -408,7 +408,7 @@ mod tests {
             w.spawn((FleetMember(owner.into(), 0), Health { sections: vec![1.0], core: 1.0, destroyed: false }));
         }
         w.insert_resource(table);
-        w.insert_resource(Players { list, local: PlayerId(0) });
+        w.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
         w.insert_resource(Roster { changeable, ..default() });
         w
     }

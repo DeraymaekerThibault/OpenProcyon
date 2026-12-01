@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,8 +45,9 @@ use lobby::{Lobby, Refusal, Request};
 /// 5: the network lobby (`lobby.rs`: `lobby_open`, `join`, `welcome`, `lobby`, `change`, `ready`, `chat`, a refusal's `kind`).
 /// 6: every match starts in a lobby: `setup` is the host's Launch, not an answer to `ask`; a seat's `loaded`.
 /// 7: no `chat` (#750: the lobby has no player chat unless players ask for it). 8: a lobby's `game` (its name). 9: `handover`
-/// (a machine that leaves the battle hands its player to the computer).
-pub const PROTOCOL: u32 = 9;
+/// (a machine that leaves the battle hands its player to the computer). 10: `ping` (a link idle for `PING_EVERY`; one silent for
+/// `SILENT_FOR` ends).
+pub const PROTOCOL: u32 = 10;
 /// Longest message line, newline included. PROVISIONAL: a turn is a few hundred bytes; a long course stays well under.
 pub const MAX_LINE: usize = 64 * 1024;
 /// How long a joining machine keeps trying to reach the host (it may be started first).
@@ -62,6 +63,15 @@ const MENU_JOIN_FOR: Duration = Duration::from_secs(10);
 /// cannot use up memory, also before the battle has loaded (the host takes messages in only then). PROVISIONAL: an honest link has
 /// a few turns per player waiting (`lockstep::MAX_AHEAD`).
 const MAX_PENDING: usize = 1024;
+/// A link with nothing else to send sends `ping` this often, from its writer thread, whatever the game is doing (loading, a frozen
+/// frame), so the other side can tell a quiet machine from a gone one (#750 N).
+const PING_EVERY: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(5) };
+/// A link that has sent nothing for this long, not even a ping, is gone (a machine that lost its network or power without closing the
+/// connection): it ends like a closed one. PROVISIONAL.
+const SILENT_FOR: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(30) };
+/// Most messages waiting for one link's writer thread. The game never waits for a write (#750 N: a machine that stopped reading would
+/// freeze the host, and through it everyone); a link over it, or whose write is stuck for `SILENT_FOR`, ends. PROVISIONAL.
+const MAX_QUEUED: usize = 1024;
 
 /// One message between two machines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,6 +104,9 @@ pub enum Msg {
     Change(crate::menu::SlotSetup),
     /// From a joined machine: it is ready (one-way).
     Ready,
+    /// From a link's writer thread when it has had nothing to send for `PING_EVERY`: the connection is alive. Never passed to the
+    /// game.
+    Ping,
     /// One player's orders for one tick (`lockstep::Turn`), with the sender's newest state hash.
     Turn {
         player: PlayerId,
@@ -131,7 +144,10 @@ pub fn encode(msg: &Msg) -> Vec<u8> {
 /// message. Reading never holds more than `MAX_LINE` bytes of one line.
 pub fn read_message(r: &mut impl BufRead) -> Result<Option<Msg>, String> {
     let mut line = Vec::new();
-    let n = r.take(MAX_LINE as u64).read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
+    let n = r.take(MAX_LINE as u64).read_until(b'\n', &mut line).map_err(|e| match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => format!("nothing heard from it for {} s", SILENT_FOR.as_secs()),
+        _ => e.to_string(),
+    })?;
     if n == 0 {
         return Ok(None);
     }
@@ -155,7 +171,10 @@ enum Event {
 /// One stream to another machine.
 struct Link {
     id: usize,
-    out: TcpStream,
+    /// To its writer thread (`writer`): dropping it lets the thread send what is queued, then close the stream.
+    out: SyncSender<Vec<u8>>,
+    /// The writer thread has sent everything and closed the stream (`NetPeer::leave` waits for it a moment).
+    flushed: Arc<AtomicBool>,
     /// The player it plays, once its hello has been accepted (the host's links); the host's link on a joining machine has none.
     player: Option<PlayerId>,
     /// Its messages the reader thread has passed on and the game has not taken in (`MAX_PENDING`).
@@ -454,6 +473,11 @@ impl NetPeer {
         self.next_id += 1;
         let _ = stream.set_nodelay(true);
         let Ok(read) = stream.try_clone() else { return };
+        let _ = read.set_read_timeout(Some(SILENT_FOR));
+        let (out, queue) = sync_channel(MAX_QUEUED);
+        let flushed = Arc::new(AtomicBool::new(false));
+        let (done, tx) = (flushed.clone(), self.tx.clone());
+        std::thread::spawn(move || writer(id, stream, queue, tx, done));
         let tx = self.tx.clone();
         let pending = std::sync::Arc::new(AtomicUsize::new(0));
         let count = pending.clone();
@@ -461,6 +485,7 @@ impl NetPeer {
             let mut r = BufReader::new(read);
             loop {
                 let event = match read_message(&mut r) {
+                    Ok(Some(Msg::Ping)) => continue,
                     Ok(Some(_)) if count.fetch_add(1, Ordering::Relaxed) >= MAX_PENDING => {
                         Event::Closed(id, format!("it sent over {MAX_PENDING} messages before this machine could take them in"))
                     }
@@ -474,7 +499,7 @@ impl NetPeer {
                 }
             }
         });
-        self.links.push(Link { id, out: stream, player: None, pending, asked: false, loaded: false });
+        self.links.push(Link { id, out, flushed, player: None, pending, asked: false, loaded: false });
         if self.host {
             info!("network: a machine connected");
         } else {
@@ -633,8 +658,9 @@ impl NetPeer {
             }
             if !reasons.is_empty() {
                 self.refuse(id, &hello, reasons);
-                if self.lobby.is_some() {
-                    // A seated machine that cannot play this battle: the others cannot play it without that row.
+                if self.lobby.is_some() && seat.is_some() {
+                    // A seated machine that cannot play this battle: the others cannot play it without that row. A connection that holds
+                    // no row (#750 N: a stray or out-of-date machine) is only refused.
                     self.announce(format!("player {} could not load the same battle", hello.player.0));
                 }
                 continue;
@@ -711,18 +737,19 @@ impl NetPeer {
         }
     }
 
-    /// Writes one message; a failed write ends that link (reported like a closed stream).
+    /// Queues one message for the link's writer thread, never waiting; a link whose queue is full ends (reported like a closed stream).
     fn write(&mut self, id: usize, msg: &Msg) {
         let Some(link) = self.links.iter_mut().find(|l| l.id == id) else { return };
-        if let Err(e) = link.out.write_all(&encode(msg)) {
-            let _ = self.tx.send(Event::Closed(id, format!("the connection broke ({e})")));
+        if let Err(TrySendError::Full(_)) = link.out.try_send(encode(msg)) {
+            let _ = self.tx.send(Event::Closed(id, format!("it stopped taking messages ({MAX_QUEUED} waiting)")));
         }
     }
 
     /// Ends link `id`, and forgets its ask and its hello if they wait.
     fn drop_link(&mut self, id: usize) {
         if let Some(i) = self.links.iter().position(|l| l.id == id) {
-            let _ = self.links.remove(i).out.shutdown(Shutdown::Both);
+            // Its writer thread sends what is queued (a refusal), then closes the stream, which ends its reader thread.
+            drop(self.links.remove(i));
         }
         self.asks.retain(|a| *a != id);
         self.waiting.retain(|(w, _)| *w != id);
@@ -787,6 +814,31 @@ impl NetPeer {
     }
 }
 
+/// A link's writer thread: sends each queued message, a `ping` when nothing was queued for `PING_EVERY`, and once the link is dropped
+/// (its sender gone) and the queue sent, closes the stream (which also ends its reader thread). A write that fails or is stuck for
+/// `SILENT_FOR` ends the link.
+fn writer(id: usize, mut stream: TcpStream, queue: Receiver<Vec<u8>>, tx: Sender<Event>, flushed: Arc<AtomicBool>) {
+    let _ = stream.set_write_timeout(Some(SILENT_FOR));
+    let ping = encode(&Msg::Ping);
+    loop {
+        let line = match queue.recv_timeout(PING_EVERY) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => ping.clone(),
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if let Err(e) = stream.write_all(&line) {
+            let why = match e.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => format!("it took nothing in for {} s", SILENT_FOR.as_secs()),
+                _ => format!("the connection broke ({e})"),
+            };
+            let _ = tx.send(Event::Closed(id, why));
+            break;
+        }
+    }
+    let _ = stream.shutdown(Shutdown::Both);
+    flushed.store(true, Ordering::Relaxed);
+}
+
 /// The machine id the host gives the machine on link `id` (`lobby::HOST` is 0).
 fn machine_of(id: usize) -> u32 {
     id as u32 + 1
@@ -796,9 +848,8 @@ fn machine_of(id: usize) -> u32 {
 impl Drop for NetPeer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        for l in &self.links {
-            let _ = l.out.shutdown(Shutdown::Both);
-        }
+        // Dropping the links lets each writer thread send what is queued and close its stream.
+        self.links.clear();
     }
 }
 
@@ -869,8 +920,11 @@ impl Peer for NetPeer {
         for id in self.links.iter().map(|l| l.id).collect::<Vec<_>>() {
             self.write(id, &msg);
         }
-        for l in &self.links {
-            let _ = l.out.shutdown(Shutdown::Write);
+        // The game may exit right after this: give the writer threads a moment to send the bye.
+        let flushed: Vec<_> = std::mem::take(&mut self.links).into_iter().map(|l| l.flushed).collect();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(1) && !flushed.iter().all(|f| f.load(Ordering::Relaxed)) {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -1138,19 +1192,25 @@ fn ask(stream: &TcpStream, patience: Duration) -> Result<String, String> {
     let _ = stream.set_nodelay(true);
     (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
     stream.set_read_timeout(Some(patience)).map_err(|e| e.to_string())?;
-    // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here.
-    let mut line = Vec::new();
-    let mut byte = [0u8];
-    while line.last() != Some(&b'\n') {
-        match (&*stream).read(&mut byte) {
-            Ok(0) => return Err("the host closed the connection before it answered".into()),
-            Ok(_) if line.len() >= MAX_LINE => return Err(format!("the host's answer is over {} KiB", MAX_LINE / 1024)),
-            Ok(_) => line.push(byte[0]),
-            Err(e) => return Err(format!("no answer from the host within {} s ({e})", patience.as_secs())),
+    // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here. The host's pings are skipped.
+    let answer = loop {
+        let mut line = Vec::new();
+        let mut byte = [0u8];
+        while line.last() != Some(&b'\n') {
+            match (&*stream).read(&mut byte) {
+                Ok(0) => return Err("the host closed the connection before it answered".into()),
+                Ok(_) if line.len() >= MAX_LINE => return Err(format!("the host's answer is over {} KiB", MAX_LINE / 1024)),
+                Ok(_) => line.push(byte[0]),
+                Err(e) => return Err(format!("no answer from the host within {} s ({e})", patience.as_secs())),
+            }
         }
-    }
+        match read_message(&mut line.as_slice()) {
+            Ok(Some(Msg::Ping)) => continue,
+            other => break other,
+        }
+    };
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-    match read_message(&mut line.as_slice()) {
+    match answer {
         Ok(Some(Msg::LobbyOpen { map })) => Ok(map),
         Ok(Some(Msg::Refuse { reasons, .. })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
         Ok(other) => Err(format!("the host answered with something else ({other:?})")),
