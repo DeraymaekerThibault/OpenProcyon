@@ -35,7 +35,8 @@ report() {
     printf 'ok   %-14s %4ss\n' "$rname" "$rsecs"
   else
     printf 'FAIL %-14s %4ss\n' "$rname" "$rsecs"
-    { grep -E -i -m 20 'error|warning|panicked|FAIL|Traceback|would reformat|Diff in' "$logs/$rname.log" || tail -n 20 "$logs/$rname.log"; } | cut -c1-200
+    # Passing tests named after errors ('... ok') would fill the 20 lines and hide the failure.
+    { grep -v ' \.\.\. ok$' "$logs/$rname.log" | grep -E -i -m 20 'error|warning|panicked|FAIL|Traceback|would reformat|Diff in' || tail -n 20 "$logs/$rname.log"; } | cut -c1-200
     echo "rerun: $*"
   fi
 }
