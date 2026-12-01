@@ -11,7 +11,7 @@
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
 //! - [`RuleReport`] / [`rule_report_schema`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
 //! - [`sound_duration`]: how long a sound file (Ogg Vorbis) plays, read with the decoder the game plays it with.
-//! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map (`--dump-schemas <dir>`).
+//! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `data/lights.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map (`--dump-schemas <dir>`).
 //! - [`extensions`]: the engine's additions to the original (the table of docs/modding.md), as data.
 //! - [`check_mission`] / [`known_names`]: the mission checker behind `--check-mission`, on JSON values in memory.
 //! - [`defined_names`] / [`accepted_names`]: the names a mission defines per kind of rule field, and exactly the names a field of
@@ -132,7 +132,7 @@ pub fn rule_schema() -> Value {
 }
 
 /// The JSON Schemas (draft 2020-12) of the files a modder writes, as `(file name, schema)`: `ship.schema.json`, `guns.schema.json`,
-/// `bullets.schema.json`, `crew_nodes.schema.json`, `mod.schema.json`, `map.schema.json`, `mission.schema.json`, `script.schema.json`, `media.schema.json`; the files `--dump-schemas <dir>` writes. Generated from the
+/// `bullets.schema.json`, `crew_nodes.schema.json`, `lights.schema.json`, `mod.schema.json`, `map.schema.json`, `mission.schema.json`, `script.schema.json`, `media.schema.json`; the files `--dump-schemas <dir>` writes. Generated from the
 /// types the loader reads, so they cannot drift from it. Unknown keys stay allowed, as in the loader. No key is `required`: a mod's
 /// files are merged over a parent (`extends`, or a retail entry) before the loader reads them, so a partial file is valid; the loader's own
 /// validation of the merged result is unchanged. The entry of `guns.json` and `bullets.json` carries `"x-required-new"`, the dotted
@@ -525,6 +525,7 @@ mod tests {
                 "guns.schema.json",
                 "bullets.schema.json",
                 "crew_nodes.schema.json",
+                "lights.schema.json",
                 "mod.schema.json",
                 "map.schema.json",
                 "mission.schema.json",
@@ -542,7 +543,7 @@ mod tests {
         assert!(ship["properties"]["tow"]["description"].as_str().unwrap().contains("tow line"));
         assert!(ship["properties"]["core_hp"]["description"].as_str().unwrap().contains("Core hit points"));
         assert!(ship["properties"]["$schema"].is_object(), "an editor may write the $schema key");
-        assert!(all[4].1["properties"]["requires"]["description"].as_str().unwrap().contains("mods"));
+        assert!(all[5].1["properties"]["requires"]["description"].as_str().unwrap().contains("mods"));
     }
 
     /// The definition a property's schema points to, or the property itself.

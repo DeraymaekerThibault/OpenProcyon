@@ -226,8 +226,21 @@ impl Checker<'_> {
         }
         let reported = self.weapons();
         self.ships(&files, reported);
+        self.scenery_lights();
         self.missions();
         self.skirmish_maps();
+    }
+
+    /// `data/lights.json` as the battle reads it (merged over the base): every entry the game would leave out, by file and field.
+    fn scenery_lights(&mut self) {
+        let file = crate::data::lamps::SCENERY_LIGHTS;
+        if !self.dir.join(file).is_file() {
+            return;
+        }
+        for problem in crate::data::lamps::read_scenery(&self.root).1 {
+            let message = problem.strip_prefix(&format!("{file}: ")).unwrap_or(&problem).to_string();
+            self.error(file, "", message);
+        }
     }
 
     /// Every skirmish map the mod brings (`map.json` `"skirmish": true`), against what the lobby needs to start it.
@@ -739,6 +752,7 @@ fn schema_of(rel: &str) -> Option<&'static str> {
         "data/weapons/guns.json" => Some("guns.schema.json"),
         "data/weapons/bullets.json" => Some("bullets.schema.json"),
         "data/crew_nodes.json" => Some("crew_nodes.schema.json"),
+        crate::data::lamps::SCENERY_LIGHTS => Some("lights.schema.json"),
         _ => {
             let parts: Vec<&str> = rel.split('/').collect();
             match parts[..] {
@@ -1029,6 +1043,7 @@ mod tests {
         put_json(&mod_dir, "data/weapons/guns.json", json!({"$schema": "x", "Gun_A": {"Muzzlespeed": 2, "MuzzleSpeed": 1}}));
         put_json(&mod_dir, "data/weapons/bullets.json", json!({"B": {"liftime": 1}}));
         put_json(&mod_dir, "data/crew_nodes.json", json!({"Town": [{"name": "Crew_Walk_A_0", "pos": [0, 0, 0], "pso": 1}]}));
+        put_json(&mod_dir, "data/lights.json", json!({"Town": [{"pos": [0, 0, 5], "colour": [1, 1, 1]}], "Pier": [{"pos": [0, 0, 0], "range": -2}]}));
         let rule = |n: &str| json!({"name": n, "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [{"Type": "OP Wait", "Seconds": 1}]});
         put_json(
             &mod_dir,
@@ -1054,6 +1069,8 @@ mod tests {
             (Level::Warning, "data/weapons/guns.json", "Gun_A.Muzzlespeed", "unknown key 'Muzzlespeed'"),
             (Level::Warning, "data/weapons/bullets.json", "B.liftime", "unknown key 'liftime'"),
             (Level::Warning, "data/crew_nodes.json", "Town[0].pso", "unknown key 'pso'"),
+            (Level::Warning, "data/lights.json", "Town[0].colour", "unknown key 'colour'"),
+            (Level::Error, "data/lights.json", "", "\"Pier\"[0]: color, lumens, range, radius, flicker and view cannot be negative"),
             (Level::Error, "ships/Ship_Z/ship.json", "", "expected"),
             (Level::Warning, "maps/m1/mission.json", "", "another rule has the same name"),
             (Level::Warning, "maps/m1/mission.json", "groups.Spare", "group 'Spare' is defined but no rule uses it"),

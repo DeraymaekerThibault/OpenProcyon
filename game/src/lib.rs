@@ -32,6 +32,7 @@ pub mod fx;
 mod gametime;
 pub mod geom;
 pub mod interpolate;
+pub mod lamps;
 pub mod lifeboats;
 pub mod line_of_fire;
 pub mod loading;

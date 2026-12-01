@@ -368,6 +368,7 @@ mod tests {
                 "bullets.schema.json",
                 "crew_nodes.schema.json",
                 "guns.schema.json",
+                "lights.schema.json",
                 "map.schema.json",
                 "media.schema.json",
                 "mission.schema.json",

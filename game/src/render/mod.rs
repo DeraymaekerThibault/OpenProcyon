@@ -8,7 +8,8 @@
 //!   (`view::hd_sky`) as image-based light standing in for the flat ambient light;
 //! - `frame.rs`: the frame data every mod shader can read at `@binding(99)` (clock, sun, camera, the storm's last bolt, black holes);
 //! - `kit.rs`: what every block repeats: swapping a retail material for the block's, additive (ONE/ONE) drawing, no depth write;
-//! - `lights.rs`: point lights the profile puts on effects (flashes fade, fires and engines flicker);
+//! - `lights.rs`: point lights the profile puts on effects (flashes fade, fires and engines flicker); `placed_lights` switches on
+//!   the lights mods place on scenery and ships (`crate::lamps`);
 //! - `materials.rs`: brighter additive effects and shells for the bloom, smoke lit by the scene, shadow rules for effects;
 //! - `deckhands.rs`: crews on the decks, figures posed on the GPU from baked moves (`shaders/deckhands.wesl`, `data/render/deckhand.json`);
 //! - `sails.rs`: sail materials with a shader (`shaders/sail.wesl`) and cloth that bellies out with the ship's speed;
@@ -47,6 +48,7 @@ mod frame;
 mod holes;
 mod kit;
 mod lights;
+pub(crate) use lights::flicker_noise;
 mod materials;
 mod nebulae;
 mod replace;
@@ -119,6 +121,9 @@ pub struct Look {
     /// Smoke and other alpha-blended particles shaded by the scene's lights instead of drawn flat.
     pub lit_smoke: bool,
     pub lights: Vec<lights::EffectLight>,
+    /// Point lights mods place on scenery and ships (`data/lights.json`, a ship's `lights`; `lamps.rs`): how many may be lit at
+    /// once; none = not spawned at all, as classic.
+    pub placed_lights: Option<usize>,
     pub sails: Option<sails::Sails>,
     /// Crews on the decks of ships whose model marks their places (`Crew_*` nodes); none = empty decks, as classic.
     pub deckhands: Option<deckhands::Deckhands>,
@@ -202,6 +207,7 @@ impl Look {
             shell_gain: num(&v["shell_gain"], 1.0),
             lit_smoke: v["lit_smoke"].as_bool().unwrap_or(false),
             lights: lights::parse(&v["lights"]),
+            placed_lights: v["placed_lights"].is_object().then(|| num(&v["placed_lights"]["budget"], crate::lamps::DEFAULT_BUDGET as f32).max(0.0) as usize),
             sails: sails::parse(&v["sails"]),
             deckhands: deckhands::parse(&v["deckhands"]),
             engines: trails::parse_engines(&v["engines"]),
@@ -308,6 +314,9 @@ pub fn plugin(app: &mut App) {
     let look = Look::parse(&v).with_shaders(root);
     frame::plugin(app);
     lights::plugin(app);
+    if let Some(budget) = look.placed_lights {
+        crate::lamps::plugin(app, budget);
+    }
     materials::plugin(app);
     sails::plugin(app, &look);
     deckhands::plugin(app, &look);

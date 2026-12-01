@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 mod asteroids;
 mod crew;
 pub mod crew_nodes;
+pub mod lamps;
 pub mod maps;
 pub mod mission_doc;
 mod ships;
@@ -20,13 +21,14 @@ pub(crate) use weapons::lenient;
 pub use weapons::{bullet_from_value, gun_from_value, try_load_weapons};
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,
-/// `data/crew_nodes.json`. `authoring::schemas` adds `mod.json` and `map.json` (`map_schema`).
+/// `data/crew_nodes.json`, `data/lights.json`. `authoring::schemas` adds `mod.json` and `map.json` (`map_schema`).
 pub fn schemas() -> Vec<(&'static str, Value)> {
     vec![
         ("ship.schema.json", ships::schema()),
         ("guns.schema.json", weapons::guns_schema()),
         ("bullets.schema.json", weapons::bullets_schema()),
         ("crew_nodes.schema.json", crew_nodes::schema()),
+        ("lights.schema.json", lamps::schema()),
     ]
 }
 
@@ -378,7 +380,7 @@ pub struct GunDef {
 /// Not retail: the `ship.json` keys the engine adds (no retail counterpart; `docs/data-format.md` "ship.json keys", Source
 /// `engine`). Every other key the ship loader reads carries a retail value. `tests/test_extensions.py` keeps this list, the loader
 /// and the docs in step.
-pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "tow", "homing"];
+pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing"];
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam"];
 
@@ -596,6 +598,8 @@ pub struct Class {
     pub boarding_points: Vec<Vec3>,
     /// Not retail: the crew places the ship's `crew_nodes` key gives (`data/crew_nodes.rs`), combined with the model's by the deck crews.
     pub crew_nodes: Vec<crew_nodes::CrewNode>,
+    /// Not retail: the point lights the ship's `lights` key places on it (`data/lamps.rs`, `lamps.rs`).
+    pub lamps: Vec<lamps::Lamp>,
 }
 impl Class {
     /// The class's HUD icon of a bar ("ShipBar", "WeaponBar"): the WOT icon name (several classes share art, and names differ from

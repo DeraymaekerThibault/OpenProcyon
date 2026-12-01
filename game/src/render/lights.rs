@@ -153,12 +153,15 @@ fn glow_at(g: &EffectGlow) -> Option<f32> {
     } else {
         1.0
     };
-    let t = g.age;
-    let noise = 0.5
-        + 0.5
-            * (ops::sin(FLICKER_RATES[0] * t) * ops::sin(FLICKER_RATES[1] * t + FLICKER_OFFSETS[0]) * FLICKER_MIX[0]
-                + ops::sin(FLICKER_RATES[2] * t + FLICKER_OFFSETS[1]) * FLICKER_MIX[1]);
-    Some(g.peak * fade * (1.0 - g.flicker * noise) * g.thrust.unwrap_or(1.0))
+    Some(g.peak * fade * (1.0 - g.flicker * flicker_noise(g.age)) * g.thrust.unwrap_or(1.0))
+}
+
+/// The flicker of a flame `t` seconds in, 0..1: a light that flickers by share `f` burns at `1 - f * noise`. Also the placed lights'
+/// (`lamps.rs`), so a lantern flickers like a fire.
+pub fn flicker_noise(t: f32) -> f32 {
+    0.5 + 0.5
+        * (ops::sin(FLICKER_RATES[0] * t) * ops::sin(FLICKER_RATES[1] * t + FLICKER_OFFSETS[0]) * FLICKER_MIX[0]
+            + ops::sin(FLICKER_RATES[2] * t + FLICKER_OFFSETS[1]) * FLICKER_MIX[1])
 }
 
 fn fade_lights(
