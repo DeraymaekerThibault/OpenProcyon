@@ -7,7 +7,6 @@
 use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
-use serde_json::Value;
 
 use crate::combat::{Health, Library};
 use crate::menu::Screen;
@@ -236,18 +235,11 @@ fn callouts(
     let here = tf.translation;
     let mut hazards = vec![];
     let mut reports = vec![];
-    if let Some(m) = world.mission.as_deref_mut() {
-        let inside = |n: &Value| crate::rules::in_game_volume(&m.data["volumes"][n["Polygon Name"].as_str().unwrap_or("")], here.x, -here.z);
-        for n in m.data["environment"]["nebulae"].as_array().into_iter().flatten().filter(|n| inside(n)) {
-            if n["Solar Storm Effect Name"] == "SolarStorm" {
-                hazards.push("solar_storm");
-            } else if n["Nebula Cloud Effect Name"] == "Nebula" {
-                hazards.push("nebula");
-            }
-        }
-        if std::mem::take(&mut m.script.helm_off_course) {
-            reports.push("out_of_bounds");
-        }
+    hazards.extend(world.sensors.hazards_at(here));
+    if let Some(m) = world.mission.as_deref_mut()
+        && std::mem::take(&mut m.script.helm_off_course)
+    {
+        reports.push("out_of_bounds");
     }
     let near = |p: Vec3, r: f32| p.distance(here) < r;
     if world.holes.iter().any(|h| near(h.translation(), 600.0)) {

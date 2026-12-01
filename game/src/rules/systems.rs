@@ -242,9 +242,9 @@ fn update(
         }
         crate::smoke::dock(&cfg, m, &mut extra.dock_smoke_skipped, &mut ships);
     }
-    let (script, paths, data) = match (mission.as_deref_mut(), skirmish.as_deref_mut()) {
-        (Some(Mission { script, data, .. }), _) => (script, &data["paths"], Some(&*data)),
-        (None, Some(skirmish::SkirmishScript { script, paths, .. })) => (script, &*paths, None),
+    let (script, paths, environment, volumes) = match (mission.as_deref_mut(), skirmish.as_deref_mut()) {
+        (Some(Mission { script, data, .. }), _) => (script, &data["paths"], &data["environment"], &data["volumes"]),
+        (None, Some(skirmish::SkirmishScript { script, paths, environment, volumes, .. })) => (script, &*paths, &*environment, &*volumes),
         _ => return,
     };
     // The script holds the battle's alliance table while it runs: its captures, 'Set alliance' and effects read the same table.
@@ -287,10 +287,8 @@ fn update(
             commands.entity(e).despawn();
         }
     }
-    // A mission's storms move its nebulae (PROVISIONAL: a skirmish script keeps the nebula polygons it loaded).
-    if let Some(data) = data {
-        script.nebulae = crate::nebula::polygons(data, &extra.storm_shift);
-    }
+    // The battle's storms move its nebulae, a mission's or a skirmish map's alike.
+    script.nebulae = crate::nebula::polygons(environment, volumes, &extra.storm_shift);
     script.in_nebula = extra.in_nebula.as_ref().map(|n| n.0.clone()).unwrap_or_default();
     let (fxs, voice) = script.step(&world, dt, opening);
     if let Some(file) = voice {

@@ -131,7 +131,7 @@ fn mission_three_nebula_entry_tracks_the_travelling_storm() {
     assert!(!sc.cond(&cond, &[player.clone()], false));
     let mut shift = crate::nebula::StormShift::default();
     shift.0.insert("Solar Storm".into(), (Vec3::X * 1300.0, Vec3::ZERO));
-    sc.nebulae = crate::nebula::polygons(&m.data, &shift);
+    sc.nebulae = crate::nebula::polygons(&m.data["environment"], &m.data["volumes"], &shift);
     assert!(sc.cond(&cond, &[player.clone()], false), "storm moved over the ship");
     player.pos.x -= 1300.0;
     assert!(!sc.cond(&cond, &[player.clone()], false), "original boundary must no longer count");

@@ -106,9 +106,19 @@ fn details(ctx: &Ctx, c: &mut ChildSpawnerCommands, why: &[String]) {
     if why.is_empty() {
         return;
     }
-    let mut lines: Vec<String> = why.iter().take(DETAIL_ROWS).cloned().collect();
-    if why.len() > DETAIL_ROWS {
-        lines.push(format!("and {} more", why.len() - DETAIL_ROWS));
+    // Each reason wrapped to the panel (#750 M: an item list or a host's address can be long); the reasons that do not fit are counted.
+    let mut lines: Vec<String> = vec![];
+    let mut shown = 0;
+    for reason in why {
+        let wrapped = ctx.lines("Univers10", reason, 552.0);
+        if lines.len() + wrapped.len() > DETAIL_ROWS {
+            break;
+        }
+        lines.extend(wrapped);
+        shown += 1;
+    }
+    if shown < why.len() {
+        lines.push(format!("and {} more", why.len() - shown));
     }
     let top = 452.0;
     stretched_window(ctx, c, [110.0, top, 690.0, top + 20.0 + lines.len() as f32 * 16.0]);

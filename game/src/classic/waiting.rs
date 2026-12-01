@@ -60,7 +60,7 @@ fn draw(
             ctx.text(c, "UniversBold14", &title, LIST[0], LIST[2] - LIST[0], LIST[1] + 17.0, true, Color::WHITE);
             for (i, (name, loaded)) in waiting.0.iter().enumerate() {
                 let y = LIST[1] + 56.0 + i as f32 * 32.0;
-                ctx.text(c, BODY_FONT, name, LIST[0] + 24.0, 220.0, y, false, if *loaded { GOLD } else { Color::WHITE });
+                ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, name, 216.0), LIST[0] + 24.0, 220.0, y, false, if *loaded { GOLD } else { Color::WHITE });
                 let state = if *loaded { "Loaded".to_string() } else { text("IDGS_TPFRONTENDTEXT_SCREENS_LOADING") };
                 ctx.text(c, "Univers10", &state, LIST[0] + 250.0, 170.0, y, false, if *loaded { GOLD } else { Color::srgb(0.7, 0.7, 0.7) });
             }

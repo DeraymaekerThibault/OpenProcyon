@@ -15,6 +15,8 @@ pub struct SkirmishScript {
     pub environment: Value,
     /// The script's map text (place names the star map labels).
     pub map_text: Value,
+    /// The script's named polygons (nebula outlines among them).
+    pub volumes: Value,
 }
 
 impl SkirmishScript {
@@ -31,7 +33,7 @@ impl SkirmishScript {
         script.decide_game(decides);
         // `--fire-rule` / `--start-at` work in a skirmish as in a mission: the script's first step runs them.
         crate::campaign::apply_start(&mut script);
-        SkirmishScript { script, paths: data["paths"].clone(), environment: data["environment"].clone(), map_text: data["map_text"].clone() }
+        SkirmishScript { script, paths: data["paths"].clone(), environment: data["environment"].clone(), map_text: data["map_text"].clone(), volumes: data["volumes"].clone() }
     }
     /// Team points so far (victory.rs 'Team has X points').
     pub fn points(&self) -> Vec<(String, i32)> {
