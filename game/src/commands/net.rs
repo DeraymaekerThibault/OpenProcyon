@@ -888,15 +888,12 @@ impl NetDialog {
 #[derive(Resource, Default)]
 pub struct MenuMatch;
 
-/// Leaving a network battle: the match's lock-step goes (a later battle plays alone again), with its row and seed.
+/// Leaving a battle (`OnExit(Screen::Battle)`; a match never restarts in place): a network match's lock-step, row, seed and
+/// connections go (`lobby::forget_match`), with its menu-match mark and Waiting For Players, so a later battle plays alone again.
 pub(crate) fn end_match(world: &mut World) {
-    if world.get_resource::<super::lockstep::Turns>().is_some_and(|t| t.exchanges_hashes()) {
-        world.remove_resource::<super::lockstep::Turns>();
-        world.insert_resource(super::lockstep::Gate::default());
-        world.remove_resource::<MenuMatch>();
-        world.remove_resource::<WaitingForPlayers>();
-        lobby::forget_match();
-    }
+    world.remove_resource::<MenuMatch>();
+    world.remove_resource::<WaitingForPlayers>();
+    lobby::forget_match(world);
 }
 
 /// Waiting For Players (#750 phase 4 J): from the Launch until tick 0 runs, each seated player's name and whether that machine's
@@ -932,9 +929,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<NetDialog>()
         .add_systems(OnExit(crate::menu::Screen::Battle), end_match)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
-        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>))
-        // A match never restarts in place: when its battle ends, its row, seed and connections go (`lobby::forget_match`).
-        .add_systems(OnExit(crate::menu::Screen::Battle), lobby::forget_match);
+        .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
     let (host, join) = (crate::cli::value("--host"), crate::cli::value("--join"));
     if crate::cli::has("--find-games") {
         match discovery::FindGames::new() {
