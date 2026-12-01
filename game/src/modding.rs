@@ -487,6 +487,7 @@ pub const MERGED: &[&str] = &[
     "data/docks.json",
     "data/scenery.json",
     "data/crew_nodes.json",
+    crate::data::lamps::SCENERY_LIGHTS,
     "data/weapons/guns.json",
     "data/weapons/bullets.json",
     "data/ai/weapons.json",

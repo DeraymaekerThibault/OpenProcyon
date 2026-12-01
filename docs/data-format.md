@@ -54,6 +54,7 @@ Short form first (paths by area), the full description of every path under "Deta
 | `data/docks.json` | Dock points of bases and islands |
 | `data/scenery.json` | Scene origins of map object types (where the model sits on its `pos`) |
 | `data/crew_nodes.json` | Optional, mods only: crew places of map scenery by type |
+| `data/lights.json` | Optional, mods only: point lights of map scenery by type |
 | `data/mesh_detail.json` | Per-mesh detail levels, no-draw distance, collision LOD |
 | `data/animations.json` | Mesh scene animation clips |
 | `data/mesh_effects.json` | Ambient effect points of mesh scenes (fires, smoke, volcanoes) |
@@ -124,6 +125,7 @@ Short form first (paths by area), the full description of every path under "Deta
 - `data/scenery.json`: `{type: {scene_origin: [x, y, z]}}` for the map object types (bases, islands, wrecks, black holes) whose retail scene root node is not at the scene's origin: the root's pivot minus its position, game axes; the model point that sits at a map object's `pos` (`tools/export_scenery.py`, `docs/re/scenery-placement.md` section 2)
 - `data/docks.json`: dock points of bases and islands (ships keep theirs in `ships/<id>/docks.json`): `pos` local game frame, `yaw` radians about z, `tender` (WOT `Is Tender`: dockable by default) (`tools/export_docks.py`)
 - `data/crew_nodes.json`: optional, a mod's (engine extension, no retail counterpart): `{"<scenery type>": [{"name": "Crew_Walk_A_0", "pos": [x, y, z], "rot": [..]}]}`, the deck-crew places a scenery model would carry as `Crew_*` nodes (grammar in `docs/modding.md` "A ship from a model"); `pos`/`rot` in the scenery's own frame, game axes, as a gun's; same-named model nodes are replaced, others added; mods merge it key by key
+- `data/lights.json`: optional, a mod's (engine extension, no retail counterpart): `{"<scenery type>": [{"pos": [x, y, z], "color": [r, g, b], "lumens", "range", "radius", "flicker", "view"}]}`, point lights on map scenery; `pos` in the scenery's own frame, game axes, as a gun's; only `pos` is required (keys and defaults in `docs/modding.md` "Lights on scenery and ships"); mods merge it key by key
 - `data/mesh_detail.json`: per-mesh detail settings: `levels` ([max camera distance, detail fraction]), `no_draw` distance, `collision_lod` (level whose triangles retail collides with); the empty name is the default (`tools/export_mesh_detail.py`)
 - `data/animations.json`: mesh scene animation clips: `{scene: [{name, duration, motions: [{node, target, channels}]}]}`, six channels per motion (x, y, z, yaw, pitch, roll in radians), and for a lone leaf mesh layer its `pivot` and rest `rot` (yaw, pitch, roll), keyframe `[time, value, smoothing, tension, continuity, bias, in tangent, out tangent]` (`tools/export_animations.py`, `tools/msb.py parse_scene`). The animals' clips are also baked into their GLBs (below)
 - `data/mesh_effects.json`: ambient effect points of mesh scenes (fire stacks, smoke, lighthouse, volcano fountains): `kind` PlayEffect/VolcanoSmoke, node `name`, `descriptor`, `effect` (the effect file the world object's attribute names; null for VolcanoSmoke), `pos` (`tools/export_mesh_effects.py`). The effect files are in `fx/`. Every point is placed by the game
@@ -194,6 +196,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 | `cloakable` | retail | bool | no | `true` only for ids containing `Submersible` |
 | `fuel` | engine | bool | no | `false` |
 | `crew_nodes` | engine | array of `{name, pos, rot?}` | no | none; crew places for deck crews, added to the model's `Crew_*` nodes (a node of the same name replaces the model's); `name` is a `Crew_<Kind>_...` node name, `pos`/`rot` as a gun's, ship frame |
+| `lights` | engine | array of `{pos, color?, lumens?, range?, radius?, flicker?, view?, section?}` | no | none; point lights on the ship (lanterns, lit windows), `pos` as a gun's, ship frame; `section` names a section's `layer`, and the light goes out when that section is destroyed (`docs/modding.md` "Lights on scenery and ships") |
 | `tow` | engine | `{"tower": [x, y, z], "towee": [x, y, z]}` | no | the model's `TowerPoint` / `ToweePoint` nodes, else the hull ends; where the tow line is held (tower) and fastened (towee), ship frame, game axes as a gun's `pos`; wins over the nodes when present |
 | `homing` | engine | `[x, y, z]` | no | the model's `TorpedoHomingPoint` node, else the vital hull's centre; where homing torpedoes aim, ship frame, game axes; wins over the node when present |
 | `crew_posts` | retail | object | no | one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two |

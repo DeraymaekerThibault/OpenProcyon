@@ -10,6 +10,7 @@ use std::path::Path;
 pub mod derive;
 pub mod resolved;
 use super::crew_nodes;
+use super::lamps;
 
 /// Preserve authored section/mount order: parent indices and weapon banks depend on it.
 fn ordered<'de, D, T>(deserializer: D) -> Result<Vec<(String, T)>, D::Error>
@@ -111,6 +112,9 @@ pub(super) struct ShipDoc {
     /// Not retail: crew places for deck crews, added to the model's `Crew_*` nodes (a node of the same name replaces the model's).
     #[serde(default)]
     crew_nodes: Vec<crew_nodes::CrewNodeDoc>,
+    /// Not retail: point lights on the ship (lanterns, lit windows), each optionally going out with the section it names.
+    #[serde(default)]
+    lights: Vec<lamps::LampDoc>,
     /// Not retail: where a tow line attaches, ship frame, game axes. When present it wins over the model's `TowerPoint` / `ToweePoint` nodes.
     tow: Option<TowDoc>,
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
@@ -509,6 +513,8 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         })
         .collect::<Result<Vec<_>, String>>()?;
     let crew_nodes = crew_nodes::nodes(&j.crew_nodes, &format!("{context}: crew_nodes"))?;
+    let layers: Vec<&str> = sections.iter().map(|s| s.layer.as_str()).collect();
+    let lamps = lamps::lamps(&j.lights, Some(&layers), &format!("{context}: lights"))?;
     let hull = |f: &dyn Fn(&Section) -> bool| sections.iter().filter(|s| f(s)).fold((Vec3::MAX, Vec3::MIN), |(a, b), s| (a.min(s.min), b.max(s.max)));
     let (hmn, hmx) = hull(&|s| s.vital);
     let (amn, amx) = hull(&|_| true);
@@ -586,6 +592,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         crew_posts: j.crew_posts.as_ref().map_or(0, |v| v.values().sum::<u64>() as u32),
         crew: CREW_POSTS.map(|k| j.crew_posts.as_ref().and_then(|v| v.get(k)).map_or(0, |n| *n as u32)),
         crew_nodes,
+        lamps,
         boarding_points: facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
         display_name: j.display_name,
         icon: j.icon,

@@ -47,6 +47,7 @@ mod frame;
 mod holes;
 mod kit;
 mod lights;
+pub(crate) use lights::flicker_noise;
 mod materials;
 mod nebulae;
 mod replace;

@@ -13,7 +13,7 @@
 //! Checked 2026-12-01 (#750 O), every data file the game reads outside the views: the ones not digested are presentation only. Black
 //! holes' `fx/BlackHoleRibbons_*` are their drawn ribbons (the pull is in code, keyed on the map's terrain); a nebula's
 //! `fx/<effect>.json` and mesh shape its drawn cloud (the drift that carries its volume follows `fx/MeteorStorm.json`, digested);
-//! `data/crew_nodes.json` places scenery crews for the deckhands view; a map's `media.json` holds lines, end messages and labels;
+//! `data/crew_nodes.json` places scenery crews for the deckhands view, `data/lights.json` lights on scenery (`lamps.rs`); a map's `media.json` holds lines, end messages and labels;
 //! `data/hud/*`, `data/camera.json`, `data/decals.json`, `data/island_sounds.json`, `data/mesh_effects.json`, `data/fx/*` and the
 //! user settings are the view's (the effect detail setting scales particles on the view's random stream, `fx::FxRng`; difficulty
 //! has no effect in a match). Each ship's `ships/<id>/docks.json` is digested with the ship, `data/docks.json` with the tables.
@@ -312,6 +312,7 @@ fn class(h: &mut H, c: &Class) {
         display_name: _,
         icon: _,
         crew_nodes: _,
+        lamps: _,
         // The camera distance at which the ship's own sails turn solid (`sail_fade`).
         pick_distance: _,
     } = c;

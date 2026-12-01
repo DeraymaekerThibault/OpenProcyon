@@ -32,6 +32,7 @@ pub mod fx;
 mod gametime;
 pub mod geom;
 pub mod interpolate;
+pub mod lamps;
 pub mod lifeboats;
 pub mod line_of_fire;
 pub mod loading;
@@ -236,7 +237,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             starmap::plugin,
         ))
         .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
-        .add_plugins((sail_sides::plugin, sail_fade::plugin))
+        .add_plugins((sail_sides::plugin, sail_fade::plugin, lamps::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)
         .add_plugins(|app: &mut App| {

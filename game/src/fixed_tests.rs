@@ -149,6 +149,7 @@ pub(crate) fn synthetic_class() -> data::Class {
         crew: [0; 8],
         boarding_points: vec![],
         crew_nodes: vec![],
+        lamps: vec![],
     }
 }
 
