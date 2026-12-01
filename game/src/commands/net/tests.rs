@@ -457,11 +457,21 @@ fn writing_to_a_machine_that_stopped_reading_never_blocks_and_ends_its_link() {
     until(&mut [&mut h], "connected", |p| p[0].next_id == 1);
     let id = h.links[0].id;
     let big = Msg::Refuse { reasons: vec!["x".repeat(16 * 1024)], kind: None };
-    let start = Instant::now();
-    for _ in 0..MAX_QUEUED * 4 {
+    // The slowest single write, not the total: each write encodes 16 KB first, which an unoptimised build on a slow runner takes
+    // seconds over in all (CI failed on that); a write that waited for the deaf machine would take `SILENT_FOR`.
+    let mut slowest = Duration::ZERO;
+    for i in 0..MAX_QUEUED * 4 {
+        if i % 64 == 0 {
+            h.pump();
+            if h.links.is_empty() {
+                break;
+            }
+        }
+        let start = Instant::now();
         h.write(id, &big);
+        slowest = slowest.max(start.elapsed());
     }
-    assert!(start.elapsed() < Duration::from_secs(2), "writes took {:?}", start.elapsed());
+    assert!(slowest < SILENT_FOR / 4, "a write took {slowest:?}");
     until(&mut [&mut h], "the link dropped", |p| p[0].links.is_empty());
     drop(deaf);
 }
