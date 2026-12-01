@@ -341,15 +341,18 @@ fn a_machine_that_sends_too_many_orders_in_one_turn_is_dropped_and_the_others_ha
 
 #[test]
 fn a_turn_too_far_ahead_is_a_flood_and_hands_that_player_over_after_its_last_honest_turn() {
-    use crate::commands::lockstep::MAX_AHEAD;
+    use crate::commands::lockstep::{INPUT_DELAY, MAX_AHEAD};
     let (mut h, addr) = host(&[1]);
     let mut a = joiner(&addr, hello(1));
     until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
-    a.send(turn(1, MAX_AHEAD, None));
+    // Turns come one per tick, in order (#750 O): every one up to `MAX_AHEAD` ticks ahead is honest.
+    for t in INPUT_DELAY..=MAX_AHEAD {
+        a.send(turn(1, t, None));
+    }
     let start = Instant::now();
     let mut got = vec![];
-    while got.is_empty() {
-        assert!(start.elapsed() < Duration::from_secs(10), "an honest turn {MAX_AHEAD} ticks ahead arrives");
+    while got.len() < (MAX_AHEAD - INPUT_DELAY + 1) as usize {
+        assert!(start.elapsed() < Duration::from_secs(10), "the honest turns up to {MAX_AHEAD} ticks ahead arrive");
         got.extend(h.receive(0));
     }
     a.send(turn(1, MAX_AHEAD + 1, None));
@@ -432,9 +435,8 @@ fn each_refusal_has_its_dialog_and_the_reason_comes_line_by_line() {
 fn a_silent_machine_is_dropped_and_a_quiet_one_stays() {
     let (mut h, addr) = host(&[1]);
     let silent = reach(&addr, JOIN_FOR).unwrap();
-    let mut quiet = joiner(&addr, Hello { seed: 7, ..hello(1) });
-    quiet.mine = None;
-    until(&mut [&mut h, &mut quiet], "both connected", |p| p[0].next_id == 2 && !p[1].links.is_empty());
+    let mut quiet = joiner(&addr, hello(1));
+    until(&mut [&mut h, &mut quiet], "both connected, the quiet one playing", |p| p[0].next_id == 2 && p[1].started);
     let start = Instant::now();
     until(&mut [&mut h, &mut quiet], "the silent one dropped", |p| p[0].links.len() == 1);
     assert!(start.elapsed() >= SILENT_FOR / 2, "dropped for its silence, not at once");
@@ -464,4 +466,71 @@ fn writing_to_a_machine_that_stopped_reading_never_blocks_and_ends_its_link() {
     assert!(start.elapsed() < Duration::from_secs(2), "writes took {:?}", start.elapsed());
     until(&mut [&mut h], "the link dropped", |p| p[0].links.is_empty());
     drop(deaf);
+}
+
+/// #750 O: a turn that skips or repeats a tick would stop every machine's lock-step at the gap; the host drops that machine instead
+/// and hands its player over from the tick after its last good turn.
+#[test]
+fn a_turn_that_skips_a_tick_drops_that_machine_and_hands_its_player_over() {
+    use crate::commands::lockstep::INPUT_DELAY;
+    let (mut h, addr) = host(&[1]);
+    let mut a = joiner(&addr, hello(1));
+    until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started));
+    a.send(turn(1, INPUT_DELAY, None));
+    a.send(turn(1, INPUT_DELAY + 2, None));
+    until(&mut [&mut h], "the drop", |p| !p[0].handovers.is_empty());
+    assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(1), INPUT_DELAY + 1)]);
+    assert_eq!(h.receive(0).iter().map(|t| t.tick).collect::<Vec<_>>(), [INPUT_DELAY], "only the good turn is taken in");
+    assert_eq!(h.gone(), None);
+}
+
+/// #750 O: a connection that holds no row, pinging but joining nothing, is closed after `UNSEATED_FOR`.
+#[test]
+fn a_connection_that_joins_nothing_is_closed_in_time() {
+    let (mut h, addr) = host(&[1]);
+    let mut idle = joiner(&addr, hello(1));
+    idle.mine = None;
+    until(&mut [&mut h, &mut idle], "connected", |p| p[0].next_id == 1 && !p[1].links.is_empty());
+    let start = Instant::now();
+    while !h.links.is_empty() {
+        assert!(start.elapsed() < UNSEATED_FOR + Duration::from_secs(5), "still connected");
+        h.pump();
+        idle.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(start.elapsed() >= UNSEATED_FOR / 2, "closed for joining nothing, not at once");
+    assert_eq!(h.gone(), None);
+}
+
+/// #750 O: the host keeps at most `MAX_LINKS` connections.
+#[test]
+fn the_host_keeps_at_most_max_links_connections() {
+    let (mut h, addr) = host(&[1]);
+    let streams: Vec<_> = (0..MAX_LINKS + 3).map(|_| reach(&addr, JOIN_FOR).unwrap()).collect();
+    until(&mut [&mut h], "every connection seen", |p| p[0].next_id >= MAX_LINKS);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(300) {
+        h.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(h.links.len(), MAX_LINKS);
+    drop(streams);
+}
+
+/// #750 O: the join's wait for the host's answer is one deadline for the whole answer: a host that pings but never answers does not
+/// keep the joining machine waiting.
+#[test]
+fn a_host_that_pings_but_never_answers_does_not_hold_the_join() {
+    let (mut h, addr) = host(&[1]);
+    h.mine = None; // no lobby and no battle: an ask waits for the lobby, unanswered
+    let stream = reach(&addr, JOIN_FOR).unwrap();
+    let asking = std::thread::spawn(move || ask(&stream, Duration::from_secs(1)));
+    let start = Instant::now();
+    while !asking.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(5), "the join still waits");
+        h.pump();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let answer = asking.join().unwrap();
+    assert!(answer.as_ref().is_err_and(|e| e.contains("no answer")), "{answer:?}");
 }

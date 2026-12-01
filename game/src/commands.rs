@@ -314,6 +314,11 @@ impl Kind {
             _ => vec![],
         }
     }
+    /// Every point the order names is finite and within `MAX_COORD` (#369 section 7). `apply` drops an order that is not; a network
+    /// match drops it before it is sent too (`lockstep::exchange`), since a non-finite number has no JSON form (#750 O).
+    pub fn points_valid(&self) -> bool {
+        self.points().iter().all(|p| p.is_finite() && p.abs().max_element() <= MAX_COORD)
+    }
 }
 
 /// Applies one command. Validation stays what the UI already checks (#369 design: single-player behaviour does not change), plus the
@@ -328,7 +333,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         debug!("command dropped: player {} does not own {ship}: {kind:?}", player.0);
         return;
     }
-    if kind.points().iter().any(|p| !p.is_finite() || p.abs().max_element() > MAX_COORD) {
+    if !kind.points_valid() {
         warn!("command dropped: player {} named a point beyond {MAX_COORD} units: {kind:?}", player.0);
         return;
     }

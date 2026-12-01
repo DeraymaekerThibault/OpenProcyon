@@ -23,6 +23,8 @@ pub const PORT: u16 = 47_624;
 pub const QUERY_EVERY: Duration = Duration::from_secs(10);
 /// A game that has not answered for this long drops off the list (three queries missed).
 pub const STALE_AFTER: Duration = Duration::from_secs(30);
+/// Most games the list holds (#750 O: answers with ever new ids could otherwise grow it without end). PROVISIONAL: far more than a LAN has.
+pub const MAX_ROWS: usize = 256;
 /// Longest game name (the original's Create Network Game).
 pub const MAX_GAME_NAME: usize = 20;
 /// The smallest query a host answers, and the largest answer: one datagram of an Ethernet frame.
@@ -228,10 +230,12 @@ impl GameList {
 
     fn take(&mut self, from: SocketAddr, info: GameInfo, now: Instant) {
         let addr = SocketAddr::new(from.ip(), info.port);
+        let full = self.rows.len() >= MAX_ROWS;
         match self.rows.iter_mut().find(|r| r.info.id == info.id) {
             // A host heard on several addresses keeps the first one.
             Some(r) => (r.info, r.seen) = (info, now),
-            None => self.rows.push(Row { addr, info, seen: now }),
+            None if !full => self.rows.push(Row { addr, info, seen: now }),
+            None => {}
         }
     }
 

@@ -399,3 +399,23 @@ fn a_network_ticks_clock_is_its_tick_count_on_every_machine() {
     assert_eq!(quick.1, slow.1, "the same clock in every tick");
     assert_eq!(quick.1.last(), Some(&(crate::BATTLE_TICK * quick.0)), "tick n ends at n ticks");
 }
+
+/// #750 O: in a match, an order with a point every machine would drop (not finite, or beyond `MAX_COORD`) is dropped before it is
+/// scheduled or sent: a non-finite number has no JSON form, and the other machines would read the turn as broken.
+#[test]
+fn an_order_with_a_point_no_machine_takes_is_neither_sent_nor_scheduled() {
+    let mut app = battle();
+    let (me, ..) = fleet(&mut app);
+    app.insert_resource(a_match());
+    let peer = TestPeer::default();
+    app.insert_resource(Turns::new(peer.clone(), [PlayerId(1)]));
+    loaded(&mut app);
+    send(&mut app, Kind::Move { ship: me, to: Vec3::new(f32::NAN, 0.0, 0.0), append: false });
+    send(&mut app, Kind::Move { ship: me, to: Vec3::splat(2.0 * crate::commands::MAX_COORD), append: false });
+    send(&mut app, Kind::Engine { ship: me, engine: Engine::To(EngineOrder::Full) });
+    step(&mut app);
+    assert_eq!(peer.sent.lock().unwrap()[0].orders.len(), 1, "only the engine order goes out");
+    let scheduled = app.world().resource::<Scheduled>().0.get(&INPUT_DELAY).map_or(0, Vec::len);
+    assert_eq!(scheduled, 1, "and only it runs here");
+    assert!(serde_json::to_string(&peer.sent.lock().unwrap()[0].orders).is_ok());
+}

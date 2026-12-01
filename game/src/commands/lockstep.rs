@@ -60,6 +60,9 @@ pub trait Peer: Send + Sync + 'static {
     }
     /// This machine leaves the match (`why`; `desync`: the tick whose state hashes differed): the others are told.
     fn leave(&mut self, _why: &str, _desync: Option<u32>) {}
+    /// The program exits: wait a moment for what `leave` sent to go out (it never waits itself, so leaving a battle for the menus does not
+    /// freeze a frame, #750 O).
+    fn flush(&mut self) {}
     /// The tick of a desync another machine found, if that is why it left.
     fn desync(&self) -> Option<u32> {
         None
@@ -403,18 +406,28 @@ pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -
         mine.truncate(MAX_ORDERS);
     }
     // An order with no network form (it names an object without a `NetId`) would run here and nowhere else: a desync. It is
-    // dropped here too (#369 phase 4 G).
-    mine.retain(|c| match Saved::save(world, &c.kind) {
-        Ok(_) => true,
-        Err(why) => {
-            warn!("lock-step: an order of player {} has no network form ({why}); dropped: {:?}", c.player.0, c.kind);
-            false
+    // dropped here too (#369 phase 4 G). So is one with a point every machine would drop (`Kind::points_valid`): a non-finite number
+    // has no JSON form, and the others would read the turn as broken and drop this machine (#750 O).
+    let mut orders = vec![];
+    mine.retain(|c| {
+        if !c.kind.points_valid() {
+            warn!("lock-step: an order of player {} names a point beyond {} units; dropped: {:?}", c.player.0, super::MAX_COORD, c.kind);
+            return false;
+        }
+        match Saved::save(world, &c.kind) {
+            Ok(saved) => {
+                orders.push(saved);
+                true
+            }
+            Err(why) => {
+                warn!("lock-step: an order of player {} has no network form ({why}); dropped: {:?}", c.player.0, c.kind);
+                false
+            }
         }
     });
     let due = tick + INPUT_DELAY;
     if world.contains_resource::<Turns>() {
         let local = world.resource::<Players>().local;
-        let orders = mine.iter().filter_map(|c| Saved::save(world, &c.kind).ok()).collect();
         let mut turns = world.resource_mut::<Turns>();
         let sync = turns.pending_sync.take();
         turns.peer.send(Turn { player: local, tick: due, orders, sync });
@@ -460,6 +473,7 @@ pub(super) fn leave_on_exit(mut exits: MessageReader<AppExit>, turns: Option<Res
             AppExit::Error(_) => "it stopped",
         };
         turns.leave(why, None);
+        turns.peer.flush();
     }
 }
 

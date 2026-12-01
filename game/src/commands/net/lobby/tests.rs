@@ -1,4 +1,4 @@
-use super::super::{NetPeer, PROTOCOL};
+use super::super::{Msg, NetPeer, PROTOCOL};
 use super::*;
 use crate::commands::PlayerId;
 use crate::menu::ShipSetup;
@@ -344,4 +344,60 @@ fn a_lobby_is_named_after_its_host_until_the_host_names_it_and_the_name_goes_wit
     let named = Lobby { game: "Friday night".into(), ..lobby.clone() };
     let wire = serde_json::to_string(&named).expect("json");
     assert_eq!(serde_json::from_str::<Lobby>(&wire).expect("lobby").game, "Friday night");
+}
+
+/// #750 O: in the lobby, a seated machine that sends a message out of turn (or a turn) frees its row; the lobby goes on for the
+/// others, the host included.
+#[test]
+fn a_seated_machine_out_of_turn_in_the_lobby_frees_its_row_and_the_lobby_goes_on() {
+    let (mut h, addr) = host(setup(2));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    let id = bob.links[0].id;
+    bob.write(id, &Msg::Start);
+    until(&mut [&mut h, &mut bob], "Bob's row freed", |p| p[0].lobby().is_some_and(|l| l.seats.iter().all(|s| s.machine != Some(1))));
+    assert_eq!(h.left_why(), None, "the host's lobby goes on");
+    assert_eq!(h.lobby().unwrap().setup.slots[1].kind, SlotKind::Open);
+}
+
+/// #750 O: after the Launch nothing takes lobby requests: a joined machine's Change or Ready is dropped, not queued; before it, only
+/// each machine's newest request of each kind waits.
+#[test]
+fn lobby_requests_queue_one_per_kind_and_none_after_the_launch() {
+    let (mut h, addr) = host(setup(2));
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob's seat", |p| p[1].seat().is_some());
+    for _ in 0..5 {
+        bob.ready();
+        bob.change(mine(Race::Navy, 1, &[]));
+    }
+    until(&mut [&mut h, &mut bob], "the requests", |p| p[0].requests.len() == 2);
+    std::thread::sleep(Duration::from_millis(100));
+    h.update();
+    assert_eq!(h.take_requests().len(), 2, "one Ready and one Change");
+    h.launch(h.lobby().unwrap().setup.clone(), 42);
+    until(&mut [&mut h, &mut bob], "the launch at Bob's", |p| p[1].launch_order().is_some());
+    bob.ready();
+    bob.change(mine(Race::Navy, 1, &[]));
+    std::thread::sleep(Duration::from_millis(200));
+    h.update();
+    assert!(h.take_requests().is_empty(), "nothing queued after the launch");
+    assert_eq!(h.left_why(), None);
+}
+
+/// #750 O: a machine that asks after the Launch is told at once that the game has started.
+#[test]
+fn an_ask_after_the_launch_is_refused_as_game_started() {
+    let (mut h, addr) = host(setup(2));
+    h.launch(h.lobby().unwrap().setup.clone(), 42);
+    let stream = super::super::reach(&addr, Duration::from_secs(5)).unwrap();
+    let asking = std::thread::spawn(move || super::super::ask(&stream, Duration::from_secs(5)));
+    let start = Instant::now();
+    while !asking.is_finished() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no answer");
+        h.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let answer = asking.join().unwrap();
+    assert!(answer.as_ref().is_err_and(|e| e.contains("already started")), "{answer:?}");
 }
