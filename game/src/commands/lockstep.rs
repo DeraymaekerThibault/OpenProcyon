@@ -9,7 +9,7 @@
 //! state hashes (`Turn::sync`) for the desync check (`desync.rs`).
 use super::{Clock, PlayerCommand, PlayerId, Players, Saved};
 use bevy::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Ticks between the tick an order is given for and the tick it runs in a match. PROVISIONAL: 4 ticks (132 ms), the time a turn has
 /// to reach the other machines before they need it; the original's delay is not read.
@@ -68,6 +68,11 @@ pub trait Peer: Send + Sync + 'static {
     fn exchanges_hashes(&self) -> bool {
         false
     }
+    /// Players whose machine left the battle since the last call, each with the first tick the computer captains it and its name
+    /// (#750 phase 5 L). Every machine gets the same list, after that player's last turn.
+    fn handovers(&mut self) -> Vec<(PlayerId, u32, String)> {
+        vec![]
+    }
     /// Before the start: each seated player's name and whether that machine's battle has loaded (Waiting For Players); none when
     /// the peer does not know.
     fn waiting(&self) -> Option<Vec<(String, bool)>> {
@@ -118,6 +123,9 @@ pub struct Turns {
     pending_sync: Option<(u32, u64)>,
     mine: BTreeMap<u32, (u64, String)>,
     theirs: BTreeMap<u32, Vec<(PlayerId, u64)>>,
+    /// Handovers (`Peer::handovers`) waiting for that player's last turns, and those due, by tick (`exchange` runs them).
+    pending_handovers: Vec<(PlayerId, u32, String)>,
+    handovers: BTreeMap<u32, Vec<(PlayerId, String)>>,
 }
 
 impl Turns {
@@ -132,6 +140,8 @@ impl Turns {
             pending_sync: None,
             mine: BTreeMap::new(),
             theirs: BTreeMap::new(),
+            pending_handovers: vec![],
+            handovers: BTreeMap::new(),
         }
     }
     /// Turns from a network peer: the remote players are every other human of the battle (`Players`), known once it has loaded.
@@ -193,6 +203,7 @@ impl Turns {
             }
         }
         self.take_in(tick);
+        self.take_handovers();
         match self.peer.gone() {
             Some(why) if !self.ready(tick) => {
                 let desync = self.peer.desync().and_then(|t| self.mine.get(&t).map(|(_, snapshot)| (t, snapshot.clone())));
@@ -208,6 +219,21 @@ impl Turns {
     /// Whether every remote player's turn for `tick` has arrived.
     pub fn ready(&self, tick: u32) -> bool {
         self.next.values().all(|&n| tick < n)
+    }
+    /// A player handed to the computer from tick `from`: once its turns up to `from - 1` are in (they came before the handover), its
+    /// turns are no longer waited for and the handover is due at `from`.
+    fn take_handovers(&mut self) {
+        self.pending_handovers.extend(self.peer.handovers());
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending_handovers).into_iter().partition(|(p, from, _)| self.next.get(p).is_none_or(|n| n >= from));
+        self.pending_handovers = wait;
+        for (player, from, name) in due {
+            self.next.remove(&player);
+            self.handovers.entry(from).or_default().push((player, name));
+        }
+    }
+    /// The players handed to the computer at `tick` (`exchange`).
+    fn handovers_at(&mut self, tick: u32) -> Vec<(PlayerId, String)> {
+        self.handovers.remove(&tick).unwrap_or_default()
     }
     fn take_in(&mut self, tick: u32) {
         for turn in self.peer.receive(tick) {
@@ -304,7 +330,15 @@ pub(super) fn gate(world: &mut World) {
     if !open && clock.active {
         clock.skipped += 1;
     }
-    if open && waited > 0 {
+    if open && active && tick_clock(world) {
+        // A network match: the tick's clock is its tick count, the same on every machine. The fixed clock also counts the passes
+        // before the battle's first tick (loading, waiting for the others), which differ per machine, and a timer kept as an absolute
+        // time then rounds differently on each (an f32 at another offset): a gun or a mine a tick apart, a desync (#750 phase 5 L).
+        let mut time = Time::<()>::default();
+        time.advance_to(crate::BATTLE_TICK * tick);
+        time.advance_by(crate::BATTLE_TICK);
+        *world.resource_mut::<Time>() = time;
+    } else if open && waited > 0 {
         let fixed = world.resource::<Time<Fixed>>();
         let (delta, elapsed) = (fixed.delta(), fixed.elapsed().saturating_sub(crate::BATTLE_TICK * waited));
         let mut time = Time::<()>::default();
@@ -312,6 +346,11 @@ pub(super) fn gate(world: &mut World) {
         time.advance_by(delta);
         *world.resource_mut::<Time>() = time;
     }
+}
+
+/// Whether a tick's clock is its tick count: in a network match, and in a replay of one (`Header::tick_clock`).
+pub(super) fn tick_clock(world: &World) -> bool {
+    world.get_resource::<Turns>().is_some_and(|t| t.exchanges_hashes()) || world.get_resource::<super::Replay>().is_some_and(|r| r.tick_clock)
 }
 
 /// After the fixed loop: a frame whose passes all waited ran no tick, so messages written by one tick for a later one stay readable.
@@ -328,15 +367,25 @@ pub(super) fn hold_messages(clock: Res<Clock>, registry: Option<ResMut<bevy::ecs
 
 /// The orders that run in tick `tick`, from this machine's `sent` ones (given since the last tick): in a match they wait
 /// `INPUT_DELAY` ticks, and this machine's turn for that tick goes to the peer (empty or not); the other players' turns for `tick`
-/// join them. Only orders the turn can carry run: at most `MAX_ORDERS`, each with a network form (`Saved::save`). Outside a match an order runs in the next tick, as before. Orders of a player whose turns come from the peer are not
+/// join them. Only orders the turn can carry run: at most `MAX_ORDERS`, each with a network form (`Saved::save`). Outside a match an order runs in the next tick, as before. In a network match, orders of any player but this machine's are not
 /// this machine's to give and are dropped.
 pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -> Vec<PlayerCommand> {
-    let in_match = world.get_resource::<Players>().is_some_and(Players::is_match);
+    // A network match stays one after its machines but one have left (their players are the computer's now).
+    let network = world.get_resource::<Turns>().is_some_and(|t| t.exchanges_hashes());
+    let in_match = network || world.get_resource::<Players>().is_some_and(Players::is_match);
     if !in_match {
         return sent;
     }
-    let remote: BTreeSet<PlayerId> = world.get_resource::<Turns>().map(|t| t.next.keys().copied().collect()).unwrap_or_default();
-    let mut mine: Vec<_> = sent.into_iter().filter(|c| !remote.contains(&c.player)).collect();
+    let handed = world.get_resource_mut::<Turns>().map(|mut t| t.handovers_at(tick)).unwrap_or_default();
+    for (player, name) in handed {
+        hand_to_computer(world, tick, player, &name);
+    }
+    // In a network match only this machine's own player's orders: a turn carries one player's, and a player whose machine left is
+    // neither remote nor this machine's while its handover waits for its tick (#750 phase 5 L). Otherwise (one machine playing every
+    // human: `two_humans`; a replay's lock-step turns) every player's whose turns do not come from the peer, as before.
+    let local = world.get_resource::<Players>().map_or_else(PlayerId::default, |p| p.local);
+    let remote: Vec<PlayerId> = world.get_resource::<Turns>().map(|t| t.next.keys().copied().collect()).unwrap_or_default();
+    let mut mine: Vec<_> = sent.into_iter().filter(|c| if network { c.player == local } else { !remote.contains(&c.player) }).collect();
     if mine.len() > MAX_ORDERS {
         // Before they are scheduled or sent: every machine runs the same ones.
         warn!("lock-step: {} orders for one tick; the {} after the first {MAX_ORDERS} are dropped", mine.len(), mine.len() - MAX_ORDERS);
@@ -372,6 +421,22 @@ pub(super) fn exchange(world: &mut World, tick: u32, sent: Vec<PlayerCommand>) -
     todo
 }
 
+/// From this tick the computer plays `player` (named `name`), whose machine left the battle (#750 phase 5 L): it is no longer a human
+/// player, so its command ship loses its mark (`Commander`) and every ship of its fleet, that one included, is a computer captain's
+/// (`ship::ai`). Runs at the start of tick `tick` on every machine, before its orders; a recording keeps it (`handover` line).
+pub fn hand_to_computer(world: &mut World, tick: u32, player: PlayerId, name: &str) {
+    let Some(mut players) = world.get_resource_mut::<Players>() else { return };
+    let Some(p) = players.list.get_mut(&player).filter(|p| p.human) else { return };
+    p.human = false;
+    super::record_handover(world, tick, player);
+    let command: Vec<Entity> = world.query::<(Entity, &super::Commander)>().iter(world).filter(|(_, c)| c.0 == player).map(|(e, _)| e).collect();
+    for e in command {
+        world.entity_mut(e).remove::<super::Commander>();
+    }
+    info!("lock-step: {name} left; the computer plays player {} from now on", player.0);
+    world.get_resource_or_init::<super::net::BattleNotice>().show(&format!("Connection lost with {name}."));
+}
+
 /// When the app stops (the battle report's exit, a closed window, a desync): the other machines of a match are told.
 pub(super) fn leave_on_exit(mut exits: MessageReader<AppExit>, turns: Option<ResMut<Turns>>, mut left: Local<bool>) {
     if let Some(exit) = exits.read().last()
@@ -396,6 +461,8 @@ pub(super) fn reset(world: &mut World) {
 /// out before the next and the tick waits about half the time. Players the recording has no orders for still send their empty turns.
 pub struct FilePeer {
     orders: BTreeMap<u32, Vec<(PlayerId, Saved)>>,
+    /// The recording's handovers (tick, player), handed out with the first turns.
+    handovers: Vec<(u32, PlayerId)>,
     players: Vec<PlayerId>,
     burst: u32,
     calls: u32,
@@ -412,7 +479,12 @@ impl FilePeer {
                 orders.entry(tick).or_default().push((player, order));
             }
         }
-        FilePeer { orders, players, burst, calls: 0, sent: INPUT_DELAY }
+        FilePeer { orders, handovers: vec![], players, burst, calls: 0, sent: INPUT_DELAY }
+    }
+    /// The recording's handovers (tick, player) come too, as a network peer's would (`Peer::handovers`).
+    pub fn with_handovers(mut self, handovers: Vec<(u32, PlayerId)>) -> Self {
+        self.handovers = handovers;
+        self
     }
 }
 
@@ -437,6 +509,9 @@ impl Peer for FilePeer {
         turns
     }
     fn send(&mut self, _turn: Turn) {}
+    fn handovers(&mut self) -> Vec<(PlayerId, u32, String)> {
+        std::mem::take(&mut self.handovers).into_iter().map(|(t, p)| (p, t, format!("player {}", p.0))).collect()
+    }
 }
 
 #[cfg(test)]

@@ -511,10 +511,18 @@ pub fn sail(
         Local<HashMap<Entity, Vec3>>,
         Query<&crate::combat::Sinking>,
         Option<ResMut<Messages<crate::combat::Destroyed>>>,
-        (Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
+        (Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart, Query<&crate::scenario::SceneryIndex>),
     ),
 ) {
-    let (spawn_order, mut start) = spawn_order;
+    let (spawn_order, mut start, scenery_order) = spawn_order;
+    // Land and bases in map order (`SceneryIndex`): query order follows archetype moves (a scenery scene finishing loading, at its own
+    // moment on each machine of a match), and a hull touching two pieces of land at once is pushed by each in turn, so the order
+    // changes where it ends up (#750 phase 5 L found the desync).
+    let land: Vec<Entity> = {
+        let mut v: Vec<_> = obstacles.iter().map(|(e, ..)| (scenery_order.get(e).ok().copied(), e)).collect();
+        v.sort_by_key(|(i, _)| *i);
+        v.into_iter().map(|(_, e)| e).collect()
+    };
     if start.is_new() {
         cables.clear();
         avoiders.clear();
@@ -585,7 +593,7 @@ pub fn sail(
         use avoid::{Avoid, Key, Me, Other, Shape};
         let priority = |e: Entity, s: &crate::Ship| s.speed.abs() + if s.speed.abs() >= 0.001 && humans(e) { avoid::HUMAN_PRIORITY } else { 0.0 };
         let mut others: Vec<Other> = vec![];
-        for (oe, o, v) in &obstacles {
+        for (oe, o, v) in obstacles.iter_many(&land).flatten() {
             if v != Some(&Visibility::Hidden) && !ghost(oe) {
                 let (centre, radius) = o.sphere();
                 others.push(Other { key: Key::Entity(oe), centre, radius, priority: 0.0, lifeboat: false, shape: Shape::Fixed { obstacle: o, island: true } });
@@ -763,7 +771,7 @@ pub fn sail(
             continue;
         }
         let class = &lib.classes[s.class];
-        for (oe, obstacle, visible) in &obstacles {
+        for (oe, obstacle, visible) in obstacles.iter_many(&land).flatten() {
             if visible == Some(&Visibility::Hidden) || ghost(oe) || docker.is_some_and(|d| d.ignores_collision(oe)) {
                 continue;
             }

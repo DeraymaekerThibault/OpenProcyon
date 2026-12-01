@@ -100,7 +100,11 @@ machine has loaded (usually a moment; a slow machine shows as Loading). Two proc
 **When it fails (#750 phase 4 K):** a refusal shows the original's dialog on M2 (Different Versions, Game Started, Game Full, Bad
 Game Data, or Connection Lost Kicked), with why under it (Bad Game Data lists each item that differs); a host that cannot be
 reached, or that leaves, shows Connection Lost; hosting without a network shows No LAN Connection. In a battle started from the
-menus, a machine that leaves shows Connection Lost over the battle (not once the battle has ended). OK goes back to the game list.
+menus, the host leaving shows Connection Lost over the battle (not once the battle has ended).
+
+**A player who leaves the battle (#750 phase 5 L):** when M2 quits mid-battle, M1 shows "Connection lost with <name>." and the
+computer captains M2's fleet from then on, on every machine still playing; the battle goes on. `python3 -m tools.battle_check
+net_leave` plays three machines on one computer, one of which quits a third of the way in, and checks the other two agree. OK goes back to the game list.
 From the command line the program still exits with codes 2 and 4 instead.
 
 **Finding the game (#750 phase 3):** while M1's lobby is open, M2 can list the games on the network instead of typing an address:

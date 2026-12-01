@@ -223,10 +223,14 @@ fn ai(
     mut ships: Query<(Entity, &mut Cloak, &Ship, &Transform, &Health, Has<crate::commands::Commander>, Option<&ScanFactor>, Option<&crate::scenario::SpawnIndex>)>,
     others: Query<(Entity, &Ship, &Transform, &Health)>,
     table: crate::alliance::Hostility,
+    (members, players): (Query<&crate::ship::FleetMember>, Option<Res<crate::commands::Players>>),
 ) {
     for (e, mut c, ship, tf, health, primary, scan, number) in &mut ships {
         c.ai_in -= time.delta_secs();
-        if c.ai_in > 0.0 || !c.ai_modify || primary || health.destroyed || fleets.roster().contains(&e) {
+        // Not a human's ship: any human player's fleet, judged alike on every machine of a match (this machine's own fleet alone, as
+        // before, cloaked another player's subs here and not on their machine: #750 phase 5 L found the desync).
+        let human = crate::ship::is_human_ship(ship.side, members.get(e).ok(), players.as_deref(), Some(&fleets));
+        if c.ai_in > 0.0 || !c.ai_modify || primary || health.destroyed || human {
             continue;
         }
         // Staggered by ship: by its spawn number, which every machine and build shares (not the entity id, #369 section 3).
