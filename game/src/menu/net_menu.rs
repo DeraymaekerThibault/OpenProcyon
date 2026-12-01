@@ -157,6 +157,10 @@ pub(super) fn update_games(world: &mut World) {
         list.update(Instant::now());
         found = list.rows().iter().map(|r| (r.info.clone(), r.addr)).collect::<Vec<_>>();
     }
+    // One entry per map a listed game plays (a full list's worth at most: #750 O), each digested once.
+    if games.local.len() > 2 * crate::commands::net::discovery::MAX_ROWS {
+        games.local.clear();
+    }
     for (info, _) in &found {
         if !games.local.contains_key(&info.map) {
             let local = Local::for_map(world, &info.map);

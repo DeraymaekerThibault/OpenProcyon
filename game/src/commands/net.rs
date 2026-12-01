@@ -72,6 +72,12 @@ const SILENT_FOR: Duration = if cfg!(test) { Duration::from_secs(2) } else { Dur
 /// Most messages waiting for one link's writer thread. The game never waits for a write (#750 N: a machine that stopped reading would
 /// freeze the host, and through it everyone); a link over it, or whose write is stuck for `SILENT_FOR`, ends. PROVISIONAL.
 const MAX_QUEUED: usize = 1024;
+/// Most connections a host keeps at once: eight seats and as many machines on their way in (#750 O: each connection costs two
+/// threads, so a flood of connections could use them up). PROVISIONAL.
+const MAX_LINKS: usize = 16;
+/// How long a connection may stay without a row (it has not joined the lobby, or its hello was not accepted) before the host closes
+/// it (#750 O: a connection that only pings would otherwise hold a place for ever). PROVISIONAL.
+const UNSEATED_FOR: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(30) };
 
 /// One message between two machines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,6 +189,8 @@ struct Link {
     asked: bool,
     /// The host: its battle has loaded and its hello was accepted (Waiting For Players).
     loaded: bool,
+    /// When it connected (`UNSEATED_FOR`).
+    since: Instant,
 }
 
 /// The network `Peer` (module doc).
@@ -229,6 +237,8 @@ pub struct NetPeer {
     next_turn: std::collections::BTreeMap<PlayerId, u32>,
     /// Players handed to the computer and the tick it starts, with their names, not yet taken by the lock-step (`Peer::handovers`).
     handovers: Vec<(PlayerId, u32, String)>,
+    /// The writer threads of the links this machine left on (`Peer::leave`): `Peer::flush` waits for them when the program exits.
+    leaving: Vec<Arc<AtomicBool>>,
 }
 
 impl NetPeer {
@@ -250,6 +260,7 @@ impl NetPeer {
             gone: None,
             next_turn: Default::default(),
             handovers: vec![],
+            leaving: vec![],
             desync: None,
             left: false,
             inbox: vec![],
@@ -272,7 +283,7 @@ impl NetPeer {
         let stop = peer.stop.clone();
         // Polled, so the thread (and the port) ends with the peer: a game hosted again from the menus binds the port anew.
         let _ = listener.set_nonblocking(true);
-        std::thread::spawn(move || {
+        spawn("net-listen", move || {
             while !stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
@@ -403,10 +414,7 @@ impl NetPeer {
         info!("network: the host launches the match (seed {seed})");
         self.launched = true;
         self.mine = None;
-        let msg = Msg::Setup { setup, seed };
-        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, &msg);
-        }
+        self.write_to(self.seated(None), &Msg::Setup { setup, seed });
     }
 
     /// A joined machine: the host's Launch (the final setup and the seed), once it came.
@@ -464,11 +472,21 @@ impl NetPeer {
             }
         }
         if self.host {
+            let late: Vec<usize> = self.links.iter().filter(|l| l.player.is_none() && l.since.elapsed() > UNSEATED_FOR).map(|l| l.id).collect();
+            for id in late {
+                info!("network: closed a connection that joined nothing within {} s", UNSEATED_FOR.as_secs());
+                self.drop_link(id);
+            }
             self.admit();
         }
     }
 
     fn connected(&mut self, stream: TcpStream) {
+        if self.host && self.links.len() >= MAX_LINKS {
+            warn!("network: refused a connection: {MAX_LINKS} are open");
+            let _ = stream.shutdown(Shutdown::Both);
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         let _ = stream.set_nodelay(true);
@@ -477,11 +495,14 @@ impl NetPeer {
         let (out, queue) = sync_channel(MAX_QUEUED);
         let flushed = Arc::new(AtomicBool::new(false));
         let (done, tx) = (flushed.clone(), self.tx.clone());
-        std::thread::spawn(move || writer(id, stream, queue, tx, done));
+        if !spawn("net-write", move || writer(id, stream, queue, tx, done)) {
+            return;
+        }
         let tx = self.tx.clone();
         let pending = std::sync::Arc::new(AtomicUsize::new(0));
         let count = pending.clone();
-        std::thread::spawn(move || {
+        // Without its reader the link cannot work: dropping `out` ends its writer, which closes the stream.
+        if !spawn("net-read", move || {
             let mut r = BufReader::new(read);
             loop {
                 let event = match read_message(&mut r) {
@@ -498,8 +519,10 @@ impl NetPeer {
                     return;
                 }
             }
-        });
-        self.links.push(Link { id, out, flushed, player: None, pending, asked: false, loaded: false });
+        }) {
+            return;
+        }
+        self.links.push(Link { id, out, flushed, player: None, pending, asked: false, loaded: false, since: Instant::now() });
         if self.host {
             info!("network: a machine connected");
         } else {
@@ -532,8 +555,7 @@ impl NetPeer {
         if let Msg::Turn { tick, orders, .. } = &msg
             && let Some(why) = self.over_limit(*tick, orders.len())
         {
-            self.drop_link(id);
-            self.closed_as(from, &why);
+            self.closed(id, &why);
             return;
         }
         let hello_waiting = self.waiting.iter().any(|(w, _)| *w == id);
@@ -556,16 +578,28 @@ impl NetPeer {
                 self.drop_link(id);
             }
             (true, Msg::Join(hello)) if from.is_none() && self.lobby.is_some() => self.admit_to_lobby(id, &hello),
-            (true, Msg::Change(want)) if from.is_some() => self.requests.push((machine_of(id), Request::Change(want))),
-            (true, Msg::Ready) if from.is_some() => self.requests.push((machine_of(id), Request::Ready)),
+            // A lobby request waits for the lobby screen; only each machine's newest of each kind (#750 O: a flood cannot grow the queue).
+            // After the Launch nothing takes them: one sent as the host launched is dropped, the rest likewise.
+            (true, Msg::Change(want)) if from.is_some() && !self.launched => self.request(machine_of(id), Request::Change(want)),
+            (true, Msg::Ready) if from.is_some() && !self.launched => self.request(machine_of(id), Request::Ready),
+            (true, Msg::Change(_) | Msg::Ready) if from.is_some() => {}
             (true, Msg::Hello(hello)) if self.started && !hello_waiting => self.refuse(id, &hello, vec!["the match has already started".into()]),
             (true, Msg::Hello(hello)) if !hello_waiting => self.waiting.push((id, hello)),
             (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) => {
+                // Each player's turns come one per tick, in order, from `INPUT_DELAY` (#750 O): a turn for any other tick would stop every
+                // machine's lock-step at the gap, so that machine is dropped (and, in a battle, handed to the computer) instead.
+                let due = self.next_turn.get(&player).copied().unwrap_or(super::lockstep::INPUT_DELAY);
+                if tick != due {
+                    self.closed(id, &format!("it sent a turn for tick {tick} when tick {due} was due"));
+                    return;
+                }
                 self.next_turn.insert(player, tick + 1);
                 let msg = Msg::Turn { player, tick, orders: orders.clone(), sync };
                 self.relay(id, &msg);
                 self.inbox.push(Turn { player, tick, orders, sync });
             }
+            // A seated machine leaving the lobby frees its row (`closed`), whatever it says.
+            (true, Msg::Bye { why, .. }) if from.is_some() && self.lobby.is_some() && !self.launched => self.closed(id, &why),
             (true, Msg::Bye { why, desync }) if from.is_some() => {
                 self.drop_link(id);
                 match from {
@@ -605,12 +639,16 @@ impl NetPeer {
                 self.desync = self.desync.or(desync);
                 self.gone.get_or_insert(why);
             }
-            (_, msg) => {
-                let what = format!("it sent a message out of turn ({msg:?})");
-                self.drop_link(id);
-                self.closed_as(from, &what);
-            }
+            // In a lobby that frees the machine's row; in a battle it hands its player over; from the host it ends the match (`closed`).
+            (_, msg) => self.closed(id, &format!("it sent a message out of turn ({msg:?})")),
         }
+    }
+
+    /// The host: machine `machine` asks `request` of its lobby; it replaces that machine's earlier request of the same kind.
+    fn request(&mut self, machine: u32, request: Request) {
+        let kind = std::mem::discriminant(&request);
+        self.requests.retain(|(m, r)| *m != machine || std::mem::discriminant(r) != kind);
+        self.requests.push((machine, request));
     }
 
     /// Why a turn for `tick` with `orders` orders breaks a limit (#369 section 7), as the other machines will read it; None if it does not.
@@ -628,7 +666,13 @@ impl NetPeer {
         match (self.lobby.as_ref().map(|l| l.setup.map.clone()), self.mine.is_some()) {
             (Some(map), _) => {
                 for id in std::mem::take(&mut self.asks) {
-                    self.write(id, &Msg::LobbyOpen { map: map.clone() });
+                    if self.launched {
+                        // #750 O: the machine sees Game Started at once, not a lobby screen first.
+                        self.write(id, &Msg::Refuse { reasons: vec!["the match has already started".into()], kind: Some(Refusal::Started) });
+                        self.drop_link(id);
+                    } else {
+                        self.write(id, &Msg::LobbyOpen { map: map.clone() });
+                    }
                 }
             }
             (None, true) => {
@@ -724,24 +768,32 @@ impl NetPeer {
     /// The host: every joined machine gets the whole lobby.
     fn send_lobby(&mut self) {
         let Some(lobby) = self.lobby.clone() else { return };
-        let msg = Msg::Lobby(lobby);
-        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, &msg);
-        }
+        self.write_to(self.seated(None), &Msg::Lobby(lobby));
     }
 
     /// The host: a turn from link `from` goes to every other machine in the match.
     fn relay(&mut self, from: usize, msg: &Msg) {
-        for id in self.links.iter().filter(|l| l.id != from && l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, msg);
-        }
+        self.write_to(self.seated(Some(from)), msg);
+    }
+
+    /// The links that play a seat (the host's), but `except`.
+    fn seated(&self, except: Option<usize>) -> Vec<usize> {
+        self.links.iter().filter(|l| l.player.is_some() && Some(l.id) != except).map(|l| l.id).collect()
     }
 
     /// Queues one message for the link's writer thread, never waiting; a link whose queue is full ends (reported like a closed stream).
     fn write(&mut self, id: usize, msg: &Msg) {
-        let Some(link) = self.links.iter_mut().find(|l| l.id == id) else { return };
-        if let Err(TrySendError::Full(_)) = link.out.try_send(encode(msg)) {
-            let _ = self.tx.send(Event::Closed(id, format!("it stopped taking messages ({MAX_QUEUED} waiting)")));
+        self.write_to(vec![id], msg);
+    }
+
+    /// `write` to each of `ids`, the message encoded once.
+    fn write_to(&mut self, ids: Vec<usize>, msg: &Msg) {
+        let line = encode(msg);
+        for id in ids {
+            let Some(link) = self.links.iter_mut().find(|l| l.id == id) else { continue };
+            if let Err(TrySendError::Full(_)) = link.out.try_send(line.clone()) {
+                let _ = self.tx.send(Event::Closed(id, format!("it stopped taking messages ({MAX_QUEUED} waiting)")));
+            }
         }
     }
 
@@ -793,10 +845,7 @@ impl NetPeer {
         let name = self.lobby.as_ref().and_then(|l| l.seats.get(player.0 as usize)).map(|s| s.name.clone()).filter(|n| !n.is_empty());
         let name = name.unwrap_or_else(|| format!("player {}", player.0));
         warn!("network: {name} left ({why}); the computer captains player {} from tick {from}", player.0);
-        let msg = Msg::Handover { player, from, name: name.clone() };
-        for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, &msg);
-        }
+        self.write_to(self.seated(None), &Msg::Handover { player, from, name: name.clone() });
         self.handovers.push((player, from, name));
     }
 
@@ -807,9 +856,8 @@ impl NetPeer {
             self.gone = Some(what.clone());
         }
         if self.host {
-            for id in self.links.iter().filter(|l| l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-                self.write(id, &Msg::Bye { why: what.clone(), desync: self.desync });
-            }
+            let bye = Msg::Bye { why: what.clone(), desync: self.desync };
+            self.write_to(self.seated(None), &bye);
         }
     }
 }
@@ -837,6 +885,17 @@ fn writer(id: usize, mut stream: TcpStream, queue: Receiver<Vec<u8>>, tx: Sender
     }
     let _ = stream.shutdown(Shutdown::Both);
     flushed.store(true, Ordering::Relaxed);
+}
+
+/// Starts a named thread; false (logged) when the system refuses one, where `std::thread::spawn` would panic (#750 O).
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    match std::thread::Builder::new().name(name.into()).spawn(f) {
+        Ok(_) => true,
+        Err(e) => {
+            error!("network: cannot start a thread for the connection ({e})");
+            false
+        }
+    }
 }
 
 /// The machine id the host gives the machine on link `id` (`lobby::HOST` is 0).
@@ -869,10 +928,8 @@ impl Peer for NetPeer {
     }
 
     fn send(&mut self, turn: Turn) {
-        let msg = Msg::turn(turn);
-        for id in self.links.iter().filter(|l| !self.host || l.player.is_some()).map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, &msg);
-        }
+        let ids = self.links.iter().filter(|l| !self.host || l.player.is_some()).map(|l| l.id).collect();
+        self.write_to(ids, &Msg::turn(turn));
     }
 
     fn begin(&mut self, world: &World) -> Begin {
@@ -916,14 +973,15 @@ impl Peer for NetPeer {
             return;
         }
         let who = self.mine.as_ref().map_or(String::from("a player"), |h| format!("player {}", h.player.0));
-        let msg = Msg::Bye { why: format!("{who} left ({why})"), desync };
-        for id in self.links.iter().map(|l| l.id).collect::<Vec<_>>() {
-            self.write(id, &msg);
-        }
-        // The game may exit right after this: give the writer threads a moment to send the bye.
-        let flushed: Vec<_> = std::mem::take(&mut self.links).into_iter().map(|l| l.flushed).collect();
+        let ids = self.links.iter().map(|l| l.id).collect();
+        self.write_to(ids, &Msg::Bye { why: format!("{who} left ({why})"), desync });
+        // The writer threads send the bye and close their streams on their own; `flush` waits for them when the program exits.
+        self.leaving.extend(std::mem::take(&mut self.links).into_iter().map(|l| l.flushed));
+    }
+
+    fn flush(&mut self) {
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(1) && !flushed.iter().all(|f| f.load(Ordering::Relaxed)) {
+        while start.elapsed() < Duration::from_secs(1) && !self.leaving.iter().all(|f| f.load(Ordering::Relaxed)) {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1042,6 +1100,11 @@ fn follow_waiting(mut commands: Commands, turns: Option<Res<super::lockstep::Tur
 pub fn plugin(app: &mut App) {
     app.init_resource::<Notice>()
         .add_systems(Update, lobby::sync.run_if(resource_exists::<lobby::NetLobby>).run_if(in_state(crate::menu::Screen::Lobby)))
+        // The Fleet screen, reached from the lobby: the connection is still taken in (#750 O).
+        .add_systems(
+            Update,
+            lobby::pump_away.run_if(resource_exists::<lobby::NetLobby>).run_if(not(in_state(crate::menu::Screen::Lobby))).run_if(not(in_state(crate::menu::Screen::Battle))),
+        )
         .add_systems(Update, poll_join.run_if(resource_exists::<Joining>))
         .add_systems(Update, follow_waiting)
         .init_resource::<NetDialog>()
@@ -1122,7 +1185,8 @@ pub fn start_join(addr: String, name: String, command_line: bool) -> Joining {
     let (tx, rx) = channel();
     let addr_shown = addr.clone();
     let (reach_for, answer_for) = if command_line { (JOIN_FOR, SETUP_FOR) } else { (MENU_JOIN_FOR, MENU_JOIN_FOR) };
-    std::thread::spawn(move || {
+    // A thread that cannot start drops `tx`: `poll_join` then ends the join.
+    spawn("net-join", move || {
         info!("network: reaching the host at {addr}");
         let _ = tx.send(reach(&addr, reach_for).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
     });
@@ -1191,12 +1255,18 @@ fn reach(addr: &str, patience: Duration) -> Result<TcpStream, String> {
 fn ask(stream: &TcpStream, patience: Duration) -> Result<String, String> {
     let _ = stream.set_nodelay(true);
     (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
-    stream.set_read_timeout(Some(patience)).map_err(|e| e.to_string())?;
-    // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here. The host's pings are skipped.
+    // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here. The host's pings are skipped,
+    // and they do not extend the wait: `patience` is for the whole answer, not for each read (#750 O).
+    let deadline = Instant::now() + patience;
     let answer = loop {
         let mut line = Vec::new();
         let mut byte = [0u8];
         while line.last() != Some(&b'\n') {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(format!("no answer from the host within {} s", patience.as_secs()));
+            }
+            stream.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
             match (&*stream).read(&mut byte) {
                 Ok(0) => return Err("the host closed the connection before it answered".into()),
                 Ok(_) if line.len() >= MAX_LINE => return Err(format!("the host's answer is over {} KiB", MAX_LINE / 1024)),

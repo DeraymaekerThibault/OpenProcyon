@@ -290,6 +290,20 @@ pub fn sync(world: &mut bevy::prelude::World) {
     publish(world);
 }
 
+/// Away from the lobby screen (the Fleet screen) while the lobby lasts: its connection is still taken in (`NetLobby::pump`), but the
+/// rows are not touched, so a fleet being assembled is not overwritten. Back on the lobby screen `sync` brings the rows up to date.
+pub fn pump_away(world: &mut bevy::prelude::World) {
+    world.resource_scope::<NetLobby, ()>(|world, mut net| {
+        // Not before the lobby has opened or joined (the lobby screen's first frame does that).
+        if net.peer.lobby().is_some() {
+            net.pump(world);
+        }
+    });
+    if world.resource::<NetLobby>().ended {
+        leave(world);
+    }
+}
+
 /// The lobby's view (`NetLobby::view`) as the resource the lobby screens draw from, when it changed.
 fn publish(world: &mut bevy::prelude::World) {
     let Some(view) = world.get_resource::<NetLobby>().map(|n| n.view.clone()) else { return };
@@ -401,6 +415,36 @@ impl NetLobby {
 }
 
 impl NetLobby {
+    /// Takes in what the other machines sent and acts on what ends the lobby: a refusal, the other side leaving, the host's Launch.
+    /// False when the lobby screen has nothing more to do this frame. Runs on every screen while the lobby lasts (the Fleet screen
+    /// is reached from it: #750 O), so joins, leaves, kicks and the Launch are not held up there.
+    fn pump(&mut self, world: &mut bevy::prelude::World) -> bool {
+        use crate::menu::Skirmish;
+        self.peer.update();
+        if let Some((why, refusal)) = self.peer.refused() {
+            let why = why.to_string();
+            self.end(world, why, super::DialogKind::of(refusal), 2);
+            return false;
+        }
+        if let Some(why) = self.peer.left_why() {
+            let why = why.to_string();
+            self.end(world, why, super::DialogKind::ConnectionLost, 4);
+            return false;
+        }
+        if let Some((setup, seed)) = self.peer.launch_order().cloned() {
+            // The host's Launch: this machine loads the battle with the host's final rows and seed.
+            crate::combat::set_match_seed(Some(seed));
+            world.resource_scope::<Skirmish, ()>(|world, mut sk| {
+                if let Err(e) = setup.set(&mut sk, world.resource::<crate::combat::Library>()) {
+                    bevy::log::warn!("network: the host's launch setup: {e}");
+                }
+                crate::menu::start_battle(&mut sk, &mut world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>());
+            });
+            return false;
+        }
+        true
+    }
+
     fn sync(&mut self, world: &mut bevy::prelude::World) {
         use crate::menu::Skirmish;
         let host = self.peer.is_host();
@@ -442,26 +486,7 @@ impl NetLobby {
             self.local = Some((map, super::discovery::Local::of(&hello)));
             self.peer.join_lobby(hello);
         }
-        self.peer.update();
-        if let Some((why, refusal)) = self.peer.refused() {
-            let why = why.to_string();
-            self.end(world, why, super::DialogKind::of(refusal), 2);
-            return;
-        }
-        if let Some(why) = self.peer.left_why() {
-            let why = why.to_string();
-            self.end(world, why, super::DialogKind::ConnectionLost, 4);
-            return;
-        }
-        if let Some((setup, seed)) = self.peer.launch_order().cloned() {
-            // The host's Launch: this machine loads the battle with the host's final rows and seed.
-            crate::combat::set_match_seed(Some(seed));
-            world.resource_scope::<Skirmish, ()>(|world, mut sk| {
-                if let Err(e) = setup.set(&mut sk, world.resource::<crate::combat::Library>()) {
-                    bevy::log::warn!("network: the host's launch setup: {e}");
-                }
-                crate::menu::start_battle(&mut sk, &mut world.resource_mut::<bevy::prelude::NextState<crate::menu::Screen>>());
-            });
+        if !self.pump(world) {
             return;
         }
         if let Some((row, _)) = self.peer.seat() {
