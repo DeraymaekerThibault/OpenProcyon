@@ -5,11 +5,17 @@
 //! (the classic look has none). Without such data nothing is spawned and a battle is lit as before.
 //!
 //! Cost: these lights cast no shadows and each is cut off at its `range`. A light farther from the camera than its `view` distance
-//! is off (it fades out over the last fifth of it), and of the rest at most the block's `budget` are lit at once: the ones whose reach comes
-//! nearest the camera. Lights that are off are hidden, so the renderer neither clusters nor shades them. The farthest lit ones fade
-//! out as they near the budget's cut, so no light is switched off in one frame as the camera moves.
+//! is off (it fades out over the last fifth of it), and so is a light whose sphere of reach lies outside the camera's view: it lights
+//! nothing on screen (Bevy culls such a light from its clusters too; this makes it take no place in the budget). Of the lights in
+//! view at most the block's `budget` are lit at once: the ones whose reach comes nearest the camera. Lights that are off are hidden,
+//! so the renderer neither clusters nor shades them. The farthest lit ones fade out as they near the budget's cut, and a light's
+//! share of the budget eases over [`EASE_SECONDS`], so turning the camera neither switches a visible light off in one frame nor makes
+//! lights pulse. The budget counts placed lights only; the render profile's effect lights (`render/lights.rs`) come on top.
 
+use bevy::camera::primitives::{Frustum, Sphere};
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
 
 use std::collections::HashMap;
 
@@ -25,7 +31,12 @@ pub const DEFAULT_BUDGET: usize = 128;
 const FADE_FROM: f32 = 0.75;
 /// A light fades out over this last share of its `view` distance. Engine choice.
 const VIEW_FADE: f32 = 0.2;
-/// The flicker of light `n` starts this many seconds into the flicker, wrapping at [`PHASE_WRAP`], so lanterns do not pulse in step.
+/// A light's share of the budget moves from none to full (or back) over this many seconds, so a change of the cut as the camera
+/// turns is a fade, not a step. A light that comes into view starts at its share at once: it was off only because it lit nothing on
+/// screen. PROVISIONAL engine choice: fast enough not to show as lights coming up behind a turn, slow enough to hide the cut moving.
+pub const EASE_SECONDS: f32 = 0.25;
+/// The flicker of the light with entity index `n` starts this many seconds into the flicker, wrapping at [`PHASE_WRAP`], so
+/// lanterns do not pulse in step (two towns of the same type included).
 const PHASE_STEP: f32 = 0.37;
 const PHASE_WRAP: f32 = 7.0;
 
@@ -36,10 +47,13 @@ pub struct PlacedLights {
     pub scenery: HashMap<String, Vec<Lamp>>,
 }
 
-/// Switched on by the render profile (`render::plugin`) when its look has a `placed_lights` block.
+/// Switched on by the render profile (`render::plugin`) when its look has a `placed_lights` block. The budget runs once the
+/// frame's transforms and the camera's view are final, and before Bevy propagates visibility, so it judges this frame's view.
 pub fn plugin(app: &mut App, budget: usize) {
     let scenery = crate::data::lamps::load_scenery(crate::assets_dir());
-    app.insert_resource(PlacedLights { budget, scenery }).add_systems(Update, ((light_ships, light_scenery), light_budget).chain());
+    app.insert_resource(PlacedLights { budget, scenery })
+        .add_systems(Update, (light_ships, light_scenery))
+        .add_systems(PostUpdate, light_budget.after(TransformSystems::Propagate).after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::VisibilityPropagate));
 }
 
 /// A placed light: what it shines at full strength and what puts it out.
@@ -47,18 +61,20 @@ pub fn plugin(app: &mut App, budget: usize) {
 pub struct PlacedLight {
     pub lumens: f32,
     pub flicker: f32,
-    pub phase: f32,
     /// Camera distance past which it is off.
     pub view: f32,
     /// The index of the parent ship's section it goes out with.
     pub section: Option<usize>,
+    /// The share of the budget it was lit at last frame, eased towards the cut's; None when it was not in the running (out of view,
+    /// past its `view` distance, or out).
+    pub shown: Option<f32>,
 }
 
 /// The light entities of `lamps` under `parent`, shadowless and dark until [`light_budget`] lights them.
 pub fn spawn(commands: &mut Commands, parent: Entity, lamps: &[Lamp]) {
-    for (n, l) in lamps.iter().enumerate() {
+    for l in lamps {
         let light = PointLight { color: l.color, intensity: 0.0, range: l.range, radius: l.radius, shadow_maps_enabled: false, ..default() };
-        let placed = PlacedLight { lumens: l.lumens, flicker: l.flicker, phase: n as f32 * PHASE_STEP % PHASE_WRAP, view: l.view, section: l.section };
+        let placed = PlacedLight { lumens: l.lumens, flicker: l.flicker, view: l.view, section: l.section, shown: None };
         commands.spawn((light, placed, Transform::from_translation(l.pos), Visibility::Hidden, ChildOf(parent)));
     }
 }
@@ -100,7 +116,7 @@ fn view_fade(d: f32, view: f32) -> f32 {
 }
 
 /// The cut-off of `budget` lights by reach distance: the largest distance still lit, or None when every light fits.
-fn cut_off(mut distances: Vec<f32>, budget: usize) -> Option<f32> {
+fn cut_off(distances: &mut [f32], budget: usize) -> Option<f32> {
     if distances.len() <= budget || budget == 0 {
         return (budget == 0 && !distances.is_empty()).then_some(-1.0);
     }
@@ -119,31 +135,62 @@ fn fade(d: f32, cut: Option<f32>) -> f32 {
     if d <= from || cut <= 0.0 { 1.0 } else { 1.0 - (d - from) / (cut - from) }
 }
 
-/// Lights the `budget` placed lights nearest the camera among those within their `view` distance, at their strength times their
-/// flicker times both fades; hides the others and every light that is out.
+/// Where light `e` starts in the flicker.
+fn phase(e: Entity) -> f32 {
+    e.index_u32() as f32 * PHASE_STEP % PHASE_WRAP
+}
+
+/// Moves `from` towards `to` by at most `step`.
+fn approach(from: f32, to: f32, step: f32) -> f32 {
+    from + (to - from).clamp(-step, step)
+}
+
+/// Whether a light at `at` reaching `range` can light anything the camera sees: Bevy's own test for clustering a light. Without a
+/// frustum (a camera that has not been set up yet) every light counts as in view.
+fn in_view(frustum: Option<&Frustum>, at: Vec3, range: f32) -> bool {
+    frustum.is_none_or(|f| f.intersects_sphere(&Sphere { center: at.into(), radius: range }, true))
+}
+
+/// Lights the `budget` placed lights nearest the camera among those in its view and within their `view` distance, at their
+/// strength times their flicker times both fades (the budget's eased); hides the others and every light that is out.
 fn light_budget(
     time: Res<Time>,
     placed: Res<PlacedLights>,
-    camera: Option<Single<&GlobalTransform, With<MainCamera>>>,
-    mut lights: Query<(&PlacedLight, &GlobalTransform, &ChildOf, &mut PointLight, &mut Visibility)>,
+    camera: Option<Single<(&GlobalTransform, Option<&Frustum>), With<MainCamera>>>,
+    mut lights: Query<(Entity, &mut PlacedLight, &GlobalTransform, &ChildOf, &mut PointLight, &mut Visibility)>,
     health: Query<&Health>,
+    // (light, reach distance, share left by the view fade) of each light in the running, and their reach distances
+    mut running: Local<Vec<(Entity, f32, f32)>>,
+    mut reaches: Local<Vec<f32>>,
 ) {
     let Some(camera) = camera else { return };
-    let eye = camera.translation();
-    // (reach distance, share left by the view fade) of a light that may be lit
-    let distance = |p: &PlacedLight, at: &GlobalTransform, parent: &ChildOf, range: f32| {
-        let seen = view_fade(eye.distance(at.translation()), p.view);
-        (seen > 0.0 && !is_out(p, health.get(parent.parent()).ok())).then(|| (reach_distance(eye, at.translation(), range), seen))
-    };
-    let cut = cut_off(lights.iter().filter_map(|(p, at, parent, l, _)| distance(p, at, parent, l.range).map(|d| d.0)).collect(), placed.budget);
-    let t = time.elapsed_secs();
-    for (p, at, parent, mut light, mut vis) in &mut lights {
-        let share = distance(p, at, parent, light.range).map_or(0.0, |(d, seen)| fade(d, cut) * seen);
+    let (eye, frustum) = (camera.0.translation(), camera.1);
+    running.clear();
+    for (e, mut p, at, parent, light, mut vis) in &mut lights {
+        let at = at.translation();
+        let seen = view_fade(eye.distance(at), p.view);
+        if seen > 0.0 && !is_out(&p, health.get(parent.parent()).ok()) && in_view(frustum, at, light.range) {
+            running.push((e, reach_distance(eye, at, light.range), seen));
+        } else {
+            p.shown = None;
+            vis.set_if_neq(Visibility::Hidden);
+        }
+    }
+    reaches.clear();
+    reaches.extend(running.iter().map(|r| r.1));
+    let cut = cut_off(&mut reaches, placed.budget);
+    let (t, step) = (time.elapsed_secs(), time.delta_secs() / EASE_SECONDS);
+    for &(e, d, seen) in running.iter() {
+        let Ok((_, mut p, _, _, mut light, mut vis)) = lights.get_mut(e) else { continue };
+        let target = fade(d, cut);
+        let shown = p.shown.map_or(target, |s| approach(s, target, step));
+        p.shown = Some(shown);
+        let share = shown * seen;
         if share <= 0.0 {
             vis.set_if_neq(Visibility::Hidden);
             continue;
         }
-        let flicker = if p.flicker > 0.0 { 1.0 - p.flicker * crate::render::flicker_noise(t + p.phase) } else { 1.0 };
+        let flicker = if p.flicker > 0.0 { 1.0 - p.flicker * crate::render::flicker_noise(t + phase(e)) } else { 1.0 };
         light.intensity = p.lumens * share * flicker;
         vis.set_if_neq(Visibility::Inherited);
     }
@@ -156,8 +203,8 @@ mod tests {
 
     #[test]
     fn the_nearest_lights_within_the_budget_are_lit_and_the_farthest_of_them_fade() {
-        assert_eq!(cut_off(vec![3.0, 1.0, 2.0], 5), None, "all fit: no cut");
-        assert_eq!(cut_off(vec![5.0, 1.0, 4.0, 2.0, 3.0], 3), Some(3.0));
+        assert_eq!(cut_off(&mut [3.0, 1.0, 2.0], 5), None, "all fit: no cut");
+        assert_eq!(cut_off(&mut [5.0, 1.0, 4.0, 2.0, 3.0], 3), Some(3.0));
         assert_eq!(fade(1.0, None), 1.0);
         assert_eq!(fade(10.0, Some(8.0)), 0.0, "past the cut: dark");
         assert_eq!(fade(6.0, Some(8.0)), 1.0, "nearer than 3/4 of the cut: full");
@@ -179,7 +226,7 @@ mod tests {
         world.spawn((MainCamera, GlobalTransform::default()));
         let town = world.spawn(GlobalTransform::default()).id();
         let placed = |x: f32, w: &mut World| {
-            let p = PlacedLight { lumens: 100.0, flicker: 0.0, phase: 0.0, view: 100.0, section: None };
+            let p = PlacedLight { lumens: 100.0, flicker: 0.0, view: 100.0, section: None, shown: None };
             w.spawn((PointLight { range: 5.0, ..default() }, p, GlobalTransform::from_translation(Vec3::X * x), Visibility::Hidden, ChildOf(town))).id()
         };
         let (near, edge, far) = (placed(20.0, &mut world), placed(90.0, &mut world), placed(150.0, &mut world));
@@ -203,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_light_goes_out_with_its_section_or_its_ship() {
-        let on_mast = PlacedLight { lumens: 1.0, flicker: 0.0, phase: 0.0, view: 100.0, section: Some(1) };
+        let on_mast = PlacedLight { lumens: 1.0, flicker: 0.0, view: 100.0, section: Some(1), shown: None };
         let anywhere = PlacedLight { section: None, ..on_mast.clone() };
         let h = |sections: Vec<f32>, destroyed: bool| Health { sections, core: 1.0, destroyed };
         assert!(!is_out(&on_mast, None), "scenery has no health");
@@ -251,7 +298,7 @@ mod tests {
             let at = Vec3::X * (100.0 + n as f32);
             world.spawn((
                 PointLight { range: 10.0, ..default() },
-                PlacedLight { lumens: 1.0, flicker: 0.0, phase: 0.0, view: 1000.0, section: None },
+                PlacedLight { lumens: 1.0, flicker: 0.0, view: 1000.0, section: None, shown: None },
                 GlobalTransform::from_translation(at),
                 Visibility::Hidden,
                 ChildOf(town),
@@ -264,5 +311,58 @@ mod tests {
         assert!(lit.len() < DEFAULT_BUDGET && lit.len() > DEFAULT_BUDGET / 2, "{} lit", lit.len());
         assert_eq!(lit[0], 100.0, "the nearest is lit");
         assert!(*lit.last().unwrap() < 100.0 + DEFAULT_BUDGET as f32, "the farthest are hidden");
+    }
+
+    /// A camera at the origin looking along +x, its view as Bevy computes it.
+    fn camera_looking_along_x() -> (GlobalTransform, Frustum) {
+        use bevy::camera::CameraProjection;
+        let at = GlobalTransform::from(Transform::IDENTITY.looking_to(Vec3::X, Vec3::Z));
+        let clip = PerspectiveProjection { far: 2000.0, ..default() }.get_clip_from_view() * at.to_matrix().inverse();
+        (at, Frustum(bevy::shape::ViewFrustum::from_clip_from_world(&clip)))
+    }
+
+    #[test]
+    fn lights_behind_the_camera_take_no_place_in_the_budget() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlacedLights { budget: 8, ..default() });
+        world.spawn((MainCamera, camera_looking_along_x()));
+        let town = world.spawn(GlobalTransform::default()).id();
+        let placed = |x: f32, w: &mut World| {
+            let p = PlacedLight { lumens: 1.0, flicker: 0.0, view: 1000.0, section: None, shown: None };
+            w.spawn((PointLight { range: 5.0, ..default() }, p, GlobalTransform::from_translation(Vec3::X * x), Visibility::Hidden, ChildOf(town))).id()
+        };
+        // nearer lights behind the camera (their reach does not come back past it), more than the budget's worth
+        let behind: Vec<Entity> = (0..20).map(|n| placed(-10.0 - n as f32, &mut world)).collect();
+        let ahead: Vec<Entity> = (0..8).map(|n| placed(20.0 + n as f32, &mut world)).collect();
+        world.run_system_once(light_budget).unwrap();
+        let lit = |e: &&Entity| world.get::<Visibility>(**e) == Some(&Visibility::Inherited);
+        assert_eq!(behind.iter().filter(lit).count(), 0, "out of view: off and no place in the budget");
+        assert!(ahead.iter().filter(lit).count() >= 6, "the budget goes to the lights in view");
+        assert_eq!(world.get::<PointLight>(ahead[0]).unwrap().intensity, 1.0, "the nearest in view at full strength");
+        assert_eq!(world.get::<PlacedLight>(behind[0]).unwrap().shown, None);
+    }
+
+    #[test]
+    fn a_light_eases_into_its_share_of_the_budget_but_starts_at_it_when_it_comes_into_view() {
+        let mut world = World::new();
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(EASE_SECONDS / 2.0));
+        world.insert_resource(time);
+        world.insert_resource(PlacedLights { budget: DEFAULT_BUDGET, ..default() });
+        world.spawn((MainCamera, GlobalTransform::default()));
+        let town = world.spawn(GlobalTransform::default()).id();
+        let placed = |x: f32, shown: Option<f32>, w: &mut World| {
+            let p = PlacedLight { lumens: 100.0, flicker: 0.0, view: 1000.0, section: None, shown };
+            w.spawn((PointLight { range: 5.0, ..default() }, p, GlobalTransform::from_translation(Vec3::X * x), Visibility::Hidden, ChildOf(town))).id()
+        };
+        let (was_dark, coming_into_view) = (placed(20.0, Some(0.0), &mut world), placed(30.0, None, &mut world));
+        world.run_system_once(light_budget).unwrap();
+        assert!((world.get::<PointLight>(was_dark).unwrap().intensity - 50.0).abs() < 1e-3, "half way after half the ease");
+        assert_eq!(world.get::<PlacedLight>(was_dark).unwrap().shown, Some(0.5));
+        assert_eq!(world.get::<PointLight>(coming_into_view).unwrap().intensity, 100.0, "never seen off: lit at once");
+        assert_ne!(phase(was_dark), phase(coming_into_view), "lanterns do not flicker in step");
+        assert_eq!(approach(1.0, 0.0, 0.3), 0.7);
+        assert_eq!(approach(0.9, 1.0, 0.3), 1.0);
     }
 }
