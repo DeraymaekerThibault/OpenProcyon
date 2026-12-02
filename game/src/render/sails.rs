@@ -8,9 +8,14 @@
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
-//! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into a storage buffer of the sail's material
-//! (`fold_data`), so the mesh is never rebuilt (on the CPU that cost about 1 to 1.7 ms a ship a frame). `belly`, `furled` and
+//! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
+//! `FOLD_ATTRIBUTES`), so the mesh is never rebuilt (on the CPU that cost about 1 to 1.7 ms a ship a frame). `belly`, `furled` and
 //! `fanned` here are the reference the shader repeats, and give the sail's bounds.
+//!
+//! Batching: what differs from sail to sail is in its mesh (the fold data) and in two shared buffers indexed by the sail's row, which
+//! the sail carries as its `MeshTag`: `STATE` (what moves) and `INFO` (its phase, size and pattern scale). So the sails of one retail
+//! texture share one material and draw as one batch in every pass. With a material of their own (their fold data in it) each
+//! sail was a batch of its own in the main pass and again in every shadow cascade: 2.2 ms a frame on a port with 27 ships.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -18,10 +23,10 @@ use bevy::camera::visibility::NoAutoAabb;
 use bevy::gltf::GltfMaterialName;
 use bevy::light::NotShadowCaster;
 use bevy::math::ops;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues, VertexFormat};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use serde_json::Value;
@@ -135,7 +140,7 @@ pub fn plugin(app: &mut App, look: &Look) {
 
 /// What moves on a sail, for every sail at once: one row each (x the ship's smoothed share of full speed 0..1, y the sail's
 /// clock in seconds, running faster with speed, z how far the cloth bellies in mesh units, eased out while folding, w how far it
-/// is folded, 0 open .. `furl`), bound at `@binding(102)` of every sail material; `SailGlowUniform::motion.w` is the sail's row.
+/// is folded, 0 open .. `furl`), bound at `@binding(102)` of every sail material; the sail's row is its `MeshTag`.
 /// Written once a frame at a fixed size (so Bevy rewrites it in place), which leaves the sail materials untouched after they are
 /// made: a material that changes is prepared again by Bevy, and doing that for every sail every frame cost 4.6 ms on a busy port.
 pub const STATE: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("2d9a6c1f-3b58-4e7a-8c21-7f4e0a9b6d35");
@@ -145,11 +150,24 @@ pub const STATE: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("2d9a6c1f-3b58
 // despawned sail's row back if a battle ever gets there.
 const MAX_SAILS: usize = 1024;
 
+/// What stays the same on a sail, two rows a sail (row `2 r` and `2 r + 1` for the sail of row `r`), bound at `@binding(103)`:
+/// (phase in radians, size in mesh units, 1 when the mesh carries fold data, 0), (pattern cells per UV unit along u and v, pleats,
+/// pleat depth in mesh units). Written when a sail is made, at a fixed size like `STATE`.
+pub const INFO: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8b1f4c2e-6d3a-4f59-9e70-2c5a8d1b7e46");
+
 fn make_state(mut buffers: ResMut<Assets<ShaderBuffer>>) {
     let _ = buffers.insert(&STATE, ShaderBuffer::new(vec![Vec4::ZERO; MAX_SAILS], default()));
+    let _ = buffers.insert(&INFO, ShaderBuffer::new(vec![Vec4::ZERO; 2 * MAX_SAILS], default()));
 }
 
-/// What the sail shader gets at `@group(MATERIAL_BIND_GROUP) @binding(100)`, besides the StandardMaterial bindings.
+/// The per-sail numbers `INFO` holds for a sail.
+fn info(phase: f32, cut: Option<&Billow>, cells: Vec2) -> [Vec4; 2] {
+    let (size, data, pleats, depth) = cut.map_or((0.0, 0.0, 0.0, 0.0), |b| (b.size, 1.0, b.pleats, b.depth * b.size));
+    [Vec4::new(phase, size, data, 0.0), Vec4::new(cells.x, cells.y, pleats, depth)]
+}
+
+/// What the sail shader gets at `@group(MATERIAL_BIND_GROUP) @binding(100)`, besides the StandardMaterial bindings: the same for
+/// every sail of a texture. The sail's own numbers are in `INFO` and `STATE`, at its row (`mesh_functions::get_tag`).
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
 pub struct SailGlowUniform {
     /// rgb: `glow` (0 for a plain sail)
@@ -158,14 +176,6 @@ pub struct SailGlowUniform {
     pub params: Vec4,
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
-    /// y: a per-sail phase (radians), w: the sail's row in `STATE`, which holds what moves (speed share, clock, bulge, fold)
-    pub motion: Vec4,
-    /// xy: pattern cells per UV unit along u and v
-    pub pattern: Vec4,
-    /// For the engine's vertex stage (`sail_fold.wesl`): z pleats, w pleat depth (mesh units). A sail shader may ignore it.
-    pub fold: Vec4,
-    /// x: the sail's size (mesh units), y: 1 when `fold_data` holds the sail's fold data (else the mesh is drawn as it is)
-    pub shape: Vec4,
 }
 
 /// The sail extension; see `SailGlowUniform`. A cut sail's mesh (`billow` or `furl` on) also carries `uv_b`, the cloth from where
@@ -178,12 +188,12 @@ pub struct SailGlow {
     /// The frame data (`frame.rs`) at `@binding(99)`.
     #[storage(99, read_only)]
     pub frame: super::frame::FrameBinding,
-    /// The sail's fold data (`fold_data`), read by the vertex stages at `@binding(101)`.
-    #[storage(101, read_only)]
-    pub fold: Handle<ShaderBuffer>,
     /// Every sail's moving numbers (`STATE`) at `@binding(102)`.
     #[storage(102, read_only)]
     pub state: Handle<ShaderBuffer>,
+    /// Every sail's fixed numbers (`INFO`) at `@binding(103)`.
+    #[storage(103, read_only)]
+    pub info: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for SailGlow {
@@ -195,6 +205,20 @@ impl MaterialExtension for SailGlow {
     }
     fn prepass_vertex_shader() -> ShaderRef {
         PREPASS_SHADER.into()
+    }
+    /// The fold data rides in the sail's vertex buffer next to Bevy's attributes, at `FOLD_LOCATION` and on, in every pass.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let rows: Vec<_> = FOLD_ATTRIBUTES.iter().zip(FOLD_LOCATION..).map(|(a, at)| a.at_shader_location(at)).collect();
+        let fold = layout.0.get_layout(&rows)?;
+        if let Some(buffer) = descriptor.vertex.buffers.first_mut() {
+            buffer.attributes.extend(fold.attributes);
+        }
+        Ok(())
     }
 }
 
@@ -266,8 +290,9 @@ struct FanPoint {
     to_mast: Vec3,
 }
 
-/// Materials named like retail sail textures ("sail.tga", "square sails orange.tga") become sail materials, one per sail
-/// mesh so each follows its own ship's speed. The sail meshes of one model node that are layers of one cloth (`layer_groups`:
+/// Materials named like retail sail textures ("sail.tga", "square sails orange.tga") become sail materials, one per retail
+/// material (and plain or glowing), shared by every sail that wears it; each sail follows its own ship's speed through its row
+/// (`MeshTag`). The sail meshes of one model node that are layers of one cloth (`layer_groups`:
 /// the emblem on one, the plain cloth behind it on another) are cut together and share their motion, so they move as one.
 pub(super) fn sails(
     mut commands: Commands,
@@ -283,6 +308,7 @@ pub(super) fn sails(
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut next_row: Local<usize>,
+    mut shared: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool), Handle<SailMaterial>>>,
 ) {
     let Some(s) = &look.sails else { return };
     // the new sail meshes by model node
@@ -341,50 +367,59 @@ pub(super) fn sails(
             } else {
                 None
             };
-            // the fold data goes to the GPU once
-            let data = cut.as_ref().map(|(_, b)| fold_data(b));
+            // the fold data rides in the cut meshes, made once
+            let rows = cut.as_ref().map(|(_, b)| fold_rows(b));
             for (k, (e, name, mat, mesh)) in parts.iter().enumerate() {
                 let Some(base) = standard.get(mat) else { continue };
                 let span = meshes.get(mesh).and_then(uv_world_scale).unwrap_or(Vec2::ONE);
                 let cells = span / span.max_element().max(1e-6) * s.cells;
-                let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
-                base.perceptual_roughness = base.perceptual_roughness.max(0.7);
-                if s.opaque {
-                    base.alpha_mode = AlphaMode::Opaque;
-                    base.base_color = base.base_color.with_alpha(1.0);
+                let plain = s.is_plain(name);
+                let handle = shared
+                    .entry((mat.id(), plain))
+                    .or_insert_with(|| {
+                        let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
+                        base.perceptual_roughness = base.perceptual_roughness.max(0.7);
+                        if s.opaque {
+                            base.alpha_mode = AlphaMode::Opaque;
+                            base.base_color = base.base_color.with_alpha(1.0);
+                        }
+                        let u = SailGlowUniform { color: if plain { Vec4::ZERO } else { s.glow.extend(0.0) }, params: s.params, sun: Vec4::new(0.0, 0.0, 0.0, s.backlit) };
+                        sail_mats.add(SailMaterial { base, extension: SailGlow { u, frame: default(), state: STATE, info: INFO } })
+                    })
+                    .clone();
+                let b = cut.as_ref().map(|(_, b)| b);
+                if let Some(mut table) = buffers.get_mut(&INFO)
+                    && let Some(r) = table.cast_slice_mut::<Vec4>()
+                {
+                    [r[2 * row], r[2 * row + 1]] = info(phase, b, cells);
                 }
-                let mut u = SailGlowUniform {
-                    color: if s.is_plain(name) { Vec4::ZERO } else { s.glow.extend(0.0) },
-                    params: s.params,
-                    sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
-                    motion: Vec4::new(0.0, phase, 0.0, row as f32),
-                    pattern: cells.extend(0.0).extend(0.0),
-                    ..default()
-                };
-                let mut fold = vec![Vec4::ZERO];
                 let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0 };
-                if let (Some((_, b)), Some(data)) = (&cut, &data) {
-                    fold = part_data(data, &b.parts[k]);
-                    u.shape = Vec4::new(b.size, 1.0, 0.0, 0.0);
-                    u.fold = Vec4::new(0.0, 0.0, b.pleats, b.depth * b.size);
+                if let Some(b) = b {
                     (sail.size, sail.pleats, sail.depth) = (b.size, b.pleats, b.depth);
                 }
-                let handle = sail_mats.add(SailMaterial {
-                    base,
-                    extension: SailGlow { u, frame: default(), fold: buffers.add(ShaderBuffer::new(fold, RenderAssetUsages::RENDER_WORLD)), state: STATE },
-                });
                 let restyled = Restyled { original: mat.clone(), styled: handle.clone(), ship };
                 let mut entity = super::kit::swap::<StandardMaterial, _>(&mut commands, *e, handle);
-                entity.try_insert(restyled);
+                entity.try_insert((restyled, MeshTag::new(row as u32)));
                 if !s.opaque {
                     entity.try_insert(NotShadowCaster);
                 }
-                if let Some((m, b)) = &cut {
-                    let mut fine = m[k].clone();
-                    // shaded by the cut cloth's own facets at rest (the fold data keeps the way the cloth bellies); the bounds
-                    // hold the sail open, bellied and shut, so culling never cuts it off
-                    fine.compute_smooth_normals();
-                    entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
+                match (&cut, &rows) {
+                    (Some((m, b)), Some(rows)) => {
+                        let mut fine = m[k].clone();
+                        // shaded by the cut cloth's own facets at rest (the fold data keeps the way the cloth bellies); the bounds
+                        // hold the sail open, bellied and shut, so culling never cuts it off
+                        fine.compute_smooth_normals();
+                        add_fold(&mut fine, &rows[b.parts[k].clone()]);
+                        entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
+                    }
+                    // an uncut sail is drawn as it is, but its mesh still carries (empty) fold data for the shared pipeline
+                    _ => {
+                        if let Some(mut whole) = meshes.get(mesh).cloned() {
+                            let n = whole.count_vertices();
+                            add_fold(&mut whole, &vec![[Vec4::ZERO; FOLD_ROWS]; n]);
+                            entity.try_insert(Mesh3d(meshes.add(whole)));
+                        }
+                    }
                 }
                 entity.try_insert(sail);
             }
@@ -392,8 +427,28 @@ pub(super) fn sails(
     }
 }
 
-/// Rows a vertex takes in `fold_data` (`ROWS` in sail_fold.wesl).
-const FOLD_ROWS: usize = 5;
+/// Rows of fold data a vertex carries (`SailFoldIn` in sail_fold.wesl).
+const FOLD_ROWS: usize = 8;
+/// The first shader location of the fold rows; Bevy's own vertex inputs end below it in the main pass and the prepass.
+const FOLD_LOCATION: u32 = 8;
+/// The fold rows as mesh attributes (`fold_rows`), one Float32x4 a row.
+pub const FOLD_ATTRIBUTES: [MeshVertexAttribute; FOLD_ROWS] = [
+    MeshVertexAttribute::new("Sail_Fold_0", 0x5A11_F000, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_1", 0x5A11_F001, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_2", 0x5A11_F002, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_3", 0x5A11_F003, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_4", 0x5A11_F004, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_5", 0x5A11_F005, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_6", 0x5A11_F006, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_7", 0x5A11_F007, VertexFormat::Float32x4),
+];
+
+/// Puts each vertex's fold rows on the mesh as `FOLD_ATTRIBUTES`.
+fn add_fold(mesh: &mut Mesh, rows: &[[Vec4; FOLD_ROWS]]) {
+    for (k, attribute) in FOLD_ATTRIBUTES.iter().enumerate() {
+        mesh.insert_attribute(*attribute, rows.iter().map(|r| r[k].to_array()).collect::<Vec<[f32; 4]>>());
+    }
+}
 
 /// The gradient of a scalar over each vertex's triangles (area-weighted), in mesh units: how fast `f` changes along the surface.
 /// Triangles with a vertex `f` has no value for are left out.
@@ -418,48 +473,30 @@ fn gradients(pos: &[Vec3], tris: &[[usize; 3]], f: impl Fn(usize) -> Option<f32>
     sum.iter().zip(&weight).map(|(g, w)| if *w > 0.0 { *g / *w } else { Vec3::ZERO }).collect()
 }
 
-/// What the vertex stage reads to belly and fold the cut sail (layout in sail_fold.wesl): a header with the number of fans, each
-/// fan (pivot, plane normal, where its pivot goes when shut), then `FOLD_ROWS` rows a vertex, all the cut's parts in turn (a
-/// part's own buffer is `part_data`). The cut mesh's patches each come from one retail triangle, so a triangle never mixes two
-/// fans. A twin gets its leader's rows, so both layers of the cloth move as one.
-fn fold_data(b: &Billow) -> Vec<Vec4> {
-    let tris = &b.tris;
+/// What the vertex stage reads to belly and fold the cut sail, `FOLD_ROWS` rows a vertex over all the cut's parts in turn (part
+/// `k`'s vertices are `b.parts[k]`): (pin, top, span, rim), (gradient of pin, 1 for a fan point), (gradient of span, 0), the turn
+/// that swings a fan point shut (`FanPoint::shut`), the direction the cloth bellies along, then for a fan point its fan's pivot,
+/// plane normal and where the pivot goes when shut. A twin gets its leader's rows, so both layers of the cloth move as one.
+fn fold_rows(b: &Billow) -> Vec<[Vec4; FOLD_ROWS]> {
     let point = |i: usize| b.fan.get(i).copied().flatten();
-    let mut fans: Vec<(Vec3, Vec3, Vec3)> = vec![];
-    let fan_of: Vec<Option<usize>> = (0..b.rest.len())
-        .map(|i| {
-            let p = point(i)?;
-            let key = (p.pivot, p.n, p.to_mast);
-            Some(fans.iter().position(|f| *f == key).unwrap_or_else(|| {
-                fans.push(key);
-                fans.len() - 1
-            }))
+    let pin = gradients(&b.rest, &b.tris, |i| Some(b.pin[i]));
+    let span = gradients(&b.rest, &b.tris, |i| point(i).map(|p| p.span));
+    b.leader
+        .iter()
+        .map(|&i| {
+            let p = point(i);
+            [
+                Vec4::new(b.pin[i], b.top[i], p.map_or(0.0, |p| p.span), p.map_or(0.0, |p| p.rim)),
+                pin[i].extend(if p.is_some() { 1.0 } else { 0.0 }),
+                span[i].extend(0.0),
+                Vec4::from(p.map_or(Quat::IDENTITY, |p| p.shut)),
+                b.normal[i].extend(0.0),
+                p.map_or(Vec4::ZERO, |p| p.pivot.extend(0.0)),
+                p.map_or(Vec4::ZERO, |p| p.n.extend(0.0)),
+                p.map_or(Vec4::ZERO, |p| p.to_mast.extend(0.0)),
+            ]
         })
-        .collect();
-    let pin = gradients(&b.rest, tris, |i| Some(b.pin[i]));
-    let span = gradients(&b.rest, tris, |i| point(i).map(|p| p.span));
-    let mut out = Vec::with_capacity(1 + 3 * fans.len() + FOLD_ROWS * b.rest.len());
-    out.push(Vec4::new(fans.len() as f32, 0.0, 0.0, 0.0));
-    for (pivot, n, to_mast) in &fans {
-        out.extend([pivot.extend(0.0), n.extend(0.0), to_mast.extend(0.0)]);
-    }
-    for &i in &b.leader {
-        let p = point(i);
-        out.extend([
-            Vec4::new(b.pin[i], b.top[i], p.map_or(0.0, |p| p.span), p.map_or(0.0, |p| p.rim)),
-            pin[i].extend(if p.is_some() { 1.0 } else { 0.0 }),
-            span[i].extend(fan_of[i].map_or(0.0, |f| f as f32)),
-            Vec4::from(p.map_or(Quat::IDENTITY, |p| p.shut)),
-            b.normal[i].extend(0.0),
-        ]);
-    }
-    out
-}
-
-/// One part's fold data out of the whole cut's (`fold_data`): the header and fan table, then the part's vertices' rows.
-fn part_data(all: &[Vec4], part: &std::ops::Range<usize>) -> Vec<Vec4> {
-    let table = 1 + 3 * all[0].x as usize;
-    [&all[..table], &all[table + FOLD_ROWS * part.start..table + FOLD_ROWS * part.end]].concat()
+        .collect()
 }
 
 /// Bounds holding the sail in every shape it takes: at rest, bellied out as far as it goes either way, and shut.

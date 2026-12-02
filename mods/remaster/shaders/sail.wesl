@@ -10,6 +10,7 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
+    mesh_functions,
 };
 import openprocyon::render::frame::frame;
 import super::noise::{hash2, noise1};
@@ -21,15 +22,13 @@ struct SailGlow {
     params: vec4<f32>,
     // w: how much more the sail glows lit from behind (the sun's direction is the frame data's)
     sun: vec4<f32>,
-    // y: phase, w: the sail's row in `sail_state`
-    motion: vec4<f32>,
-    // xy: honeycomb cells per UV unit along u and v
-    pattern: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> glow: SailGlow;
 // what moves, a row for every sail: x the ship's share of full speed (smoothed), y the sail's clock
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<storage, read> sail_state: array<vec4<f32>>;
+// what stays, two rows for every sail: (phase, ...), (honeycomb cells per UV unit along u and v, ...); a sail's row is its mesh tag
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<storage, read> sail_info: array<vec4<f32>>;
 
 fn modulo(x: vec2<f32>, y: vec2<f32>) -> vec2<f32> {
     return x - y * floor(x / y);
@@ -57,12 +56,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
 
-    let state = sail_state[u32(glow.motion.w)];
+    let row = mesh_functions::get_tag(in.instance_index);
+    let state = sail_state[row];
     let energy = state.x;
-    let phase = glow.motion.y;
+    let phase = sail_info[2u * row].x;
     let clock = state.y;
 
-    let p = in.uv * glow.pattern.xy;
+    let p = in.uv * sail_info[2u * row + 1u].xy;
     let h = hex(p);
     let centre = p - h.xy;
     // anti-aliased edge line, and how many cells a pixel spans (the pattern fades out before it would shimmer)

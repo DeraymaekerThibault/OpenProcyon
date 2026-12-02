@@ -2,36 +2,35 @@
 // project licence). The engine ships this stage, since it moves the mesh the engine cut (`subdivide`); the mod's `shaders/sail.wesl`
 // only draws the cloth. The math repeats `belly`, `furled` and `fanned` in sails.rs, which stay the tested reference: keep them alike.
 //
-// Per vertex (mesh-local space, rest shape = the mesh's own position and normal) the sail's storage buffer holds four rows after
-// a header and a table of its fans:
-//   row 0 (header): x fans in the table
-//   per fan, 3 rows: pivot (xyz), the fan's plane normal (xyz), where its pivot goes when it is shut (xyz)
-//   per vertex, 5 rows: (pin, top, span, rim), (gradient of pin xyz, 1 for a fan point), (gradient of span xyz, fan index), the
-//   quaternion that swings the point about its pivot onto the line the fan closes onto (`FanPoint::shut`), the direction the cloth
-//   bellies out along (xyz: the cloth's facing there, one way for both its layers; here because the depth and shadow passes get
-//   no normals)
+// Per vertex (mesh-local space, rest shape = the mesh's own position and normal) the cut mesh carries eight rows of fold data
+// (`fold_rows`, at shader locations 8 to 15, `SailFoldIn`):
+//   (pin, top, span, rim), (gradient of pin xyz, 1 for a fan point), (gradient of span xyz, 0), the quaternion that swings the
+//   point about its pivot onto the line the fan closes onto (`FanPoint::shut`), the direction the cloth bellies out along (xyz:
+//   the cloth's facing there, one way for both its layers; here because the depth and shadow passes get no normals), then for a
+//   fan point its fan's pivot, plane normal and where the pivot goes when the fan is shut (xyz each).
+// What is the sail's own is at its row (the mesh instance's tag) in two buffers shared by every sail, so sails of one texture
+// share one material and batch.
 // The mesh's own normals are the cut cloth's geometric ones at rest (so each fan wedge shades as a facet); the bulge and the fold
 // tilt and turn them.
 // The normals follow the bulge and the fold analytically (gradients baked once), so nothing is rebuilt on the CPU.
 
-struct SailGlow {
-    color: vec4<f32>,
-    params: vec4<f32>,
-    sun: vec4<f32>,
-    // y: phase, w: the sail's row in `sail_state`
-    motion: vec4<f32>,
-    pattern: vec4<f32>,
-    // z: pleats, w: pleat depth (mesh units)
-    fold: vec4<f32>,
-    // x: the sail's size (mesh units), y: 1 when the buffer holds fold data
-    shape: vec4<f32>,
-}
-
-@group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> sail: SailGlow;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> fold_data: array<vec4<f32>>;
 // What moves, a row for every sail (`STATE` in sails.rs): x the ship's smoothed share of full speed, y the sail's clock, z how far
 // the cloth bellies (mesh units, already eased out while folding), w how far it is folded (0 open .. `furl`)
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<storage, read> sail_state: array<vec4<f32>>;
+// What stays, two rows for every sail (`INFO` in sails.rs): (phase, size in mesh units, 1 when the mesh carries fold data, 0),
+// (pattern cells per UV unit along u and v, pleats, pleat depth in mesh units)
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var<storage, read> sail_info: array<vec4<f32>>;
+
+struct SailFoldIn {
+    @location(8) r0: vec4<f32>,
+    @location(9) r1: vec4<f32>,
+    @location(10) r2: vec4<f32>,
+    @location(11) shut: vec4<f32>,
+    @location(12) n: vec4<f32>,
+    @location(13) pivot: vec4<f32>,
+    @location(14) plane: vec4<f32>,
+    @location(15) to_mast: vec4<f32>,
+}
 
 struct Folded {
     position: vec3<f32>,
@@ -59,34 +58,31 @@ fn tilted(n: vec3<f32>, g: vec3<f32>) -> vec3<f32> {
     return normalize(n - (g - n * dot(n, g)));
 }
 
-/// Rows a vertex takes in the buffer.
-const ROWS: u32 = 5u;
-
-// The rest point `p` with its shading normal `rest_normal` (any where the pass draws no normals), vertex `local` of its mesh,
-// bellied out and folded as the sail is now.
-fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
+// The rest point `p` with its shading normal `rest_normal` (any where the pass draws no normals), with its fold rows `f`, of the
+// sail at `row`, bellied out and folded as the sail is now.
+fn fold(p: vec3<f32>, rest_normal: vec3<f32>, f: SailFoldIn, row: u32) -> Folded {
     var out: Folded;
     out.position = p;
     out.normal = rest_normal;
-    if sail.shape.y < 0.5 {
+    let info = sail_info[2u * row];
+    let shape = sail_info[2u * row + 1u];
+    if info.z < 0.5 {
         return out;
     }
-    let fans = u32(fold_data[0].x);
-    let at = 1u + 3u * fans + ROWS * local;
-    let n = fold_data[at + 4u].xyz;
-    let r0 = fold_data[at];
-    let r1 = fold_data[at + 1u];
-    let r2 = fold_data[at + 2u];
+    let n = f.n.xyz;
+    let r0 = f.r0;
+    let r1 = f.r1;
+    let r2 = f.r2;
     let pin = r0.x;
     let top = r0.y;
-    let state = sail_state[u32(sail.motion.w)];
+    let state = sail_state[row];
     let amp = state.z;
     let a = state.w;
 
     // sails.rs `belly`: a slow breath plus ripples running across, slacker with little wind
-    let size = max(sail.shape.x, 1.0e-3);
+    let size = max(info.y, 1.0e-3);
     let wind = state.x;
-    let phase = sail.motion.y;
+    let phase = info.x;
     let clock = state.y;
     let k = 6.0 / size;
     let arg = 3.3 * clock - k * (p.y + 0.6 * p.x) + phase;
@@ -99,16 +95,15 @@ fn fold(p: vec3<f32>, rest_normal: vec3<f32>, local: u32) -> Folded {
     if r1.w > 0.5 {
         // sails.rs `fanned`: the point swings about its fan's pivot onto the closing line, the pivot slides onto the mast and
         // the cloth between the ribs zig-zags out of the fan's plane
-        let f = 1u + 3u * u32(r2.w);
-        let pivot = fold_data[f].xyz;
-        let plane = fold_data[f + 1u].xyz;
-        let to_mast = fold_data[f + 2u].xyz;
+        let pivot = f.pivot.xyz;
+        let plane = f.plane.xyz;
+        let to_mast = f.to_mast.xyz;
         let span = r0.z;
         let rim = r0.w;
         let d = p - pivot;
-        let q = turn_part(fold_data[at + 3u], a);
-        let pleats = sail.fold.z;
-        let depth = sail.fold.w;
+        let q = turn_part(f.shut, a);
+        let pleats = shape.z;
+        let depth = shape.w;
         let wave = fract(span * pleats);
         let tri = 4.0 * abs(wave - 0.5) - 1.0;
         out.position = pivot + to_mast * a + rotate(q, d) + plane * (depth * a * rim * tri) + billow;
