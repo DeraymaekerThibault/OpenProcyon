@@ -620,6 +620,7 @@
       },
       {
         "match": [
+          "metal",
           "rivet",
           "cannon",
           "canon",

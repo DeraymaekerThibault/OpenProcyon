@@ -346,6 +346,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Render profile: sails, plumes, wakes, tracers, bursts, surfaces, deck crews, beams, skies, nebulae, currents, black holes, lights | `data/render/look.json` plus the mod's shaders | presentation | `game/src/render/` |
 | Vsync and anti-aliasing options | always (Display Options) | presentation | `game/src/menu/settings.rs` |
 | Scene-wide particle budget | always | presentation | `game/src/fx/sim.rs` |
+| A drawing seed and age on each particle's quads, for a render profile's smoke shader | always (read only by the `smoke` block) | presentation | `game/src/fx/mod.rs` |
 | Debris smoke that stops after a few seconds | always | presentation | `game/src/combat/damage.rs` |
 | Damage decals cleared by a full dock repair | always | presentation | `game/src/decals.rs` |
 | Flags hung on the nearest staff | always | presentation | `game/src/flag.rs` |
