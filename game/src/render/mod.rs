@@ -116,6 +116,13 @@ pub struct Look {
     pub ambient_floor: Vec3,
     pub shadows: bool,
     pub shadow_distance: f32,
+    /// Width and height in texels of each shadow cascade's map (a power of two).
+    pub shadow_map: usize,
+    /// How a pixel filters the sun's shadow map: 9 samples (`Gaussian`, Bevy's default) or one hardware 2x2 (`Hardware2x2`).
+    pub shadow_filter: bevy::light::ShadowFilteringMethod,
+    /// Cascades of the sun's shadow map (1..4): each draws every caster in its reach again, so the shadow pass costs about its
+    /// share per cascade (measured on a busy port, 4 -> 2 cascades: 10.8 -> 9.2 ms at 1080p).
+    pub shadow_cascades: usize,
     /// Multiplies additive (ONE/ONE) effect colour, so flashes and glows exceed 1 and bloom.
     pub fx_gain: f32,
     /// Multiplies the colour of the shells' own spheres.
@@ -208,6 +215,12 @@ impl Look {
             ambient_floor: rgb(&v["ambient_floor"]).unwrap_or(Vec3::ZERO).clamp(Vec3::ZERO, Vec3::ONE),
             shadows: v["sun"]["shadows"].as_bool().unwrap_or(false),
             shadow_distance: num(&v["sun"]["shadow_distance"], 2000.0),
+            shadow_map: (num(&v["sun"]["shadow_map"], SHADOW_MAP as f32).clamp(256.0, 8192.0) as usize).next_power_of_two(),
+            shadow_filter: match v["sun"]["filter"].as_str() {
+                Some("hardware") => bevy::light::ShadowFilteringMethod::Hardware2x2,
+                _ => bevy::light::ShadowFilteringMethod::Gaussian,
+            },
+            shadow_cascades: num(&v["sun"]["cascades"], SHADOW_CASCADES as f32).clamp(1.0, 4.0) as usize,
             fx_gain: num(&v["fx_gain"], 1.0),
             shell_gain: num(&v["shell_gain"], 1.0),
             lit_smoke: v["lit_smoke"].as_bool().unwrap_or(false),
@@ -344,6 +357,9 @@ pub fn plugin(app: &mut App) {
     if look.sky.is_some() || look.nebulae.is_some() || look.currents.is_some() || look.black_holes.is_some() {
         app.add_systems(Startup, volnoise::bake);
     }
+    if look.shadows {
+        app.insert_resource(bevy::light::DirectionalLightShadowMap { size: look.shadow_map });
+    }
     app.insert_resource(look.flags).insert_resource(look).add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
 }
 
@@ -395,6 +411,7 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
         if look.contact_shadows {
             e.insert(bevy::pbr::ContactShadows::default());
         }
+        e.insert(look.shadow_filter);
         // the volumes of replaced clouds end their rays at the scene's depth; soft smoke fades where it meets it
         if look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace)) || look.smoke.as_ref().is_some_and(|s| s.soft > 0.0) {
             e.insert(bevy::core_pipeline::prepass::DepthPrepass);
@@ -424,7 +441,7 @@ fn sun(
             sun.contact_shadows_enabled = look.contact_shadows;
             sun.illuminance *= look.sun_intensity;
             let cascades = CascadeShadowConfigBuilder {
-                num_cascades: SHADOW_CASCADES,
+                num_cascades: look.shadow_cascades,
                 first_cascade_far_bound: look.shadow_distance / FIRST_CASCADE_DIVISOR,
                 maximum_distance: look.shadow_distance,
                 ..default()
@@ -443,7 +460,9 @@ struct SkyLit {
 
 /// Bloom's soft knee width when a brightness threshold is set. Engine choice, not the original's.
 const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.4;
-/// Cascades of the sun's shadow map. Engine choice, not the original's.
+/// Texels across each shadow cascade's map when the profile names none (Bevy's default).
+const SHADOW_MAP: usize = 2048;
+/// Cascades of the sun's shadow map when the profile names none. Engine choice, not the original's.
 const SHADOW_CASCADES: usize = 4;
 /// The first shadow cascade reaches `shadow_distance` divided by this. Engine choice, not the original's.
 const FIRST_CASCADE_DIVISOR: f32 = 20.0;
@@ -618,6 +637,12 @@ mod tests {
             "sun": {"shadows": true}, "fx_gain": 2.5, "flags": {"flutter": 1, "lit": true},
         }));
         assert_eq!((look.bloom, look.tonemapping, look.ssao, look.shadows, look.fx_gain), (0.3, Tonemapping::AgX, true, true, 2.5));
+        assert_eq!(look.shadow_cascades, SHADOW_CASCADES, "the engine's cascades when the profile names none");
+        let cascades = |n: f64| Look::parse(&serde_json::json!({"sun": {"cascades": n}})).shadow_cascades;
+        assert_eq!((cascades(2.0), cascades(0.0), cascades(9.0)), (2, 1, 4), "1..4");
+        let sun = Look::parse(&serde_json::json!({"sun": {"shadow_map": 3000, "filter": "hardware"}}));
+        assert_eq!((sun.shadow_map, sun.shadow_filter), (4096, bevy::light::ShadowFilteringMethod::Hardware2x2), "a power of two");
+        assert_eq!(look.shadow_map, SHADOW_MAP);
         assert_eq!(look.flags, crate::flag::Cloth { flutter: 1.0, lit: true, wind: false });
     }
 
