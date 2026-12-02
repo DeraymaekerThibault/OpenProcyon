@@ -56,8 +56,8 @@ pub struct Theme {
     pub pulldown: Looks,
 }
 
-/// `#RRGGBB` or `#RRGGBBAA`.
-fn hex(s: &str) -> Option<Color> {
+/// `#RRGGBB` or `#RRGGBBAA` (the theme's and the HUD layout's colours).
+pub fn hex(s: &str) -> Option<Color> {
     let s = s.strip_prefix('#')?;
     let v = u32::from_str_radix(s, 16).ok().filter(|_| s.len() == 6 || s.len() == 8)?;
     let (rgb, a) = if s.len() == 8 { (v >> 8, v as u8) } else { (v, 255) };

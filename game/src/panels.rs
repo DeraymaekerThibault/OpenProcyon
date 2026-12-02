@@ -323,12 +323,11 @@ fn fleet_model(
     let row = |e: Entity| -> FleetRow {
         let Ok((s, h, name, ms, dock, board)) = ships.get(e) else { return FleetRow::default() };
         let c = &lib.classes[s.class];
-        let total = c.core_hp + c.sections.iter().map(|s| s.hp).sum::<f32>();
         FleetRow {
             entity: Some(e),
             icon: c.icon("ShipBar"),
             name: name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| c.name.clone()),
-            health: ((h.core.max(0.0) + h.sections.iter().map(|hp| hp.max(0.0)).sum::<f32>()) / total.max(1.0)).clamp(0.0, 1.0),
+            health: hull_share(c, h),
             status: if dock.is_some() {
                 "Docking"
             } else if board.is_some_and(|f| f.live()) || fights.iter().any(|f| f.live() && f.target() == e) {
@@ -473,6 +472,75 @@ pub struct HeadState {
     pub speaker: Option<String>,
 }
 
+/// Which parts of the HUD a layout (`data/hud/layout.json`, docs/hud-layout.md) draws; the view that reads the file inserts it, and the
+/// classic view draws every part it does not (`classic_draws`).
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub struct LayoutHud {
+    /// The battle screen's panels (`screens.battle`).
+    pub battle: bool,
+    /// The indicator under the ship (`world.ring`).
+    pub ring: bool,
+    /// Ship-name banners (`world.labels`).
+    pub labels: bool,
+    /// The star map (`screens.map`).
+    pub map: bool,
+}
+impl LayoutHud {
+    pub fn path(root: &std::path::Path) -> std::path::PathBuf {
+        root.join("data/hud/layout.json")
+    }
+}
+
+/// Run condition: the classic view draws this part (no layout draws it).
+pub fn classic_draws(part: fn(&LayoutHud) -> bool) -> impl FnMut(Option<Res<LayoutHud>>) -> bool + Clone {
+    move |layout: Option<Res<LayoutHud>>| layout.is_none_or(|l| !part(&l))
+}
+
+/// 'Max Banner Visible World Distance - Near' in the original's hud.hdt: camera-to-ship distance inside which a banner shows under
+/// the profile default 'On When Close'.
+pub const BANNER_NEAR: f32 = 150.0;
+/// A banner fades in or out at 1 alpha per real second.
+pub const BANNER_FADE: f32 = 1.0;
+/// 'On When Close': the banner opens while the camera is within `BANNER_NEAR` of the ship and moves toward open or closed at
+/// `BANNER_FADE` per second.
+pub fn banner_alpha(alpha: f32, distance: f32, dt: f32) -> f32 {
+    (alpha + if distance <= BANNER_NEAR { BANNER_FADE * dt } else { -BANNER_FADE * dt }).clamp(0.0, 1.0)
+}
+
+/// Name-banner colour: the mission's banner type if set, else the colour of the map player that owns the ship (retail: the roster
+/// colour, e.g. slot 1 green), else red for our side and blue for the others.
+pub fn banner_tint(ours: bool, ms: Option<&crate::campaign::MissionShip>, owner: Option<&crate::scenario::PlayerColor>) -> Color {
+    match ms.map_or("", |m| m.banner.as_str()) {
+        b if b.contains("Black") => Color::srgb(0.12, 0.12, 0.12),
+        b if b.contains("Blue") => Color::srgb(0.1, 0.25, 0.95),
+        b if b.contains("Red") => Color::srgb(0.9, 0.08, 0.08),
+        _ if owner.is_some() => owner.map_or(Color::WHITE, |c| c.0),
+        _ if ours => Color::srgb(0.9, 0.08, 0.08),
+        _ => Color::srgb(0.1, 0.25, 0.95),
+    }
+}
+
+/// Height above a ship's origin where its banner stands: the highest intact-model section bound, sails included, rather than a
+/// fixed hull-origin offset.
+pub fn banner_height(class: &combat::Class) -> f32 {
+    class.sections.iter().map(|section| section.max.y).fold(6.0, f32::max) + 2.0
+}
+
+/// The name a ship's banner shows: its mission name, else its own name, else its class.
+pub fn banner_text(lib: &Library, ship: &Ship, mission: Option<&crate::campaign::MissionShip>, named: Option<&crate::ShipName>) -> String {
+    mission
+        .map(|m| m.name.clone())
+        .filter(|n| !n.is_empty())
+        .or(named.map(|n| n.0.clone()))
+        .unwrap_or_else(|| lib.classes[ship.class].name.trim_start_matches("Ship_").replace('_', " "))
+}
+
+/// A ship's hull and sections left, 0..=1 (the ship bar's health).
+pub fn hull_share(class: &combat::Class, h: &Health) -> f32 {
+    let total = class.core_hp + class.sections.iter().map(|s| s.hp).sum::<f32>();
+    ((h.core.max(0.0) + h.sections.iter().map(|hp| hp.max(0.0)).sum::<f32>()) / total.max(1.0)).clamp(0.0, 1.0)
+}
+
 pub fn plugin(app: &mut App) {
     if let Some(speed) = SpeedControl::load(crate::assets_dir()) {
         app.insert_resource(speed);
@@ -484,6 +552,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<FleetHud>()
         .init_resource::<WorldMarks>()
         .init_resource::<ChatLog>()
+        .init_resource::<Contacts>()
         .add_systems(Update, chat_feed.run_if(in_state(crate::menu::Screen::Battle)))
         .configure_sets(Update, HudSet.after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
@@ -495,7 +564,10 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::menu::overlay_closed),
         )
         .add_systems(PreUpdate, name_toggle)
-        .add_systems(Update, (fleet_model, update_visibility, update_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet))
+        .add_systems(
+            Update,
+            (fleet_model, update_visibility, find_contacts, update_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet),
+        )
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
 }
 
@@ -595,34 +667,72 @@ fn talking_head(
     head.open = if speaking { (head.open + step).min(1.0) } else { (head.open - step).max(0.0) };
 }
 
-fn update_contacts(
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    radar: Option<Res<Radar>>,
+/// The ships the radar shows this frame, whatever draws them: living ships the player sees within `RADAR_RANGE` of the player's
+/// ship, as world-axis offsets from it divided by the range (x east, y north; length at most 1). Empty while a mission has switched
+/// the radar off ('Set Radar Active State' FALSE).
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct Contacts {
+    pub hostile: Vec<Vec2>,
+    pub friendly: Vec<Vec2>,
+}
+
+/// A `Contacts` offset as seen from a ship turned by `rotation`: forward = up (+y), starboard = right (+x).
+pub fn contact_on_heading(v: Vec2, rotation: Quat) -> Vec2 {
+    let l = rotation.inverse() * Vec3::new(v.x, 0.0, -v.y);
+    Vec2::new(l.x, -l.z)
+}
+
+fn find_contacts(
     mission: Option<Res<crate::campaign::Mission>>,
     player: Single<&Transform, With<PlayerShip>>,
     others: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>), Without<PlayerShip>>,
     (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
-    mut q: Query<(&Contact, &mut Node, &mut Visibility)>,
+    mut out: ResMut<Contacts>,
 ) {
-    let Some(radar) = radar else { return };
-    let s = hud_scale(&window);
-    // 'Set Radar Active State' FALSE blanks the disk.
     let on = mission.as_deref().is_none_or(|m| m.script.radar);
-    // Living ships within range relative to the player's heading (forward = up); retail shows friendly ships too and none past the rim.
-    let inv = player.rotation.inverse();
-    let contacts = |friendly: bool| -> Vec<Vec2> {
+    // Retail shows friendly ships too and none past the rim.
+    let list = |friendly: bool| -> Vec<Vec2> {
         others
             .iter()
             .filter(|_| on)
             .filter(|(e, sh, h, _, ms)| table.friendly(sh.side) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref()))
             .map(|(_, _, _, tf, _)| {
-                let l = inv * (tf.translation - player.translation);
-                Vec2::new(l.x, -l.z) / RADAR_RANGE
+                let d = tf.translation - player.translation;
+                Vec2::new(d.x, -d.z) / RADAR_RANGE
             })
             .filter(|v| v.length() <= 1.0)
             .collect()
     };
-    let contacts = [contacts(false), contacts(true)];
+    let next = Contacts { hostile: list(false), friendly: list(true) };
+    if *out != next {
+        *out = next;
+    }
+}
+
+/// The point the indicator under the player's ship points at: the campaign's current objective point, or in a skirmish the local
+/// team's (the one `Setup Team Objective` last set, the same the star map rings); none without one.
+pub fn objective_goal(mission: Option<&crate::campaign::Mission>, skirmish: Option<&crate::rules::skirmish::SkirmishScript>, fleets: &crate::ship::Fleets) -> Option<Vec3> {
+    match mission {
+        Some(m) => crate::campaign::objective_point(m),
+        None => skirmish.and_then(|sk| {
+            let (point, _) = sk.script.team_objective(sk.script.team_of(&fleets.local)?)?;
+            Some(crate::game_to_bevy(&point?))
+        }),
+    }
+}
+
+fn update_contacts(
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    radar: Option<Res<Radar>>,
+    player: Single<&Transform, With<PlayerShip>>,
+    found: Res<Contacts>,
+    mut q: Query<(&Contact, &mut Node, &mut Visibility)>,
+) {
+    let Some(radar) = radar else { return };
+    let s = hud_scale(&window);
+    // Relative to the player's heading (forward = up).
+    let turn = |l: &[Vec2]| l.iter().map(|v| contact_on_heading(*v, player.rotation)).collect::<Vec<_>>();
+    let contacts = [turn(&found.hostile), turn(&found.friendly)];
     for (Contact(i, friendly), mut node, mut vis) in &mut q {
         let Some(v) = contacts[usize::from(*friendly)].get(*i) else {
             vis.set_if_neq(Visibility::Hidden);

@@ -16,7 +16,10 @@ const FRAME_SECS: f32 = 0.1;
 const ALIEN_COUNT: u32 = 10; // PROVISIONAL: eyeballed
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (build, animate, redraw).chain().after(crate::starmap::StarmapSet).run_if(in_state(crate::menu::Screen::Battle)));
+    app.add_systems(
+        Update,
+        (build, animate, redraw).chain().after(crate::starmap::StarmapSet).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.map)),
+    );
 }
 
 /// The square the world maps onto; icons and labels are its children.

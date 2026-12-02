@@ -175,7 +175,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<BarLayouts>().add_systems(PreUpdate, chat_capture_wheel.after(bevy::ui::UiSystems::Focus).run_if(in_state(crate::menu::Screen::Battle))).add_systems(
         Update,
         (
-            build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)),
+            build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle)),
             (overlay, chat_panel, chat_scroll, update_dial, update_sweep, radar_face, button_states, update_gauges, update_guns, head_art, bar_button_art, fleet_art, name_plate)
                 .after(HudSet),
         ),

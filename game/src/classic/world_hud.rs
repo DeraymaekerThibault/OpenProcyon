@@ -3,19 +3,20 @@
 use bevy::prelude::*;
 
 use crate::combat::Health;
-use crate::panels::{Toggles, cinematic, hud_scale, message_text_size};
+use crate::panels::{Toggles, banner_alpha, banner_height, banner_tint, cinematic, classic_draws, hud_scale, message_text_size};
 use crate::sprites::{Fonts, HudData, size_of, slice, sprite};
 use crate::{Library, PlayerShip, Ship};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(PostStartup, spawn_reticle.run_if(resource_exists::<HudData>))
-        .add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive))
+        .add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(classic_draws(|l| l.ring)))
         .add_systems(Update, lob_marker.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<crate::combat::LobAim>))
         .add_systems(Update, end_line.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<Fonts>))
         .add_systems(Update, loading_cover)
         .add_systems(
             Update,
-            (place_ref_rects, scale_label_text, spawn_labels, place_labels)
+            // With a layout's `world.labels` no classic banner is spawned; the target reticle stays.
+            (place_ref_rects, scale_label_text, spawn_labels.run_if(classic_draws(|l| l.labels)), place_labels)
                 .chain()
                 .after(crate::sprites::choose_skin)
                 .after(crate::panels::HudSet)
@@ -184,15 +185,8 @@ fn navigation(
         return;
     };
     let primary_tf = tf;
-    let goal = match mission.as_deref() {
-        Some(m) => crate::campaign::objective_point(m),
-        // Skirmish: the arrow points at the local team's current objective point (the one `Setup Team Objective` last set, the same
-        // the star map rings); with none, or 'NO OBJECTIVE POINT', it is not shown. Decoded; the arrow's own routine is PROVISIONAL.
-        None => skirmish.as_deref().and_then(|sk| {
-            let (point, _) = sk.script.team_objective(sk.script.team_of(&fleets.local)?)?;
-            Some(crate::game_to_bevy(&point?))
-        }),
-    };
+    // With no objective point, or 'NO OBJECTIVE POINT', the arrow is not shown. Decoded; the arrow's own routine is PROVISIONAL.
+    let goal = crate::panels::objective_goal(mission.as_deref(), skirmish.as_deref(), &fleets);
     for (indicator, mut transform, mut vis) in &mut indicators {
         let selected = fleets.selected.and_then(|e| ships.get(e).ok());
         let (tf, ship) = if !indicator.arrow { selected.map_or((primary_tf, ship), |(_, t, s, _)| (t, s)) } else { (primary_tf, ship) };
@@ -228,16 +222,6 @@ struct Label {
     /// The original's per-banner open/close monitor: 0 hidden, 1 fully shown.
     alpha: f32,
 }
-/// 'Max Banner Visible World Distance - Near' in the original's hud.hdt: camera-to-ship distance inside which a banner shows under
-/// the profile default 'On When Close'.
-const BANNER_NEAR: f32 = 150.0;
-/// A banner fades in or out at 1 alpha per real second.
-const BANNER_FADE: f32 = 1.0;
-/// 'On When Close': the banner opens while the camera is within `BANNER_NEAR` of the ship and moves toward open or closed at
-/// `BANNER_FADE` per second.
-fn banner_alpha(alpha: f32, distance: f32, dt: f32) -> f32 {
-    (alpha + if distance <= BANNER_NEAR { BANNER_FADE * dt } else { -BANNER_FADE * dt }).clamp(0.0, 1.0)
-}
 #[derive(Component)]
 struct Labeled;
 /// One of the four target chevrons (the original's 'ShipTargeted_Icon_Enemy', a corner pointer) set round the target like a 45-degree cross.
@@ -255,19 +239,6 @@ fn spawn_reticle(mut commands: Commands, assets: Res<AssetServer>, hud: Res<HudD
             .with_children(|turn| {
                 turn.spawn((art.image_node(), Node { position_type: PositionType::Absolute, left, top, width, height, ..default() }));
             });
-    }
-}
-
-/// Name-ribbon tint: the mission's banner type if set, else the colour of the map player that owns the ship (retail: the roster
-/// colour, e.g. slot 1 green), else red for our side and blue for the others.
-fn banner_tint(ours: bool, ms: Option<&crate::campaign::MissionShip>, owner: Option<&crate::scenario::PlayerColor>) -> Color {
-    match ms.map_or("", |m| m.banner.as_str()) {
-        b if b.contains("Black") => Color::srgb(0.12, 0.12, 0.12),
-        b if b.contains("Blue") => Color::srgb(0.1, 0.25, 0.95),
-        b if b.contains("Red") => Color::srgb(0.9, 0.08, 0.08),
-        _ if owner.is_some() => owner.map_or(Color::WHITE, |c| c.0),
-        _ if ours => Color::srgb(0.9, 0.08, 0.08),
-        _ => Color::srgb(0.1, 0.25, 0.95),
     }
 }
 
@@ -308,11 +279,7 @@ fn spawn_labels(
         let tint = banner_tint(table.friendly(ship.side), mission, owner);
         let part = |side: &str| size_of(&hud, &format!("ShipNameBackdrop_{side}_WhiteBanner"));
         let (Some(l), Some(c), Some(r)) = (part("Left"), part("Center"), part("Right")) else { continue };
-        let text = mission
-            .map(|m| m.name.clone())
-            .filter(|n| !n.is_empty())
-            .or(named.map(|n| n.0.clone()))
-            .unwrap_or_else(|| lib.classes[ship.class].name.trim_start_matches("Ship_").replace('_', " "));
+        let text = crate::panels::banner_text(&lib, ship, mission, named);
         // PROVISIONAL font scale; the ribbon's opaque strip is only 21 px, not its 33 px atlas height.
         let font_scale = 1.05;
         let tw = font.width(&text) * font_scale;
@@ -332,11 +299,6 @@ fn spawn_labels(
         kids.push(wrapper);
         commands.entity(root).add_children(&kids);
     }
-}
-
-/// Use the highest intact-model section bound, including sails, rather than a fixed hull-origin offset.
-fn banner_height(class: &crate::combat::Class) -> f32 {
-    class.sections.iter().map(|section| section.max.y).fold(6.0, f32::max) + 2.0
 }
 
 fn place_labels(

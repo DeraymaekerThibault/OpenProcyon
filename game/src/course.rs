@@ -28,6 +28,72 @@ const VISIBLE: f32 = 6.0;
 const FADE_OUT: f32 = 4.0;
 const MARK: f32 = 9.0; // destination star size
 
+/// How the course line and the waypoint marks look: retail by default, or a layout's `world.course` (`data/hud/layout.json`,
+/// docs/hud-layout.md "The course line"). Only the look: the point spacing, the fade, the stop rules and the click targets of the
+/// accept and cancel marks stay the original's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CourseLook {
+    pub dash: String,
+    /// A dash's size across and along the path.
+    pub size: [f32; 2],
+    /// Additive (retail, dark parts of the picture show nothing) or alpha blending.
+    pub additive: bool,
+    /// How much the last dash fades against the first (0 none, retail 0.4).
+    pub fade_along: f32,
+    /// Multiplied into the dash picture.
+    pub colour: Color,
+    /// Accept (the course's end), plot (points not accepted yet, and the star under the cursor) and cancel pictures.
+    pub marks: [String; 3],
+    /// The marks' drawn size.
+    pub mark_size: f32,
+}
+impl Default for CourseLook {
+    fn default() -> Self {
+        Self {
+            dash: "hud/tex/hud_waypointline2.png".into(),
+            size: [TILE_W, TILE_L],
+            additive: true,
+            fade_along: 0.4,
+            colour: Color::WHITE,
+            marks: ["hud_waypoint_accept", "hud_waypoint_donothing", "hud_waypoint_decline"].map(|t| format!("hud/tex/{t}.png")),
+            mark_size: MARK,
+        }
+    }
+}
+impl CourseLook {
+    /// `world.course` of the overlay's layout, keys left out keep the retail look.
+    pub fn load(root: &std::path::Path) -> Self {
+        let v = crate::data::try_json(&crate::panels::LayoutHud::path(root)).map(|l| l["world"]["course"].clone()).unwrap_or_default();
+        Self::from_json(&v)
+    }
+    fn from_json(v: &serde_json::Value) -> Self {
+        let mut look = Self::default();
+        let num = |k: &str| v[k].as_f64().map(|x| x as f32);
+        if let Some(d) = v["dash"].as_str() {
+            look.dash = d.into();
+        }
+        if let Some([w, l]) =
+            v["dash_size"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect::<Vec<_>>()).as_deref().and_then(|a| <[f32; 2]>::try_from(a).ok())
+        {
+            look.size = [w, l];
+        }
+        if let Some(b) = v["blend"].as_str() {
+            look.additive = b != "alpha";
+        }
+        look.fade_along = num("fade_along").unwrap_or(look.fade_along).clamp(0.0, 1.0);
+        if let Some(c) = v["colour"].as_str().and_then(crate::theme::hex) {
+            look.colour = c;
+        }
+        for (i, k) in ["accept", "plot", "cancel"].into_iter().enumerate() {
+            if let Some(p) = v["marks"][k].as_str() {
+                look.marks[i] = p.into();
+            }
+        }
+        look.mark_size = num("mark_size").unwrap_or(look.mark_size).max(0.0);
+        look
+    }
+}
+
 #[derive(Component)]
 pub struct Course;
 /// Waypoint stars: 0 the course's (accept art), 1 plotted-but-not-accepted points (do-nothing art), 2 the plot's cancel X.
@@ -122,23 +188,26 @@ pub fn update(
     mark: Res<LastMoveMark>,
     time: Res<Time>,
     mut kept: Local<Kept>,
+    mut look: Local<Option<CourseLook>>,
 ) {
     let CourseFrame { fleets, primary, ships, obstacles, mission, hover } = frame;
+    let look = look.get_or_insert_with(|| CourseLook::load(crate::assets_dir()));
     let Ok(mesh) = course.single() else {
         let mesh = meshes.add(crate::fx::placeholder_mesh());
         let mat = mats.add(StandardMaterial {
-            base_color_texture: Some(assets.load("hud/tex/hud_waypointline2.png")),
+            base_color_texture: Some(assets.load(look.dash.clone())),
+            base_color: look.colour,
             unlit: true,
             cull_mode: None,
             double_sided: true,
-            alpha_mode: AlphaMode::Add,
+            alpha_mode: if look.additive { AlphaMode::Add } else { AlphaMode::Blend },
             ..default()
         });
         commands.spawn((Scenario, Course, Mesh3d(mesh), MeshMaterial3d(mat), Transform::default(), Visibility::default(), NoFrustumCulling));
-        for (k, tex) in ["hud_waypoint_accept", "hud_waypoint_donothing", "hud_waypoint_decline"].into_iter().enumerate() {
+        for (k, tex) in look.marks.iter().enumerate() {
             let mesh = meshes.add(crate::fx::placeholder_mesh());
             let mat = mats.add(StandardMaterial {
-                base_color_texture: Some(assets.load(format!("hud/tex/{tex}.png"))),
+                base_color_texture: Some(assets.load(tex.clone())),
                 unlit: true,
                 cull_mode: None,
                 double_sided: true,
@@ -192,11 +261,12 @@ pub fn update(
     let n = samples.len();
     for (i, (p, t)) in samples.iter().enumerate() {
         let side = t.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
-        let a = (1.0 - i as f32 / n as f32 * 0.4).clamp(0.0, 1.0);
+        let a = (1.0 - i as f32 / n as f32 * look.fade_along).clamp(0.0, 1.0);
+        let [tile_w, tile_l] = look.size;
         let k = pos.len() as u32;
         // texture v (black bands at its ends) runs along the path so the bands make the gaps; u across
         for (da, dc, u, v) in [(-1.0, -1.0, 0.0, 0.0), (1.0, -1.0, 0.0, 1.0), (1.0, 1.0, 1.0, 1.0), (-1.0, 1.0, 1.0, 0.0)] {
-            pos.push((*p + *t * da * TILE_L / 2.0 + side * dc * TILE_W / 2.0).to_array());
+            pos.push((*p + *t * da * tile_l / 2.0 + side * dc * tile_w / 2.0).to_array());
             uv.push([u, v]);
             col.push([1.0, 1.0, 1.0, a * fade]);
         }
@@ -226,7 +296,7 @@ pub fn update(
         for w in points.iter().filter(|_| marks_shown) {
             let k = pos.len() as u32;
             for (dx, dz, u, v) in [(-1.0, -1.0, 0.0, 0.0), (1.0, -1.0, 1.0, 0.0), (1.0, 1.0, 1.0, 1.0), (-1.0, 1.0, 0.0, 1.0)] {
-                pos.push((*w + Vec3::new(dx, 0.15, dz) * MARK / 2.0).to_array());
+                pos.push((*w + Vec3::new(dx, 0.15, dz) * look.mark_size / 2.0).to_array());
                 uv.push([u, v]);
                 col.push([1.0, 1.0, 1.0, alpha]);
             }
@@ -432,6 +502,15 @@ mod tests {
         for p in &shown[1..] {
             assert!(sailed.iter().any(|s| s.distance(p.translation) < 1e-3), "the ship sails through {}", p.translation);
         }
+    }
+
+    #[test]
+    fn a_layout_changes_only_the_keys_it_gives_of_the_course_look() {
+        assert_eq!(CourseLook::from_json(&serde_json::Value::Null), CourseLook::default(), "no `world.course`: retail");
+        let look = CourseLook::from_json(&serde_json::json!({"dash": "hud/x/dot.png", "dash_size": [1.5, 1.5], "blend": "alpha", "marks": {"cancel": "hud/x/no.png"}}));
+        assert_eq!((look.dash.as_str(), look.size, look.additive), ("hud/x/dot.png", [1.5, 1.5], false));
+        assert_eq!(look.marks[2], "hud/x/no.png");
+        assert_eq!((look.marks[0].as_str(), look.mark_size, look.fade_along), ("hud/tex/hud_waypoint_accept.png", MARK, 0.4));
     }
 
     #[test]
