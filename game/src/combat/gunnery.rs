@@ -1091,7 +1091,7 @@ fn lob_order_ready(wait: &mut Option<f32>, aimed: bool, dt: f32) -> bool {
 /// the mount's half-arc, whatever the range; the barrel only elevates once the base is within 1 degree and the target is within
 /// range. Lead as the original does: aim point += target velocity * (distance / muzzle speed), one step, no gravity term (torpedo
 /// lead is straight interception, not the original's homing). With no target a direct-fire gun stays where it was. Returns the firing direction and distance while the target is in range and arc.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one turret's aim: the gun, its mount and the target's motion, all per call")]
 fn aim_turret(
     state: &mut GunState,
     gun: &GunDef,

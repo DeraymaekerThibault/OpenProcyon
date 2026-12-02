@@ -159,7 +159,7 @@ pub(super) fn nova_split(v: Vec3) -> [Vec3; 5] {
 /// the material times max(0.1, 1 - distance / MaxRadius). Ship sections take the difficulty factor and spill; no fires start. Nobody is
 /// spared, the shooter's own ships included; star-class shells are immune. PROVISIONAL: the push the blast gives what is inside it
 /// (the bullet's `Magnitude`) is not ported (its scale to ship motion is unmeasured); lifeboats are not struck.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn blasts(
     spawn_order: Query<&crate::scenario::SpawnIndex>,
     mut commands: Commands,
@@ -306,7 +306,7 @@ pub fn strikes(
 /// the incoming factor, else a human-owned rammer gives the outgoing one, else x1 (a rock is a computer attacker; an allied
 /// computer ship is not the human's). A damaging ram also plays the struck section's `Damage_` sound at the contact, but only once
 /// when both ships' struck sections share a sound pool.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn ram_damage(
     lib: Res<Library>,
     mut rng: ResMut<SimRng>,

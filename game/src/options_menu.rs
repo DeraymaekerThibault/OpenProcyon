@@ -551,9 +551,9 @@ fn dev_click(
     docks: Dockees,
     mut step: Local<u32>,
 ) {
-    let menu = match cfg.script.as_deref() {
-        Some("dock-click") => false,
-        Some("dock-menu") => true,
+    let menu = match cfg.script {
+        Some(crate::smoke::Script::DockClick) => false,
+        Some(crate::smoke::Script::DockMenu) => true,
         _ => return,
     };
     let Some((target, tf, _)) = tender.iter().find(|t| t.2.name == "RLS Bounty") else { return };
@@ -601,10 +601,10 @@ fn dev_click(
 /// Dev hook: `--script menu-selected|menu-friendly|menu-enemy` opens that variant in the middle of the screen at frame 30 (screenshots).
 fn dev_menu(cfg: Res<crate::Config>, window: Single<&Window, With<PrimaryWindow>>, hud: Option<Res<HudData>>, mut commands: Commands) {
     let Some(hud) = hud else { return };
-    let kind = match cfg.script.as_deref() {
-        Some("menu-selected") => Kind::Selected,
-        Some("menu-friendly") => Kind::Friendly,
-        Some("menu-enemy") => Kind::Enemy,
+    let kind = match cfg.script {
+        Some(crate::smoke::Script::MenuSelected) => Kind::Selected,
+        Some(crate::smoke::Script::MenuFriendly) => Kind::Friendly,
+        Some(crate::smoke::Script::MenuEnemy) => Kind::Enemy,
         _ => return,
     };
     if cfg.frame == 30 {

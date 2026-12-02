@@ -407,7 +407,7 @@ struct Emitter {
 
 /// Retail effects starting now throw their rule's parts: along the message's `forward` (a muzzle flash blows along its shot, an
 /// impact about the surface it struck).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn start(
     mut commands: Commands,
     time: Res<Time>,
@@ -517,7 +517,7 @@ impl Default for Batches {
 
 /// One quad: `centre` with half extents `a` and `b`. Vertex contract: uv.x = kind * 4 + u (0..1 across the quad),
 /// uv.y = seed * 2 + v (seed 0..63, v 0..1), colour rgb the particle's, a its age as a share of its life.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one quad's vertices: corners, normal, colour, age and seed, all per call")]
 fn quad(batch: &mut QuadBatch, kind: Kind, centre: Vec3, a: Vec3, b: Vec3, normal: Vec3, color: Vec3, age: f32, seed: u32) {
     let (u, v) = (kind as u32 as f32 * 4.0, seed as f32 * 2.0);
     batch.quad(centre, a, b, normal, Rect::new(u, v, u + 1.0, v + 1.0), color.extend(age).to_array());
@@ -574,7 +574,11 @@ fn flame_quad(b: &mut QuadBatch, f: &FlameSource, strength: f32, at: Vec3, cam: 
     quad(b, Kind::Flame, at + h + back * FLAME_DEPTH_BIAS, a, h, back, Vec3::splat(f.brightness), 0.0, seed);
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "a Bevy system: one parameter per query or resource it uses; Bevy query filters spelled out where they are used"
+)]
 fn draw(
     mut commands: Commands,
     time: Res<Time>,

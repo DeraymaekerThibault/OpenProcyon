@@ -12,16 +12,17 @@ pub fn fleet_smoke(world: &mut World, mut previous: Local<Option<Entity>>, mut d
     if done.replace(frame) == Some(frame) {
         return;
     }
-    match cfg.script.as_deref() {
-        Some("current-m3") => current_m3(world, frame),
-        Some("hunt-m3") => hunt_m3(world, frame),
-        Some("storm-m3" | "storm-m3-damage") => storm_m3(world, frame),
-        Some("fleet-primary") => fleet_primary(world, frame),
-        Some("fleet") => fleet(world, frame, &mut previous),
-        Some("fleet-profile-arms") => profile_arms(world, frame),
-        Some("fleet-ships") => ships_double_click(world, frame),
-        Some("fleet-crew") => crew_clicks(world, frame),
-        Some("fleet-arms") => arms_clicks(world, frame),
+    use crate::smoke::Script as S;
+    match cfg.script {
+        Some(S::CurrentM3) => current_m3(world, frame),
+        Some(S::HuntM3) => hunt_m3(world, frame),
+        Some(S::StormM3 | S::StormM3Damage) => storm_m3(world, frame),
+        Some(S::FleetPrimary) => fleet_primary(world, frame),
+        Some(S::Fleet) => fleet(world, frame, &mut previous),
+        Some(S::FleetProfileArms) => profile_arms(world, frame),
+        Some(S::FleetShips) => ships_double_click(world, frame),
+        Some(S::FleetCrew) => crew_clicks(world, frame),
+        Some(S::FleetArms) => arms_clicks(world, frame),
         _ => {}
     }
 }
@@ -172,7 +173,7 @@ fn storm_m3(world: &mut World, frame: u32) {
         sh.speed = 0.0;
         sh.waypoints.clear();
     }
-    if frame >= 10 && world.resource::<Config>().script.as_deref() == Some("storm-m3") {
+    if frame >= 10 && world.resource::<Config>().script == Some(crate::smoke::Script::StormM3) {
         let e = world.resource::<ship::Fleets>().primary().unwrap();
         world.get_mut::<campaign::MissionShip>(e).unwrap().invuln = 1.0;
     }

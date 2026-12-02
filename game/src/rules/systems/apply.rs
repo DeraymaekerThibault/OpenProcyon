@@ -528,7 +528,7 @@ pub(in crate::rules) fn apply(
 /// turn rate, and the push of a contact or a current) are what `OP Teleport` adds. Not retail: `retail_fix` is the retail teleport's engine-added
 /// handling of a ship; it lands on the nearest spot clear of `retail_fix`'s hulls (and joins them), and the
 /// human's ship also drops its throttle, sail order and course (`teleport::stop`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one placement: the ship's handles plus where and how to place it")]
 fn place(
     e: Entity,
     p: Vec3,

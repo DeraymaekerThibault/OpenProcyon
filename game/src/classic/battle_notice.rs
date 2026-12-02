@@ -17,7 +17,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Update, draw);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn draw(
     mut commands: Commands,
     notice: Res<BattleNotice>,

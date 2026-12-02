@@ -311,7 +311,7 @@ fn fan_rules_match_by_material_or_race_and_stay_off_without_the_key() {
 
 /// Every sail primitive (material name contains "sail") of a ship GLB: positions, normals, triangles, the mast points of its
 /// mesh and the mesh's index.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "test helper: the parsed parts of each sail, read once")]
 fn glb_sails(bytes: &[u8]) -> Vec<(String, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[usize; 3]>, Vec<Vec3>, usize)> {
     let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
     let doc: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();

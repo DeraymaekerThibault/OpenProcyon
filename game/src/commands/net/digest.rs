@@ -290,6 +290,7 @@ fn class(h: &mut H, c: &Class) {
         points,
         crew_posts,
         length,
+        bow,
         collision_bounds,
         mass_centre,
         lifeboats,
@@ -336,6 +337,7 @@ fn class(h: &mut H, c: &Class) {
     h.u(u64::from(*points));
     h.u(u64::from(*crew_posts));
     h.f(*length);
+    h.f(*bow);
     collision_bounds.iter().for_each(|v| h.v3(*v));
     h.v3(*mass_centre);
     h.u(u64::from(*lifeboats));

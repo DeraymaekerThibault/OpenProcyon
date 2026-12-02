@@ -131,7 +131,7 @@ pub fn banner_allowed(destroyed: bool, mission_visible: bool, seen: bool, hud_of
     !hud_off && !destroyed && mission_visible && seen
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn decide_world_marks(
     mut marks: ResMut<WorldMarks>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
@@ -581,7 +581,7 @@ fn talking_head(
     mut head: ResMut<HeadState>,
 ) {
     let line = talk.0.clone().filter(|_| script.is_mission());
-    let talk_smoke = (cfg.script.as_deref() == Some("talk")).then(|| "TalkingHead_Character_1stMate".to_string());
+    let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();
     if speaker.is_some() {

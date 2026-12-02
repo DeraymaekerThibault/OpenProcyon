@@ -25,7 +25,7 @@ pub(super) fn plugin(app: &mut App) {
 ///   Ready; the host then presses Launch once it lights. Both log when the match starts (after Waiting For Players) and quit a little later, the joining
 ///   machine first: it exits with 0, the host then sees it leave and exits with 4 ("a player left"), as any match a player quits.
 #[allow(deprecated)] // Interaction, see pointer.rs
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn net_menu_hook(
     cfg: Res<crate::Config>,
     state: Res<State<Screen>>,
@@ -48,7 +48,7 @@ fn net_menu_hook(
     if *state.get() == Screen::Battle {
         *saw_waiting |= waiting.is_some();
         if *saw_waiting && waiting.is_none() && started.is_none() {
-            info!("{}: the match started", &*script);
+            info!("{}: the match started", script);
             *started = Some(*frame);
         }
         if started.is_some_and(|f| *frame > f + if host { 240 } else { 90 }) {
@@ -67,7 +67,7 @@ fn net_menu_hook(
         (Screen::CreateNetwork, true) if sk.historical => Some(Box::new(|a| matches!(a, Action::Historical(false)))),
         (Screen::CreateNetwork, true) => Some(Box::new(|a| matches!(a, Action::HostGame))),
         (Screen::GameList, false) if notice.0.is_some() && !*left => {
-            error!("{}: the join failed: {}", &*script, notice.0.as_deref().unwrap_or_default());
+            error!("{}: the join failed: {}", script, notice.0.as_deref().unwrap_or_default());
             exit.write(crate::exit::app_exit(1));
             None
         }
@@ -89,7 +89,7 @@ fn net_menu_hook(
                 Some(Box::new(|a| matches!(a, Action::LeaveNetwork)))
             }
             Some(row) if host && !*hosted => {
-                info!("{}: hosting, in the lobby on row {row}", &*script);
+                info!("{}: hosting, in the lobby on row {row}", script);
                 *hosted = true;
                 None
             }

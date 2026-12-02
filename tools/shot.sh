@@ -12,11 +12,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 . "$root/tools/python-env.sh"  # `py`: the checkout's virtualenv, as tools/check.sh
 # The import every tool uses (tools/import_assets.py find_assets: a fresh linked worktree uses the main checkout's).
 [ -n "${PROCYON_ASSETS:-}" ] || { a=$(cd "$root" && $py -m tools.import_assets --print-assets); [ -z "$a" ] || export PROCYON_ASSETS="$a"; }
-# This checkout's own mod overlay (the default sits next to the assets, shared by every worktree using the main import).
-export PROCYON_OVERLAY="${PROCYON_OVERLAY:-$root/local/tool-overlay}"
 # A scratch XDG_DATA_HOME (after the asset lookup, which may use the per-user import): the player's key bindings, options and
 # saves neither change the run nor get changed by it.
 export XDG_DATA_HOME; XDG_DATA_HOME=$(mktemp -d); trap 'rm -rf "$XDG_DATA_HOME"' EXIT
+# This run's own mod overlay, removed with the scratch folder: the default sits next to the assets, shared by every worktree using
+# the main import, and two runs at once (a host and a joiner) would rebuild each other's tree (#792). The game rebuilds it on every
+# launch anyway, from links, so a fresh one costs nothing.
+export PROCYON_OVERLAY="${PROCYON_OVERLAY:-$XDG_DATA_HOME/overlay}"
 frames=500; prev=
 for a in "$@"; do [ "$prev" = --shot-frame ] && frames=$a; prev=$a; done
 expected=()

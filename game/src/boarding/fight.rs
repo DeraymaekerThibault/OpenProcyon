@@ -127,7 +127,6 @@ fn end_fight(commands: &mut Commands, e: Entity, fx: &[Entity]) {
     commands.entity(e).remove::<Boarding>();
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_messages(
     mut msgs: MessageReader<BoardMsg>,
     mut commands: Commands,

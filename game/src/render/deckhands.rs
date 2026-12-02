@@ -773,7 +773,7 @@ struct SceneryCrews(HashMap<String, Vec<(String, Transform)>>);
 /// class's `crew_nodes`, the scenery type's entry of `data/crew_nodes.json`), a JSON node replacing a model node of its name. They
 /// hang under the scene's root (a child of the ship), whose frame is the model's; the figures go under the same root, so the nodes'
 /// own transforms place them. A model with no `Crew_*` nodes of its own is framed by the first node its scene spawns.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 fn gather(
     mut commands: Commands,
     nodes: Query<(Entity, &Name, &ChildOf, &Transform), Added<Name>>,
@@ -973,7 +973,7 @@ fn within(camera: Option<Vec3>, frame: Option<&GlobalTransform>, crew: &Crew, re
 
 /// Each manned ship: who falls, whether the riggers go aloft, then every figure's next step and clip. A crew the camera is too far from to
 /// see (`range` and the fade) is skipped: its figures stand where they were till it is near again.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 fn drive(
     mut commands: Commands,
     kit: Option<Res<Kit>>,
@@ -1269,7 +1269,7 @@ fn drive(
 
 /// Far figures wear their figure's second mesh. Every figure is looked at once every `LOD_PERIOD` frames (a crew's figures spread over them),
 /// with a margin either side of the distance so one at the edge does not flicker. The mesh handle is swapped on the figure's own entity.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 fn lod(
     mut frame: Local<u32>,
     kit: Option<Res<Kit>>,

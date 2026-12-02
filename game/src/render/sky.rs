@@ -568,7 +568,7 @@ fn sky_events(
 }
 
 /// Gives each baked sky its dome once the sky (and its stars, when it has some) are cubes, and moves the clock on.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn dome(
     mut commands: Commands,
     look: Res<Look>,

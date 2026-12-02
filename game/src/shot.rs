@@ -93,7 +93,7 @@ pub(crate) fn screenshot(
     if cfg.late_frame > 0 {
         shots.push((cfg.late_frame, path.replace(".png", "_late.png")));
     }
-    if cfg.script.as_deref() == Some("speedtest") {
+    if cfg.script == Some(crate::smoke::Script::Speedtest) {
         for (order, label) in ["stop", "slow", "full", "emergency"].iter().enumerate() {
             shots.push((45 + order as u32 * 90, path.replace(".png", &format!("_{label}.png"))));
         }
@@ -112,7 +112,7 @@ pub(crate) fn screenshot(
         }
     }
     let saved = SHOTS_SAVED.load(std::sync::atomic::Ordering::SeqCst);
-    let end = run_end(cfg.frame, last, saved, shots.len(), cfg.script.is_some(), cfg.ended, cfg.script.as_deref() == Some("restart"));
+    let end = run_end(cfg.frame, last, saved, shots.len(), cfg.script.is_some(), cfg.ended, cfg.script == Some(crate::smoke::Script::Restart));
     if end != RunEnd::Play && !vtime.is_paused() {
         // This frame was the last one simulated (its time step is already taken); from the next one game time stands still.
         vtime.pause();

@@ -314,7 +314,7 @@ fn update(
         if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
             let wants = mission.script.task_active("Dock With Tender");
             let near = extra.sensors.in_sight(p.e, t.e, Some(mission)) && !mission.script.docked.contains(&(p.e, t.e));
-            if near && wants && matches!(cfg.script.as_deref(), Some("mission" | "dock")) {
+            if near && wants && matches!(cfg.script, Some(crate::smoke::Script::Mission | crate::smoke::Script::Dock)) {
                 extra.fx.dock.write(DockMsg::Dock { docker: p.e, dockee: t.e });
             }
         }

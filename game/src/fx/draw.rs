@@ -81,7 +81,7 @@ pub struct ParticleGroup {
     pub texture: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub(super) fn render_fx(
     mut commands: Commands,
     lib: Res<FxLib>,

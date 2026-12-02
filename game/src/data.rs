@@ -578,6 +578,9 @@ pub struct Class {
     pub icon: Option<String>,
     /// Bow-to-stern length of the WOT collision box (MaxExtents.y - MinExtents.y); the dock routine sizes its approach legs with it.
     pub length: f32,
+    /// How far the WOT collision box reaches forward of the hull's origin (MaxExtents.y): the hull term of the gravity pull
+    /// (`blackhole::hull_factor`).
+    pub bow: f32,
     /// Authored collision box in Bevy's local frame; inherited ship mods retain/override these physics fields.
     pub collision_bounds: [Vec3; 2],
     pub mass_centre: Vec3,

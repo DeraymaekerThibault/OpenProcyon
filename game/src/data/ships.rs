@@ -597,6 +597,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         display_name: j.display_name,
         icon: j.icon,
         length: ph.max_extents.as_ref().and_then(|v| v.get(1)).zip(ph.min_extents.as_ref().and_then(|v| v.get(1))).map_or((amx - amn).z, |(a, b)| (a - b) as f32),
+        bow: -bounds[0].z, // game +y is Bevy -z
         collision_bounds: bounds,
         mass_centre: optional_point(ph.center_of_mass.as_ref()),
         lifeboats: j.lifeboats as u32,

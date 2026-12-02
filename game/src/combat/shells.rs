@@ -243,7 +243,7 @@ fn ricochet_sound(sfx: &mut MessageWriter<Sfx>, bd: &BulletDef, key: &str, at: V
 /// Rolls a ricochet for shell `s` striking a face with world normal `n` at `at`, `target` the struck body's velocity. On a
 /// ricochet the shell mirrors off the face at 0.6 of its speed, keeps flying and plays its ricochet sound for the material.
 /// PROVISIONAL: the small extra effect the original also plays is not identified; the sound's range is the warning shot's.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one ricochet: the shell, its bullet and the struck surface, all per call")]
 fn ricochet(s: &mut Shell, tf: &mut Transform, bd: &BulletDef, key: &str, at: Vec3, n: Vec3, target: Vec3, force: bool, rng: &mut Rng, sfx: &mut MessageWriter<Sfx>) -> bool {
     let angle = (target - s.vel).angle_between(n).to_degrees();
     // `force`: a mine meeting an allied hull glances off whatever the roll says (the roll is still drawn).
@@ -664,19 +664,20 @@ fn is_cloth(s: &crate::data::Section) -> bool {
     material_key(&s.material) == "Cloth"
 }
 
-/// Vertices of the single cloth section whose box centre is nearest the hit, including a sail that is already
-/// destroyed. A hull hit also uses the nearest cloth section. Empty when the ship has no cloth section.
-fn net_sail_vertices(class: &crate::data::Class, tf: &Transform, local: Vec3) -> Vec<Vec3> {
-    let at = tf.transform_point(local);
-    let Some(i) = crate::collision::nearest_section_matching(class, tf, at, |i| is_cloth(&class.sections[i])) else {
-        return vec![];
-    };
-    class.sections[i].tris.iter().flatten().copied().collect()
+/// The section a net hit at world point `at` lands on: the single cloth section whose box centre is nearest, including a sail that is
+/// already destroyed. A hull hit also takes the nearest cloth section. None when the ship has no cloth section: no net, no slowdown.
+pub(super) fn net_section(class: &crate::data::Class, tf: &Transform, at: Vec3) -> Option<usize> {
+    crate::collision::nearest_section_matching(class, tf, at, |i| is_cloth(&class.sections[i]))
 }
 
-fn net_on_sails(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform, local: Vec3) {
-    let vertices = net_sail_vertices(class, stf, local);
+/// Vertices of the net's section (`net_section`) for a hit at hull-space `local`. Empty when the ship has no cloth section.
+#[cfg(test)]
+fn net_sail_vertices(class: &crate::data::Class, tf: &Transform, local: Vec3) -> Vec<Vec3> {
+    net_section(class, tf, tf.transform_point(local)).map_or(vec![], |i| class.sections[i].tris.iter().flatten().copied().collect())
+}
 
+fn net_on_sail(commands: &mut Commands, fxl: &FxLib, class: &crate::data::Class, ship: Entity, stf: &Transform, section: usize) {
+    let vertices: Vec<Vec3> = class.sections[section].tris.iter().flatten().copied().collect();
     if vertices.is_empty() {
         return;
     }
@@ -700,7 +701,7 @@ pub(super) struct ShipTarget<'a> {
 
 /// A shell striking section `k` of a ship at `at`: damage, fire, hull scar and sounds (the impact effect is the caller's). `power`
 /// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`combat::difficulty`, `side_damage_scale`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one hit: the world handles it needs plus the hit's own facts")]
 /// Damage rules of one shell hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength]).
 /// Criticals are not modelled: in the original they only feed a tally and crew speech (docs/re/movement.md).
 pub(super) fn hit_ship(
@@ -727,19 +728,24 @@ pub(super) fn hit_ship(
     damage[1] *= scale * power;
     hits.write(Hit { shooter: s.shooter, victim: se });
     if let Some((duration, dissipated)) = bd.net {
+        // The net lies on the nearest cloth section and holds the ship only while that sail stands; a ship with no sail gets none (#781).
+        let section = net_section(class, stf, at);
         commands.entity(se).queue(move |mut w: EntityWorldMut| {
-            // A net hit orders a cloaking or cloaked ship to decloak.
+            // A net hit orders a cloaking or cloaked ship to decloak. PROVISIONAL: also on a ship with no sail (not read).
             if let Some(mut c) = w.get_mut::<crate::cloak::Cloak>() {
                 c.stop();
             }
+            let Some(section) = section else { return };
+            let net = status::Net { left: duration, dissipated, section };
             if let Some(mut n) = w.get_mut::<status::Netted>() {
-                n.0.push((duration, dissipated));
+                n.0.push(net);
             } else {
-                w.insert(status::Netted(vec![(duration, dissipated)]));
+                w.insert(status::Netted(vec![net]));
             }
         });
-        let local = stf.to_matrix().inverse().transform_point3(at);
-        net_on_sails(commands, fxl, class, se, stf, local);
+        if let Some(section) = section {
+            net_on_sail(commands, fxl, class, se, stf, section);
+        }
     }
     if s.torpedo {
         info!("Torpedo hit {} ({}){}", class.name, sec.label, if invuln >= 1.0 { " [training: invulnerable]" } else { "" });

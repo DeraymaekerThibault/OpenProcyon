@@ -46,7 +46,7 @@ type Rocks<'w, 's> = Query<'w, 's, (Entity, &'static Transform, &'static Asteroi
 
 /// `--script mission`, outside mission 1's scripted opening: the bot's orders for one frame (fleet, docking, towing, steering), right
 /// after the rule dispatcher `update`, on the world snapshot it took.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn drive(
     cfg: Res<Config>,
     lib: Res<Library>,
@@ -76,7 +76,7 @@ pub fn drive(
     mission.script.lend_tows(&mut tows);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a step of the autopilot system: takes the system's queries and resources")]
 fn drive_lent(
     lib: &Library,
     mission: &mut Mission,

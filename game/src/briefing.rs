@@ -113,7 +113,10 @@ pub(crate) fn halt_arrival(mission: Option<Res<Mission>>, mut ships: Query<&mut 
 
 /// Scripts (`--script`) that skip the mission 1 opening instead of playing it.
 fn scripted_skip(cfg: &crate::Config) -> bool {
-    cfg.script.as_deref().is_some_and(|s| matches!(s, "briefing-skip" | "mission" | "asteroid") || s.starts_with("dock") || s.starts_with("lifeboat"))
+    cfg.script.is_some_and(|s| {
+        use crate::smoke::Script as S;
+        matches!(s, S::BriefingSkip | S::Mission | S::Asteroid | S::Dock | S::DockClick | S::DockMenu) || s.is_lifeboat()
+    })
 }
 
 /// Game seconds an unattended autoplay run plays of the opening before skipping it (about what 60 rendered frames were).
@@ -146,7 +149,6 @@ pub fn autoplay_skip(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finish(
     commands: &mut Commands,
     mission: &mut Mission,

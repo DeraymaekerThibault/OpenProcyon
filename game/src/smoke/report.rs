@@ -118,7 +118,7 @@ fn fleets_json(cfg: &crate::Config, sk: &crate::menu::Skirmish, lib: &crate::Lib
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn watch(
     time: Res<Time>,
     lib: Res<crate::Library>,

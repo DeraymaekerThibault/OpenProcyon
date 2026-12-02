@@ -267,7 +267,7 @@ fn slow(mut ships: Query<(&Cloak, &mut Ship), Without<crate::combat::Netted>>) {
 /// periscope trail.
 fn cloak_smoke(world: &mut World) {
     let cfg = world.resource::<crate::Config>();
-    if cfg.script.as_deref() != Some("cloak") || ![10, 600].contains(&cfg.frame) {
+    if cfg.script != Some(crate::smoke::Script::Cloak) || ![10, 600].contains(&cfg.frame) {
         return;
     }
     let frame = cfg.frame;

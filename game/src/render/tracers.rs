@@ -210,7 +210,7 @@ fn thin_flight_fx(look: Res<Look>, mut started: MessageReader<EffectStarted>, mu
 }
 
 /// Records each shell's path, forgets streaks that have shrunk away, and rebuilds the mesh.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn tracers(
     mut commands: Commands,
     time: Res<Time>,
@@ -264,7 +264,7 @@ fn tracers(
 }
 
 /// Rebuilds the smoke mesh: one ribbon per shell that leaves smoke.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn smoke_trails(
     mut commands: Commands,
     time: Res<Time>,

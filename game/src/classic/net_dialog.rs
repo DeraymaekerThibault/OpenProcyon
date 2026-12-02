@@ -36,7 +36,7 @@ fn file(kind: DialogKind) -> &'static str {
 /// Lines of why the panel shows (the rest are counted).
 const DETAIL_ROWS: usize = 6;
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn draw(
     mut commands: Commands,
     dialog: Res<NetDialog>,

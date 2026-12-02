@@ -140,11 +140,13 @@ def build_game(profile="fast"):
     )
 
 
-def assets_env():
+def assets_env(xdg):
     """PROCYON_ASSETS for a game run (the scratch XDG_DATA_HOME hides the per-user import and a linked worktree has none), and
-    this checkout's own PROCYON_OVERLAY: the default overlay sits next to the assets, shared by every worktree using the main import."""
+    the run's own PROCYON_OVERLAY inside its scratch `xdg`: the default overlay sits next to the assets, shared by every worktree
+    using the main import, and two runs at once would rebuild each other's tree (#792). The game rebuilds it on every launch, from
+    links, so a fresh one costs nothing. A caller's PROCYON_OVERLAY wins."""
     assets = find_assets()
-    overlay = os.environ.get("PROCYON_OVERLAY", str(REPO / "local/tool-overlay"))
+    overlay = os.environ.get("PROCYON_OVERLAY", str(Path(xdg) / "overlay"))
     return {
         "PROCYON_OVERLAY": overlay,
         **({"PROCYON_ASSETS": str(assets)} if assets else {}),
@@ -168,7 +170,7 @@ def game_env(xdg, launch, **extra):
         "PROCYON_SCHEDULE_CHECK": "1",
         **os.environ,
         "XDG_DATA_HOME": str(xdg),
-        **assets_env(),
+        **assets_env(xdg),
         **launch.env,
         **extra,
     }
