@@ -784,6 +784,7 @@ mod tests {
         }
         assert_eq!(crew_kind("Crew_Walk_P_0"), Some("Walk"));
         assert_eq!(crew_kind("Crew_Climb_Main_a"), Some("Climb"));
+        assert_eq!(crew_kind("Crew_Race_Pirate"), Some("Race"));
         assert_eq!(crew_kind("Crew_Dance_1"), None);
         assert_eq!(crew_kind("Gun_Mount"), None);
     }
