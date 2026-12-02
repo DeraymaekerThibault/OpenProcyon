@@ -483,16 +483,19 @@ pub struct Unseen;
 /// The original switches a ship's own effects off while the player's group does not see the ship and on again when it does:
 /// engine exhausts, wakes, damage smoke, fires and the other effects the ship carries. The hull itself is still drawn, and one-shot
 /// effects (hits, muzzle flashes) are not touched (docs/re/visibility.md section 5). A sunk ship keeps its effects (not read).
+/// Not retail: the console's free camera (`cam free`) is a developer view of the whole battle, so it draws every ship's effects.
 #[allow(clippy::type_complexity)]
 pub fn mark_unseen_ship_effects(
     mut commands: Commands,
     sensors: Res<Sensors>,
     mission: Option<Res<Mission>>,
+    dev: Option<Res<crate::rules::console::DevView>>,
     ships: Query<&crate::combat::Health, With<Ship>>,
     mut fx: Query<(Entity, &ChildOf, &mut Visibility, Has<Unseen>), (With<crate::fx::Fx>, Without<crate::combat::Transient>, Without<crate::wake::Wake>)>,
     mut wakes: Query<(Entity, &crate::wake::Wake, &mut Visibility, Has<Unseen>), Without<crate::fx::Fx>>,
 ) {
-    let unseen = |ship: Entity| ships.get(ship).is_ok_and(|h| !h.destroyed && !sensors.player_sees(ship, mission.as_deref()));
+    let free_cam = dev.is_some_and(|d| d.free_cam);
+    let unseen = |ship: Entity| !free_cam && ships.get(ship).is_ok_and(|h| !h.destroyed && !sensors.player_sees(ship, mission.as_deref()));
     let mut set = |e: Entity, vis: &mut Visibility, marked: bool, hide: bool| {
         let want = if hide { Visibility::Hidden } else { Visibility::Inherited };
         if *vis != want {
