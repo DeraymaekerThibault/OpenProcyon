@@ -39,7 +39,9 @@ case "$name" in
     [ "$*" != "-m tools.import_assets --print-assets" ] || echo "$IMPORTED"
     if [ "$*" = "-m unittest discover -s tests" ]; then
       [ -z "$PROCYON_HYGIENE_DONE" ] || echo "hygiene-skipped" >> "$GATE_LOG"
-      sleep 1  # long enough that the Rust steps start before it ends
+      # end only once the Rust tests have started (or after 10 s), so the order does not depend on how fast the runner is
+      i=0
+      while [ $i -lt 100 ] && ! grep -q '^cargo test' "$GATE_LOG"; do sleep 0.1; i=$((i+1)); done
       echo "py-tests-end" >> "$GATE_LOG"
       exit "$PY_STATUS"
     fi ;;
