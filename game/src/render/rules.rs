@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::names;
+use super::kit::Names;
 use super::surfaces::Restyled;
 
 /// The `materials` block: rules in order, and the names left retail.
@@ -34,14 +34,14 @@ use super::surfaces::Restyled;
 pub struct Materials {
     pub rules: Vec<Rule>,
     /// Name fragments of materials no rule may restyle.
-    pub skip: Vec<String>,
+    pub skip: Names,
 }
 
 /// One rule: the materials it matches, the shader they get and the numbers handed to it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
-    /// glTF material name fragments (lower case).
-    pub matching: Vec<String>,
+    /// glTF material name fragments.
+    pub matching: Names,
     /// The fragment shader's asset path in the mod.
     pub shader: String,
     /// The shader's own numbers.
@@ -64,7 +64,7 @@ fn vec4(v: &Value) -> Vec4 {
 }
 
 fn rule(v: &Value) -> Option<Rule> {
-    let matching = names(&v["match"], &[]);
+    let matching = Names::parse(&v["match"]);
     let shader = v["shader"].as_str().map(str::to_string)?;
     let safe = !shader.starts_with('/') && !shader.starts_with('\\') && !shader.contains("..") && !shader.contains(':');
     if matching.is_empty() || !safe {
@@ -86,17 +86,16 @@ fn rule(v: &Value) -> Option<Rule> {
 }
 
 pub fn parse(v: &Value) -> Option<Materials> {
-    v.is_object().then(|| Materials { rules: v["rules"].as_array().into_iter().flatten().filter_map(rule).collect(), skip: names(&v["skip"], &[]) })
+    v.is_object().then(|| Materials { rules: v["rules"].as_array().into_iter().flatten().filter_map(rule).collect(), skip: Names::parse(&v["skip"]) })
 }
 
 impl Materials {
     /// The index of the first rule matching a glTF material name; none for a skipped name.
     pub fn find(&self, name: &str) -> Option<usize> {
-        let n = name.to_lowercase();
-        if self.skip.iter().any(|s| n.contains(s.as_str())) {
+        if self.skip.matches(name) {
             return None;
         }
-        self.rules.iter().position(|r| r.matching.iter().any(|f| n.contains(f.as_str())))
+        super::kit::first(&self.rules, name, |r| &r.matching)
     }
 
     /// The block without the rules whose shader the overlay (`root`) lacks (each missing file is warned about once); `None`

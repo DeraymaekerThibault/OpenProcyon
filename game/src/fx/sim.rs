@@ -198,7 +198,14 @@ fn spawn_particle(p: &Prim, t: f32, gt: &GlobalTransform, rng: &mut FxRng, vel_s
         vel = gt.affine().transform_vector3(vel);
     }
     let life = p.life.as_ref().map_or(p.fallback_life, |c| c.at(t, p.fallback_life)).max(0.05);
-    P { pos, vel, age: 0.0, life }
+    P { pos, vel, age: 0.0, life, seed: seed_of(pos, vel) }
+}
+
+/// A particle's drawing seed in 0..1 from where and how fast it was born; it takes nothing from the effect's random stream,
+/// so the simulation is the same with or without it.
+fn seed_of(pos: Vec3, vel: Vec3) -> f32 {
+    let h = ops::sin(pos.dot(Vec3::new(12.9898, 78.233, 37.719)) + vel.dot(Vec3::new(4.1, 7.3, 1.7))) * 43758.547;
+    h - h.floor()
 }
 
 /// Repair scaffolds use the authored source/destination topology and full deploy/hold/retract curve.

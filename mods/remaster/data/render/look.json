@@ -60,6 +60,7 @@
       {"match": "Nebula", "replace": true, "density": 1.1, "absorption": 3.0, "dust": 0.8, "max_opacity": 0.6, "steps": 20, "light_steps": 2, "sun": 0.6, "core_glow": 7.0, "scale": 2.2, "churn": 0.02, "color_low": [0.22, 0.1, 0.5], "color_high": [1.0, 0.75, 1.0], "color_alt": [0.15, 0.6, 0.85], "variation": 0.6, "fill": 0.15, "inside": 0.5, "flash": 3.0, "flash_reach": 0.5}
     ]
   },
+  "smoke": {"match": ["smoke", "puff"], "edge": 0.5, "light": 0.8, "soft": 2.0, "curl": 0.15},
   "currents": {"brightness": 0.6, "streaks": 10, "sparkle": 0.12, "core": 1.0, "texture": 0.2, "color": [0.08, 0.4, 0.95], "color_high": [0.4, 0.85, 1.0], "fill": 0.06, "pulse": 0.4, "wave_height": 6, "wave_length": 110, "wave_speed": 18, "crest": 0.8},
   "ambient": 0.55,
   "hide_effects": ["CannonBall_Light_Muzzle", "CannonBall_Medium_Muzzle", "CannonBall_Heavy_Muzzle", "Damaged Section_Heavy"],
@@ -137,14 +138,14 @@
   },
   "lights": [
     {
-      "effects": "Lightning",
+      "match": "Lightning",
       "color": [0.65, 0.8, 1.0],
       "lumens": 250000000.0,
       "range": 120,
       "seconds": 0.18
     },
     {
-      "effects": "Explosion_Huge",
+      "match": "Explosion_Huge",
       "color": [
         1.0,
         0.55,
@@ -153,10 +154,11 @@
       "lumens": 1200000000.0,
       "range": 400,
       "radius": 12,
-      "seconds": 2.5
+      "seconds": 2.5,
+      "shadows": true
     },
     {
-      "effects": "Explosion_",
+      "match": "Explosion_",
       "color": [
         1.0,
         0.6,
@@ -168,7 +170,7 @@
       "seconds": 1.6
     },
     {
-      "effects": "Merchant_Explosion",
+      "match": "Merchant_Explosion",
       "color": [
         1.0,
         0.6,
@@ -180,7 +182,7 @@
       "seconds": 1.6
     },
     {
-      "effects": "Final_Ship_Fire",
+      "match": "Final_Ship_Fire",
       "color": [
         1.0,
         0.45,
@@ -193,7 +195,7 @@
       "flicker": 0.4
     },
     {
-      "effects": "FireOnShip",
+      "match": "FireOnShip",
       "color": [
         1.0,
         0.45,
@@ -206,7 +208,7 @@
       "flicker": 0.4
     },
     {
-      "effects": "FireStack",
+      "match": "FireStack",
       "color": [
         1.0,
         0.45,
@@ -219,23 +221,23 @@
       "flicker": 0.4
     },
     {
-      "effects": "Lancer", "also_matches": "_Impact",
+      "match": "Lancer", "also_matches": "_Impact",
       "color": [0.45, 0.75, 1.0], "lumens": 6300000, "range": 44, "radius": 2, "seconds": 0.22, "offset": 1.5
     },
     {
-      "effects": "Plasma", "also_matches": "_Impact",
+      "match": "Plasma", "also_matches": "_Impact",
       "color": [0.5, 1.0, 0.45], "lumens": 7700000, "range": 52, "radius": 2.5, "seconds": 0.3, "offset": 1.5
     },
     {
-      "effects": "Lancer", "also_matches": "_Muzzle",
+      "match": "Lancer", "also_matches": "_Muzzle",
       "color": [0.45, 0.75, 1.0], "lumens": 3300000, "range": 40, "radius": 1.25, "seconds": 0.18, "cone": 75, "offset": 2.5
     },
     {
-      "effects": "Plasma", "also_matches": "_Muzzle",
+      "match": "Plasma", "also_matches": "_Muzzle",
       "color": [0.5, 1.0, 0.45], "lumens": 4200000, "range": 44, "radius": 1.5, "seconds": 0.2, "cone": 75, "offset": 2.5
     },
     {
-      "effects": "_Impact",
+      "match": "_Impact",
       "color": [
         1.0,
         0.65,
@@ -248,7 +250,7 @@
       "offset": 1.5
     },
     {
-      "effects": "_Muzzle",
+      "match": "_Muzzle",
       "color": [
         1.0,
         0.75,
@@ -261,8 +263,14 @@
       "cone": 75,
       "offset": 2.5
     },
+    {"match": "Lancer", "also_matches": "Bullet", "color": [0.45, 0.75, 1.0], "lumens": 1500000, "range": 18, "radius": 0.5, "seconds": 0, "flicker": 0.1},
+    {"match": "Plasma", "also_matches": "_Trail", "color": [0.5, 1.0, 0.45], "lumens": 1800000, "range": 20, "radius": 0.6, "seconds": 0, "flicker": 0.15},
+    {"match": "Torpedo_Trail", "color": [0.5, 0.75, 1.0], "lumens": 1200000, "range": 16, "radius": 0.5, "seconds": 0, "flicker": 0.2},
+    {"match": "Mortar_Trail", "color": [0.8, 0.55, 1.0], "lumens": 1800000, "range": 22, "radius": 0.6, "seconds": 0, "flicker": 0.15},
+    {"match": "ArcturianFire_Heavy_Bullet", "color": [1.0, 0.45, 0.15], "lumens": 1800000, "range": 20, "radius": 0.6, "seconds": 0, "flicker": 0.3},
+    {"match": "GravCharge", "also_matches": "Bullet", "color": [0.7, 0.45, 1.0], "lumens": 1500000, "range": 18, "radius": 0.5, "seconds": 0, "flicker": 0.15},
     {
-      "effects": "Engine_",
+      "match": "Engine_",
       "color": [
         0.6,
         0.75,
@@ -610,7 +618,6 @@
       },
       {
         "match": [
-          "metal",
           "rivet",
           "cannon",
           "canon",

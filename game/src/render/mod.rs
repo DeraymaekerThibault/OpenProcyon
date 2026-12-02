@@ -25,7 +25,8 @@
 //! - `currents.rs`: Etherium currents as flowing streaks and sparkles (`shaders/current.wesl`);
 //! - `rules.rs`: the generic `materials` block, any shader of the mod on any matched retail material, one uniform for all;
 //! - `bursts.rs`: sparks, embers, fireballs, shockwaves and smoke thrown by retail effects, glowing hull scars, ether dust
-//!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`).
+//!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`);
+//! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`).
 //!
 //! Flags are drawn by flag.rs; the profile only sets its `flag::Cloth`.
 
@@ -55,6 +56,7 @@ mod replace;
 mod rules;
 pub(crate) mod sails;
 mod sky;
+mod smoke;
 mod surfaces;
 mod tracers;
 mod trails;
@@ -135,6 +137,8 @@ pub struct Look {
     pub beams: Option<beams::Beams>,
     pub surfaces: Option<surfaces::Surfaces>,
     pub bursts: Option<bursts::Bursts>,
+    /// The retail smoke drawn as soft, lit, curling puffs (`shaders/puff.wesl`); none = the retail sprites.
+    pub smoke: Option<smoke::Smoke>,
     pub materials: Option<rules::Materials>,
     /// Black holes drawn as a horizon, lensed sky and accretion disc (`shaders/blackhole.wesl`); none = the retail ribbons only.
     pub black_holes: Option<holes::BlackHoles>,
@@ -146,7 +150,7 @@ pub struct Look {
     pub currents: Option<currents::Currents>,
     /// Retail effects (lower-cased fragments of the effect's file name) whose quads are not drawn, for a mod that draws its own:
     /// the effect keeps running (particles, timers, lights, sounds), only its drawing goes (`replace.rs`).
-    pub hide_effects: Vec<String>,
+    pub hide_effects: kit::Names,
     /// Darkened screen corners (Bevy `Vignette` intensity; 0 = none).
     pub vignette: f32,
     /// Colour fringing at rest and how much a big blast's jolt adds.
@@ -170,7 +174,8 @@ fn rgb(v: &Value) -> Option<Vec3> {
     (c.len() >= 3).then(|| Vec3::new(c[0], c[1], c[2]))
 }
 
-/// A list of lower-cased name fragments, or `default` when absent.
+/// A list of lower-cased names compared whole (ship races, combat materials), or `default` when absent. Name fragments a rule
+/// matches by are `kit::Names`.
 fn names(v: &Value, default: &[&str]) -> Vec<String> {
     match v.as_array() {
         Some(a) => a.iter().filter_map(|x| Some(x.as_str()?.to_lowercase())).collect(),
@@ -216,12 +221,13 @@ impl Look {
             beams: beams::parse(&v["beams"]),
             surfaces: surfaces::parse(&v["surfaces"]),
             bursts: bursts::parse(&v["bursts"]),
+            smoke: smoke::parse(&v["smoke"]),
             materials: rules::parse(&v["materials"]),
             black_holes: holes::parse(&v["black_holes"]),
             nebulae: nebulae::parse(&v["nebulae"]),
             bolts: bolts::parse(&v["nebulae"]["bolt"]),
             currents: currents::parse(&v["currents"]),
-            hide_effects: names(&v["hide_effects"], &[]).into_iter().filter(|n| !n.is_empty()).collect(),
+            hide_effects: kit::Names::parse(&v["hide_effects"]),
             vignette: num(&cam["vignette"], 0.0),
             aberration: num(&cam["aberration"], 0.0),
             aberration_pulse: num(&cam["aberration_pulse"], 0.0),
@@ -255,6 +261,7 @@ impl Look {
             beams, "beams", [beams::SHADER];
             surfaces, "surfaces", [surfaces::SHADER];
             bursts, "bursts", [bursts::SHADER, bursts::SMOKE_SHADER];
+            smoke, "smoke", [smoke::SHADER];
             sky, "sky", [sky::SHADER];
             black_holes, "black_holes", [holes::SHADER];
             currents, "currents", [currents::SHADER];
@@ -325,6 +332,7 @@ pub fn plugin(app: &mut App) {
     beams::plugin(app, &look);
     surfaces::plugin(app, &look);
     bursts::plugin(app, &look);
+    smoke::plugin(app, &look);
     rules::plugin(app, &look);
     sky::plugin(app, &look);
     holes::plugin(app, &look);
@@ -387,8 +395,8 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
         if look.contact_shadows {
             e.insert(bevy::pbr::ContactShadows::default());
         }
-        // the volumes of replaced clouds end their rays at the scene's depth
-        if look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace)) {
+        // the volumes of replaced clouds end their rays at the scene's depth; soft smoke fades where it meets it
+        if look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace)) || look.smoke.as_ref().is_some_and(|s| s.soft > 0.0) {
             e.insert(bevy::core_pipeline::prepass::DepthPrepass);
         }
     }
@@ -596,6 +604,7 @@ mod tests {
             look.tracers.is_none()
                 && look.surfaces.is_none()
                 && look.bursts.is_none()
+                && look.smoke.is_none()
                 && look.materials.is_none()
                 && look.black_holes.is_none()
                 && look.nebulae.is_none()
@@ -622,7 +631,7 @@ mod tests {
     fn a_profile_with_every_block_parses() {
         let look = Look::parse(&serde_json::json!({
             "camera": {"bloom": 0.1, "bloom_threshold": 1.0}, "sky_light": 600, "sky": {"near": {"distance": 900}}, "ambient": 0.4, "sun": {"shadows": true},
-            "lights": [{"effects": "Explosion_", "lumens": 1e8, "seconds": 1.5}],
+            "lights": [{"match": "Explosion_", "lumens": 1e8, "seconds": 1.5}],
             "sails": {"glow": [1, 0.7, 0.3], "opaque": true, "billow": 0.03},
             "flags": {"flutter": 1, "lit": true, "wind": true},
             "engines": {"colors": {"Navy": [0.3, 0.6, 1.0]}}, "wakes": {"planes": [0, 60, -60]},
@@ -635,7 +644,7 @@ mod tests {
         assert_eq!(look.black_holes.as_ref().map(|b| b.lensing), Some(2.0));
         assert!(look.tracers.is_some() && look.surfaces.is_some());
         assert_eq!(look.materials.as_ref().map(|m| (m.rules.len(), m.find("hull.tga"), m.find("water"))), Some((1, Some(0), None)));
-        assert!(look.lights.iter().any(|l| "Explosion_Medium".contains(&l.effects)));
+        assert!(lights::light_for(&look.lights, "Explosion_Medium").is_some());
         assert!(look.sails.is_some() && look.engines.is_some() && look.wakes.is_some());
         assert_eq!((look.bloom_threshold, look.sky_light, look.sky.as_ref().map(|s| s.layers[0].distance), look.flags.wind), (1.0, 600.0, Some(900.0), true));
     }
@@ -647,9 +656,10 @@ mod tests {
         assert!(!has_shader(&root, "sails", sails::SHADER), "the engine ships no shaders");
         std::fs::write(root.join(sails::SHADER), "").unwrap();
         assert!(has_shader(&root, "sails", sails::SHADER));
-        let look = Look::parse(&serde_json::json!({"sails": {}, "engines": {}, "wakes": {}, "tracers": {}, "surfaces": {}, "bursts": {}, "fx_gain": 2})).with_shaders(&root);
+        let look =
+            Look::parse(&serde_json::json!({"sails": {}, "engines": {}, "wakes": {}, "tracers": {}, "surfaces": {}, "bursts": {}, "smoke": {}, "fx_gain": 2})).with_shaders(&root);
         assert!(look.sails.is_some() && look.engines.is_none() && look.wakes.is_none(), "only the block whose shader is there");
-        assert!(look.tracers.is_none() && look.surfaces.is_none() && look.bursts.is_none());
+        assert!(look.tracers.is_none() && look.surfaces.is_none() && look.bursts.is_none() && look.smoke.is_none());
         assert_eq!(look.fx_gain, 2.0, "blocks without shaders are unaffected");
         std::fs::remove_dir_all(root).unwrap();
     }

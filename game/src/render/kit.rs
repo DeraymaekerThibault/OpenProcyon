@@ -1,12 +1,55 @@
 //! Not retail: the pieces every render block repeats, in one place. A block that restyles a retail mesh swaps its material
 //! (`swap`), draws added light like the retail ONE/ONE effects (`additive`, `additive_base`) or stays behind the world without
-//! writing depth (`no_depth_write`). New blocks use these instead of their own copies.
+//! writing depth (`no_depth_write`). A block that picks a rule by a retail name (effect, bullet, material) matches it with
+//! `Names` and `first`, so every block of the profile matches the same way. New blocks use these instead of their own copies.
 
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::EntityCommands;
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use bevy::render::render_resource::{BlendComponent, BlendFactor, BlendOperation, BlendState, RenderPipelineDescriptor};
+use serde_json::Value;
+
+/// The name fragments a profile rule matches by (`match`, `skip`, ...): one string or a list of them. A name matches when it
+/// contains any of the fragments, letter case ignored; no fragments match nothing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Names(Vec<String>);
+
+impl Names {
+    /// The fragments of a string or a list of strings, lower-cased; empty ones are dropped.
+    pub fn parse(v: &Value) -> Names {
+        let list: Vec<&str> = match v {
+            Value::String(s) => vec![s],
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            _ => vec![],
+        };
+        Names(list.into_iter().filter(|s| !s.is_empty()).map(str::to_lowercase).collect())
+    }
+
+    /// `parse`, or `default` when the key is absent (an empty list given stays empty).
+    pub fn parse_or(v: &Value, default: &[&str]) -> Names {
+        if v.is_null() { Names(default.iter().map(|s| s.to_lowercase()).collect()) } else { Names::parse(v) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        self.matches_lower(&name.to_lowercase())
+    }
+
+    /// `matches` for a name already in lower case.
+    pub fn matches_lower(&self, lower: &str) -> bool {
+        self.0.iter().any(|f| lower.contains(f.as_str()))
+    }
+}
+
+/// The index of the first rule whose `Names` (picked by `names`) match `name`: the profile's "first match wins".
+pub fn first<T>(rules: &[T], name: &str, names: impl Fn(&T) -> &Names) -> Option<usize> {
+    let lower = name.to_lowercase();
+    rules.iter().position(|r| names(r).matches_lower(&lower))
+}
 
 /// Retail ONE/ONE: the shader writes unpremultiplied light and it is only ever added; no depth bias of its own.
 pub fn additive(descriptor: &mut RenderPipelineDescriptor) {
@@ -66,6 +109,27 @@ pub fn spawn_batch_mesh<M: Material>(commands: &mut Commands, meshes: &mut Asset
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_match_a_fragment_in_any_letter_case() {
+        let one = Names::parse(&json!("Explosion_"));
+        assert!(one.matches("Explosion_Huge") && one.matches("EXPLOSION_light") && !one.matches("Merchant_Explo"));
+        let list = Names::parse(&json!(["Lancer", "", "plasma"]));
+        assert_eq!(list, Names(vec!["lancer".into(), "plasma".into()]), "lower case, empty fragments dropped");
+        assert!(list.matches("Bullet_Plasma_Med"));
+        assert!(Names::parse(&json!(3)).is_empty() && !Names::default().matches("anything"), "no fragments match nothing");
+        assert_eq!(Names::parse_or(&Value::Null, &["Sail"]), Names(vec!["sail".into()]), "the default when absent");
+        assert!(Names::parse_or(&json!([]), &["sail"]).is_empty(), "an empty list given stays empty");
+    }
+
+    #[test]
+    fn the_first_matching_rule_wins() {
+        let rules = [Names::parse(&json!("_Impact")), Names::parse(&json!(["cannon", "impact"]))];
+        assert_eq!(first(&rules, "CannonBall_Heavy_IMPACT", |r| r), Some(0));
+        assert_eq!(first(&rules, "Cannonball_Muzzle", |r| r), Some(1));
+        assert_eq!(first(&rules, "Lightning", |r| r), None);
+    }
 
     #[test]
     fn a_swap_replaces_the_material_and_keeps_the_rest() {

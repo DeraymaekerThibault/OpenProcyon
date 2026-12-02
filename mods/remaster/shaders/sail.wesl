@@ -12,6 +12,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import openprocyon::render::frame::frame;
+import super::noise::{hash2, noise1};
 
 struct SailGlow {
     // rgb: glow colour (linear, may exceed 1); black = a plain sail
@@ -44,16 +45,6 @@ fn hex(p: vec2<f32>) -> vec3<f32> {
     let g = select(b, a, dot(a, a) < dot(b, b));
     let q = abs(g);
     return vec3<f32>(g, 0.5 - max(dot(q, vec2<f32>(0.5, 0.8660254)), q.x));
-}
-
-fn hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
-}
-
-// Smooth 1D noise in 0..1, one bump a unit.
-fn noise(x: f32, seed: f32) -> f32 {
-    let i = floor(x);
-    return mix(hash(vec2<f32>(i, seed)), hash(vec2<f32>(i + 1.0, seed)), smoothstep(0.0, 1.0, x - i));
 }
 
 // Bolt paths about the focus: each fan or sail has this many, one bolt crawling in along each at a time.
@@ -98,9 +89,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     for (var j = -1; j <= 1; j++) {
         let k = floor(around * PATHS) + f32(j);
         let kk = k - PATHS * floor(k / PATHS);
-        let seed = hash(vec2<f32>(kk, phase));
+        let seed = hash2(vec2<f32>(kk, phase));
         // the path wanders around as it runs in, a bump every seventh of the way; on the edges it zig-zags cell to cell
-        let line = (kk + 0.5 + (seed - 0.5) * 0.6 + (noise(d * 7.0, seed * 91.0) - 0.5) * 1.4) / PATHS;
+        let line = (kk + 0.5 + (seed - 0.5) * 0.6 + (noise1(d * 7.0, seed * 91.0) - 0.5) * 1.4) / PATHS;
         let off = abs(fract(around - line + 0.5) - 0.5) / per_cell;
         let on = 1.0 - smoothstep(0.25, 0.5, off);
         // the bolt: its tip runs from beyond the rim to the focus, a fading tail behind it, then a rest before the next one
@@ -112,7 +103,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         head = max(head, on * exp(-abs(behind) * 25.0));
     }
     // it crackles: each cell drops out now and then
-    let crackle = 0.55 + 0.45 * step(0.3, hash(centre + floor(clock * 14.0)));
+    let crackle = 0.55 + 0.45 * step(0.3, hash2(centre + floor(clock * 14.0)));
     // a bolt starts faint at the rim and brightens as it nears where the light gathers
     let gather = mix(0.06, 1.25, pow(1.0 - clamp(d, 0.0, 1.0), 2.0));
     let lit = (0.2 + 0.8 * energy) * bolt * crackle * gather;

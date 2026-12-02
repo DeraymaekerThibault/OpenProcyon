@@ -141,7 +141,7 @@ fn part(v: &Value, d: Part) -> Option<Part> {
 /// The parts a rule throws, by kind.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Rule {
-    pub matching: String,
+    pub matching: super::kit::Names,
     pub parts: Vec<(Kind, Part)>,
     flame: Option<FlameSource>,
     /// A material match takes over debris, but leaves the weapon's flash and other parts alone.
@@ -226,8 +226,9 @@ pub fn parse(v: &Value) -> Option<Bursts> {
             .into_iter()
             .flatten()
             .filter_map(|r| {
-                Some(Rule {
-                    matching: r["match"].as_str()?.to_lowercase(),
+                let matching = super::kit::Names::parse(&r["match"]);
+                (!matching.is_empty()).then(|| Rule {
+                    matching,
                     parts: KINDS.iter().filter_map(|&(key, kind)| Some((kind, part(&r[key], defaults(kind))?))).collect(),
                     flame: FlameSource::parse(&r["flame"]),
                     surface_debris: r["surface_debris"].as_bool().unwrap_or(false),
@@ -260,8 +261,7 @@ impl Bursts {
     }
 
     pub fn rule(&self, effect: &str) -> Option<usize> {
-        let n = effect.to_lowercase();
-        self.rules.iter().position(|r| n.contains(r.matching.as_str()))
+        super::kit::first(&self.rules, effect, |r| &r.matching)
     }
 }
 

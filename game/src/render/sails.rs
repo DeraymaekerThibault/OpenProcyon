@@ -26,6 +26,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use serde_json::Value;
 
+use super::kit::Names;
 use super::surfaces::Restyled;
 use super::{Look, names, num, rgb};
 
@@ -35,10 +36,10 @@ pub const SHADER: &str = "shaders/sail.wesl";
 /// The sails' look: which materials are sails, the glow the shader draws and the cloth's motion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sails {
-    /// glTF material names (lower case fragments) that are sails; default `["sail"]`.
-    pub matching: Vec<String>,
+    /// glTF material name fragments of the sails; default `["sail"]`.
+    pub matching: Names,
     /// Sails whose material name contains one of these billow but get glow colour 0 (patched pirate cloth, civilian canvas).
-    pub plain: Vec<String>,
+    pub plain: Names,
     /// Glow colour (linear) times strength; black = no glow.
     pub glow: Vec3,
     /// How fast the sail's clock runs at full speed.
@@ -65,8 +66,8 @@ pub struct Sails {
 /// The `fan` part of the `sails` block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fan {
-    /// glTF material name fragments (lower case) of the sails that fan; none by default.
-    pub matching: Vec<String>,
+    /// glTF material name fragments of the sails that fan; none by default.
+    pub matching: Names,
     /// Ship races (lower case) whose sails all fan (the Navy's sail materials share names with other fleets' canvas).
     pub races: Vec<String>,
     /// Ribs the cloth pleats into.
@@ -77,19 +78,16 @@ pub struct Fan {
 
 impl Fan {
     fn applies(&self, material: &GltfMaterialName, race: Option<&str>) -> bool {
-        let n = material.0.to_lowercase();
-        self.matching.iter().any(|m| n.contains(m)) || race.is_some_and(|r| self.races.iter().any(|x| x.eq_ignore_ascii_case(r)))
+        self.matching.matches(&material.0) || race.is_some_and(|r| self.races.iter().any(|x| x.eq_ignore_ascii_case(r)))
     }
 }
 
 impl Sails {
     pub fn matches(&self, name: &GltfMaterialName) -> bool {
-        let n = name.0.to_lowercase();
-        self.matching.iter().any(|m| n.contains(m))
+        self.matching.matches(&name.0)
     }
     fn is_plain(&self, name: &GltfMaterialName) -> bool {
-        let n = name.0.to_lowercase();
-        self.plain.iter().any(|m| n.contains(m))
+        self.plain.matches(&name.0)
     }
 }
 
@@ -100,8 +98,8 @@ pub fn parse(s: &Value) -> Option<Sails> {
         None => Vec4::new(num(&s["line"], 0.06), num(&s["wave"], 12.0), num(&s["steady"], 0.05), num(&s["fill"], 0.25)),
     };
     s.is_object().then(|| Sails {
-        matching: names(&s["match"], &["sail"]),
-        plain: names(&s["plain"], &[]),
+        matching: Names::parse_or(&s["match"], &["sail"]),
+        plain: Names::parse(&s["plain"]),
         glow: rgb(&s["glow"]).unwrap_or(Vec3::ZERO),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
@@ -112,7 +110,7 @@ pub fn parse(s: &Value) -> Option<Sails> {
         opaque: s["opaque"].as_bool().unwrap_or(false),
         furl: num(&s["furl"], 0.0).clamp(0.0, 1.0),
         fan: s["fan"].is_object().then(|| Fan {
-            matching: names(&s["fan"]["match"], &[]),
+            matching: Names::parse(&s["fan"]["match"]),
             races: names(&s["fan"]["races"], &["navy"]),
             pleats: num(&s["fan"]["pleats"], 6.0).clamp(1.0, 24.0),
             depth: num(&s["fan"]["depth"], 0.02).clamp(0.0, 0.2),

@@ -190,10 +190,22 @@ impl FxLib {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
     }
 
+    /// The file name of a particle texture (`ParticleGroup::texture`), as the effect names it (`ThickSmoke.tga`).
+    pub fn texture_name(&self, texture: usize) -> Option<&str> {
+        self.tex_names.get(texture).map(String::as_str)
+    }
+
     /// A library of empty effects with these names (index = position), for tests that need effect names but no game data.
     #[cfg(test)]
     pub fn with_names(names: &[&str]) -> Self {
         Self { effects: names.iter().enumerate().map(|(i, n)| (n.to_string(), i)).collect(), list: names.iter().map(|_| Effect { prims: vec![] }).collect(), tex_names: vec![] }
+    }
+
+    /// `with_names` with these particle textures (index = position), for tests of what is drawn with which texture.
+    #[cfg(test)]
+    pub fn with_textures(mut self, textures: &[&str]) -> Self {
+        self.tex_names = textures.iter().map(|t| t.to_string()).collect();
+        self
     }
 }
 

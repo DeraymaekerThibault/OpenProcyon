@@ -76,8 +76,8 @@ pub struct Nebulae {
 /// How the clouds whose effect name contains `matching` are drawn (first rule that matches wins).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
-    /// A fragment of the cloud's effect name (`Nebula`, `SolarStorm`), lower case.
-    pub matching: String,
+    /// Fragments of the cloud's effect name (`Nebula`, `SolarStorm`).
+    pub matching: super::kit::Names,
     /// Strength of the gas; above 1 the cores bloom.
     pub density: f32,
     /// Ray steps through the cloud (4..=24).
@@ -132,8 +132,9 @@ pub fn parse(v: &Value) -> Option<Nebulae> {
             .map(|a| {
                 a.iter()
                     .filter_map(|r| {
-                        Some(Rule {
-                            matching: r["match"].as_str()?.to_lowercase(),
+                        let matching = super::kit::Names::parse(&r["match"]);
+                        (!matching.is_empty()).then(|| Rule {
+                            matching,
                             density: num(&r["density"], default::DENSITY).clamp(0.0, 8.0),
                             steps: num(&r["steps"], default::STEPS).clamp(4.0, MAX_STEPS).round(),
                             scale: num(&r["scale"], default::SCALE).clamp(0.2, 12.0),
@@ -168,13 +169,12 @@ pub fn parse(v: &Value) -> Option<Nebulae> {
 impl Nebulae {
     /// Whether a rule for a solar storm replaces the retail look (its bolts are then drawn by the profile).
     pub fn replaces_storms(&self) -> bool {
-        self.rules.iter().any(|r| r.replace && "solarstorm".contains(&r.matching))
+        self.rules.iter().any(|r| r.replace && r.matching.matches("SolarStorm"))
     }
 
     /// The rule for a cloud made by the effect `effect`, if any.
     pub fn find(&self, effect: &str) -> Option<&Rule> {
-        let e = effect.to_lowercase();
-        self.rules.iter().find(|r| e.contains(&r.matching))
+        self.rules.iter().find(|r| r.matching.matches(effect))
     }
 }
 

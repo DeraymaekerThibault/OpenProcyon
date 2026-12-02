@@ -18,7 +18,8 @@ use bevy::shader::ShaderRef;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use super::{Look, names, num};
+use super::kit::{Names, first};
+use super::{Look, num};
 
 /// The shader's asset path; the mod ships it.
 pub const SHADER: &str = "shaders/surface.wesl";
@@ -26,10 +27,10 @@ pub const SHADER: &str = "shaders/surface.wesl";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surfaces {
     /// First rule with a name fragment in the material's name wins; `default` for the rest.
-    pub rules: Vec<(Vec<String>, Surface)>,
+    pub rules: Vec<(Names, Surface)>,
     pub default: Surface,
     /// Materials left retail.
-    pub skip: Vec<String>,
+    pub skip: Names,
     /// Light along the silhouettes (rgb, linear) and its strength: lifts ships off the dark sky.
     pub rim: Vec4,
 }
@@ -70,9 +71,9 @@ pub fn parse(v: &Value) -> Option<Surfaces> {
     v.is_object().then(|| {
         let default = surface(&v["default"], DEFAULT_SURFACE);
         Surfaces {
-            rules: v["rules"].as_array().into_iter().flatten().map(|r| (names(&r["match"], &[]), surface(r, default))).filter(|(m, _)| !m.is_empty()).collect(),
+            rules: v["rules"].as_array().into_iter().flatten().map(|r| (Names::parse(&r["match"]), surface(r, default))).filter(|(m, _)| !m.is_empty()).collect(),
             default,
-            skip: names(&v["skip"], &[]),
+            skip: Names::parse(&v["skip"]),
             rim: super::rgb(&v["rim"]).unwrap_or(DEFAULT_RIM).extend(num(&v["rim_strength"], 0.0)),
         }
     })
@@ -81,11 +82,10 @@ pub fn parse(v: &Value) -> Option<Surfaces> {
 impl Surfaces {
     /// The surface for a glTF material name; none for a skipped one.
     pub fn of(&self, name: &str) -> Option<Surface> {
-        let n = name.to_lowercase();
-        if self.skip.iter().any(|s| n.contains(s.as_str())) {
+        if self.skip.matches(name) {
             return None;
         }
-        Some(self.rules.iter().find(|(m, _)| m.iter().any(|f| n.contains(f.as_str()))).map_or(self.default, |(_, s)| *s))
+        Some(first(&self.rules, name, |(m, _)| m).map_or(self.default, |i| self.rules[i].1))
     }
 }
 

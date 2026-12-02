@@ -81,7 +81,7 @@ fn fan_mesh() -> Mesh {
 
 #[test]
 fn a_fan_sail_folds_from_both_sides_onto_its_middle_rib_keeping_every_ribs_length() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 4.0, depth: 0.0 };
     let (_, b) = cut(&fan_mesh(), Some(&fan), &[]).unwrap();
     assert_eq!(b.fan.len(), b.rest.len());
     let pivot = Vec3::ZERO;
@@ -168,7 +168,7 @@ fn a_jib_sized_fan_keeps_the_roller_fold() {
     m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 13]);
     m.insert_attribute(Mesh::ATTRIBUTE_UV_0, (0..13).map(|i| [i as f32 / 13.0, 0.5 * (i % 2) as f32]).collect::<Vec<_>>());
     m.insert_indices(Indices::U32((1..12).flat_map(|k| [0, k, k + 1]).collect()));
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 4.0, depth: 0.0 };
     let (_, b) = cut(&m, Some(&fan), &[]).unwrap();
     assert!(b.fan.iter().all(Option::is_none), "too small to be a fan sail");
 }
@@ -180,7 +180,7 @@ fn a_side_fan_standing_on_a_vertical_edge_closes_to_horizontal() {
     if let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
         pos.iter_mut().for_each(|p| *p = [p[1], -p[0], 0.0]);
     }
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 4.0, depth: 0.0 };
     let (_, b) = cut(&m, Some(&fan), &[]).unwrap();
     for pt in b.fan.iter().flatten() {
         let shut = fanned(pt, 1.0, 4.0, 0.0);
@@ -227,7 +227,7 @@ fn the_fold_data_is_laid_out_as_the_vertex_stage_reads_it() {
         assert_eq!(r[4], b.normal[i].extend(0.0), "the rest normal, for the passes that get none");
     }
     // a fan: its table first, then each point's span, rim, fan and turn
-    let fan = Fan { matching: vec![], races: vec![], pleats: 6.0, depth: 0.02 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.02 };
     let (_, b) = cut(&fan_mesh(), Some(&fan), &[]).unwrap();
     let d = fold_data(&b);
     let fans = d[0].x as usize;
@@ -276,7 +276,7 @@ fn a_sail_eases_its_bulge_out_as_it_folds() {
 
 #[test]
 fn a_fan_pleats_out_of_its_plane_only_while_it_is_closing() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.1 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 4.0, depth: 0.1 };
     let (_, b) = cut(&fan_mesh(), Some(&fan), &[]).unwrap();
     let depth = b.depth * b.size;
     assert!(depth > 0.0);
@@ -428,7 +428,7 @@ fn belly_slope(rest: Vec3, size: f32, phase: f32, clock: f32, wind: f32) -> Vec3
 
 #[test]
 fn a_cut_sail_maps_its_cloth_from_the_hub_for_the_shader() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 4.0, depth: 0.0 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 4.0, depth: 0.0 };
     for (mesh, fan) in [(fan_mesh(), Some(&fan)), (quad(10.0, 10.0), None)] {
         let (fine, b) = cut(&mesh, fan, &[]).unwrap();
         let Some(VertexAttributeValues::Float32x2(place)) = fine.attribute(Mesh::ATTRIBUTE_UV_1) else { panic!("no uv_b") };
@@ -497,7 +497,7 @@ fn shaped(b: &Billow, d: &[Vec4], i: usize, amp: f32, furl: f32) -> Vec3 {
 /// layer moves exactly as the front one at its place, however the cloth bellies and folds.
 #[test]
 fn both_layers_of_a_sail_belly_and_fold_as_one() {
-    let fan = Fan { matching: vec![], races: vec![], pleats: 6.0, depth: 0.05 };
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.05 };
     for (front, fan) in [(quad(10.0, 8.0), None), (fan_mesh(), Some(&fan))] {
         let back = back_of(&front);
         let one = two_layers(&front);
@@ -553,7 +553,7 @@ fn on_every_ship_the_cloth_stays_whole_however_it_bellies_and_folds() {
     for dir in std::fs::read_dir(crate::assets_dir().join("ships")).unwrap().flatten() {
         let ship: Value = crate::data::read_json(&dir.path().join("ship.json"));
         let Ok(bytes) = std::fs::read(dir.path().join("model.glb")) else { continue };
-        let fan = (ship["race"] == "Navy").then_some(Fan { matching: vec![], races: vec![], pleats: 7.0, depth: 0.03 });
+        let fan = (ship["race"] == "Navy").then_some(Fan { matching: Default::default(), races: vec![], pleats: 7.0, depth: 0.03 });
         let mut by_node: std::collections::BTreeMap<usize, (Vec<Mesh>, Vec<Vec3>)> = Default::default();
         for (_, pos, nor, tris, mast, node) in glb_sails(&bytes) {
             let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
