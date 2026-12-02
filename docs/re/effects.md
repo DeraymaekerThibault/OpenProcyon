@@ -103,7 +103,9 @@ glow's size is #752).
 * Each effect gets detail D = (1 - distance to camera / EffectsLowestDetailDistance) clamped to 0..1, times EffectsMaximumDetailPercentage
   (profile `.pft`, retail defaults 350 and 1.0; `EffectsAlwaysUseFullDetail` False). Spawn count = rate x (D - D*L + L), L = the primitive's
   `LowDetailParticleRateMultiply` (0.1 for the damage smoke). Far effects therefore emit down to 10%; the remake used full rate before.
-  Not modelled: an off-screen test in the same routine that forces D = 0.
+  The same routine forces D = 0 for an effect that is off screen, so it emits at its low-detail rate. Remake: `fx::sim::effect_distance`,
+  a sphere of radius 1 at the effect's origin against the camera's view (PROVISIONAL: the radius is the one recorded for the off-screen
+  freeze in `gunnery.md`, assumed to be the same test). The freeze itself is not modelled.
 * Rectangle2D render info: per particle it stores four floats evaluated at the particle's age (default -1, 1, 1, -1) and exposes them
   through a getter (default infos return false). The consumer that builds the quad was not found, so the remake still
   multiplies them by the size curve. The Damaged Section smoke texture is 32x128, matching its tall rectangle (about 1:4), so the tall plume itself is probably right.
