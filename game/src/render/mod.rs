@@ -132,7 +132,7 @@ pub struct Look {
     pub lights: Vec<lights::EffectLight>,
     /// Point lights mods place on scenery and ships (`data/lights.json`, a ship's `lights`; `lamps.rs`): how many may be lit at
     /// once; none = not spawned at all, as classic.
-    pub placed_lights: Option<usize>,
+    pub placed_lights: Option<crate::lamps::Budget>,
     pub sails: Option<sails::Sails>,
     /// Crews on the decks of ships whose model marks their places (`Crew_*` nodes); none = empty decks, as classic.
     pub deckhands: Option<deckhands::Deckhands>,
@@ -225,7 +225,11 @@ impl Look {
             shell_gain: num(&v["shell_gain"], 1.0),
             lit_smoke: v["lit_smoke"].as_bool().unwrap_or(false),
             lights: lights::parse(&v["lights"]),
-            placed_lights: v["placed_lights"].is_object().then(|| num(&v["placed_lights"]["budget"], crate::lamps::DEFAULT_BUDGET as f32).max(0.0) as usize),
+            placed_lights: v["placed_lights"].is_object().then(|| crate::lamps::Budget {
+                budget: num(&v["placed_lights"]["budget"], crate::lamps::DEFAULT_BUDGET as f32).max(0.0) as usize,
+                clusters: num(&v["placed_lights"]["clusters"], 0.0).max(0.0) as usize,
+                cell: num(&v["placed_lights"]["cell"], crate::lamps::DEFAULT_CELL).max(1.0),
+            }),
             sails: sails::parse(&v["sails"]),
             deckhands: deckhands::parse(&v["deckhands"]),
             engines: trails::parse_engines(&v["engines"]),

@@ -11,6 +11,12 @@
 //! so the renderer neither clusters nor shades them. The farthest lit ones fade out as they near the budget's cut, and a light's
 //! share of the budget eases over [`EASE_SECONDS`], so turning the camera neither switches a visible light off in one frame nor makes
 //! lights pulse. The budget counts placed lights only; the render profile's effect lights (`render/lights.rs`) come on top.
+//!
+//! Past the budget a light is not simply dark: with `clusters` the share of its light the budget takes away goes to its cell of a
+//! world grid (`cell` units a side), and the most telling cells are each lit by one light standing in for all of theirs (at their
+//! light-weighted centre, their summed strength, reaching over the cell): a level of detail for lights, as for meshes. A town of
+//! hundreds of lamps stays lit as a whole however the camera pans, and only the lamps near the camera light it lamp by lamp. The
+//! cells are fixed in the world and their share of the pool eases like a light's, so the stand-ins neither jump nor blink.
 
 use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::VisibilitySystems;
@@ -40,18 +46,43 @@ pub const EASE_SECONDS: f32 = 0.25;
 const PHASE_STEP: f32 = 0.37;
 const PHASE_WRAP: f32 = 7.0;
 
-/// The profile's `placed_lights` block switched on: how many may be lit at once, and the scenery lights by type (`data/lights.json`).
+/// The profile's `placed_lights` block switched on: how many may be lit at once, how many cells past them are lit by a stand-in
+/// and how big a cell is, and the scenery lights by type (`data/lights.json`).
 #[derive(Resource, Default)]
 pub struct PlacedLights {
     pub budget: usize,
+    pub clusters: usize,
+    pub cell: f32,
     pub scenery: HashMap<String, Vec<Lamp>>,
 }
 
+/// The `placed_lights` block's numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+    pub budget: usize,
+    /// Stand-in lights for the cells of lights past the budget; 0 = those are dark.
+    pub clusters: usize,
+    /// A cell's side, world units.
+    pub cell: f32,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget { budget: DEFAULT_BUDGET, clusters: 0, cell: DEFAULT_CELL }
+    }
+}
+
+/// A cell's side when the profile names none. Engine choice (PROVISIONAL): about the reach of a town's brightest lamps, so a
+/// stand-in lights about what its lamps did.
+pub const DEFAULT_CELL: f32 = 30.0;
+/// A stand-in's apparent source size, a share of the cell, for broad, soft highlights. Engine choice.
+const CLUSTER_RADIUS: f32 = 0.25;
+
 /// Switched on by the render profile (`render::plugin`) when its look has a `placed_lights` block. The budget runs once the
 /// frame's transforms and the camera's view are final, and before Bevy propagates visibility, so it judges this frame's view.
-pub fn plugin(app: &mut App, budget: usize) {
+pub fn plugin(app: &mut App, b: Budget) {
     let scenery = crate::data::lamps::load_scenery(crate::assets_dir());
-    app.insert_resource(PlacedLights { budget, scenery })
+    app.insert_resource(PlacedLights { budget: b.budget, clusters: b.clusters, cell: b.cell.max(1.0), scenery })
         .add_systems(Update, (light_ships, light_scenery))
         .add_systems(PostUpdate, light_budget.after(TransformSystems::Propagate).after(VisibilitySystems::UpdateFrusta).before(VisibilitySystems::VisibilityPropagate));
 }
@@ -162,6 +193,10 @@ fn light_budget(
     // (light, reach distance, share left by the view fade) of each light in the running, and their reach distances
     mut running: Local<Vec<(Entity, f32, f32)>>,
     mut reaches: Local<Vec<f32>>,
+    mut commands: Commands,
+    mut stand_ins: Query<(&mut PointLight, &mut Transform, &mut GlobalTransform, &mut Visibility), (With<ClusterLight>, Without<PlacedLight>, Without<MainCamera>)>,
+    mut pool: Local<Vec<Entity>>,
+    mut cells: Local<HashMap<IVec3, Cell>>,
 ) {
     let Some(camera) = camera else { return };
     let (eye, frustum) = (camera.0.translation(), camera.1);
@@ -180,12 +215,20 @@ fn light_budget(
     reaches.extend(running.iter().map(|r| r.1));
     let cut = cut_off(&mut reaches, placed.budget);
     let (t, step) = (time.elapsed_secs(), time.delta_secs() / EASE_SECONDS);
+    for cell in cells.values_mut() {
+        cell.clear();
+    }
     for &(e, d, seen) in running.iter() {
-        let Ok((_, mut p, _, _, mut light, mut vis)) = lights.get_mut(e) else { continue };
+        let Ok((_, mut p, at, _, mut light, mut vis)) = lights.get_mut(e) else { continue };
         let target = fade(d, cut);
         let shown = p.shown.map_or(target, |s| approach(s, target, step));
         p.shown = Some(shown);
         let share = shown * seen;
+        // what the budget takes from this light goes to its cell's stand-in
+        if placed.clusters > 0 && shown < 1.0 {
+            let at = at.translation();
+            cells.entry(cell_of(at, placed.cell)).or_default().add(at, light.color, p.lumens * (1.0 - shown) * seen, light.range);
+        }
         if share <= 0.0 {
             vis.set_if_neq(Visibility::Hidden);
             continue;
@@ -194,6 +237,92 @@ fn light_budget(
         light.intensity = p.lumens * share * flicker;
         vis.set_if_neq(Visibility::Inherited);
     }
+    if placed.clusters == 0 {
+        return;
+    }
+    // the pool of stand-ins: made once a battle (they go with it), one per cell the budget lets light
+    pool.retain(|e| stand_ins.contains(*e));
+    while pool.len() < placed.clusters {
+        pool.push(commands.spawn((crate::Scenario, ClusterLight, PointLight { shadow_maps_enabled: false, intensity: 0.0, ..default() }, Visibility::Hidden)).id());
+    }
+    let lit = rank_cells(&mut cells, eye, placed.clusters, step);
+    for (k, &e) in pool.iter().enumerate() {
+        let Ok((mut light, mut tf, mut gt, mut vis)) = stand_ins.get_mut(e) else { continue };
+        match lit.get(k).and_then(|key| cells.get(key)) {
+            Some(c) if c.lumens > 0.0 && c.shown > 0.0 => {
+                let at = c.centre();
+                light.intensity = c.lumens * c.shown;
+                light.color = c.color();
+                light.range = c.range + placed.cell * 0.87;
+                light.radius = placed.cell * CLUSTER_RADIUS;
+                *tf = Transform::from_translation(at);
+                *gt = GlobalTransform::from_translation(at);
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            _ => {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
+}
+
+/// A stand-in light for the lights of one cell past the budget.
+#[derive(Component)]
+pub struct ClusterLight;
+
+/// What the lights of one world cell give up to the budget this frame, and the share of the stand-in pool the cell has (eased).
+#[derive(Default, Debug, Clone)]
+pub struct Cell {
+    /// Summed lumens, the lumens-weighted sums of position and linear colour, the widest reach.
+    lumens: f32,
+    at: Vec3,
+    rgb: Vec3,
+    range: f32,
+    pub shown: f32,
+}
+
+impl Cell {
+    fn clear(&mut self) {
+        (self.lumens, self.at, self.rgb, self.range) = (0.0, Vec3::ZERO, Vec3::ZERO, 0.0);
+    }
+    fn add(&mut self, at: Vec3, color: Color, lumens: f32, range: f32) {
+        self.lumens += lumens;
+        self.at += at * lumens;
+        self.rgb += color.to_linear().to_vec3() * lumens;
+        self.range = self.range.max(range);
+    }
+    fn centre(&self) -> Vec3 {
+        self.at / self.lumens.max(1e-6)
+    }
+    fn color(&self) -> Color {
+        let c = self.rgb / self.lumens.max(1e-6);
+        Color::linear_rgb(c.x, c.y, c.z)
+    }
+    /// How much the cell's stand-in would show on screen: its strength over its squared distance.
+    fn weight(&self, eye: Vec3) -> f32 {
+        self.lumens / self.centre().distance_squared(eye).max(1.0)
+    }
+}
+
+/// The cell of a world position.
+fn cell_of(at: Vec3, cell: f32) -> IVec3 {
+    (at / cell).floor().as_ivec3()
+}
+
+/// Eases each cell's share of the pool towards 1 for the `slots` cells that weigh most and 0 for the rest, forgets cells that
+/// are empty and dark, and returns the cells to light, most telling first (at most `slots`).
+fn rank_cells(cells: &mut HashMap<IVec3, Cell>, eye: Vec3, slots: usize, step: f32) -> Vec<IVec3> {
+    let mut by_weight: Vec<(IVec3, f32)> = cells.iter().filter(|(_, c)| c.lumens > 0.0).map(|(k, c)| (*k, c.weight(eye))).collect();
+    by_weight.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let chosen: std::collections::HashSet<IVec3> = by_weight.iter().take(slots).map(|k| k.0).collect();
+    for (k, c) in cells.iter_mut() {
+        let target = if chosen.contains(k) { 1.0 } else { 0.0 };
+        c.shown = approach(c.shown, target, step);
+    }
+    cells.retain(|_, c| c.lumens > 0.0 || c.shown > 0.0);
+    let mut lit: Vec<(IVec3, f32)> = cells.iter().filter(|(_, c)| c.shown > 0.0 && c.lumens > 0.0).map(|(k, c)| (*k, c.shown * c.weight(eye))).collect();
+    lit.sort_by(|a, b| b.1.total_cmp(&a.1));
+    lit.into_iter().take(slots).map(|k| k.0).collect()
 }
 
 #[cfg(test)]
@@ -240,7 +369,7 @@ mod tests {
     fn scenery_gets_the_lights_of_its_type() {
         let mut world = World::new();
         let lamp = Lamp { pos: Vec3::Z, color: Color::WHITE, lumens: 1.0, range: 5.0, radius: 0.0, flicker: 0.0, view: 100.0, section: None };
-        world.insert_resource(PlacedLights { budget: 4, scenery: HashMap::from([("Town".to_string(), vec![lamp.clone(), lamp])]) });
+        world.insert_resource(PlacedLights { budget: 4, scenery: HashMap::from([("Town".to_string(), vec![lamp.clone(), lamp])]), ..default() });
         let town = world.spawn(SceneryType("Town".into())).id();
         let rock = world.spawn(SceneryType("Rock".into())).id();
         world.run_system_once(light_scenery).unwrap();
@@ -364,5 +493,85 @@ mod tests {
         assert_ne!(phase(was_dark), phase(coming_into_view), "lanterns do not flicker in step");
         assert_eq!(approach(1.0, 0.0, 0.3), 0.7);
         assert_eq!(approach(0.9, 1.0, 0.3), 1.0);
+    }
+
+    #[test]
+    fn past_the_budget_a_cell_of_lights_is_lit_by_one_stand_in_with_their_strength() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlacedLights { budget: 2, clusters: 4, cell: 30.0, ..default() });
+        world.spawn((MainCamera, GlobalTransform::default()));
+        let town = world.spawn(GlobalTransform::default()).id();
+        let lamp = |x: f32, w: &mut World| {
+            let p = PlacedLight { lumens: 100.0, flicker: 0.0, view: 1000.0, section: None, shown: None };
+            w.spawn((
+                PointLight { range: 10.0, color: Color::linear_rgb(1.0, 0.5, 0.0), ..default() },
+                p,
+                GlobalTransform::from_translation(Vec3::X * x),
+                Visibility::Hidden,
+                ChildOf(town),
+            ))
+            .id()
+        };
+        // two lamps near the camera, three far ones in one cell
+        for x in [5.0, 8.0, 301.0, 305.0, 309.0] {
+            lamp(x, &mut world);
+        }
+        // one system, as in the game: its pool lasts from frame to frame
+        let budget = world.register_system(light_budget);
+        world.run_system(budget).unwrap();
+        world.flush();
+        // a second later the far cell's stand-in has eased in
+        world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+        world.run_system(budget).unwrap();
+        let stand_ins: Vec<(PointLight, GlobalTransform, Visibility)> =
+            world.query_filtered::<(&PointLight, &GlobalTransform, &Visibility), With<ClusterLight>>().iter(&world).map(|(l, g, v)| (*l, *g, *v)).collect();
+        assert_eq!(stand_ins.len(), 4, "the pool");
+        let lit: Vec<_> = stand_ins.iter().filter(|s| s.2 == Visibility::Inherited).collect();
+        assert_eq!(lit.len(), 1, "one cell past the budget: one stand-in");
+        let (light, at, _) = lit[0];
+        assert!((light.intensity - 300.0).abs() < 1e-3, "the far lamps' summed strength: {}", light.intensity);
+        assert!((at.translation().x - 305.0).abs() < 1e-3, "at their centre");
+        assert_eq!(light.color, Color::linear_rgb(1.0, 0.5, 0.0));
+        assert!(light.range > 10.0, "reaching over the cell");
+    }
+
+    #[test]
+    fn the_cells_that_weigh_most_take_the_pool_and_ease_in_and_out() {
+        let mut cells: HashMap<IVec3, Cell> = HashMap::new();
+        let mut put = |k: i32, lumens: f32, x: f32| cells.entry(IVec3::new(k, 0, 0)).or_default().add(Vec3::X * x, Color::WHITE, lumens, 5.0);
+        put(0, 100.0, 50.0);
+        put(1, 100.0, 500.0);
+        put(2, 1000.0, 100.0);
+        let lit = rank_cells(&mut cells, Vec3::ZERO, 2, 1.0);
+        assert_eq!(lit, vec![IVec3::new(2, 0, 0), IVec3::new(0, 0, 0)], "strength over squared distance");
+        assert_eq!(cells[&IVec3::new(1, 0, 0)].shown, 0.0);
+        // a cell that drops out eases out over the steps, not at once
+        for c in cells.values_mut() {
+            c.clear();
+        }
+        cells.entry(IVec3::new(1, 0, 0)).or_default().add(Vec3::X * 500.0, Color::WHITE, 100.0, 5.0);
+        cells.entry(IVec3::new(2, 0, 0)).or_default().add(Vec3::X * 100.0, Color::WHITE, 1000.0, 5.0);
+        let _ = rank_cells(&mut cells, Vec3::ZERO, 2, 0.5);
+        assert_eq!(cells[&IVec3::new(1, 0, 0)].shown, 0.5, "coming in");
+        assert_eq!(cells[&IVec3::new(0, 0, 0)].shown, 0.5, "its lights gone, going out over the steps");
+        let _ = rank_cells(&mut cells, Vec3::ZERO, 2, 0.5);
+        assert!(!cells.contains_key(&IVec3::new(0, 0, 0)), "empty and dark: forgotten");
+    }
+
+    #[test]
+    fn without_clusters_lights_past_the_budget_stay_dark() {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(PlacedLights { budget: 1, clusters: 0, ..default() });
+        world.spawn((MainCamera, GlobalTransform::default()));
+        let town = world.spawn(GlobalTransform::default()).id();
+        for x in [5.0, 300.0] {
+            let p = PlacedLight { lumens: 100.0, flicker: 0.0, view: 1000.0, section: None, shown: None };
+            world.spawn((PointLight { range: 10.0, ..default() }, p, GlobalTransform::from_translation(Vec3::X * x), Visibility::Hidden, ChildOf(town)));
+        }
+        world.run_system_once(light_budget).unwrap();
+        world.flush();
+        assert_eq!(world.query_filtered::<(), With<ClusterLight>>().iter(&world).count(), 0, "no pool, as before");
     }
 }

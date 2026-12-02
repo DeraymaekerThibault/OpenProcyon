@@ -134,7 +134,9 @@
     "wind": true
   },
   "placed_lights": {
-    "budget": 128
+    "budget": 128,
+    "clusters": 16,
+    "cell": 30
   },
   "lights": [
     {
