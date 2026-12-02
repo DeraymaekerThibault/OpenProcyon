@@ -139,7 +139,7 @@ pub fn compare(recorded: Option<u64>, mine: u64) -> Result<(), u64> {
 
 /// End of every `SYNC_EVERY`th tick of the first battle: hash the state, record it, check it against the recording, or keep it for the
 /// other machines of a network match.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 pub(super) fn check(
     clock: Res<Clock>,
     rng: Option<Res<SimRng>>,

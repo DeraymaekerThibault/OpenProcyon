@@ -263,7 +263,7 @@ pub fn spawn(commands: &mut Commands, lib: &FxLib, name: &str, parent: Option<En
 
 /// `spawn`, telling the `EffectStarted` message more than the pose says (the shot's direction, the surface normal, the shell, the host).
 /// The message is queued as a command, so `spawn` keeps taking `&mut Commands` and its callers stay as they are.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one effect spawn: name, parent, both transforms and its origin, all per call")]
 pub fn spawn_with(commands: &mut Commands, lib: &FxLib, name: &str, parent: Option<Entity>, local: Transform, world: Transform, transient: bool, origin: Origin) -> Option<Entity> {
     let &eff = lib.effects.get(name)?;
     let fx = Fx {

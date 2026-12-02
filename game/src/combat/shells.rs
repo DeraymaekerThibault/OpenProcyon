@@ -243,7 +243,7 @@ fn ricochet_sound(sfx: &mut MessageWriter<Sfx>, bd: &BulletDef, key: &str, at: V
 /// Rolls a ricochet for shell `s` striking a face with world normal `n` at `at`, `target` the struck body's velocity. On a
 /// ricochet the shell mirrors off the face at 0.6 of its speed, keeps flying and plays its ricochet sound for the material.
 /// PROVISIONAL: the small extra effect the original also plays is not identified; the sound's range is the warning shot's.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one ricochet: the shell, its bullet and the struck surface, all per call")]
 fn ricochet(s: &mut Shell, tf: &mut Transform, bd: &BulletDef, key: &str, at: Vec3, n: Vec3, target: Vec3, force: bool, rng: &mut Rng, sfx: &mut MessageWriter<Sfx>) -> bool {
     let angle = (target - s.vel).angle_between(n).to_degrees();
     // `force`: a mine meeting an allied hull glances off whatever the roll says (the roll is still drawn).
@@ -700,7 +700,7 @@ pub(super) struct ShipTarget<'a> {
 
 /// A shell striking section `k` of a ship at `at`: damage, fire, hull scar and sounds (the impact effect is the caller's). `power`
 /// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`combat::difficulty`, `side_damage_scale`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one hit: the world handles it needs plus the hit's own facts")]
 /// Damage rules of one shell hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength]).
 /// Criticals are not modelled: in the original they only feed a tally and crew speech (docs/re/movement.md).
 pub(super) fn hit_ship(

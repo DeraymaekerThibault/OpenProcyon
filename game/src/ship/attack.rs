@@ -130,13 +130,13 @@ pub fn frontal_ranges(r: f32, submerged: bool) -> (f32, f32) {
 }
 
 /// The course (aim points) of one think. `gap`: distance between the two hulls' spheres; `r`: the attack range; `now`: game seconds.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one course decision: the ship's and the foe's state, all per call")]
 pub fn course(routine: Routine, pos: Vec3, heading: f32, foe: Vec3, gap: f32, r: f32, now: f32, breakoff: &mut Breakoff) -> Vec<Vec3> {
     course_to(routine, pos, heading, foe, gap, (r, r), now, breakoff).unwrap_or_else(|| vec![foe])
 }
 
 /// `course` with the frontal attack's two ranges (`frontal_ranges`). None: no course is set this think and the one already held stands.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one course decision: the ship's and the foe's state, all per call")]
 pub fn course_to(routine: Routine, pos: Vec3, heading: f32, foe: Vec3, gap: f32, (r, leg_r): (f32, f32), now: f32, breakoff: &mut Breakoff) -> Option<Vec<Vec3>> {
     let d = (foe - pos).with_y(0.0).normalize_or_zero();
     let right = Vec3::new(-d.z, 0.0, d.x); // the line of sight turned 90° to starboard

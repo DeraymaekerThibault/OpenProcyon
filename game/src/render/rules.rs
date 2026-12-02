@@ -220,7 +220,11 @@ fn style(rule: &Rule, retail: &StandardMaterial, slot: u32) -> RuleMaterial {
 }
 
 /// Materials a rule matches get its material, one per retail material, rule and ship.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "a Bevy system: one parameter per query or resource it uses; Bevy query filters spelled out where they are used"
+)]
 fn restyle(
     mut commands: Commands,
     look: Res<super::Look>,

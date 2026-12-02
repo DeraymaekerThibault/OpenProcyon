@@ -25,7 +25,7 @@ pub(super) fn plugin(app: &mut App) {
 ///   Ready; the host then presses Launch once it lights. Both log when the match starts (after Waiting For Players) and quit a little later, the joining
 ///   machine first: it exits with 0, the host then sees it leave and exits with 4 ("a player left"), as any match a player quits.
 #[allow(deprecated)] // Interaction, see pointer.rs
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn net_menu_hook(
     cfg: Res<crate::Config>,
     state: Res<State<Screen>>,

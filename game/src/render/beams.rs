@@ -330,7 +330,7 @@ pub fn emit(b: &mut QuadBatch, cfg: &Beams, v: &View, eye: Vec3, now: f32) {
 #[derive(Component)]
 struct BeamMesh;
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn draw(
     mut commands: Commands,
     look: Res<Look>,

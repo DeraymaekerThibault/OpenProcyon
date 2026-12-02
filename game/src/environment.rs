@@ -484,7 +484,7 @@ pub struct Unseen;
 /// engine exhausts, wakes, damage smoke, fires and the other effects the ship carries. The hull itself is still drawn, and one-shot
 /// effects (hits, muzzle flashes) are not touched (docs/re/visibility.md section 5). A sunk ship keeps its effects (not read).
 /// Not retail: the console's free camera (`cam free`) is a developer view of the whole battle, so it draws every ship's effects.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 pub fn mark_unseen_ship_effects(
     mut commands: Commands,
     sensors: Res<Sensors>,

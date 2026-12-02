@@ -41,7 +41,6 @@ fn game(v: Vec3) -> (f32, f32, f32) {
     (v.x, -v.z, v.y)
 }
 
-#[allow(clippy::type_complexity)]
 fn write(
     time: Res<Time>,
     lib: Res<crate::Library>,

@@ -194,7 +194,7 @@ pub(super) fn update_games(world: &mut World) {
 
 /// Typing into the text box in focus: characters, Backspace, Enter (the address box asks that address; the game name box acts as
 /// Next, as in the original). The name is saved in the user settings as it is typed.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub(super) fn type_text(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
     state: Res<State<Screen>>,

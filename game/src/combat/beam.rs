@@ -204,7 +204,7 @@ pub(super) struct Drawn {
 /// Draws every charging or firing beam gun, from its phase: while charging a glow swells at the muzzle (with a light and a
 /// tightening ring), then a bright core inside a softer halo runs to `length`, flickering, and thins out over its last 0.3 s. A beam
 /// that is on a ship also lights the hull where it bites. A render profile that draws beams itself (`Replaced`) leaves only the lights.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub(super) fn draw(
     mut commands: Commands,
     time: Res<Time>,

@@ -149,7 +149,6 @@ pub fn autoplay_skip(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finish(
     commands: &mut Commands,
     mission: &mut Mission,

@@ -236,7 +236,7 @@ fn ribbon(b: &mut QuadBatch, pts: &[Vec3], half: f32, eye: Vec3, colour: [f32; 4
     b.strip(first, (pts.len() - 1) as u32);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn draw(
     mut commands: Commands,
     look: Res<Look>,

@@ -240,7 +240,7 @@ impl Ctx<'_> {
     pub(super) fn fill(&self, c: &mut ChildSpawnerCommands, [x, y, w, h]: [f32; 4], colour: Color) {
         c.spawn((self.node(x, y, w, h), BackgroundColor(colour)));
     }
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one text run: font, text, box and alignment, all set per call")]
     fn text_aligned(&self, c: &mut ChildSpawnerCommands, font: &str, s: &str, x: f32, w: f32, cy: f32, justify: JustifyContent, tint: Color) {
         let Some(f) = self.fonts.0.get(font).or_else(|| self.fonts.0.get("BlackChancery22")) else { return };
         let mut n = self.node(x, cy - f.height / 2.0, w, f.height);
@@ -712,7 +712,7 @@ pub(super) fn list_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], 
 }
 
 /// A list row with a price column: `cost` is right-aligned, `grey` dims the whole row (a hull the points left cannot pay for).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one list row: its box, labels, state and click action, all set per call")]
 #[allow(deprecated)] // Interaction, see pointer.rs
 pub(super) fn list_row_cost(
     ctx: &Ctx,

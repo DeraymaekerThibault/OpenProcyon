@@ -131,7 +131,7 @@ pub fn banner_allowed(destroyed: bool, mission_visible: bool, seen: bool, hud_of
     !hud_off && !destroyed && mission_visible && seen
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn decide_world_marks(
     mut marks: ResMut<WorldMarks>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,

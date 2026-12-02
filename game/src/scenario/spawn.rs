@@ -11,7 +11,7 @@ pub struct Namer {
 }
 
 impl Namer {
-    #[allow(clippy::new_without_default)] // time-seeded: a `Default` would hide the randomness
+    #[expect(clippy::new_without_default, reason = "time-seeded: a `Default` would hide the randomness")]
     pub fn new() -> Self {
         Namer { used: Default::default(), seed: crate::clock_seed() | 1 }
     }
@@ -251,7 +251,7 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
 }
 
 /// A skirmish map's battle: the fleets of its players at their start points, the victory rules, the map script, mines, animals and bases.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a step of the battle spawn system: takes the system's queries and resources")]
 fn spawn_skirmish(
     commands: &mut Commands,
     assets: &AssetServer,

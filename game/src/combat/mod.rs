@@ -517,7 +517,6 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
 /// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship'). No credit, as in the retail summary, for
 /// a hull the black hole swallowed, for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
-#[allow(clippy::too_many_arguments)]
 fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
@@ -540,7 +539,7 @@ fn deaths(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn breakup(
     mut commands: Commands,
     lib: Res<Library>,

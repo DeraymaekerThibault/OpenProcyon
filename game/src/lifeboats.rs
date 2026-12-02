@@ -122,7 +122,7 @@ fn lifeboats(
 }
 
 /// The boats a ship leaves, if its Create Lifeboats flag is set and its class has any: used by a destruction and by `OP Abandon Ship`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "spawns one boat: the world handles it needs plus the boat's own facts")]
 fn launch(
     commands: &mut Commands,
     assets: &AssetServer,
