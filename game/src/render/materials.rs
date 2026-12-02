@@ -13,11 +13,20 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Update, (fx_gain, shell_glow, no_effect_shadows, lit_smoke));
 }
 
-fn fx_gain(look: Res<Look>, mut materials: ResMut<Assets<EffectMaterial>>) {
-    let want = Color::linear_rgb(look.fx_gain, look.fx_gain, look.fx_gain);
-    let stale: Vec<_> = materials.iter().filter(|(_, m)| m.base.base_color != want).map(|(id, _)| id).collect();
-    for id in stale {
-        materials.get_mut(id).unwrap().base.base_color = want;
+/// Each additive effect material's colour is multiplied by the gain once, when it is made, so a tinted one (a race's retail
+/// wake) keeps its tint.
+fn fx_gain(look: Res<Look>, mut made: MessageReader<AssetEvent<EffectMaterial>>, mut materials: ResMut<Assets<EffectMaterial>>) {
+    if look.fx_gain == 1.0 {
+        made.clear();
+        return;
+    }
+    for event in made.read() {
+        if let AssetEvent::Added { id } = *event
+            && let Some(mut m) = materials.get_mut(id)
+        {
+            let c = m.base.base_color.to_linear();
+            m.base.base_color = Color::linear_rgba(c.red * look.fx_gain, c.green * look.fx_gain, c.blue * look.fx_gain, c.alpha);
+        }
     }
 }
 
@@ -74,5 +83,30 @@ fn lit_smoke(look: Res<Look>, groups: Query<(&ParticleGroup, &MeshMaterial3d<Sta
             m.perceptual_roughness = 1.0;
             m.reflectance = 0.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fx_gain_multiplies_each_new_effect_colour_once() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<EffectMaterial>()
+            .insert_resource(Look::parse(&serde_json::json!({"fx_gain": 2})))
+            .add_systems(Update, fx_gain);
+        let tinted = {
+            let mut mats = app.world_mut().resource_mut::<Assets<EffectMaterial>>();
+            let mut m = crate::fx::additive_material(Handle::default());
+            m.base.base_color = Color::linear_rgb(0.5, 0.25, 1.0);
+            mats.add(m)
+        };
+        for _ in 0..4 {
+            app.update();
+        }
+        let c = app.world().resource::<Assets<EffectMaterial>>().get(&tinted).unwrap().base.base_color.to_linear();
+        assert_eq!((c.red, c.green, c.blue, c.alpha), (1.0, 0.5, 2.0, 1.0), "the tint kept, the gain applied once");
     }
 }

@@ -35,7 +35,7 @@ fn absent_without_the_key_and_a_rule_needs_its_match() {
 #[test]
 fn defaults_and_clamping() {
     let n = parse(&json!({"rules": [{"match": "Nebula"}, {"match": "SolarStorm", "steps": 999, "density": -3, "inside": 5}]})).unwrap();
-    assert_eq!((n.rules[0].steps, n.rules[0].density, n.rules[0].matching.as_str()), (16.0, 1.0, "nebula"));
+    assert_eq!((n.rules[0].steps, n.rules[0].density, n.rules[0].matching.clone()), (16.0, 1.0, crate::render::kit::Names::parse(&json!("nebula"))));
     assert_eq!((n.rules[1].steps, n.rules[1].density, n.rules[1].inside), (MAX_STEPS, 0.0, 1.0));
 }
 

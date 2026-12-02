@@ -17,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::batch::QuadBatch;
 use super::bursts::SmokeMaterial;
+use super::kit::Names;
 use super::{Look, num, rgb};
 use crate::combat::Shell;
 use crate::fx::{EffectStarted, Fx};
@@ -28,7 +29,7 @@ pub const SHADER: &str = "shaders/tracer.wesl";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tracers {
     /// Per bullet type, first match wins; `default` for the rest.
-    pub bullets: Vec<(Vec<String>, Tracer)>,
+    pub bullets: Vec<(Names, Tracer)>,
     pub default: Tracer,
     /// White-hot colour of the head and the streak's middle.
     pub core: Vec3,
@@ -111,20 +112,11 @@ fn tracer(v: &Value, d: Tracer) -> Tracer {
     }
 }
 
-/// A rule's `match`: one name fragment or a list of them, lower-cased; none when absent or empty.
-fn bullet_names(v: &Value) -> Option<Vec<String>> {
-    let n: Vec<String> = match v.as_str() {
-        Some(s) => vec![s.to_lowercase()],
-        None => v.as_array()?.iter().filter_map(|x| Some(x.as_str()?.to_lowercase())).collect(),
-    };
-    (!n.is_empty()).then_some(n)
-}
-
 pub fn parse(v: &Value) -> Option<Tracers> {
     v.is_object().then(|| {
         let default = tracer(&v["default"], Tracer { color: TRACER_COLOR, width: TRACER_WIDTH, seconds: TRACER_SECONDS, head: TRACER_HEAD, stretch: TRACER_STRETCH, smoke: None });
         Tracers {
-            bullets: v["bullets"].as_array().into_iter().flatten().filter_map(|b| Some((bullet_names(&b["match"])?, tracer(b, default)))).collect(),
+            bullets: v["bullets"].as_array().into_iter().flatten().map(|b| (Names::parse(&b["match"]), tracer(b, default))).filter(|(m, _)| !m.is_empty()).collect(),
             default,
             core: rgb(&v["core"]).unwrap_or(TRACER_CORE),
             brightness: num(&v["brightness"], TRACER_BRIGHTNESS),
@@ -136,8 +128,7 @@ pub fn parse(v: &Value) -> Option<Tracers> {
 impl Tracers {
     /// The tracer of a bullet type, none when it draws no streak and no head.
     pub fn of(&self, bullet: &str) -> Option<Tracer> {
-        let b = bullet.to_lowercase();
-        let t = self.bullets.iter().find(|(m, _)| m.iter().any(|m| b.contains(m.as_str()))).map_or(self.default, |(_, t)| *t);
+        let t = super::kit::first(&self.bullets, bullet, |(m, _)| m).map_or(self.default, |i| self.bullets[i].1);
         (t.width > 0.0 || t.head > 0.0).then_some(t)
     }
 }

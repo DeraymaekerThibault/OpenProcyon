@@ -121,7 +121,8 @@ pub struct Flash {
 /// An explosion that warms the near gas on its side.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkyEvent {
-    pub effect: String,
+    /// Fragments of the effect's file name (`match`).
+    pub matching: super::kit::Names,
     pub color: Vec3,
     pub strength: f32,
     pub seconds: f32,
@@ -259,8 +260,9 @@ pub fn parse(v: &Value) -> Option<SkyDome> {
             .map(|a| {
                 a.iter()
                     .filter_map(|e| {
-                        Some(SkyEvent {
-                            effect: e["match"].as_str()?.to_string(),
+                        let matching = super::kit::Names::parse(&e["match"]);
+                        (!matching.is_empty()).then(|| SkyEvent {
+                            matching,
                             color: rgb(&e["color"]).unwrap_or(EVENT_COLOR).max(Vec3::ZERO),
                             strength: num(&e["strength"], EVENT_STRENGTH).max(0.0),
                             seconds: num(&e["seconds"], EVENT_SECONDS).max(0.05),
@@ -557,7 +559,7 @@ fn sky_events(
     let Some(sky) = &look.sky else { return };
     events.warm.step(time.delta_secs());
     let Some(lib) = lib else { return };
-    let table = table.get_or_insert_with(|| lib.names().filter_map(|(n, i)| Some((i, sky.events.iter().find(|e| n.contains(&e.effect))?.clone()))).collect());
+    let table = table.get_or_insert_with(|| lib.names().filter_map(|(n, i)| Some((i, sky.events.iter().find(|e| e.matching.matches(n))?.clone()))).collect());
     for m in started.read() {
         if let Some(e) = table.get(&m.effect) {
             events.warm.set(m.at, e.color * e.strength, e.seconds);

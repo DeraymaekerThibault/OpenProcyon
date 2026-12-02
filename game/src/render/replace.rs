@@ -15,8 +15,7 @@ use crate::fx::{EffectStarted, FxLib, HiddenFx};
 
 /// Whether an effect (by its file name) is drawn by the profile instead, given the profile.
 pub fn replaced(look: &Look, effect: &str) -> bool {
-    let lower = effect.to_lowercase();
-    look.hide_effects.iter().any(|h| lower.contains(h.as_str()))
+    look.hide_effects.matches(effect)
         || (look.black_holes.as_ref().is_some_and(|b| b.replace) && effect.starts_with("BlackHoleRibbons_"))
         || (effect == "Lightning" && look.bolts.is_some() && look.nebulae.as_ref().is_some_and(|n| n.replaces_storms()))
 }
@@ -71,7 +70,7 @@ mod tests {
     #[test]
     fn hide_effects_hides_any_effect_by_a_fragment_of_its_name() {
         let look = Look::parse(&json!({"hide_effects": ["explosion_", "MeteorStorm", ""]}));
-        assert_eq!(look.hide_effects, ["explosion_", "meteorstorm"], "lower case, empty fragments dropped");
+        assert_eq!(look.hide_effects, crate::render::kit::Names::parse(&json!(["explosion_", "meteorstorm"])), "empty fragments dropped");
         assert!(replaced(&look, "Explosion_Light") && replaced(&look, "MeteorStorm"), "not case-sensitive");
         assert!(!replaced(&look, "Lightning") && !replaced(&look, "BlackHoleRibbons_Large"), "nothing it does not name");
         let mut app = app(look);

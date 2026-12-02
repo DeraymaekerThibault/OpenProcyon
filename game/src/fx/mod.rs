@@ -162,6 +162,9 @@ struct P {
     vel: Vec3,
     age: f32,
     life: f32,
+    /// Not retail: a number in 0..1 fixed at birth (not drawn from the effect's random stream), which the particle's quads
+    /// carry so a render profile can vary each particle's look (`render/smoke.rs`). Drawing only.
+    seed: f32,
 }
 struct PrimState {
     started: bool,

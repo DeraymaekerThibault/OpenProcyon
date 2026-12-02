@@ -249,6 +249,14 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
     world.run_system_once(mark_unseen_ship_effects).unwrap();
     world.flush();
     assert!(world.get::<Unseen>(engine).is_some(), "in sight, but the re-test is once a second");
+    world.insert_resource(crate::rules::console::DevView { free_cam: true, ..default() });
+    world.run_system_once(mark_unseen_ship_effects).unwrap();
+    world.flush();
+    assert!(world.get::<Unseen>(engine).is_none() && world.get::<Visibility>(engine) == Some(&Visibility::Inherited), "the free camera draws every ship's effects");
+    world.remove_resource::<crate::rules::console::DevView>();
+    world.run_system_once(mark_unseen_ship_effects).unwrap();
+    world.flush();
+    assert!(world.get::<Unseen>(engine).is_some(), "back on the player's camera: hidden again");
     world.resource_mut::<Sensors>().advance_sightings(None, 1.1, 0.6);
     world.run_system_once(mark_unseen_ship_effects).unwrap();
     world.flush();

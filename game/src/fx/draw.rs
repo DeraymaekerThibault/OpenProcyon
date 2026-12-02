@@ -64,11 +64,21 @@ fn particle_axes(prim: &Prim, gt: &GlobalTransform, vel: Vec3, camera_axes: [Vec
 #[derive(Resource, Default)]
 pub(super) struct Groups(pub(super) HashMap<(usize, Blend), (Entity, Handle<Mesh>)>);
 
+/// The pooled batch of a texture and blend, with the particle's seed and age share (`tag`) on its next vertices. Blended
+/// (smoke, debris) batches carry them for a render profile (`render/smoke.rs`); classic draws without reading them.
+fn batch(batches: &mut HashMap<(usize, Blend), QuadBatch>, key: (usize, Blend), tag: [f32; 2]) -> &mut QuadBatch {
+    let b = batches.entry(key).or_insert_with(|| if key.1 == Blend::Alpha { QuadBatch::with_normals().with_tags() } else { QuadBatch::with_normals() });
+    b.tag(tag);
+    b
+}
+
 /// On every pooled particle mesh: whether it blends ONE/ONE (glows) or over the scene (smoke, debris). Classic draws all of
 /// them unlit; their quads carry normals facing the camera so a render profile (render/materials.rs) can shade smoke.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 pub struct ParticleGroup {
     pub additive: bool,
+    /// The particle texture all its quads draw with (`FxLib::texture_name`).
+    pub texture: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -109,11 +119,12 @@ pub(super) fn render_fx(
                 let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
                 let size = prim.size.at(age, 1.0) * f.size_scale;
                 let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
+                let tag = [p.seed, age / p.life];
                 if prim.to_prev {
                     // A band `size` wide from the previous particle to this one, facing the camera; the first particle draws nothing.
                     if let Some(from) = prev.replace(pos) {
                         let (width, along) = strand_axes(from, pos, view);
-                        batches.entry((ti, prim.blend)).or_insert_with(QuadBatch::with_normals).quad((from + pos) * 0.5, width * (0.5 * size), along, normal, unit, col);
+                        batch(&mut batches, (ti, prim.blend), tag).quad((from + pos) * 0.5, width * (0.5 * size), along, normal, unit, col);
                     }
                     continue;
                 }
@@ -133,19 +144,12 @@ pub(super) fn render_fx(
                     let fcol = col.map(|c| c * front);
                     let half = size;
                     // top-left corner first, as the texture is laid out
-                    batches.entry((t2, prim.blend)).or_insert_with(QuadBatch::with_normals).quad(pos, right * half, -up * half, normal, unit, fcol);
+                    batch(&mut batches, (t2, prim.blend), tag).quad(pos, right * half, -up * half, normal, unit, fcol);
                 }
                 let col = if streak { col.map(|c| c * side) } else { col };
                 // the rectangle's corners (x0, y0) top-left to (x1, y1) bottom-right, scaled by the size
                 let centre = pos + (ax * (x0 + x1) + ay * (y0 + y1)) * (0.5 * size);
-                batches.entry((ti, prim.blend)).or_insert_with(QuadBatch::with_normals).quad(
-                    centre,
-                    ax * ((x1 - x0) * 0.5 * size),
-                    ay * ((y1 - y0) * 0.5 * size),
-                    normal,
-                    unit,
-                    col,
-                );
+                batch(&mut batches, (ti, prim.blend), tag).quad(centre, ax * ((x1 - x0) * 0.5 * size), ay * ((y1 - y0) * 0.5 * size), normal, unit, col);
             }
         }
     }
@@ -164,7 +168,7 @@ pub(super) fn render_fx(
             // fails pipeline validation and Bevy quits (seen when a new effect texture first appeared, a ship's death).
             let mesh = meshes.add(crate::fx::placeholder_mesh());
             let shown = batch.upload(&mut meshes, &mesh);
-            let mut entity = commands.spawn((Mesh3d(mesh.clone()), Transform::default(), NoFrustumCulling, shown, ParticleGroup { additive: key.1 == Blend::Add }));
+            let mut entity = commands.spawn((Mesh3d(mesh.clone()), Transform::default(), NoFrustumCulling, shown, ParticleGroup { additive: key.1 == Blend::Add, texture: key.0 }));
             // Every ONE/ONE texture, flares included: several (flare, cannon-ball pseudo) have an all-zero alpha channel, which
             // Bevy's premultiplying AlphaMode::Add turned black, hiding dock lights, repair sparkles and the SOS beacon (PT-11).
             if key.1 == Blend::Add {
@@ -246,7 +250,7 @@ mod tests {
 
     #[test]
     fn particle_motion_and_fade_are_sampled_between_ticks() {
-        let p = P { pos: Vec3::X, vel: Vec3::X / TICK, age: 0.2, life: 1.0 };
+        let p = P { pos: Vec3::X, vel: Vec3::X / TICK, age: 0.2, life: 1.0, seed: 0.5 };
         let (pos, age) = particle_sample(&p, TICK / 2.0);
         assert!((pos.x - 1.5).abs() < 1e-6);
         assert!((age - (0.2 + TICK / 2.0)).abs() < 1e-6);

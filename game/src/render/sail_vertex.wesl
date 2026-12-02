@@ -7,14 +7,14 @@ import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, decompress_vertex},
     view_transformations::position_world_to_clip,
 };
-import openprocyon::render::sail_fold::fold;
+import openprocyon::render::sail_fold::{fold, SailFoldIn};
 
 @vertex
-fn vertex(vertex_in: Vertex, @builtin(vertex_index) index: u32) -> VertexOutput {
+fn vertex(vertex_in: Vertex, fold_in: SailFoldIn) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-    let shaped = fold(vertex.position, vertex.normal, index - mesh[vertex_in.instance_index].first_vertex_index);
+    let shaped = fold(vertex.position, vertex.normal, fold_in, mesh[vertex_in.instance_index].tag);
 
     out.world_normal = mesh_functions::mesh_normal_local_to_world(shaped.normal, vertex_in.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(shaped.position, 1.0));
