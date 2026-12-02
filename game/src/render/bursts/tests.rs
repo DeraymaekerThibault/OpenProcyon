@@ -175,3 +175,32 @@ fn quads_carry_kind_seed_and_age_and_motes_fill_the_box() {
     assert_eq!(m.pos.len(), 4 * 300);
     assert!(m.pos.iter().all(|p| (Vec3::from(*p) - Vec3::new(1000.0, 5.0, -300.0)).abs().max_element() <= 121.0), "around the camera");
 }
+
+#[test]
+fn an_emitter_throws_more_sparsely_as_its_rate_drops() {
+    use bevy::ecs::system::RunSystemOnce;
+    use serde_json::json;
+    let mut world = World::new();
+    world.init_resource::<Messages<EffectStarted>>();
+    world.init_resource::<Particles>();
+    world.insert_resource(Time::<()>::default());
+    world.insert_resource(FxLib::with_names(&["SmokeStack_Smoke"]));
+    world.insert_resource(Look::parse(&json!({"bursts": {"effects": [{"match": "SmokeStack_Smoke", "smoke": {"count": 1}, "every": 0.1}]}})));
+    let funnel = world
+        .run_system_once(|mut c: Commands, lib: Res<FxLib>| crate::fx::spawn(&mut c, &lib, "SmokeStack_Smoke", None, Transform::default(), Transform::default(), false).unwrap())
+        .unwrap();
+    world.run_system_once(start).unwrap();
+    let puffs_in_a_second = |world: &mut World, rate: f32| {
+        world.get_mut::<Fx>(funnel).unwrap().rate_scale = rate;
+        world.resource_mut::<Particles>().list.clear();
+        for _ in 0..100 {
+            world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.01));
+            world.run_system_once(emitters).unwrap();
+        }
+        world.resource::<Particles>().list.len()
+    };
+    let full = puffs_in_a_second(&mut world, 1.0);
+    let slow = puffs_in_a_second(&mut world, 0.25);
+    assert!((9..=11).contains(&full), "full rate puffs every 0.1 s: {full}");
+    assert!((3..=5).contains(&slow), "a quarter rate puffs a quarter as often: {slow}");
+}

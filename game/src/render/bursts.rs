@@ -455,7 +455,11 @@ fn start(
     }
 }
 
-/// Effects with `every` keep throwing while they emit.
+/// A weak emitter (a funnel at a crawl, a dying fire) throws at least this often relative to full rate. Engine choice, PROVISIONAL.
+const EVERY_SLOWEST: f32 = 0.2;
+
+/// Effects with `every` keep throwing while they emit, more sparsely as their emission rate drops (an exhaust's follows the
+/// ship's speed, a fire's its strength), as the retail particles thin.
 fn emitters(time: Res<Time>, look: Res<Look>, mut parts: ResMut<Particles>, mut fx: Query<(&mut Emitter, &Fx, &GlobalTransform), Without<crate::environment::Unseen>>) {
     let Some(b) = &look.bursts else { return };
     let now = time.elapsed_secs();
@@ -464,11 +468,12 @@ fn emitters(time: Res<Time>, look: Res<Look>, mut parts: ResMut<Particles>, mut 
             continue;
         }
         let rule = &b.rules[em.rule];
-        em.next = now + rule.every;
+        let strength = FlameSource::strength(f);
+        em.next = now + rule.every / strength.max(EVERY_SLOWEST);
         if !f.emitting {
             continue;
         }
-        throw_parts(&mut parts, rule, gt.translation(), Vec3::Y, now, FlameSource::strength(f).sqrt(), None);
+        throw_parts(&mut parts, rule, gt.translation(), Vec3::Y, now, strength.sqrt(), None);
     }
 }
 
