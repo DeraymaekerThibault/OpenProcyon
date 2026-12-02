@@ -161,6 +161,21 @@ fn detail_scales_spawn_rate_by_camera_distance() {
 }
 
 #[test]
+fn an_effect_off_screen_emits_at_its_low_detail_rate() {
+    use bevy::camera::CameraProjection;
+    // a camera at the origin looking along +x
+    let at = GlobalTransform::from(Transform::IDENTITY.looking_to(Vec3::X, Vec3::Z));
+    let clip = PerspectiveProjection { far: 2000.0, ..default() }.get_clip_from_view() * at.to_matrix().inverse();
+    let frustum = Frustum(bevy::shape::ViewFrustum::from_clip_from_world(&clip));
+    let view = Some((Vec3::ZERO, Some(&frustum)));
+    assert_eq!(effect_distance(view, Vec3::X * 30.0), 30.0, "in view: its camera distance");
+    assert_eq!(detail_factor(0.1, effect_distance(view, Vec3::X * -30.0)), 0.1, "behind the camera: D = 0");
+    assert_eq!(effect_distance(view, Vec3::X * -0.5), 0.5, "its unit sphere still reaches into the view");
+    assert_eq!(effect_distance(Some((Vec3::ZERO, None)), Vec3::X * -30.0), 30.0, "no frustum yet: by distance only");
+    assert_eq!(effect_distance(None, Vec3::X * -30.0), 0.0, "no camera: full detail");
+}
+
+#[test]
 fn scene_budget_only_bites_above_the_budget() {
     assert_eq!(scene_budget_factor(0), 1.0);
     assert_eq!(scene_budget_factor(15_000), 1.0);

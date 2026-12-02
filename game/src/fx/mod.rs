@@ -211,7 +211,11 @@ pub fn plugin(app: &mut App) {
         .init_resource::<FxTextures>()
         .init_resource::<Groups>()
         .add_systems(Startup, load_textures)
-        .add_systems(PostUpdate, (update_fx, render_mesh_fx, render_fx).chain().after(bevy::transform::TransformSystems::Propagate));
+        .add_systems(
+            PostUpdate,
+            // after the camera's frustum is updated: the emission reads this frame's view (sim.rs `effect_distance`)
+            (update_fx, render_mesh_fx, render_fx).chain().after(bevy::transform::TransformSystems::Propagate).after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+        );
 }
 
 fn load_textures(lib: Res<FxLib>, assets: Res<AssetServer>, mut tex: ResMut<FxTextures>) {
