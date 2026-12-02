@@ -27,10 +27,16 @@ macro_rules! scripts {
             }
         }
 
-        impl std::ops::Deref for Script {
-            type Target = str;
-            fn deref(&self) -> &str {
+        impl Script {
+            /// The `--script` name (logs and messages only: code compares the variant, never this text).
+            pub fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
+            }
+        }
+
+        impl std::fmt::Display for Script {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.name())
             }
         }
 
@@ -38,7 +44,7 @@ macro_rules! scripts {
         #[test]
         fn script_names_round_trip() {
             $(assert_eq!(Script::parse($name).unwrap(), Script::$variant);
-              assert_eq!(&*Script::$variant, $name);)+
+              assert_eq!(Script::$variant.name(), $name);)+
             assert!(Script::parse("dock-clik").is_err());
             assert!(Script::parse("lifeboat-typo").is_err());
             assert!(Script::parse("").is_err());
@@ -61,6 +67,13 @@ scripts! {
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
+}
+
+impl Script {
+    /// One of the `lifeboat-*` smokes (`lifeboats::smoke`).
+    pub fn is_lifeboat(self) -> bool {
+        matches!(self, Self::LifeboatM1 | Self::LifeboatM1Fallback | Self::LifeboatM2 | Self::LifeboatM2Ladyj | Self::LifeboatM4 | Self::LifeboatM9 | Self::LifeboatKill)
+    }
 }
 
 pub fn plugin(app: &mut App) {
@@ -214,7 +227,7 @@ pub struct ShotHooks {
 
 /// PROCYON_END_SHOT=<png> saves a screenshot 3 s after the mission ends and quits; PROCYON_NIS_SHOT=<png> saves one 4 s into the
 /// third script NIS (rule time > 400 s) and quits shortly after.
-pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mission>, mut hooks: Local<ShotHooks>) {
+pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mission>, mut hooks: Local<ShotHooks>, mut exit: MessageWriter<AppExit>) {
     static ENV: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> = std::sync::OnceLock::new();
     let (end_path, nis_path) = ENV.get_or_init(|| (std::env::var_os("PROCYON_END_SHOT"), std::env::var_os("PROCYON_NIS_SHOT")));
     let dt = time.delta_secs();
@@ -228,7 +241,7 @@ pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mi
             hooks.end_shot = true;
             shoot(&mut commands, path);
         } else if hooks.end_age > 8.0 {
-            std::process::exit(0);
+            exit.write(crate::exit::app_exit(0));
         }
     }
     if let Some(path) = nis_path {
@@ -243,7 +256,7 @@ pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mi
         } else if hooks.nis_shot {
             hooks.nis_age += dt;
             if hooks.nis_age > 12.0 {
-                std::process::exit(0);
+                exit.write(crate::exit::app_exit(0));
             }
         }
     }
@@ -267,7 +280,12 @@ pub fn autoplay_end(
     mut nis: Local<f32>,
     mut since_end: Local<f32>,
     mut still: Local<(Vec3, f32)>,
+    mut reported: Local<bool>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    if *reported {
+        return;
+    }
     static LIMIT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     let Some(limit) = *LIMIT.get_or_init(|| std::env::var("PROCYON_AUTOPLAY").ok().and_then(|v| v.parse().ok())) else { return };
     let sc = &mission.script;
@@ -295,7 +313,8 @@ pub fn autoplay_end(
     info!("autoplay state point={point:?} tasks={:?}", sc.tasks_text());
     info!("autoplay end outcome={outcome:?} time={:.0} never_fired={:?}", sc.time, sc.never_fired());
     crate::rules::write_report(&mission.id, sc, None);
-    std::process::exit(0);
+    *reported = true;
+    exit.write(crate::exit::app_exit(0));
 }
 
 /// `--script stormflash`: a bolt of lightning (the effect and the `StormFlash` message) over the first cloud or storm every
@@ -307,7 +326,7 @@ fn stormflash(
     clouds: Query<&GlobalTransform, With<crate::nebula::Cloud>>,
     mut flashes: MessageWriter<crate::nebula::StormFlash>,
 ) {
-    if cfg.script.as_deref() != Some("stormflash") || cfg.frame % 40 != 5 {
+    if cfg.script != Some(Script::StormFlash) || cfg.frame % 40 != 5 {
         return;
     }
     let (Some(fxl), Some(at)) = (fxl, clouds.iter().next().map(|c| c.translation())) else { return };
@@ -319,7 +338,7 @@ fn stormflash(
 /// `--script waiting-screen`: a single-player battle shows Waiting For Players with example rows (one machine still loading), for
 /// a screenshot of the view; a real wait lasts only while the slowest machine loads.
 fn waiting_screen(cfg: Res<Config>, mut commands: Commands, shown: Option<Res<crate::commands::net::WaitingForPlayers>>) {
-    if cfg.script.as_deref() == Some("waiting-screen") && shown.is_none() {
+    if cfg.script == Some(Script::WaitingScreen) && shown.is_none() {
         let rows = [("Ann", true), ("Bob", false), ("Cyd", true)].map(|(n, l)| (n.to_string(), l)).to_vec();
         commands.insert_resource(crate::commands::net::WaitingForPlayers(rows));
     }
@@ -383,7 +402,7 @@ table crew differs"
 /// `--script allstop`: the player's ship is held at All Stop from frame `--shot-frame / 2` on (open sails before, then the crew
 /// furls them), to look at how a render profile folds the sails.
 fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship::PlayerShip>>) {
-    if cfg.script.as_deref() != Some("allstop") || cfg.frame < cfg.shot_frame / 2 {
+    if cfg.script != Some(Script::AllStop) || cfg.frame < cfg.shot_frame / 2 {
         return;
     }
     for mut ship in &mut ships {

@@ -802,13 +802,14 @@ fn esc_menu(
     }
     // In a match the menu opens over a battle that plays on (#369 phase 3 F).
     let pausable = crate::gametime::pausable(players.as_deref());
-    let scripted = (cfg.frame == 60).then(|| match cfg.script.as_deref() {
-        Some("ingame") => Some(Page::Menu),
-        Some("ingame-load" | "ingame-do-load") => Some(Page::Load),
-        Some("ingame-quit") => Some(Page::Menu),
-        Some("ingame-save") => Some(Page::Save),
-        Some("ingame-options") => Some(Page::Options),
-        Some("ingame-controls") => Some(Page::Controls),
+    use crate::smoke::Script as S;
+    let scripted = (cfg.frame == 60).then(|| match cfg.script {
+        Some(S::Ingame) => Some(Page::Menu),
+        Some(S::IngameLoad | S::IngameDoLoad) => Some(Page::Load),
+        Some(S::IngameQuit) => Some(Page::Menu),
+        Some(S::IngameSave) => Some(Page::Save),
+        Some(S::IngameOptions) => Some(Page::Options),
+        Some(S::IngameControls) => Some(Page::Controls),
         _ => None,
     });
     if let Some(Some(page)) = scripted {

@@ -581,7 +581,7 @@ fn talking_head(
     mut head: ResMut<HeadState>,
 ) {
     let line = talk.0.clone().filter(|_| script.is_mission());
-    let talk_smoke = (cfg.script.as_deref() == Some("talk")).then(|| "TalkingHead_Character_1stMate".to_string());
+    let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();
     if speaker.is_some() {

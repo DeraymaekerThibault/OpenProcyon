@@ -236,7 +236,7 @@ fn dev_board(
     me: Query<(Entity, &Transform), With<PlayerShip>>,
     foes: Query<(Entity, &Transform, &Ship)>,
 ) {
-    if cfg.script.as_deref() != Some("board") || cfg.frame < 5 {
+    if cfg.script != Some(crate::smoke::Script::Board) || cfg.frame < 5 {
         return;
     }
     let Ok((e, me)) = me.single() else { return };

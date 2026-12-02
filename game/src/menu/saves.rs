@@ -40,7 +40,7 @@ pub(super) fn save_actions(
 ) {
     let mut acts: Vec<Action> = q.iter().filter(|(i, _)| crate::pointer::down(i)).map(|(_, a)| a.clone()).collect();
     // Dev hook: `--script ingame-do-load` loads the mission 5 start save from the Load page at frame 120.
-    if cfg.script.as_deref() == Some("ingame-do-load") && cfg.frame == 120 {
+    if cfg.script == Some(crate::smoke::Script::IngameDoLoad) && cfg.frame == 120 {
         ui.selected = ui.list.iter().position(|s| s.0.mission == "mission05");
         acts.push(Action::DoLoad);
     }
@@ -49,9 +49,9 @@ pub(super) fn save_actions(
         acts.push(Action::QuitToMenu);
     }
     // Dev hook: `--script quick` quick-saves at frame 60 and quick-loads at frame 120.
-    acts.extend(match (cfg.script.as_deref(), cfg.frame) {
-        (Some("quick"), 60) => Some(Action::QuickSave),
-        (Some("quick"), 120) => Some(Action::QuickLoad),
+    acts.extend(match (cfg.script, cfg.frame) {
+        (Some(crate::smoke::Script::Quick), 60) => Some(Action::QuickSave),
+        (Some(crate::smoke::Script::Quick), 120) => Some(Action::QuickLoad),
         _ => None,
     });
     // Retail default bindings (UserProfiles/default.pft, DirectInput scancodes 0x3d / 0x3e): F3 Quick Save, F4 Quick Load.

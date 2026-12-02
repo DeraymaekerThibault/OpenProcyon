@@ -253,7 +253,7 @@ pub fn refresh_sensors(
 /// --script sight: exercise the shared contacts against real HUD widgets in either presentation.
 fn sensor_smoke(world: &mut World) {
     let cfg = world.resource::<crate::Config>();
-    if cfg.script.as_deref() != Some("sight") || ![30, 45, 65, 85, 105, 125].contains(&cfg.frame) {
+    if cfg.script != Some(crate::smoke::Script::Sight) || ![30, 45, 65, 85, 105, 125].contains(&cfg.frame) {
         return;
     }
     let frame = cfg.frame;

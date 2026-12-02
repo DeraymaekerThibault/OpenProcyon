@@ -341,7 +341,7 @@ pub fn restart(
         return;
     }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
-    let scripted = cfg.script.as_deref() == Some("restart") && cfg.frame == 400 && loading.is_none();
+    let scripted = cfg.script == Some(crate::smoke::Script::Restart) && cfg.frame == 400 && loading.is_none();
     // N after a won mission continues the campaign.
     let next = mission.filter(|m| keys.just_pressed(KeyCode::KeyN) && m.script.ended.as_ref().is_some_and(|e| e.1)).and_then(|m| campaign::next(&m.id));
     let asked = request.as_mut().is_some_and(|r| std::mem::take(&mut r.0));

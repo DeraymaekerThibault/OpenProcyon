@@ -294,7 +294,7 @@ fn spawn_skirmish(
     } else {
         cfg.groups.clone()
     };
-    if cfg.script.as_deref() == Some("fleet")
+    if cfg.script == Some(crate::smoke::Script::Fleet)
         && let Some(player) = (0..players.len()).find(|i| !groups.iter().any(|g| g.player == *i))
     {
         groups.push(Group { player, side: Side::Player, team: -1, ships: vec![(ship::DEFAULT_SHIP.into(), None, Some("Allied captain".into()))], ..default() });
@@ -558,7 +558,7 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         }
     }
     for (i, name) in cfg.enemies.iter().enumerate() {
-        let test = matches!(cfg.script.as_deref(), Some("fxtest") | Some("target"));
+        let test = matches!(cfg.script, Some(crate::smoke::Script::FxTest | crate::smoke::Script::Target));
         let a = if test { 0.0 } else { 0.9 + i as f32 * 0.9 };
         let d = if test { 70.0 } else { 130.0 + 25.0 * i as f32 };
         let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
