@@ -1,6 +1,6 @@
 //! Not retail: crew places given in JSON instead of in a model. A ship's `crew_nodes` key (`ship.json`) and `data/crew_nodes.json`
 //! (map scenery by type) list the same empty nodes `Crew_Walk_<lane>_<k>`, `Crew_Gun_*`, `Crew_Post_*`, `Crew_Work_*`,
-//! `Crew_Climb_<shroud>_a`/`_b` and `Crew_Count_<n>` that a model may carry, so a mod can man a retail hull or a town without
+//! `Crew_Climb_<shroud>_a`/`_b`, `Crew_Count_<n>` and `Crew_Race_<race>` that a model may carry, so a mod can man a retail hull or a town without
 //! shipping a GLB. They are turned into the node representation the deck crews already read (`render/deckhands.rs` collects the
 //! model's nodes as `(name, Transform)`) and combined with the model's: a new name is added, the name of a model node replaces it.
 //! Presentation only: nothing here reaches the simulation, and a profile with no `deckhands` block never draws them.
@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 /// The kinds `Crew_<Kind>_...` the deck crews understand (`render/deckhands.rs`).
-pub const CREW_KINDS: [&str; 6] = ["Walk", "Gun", "Post", "Work", "Climb", "Count"];
+pub const CREW_KINDS: [&str; 7] = ["Walk", "Gun", "Post", "Work", "Climb", "Count", "Race"];
 
 /// The kind of a crew node name (`Crew_Walk_P_0` is `Walk`), one of [`CREW_KINDS`]; `None` for any other name.
 pub fn crew_kind(name: &str) -> Option<&'static str> {
@@ -23,7 +23,7 @@ pub fn crew_kind(name: &str) -> Option<&'static str> {
 /// One entry of a `crew_nodes` list.
 #[derive(Deserialize, JsonSchema)]
 pub(super) struct CrewNodeDoc {
-    /// The node's name: `Crew_Walk_<lane>_<k>`, `Crew_Gun_*`, `Crew_Post_*`, `Crew_Work_*`, `Crew_Climb_<shroud>_a` / `_b` or `Crew_Count_<n>`.
+    /// The node's name: `Crew_Walk_<lane>_<k>`, `Crew_Gun_*`, `Crew_Post_*`, `Crew_Work_*`, `Crew_Climb_<shroud>_a` / `_b`, `Crew_Count_<n>` or `Crew_Race_<race>`.
     pub(in crate::data) name: String,
     /// Ship frame, game axes (x starboard, y forward, z up): the convention of a gun's `pos`.
     pub(in crate::data) pos: [f64; 3],
@@ -41,7 +41,7 @@ pub(super) fn nodes(docs: &[CrewNodeDoc], context: &str) -> Result<Vec<CrewNode>
         .map(|(i, d)| {
             if crew_kind(&d.name).is_none() {
                 return Err(format!(
-                    "{context}[{i}].name: {:?} is not a crew node name (Crew_Walk_<lane>_<k>, Crew_Gun_*, Crew_Post_*, Crew_Work_*, Crew_Climb_<shroud>_a/_b, Crew_Count_<n>)",
+                    "{context}[{i}].name: {:?} is not a crew node name (Crew_Walk_<lane>_<k>, Crew_Gun_*, Crew_Post_*, Crew_Work_*, Crew_Climb_<shroud>_a/_b, Crew_Count_<n>, Crew_Race_<race>)",
                     d.name
                 ));
             }

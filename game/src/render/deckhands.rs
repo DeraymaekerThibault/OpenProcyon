@@ -14,12 +14,13 @@
 //! - Where they go comes from the ship's model: empty nodes named `Crew_<Kind>_...` (`Walk` lanes, `Gun` places by a deck mount,
 //!   `Post`s, `Climb` pairs `_a` at the foot of a shroud and `_b` up it). A ship without them gets no crew. How many wander grows
 //!   with the deck (`headcount`, from the collision box's length times beam: 1-2 on a fishing boat, 40 on a Man-o'-War, 60 on a first rate)
-//!   unless a `Crew_Count_<n>` node sets the total. The same nodes may come from JSON (a ship's `crew_nodes`, scenery's
+//!   unless a `Crew_Count_<n>` node sets the total; a `Crew_Race_<race>` node dresses scenery's crew in that race's outfits. The same nodes may come from JSON (a ship's `crew_nodes`, scenery's
 //!   `data/crew_nodes.json`; `data/crew_nodes.rs`): `gather` combines them with the model's, a node of the same name replacing it.
 //! - Figures are children of the ship, so they ride its motion; they cast no shadows and vanish beyond `range`. A crew beyond `range` plus the
 //!   fade is not stepped at all (the clips run on the GPU clock anyway); its figures carry on from where they stood when it comes back.
 //! - Map scenery (a town, a pier) gets townsfolk the same way: `Crew_Walk` lanes, `Post`s, and `Work` places where a docker works on the spot
-//!   and now and then carries a load to the nearest other work place. They wear the `Civilian` outfits, one wanders per three walk points (at
+//!   and now and then carries a load to the nearest other work place. They wear the `Civilian` outfits (another race's with a
+//!   `Crew_Race_<race>` node: a pirate port's townsfolk), one wanders per three walk points (at
 //!   most `per_scenery`), and they cheer a victory; nothing else reaches them (no hull, guns or sails).
 //! - Behaviour (all presentation, own random numbers): a walking figure keeps to the right of its lane by its own offset and stops a little
 //!   short of its walk point at a random spot; a wanderer that stops near another idle figure turns to it and talks for a while; a fallen
@@ -494,6 +495,9 @@ struct Places {
     /// Walk points and the points each joins.
     walk: Vec<Vec3>,
     links: Vec<Vec<usize>>,
+    /// Per walk point, the lanes it is joined to by number: a wanderer keeps to those it can reach (a town's quays across the water from
+    /// each other are apart; with no lane between them it walked over the water).
+    reach: Vec<usize>,
     guns: Vec<Transform>,
     posts: Vec<(String, Transform)>,
     /// Places where a figure works on the spot (scenery: dockers at the cargo).
@@ -502,6 +506,9 @@ struct Places {
     climbs: Vec<(Vec3, Vec3, Quat)>,
     /// `Crew_Count_<n>`: the figures the model asks for (all roles), instead of the count from the deck.
     count: Option<usize>,
+    /// `Crew_Race_<race>`: whose outfits scenery's townsfolk wear (`Pirate` in a pirate port) instead of `Civilian`. A ship's crew
+    /// always wears its own class's race.
+    race: Option<String>,
 }
 
 impl Places {
@@ -522,6 +529,7 @@ impl Places {
                 "Post" => p.posts.push((id.to_string(), *t)),
                 "Work" => p.work.push(*t),
                 "Count" => p.count = id.split('_').next().and_then(|n| n.parse().ok()),
+                "Race" => p.race = id.split('_').next().filter(|r| !r.is_empty()).map(String::from),
                 "Climb" => {
                     let (stem, end) = id.rsplit_once('_').unwrap_or((id, "a"));
                     climbs.entry(stem.into()).or_default()[usize::from(end == "b")] = Some(*t);
@@ -549,10 +557,33 @@ impl Places {
                 }
             }
         }
+        p.reach = vec![usize::MAX; p.walk.len()];
+        for start in 0..p.walk.len() {
+            if p.reach[start] != usize::MAX {
+                continue;
+            }
+            p.reach[start] = start;
+            let mut todo = vec![start];
+            while let Some(n) = todo.pop() {
+                for &m in &p.links[n] {
+                    if p.reach[m] == usize::MAX {
+                        p.reach[m] = start;
+                        todo.push(m);
+                    }
+                }
+            }
+        }
         let mut stems: Vec<_> = climbs.into_iter().collect();
         stems.sort_by(|a, b| a.0.cmp(&b.0));
         p.climbs = stems.into_iter().filter_map(|(_, [a, b])| Some((a?.translation, b?.translation, a?.rotation))).collect();
         p
+    }
+
+    /// A random walk point a figure at `at` can reach along the lanes.
+    fn reachable(&self, at: Vec3, rng: &mut u64) -> Option<Vec3> {
+        let here = self.reach[self.nearest(at)?];
+        let pool: Vec<usize> = (0..self.walk.len()).filter(|&j| self.reach[j] == here).collect();
+        Some(self.walk[pool[(rand(rng) * pool.len() as f32) as usize % pool.len()]])
     }
 
     fn nearest(&self, at: Vec3) -> Option<usize> {
@@ -809,7 +840,7 @@ fn place_sphere(places: &Places) -> (Vec3, f32) {
 
 /// Mans a ship whose crew places arrived: gun places, posts and work places first, then wanderers up to the headcount (the model's
 /// `Crew_Count_<n>`, else `headcount` of the ship's deck); each figure picks an outfit of its race. Scenery (no `Ship`) is Civilian
-/// and gets one wanderer per three walk points unless it gives a `Crew_Count`.
+/// unless it gives a `Crew_Race_<race>`, and gets one wanderer per three walk points unless it gives a `Crew_Count`.
 fn staff(
     mut commands: Commands,
     kit: Option<Res<Kit>>,
@@ -821,7 +852,7 @@ fn staff(
     let Some(kit) = kit else { return };
     for (e, ship, health, nodes, guns) in &ships {
         let places = Places::from_nodes(&nodes.nodes);
-        let race = ship.map_or("Civilian", |s| lib.classes[s.class].race.as_str());
+        let race = ship.map_or_else(|| places.race.as_deref().unwrap_or("Civilian"), |s| lib.classes[s.class].race.as_str());
         let wear: Vec<(u32, bool)> = kit.outfits.iter().enumerate().filter(|(_, o)| o.race.eq_ignore_ascii_case(race)).map(|(i, o)| (i as u32, o.officer)).collect();
         let mut rng = 0x9e37_79b9_7f4a_7c15 ^ (e.to_bits().wrapping_mul(0x2545_f491_4f6c_dd1d));
         let mounts: Vec<Vec3> = guns.map_or(vec![], |g| g.reloads().map(|(root, _)| mounts.get(root).map_or(Vec3::splat(1e9), |t| t.translation)).collect());
@@ -1150,9 +1181,10 @@ fn drive(
                         if h.chat > 0.0 {
                             h.chat -= dt;
                             clip = TALK;
-                        } else if h.wait <= 0.0 && !places.walk.is_empty() {
-                            let i = (rand(rng) * places.walk.len() as f32) as usize % places.walk.len();
-                            h.go(places, places.walk[i], Some(&mut *rng));
+                        } else if h.wait <= 0.0
+                            && let Some(to) = places.reachable(h.pos, rng)
+                        {
+                            h.go(places, to, Some(&mut *rng));
                             h.wait = 2.0 + rand(rng) * 8.0;
                         }
                     }
@@ -1310,6 +1342,19 @@ mod tests {
         assert!(p.links[1].contains(&2) && p.links[0].contains(&1), "one lane across both sources");
     }
 
+    #[test]
+    fn a_wanderer_keeps_to_the_lanes_it_can_reach() {
+        // two quays with water between them: no lane joins them
+        let p = Places::from_nodes(&[node("Crew_Walk_A_0", 0.0, 0.0), node("Crew_Walk_A_1", 2.0, 0.0), node("Crew_Walk_B_0", 50.0, 0.0), node("Crew_Walk_B_1", 52.0, 0.0)]);
+        assert_eq!(p.reach[0], p.reach[1]);
+        assert_ne!(p.reach[0], p.reach[2]);
+        let mut rng = 7;
+        for _ in 0..50 {
+            assert!(p.reachable(Vec3::new(1.0, 0.0, 0.0), &mut rng).unwrap().x < 10.0, "never across the water");
+            assert!(p.reachable(Vec3::new(51.0, 0.0, 0.0), &mut rng).unwrap().x > 40.0);
+        }
+    }
+
     /// A minimal v2 header: the eight required clips (and `extra`), one rig of 11 bones, one figure with two levels of detail.
     fn header(extra: &[&str]) -> Value {
         let names: Vec<&str> = CLIPS[..REQUIRED].iter().copied().chain(extra.iter().copied()).collect();
@@ -1353,6 +1398,9 @@ mod tests {
         assert_eq!(n, [1, 1, 2, 5, 7, 19, 40, 676]);
         assert_eq!(Places::from_nodes(&[node("Crew_Count_3", 0.0, 0.0)]).count, Some(3));
         assert_eq!(Places::from_nodes(&[node("Crew_Count_12_x", 0.0, 0.0)]).count, Some(12));
+        assert_eq!(Places::from_nodes(&[node("Crew_Race_Pirate", 0.0, 0.0)]).race.as_deref(), Some("Pirate"));
+        assert_eq!(Places::from_nodes(&[node("Crew_Race_Pirate_1", 0.0, 0.0)]).race.as_deref(), Some("Pirate"));
+        assert_eq!(Places::from_nodes(&[node("Crew_Race_", 0.0, 0.0)]).race, None);
         assert_eq!(Places::from_nodes(&[node("Crew_Walk_P_0", 0.0, 0.0)]).count, None);
     }
 
