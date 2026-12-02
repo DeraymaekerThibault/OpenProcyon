@@ -13,13 +13,14 @@ use crate::{Health, Scenario, Ship, assets_dir, fx};
 use crate::TICK_SECS as TICK;
 const SEG_LIFE: i32 = 300; // trail segment lifetime in ticks
 const SEG_EVERY: i32 = 15; // ticks between trail segments
-/// Full-depth pull of a Magnitude 9000 hole = CLASS_GAIN x hull length / Mass (units/s²). Fits the Small hole's measured Cutter
-/// 4.50, Frigate 1.21-1.26 and Man-O-War 0.99-1.04 within ~4 %. PROVISIONAL: a candidate law from three classes.
-pub const CLASS_GAIN: f32 = 1330.0;
-/// Hull mass the pull law sees at least: the lightest measured class (the Cutter). A retail mission 11 save shows the pinned SS
-/// Harvester (`_Feather` galleon, Mass 2000) with no stored pull speed 26 s in, so its full-depth pull is under 9.35, not the law's 13.6;
-/// the law is not carried below its fitted range. PROVISIONAL: an upper bound only (a smaller hull term would fit too).
-pub const MIN_PULL_MASS: f32 = 4000.0;
+/// Hull term of the gravity pull: full-depth pull = Magnitude x min(HULL_GAIN x bow / Mass, MAX_HULL_FACTOR) units/s², bow being
+/// the collision box's MaxExtents.y (read from the original, #643). Reproduces the Small hole's measured Cutter 4.50 (capped),
+/// Frigate 1.21-1.26 and Man-O-War 0.99-1.04 with no fitted number. PROVISIONAL: that the length term is MaxExtents.y is an
+/// inference from those three classes.
+pub const HULL_GAIN: f32 = 0.31546;
+/// No hull is pulled harder than this x Magnitude (4.5, 7.5 and 12.5 units/s² on the three holes): the cap binds for light hulls
+/// (the Cutter, the `_Feather` hulls of missions 4 and 11).
+pub const MAX_HULL_FACTOR: f32 = 0.0005;
 /// The pull is turned this far off the line to the centre (clockwise seen from above): sideways / inward = 0.27, the same in
 /// every measured creep and fall, whatever the ship's heading.
 const DRIFT_SWIRL: f32 = 0.27;
@@ -69,20 +70,25 @@ impl Pull {
         self.radius / 4.0
     }
 
-    /// Full-depth pull (units/s²) on a hull of `length` (collision box, bow to stern) and `mass`. PROVISIONAL: the class law
-    /// (`CLASS_GAIN`) and the linear Magnitude scaling (only the Small hole was measured).
-    pub fn strength(&self, length: f32, mass: f32) -> f32 {
-        CLASS_GAIN * length / mass.max(MIN_PULL_MASS) * self.magnitude / 9000.0
+    /// Full-depth pull (units/s²) on a hull reaching `bow` forward of its origin (MaxExtents.y) with `mass`.
+    pub fn strength(&self, bow: f32, mass: f32) -> f32 {
+        self.magnitude * hull_factor(bow, mass)
     }
 
     /// Pull (units/s²) at `distance`: zero outside the radius and inside the core; in between it rises linearly with the depth
     /// inside the edge over one core width (measured ramp 36 units on the Small hole), then stays at `strength`.
-    pub fn accel(&self, distance: f32, length: f32, mass: f32) -> f32 {
+    pub fn accel(&self, distance: f32, bow: f32, mass: f32) -> f32 {
         if distance > self.radius || distance <= self.core() {
             return 0.0;
         }
-        self.strength(length, mass) * ((self.radius - distance) / self.core()).min(1.0)
+        self.strength(bow, mass) * ((self.radius - distance) / self.core()).min(1.0)
     }
+}
+
+/// Acceleration per unit of gravity force (a hole's or a gravity charge's Magnitude) on a hull reaching `bow` forward of its origin
+/// (MaxExtents.y) with `mass`: min(HULL_GAIN x bow / Mass, MAX_HULL_FACTOR).
+pub fn hull_factor(bow: f32, mass: f32) -> f32 {
+    (HULL_GAIN * bow / mass).min(MAX_HULL_FACTOR)
 }
 
 /// Numbers of the effect's Vortex primitive plus the Wake_Hole trail it attaches to every point.
@@ -246,8 +252,8 @@ pub fn spawn(commands: &mut Commands, lib: &fx::FxLib, terrain: &str, pos: Vec3)
 /// v' = a - k v with the hull's own rate k = MaxThrust / (MaxSpeed x Mass). In the core the pull stops and the ship is destroyed
 /// after `KILL_DELAY`.
 /// Docked and destroyed ships are left alone, and so are ships the rules pinned in place ('Set Group/Unit Movable' FALSE): the ships
-/// stranded in mission 4's Vanov hole and mission 11's SS Harvester wait there to be towed out (their light hulls feel the pull of
-/// `MIN_PULL_MASS`). The rules unpin them once the player comes for them.
+/// stranded in mission 4's Vanov hole and mission 11's SS Harvester wait there to be towed out (their light hulls feel the capped
+/// pull, `MAX_HULL_FACTOR`). The rules unpin them once the player comes for them.
 pub fn pull(
     mut commands: Commands,
     time: Res<Time>,
@@ -267,7 +273,7 @@ pub fn pull(
             let distance = horizontal(hole.translation, tf.translation).length();
             in_radius |= distance <= pull.radius;
             in_core |= distance <= pull.core();
-            accel += pull_dir(hole.translation, tf.translation) * pull.accel(distance, class.length, class.phys.mass);
+            accel += pull_dir(hole.translation, tf.translation) * pull.accel(distance, class.bow, class.phys.mass);
         }
         // A gravity charge's well goes through the same force helper (decoded), straight at its centre, with no core.
         for (well, w) in &wells {
@@ -279,7 +285,7 @@ pub fn pull(
             {
                 c.stop();
             }
-            accel += to_centre.normalize_or_zero() * CLASS_GAIN * class.length / class.phys.mass.max(MIN_PULL_MASS) * w.force(to_centre.length()) / 9000.0;
+            accel += to_centre.normalize_or_zero() * hull_factor(class.bow, class.phys.mass) * w.force(to_centre.length());
         }
         let Some(mut caught) = caught else {
             if in_radius {

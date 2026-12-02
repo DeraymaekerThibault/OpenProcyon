@@ -138,6 +138,7 @@ pub(crate) fn synthetic_class() -> data::Class {
         display_name: None,
         icon: None,
         length: 2.0,
+        bow: 1.0,
         collision_bounds: [Vec3::splat(-1.0), Vec3::splat(1.0)],
         mass_centre: Vec3::ZERO,
         lifeboats: 0,
