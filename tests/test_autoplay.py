@@ -41,4 +41,6 @@ class AssetsEnv(unittest.TestCase):
         self.assertEqual(a["PROCYON_OVERLAY"], str(Path("/tmp/run-a") / "overlay"))
         self.assertNotEqual(a["PROCYON_OVERLAY"], b["PROCYON_OVERLAY"])
         with mock.patch.dict(os.environ, {"PROCYON_OVERLAY": "/x/mine"}):
-            self.assertEqual(rungame.assets_env("/tmp/run-a")["PROCYON_OVERLAY"], "/x/mine")
+            self.assertEqual(
+                rungame.assets_env("/tmp/run-a")["PROCYON_OVERLAY"], "/x/mine"
+            )
