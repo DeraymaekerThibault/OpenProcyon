@@ -756,3 +756,58 @@ fired at frame 40, built into both binaries) the frames 45 to 160 match pixel fo
 growing from the bottom and the "AUTO FIRE ON" line. A mod extending `layout` that moves `weapons` and removes `weapons.outline`
 draws both edits. **Not seen:** the hover tints, the armed (lob bank) tint and the volley pulse; nothing scripted hovers or arms a
 bank, and the patch's volleys did not wait long enough to catch. They are covered by unit tests of the style order only.
+
+### Slice 3 as built: the talking head
+
+The talking head is the second retail part in `retail.json` (ids `head`, `head.portrait`, `head.iris`, `head.housing`, `head.light`,
+`head.voice`, `head.voice_off`, `head.toggle_arm`, `head.toggle_arm.art`, `head.toggle`); `talking_head`, `head_art`, `Head`,
+`HeadFrames`, `VOICE_FPS` and `iris_frame` are gone from `classic/panels.rs`, and `"classic": true` no longer draws the head or the
+ship-bar toggle. Who talks, when the iris opens and the toggle's click stay in the shared `panels::talking_head` and
+`FleetButton::Ships`. The classic ship bar still opens above the toggle: its `ShipBarAnchor` is now computed from the same hud.hdt
+numbers by the classic build (`ship_bar_anchor`) until the ship bar moves (slice 6). A whole-file layout without a battle screen
+gets the retail head with the rest of the retail battle screen (slice 2's part rule); the sequel HUD, which has its own, is
+unchanged. A layout with an empty battle screen (`"battle": []`) gets no head and no ship-bar toggle either, so it has no button
+that opens the ship bar; a layout that does not load falls back to `retail.json`, head included.
+
+Where it differs from §4.2:
+- **`{frame}` in the sprite's name, `frames` a count or a list of texts.** The iris is `"sprite": "TalkingHead_Portal_{frame}"` with
+  the twelve texts `Closed`, `ClosedToOpen0` ... `ClosedToOpen9`, `Open`, so the draft's mixed list with a repeat count is not
+  needed; a count (`"frames": 10`, `{frame}` = 0..9) serves the sweep and the status icons to come. The widget's box is the first
+  frame's. Only an image animates.
+- **`fps` or `by`, exactly one.** `fps` loops on game time (A8: it stops while paused; `clock: real` is left for slice 8, the map,
+  which needs it). `by` is `round(v * (n - 1))`, as the classic `iris_frame`.
+- **Voice box: two images**, the animation shown with `head.speaking & head.opened` and `VoiceBox_Off` with the opposite, rather
+  than a frame list that ends on `Off`.
+- **New conditions `head.closed` and `head.opened`** (`head.open` is 0, or 1): the face shows while the iris is not shut, as the
+  classic face did, and the light and voice box only while it is fully open.
+- **The face** is `{head.portrait}` in an 80x80 box at `Right_TalkingHead_Character_From_TopLeft` (the faces are 81x81 untrimmed,
+  stretched over 80 as the classic code did).
+- **Clicks (A4):** the head is a transparent painted panel (the housing's whole box takes the clicks, as its art did), the toggle's
+  arm likewise, and the button `head.toggle` (`action: ships`, with its hover and pressed art) stands in the head at the arm's place
+  plus its offset, summed before rounding as the classic `toggle`.
+- PROVISIONAL, copied from the classic code (A3): the light at (housing width - 52, 2), the voice box at (portal x + 13, 103), the
+  10 fps voice box (`Talking Head Voice Box - Time To Next Frame` 0.1 s).
+- **An animation's frames are loaded when the widget is built** and held, as the classic `HeadFrames` were: loaded on demand, each
+  new frame drew nothing until it had loaded, and the opening iris was not seen at all. `fps` reads the frame's `Time` (game time,
+  stopped while paused), the clock the classic animations read.
+
+**Checked in game** (`local/hud-s3/` in this worktree, not in git), main's build against this one at 1280x720:
+- The §3 shots (`--map the_maw --ship Ship_{Navy_Frigate,Pirate_Galleon,Procyon_Frigate} --only-mod --shot-frame 300`): the
+  closed head and the toggle are on the same pixels in all three sets (outside the head only the black hole's beams differ, as
+  between any two runs). `tools/visdiff.py` does not run on Windows (it starts every shot under `systemd-run`); these are the
+  same fixed-step shots taken by hand.
+- `--script talk` on both builds, with a temporary dev patch built into both (not committed): the talk smoke's speaker goes before
+  crew lines, because the helmsman's acknowledgement at the start is a crew line that ends with its audio, in real time, so the
+  head opened at different frames between runs. Frames 2 to 26 (the iris opening, then open and talking), 40, 150 and 301: the
+  same pixels in the Navy and Pirate sets, the face, iris, light and voice box included. In the Procyon set the same but for one
+  voice-box frame in four: its `VoiceBox_Frame0` is 56x16 where every other frame is 56x10, and both draw it squeezed into the
+  56x10 box, the classic code over the box rounded to whole pixels (8 px at 720 px high), the layout over the 10 reference px
+  as resolved, so the squeezed frame's rows land differently. Whether the original draws that frame at its own 16 px height is
+  for the owner's play (A3).
+- The sequel HUD draws as on main in all three sets (all but the mouse pointer it draws where the system pointer was).
+- `--check-mod`: 0 errors, 0 warnings for every mod in `mods/`, the sequel HUD and `retail.json` packed as a mod; a broken copy
+  reports its mistakes at their places (an unknown condition, `fps` and `by` together, a sprite without `{frame}`, a frame the
+  import lacks).
+- **Not seen:** the toggle's hover and pressed art and its click (nothing scripted moves the mouse; the click is the shared
+  `FleetButton::Ships` and an asset test checks the button carries it), a campaign speaker's face (`--mission`), and the head while
+  paused (the voice box should stop, as before).

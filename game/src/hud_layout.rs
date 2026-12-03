@@ -447,6 +447,12 @@ pub struct Widget {
     pub clip: Option<bool>,
     /// The art set the sprite and the widget's `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or a set.
     pub skin: Option<String>,
+    /// An animation: the sprite's `{frame}` filled with each of these (a count `n`: 0..n-1; a list: its texts), one at a time.
+    pub frames: Option<Json>,
+    /// Frames a second, looping on game time (stopped while paused).
+    pub fps: Option<f32>,
+    /// A value binding 0..1 that picks the frame `round(v * (n - 1))` instead of a clock.
+    pub by: Option<String>,
 }
 
 /// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
@@ -692,6 +698,9 @@ const WIDGET_KEYS: &[&str] = &[
     "clip",
     "skin",
     "when",
+    "frames",
+    "fps",
+    "by",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat"];
 pub const FITS: &[&str] = &["stretch", "contain", "cover"];
@@ -788,6 +797,10 @@ pub enum Flag {
     SpeedControl,
     HeadSpeaking,
     HeadNamed,
+    /// The talking head's iris is shut (`head.open` is 0).
+    HeadClosed,
+    /// The talking head's iris is fully open (`head.open` is 1).
+    HeadOpened,
     Docking,
     Boarding,
     AutoFire,
@@ -837,6 +850,8 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("speed_control", Flag::SpeedControl, ANY),
     ("head.speaking", Flag::HeadSpeaking, ANY),
     ("head.named", Flag::HeadNamed, ANY),
+    ("head.closed", Flag::HeadClosed, ANY),
+    ("head.opened", Flag::HeadOpened, ANY),
     ("docking", Flag::Docking, ANY),
     ("boarding", Flag::Boarding, ANY),
     ("auto_fire", Flag::AutoFire, ANY),
@@ -1098,6 +1113,48 @@ impl Cond {
             Cond::Not(c) => !c.holds(flag, engine),
             Cond::All(cs) => cs.iter().all(|c| c.holds(flag, engine)),
             Cond::Any(cs) => cs.iter().any(|c| c.holds(flag, engine)),
+        }
+    }
+}
+
+/// How an animated sprite picks its frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Clock {
+    /// Frames a second, looping on game time.
+    Fps(f32),
+    /// `round(v * (n - 1))` of a value 0..1.
+    By(Value),
+}
+
+impl Widget {
+    /// The sprite names of an animation, its sprite's `{frame}` filled with each of `frames` (empty: not animated).
+    pub fn frame_names(&self) -> Result<Vec<String>, String> {
+        let Some(frames) = &self.frames else {
+            return match &self.sprite {
+                Some(s) if s.contains("{frame}") => Err("`{frame}` is filled by `frames`: give the widget `frames`".into()),
+                _ => Ok(vec![]),
+            };
+        };
+        let texts: Vec<String> = match frames {
+            Json::Number(n) => match n.as_u64().filter(|n| (1..=1000).contains(n)) {
+                Some(n) => (0..n).map(|i| i.to_string()).collect(),
+                None => return Err(format!("frames {n}: a count of 1 or more, or a list of texts")),
+            },
+            Json::Array(a) if !a.is_empty() && a.iter().all(Json::is_string) => a.iter().filter_map(|t| t.as_str().map(String::from)).collect(),
+            _ => return Err("frames is a count of 1 or more, or a list of texts".into()),
+        };
+        match &self.sprite {
+            Some(s) if s.contains("{frame}") => Ok(texts.iter().map(|t| s.replace("{frame}", t)).collect()),
+            Some(_) => Err("the sprite's name has no `{frame}` for the frames to fill".into()),
+            None => Err("frames animate a `sprite`: give the widget one with `{frame}` in its name".into()),
+        }
+    }
+    /// What picks an animation's frame: `fps` or `by` (`None` when neither or both are given, which the check reports).
+    pub fn clock(&self, scope: Scope) -> Option<Clock> {
+        match (self.fps, &self.by) {
+            (Some(f), None) if f > 0.0 && f.is_finite() => Some(Clock::Fps(f)),
+            (None, Some(b)) => Value::parse(b, scope).ok().map(Clock::By),
+            _ => None,
         }
     }
 }
@@ -1611,8 +1668,41 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         r.error(&key("skin"), format!("skin '{sk}' (player, menu, {})", SKINS.join(", ")));
     }
     let draws = matches!(w.kind.as_str(), "image" | "button") || (w.kind == "gauge" && w.shape.as_deref() == Some("crop"));
-    for (k, s) in [("sprite", &w.sprite), ("on_sprite", &w.on_sprite)] {
-        let Some(s) = s else { continue };
+    // An animation's sprite is each of its frames' names.
+    let frames = match w.frame_names() {
+        Ok(f) => f,
+        Err(e) => {
+            r.error(&key(if w.frames.is_some() { "frames" } else { "sprite" }), e);
+            vec![]
+        }
+    };
+    if w.frames.is_some() {
+        match (w.fps, &w.by) {
+            (Some(_), Some(_)) => r.error(&key("by"), "an animation runs by `fps` or `by`, not both"),
+            (None, None) => r.error(&key("frames"), "an animation needs `fps` (frames a second) or `by` (a value 0..1 that picks the frame)"),
+            (Some(f), None) if !(f > 0.0 && f.is_finite()) => r.error(&key("fps"), format!("fps {f}: more than 0")),
+            (None, Some(b)) => {
+                if let Err(e) = Value::parse(b, scope) {
+                    r.error(&key("by"), e);
+                }
+            }
+            _ => {}
+        }
+        if w.kind != "image" {
+            r.error(&key("frames"), "only an image animates its sprite");
+        }
+    } else {
+        for (k, set) in [("fps", w.fps.is_some()), ("by", w.by.is_some())] {
+            if set {
+                r.error(&key(k), format!("{k} picks a frame of `frames`: give the widget `frames`"));
+            }
+        }
+    }
+    // (A name with `{frame}` but no valid `frames` was reported above.)
+    let plain = w.sprite.iter().filter(|s| w.frames.is_none() && !s.contains("{frame}")).cloned();
+    let sprites: Vec<(&str, String)> = plain.chain(frames).map(|s| ("sprite", s)).chain(w.on_sprite.clone().map(|s| ("on_sprite", s))).collect();
+    for (k, s) in &sprites {
+        let k = *k;
         if !draws || (k == "on_sprite" && w.kind == "gauge") {
             r.error(&key(k), if k == "sprite" { "only an image, a button or a crop gauge draws a sprite" } else { "only an image or a button has an on_sprite" });
         }
@@ -2418,6 +2508,44 @@ mod tests {
     }
 
     #[test]
+    fn animations_are_checked() {
+        let doc = serde_json::json!({"screens": {"battle": [
+            {"type": "image", "sprite": "Iris_{frame}", "frames": ["Closed", "Open"], "by": "head.open", "show": "head.opened & !head.closed"},
+            {"type": "image", "sprite": "Sweep{frame}", "frames": 10, "fps": 10},
+            {"type": "image", "sprite": "Iris_{frame}"},
+            {"type": "image", "sprite": "Iris", "frames": 2, "fps": 10},
+            {"type": "image", "sprite": "Iris_{frame}", "frames": 0, "fps": 10},
+            {"type": "image", "sprite": "Iris_{frame}", "frames": [], "fps": 10},
+            {"type": "image", "sprite": "Iris_{frame}", "frames": 2},
+            {"type": "image", "sprite": "Iris_{frame}", "frames": 2, "fps": 10, "by": "head.open"},
+            {"type": "image", "sprite": "Iris_{frame}", "frames": 2, "fps": -1},
+            {"type": "image", "sprite": "Iris_{frame}", "frames": 2, "by": "head.opn"},
+            {"type": "image", "sprite": "Iris", "fps": 10},
+            {"type": "button", "action": "pause", "sprite": "B_{frame}", "frames": 2, "fps": 1},
+            {"type": "image", "sprite": "Face_{frame}{ship.nam}", "frames": 2, "fps": 1, "size": [8, 8]}]}});
+        assert_eq!(
+            messages(doc.clone()),
+            [
+                "screens.battle[2].sprite: `{frame}` is filled by `frames`: give the widget `frames`",
+                "screens.battle[3].frames: the sprite's name has no `{frame}` for the frames to fill",
+                "screens.battle[4].frames: frames 0: a count of 1 or more, or a list of texts",
+                "screens.battle[5].frames: frames is a count of 1 or more, or a list of texts",
+                "screens.battle[6].frames: an animation needs `fps` (frames a second) or `by` (a value 0..1 that picks the frame)",
+                "screens.battle[7].by: an animation runs by `fps` or `by`, not both",
+                "screens.battle[8].fps: fps -1: more than 0",
+                "screens.battle[9].by: no value 'head.opn' (did you mean 'head.open'?)",
+                "screens.battle[10].fps: fps picks a frame of `frames`: give the widget `frames`",
+                "screens.battle[11].frames: only an image animates its sprite",
+                "screens.battle[12].sprite: no text 'ship.nam' (did you mean 'ship.name'?)",
+                "screens.battle[12].sprite: no text 'ship.nam' (did you mean 'ship.name'?)",
+            ]
+        );
+        // Every frame's name is looked up in the import.
+        let art: Vec<ArtName> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted() == "screens.battle[0].sprite").map(|(_, n)| n).collect();
+        assert_eq!(art, [ArtName::Sprite("Iris_Closed".into()), ArtName::Sprite("Iris_Open".into())]);
+    }
+
+    #[test]
     fn a_tint_by_a_value_mixes_its_stops() {
         let (y, w) = (crate::theme::hex("#ffe64d").unwrap(), Color::WHITE);
         let close = |a: Color, b: Color| (a.to_srgba().to_vec4() - b.to_srgba().to_vec4()).abs().max_element() < 1e-4;
@@ -2462,6 +2590,9 @@ mod tests {
         let parts = serde_json::from_value::<Layout>(retail.clone()).unwrap().parts();
         assert!(parts.battle && parts.classic && !parts.map && !parts.chat, "{parts:?}");
         let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
-        assert!(ids.iter().all(|id| id == "weapons" || id.starts_with("weapons.")), "ids follow part.thing (A5): {ids:?}");
+        // Each top-level part is named for itself, and everything in it starts with its name.
+        let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
+        assert_eq!(parts, ["weapons", "head"]);
+        assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
     }
 }

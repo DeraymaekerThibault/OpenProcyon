@@ -1,5 +1,6 @@
-//! Classic (retail) in-game HUD: the main bar, the compass with its speed dial and the talking head, as trees of Bevy UI nodes (the
-//! weapon panel is drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`; stage 3 moves the rest there). Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
+//! Classic (retail) in-game HUD: the main bar, the compass with its speed dial, the ship bar and the commands window, as trees of Bevy
+//! UI nodes (the weapon panel and the talking head are drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`;
+//! stage 3 moves the rest there). Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
 //! 640x480 reference pixels of that data, multiplied by `window height / REF_H` when the tree is built; the tree is rebuilt when the ship,
@@ -12,8 +13,7 @@ use bevy::ui::{FocusPolicy, RelativeCursorPosition};
 
 use crate::combat::{self, GunStates, Health};
 use crate::panels::{
-    Contact, DockingStatus, Gauge, HeadState, HudRoot, HudSet, MAX_CONTACTS, PanicButton, PauseButton, Radar, RadarButton, ShipIconButton, Solid, ToggleButton, gauge_value,
-    hud_scale, px,
+    Contact, DockingStatus, Gauge, HudRoot, HudSet, MAX_CONTACTS, PanicButton, PauseButton, Radar, RadarButton, ShipIconButton, Solid, ToggleButton, gauge_value, hud_scale, px,
 };
 use crate::pointer::Pointer;
 use crate::sprites::{HudData, IDLE, Sprite, offset, size_of, sprite, sprite_state};
@@ -107,30 +107,6 @@ struct BarButton {
 }
 #[derive(Component)]
 struct Dial;
-/// Bottom-right talking-head device (retail `TalkingHead_*`): speaker portrait behind an iris that opens while a campaign voice line or
-/// the helmsman speaks.
-#[derive(Component, Clone, Copy, PartialEq)]
-enum Head {
-    Face,
-    Iris,
-    Light,
-    Voice,
-}
-/// The voice box cycles while speaking: `Talking Head Voice Box - Time To Next Frame` 0.1 s.
-const VOICE_FPS: f32 = 10.0;
-#[derive(Resource)]
-struct HeadFrames {
-    /// `Portal_Closed`, `Portal_ClosedToOpen0..9`, `Portal_Open`.
-    iris: Vec<Sprite>,
-    /// `VoiceBox_Start`, `Frame0`, `Frame1`, `Stop`, then `Off`.
-    voice: Vec<Sprite>,
-    /// Reference-to-screen scale the HUD was built at.
-    s: f32,
-}
-/// Iris frame for open progress 0..=1.
-fn iris_frame(progress: f32, frames: usize) -> usize {
-    (progress.clamp(0.0, 1.0) * (frames - 1) as f32).round() as usize
-}
 #[derive(Component)]
 struct Sweep;
 /// A gauge fill that grows from the bottom: `top` is the y (reference px, inside the parent) of its sprite's box when full.
@@ -163,7 +139,7 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle && !l.classic)),
-            (overlay, update_dial, update_sweep, radar_face, button_states, update_gauges, head_art, bar_button_art, fleet_art).after(HudSet),
+            (overlay, update_dial, update_sweep, radar_face, button_states, update_gauges, bar_button_art, fleet_art).after(HudSet),
             // The shared `panels::chat_scroll` moves the list this builds.
             chat_panel.after(HudSet).before(crate::panels::chat_follow).run_if(crate::panels::classic_draws(|l| l.chat)),
             name_plate.after(HudSet).run_if(crate::panels::classic_draws(|l| l.plate)),
@@ -391,59 +367,17 @@ fn build(
         }
     }
 
-    talking_head(&mut commands, &c, root);
+    commands.insert_resource(ship_bar_anchor(&hud));
     commands.insert_resource(frames);
 }
 
-/// The talking head (bottom-right corner): wooden housing with the portrait seen through its ring, the iris, light and voice box,
-/// and the ship-bar toggle on its corner.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn talking_head(commands: &mut Commands, c: &Ctx, root: Entity) {
-    let (hud, s) = (c.hud, c.s);
-    let solid = || (Interaction::None, FocusPolicy::Block, Solid);
-    let housing = c.size_of("TalkingHead_Solid_Background");
-    if housing.x <= 0.0 {
-        return;
-    }
-    let names = || {
-        ["TalkingHead_Portal_Closed"].into_iter().map(String::from).chain((0..10).map(|i| format!("TalkingHead_Portal_ClosedToOpen{i}"))).chain(["TalkingHead_Portal_Open".into()])
-    };
-    let voice = ["Start", "Frame0", "Frame1", "Stop", "Off"].map(|n| format!("TalkingHead_Portal_VoiceBox_{n}"));
-    commands.insert_resource(HeadFrames { iris: names().filter_map(|n| c.frame(&n)).collect(), voice: voice.iter().filter_map(|n| c.frame(n)).collect(), s });
-    let head = commands
-        .spawn((
-            Node { position_type: PositionType::Absolute, right: Val::Px(0.0), bottom: Val::Px(0.0), width: px(housing.x, s), height: px(housing.y, s), ..default() },
-            ChildOf(root),
-        ))
-        .id();
-    let (face_at, iris_at) = (offset(hud, "Right_TalkingHead_Character_From_TopLeft"), offset(hud, "Right_TalkingHead_PortalOverlay_From_TopLeft"));
-    let portal = Vec2::splat(80.0);
-    let layer = |commands: &mut Commands, kind: Head, art: Option<Sprite>, at: Vec2, hidden: bool| {
-        let Some(art) = art else { return };
-        let vis = if hidden { Visibility::Hidden } else { Visibility::Inherited };
-        commands.spawn((kind, c.put(&art, at.x, at.y), vis, ChildOf(head)));
-    };
-    {
-        // Draw order: portrait, iris, housing (its ring is transparent), then the light and voice box on the wood.
-        commands.spawn((Head::Face, ImageNode::default(), c.abs(face_at.x, face_at.y, portal), Visibility::Hidden, ChildOf(head)));
-        layer(commands, Head::Iris, c.sprite("TalkingHead_Portal_Closed"), iris_at, false);
-        if let Some(art) = c.sprite("TalkingHead_Solid_Background") {
-            commands.spawn((c.put(&art, 0.0, 0.0), ChildOf(head), solid()));
-        }
-        // PROVISIONAL placement, measured on the housing art: the light sits over its green lamp, the voice box in the name plate.
-        // The art differs per faction (the pirate housing is wider, its portal further right): the lamp stays on the housing's right
-        // edge and the name plate follows the portal.
-        layer(commands, Head::Light, c.sprite("TalkingHead_Portal_Light_On"), Vec2::new(housing.x - 52.0, 2.0), true);
-        layer(commands, Head::Voice, c.sprite("TalkingHead_Portal_VoiceBox_Off"), Vec2::new(13.0 + iris_at.x, 103.0), false);
-    }
-    // The ship-bar toggle's arm stands on the housing's top-right corner, like the weapon toggle on the compass.
-    let detail = c.size_of("ShipBar_ToggleDetail");
-    let at = Vec2::new(housing.x - detail.x, offset(hud, "Move_ToggleShipBar_Detail_Down").y - detail.y);
+/// Where the classic ship bar opens: `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON` above the ship-bar toggle's button, which stands on
+/// the talking head's housing (drawn by the retail layout, `head.toggle`), in reference px from the screen's bottom.
+fn ship_bar_anchor(hud: &HudData) -> ShipBarAnchor {
+    let size = |n: &str| size_of(hud, n).unwrap_or(Vec2::ZERO);
+    let arm_y = offset(hud, "Move_ToggleShipBar_Detail_Down").y - size("ShipBar_ToggleDetail").y;
     let button = offset(hud, "ToggleShipBar_Button_Offset_From_Detail_TopLeft");
-    c.toggle(commands, head, "ShipBar_ToggleDetail", at, "ShipBar_ToggleButton", button, crate::panels::FleetButton::Ships);
-    // The ship bar opens `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON` above the toggle button.
-    let top = housing.y - at.y - button.y + offset(hud, "SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON").y;
-    commands.insert_resource(ShipBarAnchor(top));
+    ShipBarAnchor(size("TalkingHead_Solid_Background").y - arm_y - button.y + offset(hud, "SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON").y)
 }
 
 /// One bar part plus whatever sits on it: the ship icon and docking icon on the ship frame, a fill on each status gauge.
@@ -513,35 +447,6 @@ fn update_dial(player: Single<&Ship, With<PlayerShip>>, frames: Option<Res<Frame
     let Some(art) = frames.dial.get(player.order.index()) else { return };
     for (mut img, mut node) in &mut q {
         art.show(&mut img, &mut node, frames.s);
-    }
-}
-
-/// Iris, face, light and voice box of the retail device, from the shared `HeadState`.
-fn head_art(
-    time: Res<Time>,
-    head: Res<HeadState>,
-    hud: Res<HudData>,
-    assets: Res<AssetServer>,
-    frames: Option<Res<HeadFrames>>,
-    mut parts: Query<(&Head, &mut ImageNode, &mut Node, &mut Visibility)>,
-) {
-    let Some(frames) = frames.filter(|f| !f.iris.is_empty() && f.voice.len() == 5) else { return };
-    let (open, speaking) = (head.open, head.speaking);
-    let cycle = (time.elapsed_secs() * VOICE_FPS) as usize % 4;
-    for (kind, mut img, mut node, mut vis) in &mut parts {
-        match kind {
-            Head::Iris => frames.iris[iris_frame(open, frames.iris.len())].show(&mut img, &mut node, frames.s),
-            Head::Voice => frames.voice[if speaking && open >= 1.0 { cycle } else { 4 }].show(&mut img, &mut node, frames.s),
-            Head::Face => {
-                if let Some(art) = head.speaker.as_deref().and_then(|n| sprite(&assets, &hud, n)) {
-                    art.show(&mut img, &mut node, frames.s);
-                }
-                vis.set_if_neq(if open > 0.0 { Visibility::Inherited } else { Visibility::Hidden });
-            }
-            Head::Light => {
-                vis.set_if_neq(if speaking && open >= 1.0 { Visibility::Inherited } else { Visibility::Hidden });
-            }
-        }
     }
 }
 
@@ -968,11 +873,6 @@ mod tests {
     use crate::EngineOrder;
     use crate::assets_dir;
     use crate::sprites::meta;
-
-    #[test]
-    fn iris_frames_run_closed_to_open() {
-        assert_eq!((iris_frame(0.0, 12), iris_frame(0.5, 12), iris_frame(1.0, 12), iris_frame(2.0, 12)), (0, 6, 11, 11));
-    }
 
     #[test]
     #[ignore = "needs imported assets"]
