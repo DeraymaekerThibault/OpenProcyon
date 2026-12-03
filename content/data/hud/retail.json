@@ -44,6 +44,35 @@
            "type": "text", "id": "weapons.auto_fire", "text": "AUTO FIRE ON", "show": "auto_fire", "font_size": 11, "colour": "#ffd959",
            "align": "left", "at": [4, 258], "size": [120, 13]}
         ]
+      },
+      {
+        "_comment": "The talking head (bottom-right corner): the speaker's face behind the iris, which opens while a campaign or crew voice line is spoken (shared code: panels::talking_head), the wooden housing, its light and voice box, and the ship-bar toggle on its corner. Draw order: face, iris, housing (its ring is transparent), light, voice box, toggle.",
+        "type": "panel", "id": "head", "units": "ref", "anchor": "bottom-right", "at": [0, 0],
+        "size": "@TalkingHead_Solid_Background.size", "fill": "#00000000",
+        "children": [
+          {"type": "image", "id": "head.portrait", "sprite": "{head.portrait}", "show": "!head.closed",
+           "at": "@Right_TalkingHead_Character_From_TopLeft", "size": [80, 80]},
+          {"type": "image", "id": "head.iris", "sprite": "TalkingHead_Portal_{frame}", "by": "head.open",
+           "frames": ["Closed", "ClosedToOpen0", "ClosedToOpen1", "ClosedToOpen2", "ClosedToOpen3", "ClosedToOpen4", "ClosedToOpen5",
+                      "ClosedToOpen6", "ClosedToOpen7", "ClosedToOpen8", "ClosedToOpen9", "Open"],
+           "at": "@Right_TalkingHead_PortalOverlay_From_TopLeft"},
+          {"type": "image", "id": "head.housing", "sprite": "TalkingHead_Solid_Background"},
+          {"_comment": "PROVISIONAL places of the light and the voice box, measured on the housing art: the light over its green lamp (on the housing's right edge in every set), the voice box in the name plate (it follows the portal).",
+           "type": "image", "id": "head.light", "sprite": "TalkingHead_Portal_Light_On", "show": "head.speaking & head.opened",
+           "at": ["@TalkingHead_Solid_Background.w - 52", 2]},
+          {"_comment": "Talking Head Voice Box - Time To Next Frame: 0.1 s. Game time (stops while paused; not confirmed against the original).",
+           "type": "image", "id": "head.voice", "sprite": "TalkingHead_Portal_VoiceBox_{frame}", "frames": ["Start", "Frame0", "Frame1", "Stop"], "fps": 10,
+           "show": "head.speaking & head.opened", "at": ["@Right_TalkingHead_PortalOverlay_From_TopLeft.x + 13", 103]},
+          {"type": "image", "id": "head.voice_off", "sprite": "TalkingHead_Portal_VoiceBox_Off", "show": "!head.speaking | !head.opened",
+           "at": ["@Right_TalkingHead_PortalOverlay_From_TopLeft.x + 13", 103]},
+          {"_comment": "The ship-bar toggle's arm stands on the housing's top-right corner, like the weapon toggle on the compass; its button is the head's child at the arm's place plus its offset, as the classic HUD summed them.",
+           "type": "panel", "id": "head.toggle_arm", "fill": "#00000000", "size": "@ShipBar_ToggleDetail.size",
+           "at": ["@TalkingHead_Solid_Background.w - @ShipBar_ToggleDetail.w", "@Move_ToggleShipBar_Detail_Down.y - @ShipBar_ToggleDetail.h"],
+           "children": [{"type": "image", "id": "head.toggle_arm.art", "sprite": "ShipBar_ToggleDetail"}]},
+          {"type": "button", "id": "head.toggle", "action": "ships", "sprite": "ShipBar_ToggleButton",
+           "at": ["@TalkingHead_Solid_Background.w - @ShipBar_ToggleDetail.w + @ToggleShipBar_Button_Offset_From_Detail_TopLeft.x",
+                  "@Move_ToggleShipBar_Detail_Down.y - @ShipBar_ToggleDetail.h + @ToggleShipBar_Button_Offset_From_Detail_TopLeft.y"]}
+        ]
       }
     ]
   }

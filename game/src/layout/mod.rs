@@ -132,6 +132,8 @@ struct Snap {
     speed_label: String,
     speaking: bool,
     head_open: f32,
+    /// Game time in seconds (stops while paused): the clock of `fps` animations.
+    clock: f32,
     docking: bool,
     boarding: bool,
     auto_fire: bool,
@@ -217,6 +219,8 @@ fn scope(item: Option<Item>) -> Scope {
 struct Sources<'w, 's> {
     lib: Res<'w, Library>,
     vtime: Res<'w, Time<Virtual>>,
+    /// The frame's game clock, as the classic HUD's animations read it.
+    time: Res<'w, Time>,
     mission: Option<Res<'w, crate::campaign::Mission>>,
     toggles: Res<'w, crate::panels::Toggles>,
     fleet: Res<'w, crate::panels::FleetHud>,
@@ -286,6 +290,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.speed_label = crate::panels::speed_label(&src.vtime);
     s.speaking = src.head.speaking;
     s.head_open = src.head.open;
+    s.clock = src.time.elapsed_secs();
     s.portrait = src.head.speaker.clone();
     s.docking = dock.is_some_and(|d| d.shows_status());
     s.boarding = board.is_some_and(|f| f.live()) || src.fights.iter().any(|f| f.live() && f.target() == e);
@@ -381,6 +386,8 @@ impl Snap {
             Flag::SpeedControl => self.speed_control,
             Flag::HeadSpeaking => self.speaking,
             Flag::HeadNamed => self.portrait.as_deref().is_some_and(|p| !speaker_name(p).is_empty()),
+            Flag::HeadClosed => self.head_open <= 0.0,
+            Flag::HeadOpened => self.head_open >= 1.0,
             Flag::Docking => self.docking,
             Flag::Boarding => self.boarding,
             Flag::AutoFire => self.auto_fire,
@@ -680,7 +687,7 @@ fn build(
     };
     // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
     // the selected ship's name plate, the player-names window) may be built under it by the classic view. The classic ship bar needs
-    // the classic talking head's `ShipBarAnchor`, which only the classic battle screen inserts (with the retail file's `classic`).
+    // its `ShipBarAnchor` (above the retail head's toggle), which only the classic battle screen inserts (with the retail file's `classic`).
     let root = commands
         .spawn((
             crate::Scenario,
@@ -793,7 +800,9 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let mut size = w.size.as_ref().map(|p| c.resolve(p, skin, item));
     // A sprite is drawn in its untrimmed box: the widget's size, else the sprite's own (a fixed name; one with bindings needs a size).
     let crop = w.kind == "gauge" && w.shape.as_deref() == Some("crop");
-    let sprite = w.sprite.as_deref().filter(|_| matches!(w.kind.as_str(), "image" | "button") || crop).map(|s| Source::parse(s, sc).0);
+    // An animation is sized and first drawn by its first frame.
+    let frames: Vec<Source> = w.frame_names().unwrap_or_default().iter().map(|s| Source::parse(s, sc).0).collect();
+    let sprite = w.sprite.as_deref().filter(|_| matches!(w.kind.as_str(), "image" | "button") || crop).map(|s| frames.first().cloned().unwrap_or_else(|| Source::parse(s, sc).0));
     let mut missing = false;
     let known = match &sprite {
         Some(Source::Path(t)) if !t.is_live() => Some(c.fill(t, item)),
@@ -879,7 +888,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     if let Some(sprite) = sprite.filter(|_| !crop) {
         // The art fills the widget's box as resolved, in reference px (the node's box is rounded to whole pixels).
         let to = size.map(|[x, y]| Vec2::new(x, y) / c.k());
-        art = Some(spawn_sprite(commands, c, id, w, sprite, skin, box_px, to, &base, item));
+        art = Some(spawn_sprite(commands, c, id, w, sprite, frames, skin, box_px, to, &base, item));
     }
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
@@ -1094,6 +1103,13 @@ struct SpriteArt {
     idle: bool,
     skin: &'static str,
     item: Option<Item>,
+    /// An animation's sprites (empty: `sprite` alone), and what picks the one shown.
+    frames: Vec<Source>,
+    clock: Option<hl::Clock>,
+    /// The frames' pictures, loaded when the widget is built and kept, so that a frame shows the first time it is due (one loaded
+    /// on demand would draw nothing until it has loaded, as the classic HUD's preloaded frames never did).
+    #[allow(dead_code)] // only held
+    held: Vec<Handle<Image>>,
     image: Entity,
     /// The widget's box in reference px, which the art fills (`None`: the node's box, a widget sized by its contents).
     to: Option<Vec2>,
@@ -1112,6 +1128,7 @@ fn spawn_sprite(
     widget: Entity,
     w: &Widget,
     sprite: Source,
+    frames: Vec<Source>,
     skin: &'static str,
     box_px: [Val; 2],
     to: Option<Vec2>,
@@ -1140,6 +1157,15 @@ fn spawn_sprite(
         idle: w.idle.unwrap_or(true),
         skin,
         item,
+        held: frames
+            .iter()
+            .filter_map(|f| match fixed(f.clone()) {
+                Source::Path(t) if !t.is_live() => crate::sprites::sprite_in(c.assets, skin, &c.fill(&t, item), crate::sprites::IDLE).map(|s| s.image),
+                _ => None,
+            })
+            .collect(),
+        frames: frames.into_iter().map(&fixed).collect(),
+        clock: w.clock(sc),
         image,
         to,
         last: None,
@@ -1164,7 +1190,18 @@ fn sprite_shown(art: &SpriteArt, on: bool, pointer: usize, snap: &Snap) -> (Opti
     match &art.on {
         Some(s) if on => (snap.sprite(s, art.item), pointer),
         _ if pointer == 0 && !art.idle => (None, 0),
-        _ => (snap.sprite(&art.sprite, art.item), pointer),
+        _ => (snap.sprite(art.frames.get(frame(art, snap)).unwrap_or(&art.sprite), art.item), pointer),
+    }
+}
+
+/// The frame of an animation shown now: by its value, or by game time at its `fps` (0 when it is not animated).
+fn frame(art: &SpriteArt, snap: &Snap) -> usize {
+    let n = art.frames.len();
+    match art.clock {
+        _ if n == 0 => 0,
+        Some(hl::Clock::By(v)) => (snap.value(v, art.item).clamp(0.0, 1.0) * (n - 1) as f32).round() as usize,
+        Some(hl::Clock::Fps(fps)) => (snap.clock * fps) as usize % n,
+        None => 0,
     }
 }
 
@@ -1701,6 +1738,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs imported assets"]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn on_the_retail_talking_head_only_the_housing_and_the_ship_bar_toggle_take_the_pointer() {
+        let lib = Library::load(crate::assets_dir());
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        let head = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some("head")).expect("the retail file has the head");
+        let mut app = App::new();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Image>().init_asset::<bevy::text::Font>();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let snap = Snap::default();
+        for skin in hl::SKINS {
+            let c = Ctx { layout: &layout, assets: &assets, u: 0.75, refs: false, skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true };
+            let world = app.world_mut();
+            let root = world.spawn_empty().id();
+            let mut commands = world.commands();
+            let panel = spawn(&mut commands, &c, root, head, None, false).unwrap();
+            world.flush();
+            let mut stack = vec![panel];
+            let mut toggles = 0;
+            while let Some(e) = stack.pop() {
+                stack.extend(world.get::<Children>(e).into_iter().flat_map(|k| k.iter()));
+                let named = world.get::<Name>(e).map(|n| n.as_str().to_string()).unwrap_or_default();
+                let takes = (world.get::<FocusPolicy>(e), world.get::<Interaction>(e).is_some());
+                if matches!(named.as_str(), "head" | "head.toggle_arm" | "head.toggle") {
+                    assert_eq!(takes, (Some(&FocusPolicy::Block), true), "{skin}: {named} takes clicks");
+                } else {
+                    assert_eq!(takes, (Some(&FocusPolicy::Pass), false), "{skin}: {named} lets the pointer through");
+                }
+                if matches!(world.get::<crate::panels::FleetButton>(e), Some(crate::panels::FleetButton::Ships)) {
+                    assert_eq!(named, "head.toggle", "{skin}");
+                    toggles += 1;
+                }
+            }
+            assert_eq!(toggles, 1, "{skin}: one ship-bar toggle");
+        }
+    }
+
+    #[test]
     fn a_crop_gauge_shows_whole_reference_px_from_its_edge() {
         let bar = Vec2::new(32.0, 32.0);
         assert_eq!(crop_region(bar, "bottom", 1.0), Rect::new(0.0, 0.0, 32.0, 32.0));
@@ -1748,6 +1824,9 @@ mod tests {
             idle,
             skin: "Navy",
             item: None,
+            frames: vec![],
+            clock: None,
+            held: vec![],
             image: Entity::PLACEHOLDER,
             to: None,
             last: None,
@@ -1763,6 +1842,35 @@ mod tests {
         let snap = Snap { ship_icon: "ShipBar_ShipIcon_Navy_Cutter".into(), ..default() };
         assert_eq!(sprite_shown(&bound, false, 0, &snap).0, name("ShipBar_ShipIcon_Navy_Cutter"));
         assert_eq!(Snap { skin: "Pirate", ..default() }.text(hl::Text::Skin, None), "pirate");
+    }
+
+    #[test]
+    fn an_animation_shows_its_frame_by_value_or_by_game_time() {
+        let w: Widget = serde_json::from_value(serde_json::json!(
+            {"type": "image", "sprite": "Iris_{frame}", "frames": ["Closed", "A", "B", "Open"], "by": "head.open"}))
+        .unwrap();
+        let path = |s: &str| Source::Path(Template(vec![hl::Piece::Plain(s.into())]));
+        let mut art = SpriteArt {
+            sprite: path("Iris_Closed"),
+            on: None,
+            states: false,
+            idle: true,
+            skin: "Navy",
+            item: None,
+            frames: w.frame_names().unwrap().iter().map(|s| path(s)).collect(),
+            clock: w.clock(hl::Scope::None),
+            held: vec![],
+            image: Entity::PLACEHOLDER,
+            to: None,
+            last: None,
+        };
+        let shown = |art: &SpriteArt, snap: &Snap| sprite_shown(art, false, 0, snap).0.unwrap();
+        let open = |v: f32| Snap { head_open: v, ..default() };
+        // round(open * 3), as the classic iris was: closed, then open only when fully open.
+        assert_eq!([0.0, 0.2, 0.5, 0.9, 1.0, 2.0].map(|v| shown(&art, &open(v))), ["Iris_Closed", "Iris_A", "Iris_B", "Iris_Open", "Iris_Open", "Iris_Open"]);
+        art.clock = Some(hl::Clock::Fps(10.0));
+        let at = |t: f32| Snap { clock: t, ..default() };
+        assert_eq!([0.0, 0.05, 0.1, 0.25, 0.39, 0.4].map(|t| shown(&art, &at(t))), ["Iris_Closed", "Iris_Closed", "Iris_A", "Iris_B", "Iris_Open", "Iris_Closed"]);
     }
 
     #[test]
