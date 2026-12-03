@@ -1,6 +1,6 @@
 # HUD layouts, stage 3: the classic HUD as a layout (design note)
 
-Status: **draft for review**, read-only design pass (no code changed). Stage 3 of `docs/hud-layout.md` ("Stages"): the classic
+Status: **reviewed by the owner (2026-12-03)**: the answers to the open questions are at the end of §5. Read-only design pass (no code changed). Stage 3 of `docs/hud-layout.md` ("Stages"): the classic
 retail battle HUD written as a layout file in `content/`, then the Rust classic HUD removed so there is one HUD whose default file
 is the retail one. Stage 2 (chat panel, selected ship's name plate, a picture `fit` key, the map's open animation) is being built on
 `hud-layout-2`; `extends` (edits by `id`) moves from stage 2 into stage 3.
@@ -610,3 +610,21 @@ the shipped file. Until the last PR, a part the shipped file leaves out is drawn
 - **Q8. Animation clock.** The classic HUD animates on game time (stops while paused), the map on real time. Is pausing the sweep,
   the voice box and the status icons right for the original? (Not confirmed; affects the `clock` default.)
 - **Q9. Units.** `units: "ref"` (1/960) beside the layout unit (1/1080), or convert the retail numbers to layout units in the file?
+
+### Owner's answers (2026-12-03)
+
+- **A1.** Slice 0 (format only, no shipped layout) may land on its own. `extends` (slice 1) lands before any retail slice ships.
+- **A2.** The objective indicator's meshes and the lob marker stay world rendering outside the layout: "one HUD" means the
+  screen-space HUD.
+- **A3.** Copy the hard-coded numbers as they are, marked PROVISIONAL; the owner checks each faction by play when its slice lands.
+- **A4.** Clicks keep the sprite's whole untrimmed box, as the classic HUD (and retail) does.
+- **A5.** Widget ids follow a `part.thing` scheme (`bar.pause`, `compass.dial`). They may change during stage 3 and are frozen when
+  stage 3 ends.
+- **A6.** The boarding bar, mission texts, player names, battle notices, the end line and the loading cover are a later stage, not
+  stage 3.
+- **A7.** The speed plate moves into the `game-speed` mod as an `extends` edit. The "AUTO FIRE ON" line and the PROVISIONAL bank
+  tints stay in the retail file, marked not retail (without them the feedback is lost).
+- **A8.** Keep today's clocks as the defaults: HUD animations on game time (they stop while paused), the map on real time. Not
+  confirmed against the original; marked so.
+- **A9.** The format gets `units: "ref"` (the retail reference pixels), so the retail file's numbers stay the retail data's and can
+  be checked against it.
