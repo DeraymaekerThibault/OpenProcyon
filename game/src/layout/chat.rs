@@ -70,8 +70,20 @@ pub(super) fn build(
     for e in &old {
         commands.entity(e).try_despawn();
     }
-    let ctx =
-        Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, refs: false, skin: snap.skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true };
+    let ctx = Ctx {
+        layout: &loaded.0,
+        assets: &assets,
+        u: window.height().max(1.0) / UNIT_H,
+        refs: false,
+        skin: snap.skin,
+        snap: &snap,
+        lib: &lib,
+        ship: None,
+        map: None,
+        solid: true,
+        fleet: 0,
+        parent_h: None,
+    };
     if let Some(w) = &loaded.0.screens.chat {
         let hold = holder(&mut commands, root, Flag::ChatOpen);
         if let Some(panel) = super::spawn(&mut commands, &ctx, hold, w, None, false) {

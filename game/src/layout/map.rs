@@ -61,6 +61,8 @@ pub(super) fn open(
         ship: None,
         map: Some((map.backdrop.clone(), map.half)),
         solid: true,
+        fleet: 0,
+        parent_h: None,
     };
     for w in &loaded.0.screens.map {
         super::spawn(&mut commands, &ctx, root, w, None, false);

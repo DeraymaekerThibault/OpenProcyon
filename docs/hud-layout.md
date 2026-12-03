@@ -8,8 +8,9 @@ effect are the same as in the classic HUD, so a layout cannot give the player in
 
 The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
 draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel, the talking head, the compass
-corner and the main bar). Until it is done, the retail file's `"classic": true` has the classic view draw the battle-screen parts
-the file does not have yet (ship bar, commands window) and every part below that the file leaves out.
+corner, the main bar, the ship bar and the commands window). Until it is done, the retail file's `"classic": true` has the
+classic view draw the battle-screen parts the file does not have yet (the `game-speed` mod's speed plate) and every part below that
+the file leaves out.
 
 A mod's `layout.json` that extends `"layout"` changes the retail layout (see "Changing another layout"). One without `extends`
 replaces it part by part: each part the file has replaces the retail one, and each part it leaves out is drawn from the retail
@@ -31,7 +32,8 @@ file (and, for now, by the classic view as said above):
 Speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
 Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art"), `extends` ("Changing
-another layout") and the first retail parts, the weapon panel, the talking head, the compass corner and the main bar. Format version 1; every key
+another layout") and the first retail parts, the weapon panel, the talking head, the compass corner, the main bar, the ship bar
+and the commands window. Format version 1; every key
 below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
@@ -89,7 +91,7 @@ people, anywhere in the file.
 | `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
 | `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints; or `crop`: a retail `sprite` in its untrimmed box, of which only the part `value` of the way from `from` shows, in whole reference px (the weapon panel's recharge bars; a trough is an image of its own) |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
-| `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (`place: "sides"` lays gun banks out by where their guns stand: port, centre line and starboard columns, bow first, `grid: [column distance, row pitch]`) | `over`, `children`, `max` |
+| `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (see "Placing a repeat's items") | `over`, `children`, `max`, `place`, `grid` |
 | `chat` | the Chat History's lines, only in `screens.chat` (see "The Chat History") | `font`, `font_size`, `colour`, `gap`, `thumb` |
 | `radar` | the ships the radar shows (the shared contacts: living, seen ships within its range; none while a mission switched the radar off), only in `screens.battle`: one icon per ship at its bearing and distance, ahead up, from the box's centre (`size` needed) | `range` (the full range's distance from the centre, as a share of the box's width; default 0.5), `icons`: `enemy` and `friend`, each `{"sprite": ...}` (retail sprites) |
 
@@ -114,7 +116,8 @@ fully open: `head.open` is 0, or 1), `docking`, `boarding`, `auto_fire`, `radar`
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
 (the mouse is on the bank's button, hovered or pressed: what else of the bank shows it, such as its frame); per fleet ship
-`item.selected`, `item.docking`, `item.boarding`; per formation `item.active`.
+`item.selected`, `item.docking`, `item.boarding`; per formation `item.active`; `formation.<key>` (the fleet holds that formation:
+`formation.line_abreast`, the keys of `item.key`); per row of the ship bar (`fleet_rows`) `item.last` (the bottom row).
 
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
@@ -122,16 +125,17 @@ name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture);
 `item.bank`, a gun bank's number on its class, for retail names (`@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`).
+`fleet.rows`, the ship bar's rows (two fleet ships a row, at least one), a number for lengths: `"{fleet.rows} * @ShipBar_StretchedCenter.h"`.
 `{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
 (the speaker's face), `item.icon` (a gun bank's or fleet ship's icon).
 
-**Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's rows), `engine_orders` (the four orders),
-`formations` (the six formation buttons).
+**Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's ships), `engine_orders` (the four orders),
+`formations` (the six formation buttons), `fleet_rows` (the ship bar's rows: two ships a row, at least one).
 
 **Actions**: `pause`, `panic_fire`, `toggle_weapons`, `ships`, `commands`, `chat`, `movement`, `ship` (back to the command
-ship), `map`, `engine.<order>`, `engine_dial` (the retail speed dial: the order whose segment is nearest the click in the
+ship), `map`, `engine.<order>`, `formation.<key>` (the fleet takes that formation), `engine_dial` (the retail speed dial: the order whose segment is nearest the click in the
 widget's box, PROVISIONAL segment centres from the Navy art in every set), `speed.slower`, `speed.faster`, `attack`, `cease_fire`; `item` on a gun bank (fire or arm it),
 a fleet row (select it), an engine order or a formation.
 
@@ -196,11 +200,30 @@ sprite's `tint` colours it.
 | `[x, y]` with `x`, `y` numbers or `"@NAME.x"`, `"@NAME.y"` (an offset's), `"@NAME.w"`, `"@NAME.h"` (a sprite's size), summed with `+`, `-` and numbers | one length each: `[0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"]` |
 | `"@bar.size"`, `"@bar.w"`, `"@bar.h"` | the art set's composed main bar (`hud/bar/<set>.png`, made at import; its boxes are in the `.json` beside it) |
 | `"@bar.NAME"`, `"@bar.NAME.size"`; `"@bar.NAME.x"`, `.y`, `.w`, `.h` | the box of the bar's part `NAME` (its sprite's name): its top-left `(x, 0)` and its size |
+| `N * term` | any term times numbers, or times a number binding filled when the widget is built: `"{fleet.rows} * @ShipBar_StretchedCenter.h"` |
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
 name: in no art set is an error, missing from some a warning. A name may hold text bindings, filled when the widget is built:
 `"at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon"` puts a part on its gun bank's slot
 (`--check-mod` checks the bindings; such a name is looked up when the widget is built).
+
+## Placing a repeat's items
+
+A `repeat` in a `row` or `column` lines its items up; elsewhere each item is a box of the repeat's `size` at its `at`, or at its own
+place by `place`, from the repeat's `at`. `grid` takes numbers or `@` expressions.
+
+| `place` | items stand |
+|---|---|
+| `"sides"` (guns) | by where their guns stand: port, centre line and starboard columns, bow first; `grid: [column distance, row pitch]` |
+| `"stack"` | one `grid` step from the last: item `i` at `i * grid` (the ship bar's frame rows: `grid: [0, "@ShipBar_StretchedCenter.h"]`) |
+| `"pairs"` (fleet) | two a row, the two columns spread evenly over `grid[0]` (as much space beside them as between them), rows `grid[1]` apart, the last ship alone in its row centred (the retail ship bar's slots) |
+
+**Floor.** `"floor": <length>` on a vertically centred widget of a screen (anchor `left`, `centre` or `right`, with a `size`) keeps
+its bottom edge at least that far above the screen's bottom: the retail ship bar is centred on the right edge but never lower than
+just above its toggle. A widget inside another ignores it.
+
+**The ship bar.** The battle screen is built again when the number of fleet ships changes, so a bar sized by `{fleet.rows}` and
+slots placed by `pairs` follow the fleet.
 
 ## Changing another layout
 
@@ -397,5 +420,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner and the main bar done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
    is its default file.
