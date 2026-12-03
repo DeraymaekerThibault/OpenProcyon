@@ -14,6 +14,8 @@ use crate::ship::Formation;
 
 /// The file, under the overlay root.
 pub const PATH: &str = "data/hud/layout.json";
+/// The retail layout (`content/`): the parts a layout leaves out are drawn from it ([`fill_parts`]).
+pub const RETAIL: &str = "data/hud/retail.json";
 
 pub fn path(root: &std::path::Path) -> std::path::PathBuf {
     root.join(PATH)
@@ -23,6 +25,9 @@ pub fn path(root: &std::path::Path) -> std::path::PathBuf {
 #[serde(default)]
 pub struct Layout {
     pub version: u32,
+    /// Stage 3, until the last retail part moves (docs/hud-layout-stage3.md §5): the classic view still draws the battle screen's
+    /// parts this file does not have yet. Only the retail file sets it; a layout with a battle screen of its own does not.
+    pub classic: bool,
     /// Font names to overlay paths (`fonts/Chancery.otf`).
     pub fonts: HashMap<String, String>,
     pub styles: HashMap<String, Style>,
@@ -269,7 +274,48 @@ pub struct Style {
     pub radius: Option<Radius>,
     pub shadow: Option<Shadows>,
     pub opacity: Option<f32>,
-    pub tint: Option<String>,
+    pub tint: Option<TintSpec>,
+}
+
+/// A `tint`: a colour (or `{item.colour}`), or a colour between `stops` by a value binding (`{"by": "pulse", "stops": [...]}`).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum TintSpec {
+    Colour(String),
+    By { by: String, stops: Vec<String> },
+}
+impl TintSpec {
+    /// The fixed colour or colour binding, when it is one.
+    pub fn colour(&self) -> Option<&str> {
+        match self {
+            TintSpec::Colour(c) => Some(c),
+            TintSpec::By { .. } => None,
+        }
+    }
+}
+
+/// The colour `v` (0..1) of the way along `stops`, mixed in sRGB as the classic HUD's tints are.
+pub fn mix(stops: &[Color], v: f32) -> Color {
+    match stops {
+        [] => Color::WHITE,
+        [one] => *one,
+        _ => {
+            let t = v.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+            let i = (t.floor() as usize).min(stops.len() - 2);
+            let (a, b, f) = (stops[i].to_srgba(), stops[i + 1].to_srgba(), t - i as f32);
+            Color::srgba(a.red + (b.red - a.red) * f, a.green + (b.green - a.green) * f, a.blue + (b.blue - a.blue) * f, a.alpha + (b.alpha - a.alpha) * f)
+        }
+    }
+}
+
+/// One entry of `when`: a style merged while its condition holds.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct When {
+    #[serde(rename = "if")]
+    pub cond: String,
+    #[serde(flatten)]
+    pub style: Style,
 }
 
 const STYLE_KEYS: &[&str] = &["fill", "edge", "radius", "shadow", "opacity", "tint"];
@@ -304,8 +350,10 @@ impl Style {
             Some(Shadows::Many(v)) => out.extend(v.iter().map(|s| ("shadow", s.0.clone()))),
             None => {}
         }
-        if let Some(t) = &self.tint {
-            out.push(("tint", t.clone()));
+        match &self.tint {
+            Some(TintSpec::Colour(t)) => out.push(("tint", t.clone())),
+            Some(TintSpec::By { stops, .. }) => out.extend(stops.iter().map(|c| ("tint", c.clone()))),
+            None => {}
         }
         out
     }
@@ -317,7 +365,7 @@ impl Style {
 pub enum StyleRef {
     Name(String),
     Names(Vec<String>),
-    Inline(Style),
+    Inline(Box<Style>),
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -339,6 +387,8 @@ pub struct Widget {
     pub pressed: Option<StyleRef>,
     /// Merged while the button's `active` condition holds.
     pub on: Option<StyleRef>,
+    /// Styles merged, in order, while their conditions hold (after `hover`, `pressed` and `on`).
+    pub when: Vec<When>,
     pub show: Option<String>,
     pub children: Vec<Widget>,
     // text
@@ -461,9 +511,22 @@ fn terms(s: &str, pair: bool) -> Result<Vec<(f32, Term<'_>)>, String> {
 
 fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
     let named = |n: &'_ str| -> Result<(), String> {
-        if n.contains('{') {
-            Err(format!("'@{n}': a name with bindings is not supported yet"))
-        } else if n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        // Text bindings in a name (`_{item.bank:02}`) are filled when the widget is built; the rest is a hud.hdt name.
+        let (mut plain, mut depth) = (String::new(), 0);
+        for c in n.chars() {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                c if depth == 0 => plain.push(c),
+                _ => {}
+            }
+            if !(0..=1).contains(&depth) {
+                return Err(format!("'@{n}': unbalanced braces"));
+            }
+        }
+        if depth != 0 {
+            Err(format!("'@{n}': unbalanced braces"))
+        } else if plain.is_empty() || !plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             Err(format!("'@{n}' is not a hud.hdt name"))
         } else {
             Ok(())
@@ -527,6 +590,27 @@ impl Pair {
             }));
         }
         Ok(out)
+    }
+    /// The expressions, each with what `fill` makes of it (the text bindings in its names filled for one item).
+    pub fn filled(&self, fill: &dyn Fn(&str) -> String) -> Pair {
+        let f = |e: &String| if e.contains('{') { fill(e) } else { e.clone() };
+        match self {
+            Pair::Two(ls) => Pair::Two(ls.clone().map(|l| match l {
+                Len::Expr(e) => Len::Expr(f(&e)),
+                n => n,
+            })),
+            Pair::Expr(e) => Pair::Expr(f(e)),
+        }
+    }
+    /// The expressions with text bindings in them.
+    pub fn templates(&self) -> Vec<&str> {
+        match self {
+            Pair::Two(ls) => ls.iter().filter_map(|l| if let Len::Expr(e) = l { Some(e.as_str()) } else { None }).collect(),
+            Pair::Expr(e) => vec![e.as_str()],
+        }
+        .into_iter()
+        .filter(|e| e.contains('{'))
+        .collect()
     }
     /// Plain numbers only (a pair with retail terms is `None`).
     pub fn numbers(&self) -> Option<[f32; 2]> {
@@ -607,6 +691,7 @@ const WIDGET_KEYS: &[&str] = &[
     "idle",
     "clip",
     "skin",
+    "when",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat"];
 pub const FITS: &[&str] = &["stretch", "contain", "cover"];
@@ -618,7 +703,7 @@ impl Layout {
     pub fn style(&self, r: Option<&StyleRef>) -> Style {
         match r {
             None => Style::default(),
-            Some(StyleRef::Inline(s)) => s.clone(),
+            Some(StyleRef::Inline(s)) => (**s).clone(),
             Some(StyleRef::Name(n)) => self.styles.get(n).cloned().unwrap_or_default(),
             Some(StyleRef::Names(ns)) => ns.iter().fold(Style::default(), |acc, n| acc.merged(&self.styles.get(n).cloned().unwrap_or_default())),
         }
@@ -639,6 +724,7 @@ impl Layout {
             menu: self.pointer.menu.is_some(),
             chat: self.screens.chat.is_some(),
             plate: self.screens.plate.is_some(),
+            classic: self.classic,
         }
     }
 }
@@ -730,9 +816,10 @@ pub enum Flag {
     MenuEnemy,
     MenuFriendly,
     MenuOwn,
-    /// A menu slot can be clicked; the mouse is on it.
+    /// A menu slot can be clicked.
     SlotEnabled,
-    SlotHover,
+    /// The mouse is on the item: a menu slot, or a gun bank's button (hovered or pressed).
+    ItemHover,
 }
 
 use Scope as S;
@@ -774,7 +861,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("menu.friendly", Flag::MenuFriendly, ANY),
     ("menu.own", Flag::MenuOwn, ANY),
     ("item.enabled", Flag::SlotEnabled, &[S::Slot]),
-    ("item.hover", Flag::SlotHover, &[S::Slot]),
+    ("item.hover", Flag::ItemHover, &[S::Slot, S::Gun]),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -800,6 +887,8 @@ pub enum Value {
     GunRecharge,
     /// A fleet row's or a labelled ship's hull share.
     ItemHealth,
+    /// 0..1 and back twice a second, real time: the beat a waiting volley's bank pulses to (PROVISIONAL, `panels::volley_pulse`).
+    Pulse,
 }
 const VALUES: &[(&str, Value, &[Scope])] = &[
     ("ship.hull", Value::Hull, ANY),
@@ -808,6 +897,7 @@ const VALUES: &[(&str, Value, &[Scope])] = &[
     ("head.open", Value::HeadOpen, ANY),
     ("item.recharge", Value::GunRecharge, &[S::Gun]),
     ("item.health", Value::ItemHealth, &[S::Fleet, S::Ship]),
+    ("pulse", Value::Pulse, ANY),
 ];
 
 /// A text binding.
@@ -827,6 +917,8 @@ pub enum Text {
     ItemKey,
     /// The player's art set in lower case (`navy`, `pirate`, `procyon`), for paths such as `hud/bar/{skin}.png`.
     Skin,
+    /// A gun bank's number on its class (`combat::banks`), for retail names such as `@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`.
+    ItemBank,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -838,6 +930,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("skin", Text::Skin, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
+    ("item.bank", Text::ItemBank, &[S::Gun]),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -847,11 +940,13 @@ pub struct Template(pub Vec<Piece>);
 pub enum Piece {
     Plain(String),
     Bound(Text),
+    /// `{name:0N}`: the text padded with zeros on the left to `N` characters.
+    Padded(Text, usize),
 }
 impl Template {
     /// Whether any part changes with the game.
     pub fn is_live(&self) -> bool {
-        self.0.iter().any(|p| matches!(p, Piece::Bound(_)))
+        self.0.iter().any(|p| !matches!(p, Piece::Plain(_)))
     }
     /// The text, with `bound` filling each binding.
     pub fn fill(&self, mut bound: impl FnMut(Text) -> String) -> String {
@@ -860,6 +955,7 @@ impl Template {
             .map(|p| match p {
                 Piece::Plain(s) => s.clone(),
                 Piece::Bound(t) => bound(*t),
+                Piece::Padded(t, n) => format!("{:0>n$}", bound(*t)),
             })
             .collect()
     }
@@ -1042,9 +1138,20 @@ impl Template {
                 rest = &rest[open..];
                 break;
             };
-            match find("text", TEXTS, &rest[open + 1..open + close], scope) {
-                Ok(t) => out.push(Piece::Bound(t)),
-                Err(e) => errors.push(e),
+            let (name, pad) = match rest[open + 1..open + close].split_once(':') {
+                Some((name, spec)) => match spec.strip_prefix('0').and_then(|n| n.parse::<usize>().ok()) {
+                    Some(n) => (name, Some(n)),
+                    None => {
+                        errors.push(format!("'{{{name}:{spec}}}': the only format is :0N, zeros up to N characters"));
+                        (name, None)
+                    }
+                },
+                None => (&rest[open + 1..open + close], None),
+            };
+            match (find("text", TEXTS, name, scope), pad) {
+                (Ok(t), Some(n)) => out.push(Piece::Padded(t, n)),
+                (Ok(t), None) => out.push(Piece::Bound(t)),
+                (Err(e), _) => errors.push(e),
             }
             rest = &rest[open + close + 1..];
         }
@@ -1131,7 +1238,8 @@ impl Report {
     }
     fn keys(&mut self, at: &JsonPath, v: &Json, known: &[&str]) {
         for k in v.as_object().into_iter().flat_map(|o| o.keys()) {
-            if !known.contains(&k.as_str()) {
+            // `_comment` (any key starting with `_`) is a note for people.
+            if !known.contains(&k.as_str()) && !k.starts_with('_') {
                 let hint = did_you_mean(nearest(k, known.iter().copied()));
                 self.problems.push(Problem { at: at.clone().key(k.clone()), error: false, message: format!("unknown key '{k}'{hint}; nothing reads it") });
             }
@@ -1160,7 +1268,7 @@ pub fn check(doc: &Json) -> Report {
             return r;
         }
     };
-    r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world", "pointer", "edits"]);
+    r.keys(&root, doc, &["version", "classic", "fonts", "styles", "screens", "world", "pointer", "edits"]);
     if doc.get("edits").is_some() {
         r.error(&root.clone().key("edits"), "edits change the layout named by `extends`, and this file has none");
     }
@@ -1273,6 +1381,14 @@ fn style_colours(r: &mut Report, at: &JsonPath, s: &Style, scope: Scope) {
             r.error(&at.clone().key(key), e);
         }
     }
+    if let Some(TintSpec::By { by, stops }) = &s.tint {
+        if let Err(e) = Value::parse(by, scope) {
+            r.error(&at.clone().key("tint").key("by"), e);
+        }
+        if stops.len() < 2 {
+            r.error(&at.clone().key("tint").key("stops"), "a tint by a value goes between two colours or more");
+        }
+    }
     if let Some(Radius::Word(w)) = &s.radius
         && w != "round"
     {
@@ -1363,6 +1479,14 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     for (k, s) in [("style", &w.style), ("hover", &w.hover), ("pressed", &w.pressed), ("on", &w.on)] {
         style_ref(r, layout, &key(k), s, scope);
     }
+    for (i, when) in w.when.iter().enumerate() {
+        let at = key("when").index(i);
+        r.keys(&at, &v["when"][i], STYLE_KEYS.iter().chain(&["if"]).copied().collect::<Vec<_>>().as_slice());
+        if let Err(e) = Cond::parse(&when.cond, scope) {
+            r.error(&at.clone().key("if"), if when.cond.is_empty() { "each `when` needs an `if` condition".into() } else { e });
+        }
+        style_colours(r, &at, &when.style, scope);
+    }
     for (k, c) in [("show", &w.show), ("active", &w.active)] {
         if let Some(c) = c
             && let Err(e) = Cond::parse(c, scope)
@@ -1410,9 +1534,22 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
         r.error(&key("action"), e);
     }
     if let Some(s) = &w.shape
-        && !matches!(s.as_str(), "bar" | "arc")
+        && !matches!(s.as_str(), "bar" | "arc" | "crop")
     {
-        r.error(&key("shape"), format!("shape '{s}' (bar or arc)"));
+        r.error(&key("shape"), format!("shape '{s}' (bar, arc or crop)"));
+    }
+    if w.kind == "gauge" && w.shape.as_deref() == Some("crop") {
+        if w.sprite.is_none() {
+            r.error(&key("shape"), "a crop gauge shows part of a `sprite`: give it one");
+        }
+        if w.own.fill.is_some() || w.track.is_some() {
+            r.error(&key(if w.track.is_some() { "track" } else { "fill" }), "a crop gauge draws its sprite, not paints (a trough is an image of its own)");
+        }
+        if let Some(f) = &w.from
+            && !f.as_str().is_some_and(|f| matches!(f, "bottom" | "top" | "left" | "right"))
+        {
+            r.error(&key("from"), format!("from {f} (bottom, top, left or right)"));
+        }
     }
     if let Some(a) = &w.align
         && !matches!(a.as_str(), "left" | "start" | "centre" | "center" | "right" | "end")
@@ -1455,9 +1592,15 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     }
     for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref())] {
         match p.map(Pair::names) {
-            Some(Ok(names)) => r.art.extend(names.into_iter().map(|n| (key(k), n.into()))),
+            // A name with bindings is looked up when the widget is built (a name the art set lacks reads 0).
+            Some(Ok(names)) => r.art.extend(names.into_iter().filter(|n| !matches!(n, Retail::Offset(n) | Retail::Size(n) if n.contains('{'))).map(|n| (key(k), n.into()))),
             Some(Err(e)) => r.error(&key(k), e),
             None => {}
+        }
+        for e in p.map(Pair::templates).unwrap_or_default() {
+            for e in Template::parse(e, scope).1 {
+                r.error(&key(k), e);
+            }
         }
     }
     if let Some(sk) = &w.skin
@@ -1465,11 +1608,11 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     {
         r.error(&key("skin"), format!("skin '{sk}' (player, menu, {})", SKINS.join(", ")));
     }
-    let draws = matches!(w.kind.as_str(), "image" | "button");
+    let draws = matches!(w.kind.as_str(), "image" | "button") || (w.kind == "gauge" && w.shape.as_deref() == Some("crop"));
     for (k, s) in [("sprite", &w.sprite), ("on_sprite", &w.on_sprite)] {
         let Some(s) = s else { continue };
-        if !draws {
-            r.error(&key(k), "only an image or a button draws a sprite");
+        if !draws || (k == "on_sprite" && w.kind == "gauge") {
+            r.error(&key(k), if k == "sprite" { "only an image, a button or a crop gauge draws a sprite" } else { "only an image or a button has an on_sprite" });
         }
         let (src, errors) = Source::parse(s, scope);
         for e in errors {
@@ -1499,6 +1642,51 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
             r.warn(&key(k), format!("only a sprite reads {k}"));
         } else if set && w.kind != "button" {
             r.warn(&key(k), format!("only a button reads {k} (an image has no hover or pressed state)"));
+        }
+    }
+}
+
+// ---- the retail file under a layout ---------------------------------------------------------------------------------------
+
+/// The parts of a layout, as JSON pointers: each one a layout has replaces the retail one, and the ones it leaves out are drawn from
+/// the retail file (docs/hud-layout.md).
+pub const PARTS: &[&str] =
+    &["/screens/battle", "/screens/map", "/screens/chat", "/screens/plate", "/world/ring", "/world/labels", "/world/course", "/world/target", "/pointer/cursors", "/pointer/menu"];
+
+/// Puts in `doc` every part of `retail` that `doc` does not have (a part it has, even empty, stays its own), with the retail styles
+/// and fonts those parts may name (a name `doc` has keeps `doc`'s). The retail battle screen brings `classic` with it.
+pub fn fill_parts(doc: &mut Json, retail: &Json) {
+    if !doc.is_object() {
+        return;
+    }
+    let mut filled = false;
+    for part in PARTS {
+        let (Some(from), None) = (retail.pointer(part), doc.pointer(part)) else { continue };
+        let (parent, key) = part.rsplit_once('/').unwrap_or_default();
+        let mut slot = &mut *doc;
+        for k in parent.split('/').filter(|k| !k.is_empty()) {
+            if !slot[k].is_object() {
+                slot[k] = Json::Object(Default::default());
+            }
+            slot = &mut slot[k];
+        }
+        slot[key] = from.clone();
+        if *part == "/screens/battle"
+            && let Some(c) = retail.get("classic")
+        {
+            doc["classic"] = c.clone();
+        }
+        filled = true;
+    }
+    for table in ["styles", "fonts"] {
+        let Some(entries) = retail.get(table).and_then(Json::as_object).filter(|_| filled) else { continue };
+        if !doc[table].is_object() {
+            doc[table] = Json::Object(Default::default());
+        }
+        for (k, v) in entries {
+            doc[table].as_object_mut().into_iter().for_each(|o| {
+                o.entry(k.clone()).or_insert_with(|| v.clone());
+            });
         }
     }
 }
@@ -1937,7 +2125,8 @@ mod tests {
             (serde_json::json!(["@A.z", 0]), "a length is a number"),
             (serde_json::json!(["@A.x @B.y", 0]), "is not a hud.hdt name"),
             (serde_json::json!(["@A.x +", 0]), "a term is missing"),
-            (serde_json::json!(["@Slot_{item.bank}.x", 0]), "bindings is not supported yet"),
+            (serde_json::json!(["@Slot_{item.bank.x", 0]), "unbalanced braces"),
+            (serde_json::json!("@Slot_{a}}"), "unbalanced braces"),
         ] {
             let e = pair(bad.clone()).names().unwrap_err();
             assert!(e.contains(why), "{bad}: {e}");
@@ -1962,7 +2151,7 @@ mod tests {
         let expected = [
             "screens.battle[1].units: units 'px' (ref or layout)",
             "screens.battle[1].skin: skin 'Martian' (player, menu, Navy, Pirate, Procyon)",
-            "screens.battle[1].sprite: only an image or a button draws a sprite",
+            "screens.battle[1].sprite: only an image, a button or a crop gauge draws a sprite",
             "screens.battle[2].sprite: a sprite with bindings needs a `size` (its own is not known when the widget is built)",
             "screens.battle[2].states: only a button reads states (an image has no hover or pressed state)",
             "screens.battle[3].src: an image draws either src or sprite, not both",
@@ -2151,5 +2340,104 @@ mod tests {
         let mut files: Vec<&str> = r.files.iter().map(|f| f.1.as_str()).collect();
         files.sort();
         assert_eq!(files, ["fonts/Chancery.otf", "hud/my/frame.png", "hud/my/ring.png"]);
+    }
+
+    #[test]
+    fn bank_numbers_fill_retail_names_per_item() {
+        let (t, e) = Template::parse("Slot_{item.bank:02}", Scope::Gun);
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!(t.fill(|_| "3".into()), "Slot_03");
+        assert_eq!(t.fill(|_| "123".into()), "Slot_123", "longer than the width stays whole");
+        assert!(Template::parse("{item.bank:2}", Scope::Gun).1[0].contains("the only format is :0N"));
+        assert!(Template::parse("{item.bank}", Scope::None).1[0].contains("cannot be used outside a repeat"));
+        let look = |r: Retail| match r {
+            Retail::Offset("Slot_03") => Some(Vec2::new(80.0, 10.0)),
+            Retail::Offset("Icon") => Some(Vec2::new(6.0, 0.0)),
+            _ => None,
+        };
+        let pair: Pair = serde_json::from_value(serde_json::json!("@Slot_{item.bank:02} + @Icon")).unwrap();
+        assert_eq!(pair.templates(), ["@Slot_{item.bank:02} + @Icon"]);
+        assert_eq!(pair.names().unwrap(), [Retail::Offset("Slot_{item.bank:02}"), Retail::Offset("Icon")], "a name with bindings parses");
+        let filled = pair.filled(&|e| Template::parse(e, Scope::Gun).0.fill(|_| "3".into()));
+        assert_eq!(filled.resolve(1.0, &look), [86.0, 10.0]);
+        assert_eq!(pair.resolve(1.0, &look), [6.0, 0.0], "unfilled, the name with bindings is no name the set has");
+    }
+
+    #[test]
+    fn slice_two_keys_are_checked() {
+        let doc = serde_json::json!({"_comment": "a note", "classic": true, "screens": {"battle": [
+            {"type": "image", "sprite": "X", "at": "@Slot_{item.bank:02}", "_comment": "also a note"},
+            {"type": "repeat", "over": "guns", "children": [
+                {"type": "image", "sprite": "X", "at": "@Slot_{item.bank:02} + @Icon", "when": [
+                    {"if": "item.hover", "tint": "#ffffb3"},
+                    {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}},
+                    {"if": "item.armd", "tint": {"by": "ship.hul", "stops": ["#ffffff"]}},
+                    {"tint": "#fff", "fill": "#000000"}]},
+                {"type": "gauge", "shape": "crop", "value": "item.recharge"},
+                {"type": "gauge", "shape": "crop", "sprite": "Bar", "from": "middle", "track": "#000000"},
+                {"type": "panel", "sprite": "Bar"}]}]}});
+        assert_eq!(
+            messages(doc),
+            [
+                "screens.battle[0].at: text 'item.bank' cannot be used outside a repeat",
+                "screens.battle[1].children[0].when[2].if: no condition 'item.armd' (did you mean 'item.armed'?)",
+                "screens.battle[1].children[0].when[2].tint.by: no value 'ship.hul' (did you mean 'ship.hull'?)",
+                "screens.battle[1].children[0].when[2].tint.stops: a tint by a value goes between two colours or more",
+                "screens.battle[1].children[0].when[3].if: each `when` needs an `if` condition",
+                "screens.battle[1].children[0].when[3].tint: '#fff' is not a #RRGGBB or #RRGGBBAA colour",
+                "screens.battle[1].children[1].shape: a crop gauge shows part of a `sprite`: give it one",
+                "screens.battle[1].children[2].track: a crop gauge draws its sprite, not paints (a trough is an image of its own)",
+                "screens.battle[1].children[2].from: from \"middle\" (bottom, top, left or right)",
+                "screens.battle[1].children[3].sprite: only an image, a button or a crop gauge draws a sprite",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tint_by_a_value_mixes_its_stops() {
+        let (y, w) = (crate::theme::hex("#ffe64d").unwrap(), Color::WHITE);
+        let close = |a: Color, b: Color| (a.to_srgba().to_vec4() - b.to_srgba().to_vec4()).abs().max_element() < 1e-4;
+        assert!(close(mix(&[y, w], 0.0), y));
+        assert!(close(mix(&[y, w], 1.0), w));
+        let half = mix(&[y, w], 0.5).to_srgba();
+        assert!((half.blue - (0.302 + 1.0) / 2.0).abs() < 0.01 && half.red == 1.0, "mixed in sRGB as the classic pulse: {half:?}");
+        assert!(close(mix(&[y, w, y], 0.75), mix(&[w, y], 0.5)), "more stops share the range");
+    }
+
+    #[test]
+    fn parts_a_layout_leaves_out_come_from_the_retail_file() {
+        let retail = serde_json::json!({"classic": true, "styles": {"r": {"fill": "#000000"}, "shared": {"fill": "#111111"}},
+                                        "screens": {"battle": [{"type": "panel", "id": "weapons"}]}});
+        // A layout with a battle screen of its own (the sequel HUD) keeps it, and the classic view draws nothing of the battle screen.
+        let mut own = serde_json::json!({"screens": {"battle": [{"type": "panel", "id": "mine"}]}, "world": {"labels": []}});
+        fill_parts(&mut own, &retail);
+        assert_eq!(own, serde_json::json!({"screens": {"battle": [{"type": "panel", "id": "mine"}]}, "world": {"labels": []}}));
+        // One without: the retail battle screen, with the classic parts it does not have yet and the styles it names.
+        let mut labels = serde_json::json!({"styles": {"shared": {"fill": "#222222"}}, "world": {"labels": []}});
+        fill_parts(&mut labels, &retail);
+        assert_eq!(labels["screens"]["battle"][0]["id"], "weapons");
+        assert_eq!(labels["classic"], true);
+        assert_eq!((labels["styles"]["shared"]["fill"].as_str(), labels["styles"]["r"]["fill"].as_str()), (Some("#222222"), Some("#000000")), "the layout's own name wins");
+        let parsed: Layout = serde_json::from_value(labels).unwrap();
+        assert!(parsed.parts().battle && parsed.parts().classic && parsed.parts().labels);
+        // An emptied battle screen (an edit removed every widget) is the layout's own: nothing comes back.
+        let mut empty = serde_json::json!({"screens": {"battle": []}});
+        fill_parts(&mut empty, &retail);
+        assert_eq!(empty, serde_json::json!({"screens": {"battle": []}}));
+    }
+
+    #[test]
+    fn the_shipped_retail_layout_checks_clean() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
+        let read = |p: &str| serde_json::from_str::<Json>(&std::fs::read_to_string(dir.join(p)).unwrap()).unwrap();
+        let (retail, layout) = (read(RETAIL), read(PATH));
+        let problems = |r: Report| r.problems.into_iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect::<Vec<_>>();
+        assert_eq!(problems(check(&retail)), Vec::<String>::new());
+        assert_eq!(layout["extends"], "retail", "content's layout.json is the retail one, so mods extend \"layout\"");
+        assert_eq!(problems(check_file(&layout, &|name| if name == "retail" { Ok(retail.clone()) } else { Err(name.into()) })), Vec::<String>::new());
+        let parts = serde_json::from_value::<Layout>(retail.clone()).unwrap().parts();
+        assert!(parts.battle && parts.classic && !parts.map && !parts.chat, "{parts:?}");
+        let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
+        assert!(ids.iter().all(|id| id == "weapons" || id.starts_with("weapons.")), "ids follow part.thing (A5): {ids:?}");
     }
 }

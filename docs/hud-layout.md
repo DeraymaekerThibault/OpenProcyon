@@ -6,12 +6,18 @@ and fills with live game state through named **bindings**. What the HUD *does* s
 a layout only says what is drawn where, and which value or action a widget stands for. Clicks, pausing, orders and every gameplay
 effect are the same as in the classic HUD, so a layout cannot give the player information or powers the classic HUD does not have.
 
-Without the file the classic retail HUD is drawn, unchanged. With it, each part the file has replaces its classic part, and the
-classic view draws every part it leaves out:
+The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
+draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel). Until it is done, the
+retail file's `"classic": true` has the classic view draw the battle-screen parts the file does not have yet (main bar, compass and
+speed dial, talking head, ship bar, commands window) and every part below that the file leaves out.
+
+A mod's `layout.json` that extends `"layout"` changes the retail layout (see "Changing another layout"). One without `extends`
+replaces it part by part: each part the file has replaces the retail one, and each part it leaves out is drawn from the retail
+file (and, for now, by the classic view as said above):
 
 | key | replaces |
 |---|---|
-| `screens.battle` | the battle HUD: main bar, compass and speed dial, weapon panel, talking head, ship bar, commands window |
+| `screens.battle` | the battle HUD: main bar, compass and speed dial, weapon panel, talking head, ship bar, commands window (a file with a battle screen of its own gets none of them but what it draws) |
 | `screens.map` | the star map's art |
 | `screens.chat` | the Chat History panel |
 | `screens.plate` | the selected ship's name plate |
@@ -24,8 +30,8 @@ classic view draws every part it leaves out:
 
 Speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
-Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art") and `extends` ("Changing
-another layout"). Format version 1; every key
+Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art"), `extends` ("Changing
+another layout") and the first retail part, the weapon panel. Format version 1; every key
 below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
@@ -61,15 +67,19 @@ A **style** is a set of drawing keys, written inline on a widget or named once u
 | `radius` | corner radius, or `[tl, tr, br, bl]`; `"round"` for a circle or pill |
 | `shadow` | `[colour, x, y, blur]`, or a list of them |
 | `opacity` | 0..1, the widget's own fill, edge and shadow |
-| `tint` | colour multiplied into a picture or a text |
+| `tint` | colour multiplied into a picture or a text; or `{"by": <value>, "stops": [colours]}`: the colour that far along the stops (the retail file's waiting volley: `{"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}`) |
 
 `hover`, `pressed` and `on` (while the widget's `active` condition holds) are styles merged over the widget's own while that state
 holds, so a button lights up without a second picture. `opacity` fades the widget's own paints; `tint` colours its picture or text.
+`when` is a list of styles, each with an `if` condition, merged in order over all of these while their conditions hold (a later one
+wins): `"when": [{"if": "item.recharging", "tint": "#8c8c8c"}, {"if": "item.hover & item.recharging", "tint": "#666666"}]`. A
+picture's tint follows the state (a text keeps the tint it was built with).
 
 ## Widgets
 
 Every widget has `type`, the placement keys, a style and optional `id` (unique in the layout, checked; a later mod finds the widget by it) and `show` (a condition,
-see "Bindings"; the widget and its children are hidden while it is false).
+see "Bindings"; the widget and its children are hidden while it is false). A key starting with `_` (`"_comment"`) is a note for
+people, anywhere in the file.
 
 | type | draws | own keys |
 |---|---|---|
@@ -77,7 +87,7 @@ see "Bindings"; the widget and its children are hidden while it is false).
 | `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
 | `image` | a picture from the overlay (`hud/...png`, any size), or a retail sprite (see "Retail art") | `src` (path or a picture binding), `sprite`, `fit`: `stretch` (default: the picture fills the box, whatever its shape), `contain` (the whole picture, as large as fits, centred) or `cover` (fills the box, centred, the overflow cut off) |
 | `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
-| `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints |
+| `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints; or `crop`: a retail `sprite` in its untrimmed box, of which only the part `value` of the way from `from` shows, in whole reference px (the weapon panel's recharge bars; a trough is an image of its own) |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
 | `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (`place: "sides"` lays gun banks out by where their guns stand: port, centre line and starboard columns, bow first, `grid: [column distance, row pitch]`) | `over`, `children`, `max` |
 | `chat` | the Chat History's lines, only in `screens.chat` (see "The Chat History") | `font`, `font_size`, `colour`, `gap`, `thumb` |
@@ -91,21 +101,25 @@ A binding is a dotted name, resolved once when the widget is built. Inside a `re
 the `item.` names of that list can be used there (each list below says which).
 
 **Values (0..1)**: `ship.hull`, `ship.crew` (the retail "combat strength" gauge), `ship.sail`, `head.open`; per gun bank
-`item.recharge`; per fleet ship `item.health`.
+`item.recharge`; per fleet ship `item.health`; `pulse`: 0..1 and back twice a second of real time, the beat a clicked bank's
+volley pulses to while it waits for its guns (PROVISIONAL, not the original's).
 
 **Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
 `menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
 `direct` (the command ship is the one flown), `selected.other` (a ship other than the command ship is selected: the name plate shows), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
 (the game-speed mod is on), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
-per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`; per fleet ship
+per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
+(the mouse is on the bank's button, hovered or pressed: what else of the bank shows it, such as its frame); per fleet ship
 `item.selected`, `item.docking`, `item.boarding`; per formation `item.active`.
 
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
-`"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture).
+`"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture);
+`item.bank`, a gun bank's number on its class, for retail names (`@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`).
+`{name:0N}` pads a text with zeros to `N` characters.
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
 (the speaker's face), `item.icon` (a gun bank's or fleet ship's icon).
@@ -165,7 +179,9 @@ sprite's `tint` colours it.
 | `[x, y]` with `x`, `y` numbers or `"@NAME.x"`, `"@NAME.y"` (an offset's), `"@NAME.w"`, `"@NAME.h"` (a sprite's size), summed with `+`, `-` and numbers | one length each: `[0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"]` |
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
-name: in no art set is an error, missing from some a warning. Names with bindings (`@Slot_{item.bank}`) are not supported yet.
+name: in no art set is an error, missing from some a warning. A name may hold text bindings, filled when the widget is built:
+`"at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon"` puts a part on its gun bank's slot
+(`--check-mod` checks the bindings; such a name is looked up when the widget is built).
 
 ## Changing another layout
 
@@ -185,9 +201,10 @@ A layout file with `"extends"` is laid over another layout and changes it, so a 
 ```
 
 `extends` works as for every mod file (docs/modding.md): `"layout"`, the file's own name, is **the layout below this one**: the
-next mod down that has a `data/hud/layout.json`, else the engine's `content/` (which ships none yet, so today the base is always
-another mod; list it in `mod.json` `requires`). Any other name is the file `data/hud/<name>.json` beside it (in this mod, else
-below), for a mod that keeps a base layout under a name of its own. Mods stack: each one's edits apply to the layout the mods
+next mod down that has a `data/hud/layout.json` (list it in `mod.json` `requires`), else the engine's `content/`, whose
+`layout.json` is the retail layout. Any other name is the file `data/hud/<name>.json` beside it (in this mod, else below), for a
+mod that keeps a base layout under a name of its own; `"retail"` is the retail layout as the mods below left it, past their
+`layout.json`. Mods stack: each one's edits apply to the layout the mods
 under it made.
 
 The file is merged over its base the way any mod file is: objects key by key (`styles`, `fonts`, `world`, `pointer`, `screens`
@@ -198,7 +215,7 @@ here replaces the base's list, and its edits then apply to the new list). A top-
 | edit | does |
 |---|---|
 | `{"id": X, "set": {...}}` | each key given replaces that key of widget X (a whole key: `children`, `style`, `at`); `null` removes the key |
-| `{"id": X, "remove": true}` | removes X and its children. Removing `screens.chat` or `screens.plate` gives that part back to the classic HUD |
+| `{"id": X, "remove": true}` | removes X and its children. Removing `screens.chat` or `screens.plate` gives that part back to the retail file (the classic view, while the retail file has none) |
 | `{"id": X, "replace": {...}}` | puts a widget in X's place |
 | `{"id": X, "add": [...]}` | adds widgets to X's children, after the ones it has |
 | `{"before": X, "insert": [...]}`, `{"after": X, ...}` | puts widgets in X's list just before or after it (not beside a part that stands alone, such as `screens.plate`) |
@@ -361,5 +378,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/`, and the Rust classic HUD removed, so there is one HUD and the retail one
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
    is its default file.

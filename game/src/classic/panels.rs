@@ -1,5 +1,5 @@
-//! Classic (retail) in-game HUD: the main bar, the compass with its speed dial, the talking head and the weapon panel, as trees
-//! of Bevy UI nodes. Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
+//! Classic (retail) in-game HUD: the main bar, the compass with its speed dial and the talking head, as trees of Bevy UI nodes (the
+//! weapon panel is drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`; stage 3 moves the rest there). Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
 //! 640x480 reference pixels of that data, multiplied by `window height / REF_H` when the tree is built; the tree is rebuilt when the ship,
@@ -7,15 +7,13 @@
 //! faction composed at import (`tools/compose_bar.py`: `hud/bar/<skin>.png` and the part boxes in `.json`); only what moves is drawn on
 //! it: the buttons' hover and pressed art and the gauge fills. Parts share their top edge (the data's gauge offsets are "from MainBar
 //! TopLeft"), and the bar is docked with its shortest part's bottom on the screen edge.
-use bevy::math::ops;
 use bevy::prelude::*;
 use bevy::ui::{FocusPolicy, RelativeCursorPosition};
-use std::collections::HashMap;
 
 use crate::combat::{self, GunStates, Health};
 use crate::panels::{
-    Contact, DockingStatus, Gauge, GunButton, HeadState, HudRoot, HudSet, MAX_CONTACTS, PanicButton, PauseButton, Radar, RadarButton, ShipIconButton, Solid, ToggleButton,
-    WeaponPanel, gauge_value, hud_scale, px,
+    Contact, DockingStatus, Gauge, HeadState, HudRoot, HudSet, MAX_CONTACTS, PanicButton, PauseButton, Radar, RadarButton, ShipIconButton, Solid, ToggleButton, gauge_value,
+    hud_scale, px,
 };
 use crate::pointer::Pointer;
 use crate::sprites::{HudData, IDLE, Sprite, offset, size_of, sprite, sprite_state};
@@ -142,23 +140,12 @@ struct Fill {
     art: Sprite,
     top: f32,
 }
-/// Weapon-panel slot of a gun bank: its status frame, or the gun's icon when `icon`.
-#[derive(Component)]
-struct GunSlot {
-    bank: usize,
-    icon: bool,
-}
-/// Not retail: the weapon panel's "auto fire on" line, shown while the command ship's auto fire is switched on (#703).
-#[derive(Component)]
-struct AutoFireLabel;
 
 /// Sprites that change at runtime, and the scale the HUD was built at.
 #[derive(Resource)]
 struct Frames {
-    gun: Vec<Sprite>,
     dial: Vec<Sprite>,
     sweep: Vec<Sprite>,
-    icons: HashMap<String, Sprite>,
     s: f32,
 }
 /// Idle / hover / pressed art of a button, swapped by its own `Interaction` (`s`: the scale it was built at).
@@ -175,8 +162,8 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<BarLayouts>().add_systems(
         Update,
         (
-            build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle)),
-            (overlay, update_dial, update_sweep, radar_face, button_states, update_gauges, update_guns, head_art, bar_button_art, fleet_art).after(HudSet),
+            build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle && !l.classic)),
+            (overlay, update_dial, update_sweep, radar_face, button_states, update_gauges, head_art, bar_button_art, fleet_art).after(HudSet),
             // The shared `panels::chat_scroll` moves the list this builds.
             chat_panel.after(HudSet).before(crate::panels::chat_follow).run_if(crate::panels::classic_draws(|l| l.chat)),
             name_plate.after(HudSet).run_if(crate::panels::classic_draws(|l| l.plate)),
@@ -273,6 +260,10 @@ impl Ctx<'_> {
     }
 }
 
+/// The root of the tree `build` makes (a layout's battle screen has a `HudRoot` of its own beside it).
+#[derive(Component)]
+struct ClassicRoot;
+
 /// (Re)builds the whole HUD tree.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn build(
@@ -282,15 +273,15 @@ fn build(
     lib: Res<Library>,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     fonts: Option<Res<crate::sprites::Fonts>>,
-    player: Single<(&Ship, &GunStates), With<PlayerShip>>,
-    old: Query<Entity, With<HudRoot>>,
-    mut last: Local<Option<(usize, &'static str, u32, Vec<String>)>>,
+    player: Single<&Ship, With<PlayerShip>>,
+    old: Query<Entity, With<ClassicRoot>>,
+    mut last: Local<Option<(usize, &'static str, u32)>>,
     speed: Option<Res<crate::panels::SpeedControl>>,
     mut bars: ResMut<BarLayouts>,
 ) {
     let s = hud_scale(&window);
-    let (player, guns) = *player;
-    let key = (player.class, hud.skin, window.height() as u32, guns.names());
+    let player = *player;
+    let key = (player.class, hud.skin, window.height() as u32);
     if last.as_ref() == Some(&key) && !old.is_empty() {
         return;
     }
@@ -303,7 +294,13 @@ fn build(
     let solid = || (Interaction::None, FocusPolicy::Block, Solid);
 
     let root = commands
-        .spawn((crate::Scenario, HudRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(10)))
+        .spawn((
+            crate::Scenario,
+            HudRoot,
+            ClassicRoot,
+            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+            GlobalZIndex(10),
+        ))
         .id();
 
     // ---- main bar: the composed image bottom-docked and centred, the dynamic parts on their boxes ---------------------------
@@ -347,15 +344,9 @@ fn build(
     if let (Some(art), Some(face)) = (c.sprite("Compass_Background"), c.states("Compass_Background")) {
         commands.spawn((c.put(&art, bg_pos.x, bg_pos.y), RadarFace(face), ChildOf(compass)));
     }
-    let banks = combat::banks(&lib, class);
     let frames = Frames {
-        gun: ["WeaponBar_GunBankCanHitTarget", "WeaponBar_GunBankNotFullyRecharged", "WeaponBar_GunBankDestroyed", "WeaponBar_SlotBackground"]
-            .iter()
-            .filter_map(|n| c.frame(n))
-            .collect(),
         dial: (0..4).filter_map(|i| c.frame(&format!("SpeedControl_CurrActive{i}_NextActive{i}"))).collect(),
         sweep: (0..10).filter_map(|i| c.frame(&format!("HUDRadar_Sweep_Frame{i}"))).collect(),
-        icons: banks.iter().map(|b| combat::gun_icon(guns.gun(b.1))).filter_map(|n| c.frame(&n).map(|f| (n, f))).collect(),
         s,
     };
     if let Some(art) = c.sprite("HUDRadar_Sweep_Frame0") {
@@ -401,7 +392,6 @@ fn build(
     }
 
     talking_head(&mut commands, &c, root);
-    weapon_panel(&mut commands, &c, root, class, &banks, guns, window.height());
     commands.insert_resource(frames);
 }
 
@@ -454,60 +444,6 @@ fn talking_head(commands: &mut Commands, c: &Ctx, root: Entity) {
     // The ship bar opens `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON` above the toggle button.
     let top = housing.y - at.y - button.y + offset(hud, "SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON").y;
     commands.insert_resource(ShipBarAnchor(top));
-}
-
-/// The weapon panel (left edge, vertically centred): the ship outline, and per selectable gun bank its status frame, gun icon and
-/// recharge bar. Only the gun icons take the pointer: Bevy UI treats a node without a `FocusPolicy` as blocking, and the recharge bar,
-/// drawn after the icon from the same slot corner, covered the icon's left half and took its clicks (#703). The art around the
-/// icons is `FocusPolicy::Pass`.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn weapon_panel(commands: &mut Commands, c: &Ctx, root: Entity, class: &combat::Class, banks: &[(usize, usize)], guns: &GunStates, window_h: f32) {
-    let (hud, s) = (c.hud, c.s);
-    let solid = || (Interaction::None, FocusPolicy::Block, Solid);
-    let pass = FocusPolicy::Pass;
-    let wbg = c.size_of("WeaponBar_ShipIcon_Background");
-    let weapon = commands
-        .spawn((
-            WeaponPanel,
-            Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px((window_h - 255.0 * s) / 2.0), width: px(wbg.x, s), height: px(255.0, s), ..default() },
-            ChildOf(root),
-        ))
-        .id();
-    if let Some(art) = c.sprite("WeaponBar_ShipIcon_Background") {
-        commands.spawn((c.put(&art, 0.0, 0.0), ChildOf(weapon), solid()));
-    }
-    if let Some(art) = c.sprite(&class.icon("WeaponBar")) {
-        let o = offset(hud, "WEAPONBAR_SHIPICON_OFFSET_FROM_TOPLEFT");
-        commands.spawn((c.put(&art, o.x, o.y), ChildOf(weapon), pass));
-    }
-    for (bank, first) in banks {
-        let pos = offset(hud, &format!("WeaponBar_SlotOffset_From_TopLeft_{bank:02}"));
-        let icon_at = pos + offset(hud, "Offset_WeaponBar_GunIcon");
-        if let Some(art) = c.sprite("WeaponBar_GunBankCanHitTarget") {
-            commands.spawn((GunSlot { bank: *bank, icon: false }, c.put(&art, icon_at.x, icon_at.y), ChildOf(weapon), pass));
-        }
-        if let Some(art) = c.sprite(&combat::gun_icon(guns.gun(*first))) {
-            commands.spawn((GunSlot { bank: *bank, icon: true }, GunButton(*bank), c.put(&art, icon_at.x, icon_at.y), ChildOf(weapon), solid()));
-        }
-        // Recharge bar beside the icon: the empty bar (WeaponBar_SlotBackground) with the yellow WeaponBar_RechargeStatus growing from the bottom.
-        // PROVISIONAL: drawing order/fill direction are read from the artwork; the original's drawing order was not observed.
-        if let (Some(outline), Some(fill)) = (c.sprite("WeaponBar_SlotBackground"), c.sprite("WeaponBar_RechargeStatus")) {
-            let at = pos + offset(hud, "Offset_WeaponBar_Recharge");
-            commands.spawn((c.put(&outline, at.x, at.y), ChildOf(weapon), pass));
-            commands.spawn((Fill { gauge: Gauge::Recharge(*bank), art: fill.clone(), top: at.y }, c.put(&fill, at.x, at.y), ChildOf(weapon), pass));
-        }
-    }
-    // Not retail: the auto fire toggle (A by default) has no retail art; a line under the panel says when it is on.
-    commands.spawn((
-        AutoFireLabel,
-        Text::new("AUTO FIRE ON"),
-        TextFont { font_size: FontSize::Px(11.0 * s), ..default() },
-        TextColor(Color::srgb(1.0, 0.85, 0.35)),
-        Node { position_type: PositionType::Absolute, left: px(4.0, s), top: px(258.0, s), ..default() },
-        Visibility::Hidden,
-        ChildOf(weapon),
-        pass,
-    ));
 }
 
 /// One bar part plus whatever sits on it: the ship icon and docking icon on the ship frame, a fill on each status gauge.
@@ -658,61 +594,6 @@ fn clip(node: &mut Mut<Node>, img: &mut Mut<ImageNode>, art: &Sprite, top: f32, 
     }
     if img.rect != view.rect {
         img.rect = view.rect;
-    }
-}
-
-/// The weapon panel follows the command ship's banks: per bank the status frame (in range, recharging, destroyed, out of range) and
-/// the icon, dimmed while the bank reloads. PROVISIONAL (#703; hud.hdt has no hover or pressed art for the bank icons, so this is not
-/// the original's look): the frame lights up under the pointer, the icon darkens while pressed, the frame is yellow while a lob bank
-/// is armed and pulses yellow while a clicked bank's volley waits for its guns.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn update_guns(
-    frames: Option<Res<Frames>>,
-    lib: Res<Library>,
-    armed: Res<combat::ArmedBank>,
-    time: Res<Time<Real>>,
-    player: Single<(&Ship, &Health, &GunStates, Option<&combat::ManualFire>), With<PlayerShip>>,
-    mut q: Query<(&GunSlot, Option<&Interaction>, &mut ImageNode, &mut Node)>,
-    mut label: Query<&mut Visibility, With<AutoFireLabel>>,
-) {
-    let Some(frames) = frames else { return };
-    let (ship, health, guns, fire) = *player;
-    let class = &lib.classes[ship.class];
-    for mut shown in &mut label {
-        shown.set_if_neq(if fire.is_some_and(|f| f.auto) { Visibility::Inherited } else { Visibility::Hidden });
-    }
-    // The pointer on a bank's icon (the frame is a node of its own).
-    let pointed: Vec<(usize, Pointer)> = q.iter().filter_map(|(slot, i, ..)| Some((slot.bank, crate::pointer::of(i?)))).collect();
-    let volley = fire.and_then(|f| f.bank);
-    let pulse = 0.5 + 0.5 * ops::sin(time.elapsed_secs() * std::f32::consts::TAU * 2.0);
-    for (slot, _, mut img, mut node) in &mut q {
-        let st = combat::bank_state(guns, class, health, slot.bank);
-        let armed = armed.0 == Some(slot.bank);
-        let pointer = pointed.iter().find(|p| p.0 == slot.bank).map_or(Pointer::Off, |p| p.1);
-        if slot.icon {
-            let Some(first) = class.mounts.iter().position(|m| m.bank == slot.bank) else { continue };
-            if let Some(art) = frames.icons.get(&combat::gun_icon(guns.gun(first))) {
-                art.show(&mut img, &mut node, frames.s);
-            }
-            // Dimmed while the bank reloads (the bar beside it shows how far along it is).
-            let tint = match (st, pointer) {
-                (combat::BankState::Destroyed, _) => Color::srgba(1.0, 1.0, 1.0, 0.25),
-                (combat::BankState::Recharging, Pointer::Over | Pointer::Down) => Color::srgb(0.4, 0.4, 0.4),
-                (_, Pointer::Over | Pointer::Down) => Color::srgb(0.7, 0.7, 0.7),
-                (combat::BankState::Recharging, _) => Color::srgb(0.55, 0.55, 0.55),
-                _ => Color::WHITE,
-            };
-            img.map_unchanged(|i| &mut i.color).set_if_neq(tint);
-        } else if let Some(art) = frames.gun.get(st.index()) {
-            art.show(&mut img, &mut node, frames.s);
-            let frame = match (armed, volley == Some(slot.bank), pointer) {
-                (true, ..) => Color::srgb(1.0, 0.9, 0.3),
-                (false, true, _) => Color::srgb(1.0, 0.9 + 0.1 * pulse, 0.3 + 0.7 * pulse),
-                (false, false, Pointer::Over | Pointer::Down) => Color::srgb(1.0, 1.0, 0.7),
-                _ => Color::WHITE,
-            };
-            img.map_unchanged(|i| &mut i.color).set_if_neq(frame);
-        }
     }
 }
 
@@ -1195,47 +1076,6 @@ mod tests {
         app.update();
         let img = app.world().get::<ImageNode>(button).unwrap();
         assert_eq!((img.color, img.image.clone()), (Color::WHITE, advanced.image.clone()), "advanced, with the mouse up");
-    }
-
-    #[test]
-    #[ignore = "needs imported assets"]
-    #[allow(deprecated)] // Interaction, see pointer.rs
-    fn on_the_weapon_panel_only_the_gun_icons_take_the_pointer() {
-        let lib = crate::Library::load(assets_dir());
-        let hud = HudData { comps: crate::data::hud_json().expect("hud/hud.json; run tools/build_assets.sh"), skin: "Navy" };
-        let mut app = App::new();
-        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<bevy::world_serialization::WorldAsset>().init_asset::<Image>();
-        let assets = app.world().resource::<AssetServer>().clone();
-        let mut overlapped = 0;
-        for (ci, class) in lib.classes.iter().enumerate().filter(|(_, c)| c.name.starts_with("Ship_Navy") && !combat::banks(&lib, c).is_empty()) {
-            let world = app.world_mut();
-            let (root, ship) = (world.spawn_empty().id(), world.spawn_empty().id());
-            let mut commands = world.commands();
-            let guns = combat::spawn_guns(&mut commands, &assets, &lib, ship, ci);
-            weapon_panel(&mut commands, &Ctx { assets: &assets, hud: &hud, s: 1.0 }, root, class, &combat::banks(&lib, class), &guns, 480.0);
-            world.flush();
-            let panel = world.get::<Children>(root).unwrap()[0];
-            let kids: Vec<Entity> = world.get::<Children>(panel).unwrap().iter().collect();
-            let rect = |e: Entity| {
-                let n = world.get::<Node>(e).unwrap();
-                let v = |v: Val| if let Val::Px(p) = v { p } else { 0.0 };
-                let min = Vec2::new(v(n.left) + v(n.margin.left), v(n.top) + v(n.margin.top));
-                Rect::from_corners(min, min + Vec2::new(v(n.width), v(n.height)))
-            };
-            let icons: Vec<Entity> = kids.iter().copied().filter(|e| world.get::<GunButton>(*e).is_some()).collect();
-            assert!(!icons.is_empty(), "{}", class.name);
-            for (i, e) in kids.iter().enumerate().skip(1) {
-                let policy = world.get::<FocusPolicy>(*e);
-                if icons.contains(e) {
-                    assert_eq!((policy, world.get::<Interaction>(*e).is_some()), (Some(&FocusPolicy::Block), true), "{}: an icon takes clicks", class.name);
-                    continue;
-                }
-                assert_eq!(policy, Some(&FocusPolicy::Pass), "{}: panel art lets the pointer through", class.name);
-                // the art drawn after an icon over its box: the case that blocked the icons
-                overlapped += icons.iter().filter(|ic| kids[..i].contains(ic) && !rect(**ic).intersect(rect(*e)).is_empty()).count();
-            }
-        }
-        assert!(overlapped > 0, "the recharge bars overlap the icons drawn before them");
     }
 
     #[test]

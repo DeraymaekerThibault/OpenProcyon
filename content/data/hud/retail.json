@@ -1,0 +1,50 @@
+{
+  "_comment": "The retail battle HUD as a layout (docs/hud-layout.md, docs/hud-layout-stage3.md). Stage 3 moves it here one part at a time; `classic: true` keeps the classic view drawing the parts not here yet. Numbers are the retail art's (units: ref, @ names from hud.hdt); the ones the classic code hard-coded are marked PROVISIONAL, and what is not retail says so.",
+  "version": 1,
+  "classic": true,
+  "screens": {
+    "battle": [
+      {
+        "_comment": "The weapon panel (left edge, vertically centred), shown with the weapon toggle while the command ship is flown. PROVISIONAL: 255 px high, as the classic code had it (the background sprite is 256).",
+        "type": "panel", "id": "weapons", "units": "ref", "anchor": "left", "at": [0, 0],
+        "size": ["@WeaponBar_ShipIcon_Background.w", 255], "show": "weapons_shown & direct",
+        "children": [
+          {"_comment": "Takes the clicks on the panel's art, so they do not reach the sea.",
+           "type": "panel", "id": "weapons.back", "size": "@WeaponBar_ShipIcon_Background.size", "fill": "#00000000",
+           "children": [{"type": "image", "id": "weapons.back.art", "sprite": "WeaponBar_ShipIcon_Background"}]},
+          {"type": "image", "id": "weapons.outline", "sprite": "{ship.outline}", "at": "@WEAPONBAR_SHIPICON_OFFSET_FROM_TOPLEFT"},
+          {
+            "_comment": "Per selectable gun bank, at its slot: the frame by the bank's state, the gun's icon (the button), the recharge trough and bar. Not retail: the frame and icon tints (hud.hdt draws no armed, waiting or hovered bank; the icons' own CursorOver/CursorDown art is not used).",
+            "type": "repeat", "id": "weapons.bank", "over": "guns",
+            "children": [
+              {"type": "image", "id": "weapons.bank.ready", "sprite": "WeaponBar_GunBankCanHitTarget", "show": "item.ready",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "image", "id": "weapons.bank.recharging", "sprite": "WeaponBar_GunBankNotFullyRecharged", "show": "item.recharging",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "image", "id": "weapons.bank.destroyed", "sprite": "WeaponBar_GunBankDestroyed", "show": "item.destroyed",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "image", "id": "weapons.bank.out_of_range", "sprite": "WeaponBar_SlotBackground", "show": "item.out_of_range",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "button", "id": "weapons.bank.icon", "action": "item", "sprite": "{item.icon}", "states": false, "size": [32, 32],
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.recharging", "tint": "#8c8c8c"}, {"if": "item.hover", "tint": "#b3b3b3"},
+                        {"if": "item.hover & item.recharging", "tint": "#666666"}, {"if": "item.destroyed", "tint": "#ffffff40"}]},
+              {"_comment": "PROVISIONAL: the bar's draw order and that it fills from the bottom are read from the art; the original was not observed.",
+               "type": "image", "id": "weapons.bank.trough", "sprite": "WeaponBar_SlotBackground",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_Recharge"},
+              {"type": "gauge", "id": "weapons.bank.recharge", "shape": "crop", "sprite": "WeaponBar_RechargeStatus", "from": "bottom", "value": "item.recharge",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_Recharge"}
+            ]
+          },
+          {"_comment": "Not retail: auto fire (A by default) has no retail art; this line says when it is on. PROVISIONAL place and size.",
+           "type": "text", "id": "weapons.auto_fire", "text": "AUTO FIRE ON", "show": "auto_fire", "font_size": 11, "colour": "#ffd959",
+           "align": "left", "at": [4, 258], "size": [120, 13]}
+        ]
+      }
+    ]
+  }
+}

@@ -79,7 +79,7 @@ pub(super) fn spawn_chart(commands: &mut Commands, c: &Ctx, id: Entity, w: &Widg
     if w.backdrop != Some(false)
         && let Some(map) = backdrop
     {
-        let tint = w.own.tint.as_deref().map(crate::hud_layout::colour).unwrap_or(Color::WHITE);
+        let tint = c.snap.tint_of(w.own.tint.as_ref(), None);
         let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..ImageNode::new(c.assets.load(format!("maps/{map}/backdrop.png"))) };
         commands.spawn((img, full(), ChildOf(id), FocusPolicy::Pass));
     }

@@ -693,3 +693,62 @@ than §4.0, §4.1 and §4.5:
   the speed dial (`set` `at`), removes the weapon panel, recolours the name plate (`set` `fill`, `edge`) and inserts a text after
   the name. With both mods (`--mod base --mod ext --only-mod`) the frame shows the four edits; `--check-mod` gives 0 errors with
   the base installed and the missing base at `extends` without it.
+
+### Slice 2 as built: the weapon panel
+
+The weapon panel is the first retail part in `content/` (`data/hud/retail.json`, ids `weapons`, `weapons.back`, `weapons.outline`,
+`weapons.bank`, `weapons.bank.ready` / `.recharging` / `.destroyed` / `.out_of_range` / `.icon` / `.trough` / `.recharge`,
+`weapons.auto_fire`); `weapon_panel`, `update_guns`, `GunSlot`, `AutoFireLabel`, the gun frames of `Frames` and the shared
+`WeaponPanel` marker are gone (the panel's `show` is `weapons_shown & direct`). The format additions are in docs/hud-layout.md.
+
+**Decision 1: the file's name.** The retail layout ships as `data/hud/retail.json`, and `content/`'s `data/hud/layout.json` is one
+line, `"extends": "retail"`. A mod extends `"layout"` as before and mods still stack; `"retail"` reaches the retail layout past
+the mods' `layout.json`; and the game can read the retail file whatever layout a mod ships, which decision 2 needs.
+
+**Decision 2: a whole-file layout that leaves the weapon panel out.** Parts, as in stage 1: each part a layout has (`screens.battle`,
+`screens.map`, ..., the `PARTS` list in `hud_layout.rs`) replaces the retail one, and each part it leaves out is taken from
+`retail.json` when the game loads it (`hud_layout::fill_parts`, with the retail styles and fonts those parts may name; a part the
+layout has, even emptied by an edit, stays its own). So:
+- a layout with a battle screen of its own (the sequel HUD) gets no weapon panel but its own, and the classic view draws nothing of
+  the battle screen, exactly as before (checked: the sequel HUD draws the same pixels as on main for all three factions, all but
+  the mouse pointer it draws where the system pointer was);
+- a layout without one gets the retail battle screen: the weapon panel from the file and, through the file's `classic: true`, the
+  classic main bar, compass, talking head, ship bar and commands window, as before (checked in game with a labels-only layout).
+`classic` is a top-level key only the retail file has; the classic view draws its battle parts while the layout's battle screen
+has it (`LayoutHud::classic`). It goes when the last part moves (slice 9). The classic tree has a root of its own
+(`ClassicRoot`) beside the layout's, so rebuilding one does not remove the other.
+
+Where it differs from the §4 drafts:
+- **No `place: "slots"`.** `@` names take text bindings (`"@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} +
+  @Offset_WeaponBar_GunIcon"`, new text `item.bank`, new format `{name:0N}`), filled when the widget is built. Each part of a bank
+  is placed from the panel's corner by the sum, as the classic code did; a cell placed at the slot would round twice (slice 0,
+  "nesting rounds"), and then nothing is left for `slots` to do. The repeat's cells stand at the panel's corner.
+- **Frames by state are four images with `show`** (`item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`), not
+  §4.2's sprite table by `item.state`; no `item.state` text was needed. The classic frame list could shift its indices when a
+  sprite was missing; a missing frame now hides only itself.
+- **The icon is the button** (`sprite: "{item.icon}"`, `states: false`, 32x32: its whole box takes the click, A4). Seen while
+  building: the import has `CursorOver` and `CursorDown` art for every `WeaponBar_GunIcon_*` (§1.3 said hud.hdt has none for the
+  banks). The classic tints are kept (no behaviour change); using the retail hover art instead is `states: true` without the hover
+  tints, for the owner to decide by play.
+- **`crop` gauge** as §4.3, placed from the parent's corner like the frames (its part's top is rounded with the widget's place, as
+  the classic bars were). `fill` and `track` are refused with it; the trough is the `WeaponBar_SlotBackground` image before it.
+- **Tints (not retail, A7).** New: `when` (styles merged in order while their conditions hold, after `hover`, `pressed` and `on`),
+  `item.hover` for a gun bank (its button is hovered or pressed: the frame lights with it), a `tint` by a value
+  (`{"by": "pulse", "stops": [...]}`) and the value `pulse` (`panels::volley_pulse`, the classic 2 Hz real-time beat, shared code).
+  A picture's tint now follows its widget's state (before, a sprite kept the tint it was built with).
+- **`_comment`**: a key starting with `_` is a note for people anywhere in a layout (the retail file marks its PROVISIONAL numbers
+  and not-retail parts with it, JSON having no comments).
+- **Sprites fill the widget's box as resolved**, not the node's rounded box: a 126x230 outline at 0.75 px per reference px was
+  stretched by up to a pixel (the outline's lines moved); slice 0's parts had sizes that round exactly.
+- PROVISIONAL, copied from the classic code (A3): the panel's 255 px height, the auto-fire line's place (4, 258) and its 11 px
+  size, the tints. The auto-fire line's box is 120x13, the text on its left, which lands on the classic pixels.
+
+**Checked in game** (`local/hud-s2/` in this worktree, not in git): the §3 shots, `--map the_maw --ship
+Ship_{Navy_Frigate,Pirate_Galleon,Procyon_Frigate} --only-mod --shot-frame 300`, main's build against this one at 1280x720: the
+panel is on the same pixels in all three sets (outside it, only the black hole's beams and the ship's sparkle differ between runs).
+`--script damage` destroys a Navy bank: frame, faded icon and empty bar the same (the icon at most 1 of 255 off, 0.25 against
+64/255 alpha). With a temporary dev patch (not committed: auto fire on at frame 20, the enemies moved alongside and every bank
+fired at frame 40, built into both binaries) the frames 45 to 160 match pixel for pixel: recharging frames, dimmed icons, bars
+growing from the bottom and the "AUTO FIRE ON" line. A mod extending `layout` that moves `weapons` and removes `weapons.outline`
+draws both edits. **Not seen:** the hover tints, the armed (lob bank) tint and the volley pulse; nothing scripted hovers or arms a
+bank, and the patch's volleys did not wait long enough to catch. They are covered by unit tests of the style order only.
