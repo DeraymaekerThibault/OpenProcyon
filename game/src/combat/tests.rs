@@ -507,6 +507,21 @@ fn a_humans_secondary_fires_at_its_captains_target_not_the_nearest_enemy() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
+    let bullets = computer_ship_bullets(true);
+    assert!(!bullets.is_empty(), "the computer ship engages its captain's target");
+    // Its port harpoons face us at 60 units: they fire their first bullet, the ordinary harpoon, with the rest of the ship's guns.
+    assert!(bullets.contains("Bullet_Harpoon"), "harpoon guns fire at will: {bullets:?}");
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn a_ship_a_rule_has_hidden_holds_fire() {
+    assert!(computer_ship_bullets(false).is_empty(), "a hidden ship fires nothing, as a hidden base does not");
+}
+
+/// The bullets an enemy Frigate 60 units off fires in 10 s at the player's Frigate, its captain's target, while a visible mate of the
+/// same owner sits 80 units off the other beam; `visible` is the first Frigate's script visibility.
+fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
     let mut app = asset_app();
     app.add_message::<Sfx>()
         .add_message::<Fired>()
@@ -539,7 +554,10 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
     app.world_mut().entity_mut(me).insert(PlayerShip);
     // A skirmish map script tags every ship with MissionShip; there is no campaign Mission, so no rules AI sets its target.
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { visible: true, ..default() });
+    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible, ..default() });
+    // A visible mate of the same owner: a hidden ship sees nothing itself, but shares its owner's sight (`Sensors::in_sight`).
+    let mate = spawn(&mut app, Side::Enemy, -80.0);
+    app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible: true, ..default() });
     app.world_mut().get_mut::<crate::ship::TargetSlot>(enemy).unwrap().0 = Some(crate::ship::Held { target: me, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
     let mut bullets = std::collections::HashSet::new();
     for _ in 0..200 {
@@ -547,9 +565,7 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
         app.update();
         bullets.extend(app.world_mut().query::<&Shell>().iter(app.world()).filter(|s| s.shooter == enemy).map(|s| s.bullet.clone()));
     }
-    assert!(app.world_mut().query::<&Shell>().iter(app.world()).any(|s| s.shooter == enemy), "the computer ship engages its captain's target");
-    // Its port harpoons face us at 60 units: they fire their first bullet, the ordinary harpoon, with the rest of the ship's guns.
-    assert!(bullets.contains("Bullet_Harpoon"), "harpoon guns fire at will: {bullets:?}");
+    bullets
 }
 
 #[test]
