@@ -1,0 +1,223 @@
+# HUD layouts (not retail)
+
+A mod can redraw the battle HUD and the star map without engine changes: it ships `data/hud/layout.json`, a tree of widgets that
+the engine draws itself (panels with gradients, edges, rounded corners and shadows; text; pictures; bar and arc gauges; buttons)
+and fills with live game state through named **bindings**. What the HUD *does* stays in the shared code (`panels.rs`, `starmap.rs`):
+a layout only says what is drawn where, and which value or action a widget stands for. Clicks, pausing, orders and every gameplay
+effect are the same as in the classic HUD, so a layout cannot give the player information or powers the classic HUD does not have.
+
+Without the file the classic retail HUD is drawn, unchanged. With it, each part the file has replaces its classic part, and the
+classic view draws every part it leaves out:
+
+| key | replaces |
+|---|---|
+| `screens.battle` | the battle HUD: main bar, compass and speed dial, weapon panel, talking head, ship bar, commands window |
+| `screens.map` | the star map's art |
+| `world.ring` | the compass disc and objective arrow under the ship |
+| `world.labels` | the ship-name banners |
+| `world.course` | the look of the course line and the waypoint marks |
+| `world.target` | the chevrons on the target |
+| `pointer.cursors` | the context cursors (each one the file names; the others stay classic), and a plain pointer in battle |
+| `pointer.menu` | the right-click options menu |
+
+Chat, the selected ship's name plate, speech banners, mission texts and the boarding bar stay classic (see "Stages").
+
+Status: **stage 1** (branch `hud-layout`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
+
+The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
+bindings (and bindings used where their `item` does not exist, such as `item.selected` in a repeat over guns), actions and colours
+are reported with their place in the file (`screens.battle[2].children[0].show: no condition 'pasued' (did you mean 'paused'?)`).
+With imported assets `--check-mod` also reports pictures and fonts that neither the overlay nor `content/` has. The game draws the
+layout anyway: an unknown `show` hides its widget, an unknown value reads 0 and an unknown text is empty.
+
+## Units and placement
+
+- Lengths are **layout units**: 1 unit is 1/1080 of the window height, so a layout made at 1920x1080 is pixel-exact there and
+  scales with the window height elsewhere (the classic HUD scales the same way).
+- `anchor` places a widget in its parent: `top-left`, `top`, `top-right`, `left`, `centre`, `right`, `bottom-left`, `bottom`,
+  `bottom-right` (default `top-left`). `at: [x, y]` offsets it from that anchor point, x right and y down. `size: [w, h]`.
+  The widget's own matching point sits on the anchor point (a `bottom` widget is centred and stands on the bottom edge).
+- Children are laid out in their parent's box with the same keys. A `row` or `column` parent places its children one after the
+  other instead (`gap` between them, `align`: `start`, `centre`, `end`), which is how a mod adds a button without moving the others.
+
+## Colours and styles
+
+Colours are `#RRGGBB` or `#RRGGBBAA`. A **paint** is a colour, or a gradient:
+`{"linear": <degrees, 0 = top to bottom>, "stops": ["#1a2636d7", "#080d15dc"]}`, `{"radial": [cx, cy], "stops": [...]}` (centre in
+0..1 of the box) or `{"conic": <start degrees>, "stops": [...]}`. Stops are spread evenly, or given as `["#colour", 0.4]` pairs (position 0..1).
+
+A **style** is a set of drawing keys, written inline on a widget or named once under `styles` and referred to by name
+(`"style": "glass"`, or a list of names merged left to right, then the widget's own keys on top):
+
+| key | value |
+|---|---|
+| `fill` | paint of the box |
+| `edge` | `[paint, width]`: the border, drawn inside the box |
+| `radius` | corner radius, or `[tl, tr, br, bl]`; `"round"` for a circle or pill |
+| `shadow` | `[colour, x, y, blur]`, or a list of them |
+| `opacity` | 0..1, the widget's own fill, edge and shadow |
+| `tint` | colour multiplied into a picture or a text |
+
+`hover`, `pressed` and `on` (while the widget's `active` condition holds) are styles merged over the widget's own while that state
+holds, so a button lights up without a second picture. `opacity` fades the widget's own paints; `tint` colours its picture or text.
+
+## Widgets
+
+Every widget has `type`, the placement keys, a style and optional `id` (unique; a later mod can find it) and `show` (a condition,
+see "Bindings"; the widget and its children are hidden while it is false).
+
+| type | draws | own keys |
+|---|---|---|
+| `panel` | a box | `children` |
+| `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
+| `image` | a picture from the overlay (`hud/...png`, any size, stretched to `size`) | `src` (path or a picture binding) |
+| `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
+| `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints |
+| `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
+| `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (`place: "sides"` lays gun banks out by where their guns stand: port, centre line and starboard columns, bow first, `grid: [column distance, row pitch]`) | `over`, `children`, `max` |
+
+A mod that only changes part of another mod's layout ships the whole file (a JSON file replaces the base file of the same path).
+Stage 2 adds `"extends"` with edits by `id`.
+
+## Bindings
+
+A binding is a dotted name, resolved once when the widget is built. Inside a `repeat`, `item.` names the current item, and only
+the `item.` names of that list can be used there (each list below says which).
+
+**Values (0..1)**: `ship.hull`, `ship.crew` (the retail "combat strength" gauge), `ship.sail`, `head.open`; per gun bank
+`item.recharge`; per fleet ship `item.health`.
+
+**Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
+`menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
+`direct` (the command ship is the one flown), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
+(the game-speed mod is on), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
+off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
+per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`; per fleet ship
+`item.selected`, `item.docking`, `item.boarding`; per formation `item.active`.
+
+**Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `speed.label` ("2x", "Paused"), `head.name` (the speaker's
+name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
+of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
+`"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture).
+
+**Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
+(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon).
+
+**Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's rows), `engine_orders` (the four orders),
+`formations` (the six formation buttons).
+
+**Actions**: `pause`, `panic_fire`, `toggle_weapons`, `ships`, `commands`, `chat`, `movement`, `ship` (back to the command
+ship), `map`, `engine.<order>`, `speed.slower`, `speed.faster`, `attack`, `cease_fire`; `item` on a gun bank (fire or arm it),
+a fleet row (select it), an engine order or a formation.
+
+## The ring under the ship
+
+`world.ring` replaces the classic objective indicator (the compass disc and the arrow under the player's ship):
+
+```json
+"world": {"ring": {"image": "hud/sequel/ring.png", "radius": 1.0, "north": true,
+                   "objective": {"image": "hud/sequel/objective.png", "at": 1.25, "size": 0.25},
+                   "contacts": {"enemy": "hud/sequel/pip_enemy.png", "friend": "hud/sequel/pip_friend.png", "at": 1.12, "size": 0.09}}}
+```
+
+The ring picture lies flat under the ship, its top edge facing north (`north`; false turns it with the ship), sized to the ship's
+selection ring times `radius`. `objective` is a picture whose top points at the current objective point, placed `at` times the
+ring's radius (hidden when there is no objective point, as the classic arrow). `contacts` puts one picture per ship the classic
+radar would show at its bearing on the ring (same range, same visibility rules), so a layout may drop the radar disc.
+
+## Ship labels
+
+`world.labels` is a list of widgets drawn over every ship whose classic banner would show (alive, visible to the mission, seen by
+the player, the HUD on, `N` not pressed, within 150 units of the camera, as the original's 'On When Close'). They hang by their
+anchors from the point above the ship's sails: `"anchor": "bottom", "at": [0, -12]` stands a widget 12 units above it. Inside,
+`item` is the ship: `item.name` (the banner's text: mission name, own name or class), `item.health`, `item.friendly`, `item.enemy`,
+`item.player`, and the colour binding `{item.colour}`: the banner's colour (the rules' banner type, else the owner's map colour,
+else red for our side and blue for the others), usable as a `fill`, `edge`, text `colour` or picture `tint`. A row or column
+without a `size` fits its contents and centres on its anchor (a name pill as wide as the name). A label never takes a click: a
+painted label lets it through to the ship, as the classic banner does. PROVISIONAL: a label appears and disappears at once where
+the classic banner fades over a second.
+
+## The target
+
+`world.target` replaces the classic chevrons on the target. It marks what they mark (the target the player aimed at while flying
+the selected ship, else the one that ship was ordered at) and shows and hides with them:
+
+```json
+"world": {"target": {"min": 56, "scale": 1.25, "widgets": [{"type": "panel", "anchor": "top-left", "size": [16, 2], "fill": "#ec6a52"}]}}
+```
+
+The widgets hang in a square box centred on the target, as wide as its hull on screen times `scale` and never narrower than `min`
+units, so a widget anchored to a corner sits on that corner of the target. Inside, `item` is the target with the names of a ship
+label (`item.name`, `item.health`, `item.friendly`, `item.enemy`, `item.player`, `{item.colour}`); a space animal has none of them
+(no name, 0 health, neither friendly nor enemy). The mark takes no clicks.
+
+## Under the mouse
+
+`pointer.cursors` gives the cursors their pictures, by key:
+
+```json
+"pointer": {"cursors": {"default": {"image": "hud/my/pointer.png", "size": [36, 36], "hot": [4.5, 3.4]},
+                        "attack": {"image": "hud/my/attack.png", "size": [36, 36]}}}
+```
+
+`size` is in layout units and `hot` is the point of the picture on the mouse, in units from its top-left (default its centre).
+Which cursor shows when is the classic choice: `focus` (the selected ship), `select_command` and `select_other` (a ship of the
+fleet), `dock`, `cant` (nothing to do), `attack` (an enemy, flying the command ship) and `attack_order` (an enemy, giving a fleet
+ship its order), and over the sea with a lob bank armed `lob_grav`, `lob_nova`, `lob_star`, each with a `_no` twin for no firing
+solution. A key the file leaves out keeps the classic sprite. `default` is the plain pointer in battle (the system pointer is hidden
+while it shows); without it the system pointer stays.
+
+`pointer.menu` draws the right-click options menu. When it opens, which slots it has, which are greyed and what a click does are the
+classic menu's:
+
+```json
+"pointer": {"menu": {"slot": 54, "ring": 66, "start": 0,
+                     "backdrop": [{"type": "panel", "anchor": "centre", "size": [204, 204], "radius": "round", "fill": "#101a28e0"}],
+                     "slots": [{"type": "image", "src": "hud/my/menu_{item.key}.png", "anchor": "centre", "size": [38, 38], "show": "item.enabled"}]}}
+```
+
+`backdrop` hangs on the click point (anchor its widgets `centre`); `menu.enemy`, `menu.friendly` and `menu.own` say which menu is
+open (an enemy ship or base; another ship of ours, a dockable base or scenery; the selected ship itself). Each slot is a `slot` x
+`slot` box whose centre stands `ring` units from the point, the first `start` degrees clockwise from up and the others following
+clockwise, evenly spread; the box is the slot's click target. `slots` is drawn in every box with `item` the slot: `item.key`
+(`focus`, `stop`, `dock`, `tow`, `tow_stop`, `board`, `board_stop`, `grapple`, `grapple_stop`, `hold`, `hold_stop`, `cloak`,
+`cloak_stop`), `item.enabled` (it can be clicked) and `item.hover` (the mouse is on it; a slot widget's `hover` style applies then
+too). The menu's widgets take no clicks.
+
+## The course line
+
+`world.course` changes how the predicted course and the waypoint marks look; where the dashes fall, how the line fades after an
+order, where it stops and where the accept and cancel marks take clicks stay the original's:
+
+| key | default (retail) |
+|---|---|
+| `dash` | `hud/tex/hud_waypointline2.png`: the picture of one dash, its top along the path |
+| `dash_size` | `[2, 6]`: across and along the path, world units |
+| `blend` | `"add"` (dark parts show nothing); `"alpha"` for a picture with transparency |
+| `fade_along` | `0.4`: how much fainter the last dash is than the first |
+| `colour` | `#ffffff`, multiplied into the dash |
+| `marks` | `{"accept", "plot", "cancel"}` pictures: the course's end, points not accepted yet and the star under the cursor, and the cancel X |
+| `mark_size` | `9` (drawing only) |
+
+## The star map
+
+`screens.map` is the widget tree drawn while the star map is open. Opening and closing (the `map` action, M, Esc, a click), its
+sounds and what it may show are the classic map's (`starmap.rs`). Its root covers the screen; a full-screen dimmer is a panel
+bigger than the screen. It adds one widget, `chart`: the playable square stretched over the widget's box, north up, with
+
+| key | |
+|---|---|
+| `backdrop` | the mission's backdrop picture under it (default true; `tint` colours it) |
+| `lines` | `[paint, width, cells]`: a grid of `cells` x `cells` |
+| `icons` | per kind (`player`, `ally`, `enemy`, `whale`, `objective`): `{"image", "size", "turn"}`; `turn` turns it with the ship. A kind left out is not drawn |
+| `labels` | the place names the mission shows: `{"font", "font_size", "colour"}`; left out, none |
+
+The objectives text is the text binding `map.objectives` (the active tasks, one per line), with the condition `map.has_objectives`.
+
+## Stages
+
+1. Stage 1: the format, the battle screen, `world.ring`, `world.labels`, `world.course`, `world.target`, `pointer` and
+   `screens.map`. The chat panel and the selected ship's name plate are still classic.
+2. Stage 2: `extends` with edits by `id`, the map's open animation, a `contain` fit for pictures.
+3. Stage 3: the classic HUD written as a layout in `content/` (retail pictures as `image` widgets), and the Rust classic HUD removed,
+   so there is one HUD and the retail one is its default file.

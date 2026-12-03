@@ -31,6 +31,7 @@ pub mod flag;
 pub mod fx;
 mod gametime;
 pub mod geom;
+pub mod hud_layout;
 pub mod interpolate;
 pub mod lamps;
 pub mod lifeboats;

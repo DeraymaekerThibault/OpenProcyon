@@ -1,0 +1,1211 @@
+//! Data-drawn HUD (Not retail: docs/hud-layout.md): with `data/hud/layout.json` in the overlay this view builds the parts of the HUD
+//! the file has from it, and the classic view draws the rest (`panels::LayoutHud`). The file's format and binding names are shared
+//! code (`hud_layout.rs`); every binding is resolved once, when a widget is built, so nothing here looks a name up per frame.
+//! Views only draw: every button is tagged with the shared marker of its action (`PauseButton`, `FleetButton`, `GunButton`,
+//! `EngineTab`, ...), so clicks go through the same shared systems as the classic HUD, and every value is read from shared state.
+mod labels;
+mod map;
+mod pointer;
+mod ring;
+mod target;
+
+use std::sync::Arc;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use bevy::ui::{BorderGradient, BoxShadow, FocusPolicy, ShadowStyle};
+
+use crate::combat::{self, BankState, GunStates, Health};
+use crate::hud_layout::{self as hl, Action, Cond, Flag, Layout, List, Paint, Picture, Radius, Scope, Shadows, Source, Style, Template, Tint, Widget};
+use crate::panels::{FleetRow, HudRoot, HudSet, Solid};
+use crate::ship::Formation;
+use crate::{EngineOrder, Library, PlayerShip, Ship};
+
+/// Layout units per window: 1 unit is 1/1080 of the window height.
+const UNIT_H: f32 = 1080.0;
+
+pub fn plugin(app: &mut App) {
+    let Some(layout) = load() else { return };
+    // Tell the classic view which parts this layout draws; it draws the rest.
+    let parts = layout.parts();
+    let draws = move |part: fn(&crate::panels::LayoutHud) -> bool| move || part(&parts);
+    if let Some(course) = &layout.world.course {
+        app.insert_resource(crate::course::CourseLook::from_json(course));
+    }
+    if let Some(menu) = &layout.pointer.menu {
+        app.insert_resource(crate::options_menu::MenuGeometry(menu.clone()));
+    }
+    // The classic view draws the cursors this layout leaves out.
+    let drawn = layout.pointer.cursors.keys().filter_map(|k| hl::cursor_sprite(k)).collect();
+    app.insert_resource(hl::DrawnCursors(drawn));
+    app.insert_resource(parts).insert_resource(Loaded(Arc::new(layout))).init_resource::<Snap>().add_systems(
+        Update,
+        (
+            build.before(HudSet).after(crate::sprites::choose_skin).run_if(draws(|p| p.battle)),
+            (
+                snapshot,
+                labels::spawn.run_if(draws(|p| p.labels)),
+                target::spawn.run_if(draws(|p| p.target)),
+                pointer::menu.run_if(draws(|p| p.menu)),
+                map::open.run_if(draws(|p| p.map)),
+                apply,
+                gauges,
+                texts,
+                images,
+                tints,
+            )
+                .chain()
+                .after(HudSet),
+            (labels::place.run_if(draws(|p| p.labels)), target::place.run_if(draws(|p| p.target)), map::chart.run_if(draws(|p| p.map))).after(crate::camera).after(apply),
+            ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(draws(|p| p.ring)),
+        )
+            .run_if(in_state(crate::menu::Screen::Battle)),
+    );
+    app.add_systems(PostUpdate, pointer::cursor.run_if(draws(|p| p.cursors)).before(bevy::ui::UiSystems::Prepare));
+}
+
+#[derive(Resource)]
+struct Loaded(Arc<Layout>);
+
+/// The overlay's layout, with every problem `hud_layout::check` finds in it logged (the same list `--check-mod` prints).
+fn load() -> Option<Layout> {
+    let path = hl::path(crate::assets_dir());
+    let doc = crate::data::try_json(&path)?;
+    let report = hl::check(&doc);
+    for p in &report.problems {
+        let at = p.at.dotted();
+        if p.error {
+            warn!("HUD layout {} {at}: {}", path.display(), p.message);
+        } else {
+            info!("HUD layout {} {at}: {}", path.display(), p.message);
+        }
+    }
+    match serde_json::from_value::<Layout>(doc) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            error!("HUD layout {}: {e}; the classic HUD is drawn", path.display());
+            None
+        }
+    }
+}
+
+// ---- what the widgets read, gathered once a frame --------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct GunSnap {
+    state: Option<BankState>,
+    recharge: f32,
+    armed: bool,
+    volley: bool,
+    icon: String,
+}
+
+/// Everything a binding can name, this frame.
+#[derive(Resource, Default)]
+struct Snap {
+    paused: bool,
+    cinematic: bool,
+    weapons_shown: bool,
+    direct: bool,
+    ships_open: bool,
+    commands_open: bool,
+    chat_open: bool,
+    advanced: bool,
+    speed_control: bool,
+    speed_label: String,
+    speaking: bool,
+    head_open: f32,
+    docking: bool,
+    boarding: bool,
+    auto_fire: bool,
+    radar: bool,
+    engine: EngineOrder,
+    hull: f32,
+    crew: f32,
+    sail: f32,
+    ship_name: String,
+    ship_class: String,
+    ship_icon: String,
+    outline: String,
+    portrait: Option<String>,
+    guns: Vec<GunSnap>,
+    fleet: Vec<FleetRow>,
+    formation: Option<Formation>,
+    cease_fire: bool,
+    /// Every ship a label may stand on.
+    ships: std::collections::HashMap<Entity, ShipSnap>,
+    /// The star map's "Objectives:" text.
+    map_objectives: Option<String>,
+    /// The ship or animal the target mark stands on.
+    target: Option<Entity>,
+    /// The open options menu.
+    menu: Option<MenuSnap>,
+}
+
+#[derive(Clone, Default)]
+struct MenuSnap {
+    /// `enemy`, `friendly` or `own`.
+    kind: &'static str,
+    /// Per slot: its key and whether it can be clicked.
+    slots: Vec<(&'static str, bool)>,
+    hover: Option<usize>,
+}
+
+#[derive(Clone, Default)]
+struct ShipSnap {
+    name: String,
+    health: f32,
+    friendly: bool,
+    player: bool,
+    colour: Color,
+}
+
+/// The item a widget inside a `repeat` stands for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Item {
+    /// Index into `Snap::guns`.
+    Gun(usize),
+    Fleet(usize),
+    Engine(EngineOrder),
+    Formation(Formation),
+    /// A ship under a `world.labels` label.
+    Ship(Entity),
+    /// Whatever the target mark stands on.
+    Target,
+    /// A slot of the open options menu.
+    Slot(usize),
+}
+
+/// What `item.` names in a binding read under `item`.
+fn scope(item: Option<Item>) -> Scope {
+    match item {
+        None => Scope::None,
+        Some(Item::Gun(_)) => Scope::Gun,
+        Some(Item::Fleet(_)) => Scope::Fleet,
+        Some(Item::Engine(_)) => Scope::Engine,
+        Some(Item::Formation(_)) => Scope::Formation,
+        Some(Item::Ship(_) | Item::Target) => Scope::Ship,
+        Some(Item::Slot(_)) => Scope::Slot,
+    }
+}
+
+#[derive(SystemParam)]
+struct Sources<'w, 's> {
+    lib: Res<'w, Library>,
+    vtime: Res<'w, Time<Virtual>>,
+    mission: Option<Res<'w, crate::campaign::Mission>>,
+    toggles: Res<'w, crate::panels::Toggles>,
+    fleet: Res<'w, crate::panels::FleetHud>,
+    chat: Res<'w, crate::panels::ChatLog>,
+    plot: Option<Res<'w, crate::course::Plot>>,
+    speed: Option<Res<'w, crate::panels::SpeedControl>>,
+    head: Res<'w, crate::panels::HeadState>,
+    armed: Option<Res<'w, combat::ArmedBank>>,
+    #[allow(clippy::type_complexity)]
+    player: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Ship,
+            &'static Health,
+            &'static GunStates,
+            &'static crate::boarding::Boardable,
+            Option<&'static combat::ManualFire>,
+            Option<&'static crate::ShipName>,
+            Option<&'static crate::campaign::MissionShip>,
+            Option<&'static crate::docking::Docker>,
+            Option<&'static crate::boarding::Boarding>,
+        ),
+        With<PlayerShip>,
+    >,
+    fights: Query<'w, 's, &'static crate::boarding::Boarding>,
+    #[allow(clippy::type_complexity)]
+    ships: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Ship,
+            &'static Health,
+            Option<&'static crate::campaign::MissionShip>,
+            Option<&'static crate::ShipName>,
+            Option<&'static crate::scenario::PlayerColor>,
+            Has<PlayerShip>,
+        ),
+    >,
+    table: crate::alliance::Viewer<'w>,
+    map: Res<'w, crate::starmap::StarmapContents>,
+    parts: Res<'w, crate::panels::LayoutHud>,
+    marks: Res<'w, crate::panels::WorldMarks>,
+    menu: Query<'w, 's, &'static crate::options_menu::OptionsMenuArt>,
+    menu_state: Res<'w, crate::options_menu::OptionsMenu>,
+}
+
+fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
+    let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
+    let class = &src.lib.classes[ship.class];
+    let mission = src.mission.as_deref();
+    let s = &mut *snap;
+    s.paused = src.vtime.is_paused();
+    s.cinematic = crate::panels::cinematic(mission) || crate::rules::console::hud_hidden();
+    s.weapons_shown = src.toggles.weapons;
+    s.direct = src.fleet.direct;
+    s.ships_open = src.fleet.ships;
+    s.commands_open = src.fleet.commands;
+    s.chat_open = src.chat.open;
+    s.advanced = src.plot.as_ref().is_some_and(|p| p.advanced);
+    s.speed_control = src.speed.is_some();
+    s.speed_label = crate::panels::speed_label(&src.vtime);
+    s.speaking = src.head.speaking;
+    s.head_open = src.head.open;
+    s.portrait = src.head.speaker.clone();
+    s.docking = dock.is_some_and(|d| d.shows_status());
+    s.boarding = board.is_some_and(|f| f.live()) || src.fights.iter().any(|f| f.live() && f.target() == e);
+    s.auto_fire = fire.is_some_and(|f| f.auto);
+    s.radar = mission.is_none_or(|m| m.script.radar);
+    s.engine = ship.order;
+    let gauge = |g| crate::panels::gauge_value(g, &src.lib, ship, health, crew, guns);
+    s.hull = gauge(crate::panels::Gauge::Health);
+    s.crew = gauge(crate::panels::Gauge::Combat);
+    s.sail = gauge(crate::panels::Gauge::Sail);
+    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| class.name.clone());
+    s.ship_class = class.name.clone();
+    s.ship_icon = class.icon("ShipBar");
+    s.outline = class.icon("WeaponBar");
+    let volley = fire.and_then(|f| f.bank);
+    s.guns = combat::banks(&src.lib, class)
+        .into_iter()
+        .map(|(bank, first)| GunSnap {
+            state: Some(combat::bank_state(guns, class, health, bank)),
+            recharge: gauge(crate::panels::Gauge::Recharge(bank)),
+            armed: src.armed.as_ref().is_some_and(|a| a.0 == Some(bank)),
+            volley: volley == Some(bank),
+            icon: combat::gun_icon(guns.gun(first)),
+        })
+        .collect();
+    s.fleet.clone_from(&src.fleet.rows);
+    s.formation = src.fleet.active;
+    s.cease_fire = src.fleet.cease_fire;
+    s.target = src.marks.reticle;
+    s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1)).collect(), hover: src.menu_state.hover() });
+    // Only a layout with ship labels or a target mark reads every ship.
+    if src.parts.labels || src.parts.target {
+        s.ships = src
+            .ships
+            .iter()
+            .map(|(e, sh, h, ms, named, owner, player)| {
+                let friendly = src.table.friendly(sh.side);
+                let snap = ShipSnap {
+                    name: crate::panels::banner_text(&src.lib, sh, ms, named),
+                    health: crate::panels::hull_share(&src.lib.classes[sh.class], h),
+                    friendly,
+                    player,
+                    colour: crate::panels::banner_tint(friendly, ms, owner),
+                };
+                (e, snap)
+            })
+            .collect();
+    }
+    s.map_objectives.clone_from(&src.map.objective);
+}
+
+impl Snap {
+    /// The ship `item` stands for (a label's ship, or the target).
+    fn ship_of(&self, item: Option<Item>) -> Option<&ShipSnap> {
+        match item {
+            Some(Item::Ship(e)) => self.ships.get(&e),
+            Some(Item::Target) => self.ships.get(&self.target?),
+            _ => None,
+        }
+    }
+
+    fn flag(&self, f: Flag, item: Option<Item>) -> bool {
+        let gun = |f: &dyn Fn(&GunSnap) -> bool| match item {
+            Some(Item::Gun(i)) => self.guns.get(i).is_some_and(f),
+            _ => false,
+        };
+        let row = |f: &dyn Fn(&FleetRow) -> bool| match item {
+            Some(Item::Fleet(i)) => self.fleet.get(i).is_some_and(f),
+            _ => false,
+        };
+        let ship = |f: &dyn Fn(&ShipSnap) -> bool| self.ship_of(item).is_some_and(f);
+        let menu = |k: &str| self.menu.as_ref().is_some_and(|m| m.kind == k);
+        let slot = |f: &dyn Fn(usize, &MenuSnap) -> bool| match (item, &self.menu) {
+            (Some(Item::Slot(i)), Some(m)) => f(i, m),
+            _ => false,
+        };
+        match f {
+            Flag::Paused => self.paused,
+            Flag::Cinematic => self.cinematic,
+            Flag::WeaponsShown => self.weapons_shown,
+            Flag::Direct => self.direct,
+            Flag::ShipsOpen => self.ships_open,
+            Flag::CommandsOpen => self.commands_open,
+            Flag::ChatOpen => self.chat_open,
+            Flag::AdvancedMovement => self.advanced,
+            Flag::SpeedControl => self.speed_control,
+            Flag::HeadSpeaking => self.speaking,
+            Flag::HeadNamed => self.portrait.as_deref().is_some_and(|p| !speaker_name(p).is_empty()),
+            Flag::Docking => self.docking,
+            Flag::Boarding => self.boarding,
+            Flag::AutoFire => self.auto_fire,
+            Flag::Radar => self.radar,
+            Flag::CeaseFire => self.cease_fire,
+            Flag::MapHasObjectives => self.map_objectives.as_ref().is_some_and(|t| !t.is_empty()),
+            Flag::GunReady => gun(&|g| g.state == Some(BankState::Ready)),
+            Flag::GunRecharging => gun(&|g| g.state == Some(BankState::Recharging)),
+            Flag::GunDestroyed => gun(&|g| g.state == Some(BankState::Destroyed)),
+            Flag::GunOutOfRange => gun(&|g| g.state == Some(BankState::OutOfRange)),
+            Flag::GunArmed => gun(&|g| g.armed),
+            Flag::GunVolley => gun(&|g| g.volley),
+            Flag::RowSelected => row(&|r| r.selected),
+            Flag::RowDocking => row(&|r| r.status == "Docking"),
+            Flag::RowBoarding => row(&|r| r.status == "Boarding"),
+            Flag::ItemActive => match item {
+                Some(Item::Formation(f)) => self.formation == Some(f),
+                Some(Item::Engine(o)) => self.engine == o,
+                _ => false,
+            },
+            Flag::ItemExists => match item {
+                Some(Item::Fleet(i)) => i < self.fleet.len(),
+                Some(Item::Gun(i)) => i < self.guns.len(),
+                _ => true,
+            },
+            Flag::ShipFriendly => ship(&|s| s.friendly),
+            Flag::ShipEnemy => ship(&|s| !s.friendly),
+            Flag::ShipPlayer => ship(&|s| s.player),
+            Flag::MenuEnemy => menu("enemy"),
+            Flag::MenuFriendly => menu("friendly"),
+            Flag::MenuOwn => menu("own"),
+            Flag::SlotEnabled => slot(&|i, m| m.slots.get(i).is_some_and(|s| s.1)),
+            Flag::SlotHover => slot(&|i, m| m.hover == Some(i)),
+        }
+    }
+
+    fn cond(&self, c: &Cond, item: Option<Item>) -> bool {
+        c.holds(&|f| self.flag(f, item), self.engine)
+    }
+
+    fn value(&self, v: hl::Value, item: Option<Item>) -> f32 {
+        match (v, item) {
+            (hl::Value::Hull, _) => self.hull,
+            (hl::Value::Crew, _) => self.crew,
+            (hl::Value::Sail, _) => self.sail,
+            (hl::Value::HeadOpen, _) => self.head_open,
+            (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
+            (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
+            (hl::Value::ItemHealth, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map_or(0.0, |s| s.health),
+            _ => 0.0,
+        }
+    }
+
+    fn text(&self, t: hl::Text, item: Option<Item>) -> String {
+        match (t, item) {
+            (hl::Text::ShipName, _) => self.ship_name.clone(),
+            (hl::Text::ShipClass, _) => self.ship_class.clone(),
+            (hl::Text::SpeedLabel, _) => self.speed_label.clone(),
+            (hl::Text::HeadName, _) => self.portrait.as_deref().map(speaker_name).unwrap_or_default(),
+            (hl::Text::MapObjectives, _) => self.map_objectives.clone().unwrap_or_default(),
+            (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
+            (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
+            (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
+            (hl::Text::ItemKey, Some(Item::Engine(o))) => hl::engine_name(o).to_lowercase(),
+            (hl::Text::ItemKey, Some(Item::Formation(f))) => hl::formation_key(f),
+            (hl::Text::ItemKey, Some(Item::Slot(i))) => self.menu.as_ref().and_then(|m| m.slots.get(i)).map(|s| s.0.to_string()).unwrap_or_default(),
+            _ => String::new(),
+        }
+    }
+
+    fn fill(&self, t: &Template, item: Option<Item>) -> String {
+        t.fill(|b| self.text(b, item))
+    }
+
+    /// The sprite name (`hud/sprites/<name>/...`) a picture binding shows.
+    fn image(&self, p: Picture, item: Option<Item>) -> Option<String> {
+        match (p, item) {
+            (Picture::ShipIcon, _) => Some(self.ship_icon.clone()),
+            (Picture::ShipOutline, _) => Some(self.outline.clone()),
+            (Picture::HeadPortrait, _) => self.portrait.clone(),
+            (Picture::ItemIcon, Some(Item::Gun(i))) => self.guns.get(i).map(|g| g.icon.clone()),
+            (Picture::ItemIcon, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.icon.clone()),
+            _ => None,
+        }
+    }
+
+    fn tint(&self, t: Tint, item: Option<Item>) -> Color {
+        match (t, item) {
+            (Tint::Fixed(c), _) => c,
+            (Tint::ItemColour, _) => self.ship_of(item).map_or(Color::WHITE, |s| s.colour),
+        }
+    }
+
+    /// A colour as a file writes it: `#RRGGBB[AA]` or `{item.colour}`; anything else is magenta (reported when the file loads).
+    fn colour(&self, s: &str, item: Option<Item>) -> Color {
+        Tint::parse(s, scope(item)).map_or(Color::srgb(1.0, 0.0, 1.0), |t| self.tint(t, item))
+    }
+}
+
+/// "TalkingHead_Character_Admiral_Hoyt_Stern" -> "Admiral Hoyt": the name part of a face sprite (its last word is the mood when
+/// there is more than one). PROVISIONAL: read off the sprite's name, not from a name the original shows; the retail HUD shows no
+/// speaker name.
+fn speaker_name(sprite: &str) -> String {
+    // Crew callouts show a crew face (`CrewFace_Navy_0`), which names nobody.
+    let Some(sprite) = sprite.strip_prefix("TalkingHead_Character_") else { return String::new() };
+    let words: Vec<&str> = sprite.split('_').collect();
+    let keep = if words.len() > 1 { &words[..words.len() - 1] } else { &words[..] };
+    keep.join(" ")
+}
+
+// ---- building ---------------------------------------------------------------------------------------------------------
+
+#[derive(Component)]
+struct LayoutRoot;
+
+/// A drawn widget: its styles per state and its show condition.
+#[derive(Component)]
+struct Live {
+    base: Style,
+    hover: Option<Style>,
+    pressed: Option<Style>,
+    on: Option<Style>,
+    active: Option<Cond>,
+    show: Option<Cond>,
+    item: Option<Item>,
+    /// Whether `base.fill` paints this node (not on gauges, whose fill is the filled part).
+    paints_fill: bool,
+    /// Last applied (hover/pressed state, on, tint) and whether it was applied at all.
+    last: Option<(u8, bool, u32)>,
+    /// How the node lays out while shown; a hidden widget leaves the layout (`Display::None`), so a list closes up.
+    display: Display,
+}
+
+#[derive(Component)]
+struct GaugeFill {
+    value: Option<hl::Value>,
+    item: Option<Item>,
+    kind: GaugeKind,
+    last: f32,
+}
+
+#[derive(Clone)]
+enum GaugeKind {
+    /// Grows from this edge.
+    Bar(&'static str),
+    /// Degrees clockwise from up, the filled colour (a gradient's first stop).
+    Arc { from: f32, to: f32, colour: Color },
+}
+
+#[derive(Component)]
+struct BoundText {
+    template: Template,
+    item: Option<Item>,
+}
+
+/// A text's colour or a picture's tint from the colour binding `{item.colour}`.
+#[derive(Component)]
+struct BoundTint {
+    item: Option<Item>,
+}
+
+#[derive(Component)]
+struct BoundImage {
+    picture: Picture,
+    item: Option<Item>,
+    last: Option<String>,
+}
+
+struct Ctx<'a> {
+    layout: &'a Layout,
+    assets: &'a AssetServer,
+    u: f32,
+    snap: &'a Snap,
+    lib: &'a Library,
+    /// The command ship's class and its selectable banks, in `combat::banks` order (the battle screen only: labels and the map
+    /// have no gun list).
+    ship: Option<(usize, Vec<usize>)>,
+    /// The open star map's backdrop picture and half side of its playable square (charts only).
+    map: Option<(Option<String>, f32)>,
+    /// Painted panels take the clicks that land on them (HUD screens); a ship label lets them through to the ship under it.
+    solid: bool,
+}
+
+impl Ctx<'_> {
+    fn banks(&self) -> &[usize] {
+        self.ship.as_ref().map_or(&[], |s| &s.1)
+    }
+}
+
+type Key = (u32, usize, Vec<usize>);
+
+fn build(
+    mut commands: Commands,
+    loaded: Res<Loaded>,
+    assets: Res<AssetServer>,
+    lib: Res<Library>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    player: Single<&Ship, With<PlayerShip>>,
+    old: Query<Entity, With<LayoutRoot>>,
+    snap: Res<Snap>,
+    mut last: Local<Option<Key>>,
+) {
+    let class = &lib.classes[player.class];
+    let banks: Vec<usize> = combat::banks(&lib, class).iter().map(|b| b.0).collect();
+    let key = (window.height() as u32, player.class, banks.clone());
+    if last.as_ref() == Some(&key) && !old.is_empty() {
+        return;
+    }
+    *last = Some(key);
+    for e in &old {
+        commands.entity(e).despawn();
+    }
+    let ctx = Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, snap: &snap, lib: &lib, ship: Some((player.class, banks)), map: None, solid: true };
+    // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
+    // the selected ship's name plate, the player-names window) are built under it by the classic view. The classic ship bar is not:
+    // it needs the classic weapon panel's `ShipBarAnchor`, which only the classic battle screen inserts.
+    let root = commands
+        .spawn((
+            crate::Scenario,
+            HudRoot,
+            LayoutRoot,
+            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
+            GlobalZIndex(10),
+            FocusPolicy::Pass,
+        ))
+        .id();
+    for w in &loaded.0.screens.battle {
+        spawn(&mut commands, &ctx, root, w, None, false);
+    }
+}
+
+fn px(v: f32, u: f32) -> Val {
+    Val::Px((v * u).round())
+}
+
+/// A widget's node: its box, placed by `anchor` and `at` in an absolute parent, or as the next item of a flowing (row/column) one.
+fn node_for(w: &Widget, u: f32, in_flow: bool) -> Node {
+    let [sw, sh] = w.size.unwrap_or([0.0, 0.0]);
+    // A placed text without a size gets a box of no size, so `align` places the text on its point (centred by default); in a row
+    // or column it takes its own size.
+    let free = if w.kind == "text" && !in_flow { Val::Px(0.0) } else { Val::Auto };
+    let mut n = Node { width: if w.size.is_some() { px(sw, u) } else { free }, height: if w.size.is_some() { px(sh, u) } else { free }, ..default() };
+    if in_flow {
+        n.position_type = PositionType::Relative;
+    } else {
+        n.position_type = PositionType::Absolute;
+        let (h, v) = anchor_sides(w.anchor.as_deref().unwrap_or("top-left"));
+        let [x, y] = w.at;
+        match h {
+            Side::Start => n.left = px(x, u),
+            Side::End => n.right = px(-x, u),
+            Side::Centre => {
+                n.left = Val::Percent(50.0);
+                n.margin.left = px(x - sw / 2.0, u);
+            }
+        }
+        match v {
+            Side::Start => n.top = px(y, u),
+            Side::End => n.bottom = px(-y, u),
+            Side::Centre => {
+                n.top = Val::Percent(50.0);
+                n.margin.top = px(y - sh / 2.0, u);
+            }
+        }
+    }
+    if matches!(w.kind.as_str(), "row" | "column") {
+        n.display = Display::Flex;
+        n.flex_direction = if w.kind == "row" { FlexDirection::Row } else { FlexDirection::Column };
+        n.column_gap = px(w.gap, u);
+        n.row_gap = px(w.gap, u);
+        n.padding = UiRect::all(px(w.padding, u));
+        n.align_items = AlignItems::Center;
+        n.justify_content = match w.align.as_deref() {
+            Some("start") => JustifyContent::FlexStart,
+            Some("end") => JustifyContent::FlexEnd,
+            _ => JustifyContent::Center,
+        };
+    }
+    n
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Side {
+    Start,
+    Centre,
+    End,
+}
+
+/// An anchor as its (across, down) sides; an unknown anchor (reported when the file loads) is the top-left corner.
+fn anchor_sides(a: &str) -> (Side, Side) {
+    use Side::*;
+    match a {
+        "top" => (Centre, Start),
+        "top-right" => (End, Start),
+        "left" => (Start, Centre),
+        "centre" | "center" => (Centre, Centre),
+        "right" => (End, Centre),
+        "bottom-left" => (Start, End),
+        "bottom" => (Centre, End),
+        "bottom-right" => (End, End),
+        _ => (Start, Start),
+    }
+}
+
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Option<Item>, in_flow: bool) {
+    if w.kind == "repeat" {
+        return spawn_repeat(commands, c, parent, w, in_flow);
+    }
+    let u = c.u;
+    let sc = scope(item);
+    let mut node = node_for(w, u, in_flow);
+    let base = c.layout.base_style(w);
+    let gauge = w.kind == "gauge";
+    shape_node(&mut node, &base, u);
+    if w.kind == "chart" {
+        // Icons near the edge stay inside the chart.
+        node.overflow = Overflow::clip();
+    }
+    if w.kind == "text" {
+        // The widget's box aligns the text in it: a box of no width centres the text on its point.
+        node.display = Display::Flex;
+        node.justify_content = match w.align.as_deref() {
+            Some("left") | Some("start") => JustifyContent::FlexStart,
+            Some("right") | Some("end") => JustifyContent::FlexEnd,
+            _ => JustifyContent::Center,
+        };
+        node.align_items = AlignItems::Center;
+        node.overflow = Overflow::visible();
+    }
+    let state = |r: &Option<hl::StyleRef>| r.as_ref().map(|r| base.merged(&c.layout.style(Some(r))));
+    // Names the file check reported: an unknown `show` hides the widget, an unknown `active` never holds.
+    let never = || Cond::Any(vec![]);
+    let live = Live {
+        base: base.clone(),
+        hover: state(&w.hover),
+        pressed: state(&w.pressed),
+        on: state(&w.on),
+        active: w.active.as_deref().map(|s| Cond::parse(s, sc).unwrap_or_else(|_| never())),
+        show: w.show.as_deref().map(|s| Cond::parse(s, sc).unwrap_or_else(|_| never())),
+        item,
+        paints_fill: !gauge,
+        last: None,
+        display: node.display,
+    };
+    let mut e = commands.spawn((node, live, ChildOf(parent), FocusPolicy::Pass));
+    // A placed widget without a size (a row that fits its contents) centres on its anchor point by its own size.
+    if !in_flow && w.size.is_none() && w.kind != "text" {
+        let (h, v) = anchor_sides(w.anchor.as_deref().unwrap_or("top-left"));
+        let pc = |s: Side| Val::Percent(if s == Side::Centre { -50.0 } else { 0.0 });
+        if h == Side::Centre || v == Side::Centre {
+            e.insert(UiTransform { translation: Val2::new(pc(h), pc(v)), ..default() });
+        }
+    }
+    if let Some(id) = &w.id {
+        e.insert(Name::new(id.clone()));
+    }
+    if let Some(action) = w.action.as_deref().and_then(|a| Action::parse(a, sc).ok()) {
+        e.insert((Interaction::None, FocusPolicy::Block, Solid));
+        tag_action(&mut e, action, item, c.banks());
+    } else if c.solid && !gauge && base.fill.is_some() {
+        // A painted panel takes the clicks that land on it, as the classic HUD's art does.
+        e.insert((Interaction::None, FocusPolicy::Block, Solid));
+    }
+    let id = e.id();
+    match w.kind.as_str() {
+        "text" => spawn_text(commands, c, id, w, &base, item),
+        "image" => spawn_image(commands, c, id, w, &base, item),
+        "gauge" => spawn_gauge(commands, c, id, w, &base, item),
+        "chart" => map::spawn_chart(commands, c, id, w),
+        _ => {}
+    }
+    let flow = matches!(w.kind.as_str(), "row" | "column");
+    for child in &w.children {
+        spawn(commands, c, id, child, item, flow);
+    }
+}
+
+fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in_flow: bool) {
+    let Some(list) = w.over.as_deref().and_then(|o| List::parse(o).ok()) else { return };
+    let items: Vec<Item> = match list {
+        List::Guns => (0..c.banks().len()).map(Item::Gun).collect(),
+        List::Fleet => (0..w.max.unwrap_or(10)).map(Item::Fleet).collect(),
+        List::EngineOrders => EngineOrder::ALL.iter().copied().map(Item::Engine).collect(),
+        List::Formations => Formation::BUTTONS.iter().copied().map(Item::Formation).collect(),
+    };
+    let items: Vec<Item> = items.into_iter().take(w.max.unwrap_or(usize::MAX)).collect();
+    let places = (w.place.as_deref() == Some("sides") && list == List::Guns).then(|| side_places(c, items.len(), w.grid.unwrap_or([40.0, 36.0])));
+    for (i, item) in items.iter().enumerate() {
+        // Each item is a box of the repeat's size holding the repeat's children; it hides when its row is empty.
+        let mut cell = Widget { kind: "panel".into(), size: w.size, anchor: w.anchor.clone(), at: w.at, ..default() };
+        if let Some(p) = places.as_ref().and_then(|p| p.get(i)) {
+            cell.at = [w.at[0] + p[0], w.at[1] + p[1]];
+        }
+        let flow = in_flow && places.is_none();
+        let mut node = node_for(&cell, c.u, flow);
+        shape_node(&mut node, &Style::default(), c.u);
+        let live = Live {
+            base: Style::default(),
+            hover: None,
+            pressed: None,
+            on: None,
+            active: None,
+            show: Some(Cond::Flag(Flag::ItemExists)),
+            item: Some(*item),
+            paints_fill: false,
+            last: None,
+            display: node.display,
+        };
+        let id = commands.spawn((node, live, ChildOf(parent), FocusPolicy::Pass)).id();
+        for child in &w.children {
+            spawn(commands, c, id, child, Some(*item), false);
+        }
+    }
+}
+
+/// `place: "sides"`: gun banks in three columns by where their guns stand (port, centre line, starboard), bow first, as offsets
+/// from the repeat's `at` (`grid`: column distance, row pitch). The centre line's bow banks go above the broadsides, its stern
+/// banks below them.
+fn side_places(c: &Ctx, n: usize, grid: [f32; 2]) -> Vec<[f32; 2]> {
+    let mut out = vec![[0.0, 0.0]; n];
+    let Some((class, _)) = &c.ship else { return out };
+    let class = &c.lib.classes[*class];
+    let banks = combat::banks(c.lib, class);
+    let mean = |bank: usize| {
+        let ps: Vec<Vec3> = class.mounts.iter().filter(|m| m.bank == bank).map(|m| m.pos).collect();
+        ps.iter().copied().sum::<Vec3>() / ps.len().max(1) as f32
+    };
+    let side_of = |p: Vec3| {
+        if p.x < -0.5 {
+            -1
+        } else if p.x > 0.5 {
+            1
+        } else {
+            0
+        }
+    };
+    let spots: Vec<(usize, i32, f32)> = banks.iter().take(n).enumerate().map(|(i, b)| (i, side_of(mean(b.0)), mean(b.0).z)).collect();
+    let rows = |s: i32| {
+        let mut v: Vec<&(usize, i32, f32)> = spots.iter().filter(|x| x.1 == s).collect();
+        v.sort_by(|a, b| a.2.total_cmp(&b.2));
+        v
+    };
+    let (port, star, centre) = (rows(-1), rows(1), rows(0));
+    let beam_z: Vec<f32> = port.iter().chain(star.iter()).map(|x| x.2).collect();
+    let fore = beam_z.iter().copied().fold(f32::INFINITY, f32::min);
+    let bow: Vec<_> = centre.iter().filter(|x| beam_z.is_empty() || x.2 <= fore).collect();
+    let stern: Vec<_> = centre.iter().filter(|x| !(beam_z.is_empty() || x.2 <= fore)).collect();
+    let top = bow.len() as f32;
+    for (r, s) in bow.iter().enumerate() {
+        out[s.0] = [0.0, r as f32 * grid[1]];
+    }
+    for (side, list) in [(-1.0, &port), (1.0, &star)] {
+        for (r, s) in list.iter().enumerate() {
+            out[s.0] = [side * grid[0], (top + r as f32) * grid[1]];
+        }
+    }
+    let below = top + port.len().max(star.len()) as f32;
+    for (r, s) in stern.iter().enumerate() {
+        out[s.0] = [0.0, (below + r as f32) * grid[1]];
+    }
+    out
+}
+
+/// Tags a button with the shared marker of its action; the shared input systems do the rest.
+fn tag_action(e: &mut EntityCommands, action: Action, item: Option<Item>, banks: &[usize]) {
+    use crate::panels::*;
+    match (action, item) {
+        (Action::Pause, _) => e.insert(PauseButton),
+        (Action::PanicFire, _) => e.insert(PanicButton),
+        (Action::ToggleWeapons, _) => e.insert(ToggleButton),
+        (Action::Ships, _) => e.insert(FleetButton::Ships),
+        (Action::Commands, _) => e.insert(FleetButton::Commands),
+        (Action::Chat, _) => e.insert(FleetButton::Chat),
+        (Action::Movement, _) => e.insert(MovementButton),
+        (Action::Ship, _) => e.insert(ShipIconButton),
+        (Action::Map, _) => e.insert(RadarButton),
+        (Action::Attack, _) => e.insert(FleetButton::Attack),
+        (Action::CeaseFire, _) => e.insert(FleetButton::CeaseFire),
+        (Action::SpeedSlower, _) => e.insert(SpeedButton::Slower),
+        (Action::SpeedFaster, _) => e.insert(SpeedButton::Faster),
+        (Action::Engine(o), _) | (Action::Item, Some(Item::Engine(o))) => e.insert(EngineTab(o)),
+        (Action::Item, Some(Item::Gun(i))) => match banks.get(i) {
+            Some(bank) => e.insert(GunButton(*bank)),
+            None => e,
+        },
+        (Action::Item, Some(Item::Fleet(i))) => e.insert(FleetButton::Slot(i)),
+        (Action::Item, Some(Item::Formation(f))) => e.insert(FleetButton::Formation(f)),
+        // Refused by the file check: an item action outside a repeat.
+        (Action::Item, _) => e,
+    };
+}
+
+fn font_path(layout: &Layout, name: Option<&str>) -> String {
+    name.and_then(|n| layout.fonts.get(n).cloned().or_else(|| n.ends_with(".otf").then(|| n.to_string()))).unwrap_or_else(|| "fonts/Sans.otf".into())
+}
+
+fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) {
+    let sc = scope(item);
+    let template = w.text.as_deref().map(|t| Template::parse(t, sc).0).unwrap_or_default();
+    let tint = base.tint.as_deref().map_or(Color::WHITE, |t| c.snap.colour(t, item));
+    let bound = w.colour.as_deref().map(|s| Tint::parse(s, sc));
+    let colour = w.colour.as_deref().map_or(Color::WHITE, |s| c.snap.colour(s, item));
+    let (a, b) = (colour.to_linear(), tint.to_linear());
+    let colour = Color::LinearRgba(LinearRgba::new(a.red * b.red, a.green * b.green, a.blue * b.blue, a.alpha * b.alpha));
+    let justify = match w.align.as_deref() {
+        Some("left") | Some("start") => Justify::Left,
+        Some("right") | Some("end") => Justify::Right,
+        _ => Justify::Center,
+    };
+    let size = w.font_size.unwrap_or(16.0) * c.u;
+    let mut e = commands.spawn((
+        Text::new(c.snap.fill(&template, item)),
+        TextFont { font: c.assets.load(font_path(c.layout, w.font.as_deref())).into(), font_size: FontSize::Px(size), ..default() },
+        TextColor(colour),
+        TextLayout::new(justify, LineBreak::NoWrap),
+        Node { flex_shrink: 0.0, ..default() },
+        ChildOf(parent),
+        FocusPolicy::Pass,
+    ));
+    if template.is_live() {
+        e.insert(BoundText { template, item });
+    }
+    if matches!(bound, Some(Ok(Tint::ItemColour))) {
+        e.insert(BoundTint { item });
+    }
+}
+
+fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) {
+    let sc = scope(item);
+    let tint = base.tint.as_deref().map_or(Color::WHITE, |t| c.snap.colour(t, item));
+    let bound_tint = base.tint.as_deref().is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)).then_some(BoundTint { item });
+    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    let mut e = match Source::parse(w.src.as_deref().unwrap_or(""), sc).0 {
+        // A picture binding follows the game; a path is filled once per item (`formation_{item.key}.png`).
+        Source::Bound(picture) => {
+            let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..default() };
+            commands.spawn((img, full, BoundImage { picture, item, last: None }, ChildOf(parent), FocusPolicy::Pass))
+        }
+        Source::Path(path) => {
+            let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..ImageNode::new(c.assets.load(c.snap.fill(&path, item))) };
+            commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass))
+        }
+    };
+    if let Some(t) = bound_tint {
+        e.insert(t);
+    }
+}
+
+fn first_colour(p: &Paint, snap: &Snap, item: Option<Item>) -> Color {
+    match p {
+        Paint::Colour(c) => snap.colour(c, item),
+        Paint::Gradient(g) => hl::stops(&g.stops).first().map_or(Color::WHITE, |s| s.0),
+    }
+}
+
+/// A paint as a Bevy gradient, or `None` for a plain colour.
+fn gradient(p: &Paint) -> Option<bevy::ui::Gradient> {
+    use bevy::ui::{AngularColorStop, ColorStop, ConicGradient, Gradient, LinearGradient, RadialGradient, RadialGradientShape, UiPosition};
+    let Paint::Gradient(g) = p else { return None };
+    let st = hl::stops(&g.stops);
+    if let Some(c) = g.radial {
+        let pos = UiPosition::anchor(Vec2::new(c[0] - 0.5, c[1] - 0.5));
+        return Some(Gradient::Radial(RadialGradient::new(pos, RadialGradientShape::FarthestCorner, st.iter().map(|(c, t)| ColorStop::percent(*c, t * 100.0)).collect())));
+    }
+    if let Some(start) = g.conic {
+        let mut cg = ConicGradient::new(UiPosition::CENTER, st.iter().map(|(c, t)| AngularColorStop::new(*c, t * std::f32::consts::TAU)).collect());
+        cg.start = start.to_radians();
+        return Some(Gradient::Conic(cg));
+    }
+    // CSS angles: 0 points up (bottom to top); the layout's 0 is top to bottom.
+    let angle = (g.linear.unwrap_or(0.0) + 180.0).to_radians();
+    Some(Gradient::Linear(LinearGradient { angle, stops: st.iter().map(|(c, t)| ColorStop::percent(*c, t * 100.0)).collect(), ..default() }))
+}
+
+fn spawn_gauge(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) {
+    let value = w.value.as_deref().and_then(|v| hl::Value::parse(v, scope(item)).ok());
+    // PROVISIONAL: a gauge's colour binding is read when the gauge is built (a label's are built per ship).
+    let fill = base.fill.clone().unwrap_or(Paint::Colour("#ffffff".into()));
+    let full = || Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    if w.shape.as_deref() == Some("arc") {
+        let from = w.from.as_ref().and_then(|v| v.as_f64()).unwrap_or(-120.0) as f32;
+        let to = w.to.unwrap_or(120.0);
+        let width = px(w.width.unwrap_or(3.0), c.u);
+        let ring = || Node { border: UiRect::all(width), border_radius: BorderRadius::MAX, ..full() };
+        if let Some(track) = &w.track {
+            commands.spawn((ring(), arc_border(from, to, 1.0, first_colour(track, c.snap, item)), ChildOf(parent), FocusPolicy::Pass));
+        }
+        let colour = first_colour(&fill, c.snap, item);
+        commands.spawn((
+            ring(),
+            arc_border(from, to, 0.0, colour),
+            GaugeFill { value, item, kind: GaugeKind::Arc { from, to, colour }, last: -1.0 },
+            ChildOf(parent),
+            FocusPolicy::Pass,
+        ));
+        return;
+    }
+    let edge: &'static str = match w.from.as_ref().and_then(|v| v.as_str()) {
+        Some("right") => "right",
+        Some("top") => "top",
+        Some("bottom") => "bottom",
+        _ => "left",
+    };
+    if let Some(track) = &w.track {
+        let mut n = full();
+        shape_node(&mut n, base, c.u);
+        let mut t = commands.spawn((n, ChildOf(parent), FocusPolicy::Pass));
+        paint_background(&mut t, track, c.snap, item);
+    }
+    let mut n = full();
+    shape_node(&mut n, base, c.u);
+    n.border = UiRect::ZERO;
+    match edge {
+        "right" => n.right = Val::Px(0.0),
+        "bottom" => n.bottom = Val::Px(0.0),
+        _ => {}
+    }
+    let mut f = commands.spawn((n, GaugeFill { value, item, kind: GaugeKind::Bar(edge), last: -1.0 }, ChildOf(parent), FocusPolicy::Pass));
+    paint_background(&mut f, &fill, c.snap, item);
+}
+
+/// A ring border filled from `from` over `share` of the way to `to` (degrees clockwise from up).
+fn arc_border(from: f32, to: f32, share: f32, colour: Color) -> BorderGradient {
+    use bevy::ui::{AngularColorStop, ConicGradient, Gradient, UiPosition};
+    let span = ((to - from) * share.clamp(0.0, 1.0)).to_radians().max(0.0);
+    let mut g = ConicGradient::new(
+        UiPosition::CENTER,
+        vec![
+            AngularColorStop::new(colour, 0.0),
+            AngularColorStop::new(colour, span),
+            AngularColorStop::new(Color::NONE, span),
+            AngularColorStop::new(Color::NONE, std::f32::consts::TAU),
+        ],
+    );
+    g.start = from.to_radians();
+    BorderGradient(vec![Gradient::Conic(g)])
+}
+
+/// The box keys of a style (radius and border width) on a node.
+fn shape_node(n: &mut Node, s: &Style, u: f32) {
+    n.border_radius = match &s.radius {
+        None => BorderRadius::ZERO,
+        Some(Radius::All(r)) => BorderRadius::all(px(*r, u)),
+        Some(Radius::Corners([a, b, cc, d])) => {
+            BorderRadius { top_left: px(*a, u).into(), top_right: px(*b, u).into(), bottom_right: px(*cc, u).into(), bottom_left: px(*d, u).into() }
+        }
+        // "round"; any other word is reported when the file loads.
+        Some(Radius::Word(_)) => BorderRadius::MAX,
+    };
+    n.border = s.edge.as_ref().map_or(UiRect::ZERO, |e| UiRect::all(Val::Px((e.1 * u).max(1.0).round())));
+}
+
+/// A paint as the node's background (a colour binding filled for `item`).
+fn paint_background(e: &mut EntityCommands, p: &Paint, snap: &Snap, item: Option<Item>) {
+    match gradient(p) {
+        Some(g) => e.insert((bevy::ui::BackgroundGradient(vec![g]), BackgroundColor(Color::NONE))),
+        None => e.insert((BackgroundColor(first_colour(p, snap, item)), bevy::ui::BackgroundGradient(vec![]))),
+    };
+}
+
+fn faded(c: Color, opacity: f32) -> Color {
+    c.with_alpha(c.alpha() * opacity)
+}
+
+/// Everything a style draws, on a node built earlier (fill only where the widget is not a gauge).
+fn paint_style(e: &mut EntityCommands, s: &Style, u: f32, paints_fill: bool, snap: &Snap, item: Option<Item>) {
+    let o = s.opacity.unwrap_or(1.0);
+    if paints_fill {
+        match &s.fill {
+            Some(Paint::Colour(c)) => e.insert((BackgroundColor(faded(snap.colour(c, item), o)), bevy::ui::BackgroundGradient(vec![]))),
+            Some(p @ Paint::Gradient(_)) => e.insert((bevy::ui::BackgroundGradient(gradient(p).into_iter().collect()), BackgroundColor(Color::NONE))),
+            None => e.insert((BackgroundColor(Color::NONE), bevy::ui::BackgroundGradient(vec![]))),
+        };
+    }
+    match &s.edge {
+        Some((Paint::Colour(c), _)) => e.insert((BorderColor::all(faded(snap.colour(c, item), o)), BorderGradient(vec![]))),
+        Some((p @ Paint::Gradient(_), _)) => e.insert((BorderColor::all(Color::NONE), BorderGradient(gradient(p).into_iter().collect()))),
+        None => e.insert((BorderColor::all(Color::NONE), BorderGradient(vec![]))),
+    };
+    let shadows = match &s.shadow {
+        None => vec![],
+        Some(Shadows::One(c, x, y, b)) => vec![(c.clone(), *x, *y, *b)],
+        Some(Shadows::Many(v)) => v.clone(),
+    };
+    e.insert(BoxShadow(
+        shadows
+            .into_iter()
+            .map(|(c, x, y, b)| ShadowStyle { color: faded(snap.colour(&c, item), o), x_offset: px(x, u), y_offset: px(y, u), spread_radius: Val::ZERO, blur_radius: px(b, u) })
+            .collect(),
+    ));
+}
+
+// ---- every frame -------------------------------------------------------------------------------------------------------
+
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn apply(
+    mut commands: Commands,
+    snap: Res<Snap>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    mut q: Query<(Entity, &mut Live, &mut Node, &mut Visibility, Option<&Interaction>)>,
+) {
+    let u = window.height().max(1.0) / UNIT_H;
+    for (e, mut live, mut node, mut vis, interaction) in &mut q {
+        let shown = live.show.as_ref().is_none_or(|c| snap.cond(c, live.item));
+        vis.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
+        let display = if shown { live.display } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+        // A menu slot is hovered by the menu's own hit test (its boxes take no clicks).
+        let slot_hover = matches!((live.item, &snap.menu), (Some(Item::Slot(i)), Some(m)) if m.hover == Some(i));
+        let pointer = if slot_hover {
+            1
+        } else {
+            interaction.map_or(0, |i| match crate::pointer::of(i) {
+                crate::pointer::Pointer::Off => 0,
+                crate::pointer::Pointer::Over => 1,
+                crate::pointer::Pointer::Down => 2,
+            })
+        };
+        let on = live.active.as_ref().is_some_and(|c| snap.cond(c, live.item));
+        // A labelled ship's colour is part of the state: its owner (or the mission's banner) can change.
+        let tint = snap.ship_of(live.item).map_or(0, |s| u32::from_be_bytes(s.colour.to_srgba().to_u8_array()));
+        let state = (pointer, on, tint);
+        if live.last == Some(state) {
+            continue;
+        }
+        live.last = Some(state);
+        let mut s = live.base.clone();
+        if on && let Some(st) = &live.on {
+            s = s.merged(st);
+        }
+        match pointer {
+            1 => {
+                if let Some(st) = &live.hover {
+                    s = s.merged(st);
+                }
+            }
+            2 => {
+                if let Some(st) = live.pressed.as_ref().or(live.hover.as_ref()) {
+                    s = s.merged(st);
+                }
+            }
+            _ => {}
+        }
+        shape_node(&mut node, &s, u);
+        paint_style(&mut commands.entity(e), &s, u, live.paints_fill, &snap, live.item);
+    }
+}
+
+fn gauges(snap: Res<Snap>, mut q: Query<(&mut GaugeFill, &mut Node, Option<&mut BorderGradient>)>) {
+    for (mut g, mut node, border) in &mut q {
+        let v = g.value.map_or(0.0, |v| snap.value(v, g.item)).clamp(0.0, 1.0);
+        if (v - g.last).abs() < 0.002 {
+            continue;
+        }
+        g.last = v;
+        match g.kind.clone() {
+            GaugeKind::Bar(edge) => {
+                if matches!(edge, "top" | "bottom") {
+                    node.height = Val::Percent(v * 100.0);
+                } else {
+                    node.width = Val::Percent(v * 100.0);
+                }
+            }
+            GaugeKind::Arc { from, to, colour } => {
+                if let Some(mut b) = border {
+                    *b = arc_border(from, to, v, colour);
+                }
+            }
+        }
+    }
+}
+
+fn tints(snap: Res<Snap>, mut texts: Query<(&BoundTint, &mut TextColor)>, mut images: Query<(&BoundTint, &mut ImageNode), Without<TextColor>>) {
+    for (b, mut c) in &mut texts {
+        let next = snap.tint(Tint::ItemColour, b.item);
+        if c.0 != next {
+            c.0 = next;
+        }
+    }
+    for (b, mut img) in &mut images {
+        let next = snap.tint(Tint::ItemColour, b.item);
+        if img.color != next {
+            img.color = next;
+        }
+    }
+}
+
+fn texts(snap: Res<Snap>, mut q: Query<(&BoundText, &mut Text)>) {
+    for (b, mut t) in &mut q {
+        let next = snap.fill(&b.template, b.item);
+        if t.0 != next {
+            t.0 = next;
+        }
+    }
+}
+
+fn images(snap: Res<Snap>, assets: Res<AssetServer>, hud: Option<Res<crate::sprites::HudData>>, mut q: Query<(&mut BoundImage, &mut ImageNode, &mut Visibility)>) {
+    let Some(hud) = hud else { return };
+    for (mut b, mut img, mut vis) in &mut q {
+        let name = snap.image(b.picture, b.item);
+        if name == b.last {
+            continue;
+        }
+        b.last = name.clone();
+        match name.and_then(|n| crate::sprites::sprite(&assets, &hud, &n)) {
+            Some(art) => {
+                img.image = art.image;
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaker_names_drop_the_mood() {
+        assert_eq!(speaker_name("TalkingHead_Character_Amelia_Happy"), "Amelia");
+        assert_eq!(speaker_name("TalkingHead_Character_Admiral_Hoyt_Stern"), "Admiral Hoyt");
+        assert_eq!(speaker_name("TalkingHead_Character_1stMate"), "1stMate");
+        assert_eq!(speaker_name("CrewFace_Navy_0"), "");
+    }
+
+    #[test]
+    fn bindings_read_the_snapshot() {
+        let s = Snap {
+            paused: true,
+            engine: EngineOrder::Full,
+            ship_name: "RLS Centurion".into(),
+            speed_label: "2x".into(),
+            guns: vec![GunSnap { state: Some(BankState::Recharging), recharge: 0.4, ..default() }],
+            ..default()
+        };
+        let cond = |c: &str, item| s.cond(&Cond::parse(c, scope(item)).unwrap(), item);
+        assert!(cond("paused", None) && !cond("!paused", None));
+        assert!(cond("engine.full", None) && !cond("engine.slow", None));
+        assert!(cond("item.recharging", Some(Item::Gun(0))) && !cond("item.ready", Some(Item::Gun(0))));
+        assert!(cond("item.active", Some(Item::Engine(EngineOrder::Full))));
+        assert_eq!(s.value(hl::Value::GunRecharge, Some(Item::Gun(0))), 0.4);
+        let (t, _) = Template::parse("{speed.label} on the {ship.name}", Scope::None);
+        assert_eq!(s.fill(&t, None), "2x on the RLS Centurion", "speed.label inside a longer text");
+        assert_eq!(s.text(hl::Text::ItemKey, Some(Item::Formation(Formation::LineAbreast))), "line_abreast");
+    }
+
+    #[test]
+    fn anchors_place_by_their_sides() {
+        assert_eq!(anchor_sides("bottom"), (Side::Centre, Side::End));
+        assert_eq!(anchor_sides("top-right"), (Side::End, Side::Start));
+        assert_eq!(anchor_sides("nowhere"), (Side::Start, Side::Start));
+        for a in hl::ANCHORS {
+            assert!(*a == "top-left" || anchor_sides(a) != (Side::Start, Side::Start), "{a} is placed");
+        }
+    }
+}

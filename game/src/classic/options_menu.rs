@@ -1,6 +1,6 @@
 //! Classic right-click options menu art: the variant's four retail background corners and the retail icons at their slot offsets
 //! (hud.hdt), and the context cursor sprite (`Cursor_*` with its `Offset_Cursor_*` hot spot). Opening, hit testing, actions and the
-//! cursor choice are in the shared `options_menu.rs`.
+//! cursor choice are in the shared `options_menu.rs`. A layout's `pointer.menu` and `pointer.cursors` replace them (`layout/pointer.rs`).
 use bevy::prelude::*;
 
 use crate::options_menu::{HoverCursor, OptionsMenuArt};
@@ -9,7 +9,7 @@ use crate::sprites::HudData;
 use crate::sprites::{Sprite, offset, sprite};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(PostUpdate, (draw, draw_cursor).before(bevy::ui::UiSystems::Prepare));
+    app.add_systems(PostUpdate, (draw.run_if(crate::panels::classic_draws(|l| l.menu)), draw_cursor).before(bevy::ui::UiSystems::Prepare));
 }
 
 fn draw(
@@ -54,10 +54,13 @@ fn draw_cursor(
     hud: Option<Res<HudData>>,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     hover: Res<HoverCursor>,
+    drawn: Option<Res<crate::hud_layout::DrawnCursors>>,
     mut shown: Query<(&mut Node, &mut ImageNode, &mut Visibility), With<ContextCursor>>,
     mut current: Local<&'static str>,
 ) {
-    let (Some((name, cursor)), Some(hud)) = (hover.0, hud) else {
+    // A cursor a layout draws (`pointer.cursors`) is the layout view's.
+    let hover = hover.0.filter(|(name, _)| !drawn.as_ref().is_some_and(|d| d.0.contains(name)));
+    let (Some((name, cursor)), Some(hud)) = (hover, hud) else {
         for (_, _, mut visibility) in &mut shown {
             visibility.set_if_neq(Visibility::Hidden);
         }
