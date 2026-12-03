@@ -24,7 +24,8 @@ classic view draws every part it leaves out:
 
 Speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
-Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art"). Format version 1; every key
+Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art") and `extends` ("Changing
+another layout"). Format version 1; every key
 below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
@@ -67,7 +68,7 @@ holds, so a button lights up without a second picture. `opacity` fades the widge
 
 ## Widgets
 
-Every widget has `type`, the placement keys, a style and optional `id` (unique; a later mod can find it) and `show` (a condition,
+Every widget has `type`, the placement keys, a style and optional `id` (unique in the layout, checked; a later mod finds the widget by it) and `show` (a condition,
 see "Bindings"; the widget and its children are hidden while it is false).
 
 | type | draws | own keys |
@@ -81,8 +82,8 @@ see "Bindings"; the widget and its children are hidden while it is false).
 | `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (`place: "sides"` lays gun banks out by where their guns stand: port, centre line and starboard columns, bow first, `grid: [column distance, row pitch]`) | `over`, `children`, `max` |
 | `chat` | the Chat History's lines, only in `screens.chat` (see "The Chat History") | `font`, `font_size`, `colour`, `gap`, `thumb` |
 
-A mod that only changes part of another mod's layout ships the whole file (a JSON file replaces the base file of the same path).
-Stage 3 adds `"extends"` with edits by `id`.
+A mod that only changes part of another layout says so with `extends` and edits the widgets by `id` (see "Changing another
+layout"); without `extends` its file replaces the layout below it whole.
 
 ## Bindings
 
@@ -165,6 +166,52 @@ sprite's `tint` colours it.
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
 name: in no art set is an error, missing from some a warning. Names with bindings (`@Slot_{item.bank}`) are not supported yet.
+
+## Changing another layout
+
+A layout file with `"extends"` is laid over another layout and changes it, so a mod that moves one button does not copy the rest:
+
+```json
+{"extends": "layout",
+ "styles": {"red": {"fill": "#7a1f1fe0"}},
+ "edits": [
+   {"id": "compass.dial", "set": {"at": [140, -20]}},
+   {"id": "weapons", "remove": true},
+   {"id": "name", "set": {"style": "red", "edge": null}},
+   {"after": "name.text", "insert": [{"type": "text", "id": "name.speed", "text": "{speed.label}"}]},
+   {"id": "bar", "add": [{"type": "button", "id": "bar.map", "action": "map"}]},
+   {"id": "clock", "replace": {"type": "text", "id": "clock", "text": "{ship.class}"}}
+ ]}
+```
+
+`extends` works as for every mod file (docs/modding.md): `"layout"`, the file's own name, is **the layout below this one**: the
+next mod down that has a `data/hud/layout.json`, else the engine's `content/` (which ships none yet, so today the base is always
+another mod; list it in `mod.json` `requires`). Any other name is the file `data/hud/<name>.json` beside it (in this mod, else
+below), for a mod that keeps a base layout under a name of its own. Mods stack: each one's edits apply to the layout the mods
+under it made.
+
+The file is merged over its base the way any mod file is: objects key by key (`styles`, `fonts`, `world`, `pointer`, `screens`
+keep the base's entries and take the file's), a list or a value the file gives replaces the base's (a `screens.battle` list given
+here replaces the base's list, and its edits then apply to the new list). A top-level `"set"` of JSON pointers runs next. Then
+`edits`, in order:
+
+| edit | does |
+|---|---|
+| `{"id": X, "set": {...}}` | each key given replaces that key of widget X (a whole key: `children`, `style`, `at`); `null` removes the key |
+| `{"id": X, "remove": true}` | removes X and its children. Removing `screens.chat` or `screens.plate` gives that part back to the classic HUD |
+| `{"id": X, "replace": {...}}` | puts a widget in X's place |
+| `{"id": X, "add": [...]}` | adds widgets to X's children, after the ones it has |
+| `{"before": X, "insert": [...]}`, `{"after": X, ...}` | puts widgets in X's list just before or after it (not beside a part that stands alone, such as `screens.plate`) |
+
+An id is found anywhere: in every screen and world list, in children, in a chat `thumb`, in the menu's backdrop and slots. An
+edit that cannot apply (no widget has the id, the id is on two widgets, two operations in one edit) is left out and logged when
+the game starts; the other edits still apply.
+
+`check` and `--check-mod` check the merged layout as one: an `id` used twice is an error, as are an unknown id in an edit, a base
+that no layer has, and files whose `extends` go round in a circle. What an edit puts in or sets is reported in the edit
+(`edits[3].insert[0].text: no text 'ship.nam'`), the rest where it stands in the merged layout. `--check-mod` finds the base in
+the mods the mod `requires` (when installed), then `content/`, then the imported assets. `edits` in a file without `extends` is
+an error.
 
 ## The Chat History
 
@@ -314,5 +361,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id`; the classic HUD written as a layout in `content/`, and the Rust classic HUD removed, so there is one HUD and the retail one
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/`, and the Rust classic HUD removed, so there is one HUD and the retail one
    is its default file.

@@ -28,13 +28,14 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
     // A folder with no `ships/` is not an import (an empty user folder): treat it as no assets.
     let base = base.filter(|b| b.join("ships").is_dir());
-    let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0 };
+    let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![] };
     if !dir.is_dir() {
         c.error("", "", format!("{} is not a folder", dir.display()));
         return c.out;
     }
     let meta = std::fs::read(dir.join("mod.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let deps = c.mod_json(meta.as_ref(), installed);
+    c.deps.clone_from(&deps);
     // The overlay: the base (or an empty folder), the required mods, the mod.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let scratch = std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -49,7 +50,9 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         Ok(report) => {
             c.root = root;
             if let Some(entry) = report.mods.last() {
-                for (file, why) in &entry.skipped {
+                // The HUD layout's merge and edits are checked with their places in the file (`hud_layout`).
+                let layout = |file: &str| file == crate::hud_layout::PATH;
+                for (file, why) in entry.skipped.iter().filter(|(f, _)| !layout(f)) {
                     // Without the game's files a mod that extends a retail file cannot be merged: not the mod's fault.
                     if !c.have_base && why.starts_with("extends unknown '") {
                         c.unchecked += 1;
@@ -59,7 +62,7 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
                         c.error(file, ptr, why);
                     }
                 }
-                for (file, why) in &entry.warnings {
+                for (file, why) in entry.warnings.iter().filter(|(f, _)| !layout(f)) {
                     let why = c.tidy(why);
                     let ptr = merge_pointer(&why);
                     c.warn(file, ptr, why);
@@ -102,6 +105,8 @@ struct Checker<'a> {
     out: Vec<Finding>,
     /// Files that could not be merged without the game's own files.
     unchecked: usize,
+    /// The mods this one `requires`, in overlay order.
+    deps: Vec<PathBuf>,
 }
 
 impl Checker<'_> {
@@ -242,7 +247,15 @@ impl Checker<'_> {
         }
         // A file that does not parse is reported with the files the overlay skipped.
         let Some(doc) = crate::data::try_json(&self.dir.join(file)) else { return };
-        let report = crate::hud_layout::check(&doc);
+        // A layout with `extends` is laid over the one below it, as in the game: the required mods (the last one first), the
+        // engine's `content/`, the imported assets.
+        let layers: Vec<PathBuf> = std::iter::once(self.dir.to_path_buf()).chain(self.deps.iter().rev().cloned()).chain([crate::content_dir()]).chain(self.base.clone()).collect();
+        let read = |i: usize, name: &str| crate::data::try_json(&layers[i].join(format!("data/hud/{name}.json")));
+        let base = |name: &str| {
+            let from = usize::from(name == "layout");
+            crate::hud_layout::resolve(&read, layers.len(), name, from, &mut vec![("layout".to_string(), 0)])
+        };
+        let report = crate::hud_layout::check_file(&doc, &base);
         for p in report.problems {
             let level = if p.error { Level::Error } else { Level::Warning };
             self.out.push(Finding::in_file(level, file, p.at, p.message));
@@ -1067,7 +1080,7 @@ mod tests {
     #[test]
     fn loader_messages_name_files_relative_to_the_mod_not_the_scratch_overlay() {
         let (root, dir) = (std::env::temp_dir().join("procyon-check-mod-1-2").join("overlay"), std::env::temp_dir().join("my_mod"));
-        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0 };
+        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0, deps: vec![] };
         let parent = root.join("ships/Ship_Nowhere/ship.json");
         assert_eq!(c.tidy(&format!("extends unknown 'Ship_Nowhere' (no {})", parent.display())), "extends unknown 'Ship_Nowhere' (no ships/Ship_Nowhere/ship.json)");
         assert_eq!(c.tidy(&format!("{}: bad", dir.join("ships/A/ship.json").display())), "ships/A/ship.json: bad");

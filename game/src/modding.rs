@@ -280,6 +280,12 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
             }
         }
     }
+    // A HUD layout's edits by widget id (docs/hud-layout.md "Changing another layout"): an edit that cannot apply is left out.
+    if file.starts_with("data/hud/") && parent.get("edits").is_some() {
+        let mut r = crate::hud_layout::Report::default();
+        crate::hud_layout::apply_edits(&mut parent, false, &mut r);
+        warnings.extend(r.problems.into_iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)));
+    }
     Ok((parent, warnings))
 }
 
