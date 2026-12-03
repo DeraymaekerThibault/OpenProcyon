@@ -766,7 +766,8 @@ ship-bar toggle. Who talks, when the iris opens and the toggle's click stay in t
 `FleetButton::Ships`. The classic ship bar still opens above the toggle: its `ShipBarAnchor` is now computed from the same hud.hdt
 numbers by the classic build (`ship_bar_anchor`) until the ship bar moves (slice 6). A whole-file layout without a battle screen
 gets the retail head with the rest of the retail battle screen (slice 2's part rule); the sequel HUD, which has its own, is
-unchanged.
+unchanged. A layout with an empty battle screen (`"battle": []`) gets no head and no ship-bar toggle either, so it has no button
+that opens the ship bar; a layout that does not load falls back to `retail.json`, head included.
 
 Where it differs from §4.2:
 - **`{frame}` in the sprite's name, `frames` a count or a list of texts.** The iris is `"sprite": "TalkingHead_Portal_{frame}"` with
