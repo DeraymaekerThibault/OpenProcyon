@@ -289,6 +289,13 @@ impl Checker<'_> {
                         };
                         ("main bar part", n, sets.iter().filter(|s| !has(s)).copied().collect(), "it reads 0 there")
                     }
+                    crate::hud_layout::ArtName::Slice(n) => {
+                        let has = |set: &&str| {
+                            let strip = format!("hud/tex/slice_{n}_{}_nocursor.png", set.to_lowercase());
+                            [&self.root, &content].iter().any(|r| r.join(&strip).is_file())
+                        };
+                        ("slice group", n, sets.iter().filter(|s| !has(s)).copied().collect(), "its widget is left out there")
+                    }
                 };
                 if lacking.len() == sets.len() {
                     self.error(file, at, format!("no {what} '{n}' in the imported assets"));

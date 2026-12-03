@@ -8,9 +8,9 @@ effect are the same as in the classic HUD, so a layout cannot give the player in
 
 The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
 draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel, the talking head, the compass
-corner, the main bar, the ship bar and the commands window). Until it is done, the retail file's `"classic": true` has the
-classic view draw the battle-screen parts the file does not have yet (the `game-speed` mod's speed plate) and every part below that
-the file leaves out.
+corner, the main bar, the ship bar and the commands window; the `game-speed` mod adds its speed plate to the main bar with an edit,
+`mods/game-speed/data/hud/layout.json`). The retail file's `"classic": true` has the classic view draw every part below that the
+file leaves out (the battle screen's panels are all in it now).
 
 A mod's `layout.json` that extends `"layout"` changes the retail layout (see "Changing another layout"). One without `extends`
 replaces it part by part: each part the file has replaces the retail one, and each part it leaves out is drawn from the retail
@@ -173,6 +173,7 @@ in the player's art set: one widget looks Navy, Pirate or Procyon with the playe
 | `clip` | `true`: what is past the widget's box is not drawn (any widget) |
 | `skin` | the art set its sprite and its own `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or `Navy`, `Pirate`, `Procyon` |
 | `fit` | `stretch`: the sprite stretched over its box to the pixel, whatever its shape (the commands window's pieces). Left out, it keeps its shape in its box as the classic HUD drew its sprites: a box rounded a fraction of a pixel off the art's shape changes nothing, and a box of another shape shows the art at its own shape, centred (the star map's world lines). Also on a `button` with a `sprite` |
+| `slice` | an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
 | `crop` | `true`: the sprite's untrimmed box is cut to the widget's `size` from its top-left instead of stretched over it (the main bar's buttons, whose art reaches past their part's box); a still sprite only |
 | `snap` | `edges`: both edges of the box on whole pixels, so boxes that tile one picture share their edges (the main bar's parts); needs a `size` and the top-left anchor. `box` (default): its place and its size rounded on their own |
 | `frames` | an animation (images only): the sprite's `{frame}` is filled with each frame in turn, a count `n` (`0` to `n - 1`) or a list of texts. The widget's box is the first frame's, and each frame fills it as drawn, in whole px |

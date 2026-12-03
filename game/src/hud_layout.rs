@@ -460,6 +460,8 @@ pub struct Widget {
     pub range: Option<f32>,
     /// `true`: the sprite's untrimmed box is cut to the widget's box (from its top-left) instead of stretched over it.
     pub crop: Option<bool>,
+    /// An `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`): its end caps kept, its middle stretched over the box.
+    pub slice: Option<String>,
     /// `edges`: both edges of the box on whole pixels (tiles that share their edges, as the classic HUD's part boxes); `box`
     /// (default): its place and its size rounded on their own.
     pub snap: Option<String>,
@@ -773,6 +775,7 @@ const WIDGET_KEYS: &[&str] = &[
     "range",
     "crop",
     "snap",
+    "slice",
     "floor",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
@@ -1401,6 +1404,8 @@ pub enum ArtName {
     Offset(String),
     /// A part of the composed main bar (`hud/bar/<set>.json`); `""`: the bar itself.
     BarPart(String),
+    /// A group of `data/hud/slices.json`, drawn from its strip `hud/tex/slice_<group>_<set>_nocursor.png`.
+    Slice(String),
 }
 impl From<Retail<'_>> for ArtName {
     fn from(r: Retail) -> Self {
@@ -1900,6 +1905,19 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     }
     if w.crop == Some(true) && (w.sprite.is_none() || !matches!(w.kind.as_str(), "image" | "button") || w.frames.is_some()) {
         r.error(&key("crop"), "crop cuts a still sprite to its widget's box: only an image or a button with a `sprite` and no frames");
+    }
+    if let Some(g) = &w.slice {
+        if w.kind != "image" || w.sprite.is_some() || w.src.is_some() {
+            r.error(&key("slice"), "a slice is an `image`'s picture: not with `sprite` or `src`");
+        }
+        if w.size.is_none() {
+            r.error(&key("slice"), "a slice is stretched over the widget's `size`: give it one");
+        }
+        if g.is_empty() || !g.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+            r.error(&key("slice"), format!("'{g}' is not a group of data/hud/slices.json (a lower-case name: tooltip, ribbon)"));
+        } else {
+            r.art.push((key("slice"), ArtName::Slice(g.clone())));
+        }
     }
     if w.crop == Some(true) && w.size.is_none() {
         r.error(&key("crop"), "crop cuts the sprite to the widget's `size`: give it one");
@@ -2909,6 +2927,49 @@ mod tests {
         let mut empty = serde_json::json!({"screens": {"battle": []}});
         fill_parts(&mut empty, &retail);
         assert_eq!(empty, serde_json::json!({"screens": {"battle": []}}));
+    }
+
+    #[test]
+    fn slice_is_checked_and_its_group_listed() {
+        let doc = serde_json::json!({"screens": {"battle": [
+            {"type": "image", "slice": "tooltip", "size": [80, 20]},
+            {"type": "button", "slice": "tooltip", "size": [1, 1]},
+            {"type": "image", "slice": "tooltip", "src": "hud/x.png", "size": [1, 1]},
+            {"type": "image", "slice": "tooltip"},
+            {"type": "image", "slice": "Tool Tip", "size": [1, 1]}]}});
+        assert_eq!(
+            messages(doc.clone()),
+            [
+                "screens.battle[1].slice: a slice is an `image`'s picture: not with `sprite` or `src`",
+                "screens.battle[2].slice: a slice is an `image`'s picture: not with `sprite` or `src`",
+                "screens.battle[3].slice: a slice is stretched over the widget's `size`: give it one",
+                "screens.battle[4].slice: 'Tool Tip' is not a group of data/hud/slices.json (a lower-case name: tooltip, ribbon)",
+            ]
+        );
+        // --check-mod looks each group's strip up per art set.
+        let art: Vec<ArtName> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted() == "screens.battle[0].slice").map(|(_, n)| n).collect();
+        assert_eq!(art, [ArtName::Slice("tooltip".into())]);
+    }
+
+    #[test]
+    fn the_game_speed_mod_adds_its_plate_to_the_retail_main_bar() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |p: &str| serde_json::from_str::<Json>(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap();
+        let (retail, layout, speed) = (read("content/data/hud/retail.json"), read("content/data/hud/layout.json"), read("mods/game-speed/data/hud/layout.json"));
+        assert_eq!(speed["extends"], "layout", "an edit of the layout below (A7)");
+        let content = extend(retail.clone(), &layout, false).unwrap().0;
+        let problems = |r: Report| r.problems.into_iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect::<Vec<_>>();
+        assert_eq!(problems(check_file(&speed, &|name| if name == "layout" { Ok(content.clone()) } else { Err(name.into()) })), Vec::<String>::new());
+        let (merged, report) = extend(content, &speed, false).unwrap();
+        assert_eq!(problems(report), Vec::<String>::new());
+        let in_bar: Vec<String> = ids(&merged).into_iter().map(|(id, _)| id).filter(|id| id.starts_with("speed")).collect();
+        assert_eq!(in_bar, ["speed", "speed.backdrop", "speed.slower", "speed.faster", "speed.label"]);
+        let bar = merged["screens"]["battle"].as_array().unwrap().iter().find(|w| w["id"] == "bar").unwrap();
+        let plate = bar["children"].as_array().unwrap().last().unwrap();
+        assert_eq!((&plate["id"], &plate["show"]), (&serde_json::json!("speed"), &serde_json::json!("speed_control")), "the plate is the main bar's last child");
+        // The buttons are the retail layout's speed actions, in the front-end art set.
+        let kids = plate["children"].as_array().unwrap();
+        assert_eq!(kids.iter().filter(|w| w["skin"] == "menu").map(|w| w["action"].as_str().unwrap()).collect::<Vec<_>>(), ["speed.slower", "speed.faster"]);
     }
 
     #[test]

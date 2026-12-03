@@ -1,0 +1,21 @@
+{
+  "_comment": "Not in the original: the game-speed plate beside the main bar's right end, added to the retail layout's main bar (docs/hud-layout.md, \"Changing another layout\"). Slower and faster buttons (the front-end Prev / Next art of the Navy set, which only it has, at 30 px) either side of a tooltip strip with the speed. PROVISIONAL, as the classic plate had it: 110 px wide, as tall as the tooltip backdrop, 6 px right of the bar and 6 px above the screen's bottom; the label in the UniversBold14 stand-in (SansBold at 14 x 0.95) dark brown.",
+  "extends": "layout",
+  "edits": [
+    {"id": "bar", "add": [
+      {"type": "panel", "id": "speed", "show": "speed_control",
+       "at": ["@bar.w + 6", "@bar.h - 6 - @ToolTipBackdrop_Center.h"], "size": [110, "@ToolTipBackdrop_Center.h"],
+       "children": [
+         {"_comment": "The strip runs from the middle of one button to the middle of the other, and takes the clicks on it.",
+          "type": "image", "id": "speed.backdrop", "slice": "tooltip", "fill": "#00000000", "snap": "edges",
+          "at": [15, 0], "size": [80, "@ToolTipBackdrop_Center.h"]},
+         {"type": "button", "id": "speed.slower", "action": "speed.slower", "skin": "menu", "sprite": "FrontEnd_Prev_Button",
+          "anchor": "left", "size": [30, 30]},
+         {"type": "button", "id": "speed.faster", "action": "speed.faster", "skin": "menu", "sprite": "FrontEnd_Next_Button",
+          "anchor": "right", "size": [30, 30]},
+         {"type": "text", "id": "speed.label", "text": "{speed.label}", "font": "fonts/SansBold.otf", "font_size": 13.3, "colour": "#401f08",
+          "snap": "edges", "at": [30, 0], "size": [50, "@ToolTipBackdrop_Center.h"]}
+       ]}
+    ]}
+  ]
+}
