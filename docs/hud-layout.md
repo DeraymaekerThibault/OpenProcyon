@@ -119,7 +119,7 @@ name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture);
 `item.bank`, a gun bank's number on its class, for retail names (`@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`).
-`{name:0N}` pads a text with zeros to `N` characters.
+`{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
 (the speaker's face), `item.icon` (a gun bank's or fleet ship's icon).

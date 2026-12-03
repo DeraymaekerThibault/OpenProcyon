@@ -1128,6 +1128,8 @@ impl List {
 impl Template {
     /// Text with `{binding}` holes; an unknown binding is the first error (the rest of the text still parses).
     pub fn parse(s: &str, scope: Scope) -> (Template, Vec<String>) {
+        /// The widest `{name:0N}`: a typo must not make a text of a billion zeros.
+        const MAX_PAD: usize = 9;
         let (mut out, mut errors, mut rest) = (vec![], vec![], s);
         while let Some(open) = rest.find('{') {
             if open > 0 {
@@ -1139,10 +1141,10 @@ impl Template {
                 break;
             };
             let (name, pad) = match rest[open + 1..open + close].split_once(':') {
-                Some((name, spec)) => match spec.strip_prefix('0').and_then(|n| n.parse::<usize>().ok()) {
+                Some((name, spec)) => match spec.strip_prefix('0').and_then(|n| n.parse::<usize>().ok()).filter(|n| *n <= MAX_PAD) {
                     Some(n) => (name, Some(n)),
                     None => {
-                        errors.push(format!("'{{{name}:{spec}}}': the only format is :0N, zeros up to N characters"));
+                        errors.push(format!("'{{{name}:{spec}}}': the only format is :0N, zeros up to N characters (N at most {MAX_PAD})"));
                         (name, None)
                     }
                 },
@@ -2370,6 +2372,7 @@ mod tests {
         assert_eq!(t.fill(|_| "3".into()), "Slot_03");
         assert_eq!(t.fill(|_| "123".into()), "Slot_123", "longer than the width stays whole");
         assert!(Template::parse("{item.bank:2}", Scope::Gun).1[0].contains("the only format is :0N"));
+        assert!(Template::parse("{item.bank:0999999999}", Scope::Gun).1[0].contains("N at most 9"), "a typo cannot pad to a billion zeros");
         assert!(Template::parse("{item.bank}", Scope::None).1[0].contains("cannot be used outside a repeat"));
         let look = |r: Retail| match r {
             Retail::Offset("Slot_03") => Some(Vec2::new(80.0, 10.0)),
