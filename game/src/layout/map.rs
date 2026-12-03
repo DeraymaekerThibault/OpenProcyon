@@ -54,6 +54,8 @@ pub(super) fn open(
         layout: &loaded.0,
         assets: &assets,
         u: window.height().max(1.0) / UNIT_H,
+        refs: false,
+        skin: snap.skin,
         snap: &snap,
         lib: &lib,
         ship: None,

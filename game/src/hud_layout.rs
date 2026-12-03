@@ -327,8 +327,11 @@ pub struct Widget {
     pub kind: String,
     pub id: Option<String>,
     pub anchor: Option<String>,
-    pub at: [f32; 2],
-    pub size: Option<[f32; 2]>,
+    pub at: Pair,
+    pub size: Option<Pair>,
+    /// `"ref"`: this widget's and its children's lengths are retail reference px (1/960 of the window height), every edge on a whole
+    /// pixel; `"layout"` (the default) is 1/1080 of the window height.
+    pub units: Option<String>,
     pub style: Option<StyleRef>,
     #[serde(flatten)]
     pub own: Style,
@@ -381,6 +384,181 @@ pub struct Widget {
     // chat
     /// A `chat` widget's scroll thumb: a widget that runs down its right edge.
     pub thumb: Option<Box<Widget>>,
+    // sprite (image, button)
+    /// A retail HUD sprite by name, drawn trim-aware in its untrimmed box (`"{ship.icon}"` or names with bindings follow the game).
+    pub sprite: Option<String>,
+    /// The sprite shown (with its own hover/pressed art) while the widget's `active` condition holds.
+    pub on_sprite: Option<String>,
+    /// The sprite's `CursorOver`/`CursorDown` art while hovered/pressed (default: on a button).
+    pub states: Option<bool>,
+    /// `false`: nothing is drawn while idle (only hover, pressed and `on_sprite` art).
+    pub idle: Option<bool>,
+    /// `true`: art past the widget's box is not drawn.
+    pub clip: Option<bool>,
+    /// The art set the sprite and the widget's `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or a set.
+    pub skin: Option<String>,
+}
+
+/// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Pair {
+    Two([Len; 2]),
+    Expr(String),
+}
+impl Default for Pair {
+    fn default() -> Self {
+        Pair::Two([Len::Num(0.0), Len::Num(0.0)])
+    }
+}
+
+/// One length: a number in the widget's units, or an expression of retail terms (`"@Move_ToggleWeaponBar_Detail_Down.y -
+/// @WeaponBar_ToggleDetail.h"`).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Len {
+    Num(f32),
+    Expr(String),
+}
+
+/// A retail number a `@` term reads, in reference px of the widget's art set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Retail<'a> {
+    /// A hud.hdt component's `TopLeft X, Y`.
+    Offset(&'a str),
+    /// A sprite's untrimmed size.
+    Size(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Term<'a> {
+    Num(f32),
+    Pair(Retail<'a>),
+    /// One axis of a retail pair: 0 = x / w, 1 = y / h.
+    Axis(Retail<'a>, usize),
+}
+
+/// The signed terms of an expression; `pair`: of pairs (`@Name`, `@Name.size`), else of lengths (numbers, `@Name.x`, `.y`, `.w`, `.h`).
+fn terms(s: &str, pair: bool) -> Result<Vec<(f32, Term<'_>)>, String> {
+    let (mut out, mut rest) = (vec![], s.trim());
+    loop {
+        let mut sign = 1.0;
+        if let Some(r) = rest.strip_prefix('-') {
+            (sign, rest) = (-1.0, r);
+        } else if let Some(r) = rest.strip_prefix('+').filter(|_| !out.is_empty()) {
+            rest = r;
+        } else if !out.is_empty() {
+            return Err(format!("'{s}': expected + or - before '{rest}'"));
+        }
+        let end = rest.find(['+', '-']).unwrap_or(rest.len());
+        out.push((sign, term(rest[..end].trim(), pair).map_err(|e| format!("'{s}': {e}"))?));
+        rest = rest[end..].trim_start();
+        if rest.is_empty() {
+            return Ok(out);
+        }
+    }
+}
+
+fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
+    let named = |n: &'_ str| -> Result<(), String> {
+        if n.contains('{') {
+            Err(format!("'@{n}': a name with bindings is not supported yet"))
+        } else if n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            Err(format!("'@{n}' is not a hud.hdt name"))
+        } else {
+            Ok(())
+        }
+    };
+    if t.is_empty() {
+        return Err("a term is missing".into());
+    }
+    if pair {
+        let Some(n) = t.strip_prefix('@') else { return Err(format!("'{t}': a pair is an offset (@Name) or a sprite's size (@Name.size)")) };
+        return match n.strip_suffix(".size") {
+            Some(n) => named(n).map(|_| Term::Pair(Retail::Size(n))),
+            None => named(n).map(|_| Term::Pair(Retail::Offset(n))),
+        };
+    }
+    if let Ok(v) = t.parse::<f32>() {
+        return Ok(Term::Num(v));
+    }
+    let axis = t.strip_prefix('@').and_then(|n| n.rsplit_once('.'));
+    let Some((n, a)) = axis.filter(|(_, a)| matches!(*a, "x" | "y" | "w" | "h")) else {
+        return Err(format!("'{t}': a length is a number, @Name.x or .y (an offset) or @Name.w or .h (a sprite's size)"));
+    };
+    named(n)?;
+    Ok(match a {
+        "x" => Term::Axis(Retail::Offset(n), 0),
+        "y" => Term::Axis(Retail::Offset(n), 1),
+        "w" => Term::Axis(Retail::Size(n), 0),
+        _ => Term::Axis(Retail::Size(n), 1),
+    })
+}
+
+impl Pair {
+    /// The two lengths in the widget's units: retail terms are read by `look` (reference px; a name it lacks reads 0) and times `k`
+    /// (widget units per reference px); a term that does not parse (reported by [`check`]) reads 0.
+    pub fn resolve(&self, k: f32, look: &dyn Fn(Retail) -> Option<Vec2>) -> [f32; 2] {
+        let value = |t: Term, axis: usize| match t {
+            Term::Num(v) => v,
+            Term::Pair(r) => look(r).map_or(0.0, |v| v[axis]) * k,
+            Term::Axis(r, a) => look(r).map_or(0.0, |v| v[a]) * k,
+        };
+        let sum = |s: &str, pair: bool, axis: usize| terms(s, pair).map_or(0.0, |ts| ts.into_iter().map(|(sign, t)| sign * value(t, axis)).sum());
+        match self {
+            Pair::Two(ls) => [0, 1].map(|i| match &ls[i] {
+                Len::Num(v) => *v,
+                Len::Expr(e) => sum(e, false, i),
+            }),
+            Pair::Expr(e) => [0, 1].map(|i| sum(e, true, i)),
+        }
+    }
+    /// The retail names the pair reads, or why it does not parse.
+    pub fn names(&self) -> Result<Vec<Retail<'_>>, String> {
+        let exprs: Vec<(&str, bool)> = match self {
+            Pair::Two(ls) => ls.iter().filter_map(|l| if let Len::Expr(e) = l { Some((e.as_str(), false)) } else { None }).collect(),
+            Pair::Expr(e) => vec![(e.as_str(), true)],
+        };
+        let mut out = vec![];
+        for (e, pair) in exprs {
+            out.extend(terms(e, pair)?.into_iter().filter_map(|(_, t)| match t {
+                Term::Num(_) => None,
+                Term::Pair(r) | Term::Axis(r, _) => Some(r),
+            }));
+        }
+        Ok(out)
+    }
+    /// Plain numbers only (a pair with retail terms is `None`).
+    pub fn numbers(&self) -> Option<[f32; 2]> {
+        match self {
+            Pair::Two([Len::Num(a), Len::Num(b)]) => Some([*a, *b]),
+            _ => None,
+        }
+    }
+}
+
+/// Reference px per window height (the classic HUD's 640x480 art at 960 px high is 1:1).
+pub const REF_H: f32 = 960.0;
+/// Layout units per window height.
+pub const UNIT_H: f32 = 1080.0;
+/// Widget units per window height under `units` (`ref` or `layout`, the default).
+pub fn units_h(units: Option<&str>) -> Option<f32> {
+    match units {
+        None | Some("layout") => Some(UNIT_H),
+        Some("ref") => Some(REF_H),
+        Some(_) => None,
+    }
+}
+
+/// The art sets a `skin` may name, besides `player` and `menu`.
+pub const SKINS: &[&str] = &["Navy", "Pirate", "Procyon"];
+/// The art set a widget's `skin` names, with `player` the player's.
+pub fn skin_of(key: Option<&str>, player: &'static str) -> &'static str {
+    match key {
+        Some("menu") => crate::sprites::MENU_SKIN,
+        Some(k) => SKINS.iter().find(|s| **s == k).copied().unwrap_or(player),
+        None => player,
+    }
 }
 
 const WIDGET_KEYS: &[&str] = &[
@@ -422,6 +600,13 @@ const WIDGET_KEYS: &[&str] = &[
     "fit",
     "reveal",
     "thumb",
+    "units",
+    "sprite",
+    "on_sprite",
+    "states",
+    "idle",
+    "clip",
+    "skin",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat"];
 pub const FITS: &[&str] = &["stretch", "contain", "cover"];
@@ -640,6 +825,8 @@ pub enum Text {
     ItemName,
     /// An engine order's or a formation's key (`full`, `line_abreast`).
     ItemKey,
+    /// The player's art set in lower case (`navy`, `pirate`, `procyon`), for paths such as `hud/bar/{skin}.png`.
+    Skin,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -648,6 +835,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("head.name", Text::HeadName, ANY),
     ("map.objectives", Text::MapObjectives, ANY),
     ("selected.name", Text::SelectedName, ANY),
+    ("skin", Text::Skin, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
 ];
@@ -910,11 +1098,28 @@ pub struct Problem {
     pub message: String,
 }
 
-/// Everything [`check`] found, and every overlay file the layout names (pictures and fonts) with where it names it.
+/// Everything [`check`] found, every overlay file the layout names (pictures and fonts) and every retail sprite and hud.hdt offset
+/// it names by a fixed name, each with where it names it (`--check-mod` looks them up in the imported assets).
 #[derive(Default, Debug)]
 pub struct Report {
     pub problems: Vec<Problem>,
     pub files: Vec<(JsonPath, String)>,
+    pub art: Vec<(JsonPath, ArtName)>,
+}
+
+/// A retail name a layout reads: a sprite (`hud/sprites/<name>/<set>.json`) or a hud.hdt offset (`hud/hud.json`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ArtName {
+    Sprite(String),
+    Offset(String),
+}
+impl From<Retail<'_>> for ArtName {
+    fn from(r: Retail) -> Self {
+        match r {
+            Retail::Offset(n) => ArtName::Offset(n.to_string()),
+            Retail::Size(n) => ArtName::Sprite(n.to_string()),
+        }
+    }
 }
 
 impl Report {
@@ -1142,6 +1347,7 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
             r.warn(&key("thumb"), "only a chat widget reads thumb");
         }
     }
+    sprite_keys(r, at, &w, scope);
     if let Some(a) = &w.anchor
         && !ANCHORS.contains(&a.as_str())
     {
@@ -1231,6 +1437,64 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     }
     for (i, c) in v["children"].as_array().into_iter().flatten().enumerate() {
         widget(r, layout, &key("children").index(i), c, child_scope, place);
+    }
+}
+
+/// `units`, `at`, `size` and the sprite keys (docs/hud-layout.md "Retail art").
+fn sprite_keys(r: &mut Report, at: &JsonPath, w: &Widget, scope: Scope) {
+    let key = |k: &str| at.clone().key(k);
+    if let Some(u) = &w.units
+        && units_h(Some(u)).is_none()
+    {
+        r.error(&key("units"), format!("units '{u}' (ref or layout)"));
+    }
+    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref())] {
+        match p.map(Pair::names) {
+            Some(Ok(names)) => r.art.extend(names.into_iter().map(|n| (key(k), n.into()))),
+            Some(Err(e)) => r.error(&key(k), e),
+            None => {}
+        }
+    }
+    if let Some(sk) = &w.skin
+        && !(sk == "player" || sk == "menu" || SKINS.contains(&sk.as_str()))
+    {
+        r.error(&key("skin"), format!("skin '{sk}' (player, menu, {})", SKINS.join(", ")));
+    }
+    let draws = matches!(w.kind.as_str(), "image" | "button");
+    for (k, s) in [("sprite", &w.sprite), ("on_sprite", &w.on_sprite)] {
+        let Some(s) = s else { continue };
+        if !draws {
+            r.error(&key(k), "only an image or a button draws a sprite");
+        }
+        let (src, errors) = Source::parse(s, scope);
+        for e in errors {
+            r.error(&key(k), e);
+        }
+        match src {
+            Source::Path(t) if !t.is_live() => r.art.push((key(k), ArtName::Sprite(s.clone()))),
+            // The command ship's pictures are known when the battle screen is built.
+            Source::Bound(Picture::ShipIcon | Picture::ShipOutline) => {}
+            _ if k == "sprite" && w.size.is_none() => r.error(&key(k), "a sprite with bindings needs a `size` (its own is not known when the widget is built)"),
+            _ => {}
+        }
+    }
+    if w.sprite.is_some() && w.src.is_some() {
+        r.error(&key("src"), "an image draws either src or sprite, not both");
+    }
+    if w.on_sprite.is_some() {
+        if w.sprite.is_none() {
+            r.error(&key("on_sprite"), "on_sprite needs a sprite to show the rest of the time");
+        }
+        if w.active.is_none() {
+            r.error(&key("on_sprite"), "on_sprite shows while `active` holds: give the widget `active`");
+        }
+    }
+    for (k, set) in [("states", w.states.is_some()), ("idle", w.idle.is_some())] {
+        if set && w.sprite.is_none() {
+            r.warn(&key(k), format!("only a sprite reads {k}"));
+        } else if set && w.kind != "button" {
+            r.warn(&key(k), format!("only a button reads {k} (an image has no hover or pressed state)"));
+        }
     }
 }
 
@@ -1386,6 +1650,80 @@ mod tests {
         let l: Layout = serde_json::from_value(serde_json::json!({"screens": {"chat": {"type": "panel"}, "plate": {"type": "panel"}}})).unwrap();
         let parts = l.parts();
         assert!(parts.chat && parts.plate && !parts.battle, "chat and plate are parts of their own");
+    }
+
+    #[test]
+    fn pairs_read_retail_offsets_and_sprite_sizes() {
+        let look = |r: Retail| match r {
+            Retail::Offset("COMPASS_WINDOW_BACKGROUND") => Some(Vec2::new(18.0, 12.0)),
+            Retail::Offset("Move_Down") => Some(Vec2::new(0.0, 30.0)),
+            Retail::Size("Detail") => Some(Vec2::new(40.0, 64.0)),
+            _ => None,
+        };
+        let pair = |v: Json| serde_json::from_value::<Pair>(v).unwrap();
+        assert_eq!(pair(serde_json::json!([3, 4])).resolve(1.0, &look), [3.0, 4.0], "plain numbers stay in the widget's units");
+        assert_eq!(pair(serde_json::json!("@COMPASS_WINDOW_BACKGROUND")).resolve(1.0, &look), [18.0, 12.0]);
+        assert_eq!(pair(serde_json::json!("@COMPASS_WINDOW_BACKGROUND + @Detail.size")).resolve(1.0, &look), [58.0, 76.0]);
+        assert_eq!(pair(serde_json::json!([0, "@Move_Down.y - @Detail.h"])).resolve(1.0, &look), [0.0, -34.0], "the toggle's arm");
+        assert_eq!(pair(serde_json::json!(["-@Detail.w + 2", 1])).resolve(1.0, &look), [-38.0, 1.0]);
+        assert_eq!(pair(serde_json::json!("@COMPASS_WINDOW_BACKGROUND")).resolve(1.125, &look), [20.25, 13.5], "in layout units");
+        assert_eq!(pair(serde_json::json!("@Nothing")).resolve(1.0, &look), [0.0, 0.0], "a name the set lacks reads 0");
+        let arm = pair(serde_json::json!([0, "@Move_Down.y - @Detail.h"]));
+        assert_eq!(arm.names().unwrap(), [Retail::Offset("Move_Down"), Retail::Size("Detail")]);
+        for (bad, why) in [
+            (serde_json::json!("COMPASS"), "a pair is an offset"),
+            (serde_json::json!("@A.x"), "is not a hud.hdt name"),
+            (serde_json::json!(["@A.z", 0]), "a length is a number"),
+            (serde_json::json!(["@A.x @B.y", 0]), "is not a hud.hdt name"),
+            (serde_json::json!(["@A.x +", 0]), "a term is missing"),
+            (serde_json::json!(["@Slot_{item.bank}.x", 0]), "bindings is not supported yet"),
+        ] {
+            let e = pair(bad.clone()).names().unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn sprite_keys_are_checked_and_their_names_listed() {
+        let doc = serde_json::json!({"screens": {"battle": [
+            {"type": "panel", "units": "ref", "skin": "Navy", "children": [
+                {"type": "image", "sprite": "Compass_Background", "at": "@COMPASS_WINDOW_BACKGROUND"},
+                {"type": "button", "action": "pause", "sprite": "MAINBAR_IS_NOT_PAUSED_BUTTON", "on_sprite": "MAINBAR_IS_PAUSED_BUTTON",
+                 "active": "paused", "idle": false, "clip": true},
+                {"type": "image", "sprite": "{ship.icon}", "size": "@ShipBar_ShipIcon_Navy_Cutter.size"}]},
+            {"type": "panel", "units": "px", "sprite": "A", "skin": "Martian"},
+            {"type": "image", "sprite": "{head.portrait}", "states": true},
+            {"type": "button", "action": "pause", "on_sprite": "B", "src": "x.png", "sprite": "C"},
+            {"type": "image", "sprite": "{ship.nam}", "size": [4, 4]},
+            {"type": "text", "text": "{skin}", "idle": false}
+        ]}});
+        let found = messages(doc.clone());
+        let expected = [
+            "screens.battle[1].units: units 'px' (ref or layout)",
+            "screens.battle[1].skin: skin 'Martian' (player, menu, Navy, Pirate, Procyon)",
+            "screens.battle[1].sprite: only an image or a button draws a sprite",
+            "screens.battle[2].sprite: a sprite with bindings needs a `size` (its own is not known when the widget is built)",
+            "screens.battle[2].states: only a button reads states (an image has no hover or pressed state)",
+            "screens.battle[3].src: an image draws either src or sprite, not both",
+            "screens.battle[3].on_sprite: on_sprite shows while `active` holds: give the widget `active`",
+            "screens.battle[4].sprite: no text 'ship.nam' (did you mean 'ship.name'?)",
+            "screens.battle[5].idle: only a sprite reads idle",
+        ];
+        for e in expected {
+            assert!(found.iter().any(|f| f == e), "missing {e:?} in {found:#?}");
+        }
+        assert_eq!(found.len(), expected.len(), "{found:#?}");
+        let art: Vec<(String, ArtName)> = check(&doc).art.into_iter().map(|(at, n)| (at.dotted(), n)).collect();
+        let s = |n: &str| ArtName::Sprite(n.into());
+        assert!(art.contains(&("screens.battle[0].children[0].sprite".into(), s("Compass_Background"))));
+        assert!(art.contains(&("screens.battle[0].children[0].at".into(), ArtName::Offset("COMPASS_WINDOW_BACKGROUND".into()))));
+        assert!(art.contains(&("screens.battle[0].children[1].on_sprite".into(), s("MAINBAR_IS_PAUSED_BUTTON"))));
+        assert!(art.contains(&("screens.battle[0].children[2].size".into(), s("ShipBar_ShipIcon_Navy_Cutter"))));
+        assert!(!art.iter().any(|(_, n)| *n == s("{ship.icon}")), "a bound sprite is not looked up");
+        assert_eq!(units_h(Some("ref")), Some(REF_H));
+        assert_eq!(skin_of(Some("menu"), "Pirate"), "Navy");
+        assert_eq!(skin_of(Some("player"), "Pirate"), "Pirate");
+        assert_eq!(skin_of(Some("Procyon"), "Pirate"), "Procyon");
     }
 
     #[test]

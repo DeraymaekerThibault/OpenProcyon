@@ -254,6 +254,26 @@ impl Checker<'_> {
                     self.error(file, at, format!("no file '{path}' in the imported assets, the mods or content/"));
                 }
             }
+            // Retail sprites and hud.hdt offsets, per art set: in none is an error, missing from some a warning.
+            let hud = crate::data::try_json(&self.root.join("hud/hud.json")).unwrap_or_default();
+            let sets = crate::hud_layout::SKINS;
+            for (at, name) in report.art {
+                let (what, n, lacking, there): (&str, &str, Vec<&str>, &str) = match &name {
+                    crate::hud_layout::ArtName::Sprite(n) => {
+                        let has = |set: &&str| [&self.root, &content].iter().any(|r| r.join(format!("hud/sprites/{n}/{set}.json")).is_file());
+                        ("sprite", n, sets.iter().filter(|s| !has(s)).copied().collect(), "its widget is left out there")
+                    }
+                    crate::hud_layout::ArtName::Offset(n) => {
+                        ("hud.hdt offset", n, sets.iter().filter(|s| !hud[n.as_str()][**s]["TopLeft X"].is_number()).copied().collect(), "it reads 0 there")
+                    }
+                };
+                if lacking.len() == sets.len() {
+                    self.error(file, at, format!("no {what} '{n}' in the imported assets"));
+                } else if !lacking.is_empty() {
+                    let message = format!("{what} '{n}' is missing from the {} art: {there}", lacking.join(", "));
+                    self.out.push(Finding::in_file(Level::Warning, file, at, message));
+                }
+            }
         }
     }
 

@@ -39,6 +39,7 @@ fn holder(commands: &mut Commands, root: Entity, show: Flag) -> Entity {
         paints_fill: false,
         last: None,
         display: node.display,
+        unit_h: UNIT_H,
     };
     commands.spawn((Attached, node, live, ChildOf(root), FocusPolicy::Pass)).id()
 }
@@ -66,7 +67,8 @@ pub(super) fn build(
     for e in &old {
         commands.entity(e).try_despawn();
     }
-    let ctx = Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, snap: &snap, lib: &lib, ship: None, map: None, solid: true };
+    let ctx =
+        Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, refs: false, skin: snap.skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true };
     if let Some(w) = &loaded.0.screens.chat {
         let hold = holder(&mut commands, root, Flag::ChatOpen);
         if let Some(panel) = super::spawn(&mut commands, &ctx, hold, w, None, false) {
@@ -83,9 +85,9 @@ pub(super) fn build(
 /// A `chat` widget: the scrolling list of lines filling its box (less the thumb's width and `gap` on the right), and the thumb, which
 /// runs from the box's top to its bottom as the list scrolls.
 pub(super) fn spawn_lines(commands: &mut Commands, c: &Ctx, id: Entity, w: &Widget) {
-    let [_, h] = w.size.unwrap_or([0.0, 0.0]);
-    let thumb = w.thumb.as_deref().map(|t| Widget { anchor: Some("top-right".into()), at: [0.0, 0.0], ..t.clone() });
-    let [tw, th] = thumb.as_ref().and_then(|t| t.size).unwrap_or([0.0, 0.0]);
+    let [_, h] = w.size.as_ref().map_or([0.0, 0.0], |p| c.resolve(p, c.skin));
+    let thumb = w.thumb.as_deref().map(|t| Widget { anchor: Some("top-right".into()), at: Default::default(), ..t.clone() });
+    let [tw, th] = thumb.as_ref().and_then(|t| t.size.as_ref()).map_or([0.0, 0.0], |p| c.resolve(p, c.skin));
     let right = if thumb.is_some() { tw + w.gap } else { 0.0 };
     let list = Node {
         position_type: PositionType::Absolute,
