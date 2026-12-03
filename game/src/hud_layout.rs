@@ -46,18 +46,20 @@ pub struct Pointer {
     pub menu: Option<Menu>,
 }
 
-/// One cursor: its picture, size and the point of it that sits on the mouse (layout units from its top-left; default its centre).
+/// One cursor: its picture (an overlay `image`, or a retail `sprite` in the player's art set, placed by its trim), its size and the
+/// point of it that sits on the mouse (from its top-left; default its centre), in its `units`.
 #[derive(Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct CursorPic {
     pub image: String,
+    pub sprite: Option<String>,
+    /// `layout` (default) or `ref` (retail reference px, as `units` on a widget).
+    pub units: Option<String>,
+    /// Default for a sprite: its untrimmed size.
     pub size: [f32; 2],
-    pub hot: Option<[f32; 2]>,
+    /// A pair: numbers, or retail terms (`"-@Offset_Cursor_Dock_With_WorldObject_Under_Cursor"`, read in the player's art set).
+    pub hot: Option<Pair>,
 }
-
-/// The classic cursor sprites a layout draws (`pointer.cursors`): the classic view draws the others.
-#[derive(Resource, Default, Clone, Debug)]
-pub struct DrawnCursors(pub Vec<&'static str>);
 
 /// The cursor keys a layout may draw, with the classic cursor sprite each one replaces (`options_menu::HoverCursor`).
 pub const CURSORS: &[(&str, &str)] = &[
@@ -99,6 +101,10 @@ pub struct Menu {
     pub ring: f32,
     /// Where the first slot stands, degrees clockwise from up; the others follow clockwise, evenly spread.
     pub start: f32,
+    /// `ring` (default: `slot`, `ring` and `start` place the slots) or `offsets`: each slot is its retail icon's untrimmed box at the
+    /// art set's hud.hdt `OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n>` from the menu point, in reference px (the retail menu), and its click
+    /// target there too.
+    pub place: Option<String>,
     /// Hung on the menu point (anchor them `centre`).
     pub backdrop: Vec<Widget>,
     /// Drawn in each slot's box, with `item` the slot.
@@ -106,10 +112,14 @@ pub struct Menu {
 }
 impl Default for Menu {
     fn default() -> Self {
-        Self { slot: 56.0, ring: 64.0, start: 0.0, backdrop: vec![], slots: vec![] }
+        Self { slot: 56.0, ring: 64.0, start: 0.0, place: None, backdrop: vec![], slots: vec![] }
     }
 }
 impl Menu {
+    /// The slots stand at the retail offsets, each its icon's box (`place: "offsets"`).
+    pub fn at_offsets(&self) -> bool {
+        self.place.as_deref() == Some("offsets")
+    }
     /// The top-left of slot `i` of `n`, from the menu point, layout units.
     pub fn slot_at(&self, i: usize, n: usize) -> Vec2 {
         let a = (self.start + 360.0 * i as f32 / n.max(1) as f32).to_radians();
@@ -577,7 +587,7 @@ fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
         }
         if depth != 0 {
             Err(format!("'@{n}': unbalanced braces"))
-        } else if plain.is_empty() || !plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        } else if (plain.is_empty() && !n.contains('{')) || !plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             Err(format!("'@{n}' is not a hud.hdt name"))
         } else {
             Ok(())
@@ -1019,6 +1029,8 @@ pub enum Text {
     ItemName,
     /// An engine order's or a formation's key (`full`, `line_abreast`).
     ItemKey,
+    /// A menu slot's retail icon (`OPTIONS_MENU_BUTTON_DOCK`), as the classic menu picks it.
+    ItemSprite,
     /// The player's art set in lower case (`navy`, `pirate`, `procyon`), for paths such as `hud/bar/{skin}.png`.
     Skin,
     /// A gun bank's number on its class (`combat::banks`), for retail names such as `@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`.
@@ -1036,6 +1048,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("skin", Text::Skin, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
+    ("item.sprite", Text::ItemSprite, &[S::Slot]),
     ("item.bank", Text::ItemBank, &[S::Gun]),
     ("fleet.rows", Text::FleetRows, ANY),
 ];
@@ -1467,17 +1480,37 @@ pub fn check(doc: &Json) -> Report {
     let pointer = root.clone().key("pointer");
     for (k, c) in &layout.pointer.cursors {
         let at = pointer.clone().key("cursors").key(k.clone());
-        r.keys(&at, &doc["pointer"]["cursors"][k], &["image", "size", "hot"]);
+        r.keys(&at, &doc["pointer"]["cursors"][k], &["image", "sprite", "units", "size", "hot"]);
         if k != DEFAULT_CURSOR && cursor_sprite(k).is_none() {
             let names = CURSORS.iter().map(|c| c.0).chain([DEFAULT_CURSOR]);
             r.error(&at, format!("no cursor '{k}'{}", did_you_mean(nearest(k, names))));
         }
-        r.file(at.clone().key("image"), &c.image);
+        match (&c.sprite, c.image.is_empty()) {
+            (Some(n), true) => r.art.push((at.clone().key("sprite"), ArtName::Sprite(n.clone()))),
+            (None, false) => r.file(at.clone().key("image"), &c.image),
+            _ => r.error(&at, "a cursor is an overlay `image` or a retail `sprite`: give one of them"),
+        }
+        if c.sprite.is_none() && c.size.iter().any(|v| *v <= 0.0) {
+            r.error(&at.clone().key("size"), "an image cursor needs a `size`");
+        }
+        if let Some(u) = &c.units
+            && units_h(Some(u)).is_none()
+        {
+            r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
+        }
+        match c.hot.as_ref().map(Pair::names) {
+            Some(Ok(names)) => r.art.extend(names.into_iter().map(|n| (at.clone().key("hot"), n.into()))),
+            Some(Err(e)) => r.error(&at.clone().key("hot"), e),
+            None => {}
+        }
     }
     if layout.pointer.menu.is_some() {
         let at = pointer.clone().key("menu");
         let m = &doc["pointer"]["menu"];
-        r.keys(&at, m, &["slot", "ring", "start", "backdrop", "slots"]);
+        r.keys(&at, m, &["slot", "ring", "start", "place", "backdrop", "slots"]);
+        if let Some(p) = m["place"].as_str().filter(|p| !matches!(*p, "ring" | "offsets")) {
+            r.error(&at.clone().key("place"), format!("place '{p}' (ring or offsets)"));
+        }
         for (i, w) in m["backdrop"].as_array().into_iter().flatten().enumerate() {
             widget(&mut r, &layout, &at.clone().key("backdrop").index(i), w, Scope::None, Place::Hud);
         }
@@ -1951,6 +1984,12 @@ pub fn fill_parts(doc: &mut Json, retail: &Json) {
         return;
     }
     let mut filled = false;
+    // A cursor the layout leaves out keeps the retail file's picture (a layout may give only its `default` pointer).
+    if let (Some(from), Some(to)) = (retail.pointer("/pointer/cursors").and_then(Json::as_object), doc.pointer_mut("/pointer/cursors").and_then(Json::as_object_mut)) {
+        for (k, v) in from {
+            to.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     for part in PARTS {
         let (Some(from), None) = (retail.pointer(part), doc.pointer(part)) else { continue };
         let (parent, key) = part.rsplit_once('/').unwrap_or_default();
@@ -2292,6 +2331,46 @@ mod tests {
         );
         assert_eq!(cursor_key("Cursor_PrimaryShip_AttackShip"), Some("attack"));
         assert_eq!(cursor_sprite("dock"), Some("Cursor_Dock_With_WorldObject_Under_Cursor"));
+    }
+
+    #[test]
+    fn retail_cursors_and_the_offsets_menu_are_checked() {
+        let doc = serde_json::json!({"pointer": {
+            "cursors": {
+                "dock": {"sprite": "Cursor_Dock", "units": "ref", "hot": "-@Offset_Cursor_Dock"},
+                "cant": {"image": "c.png", "sprite": "Cursor_Cant"},
+                "attack": {},
+                "focus": {"image": "f.png"},
+                "select_command": {"sprite": "S", "units": "px", "hot": "@A + @B.x"}},
+            "menu": {"place": "offsets", "slots": [{"type": "image", "units": "ref", "sprite": "{item.sprite}", "size": "@{item.sprite}.size"}]}}});
+        let mut found = messages(doc.clone());
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "pointer.cursors.attack.size: an image cursor needs a `size`",
+                "pointer.cursors.attack: a cursor is an overlay `image` or a retail `sprite`: give one of them",
+                "pointer.cursors.cant: a cursor is an overlay `image` or a retail `sprite`: give one of them",
+                "pointer.cursors.focus.size: an image cursor needs a `size`",
+                "pointer.cursors.select_command.hot: '@A + @B.x': '@B.x' is not a hud.hdt name",
+                "pointer.cursors.select_command.units: units 'px' (ref or layout)",
+            ]
+        );
+        // --check-mod looks the sprite and its offset up; the slot's name is known only when the menu opens.
+        let mut art: Vec<String> = check(&doc).art.into_iter().map(|(k, n)| format!("{}: {n:?}", k.dotted())).collect();
+        art.sort();
+        assert_eq!(
+            art,
+            [
+                "pointer.cursors.dock.hot: Offset(\"Offset_Cursor_Dock\")",
+                "pointer.cursors.dock.sprite: Sprite(\"Cursor_Dock\")",
+                "pointer.cursors.select_command.sprite: Sprite(\"S\")",
+            ]
+        );
+        let bad = serde_json::json!({"pointer": {"menu": {"place": "circle"}}});
+        assert_eq!(messages(bad), ["pointer.menu.place: place 'circle' (ring or offsets)"]);
+        let m: Menu = serde_json::from_value(serde_json::json!({"place": "offsets"})).unwrap();
+        assert!(m.at_offsets() && !Menu::default().at_offsets());
     }
 
     #[test]
@@ -2982,12 +3061,17 @@ mod tests {
         assert_eq!(layout["extends"], "retail", "content's layout.json is the retail one, so mods extend \"layout\"");
         assert_eq!(problems(check_file(&layout, &|name| if name == "retail" { Ok(retail.clone()) } else { Err(name.into()) })), Vec::<String>::new());
         let parts = serde_json::from_value::<Layout>(retail.clone()).unwrap().parts();
-        assert!(parts.battle && parts.classic && !parts.map && !parts.chat, "{parts:?}");
-        let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
-        // Each top-level part is named for itself, and everything in it starts with its name.
-        let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
+        assert!(parts.battle && parts.classic && parts.cursors && parts.menu && !parts.chat, "{parts:?}");
+        // Each top-level part of the battle screen is named for itself, and everything in it starts with its name.
+        let battle = serde_json::json!({"screens": {"battle": retail["screens"]["battle"]}});
+        let ids_of = |doc: &Json| ids(doc).into_iter().map(|(id, _)| id).collect::<Vec<String>>();
+        let battle_ids = ids_of(&battle);
+        let parts: Vec<&str> = battle_ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
         // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
         assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships"]);
-        assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
+        assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
+        // The other lists name their widgets for their part: `menu.*`, `map.*`, `label.*`, `target.*`.
+        let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
+        assert!(rest.iter().all(|id| ["menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
     }
 }

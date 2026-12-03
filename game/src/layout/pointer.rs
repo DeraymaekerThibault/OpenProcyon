@@ -1,13 +1,14 @@
-//! Not retail: `pointer` (docs/hud-layout.md): the context cursors and the right-click options menu drawn from the layout. Which
+//! `pointer` (docs/hud-layout.md): the context cursors and the right-click options menu drawn from the layout (the retail ones are
+//! `content/`'s `data/hud/retail.json`). Which
 //! cursor shows, when the menu opens, its slots, their hit test and what they do stay in the shared `options_menu.rs`; the menu's
 //! slot boxes are its click targets there (`MenuGeometry`), so they take no clicks here.
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 use bevy::window::{CursorOptions, PrimaryWindow};
 
-use super::{Ctx, Item, Loaded, Snap, UNIT_H};
+use super::{Ctx, Item, Loaded, Snap, UNIT_H, retail};
 use crate::Library;
-use crate::hud_layout::{self as hl, CursorPic};
+use crate::hud_layout as hl;
 use crate::options_menu::{HoverCursor, OptionsMenuArt};
 
 /// The layout's cursor picture, drawn on the mouse.
@@ -24,6 +25,7 @@ pub(super) fn cursor(
     window: Single<&Window, With<PrimaryWindow>>,
     mut system: Single<&mut CursorOptions, With<PrimaryWindow>>,
     hover: Res<HoverCursor>,
+    snap: Res<Snap>,
     state: Res<State<crate::menu::Screen>>,
     ig: crate::menu::InGame,
     mut shown: Query<(&mut Node, &mut ImageNode, &mut Visibility), With<LayoutCursor>>,
@@ -45,15 +47,35 @@ pub(super) fn cursor(
     if system.visible {
         system.visible = false;
     }
-    let u = window.height().max(1.0) / UNIT_H;
-    let node = cursor_node(pic, at, u);
+    let unit_h = hl::units_h(pic.units.as_deref()).unwrap_or(UNIT_H);
+    let u = window.height().max(1.0) / unit_h;
+    // A retail sprite is placed by its trim in its untrimmed box (the classic cursor's `own().place`).
+    let art = pic.sprite.as_deref().and_then(|n| crate::sprites::sprite_in(&assets, snap.skin, n, crate::sprites::IDLE));
+    if pic.sprite.is_some() && art.is_none() {
+        // The art set lacks it (reported by --check-mod): no cursor drawn.
+        for (.., mut vis) in &mut shown {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
+    let k = unit_h / hl::REF_H;
+    let size = match &art {
+        Some(a) if pic.size == [0.0, 0.0] => a.size * k,
+        _ => Vec2::from(pic.size),
+    };
+    let hot = pic.hot.as_ref().map(|h| Vec2::from(h.resolve(k, &|r| retail(snap.skin, r))));
+    let mut node = cursor_node(size, hot, at, u);
+    if let Some(a) = &art {
+        a.fit(size / k).place(&mut node, window.height().max(1.0) / hl::REF_H, UiRect::DEFAULT);
+    }
+    let image = || art.as_ref().map_or_else(|| ImageNode::new(assets.load(pic.image.clone())), crate::sprites::Sprite::image_node);
     match shown.single_mut() {
         Ok((mut n, mut img, mut vis)) => {
             if *n != node {
                 *n = node;
             }
             if *current != key {
-                img.image = assets.load(pic.image.clone());
+                *img = image();
                 key.clone_into(&mut current);
             }
             vis.set_if_neq(Visibility::Inherited);
@@ -61,15 +83,14 @@ pub(super) fn cursor(
         Err(_) => {
             key.clone_into(&mut current);
             // Drawn under the pointer: it lets the pointer through to the HUD.
-            commands.spawn((LayoutCursor, crate::Scenario, GlobalZIndex(180), FocusPolicy::Pass, ImageNode::new(assets.load(pic.image.clone())), node));
+            commands.spawn((LayoutCursor, crate::Scenario, GlobalZIndex(180), FocusPolicy::Pass, image(), node));
         }
     }
 }
 
-/// A cursor picture's node: its `hot` point (default its centre) on the mouse at `at` (window px).
-fn cursor_node(pic: &CursorPic, at: Vec2, u: f32) -> Node {
-    let size = Vec2::from(pic.size);
-    let hot = pic.hot.map_or(size / 2.0, Vec2::from);
+/// A cursor picture's node: `size` units with its `hot` point (default its centre) on the mouse at `at` (window px), `u` px a unit.
+fn cursor_node(size: Vec2, hot: Option<Vec2>, at: Vec2, u: f32) -> Node {
+    let hot = hot.unwrap_or(size / 2.0);
     let min = at - hot * u;
     Node {
         position_type: PositionType::Absolute,
@@ -102,10 +123,23 @@ pub(super) fn menu(
             super::spawn(&mut commands, &ctx, root, w, None, false);
         }
         let n = art.keys.len();
+        let s = window.height().max(1.0) / hl::REF_H;
         for i in 0..n {
-            let min = spec.slot_at(i, n) * u;
-            let side = Val::Px((spec.slot * u).round());
-            let node = Node { position_type: PositionType::Absolute, left: Val::Px(min.x.round()), top: Val::Px(min.y.round()), width: side, height: side, ..default() };
+            let (min, size) = if spec.at_offsets() {
+                // The retail icon's box at its slot offset (the shared hit test uses the same box).
+                let (_, _, at) = art.slots[i];
+                (at * s, crate::sprites::meta_in(snap.skin, art.slots[i].0, crate::sprites::IDLE).map_or(Vec2::ZERO, |m| m.size) * s)
+            } else {
+                (spec.slot_at(i, n) * u, Vec2::splat(spec.slot * u))
+            };
+            let node = Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(min.x.round()),
+                top: Val::Px(min.y.round()),
+                width: Val::Px(size.x.round()),
+                height: Val::Px(size.y.round()),
+                ..default()
+            };
             let slot = commands.spawn((node, FocusPolicy::Pass, ChildOf(root))).id();
             for w in &spec.slots {
                 super::spawn(&mut commands, &ctx, slot, w, Some(Item::Slot(i)), false);
@@ -120,10 +154,21 @@ mod tests {
 
     #[test]
     fn a_cursor_puts_its_hot_point_on_the_mouse() {
-        let pic = CursorPic { image: String::new(), size: [40.0, 40.0], hot: Some([4.0, 2.0]) };
-        let n = cursor_node(&pic, Vec2::new(100.0, 100.0), 0.5);
+        let size = Vec2::new(40.0, 40.0);
+        let n = cursor_node(size, Some(Vec2::new(4.0, 2.0)), Vec2::new(100.0, 100.0), 0.5);
         assert_eq!((n.left, n.top, n.width), (Val::Px(98.0), Val::Px(99.0), Val::Px(20.0)));
-        let centred = cursor_node(&CursorPic { hot: None, ..pic }, Vec2::new(100.0, 100.0), 1.0);
+        let centred = cursor_node(size, None, Vec2::new(100.0, 100.0), 1.0);
         assert_eq!((centred.left, centred.top), (Val::Px(80.0), Val::Px(80.0)));
+    }
+
+    #[test]
+    fn a_retail_cursor_hangs_its_sprite_at_its_hud_offset_from_the_mouse() {
+        // The classic cursor's top-left stood at the mouse plus `Offset_<sprite>` (reference px): the retail file's `hot` is minus it.
+        let hot: hl::Pair = serde_json::from_value(serde_json::json!("-@Offset_Cursor")).unwrap();
+        let k = hl::REF_H / hl::REF_H;
+        let at = Vec2::from(hot.resolve(k, &|r| matches!(r, hl::Retail::Offset("Offset_Cursor")).then_some(Vec2::new(-16.0, -8.0))));
+        // At 720 px a reference px is 0.75 window px.
+        let n = cursor_node(Vec2::new(32.0, 32.0), Some(at), Vec2::new(200.0, 100.0), 720.0 / hl::REF_H);
+        assert_eq!((n.left, n.top), (Val::Px(188.0), Val::Px(94.0)));
     }
 }

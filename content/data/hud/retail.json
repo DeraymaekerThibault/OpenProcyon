@@ -203,5 +203,45 @@
         ]
       }
     ]
+  },
+  "pointer": {
+    "_comment": "The context cursors: the Cursor_* sprite the shared code picks (options_menu::context_cursor), its top-left at Offset_<sprite> from the mouse (so `hot` is minus that offset), in the player's art set. The system pointer is the plain one (no `default`).",
+    "cursors": {
+      "focus": {"sprite": "Cursor_Focus_On_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Focus_On_WorldObject_Under_Cursor"},
+      "select_command": {"sprite": "Cursor_PrimaryShip_Select", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_Select"},
+      "select_other": {"sprite": "Cursor_SecondaryShip_Select", "units": "ref", "hot": "-@Offset_Cursor_SecondaryShip_Select"},
+      "dock": {"sprite": "Cursor_Dock_With_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Dock_With_WorldObject_Under_Cursor"},
+      "cant": {"sprite": "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"},
+      "attack": {"sprite": "Cursor_PrimaryShip_AttackShip", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_AttackShip"},
+      "attack_order": {"sprite": "Cursor_SecondaryShip_AttackShip", "units": "ref", "hot": "-@Offset_Cursor_SecondaryShip_AttackShip"},
+      "lob_grav": {"sprite": "Cursor_PrimaryShip_SetLobTarget_GravCharge", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_GravCharge"},
+      "lob_grav_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION"},
+      "lob_nova": {"sprite": "Cursor_PrimaryShip_SetLobTarget_NovaMortar", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_NovaMortar"},
+      "lob_nova_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION"},
+      "lob_star": {"sprite": "Cursor_PrimaryShip_SetLobTarget_StarMortar", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_StarMortar"},
+      "lob_star_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"}
+    },
+    "menu": {
+      "_comment": "The right-click options menu: the variant's four background corners round the menu point and the retail icons at OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n> (place: offsets; the icons and their click boxes as the classic menu had them). A slot that cannot be clicked is drawn at 35 % alpha. Which slots, their icons and what they do are the shared options_menu.rs. PROVISIONAL (from the classic code, not confirmed where these numbers come from): the corners at (-66, -68), (0, -68), (0, 0) and (-66, 0) from the point; the 35 %; the icons' hover and pressed art in the data are not drawn.",
+      "place": "offsets",
+      "backdrop": [
+        {"type": "image", "id": "menu.enemy.top_left", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.enemy.top_right", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.enemy.bottom_right", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.enemy.bottom_left", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]},
+        {"type": "image", "id": "menu.friendly.top_left", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.friendly.top_right", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.friendly.bottom_right", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.friendly.bottom_left", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]},
+        {"type": "image", "id": "menu.own.top_left", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.own.top_right", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.own.bottom_right", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.own.bottom_left", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]}
+      ],
+      "slots": [
+        {"type": "image", "id": "menu.icon", "units": "ref", "sprite": "{item.sprite}", "size": "@{item.sprite}.size",
+         "when": [{"if": "!item.enabled", "tint": "#ffffff59"}]}
+      ]
+    }
   }
 }

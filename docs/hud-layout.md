@@ -356,12 +356,15 @@ label (`item.name`, `item.health`, `item.friendly`, `item.enemy`, `item.player`,
                         "attack": {"image": "hud/my/attack.png", "size": [36, 36]}}}
 ```
 
-`size` is in layout units and `hot` is the point of the picture on the mouse, in units from its top-left (default its centre).
+`size` is in layout units and `hot` is the point of the picture on the mouse, in units from its top-left (default its centre). A
+cursor may instead be a retail `sprite` of the player's art set, placed by its trim in its untrimmed box (its `size` by default),
+with `"units": "ref"` and a `hot` made of retail terms, as the retail file's: `{"sprite": "Cursor_PrimaryShip_Select", "units":
+"ref", "hot": "-@Offset_Cursor_PrimaryShip_Select"}` (the classic cursor's top-left stood `Offset_<sprite>` from the mouse).
 Which cursor shows when is the classic choice: `focus` (the selected ship), `select_command` and `select_other` (a ship of the
 fleet), `dock`, `cant` (nothing to do), `attack` (an enemy, flying the command ship) and `attack_order` (an enemy, giving a fleet
 ship its order), and over the sea with a lob bank armed `lob_grav`, `lob_nova`, `lob_star`, each with a `_no` twin for no firing
-solution. A key the file leaves out keeps the classic sprite. `default` is the plain pointer in battle (the system pointer is hidden
-while it shows); without it the system pointer stays.
+solution. A key the file leaves out keeps the retail file's cursor (the cursors are filled in key by key, not as one part).
+`default` is the plain pointer in battle (the system pointer is hidden while it shows); without it the system pointer stays.
 
 `pointer.menu` draws the right-click options menu. When it opens, which slots it has, which are greyed and what a click does are the
 classic menu's:
@@ -375,10 +378,13 @@ classic menu's:
 `backdrop` hangs on the click point (anchor its widgets `centre`); `menu.enemy`, `menu.friendly` and `menu.own` say which menu is
 open (an enemy ship or base; another ship of ours, a dockable base or scenery; the selected ship itself). Each slot is a `slot` x
 `slot` box whose centre stands `ring` units from the point, the first `start` degrees clockwise from up and the others following
-clockwise, evenly spread; the box is the slot's click target. `slots` is drawn in every box with `item` the slot: `item.key`
-(`focus`, `stop`, `dock`, `tow`, `tow_stop`, `board`, `board_stop`, `grapple`, `grapple_stop`, `hold`, `hold_stop`, `cloak`,
-`cloak_stop`), `item.enabled` (it can be clicked) and `item.hover` (the mouse is on it; a slot widget's `hover` style applies then
-too). The menu's widgets take no clicks.
+clockwise, evenly spread; the box is the slot's click target. With `"place": "offsets"` (the retail file's) the slots stand as the
+retail menu's instead: each is its retail icon's untrimmed box at the art set's hud.hdt `OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n>` from
+the point, in reference px, and `slot`, `ring` and `start` are not read. `slots` is drawn in every box with `item` the slot:
+`item.key` (`focus`, `stop`, `dock`, `tow`, `tow_stop`, `board`, `board_stop`, `grapple`, `grapple_stop`, `hold`, `hold_stop`,
+`cloak`, `cloak_stop`), `item.sprite` (its retail icon, `OPTIONS_MENU_BUTTON_DOCK`: `"sprite": "{item.sprite}", "size":
+"@{item.sprite}.size"`), `item.enabled` (it can be clicked) and `item.hover` (the mouse is on it; a slot widget's `hover` style
+applies then too). The menu's widgets take no clicks.
 
 ## The course line
 

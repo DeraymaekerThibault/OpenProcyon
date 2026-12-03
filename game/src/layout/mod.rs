@@ -35,9 +35,6 @@ pub fn plugin(app: &mut App) {
     if let Some(menu) = &layout.pointer.menu {
         app.insert_resource(crate::options_menu::MenuGeometry(menu.clone()));
     }
-    // The classic view draws the cursors this layout leaves out.
-    let drawn = layout.pointer.cursors.keys().filter_map(|k| hl::cursor_sprite(k)).collect();
-    app.insert_resource(hl::DrawnCursors(drawn));
     app.insert_resource(parts).insert_resource(Loaded(Arc::new(layout))).init_resource::<Snap>().add_systems(
         Update,
         (
@@ -176,8 +173,8 @@ struct Snap {
 struct MenuSnap {
     /// `enemy`, `friendly` or `own`.
     kind: &'static str,
-    /// Per slot: its key and whether it can be clicked.
-    slots: Vec<(&'static str, bool)>,
+    /// Per slot: its key, whether it can be clicked and its retail icon.
+    slots: Vec<(&'static str, bool, &'static str)>,
     hover: Option<usize>,
 }
 
@@ -333,7 +330,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     // When the classic name plate shows (`name_plate` in classic/panels.rs).
     s.selected_other = src.fleet.shown && !src.fleet.direct && !src.fleet.name.is_empty();
     s.target = src.marks.reticle;
-    s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1)).collect(), hover: src.menu_state.hover() });
+    s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1, s.0)).collect(), hover: src.menu_state.hover() });
     // Only a layout with ship labels or a target mark reads every ship.
     if src.parts.labels || src.parts.target {
         s.ships = src
@@ -471,6 +468,7 @@ impl Snap {
             (hl::Text::ItemKey, Some(Item::Formation(f))) => hl::formation_key(f),
             (hl::Text::ItemBank, Some(Item::Gun(i))) => self.guns.get(i).map(|g| g.bank.to_string()).unwrap_or_default(),
             (hl::Text::ItemKey, Some(Item::Slot(i))) => self.menu.as_ref().and_then(|m| m.slots.get(i)).map(|s| s.0.to_string()).unwrap_or_default(),
+            (hl::Text::ItemSprite, Some(Item::Slot(i))) => self.menu.as_ref().and_then(|m| m.slots.get(i)).map(|s| s.2.to_string()).unwrap_or_default(),
             _ => String::new(),
         }
     }
