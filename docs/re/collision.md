@@ -100,8 +100,9 @@ The mission action 'Set Collidable' and the visibility action both rewrite each 
 inclusion list (collides with nothing), true makes it an empty exclusion list (collides with everything). Making an object collidable therefore
 also removes every other entry it held: a shell's firer exemption, a lifeboat's parent ship, the 'ignore this one' entry the mission 9 longboat
 teleport adds. Setting an object invisible has the same effect on collision. Remake: `Ghost` is a plain flag, so there are no entries to wipe
-(no visible effect unless a script switches collidable on for a live shell, a lifeboat or the mission 9 longboat); hiding an object does not
-change collision here (Different, PROVISIONAL).
+(no visible effect unless a script switches collidable on for a live shell, a lifeboat or the mission 9 longboat). Hiding a ship sets
+`Ghost` and showing it clears it, so a shown ship collides again even after an earlier 'Set Collidable' FALSE, as in the original
+(the hide action read, 2026-12). Hidden bases and animals already drop out of contact through their own visibility.
 
 ## Land and bases (unchecked against play, 2026-10-31)
 

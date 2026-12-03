@@ -61,8 +61,7 @@ impl Sensors {
     pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&Mission>) -> bool {
         self.sight(observer, target, crate::briefing::active(mission) || crate::rules::nis(mission), true)
     }
-    /// The computer captain's scan: `in_sight` without nebulae. PROVISIONAL: whether nebulae block the original's AI scan is not
-    /// read; the captain has never been blocked by them here.
+    /// The computer captain's scan: `in_sight` without nebulae (the original's target and repair-dock scans have no line test).
     pub fn in_scan(&self, observer: Entity, target: Entity) -> bool {
         self.sight(observer, target, false, false)
     }
