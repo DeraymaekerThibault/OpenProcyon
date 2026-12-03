@@ -225,6 +225,13 @@ long axis was projected into the camera plane and normalized, lifting a level to
 and preventing natural foreshortening. This shared fix applies to fixed-axis and velocity-axis streaks. Ordinary camera-facing
 particles and the authored EFT brightness/size/rectangle curves are unchanged. The precise retail quad builder is still unknown.
 
+## Mount orientation
+A mount's (and a crew node's) three file angles are yaw about up, then pitch about starboard, then roll about the bow, in that
+order: the node's forward is (-cos pitch x sin yaw, cos pitch x cos yaw, sin pitch) with y forward and z up. A mount hanging under
+the hull has pitch 180 degrees, so it is upside down and faces the other way: a stern mount with yaw 0 faces aft, a bow mount with
+yaw 180 faces forward. The arc is centred on that facing. The remake read the second angle as a roll until #706, which turned
+every inverted mount round (the Procyon Man-O-War's rear heavy lancer fired forward instead of into the aft 180 degrees).
+
 ## Turret tracking (horizontal, vertical, engage test)
 - Horizontal: each update the base turns toward the aim point by HorizontalRotationSpeed x 0.033 s (the original's fixed tick),
   never past the error, and the resulting yaw (relative to the mount's rest direction) is clamped to +-half the mount arc.

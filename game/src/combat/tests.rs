@@ -1066,6 +1066,20 @@ fn shells_match_measured_retail_ballistics() {
 
 #[test]
 #[ignore = "needs imported assets"]
+fn the_procyon_man_o_war_rear_heavy_lancer_covers_only_the_aft_half() {
+    let (guns, _) = load_weapons(assets_dir());
+    let class = load_class(assets_dir(), "Ship_Procyon_ManOWar", &guns);
+    let mount = class.mounts.iter().find(|m| m.gun == "Gun_Lancer_Heavy").unwrap();
+    let local = |dir: Vec3| mount.rot.inverse() * dir;
+    // Bevy -Z is the bow (#706: retail fires it only into the 180 degrees behind the ship).
+    assert!(crate::geom::arc_covers(local(Vec3::Z), mount.arc));
+    assert!(crate::geom::arc_covers(local(Vec3::new(0.9, 0.0, 1.0)), mount.arc));
+    assert!(!crate::geom::arc_covers(local(Vec3::NEG_Z), mount.arc));
+    assert!(!crate::geom::arc_covers(local(Vec3::new(-0.9, 0.0, -1.0)), mount.arc));
+}
+
+#[test]
+#[ignore = "needs imported assets"]
 fn retail_torpedo_arc_body_and_hull_collision() {
     let (guns, bullets) = load_weapons(assets_dir());
     let torpedo = load_class(assets_dir(), "Ship_Navy_Torpedo", &guns);
