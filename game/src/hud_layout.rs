@@ -204,11 +204,13 @@ impl Default for Pips {
     }
 }
 
-/// A `chart` widget's picture of one kind of object.
+/// A `chart` widget's picture of one kind of object (`image`), or a `radar` widget's (`sprite`).
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct ChartIcon {
     pub image: String,
+    /// A retail HUD sprite (a radar's icons).
+    pub sprite: Option<String>,
     pub size: f32,
     /// Turned with the object's heading.
     pub turn: bool,
@@ -453,6 +455,8 @@ pub struct Widget {
     pub fps: Option<f32>,
     /// A value binding 0..1 that picks the frame `round(v * (n - 1))` instead of a clock.
     pub by: Option<String>,
+    /// A radar's full range (the shared `Contacts`' length 1) as a share of its box's width, from its centre.
+    pub range: Option<f32>,
 }
 
 /// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
@@ -701,8 +705,11 @@ const WIDGET_KEYS: &[&str] = &[
     "frames",
     "fps",
     "by",
+    "range",
 ];
-pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat"];
+pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
+/// A radar's icon kinds.
+const RADAR_KINDS: &[&str] = &["enemy", "friend"];
 pub const FITS: &[&str] = &["stretch", "contain", "cover"];
 pub const ANCHORS: &[&str] = &["top-left", "top", "top-right", "left", "centre", "center", "right", "bottom-left", "bottom", "bottom-right"];
 const CHART_KINDS: &[&str] = &["player", "ally", "enemy", "whale", "objective"];
@@ -904,6 +911,8 @@ pub enum Value {
     ItemHealth,
     /// 0..1 and back twice a second, real time: the beat a waiting volley's bank pulses to (PROVISIONAL, `panels::volley_pulse`).
     Pulse,
+    /// The ordered engine order as 0, 1/3, 2/3, 1 (Stop, Slow, Full, Emergency): `by` picks its frame of four.
+    EngineLevel,
 }
 const VALUES: &[(&str, Value, &[Scope])] = &[
     ("ship.hull", Value::Hull, ANY),
@@ -913,6 +922,7 @@ const VALUES: &[(&str, Value, &[Scope])] = &[
     ("item.recharge", Value::GunRecharge, &[S::Gun]),
     ("item.health", Value::ItemHealth, &[S::Fleet, S::Ship]),
     ("pulse", Value::Pulse, ANY),
+    ("engine.level", Value::EngineLevel, ANY),
 ];
 
 /// A text binding.
@@ -1015,6 +1025,8 @@ pub enum Action {
     SpeedSlower,
     SpeedFaster,
     Engine(EngineOrder),
+    /// The retail speed dial: the order nearest the click in the widget's box (shared `panels::engine_input`).
+    EngineDial,
     /// The item's own action: fire or arm a gun bank, select a fleet row, order an engine order or a formation.
     Item,
 }
@@ -1032,6 +1044,7 @@ const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("cease_fire", Action::CeaseFire, ANY),
     ("speed.slower", Action::SpeedSlower, ANY),
     ("speed.faster", Action::SpeedFaster, ANY),
+    ("engine_dial", Action::EngineDial, ANY),
     ("item", Action::Item, &[S::Gun, S::Fleet, S::Engine, S::Formation]),
 ];
 
@@ -1504,6 +1517,19 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     if w.kind == "chart" && place != Place::Map {
         r.error(&key("type"), "a chart is drawn only on the map screen (screens.map)");
     }
+    if w.kind == "radar" && place != Place::Hud {
+        r.error(&key("type"), "a radar is drawn only on the battle screen (screens.battle)");
+    }
+    if w.kind == "radar" && w.size.is_none() {
+        r.error(&key("size"), "a radar needs a `size`: the box its range is measured in");
+    }
+    if let Some(range) = w.range {
+        if w.kind != "radar" {
+            r.error(&key("range"), "only a radar has a range");
+        } else if !(range > 0.0 && range.is_finite()) {
+            r.error(&key("range"), format!("range {range}: a share of the box's width, more than 0"));
+        }
+    }
     if w.kind == "chat" && place != Place::Chat {
         r.error(&key("type"), "the chat lines are drawn only in the chat panel (screens.chat)");
     }
@@ -1615,13 +1641,20 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     {
         r.error(&key("align"), format!("align '{a}' (left, centre, right; start, centre, end in a row or column)"));
     }
+    let (kinds, what) = if w.kind == "radar" { (RADAR_KINDS, "radar") } else { (CHART_KINDS, "map") };
     for k in w.icons.keys() {
-        if !CHART_KINDS.contains(&k.as_str()) {
-            r.error(&key("icons").key(k.clone()), format!("no map icon kind '{k}' ({})", CHART_KINDS.join(", ")));
+        if !kinds.contains(&k.as_str()) {
+            r.error(&key("icons").key(k.clone()), format!("no {what} icon kind '{k}' ({})", kinds.join(", ")));
         }
     }
     for (k, icon) in &w.icons {
-        r.file(key("icons").key(k.clone()).key("image"), &icon.image);
+        let at = key("icons").key(k.clone());
+        match (&icon.sprite, w.kind == "radar") {
+            (Some(s), true) => r.art.push((at.key("sprite"), ArtName::Sprite(s.clone()))),
+            (None, true) => r.error(&at, "a radar icon is a retail `sprite`"),
+            (Some(_), false) => r.error(&at.key("sprite"), "a map icon is an `image` (a sprite is a radar's)"),
+            (None, false) => r.file(at.key("image"), &icon.image),
+        }
     }
     let mut child_scope = scope;
     if w.kind == "repeat" {
@@ -2546,6 +2579,35 @@ mod tests {
     }
 
     #[test]
+    fn radar_and_dial_keys_are_checked() {
+        let doc = serde_json::json!({"screens": {"battle": [
+            {"type": "radar", "size": [10, 10], "range": 0.47, "icons": {"enemy": {"sprite": "E"}, "friend": {"sprite": "F"}}},
+            {"type": "radar", "range": 0, "icons": {"foe": {"sprite": "E"}}},
+            {"type": "panel", "action": "engine_dial", "range": 0.5, "children": [
+                {"type": "image", "sprite": "Dial{frame}", "frames": 4, "by": "engine.level"}]},
+            {"type": "radar", "size": [10, 10], "icons": {"enemy": {"image": "hud/e.png"}}}],
+            "map": [{"type": "radar", "size": [1, 1]}]}});
+        assert_eq!(
+            messages(doc.clone()),
+            [
+                "screens.battle[1].size: a radar needs a `size`: the box its range is measured in",
+                "screens.battle[1].range: range 0: a share of the box's width, more than 0",
+                "screens.battle[1].icons.foe: no radar icon kind 'foe' (enemy, friend)",
+                "screens.battle[2].range: only a radar has a range",
+                "screens.battle[3].icons.enemy: a radar icon is a retail `sprite`",
+                "screens.map[0].type: a radar is drawn only on the battle screen (screens.battle)",
+            ]
+        );
+        // The icons are looked up in the import (in any order: `icons` is a map).
+        let mut art: Vec<String> =
+            check(&doc).art.into_iter().filter(|(k, _)| k.dotted().starts_with("screens.battle[0]")).map(|(k, n)| format!("{}: {n:?}", k.dotted())).collect();
+        art.sort();
+        assert_eq!(art, ["screens.battle[0].icons.enemy.sprite: Sprite(\"E\")", "screens.battle[0].icons.friend.sprite: Sprite(\"F\")"]);
+        let map: Json = serde_json::json!({"screens": {"map": [{"type": "chart", "icons": {"enemy": {"sprite": "E"}}}]}});
+        assert_eq!(messages(map), ["screens.map[0].icons.enemy.sprite: a map icon is an `image` (a sprite is a radar's)"]);
+    }
+
+    #[test]
     fn a_tint_by_a_value_mixes_its_stops() {
         let (y, w) = (crate::theme::hex("#ffe64d").unwrap(), Color::WHITE);
         let close = |a: Color, b: Color| (a.to_srgba().to_vec4() - b.to_srgba().to_vec4()).abs().max_element() < 1e-4;
@@ -2592,7 +2654,7 @@ mod tests {
         let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
         // Each top-level part is named for itself, and everything in it starts with its name.
         let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
-        assert_eq!(parts, ["weapons", "head"]);
+        assert_eq!(parts, ["weapons", "head", "compass"]);
         assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
     }
 }

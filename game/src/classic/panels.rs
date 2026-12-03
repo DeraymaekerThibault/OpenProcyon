@@ -1,6 +1,6 @@
-//! Classic (retail) in-game HUD: the main bar, the compass with its speed dial, the ship bar and the commands window, as trees of Bevy
-//! UI nodes (the weapon panel and the talking head are drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`;
-//! stage 3 moves the rest there). Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
+//! Classic (retail) in-game HUD: the main bar, the ship bar and the commands window, as trees of Bevy UI nodes (the compass corner,
+//! the weapon panel and the talking head are drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`; stage 3
+//! moves the rest there). Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
 //! 640x480 reference pixels of that data, multiplied by `window height / REF_H` when the tree is built; the tree is rebuilt when the ship,
@@ -9,12 +9,10 @@
 //! it: the buttons' hover and pressed art and the gauge fills. Parts share their top edge (the data's gauge offsets are "from MainBar
 //! TopLeft"), and the bar is docked with its shortest part's bottom on the screen edge.
 use bevy::prelude::*;
-use bevy::ui::{FocusPolicy, RelativeCursorPosition};
+use bevy::ui::FocusPolicy;
 
 use crate::combat::{self, GunStates, Health};
-use crate::panels::{
-    Contact, DockingStatus, Gauge, HudRoot, HudSet, MAX_CONTACTS, PanicButton, PauseButton, Radar, RadarButton, ShipIconButton, Solid, ToggleButton, gauge_value, hud_scale, px,
-};
+use crate::panels::{DockingStatus, Gauge, HudRoot, HudSet, PanicButton, PauseButton, ShipIconButton, Solid, gauge_value, hud_scale, px};
 use crate::pointer::Pointer;
 use crate::sprites::{HudData, IDLE, Sprite, offset, size_of, sprite, sprite_state};
 use crate::{Library, PlayerShip, Ship};
@@ -105,10 +103,6 @@ struct BarButton {
     /// The part's box in reference pixels (art past its right edge is not part of the layout).
     region: Rect,
 }
-#[derive(Component)]
-struct Dial;
-#[derive(Component)]
-struct Sweep;
 /// A gauge fill that grows from the bottom: `top` is the y (reference px, inside the parent) of its sprite's box when full.
 #[derive(Component)]
 struct Fill {
@@ -117,29 +111,18 @@ struct Fill {
     top: f32,
 }
 
-/// Sprites that change at runtime, and the scale the HUD was built at.
-#[derive(Resource)]
-struct Frames {
-    dial: Vec<Sprite>,
-    sweep: Vec<Sprite>,
-    s: f32,
-}
 /// Idle / hover / pressed art of a button, swapped by its own `Interaction` (`s`: the scale it was built at).
 #[derive(Component, Clone)]
 pub(super) struct States {
     art: [Sprite; 3],
     s: f32,
 }
-/// The radar disk's idle/hover/pressed art.
-#[derive(Component)]
-struct RadarFace(States);
-
 pub fn plugin(app: &mut App) {
     app.init_resource::<BarLayouts>().add_systems(
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle && !l.classic)),
-            (overlay, update_dial, update_sweep, radar_face, button_states, update_gauges, bar_button_art, fleet_art).after(HudSet),
+            (overlay, button_states, update_gauges, bar_button_art, fleet_art).after(HudSet),
             // The shared `panels::chat_scroll` moves the list this builds.
             chat_panel.after(HudSet).before(crate::panels::chat_follow).run_if(crate::panels::classic_draws(|l| l.chat)),
             name_plate.after(HudSet).run_if(crate::panels::classic_draws(|l| l.plate)),
@@ -209,20 +192,6 @@ impl Ctx<'_> {
         let art = [IDLE, "CursorOver", "CursorDown"].map(|k| sprite_state(self.assets, self.hud, name, k));
         let [Some(a), Some(b), Some(c)] = art else { return None };
         Some(States { art: [a, b, c], s: self.s })
-    }
-    /// A button: its decorative arm (`detail`, drawn first) and the button sprite at `at` inside it, with hover/press art.
-    #[allow(deprecated)] // Interaction, see pointer.rs
-    fn toggle(&self, commands: &mut Commands, parent: Entity, detail: &str, detail_at: Vec2, button: &str, at: Vec2, marker: impl Bundle) {
-        if let Some(art) = self.sprite(detail) {
-            commands.spawn((self.put(&art, detail_at.x, detail_at.y), ChildOf(parent), Solid, Interaction::None, FocusPolicy::Block));
-        }
-        if let (Some(art), Some(states)) = (self.sprite(button), self.states(button)) {
-            let at = detail_at + at;
-            commands.spawn((marker, self.put(&art, at.x, at.y), states, ChildOf(parent), Solid, Interaction::None, FocusPolicy::Block));
-        }
-    }
-    fn frame(&self, name: &str) -> Option<Sprite> {
-        self.sprite(name)
     }
     /// Untrimmed reference size of a sprite (zero when the art set lacks it).
     pub(super) fn size_of(&self, name: &str) -> Vec2 {
@@ -308,67 +277,7 @@ fn build(
         }
     }
 
-    // ---- compass, radar and speed dial (bottom-left corner) ----------------------------------------------------------
-    let overlay = c.size_of("COMPASS_OVERLAY");
-    let compass = commands
-        .spawn((
-            Node { position_type: PositionType::Absolute, left: Val::Px(0.0), bottom: Val::Px(0.0), width: px(overlay.x, s), height: px(overlay.y, s), ..default() },
-            ChildOf(root),
-        ))
-        .id();
-    let (bg, bg_pos) = (c.size_of("Compass_Background"), offset(&hud, "COMPASS_WINDOW_BACKGROUND"));
-    if let (Some(art), Some(face)) = (c.sprite("Compass_Background"), c.states("Compass_Background")) {
-        commands.spawn((c.put(&art, bg_pos.x, bg_pos.y), RadarFace(face), ChildOf(compass)));
-    }
-    let frames = Frames {
-        dial: (0..4).filter_map(|i| c.frame(&format!("SpeedControl_CurrActive{i}_NextActive{i}"))).collect(),
-        sweep: (0..10).filter_map(|i| c.frame(&format!("HUDRadar_Sweep_Frame{i}"))).collect(),
-        s,
-    };
-    if let Some(art) = c.sprite("HUDRadar_Sweep_Frame0") {
-        let o = offset(&hud, "RADAR_SWEEP_OFFSET_FROM_TOPLEFT");
-        commands.spawn((Sweep, c.put(&art, o.x, o.y), ChildOf(compass)));
-    }
-    for (friendly, icon) in [(false, "HUDRADAR_ICON_ENEMYSHIP_FRAME0"), (true, "HUDRADAR_ICON_FRIENDLYSHIP_FRAME0")] {
-        if let Some(art) = c.sprite(icon) {
-            let (img, node) = c.put(&art, 0.0, 0.0);
-            for i in 0..MAX_CONTACTS {
-                commands.spawn((Contact(i, friendly), img.clone(), node.clone(), Visibility::Hidden, ChildOf(compass)));
-            }
-        }
-    }
-    if let Some(art) = c.sprite("COMPASS_OVERLAY") {
-        commands.spawn((c.put(&art, 0.0, 0.0), ChildOf(compass), solid()));
-    }
-    commands.spawn((RadarButton, c.abs(bg_pos.x, bg_pos.y, bg), ChildOf(compass), solid()));
-    {
-        // The skull toggle's gold arm stands on the compass's top-left corner, its bottom `Move_ToggleWeaponBar_Detail_Down` px
-        // behind the compass (matches the retail 1:1 screenshot).
-        let detail = c.size_of("WeaponBar_ToggleDetail");
-        let at = Vec2::new(0.0, offset(&hud, "Move_ToggleWeaponBar_Detail_Down").y - detail.y);
-        c.toggle(&mut commands, compass, "WeaponBar_ToggleDetail", at, "WeaponBar_ToggleButton", offset(&hud, "ToggleWeaponBar_Button_Offset_From_Detail_TopLeft"), ToggleButton);
-    }
-    commands.insert_resource(Radar { centre: bg_pos + bg / 2.0, radius: bg.x * 0.47, contact_size: c.size_of("HUDRADAR_ICON_ENEMYSHIP_FRAME0") });
-    {
-        // The speed gauge hangs off the compass's top-right shoulder (reference video): its top edge is 44 px above the compass.
-        if let Some(art) = c.sprite("SpeedControl_CurrActive0_NextActive0") {
-            // The clickable box is the whole reference box (the dial input reads the cursor inside it); the art sits in it by its trim.
-            let sz = art.size;
-            let dial = commands
-                .spawn((
-                    crate::panels::EngineDial,
-                    Node { position_type: PositionType::Absolute, left: px(76.0, s), bottom: px(overlay.y + 44.0 - sz.y, s), width: px(sz.x, s), height: px(sz.y, s), ..default() },
-                    RelativeCursorPosition::default(),
-                    ChildOf(root),
-                    solid(),
-                ))
-                .id();
-            commands.spawn((Dial, c.put(&art, 0.0, 0.0), ChildOf(dial)));
-        }
-    }
-
     commands.insert_resource(ship_bar_anchor(&hud));
-    commands.insert_resource(frames);
 }
 
 /// Where the classic ship bar opens: `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON` above the ship-bar toggle's button, which stands on
@@ -438,34 +347,6 @@ fn spawn_part(commands: &mut Commands, c: &Ctx, class: &combat::Class, parent: E
         "MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND" => fill(commands, "MainBar_ShipStatus_CombatStrength", "MainBar_ShipStatus_Combat_Offset_From_MainBar_TopLeft", Gauge::Combat),
         "MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND" => fill(commands, "MainBar_ShipStatus_SailPower", "MainBar_ShipStatus_SailPower_Offset_From_MainBar_TopLeft", Gauge::Sail),
         _ => {}
-    }
-}
-
-fn update_dial(player: Single<&Ship, With<PlayerShip>>, frames: Option<Res<Frames>>, mut q: Query<(&mut ImageNode, &mut Node), With<Dial>>) {
-    let Some(frames) = frames else { return };
-    // Retail frames 0..3 match Stop / Slow / Full / Emergency (red through dark green).
-    let Some(art) = frames.dial.get(player.order.index()) else { return };
-    for (mut img, mut node) in &mut q {
-        art.show(&mut img, &mut node, frames.s);
-    }
-}
-
-fn update_sweep(time: Res<Time>, frames: Option<Res<Frames>>, mut q: Query<(&mut ImageNode, &mut Node), With<Sweep>>) {
-    let Some(frames) = frames else { return };
-    if frames.sweep.is_empty() {
-        return;
-    }
-    let art = &frames.sweep[(time.elapsed_secs() / 0.1) as usize % frames.sweep.len()];
-    for (mut img, mut node) in &mut q {
-        art.show(&mut img, &mut node, frames.s);
-    }
-}
-
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn radar_face(button: Query<&Interaction, With<RadarButton>>, mut q: Query<(&RadarFace, &mut ImageNode, &mut Node)>) {
-    let i = button.iter().next().map_or(0, state_index);
-    for (f, mut img, mut node) in &mut q {
-        f.0.art[i].show(&mut img, &mut node, f.0.s);
     }
 }
 
@@ -797,7 +678,7 @@ fn fleet_art(
         let kind = model.rows.get(*i).map_or("", |r| r.status);
         v.set_if_neq(if kind.is_empty() { Visibility::Hidden } else { Visibility::Inherited });
         let frame = (time.elapsed_secs() * crate::panels::STATUS_FPS) as usize % 6;
-        if let Some(art) = (!kind.is_empty()).then(|| c.frame(&format!("ShipStatus_Icon_{kind}_Frame{frame}"))).flatten() {
+        if let Some(art) = (!kind.is_empty()).then(|| c.sprite(&format!("ShipStatus_Icon_{kind}_Frame{frame}"))).flatten() {
             art.show(&mut img, &mut node, s);
         }
     }
@@ -870,53 +751,7 @@ fn chat_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EngineOrder;
     use crate::assets_dir;
-    use crate::sprites::meta;
-
-    #[test]
-    #[ignore = "needs imported assets"]
-    fn speed_segments_and_frames_match_engine_orders() {
-        for (order, centre) in [
-            (EngineOrder::Stop, Vec2::new(54.0, 71.0)),
-            (EngineOrder::Slow, Vec2::new(44.0, 57.0)),
-            (EngineOrder::Full, Vec2::new(31.0, 44.0)),
-            (EngineOrder::Emergency, Vec2::new(14.0, 34.0)),
-        ] {
-            assert_eq!(crate::panels::speed_order_at(centre), order);
-            assert_eq!(crate::panels::speed_order_at(centre + Vec2::splat(1.0)), order);
-        }
-        let data = HudData { comps: crate::data::hud_json().expect("hud/hud.json; run tools/build_assets.sh"), skin: "Navy" };
-        let frames: Vec<_> = (0..4).map(|i| meta(&data, &format!("SpeedControl_CurrActive{i}_NextActive{i}"), IDLE).unwrap()).collect();
-        for frame in &frames {
-            assert_eq!(frame.size, Vec2::new(86.0, 101.0));
-        }
-        for i in 0..4 {
-            for j in i + 1..4 {
-                assert_ne!(frames[i].inner(), frames[j].inner(), "distinct art");
-            }
-        }
-    }
-    #[test]
-    #[ignore = "needs imported assets"]
-    #[allow(deprecated)] // Interaction, see pointer.rs
-    fn dial_click_sets_the_engine_order_and_counts_as_a_hud_click() {
-        let (mut app, root) = crate::panels::input_app();
-        // The dial sends an order; outside a running battle clock `apply_tick` applies it at once.
-        app.add_systems(Update, (crate::panels::engine_input.before(crate::panels::hud_input), crate::commands::apply_tick.after(crate::panels::engine_input)));
-        let rel = RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::new(31.0 / 86.0 - 0.5, 44.0 / 101.0 - 0.5)) };
-        app.world_mut().spawn((Solid, crate::panels::EngineDial, Interaction::Pressed, rel));
-        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-        app.update();
-        let order = app.world_mut().query_filtered::<&Ship, With<PlayerShip>>().single(app.world()).unwrap().order;
-        assert_eq!(order, EngineOrder::Full);
-        assert!(app.world().resource::<crate::panels::UiClick>().0);
-        // Hidden HUD (cinematics): the dial does nothing.
-        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
-        app.world_mut().query_filtered::<&mut Ship, With<PlayerShip>>().single_mut(app.world_mut()).unwrap().order = EngineOrder::Stop;
-        app.update();
-        assert_eq!(app.world_mut().query_filtered::<&Ship, With<PlayerShip>>().single(app.world()).unwrap().order, EngineOrder::Stop);
-    }
 
     #[test]
     #[allow(deprecated)] // Interaction, see pointer.rs

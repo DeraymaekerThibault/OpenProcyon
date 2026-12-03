@@ -811,3 +811,50 @@ Where it differs from §4.2:
 - **Not seen:** the toggle's hover and pressed art and its click (nothing scripted moves the mouse; the click is the shared
   `FleetButton::Ships` and an asset test checks the button carries it), a campaign speaker's face (`--mission`), and the head while
   paused (the voice box should stop, as before).
+
+### Slice 4 as built: the compass corner
+
+The compass corner is the third retail part in `retail.json`: `compass` (`compass.face`, `compass.sweep`, `compass.radar`,
+`compass.overlay`, `compass.toggle_arm` and its `.art`, `compass.toggle`) and the speed dial `compass.dial` (its art
+`compass.dial.art`), a part of its own beside it, as the classic HUD placed the dial from the screen's corner, not in the compass.
+Gone from `classic/panels.rs`: the compass block of `build`, `update_dial`, `update_sweep`, `radar_face`, `Dial`, `Sweep`,
+`Frames`, `RadarFace`, `Ctx::toggle` and `Ctx::frame`; from the shared `panels.rs`: the view-inserted `Radar`, the `Contact`
+marker and `update_contacts` (the layout places its own icons from the shared `Contacts`). `"classic": true` draws no compass. What
+the radar shows, the engine orders and the map and weapon-panel toggles stay shared (`Contacts`, `engine_input` and
+`speed_order_at`, `RadarButton`, `ToggleButton`). The `--script sight` smoke now asserts the shared contacts (the classic `Contact`
+widgets it read are gone). The two dial tests moved to `panels.rs` with the code they test.
+
+Where it differs from the drafts:
+- **The radar face's hover (slice 0).** No click box on top: the compass is a transparent painted panel (its whole box takes the
+  clicks, A4), the face is a `button` (`action: map`, with its hover and pressed art) drawn first in it, and the overlay over it is
+  an `image`, which lets the pointer through. The face's whole untrimmed box opens the map, as the classic click box did.
+- **`radar` (§4.4)** as drafted, but the full range's share of the box is `range`, not `radius` (a style key: the corner radius),
+  default 0.5; `icons` takes `{"sprite": ...}` per kind (`enemy`, `friend`), where a chart's takes `image`. `--check-mod`: only in
+  `screens.battle`, a `size` needed, `range` above 0, the two kinds, and both sprites looked up in the import. Each icon is placed
+  from the radar's parent and less the radar's own rounded place, so it lands on the classic contact's pixel.
+- **The dial by `engine.level`, not a text `engine.index`.** The dial is an animation (`frames: 4`) picked `by` a new value
+  `engine.level` (0, 1/3, 2/3, 1): its frames are loaded with the widget, as slice 3's frames are, where a sprite name with a text
+  binding would load each picture on its first show. Its click is a new action, `engine_dial` (`EngineDial` with the cursor's
+  place in the box; the shared `engine_input` picks the order). The dial is a panel with the action and the picture in it.
+- **Animations, two changes from slice 3** found on the sweep (whose Navy frames are trimmed differently from one another):
+  - each frame fills the widget's box **as drawn** (whole px), as the classic HUD swapped frames, not the box as resolved;
+  - `fps` counts **in frame lengths** (`t / (1 / fps)`), as the classic sweep did; `t * fps`, which slice 3 copied from the
+    classic voice box, steps a frame early now and then. The voice box now steps one 1/30 s frame later on such frames than on
+    main (seen at frame 301 of the §3 shots and frame 65 of the staged run, Procyon).
+- PROVISIONAL, copied (A3): the dial's place (76 px from the left, its top 44 px above the compass), its click centres (the Navy
+  art's, in every set, `panels::speed_order_at`), the radar's 0.47 and the sweep's 0.1 s a frame (on game time, A8).
+
+**Checked in game** (`local/hud-s4/` in this worktree, not in git), main's build against this one at 1280x720, fixed-step shots
+compared pixel by pixel (`tools/visdiff.py` does not run on Windows):
+- The §3 shots, frames 290 to 303 (the sweep through more than a turn): the compass corner on the same pixels in all three sets
+  at every frame. The rest of the frame is the same too, but for the voice box step above and a few scene pixels.
+- With a temporary dev patch built into both binaries (not committed: the other ships stand around the player at frame 30, with
+  two allied cutters, and the player's order is Stop, Slow, Full, Emergency at frames 40, 60, 80, 100): enemy and friendly icons on
+  the radar and the dial in each of its four places (frames 41, 61, 81, 101), the same pixels in all three sets. (Full lasts only
+  a few frames there: the ships the patch puts alongside start a docking approach, which orders Emergency.)
+- The sequel HUD draws as on main in all three sets (but a flag on a ship, which waves differently between runs).
+- `--check-mod`: 0 errors, 0 warnings for every mod in `mods/`, the sequel HUD and `retail.json` packed as a mod.
+- **Not seen:** the face's hover and pressed art, the toggle's, and every click on the corner (map, weapon toggle, dial); nothing
+  scripted moves the mouse. The dial's click is the shared `engine_input` (its unit test moved with it) and an asset test checks
+  that the dial, face and toggle carry their markers and take the pointer while the rest lets it through. Also not seen: the
+  radar switched off by a mission (the shared `Contacts` is empty then, and no icon shows).
