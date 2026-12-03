@@ -515,8 +515,10 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
 
 #[test]
 #[ignore = "needs imported assets"]
-fn a_ship_a_rule_has_hidden_holds_fire() {
-    assert!(computer_ship_bullets(false).is_empty(), "a hidden ship fires nothing, as a hidden base does not");
+fn a_ship_a_rule_has_hidden_keeps_firing() {
+    // The original tests "hidden" only on a target: a hidden shooter keeps its AI and guns (#808). Here it fires on its mate's sight; a
+    // lone hidden ship sees nothing itself, unlike the original's own-range pick (a known difference, not covered here).
+    assert!(!computer_ship_bullets(false).is_empty(), "a hidden ship with a hostile in range still fires");
 }
 
 /// The bullets an enemy Frigate 60 units off fires in 10 s at the player's Frigate, its captain's target, while a visible mate of the
