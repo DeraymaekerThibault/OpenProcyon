@@ -1185,6 +1185,8 @@ impl List {
 impl Template {
     /// Text with `{binding}` holes; an unknown binding is the first error (the rest of the text still parses).
     pub fn parse(s: &str, scope: Scope) -> (Template, Vec<String>) {
+        /// The widest `{name:0N}`: a typo must not make a text of a billion zeros.
+        const MAX_PAD: usize = 9;
         let (mut out, mut errors, mut rest) = (vec![], vec![], s);
         while let Some(open) = rest.find('{') {
             if open > 0 {
@@ -1196,10 +1198,10 @@ impl Template {
                 break;
             };
             let (name, pad) = match rest[open + 1..open + close].split_once(':') {
-                Some((name, spec)) => match spec.strip_prefix('0').and_then(|n| n.parse::<usize>().ok()) {
+                Some((name, spec)) => match spec.strip_prefix('0').and_then(|n| n.parse::<usize>().ok()).filter(|n| *n <= MAX_PAD) {
                     Some(n) => (name, Some(n)),
                     None => {
-                        errors.push(format!("'{{{name}:{spec}}}': the only format is :0N, zeros up to N characters"));
+                        errors.push(format!("'{{{name}:{spec}}}': the only format is :0N, zeros up to N characters (N at most {MAX_PAD})"));
                         (name, None)
                     }
                 },
@@ -1939,6 +1941,11 @@ fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Repor
                 return r.error(&key("set"), "set is an object of the keys to change (null removes a key)");
             };
             for (k, v) in set {
+                // `$edit` and `$set` are the check's own marks (where a widget or key came from).
+                if k.starts_with('$') {
+                    r.error(&key("set").key(k), format!("'{k}' is not a widget key"));
+                    continue;
+                }
                 if v.is_null() {
                     w.remove(k);
                 } else {
@@ -1946,6 +1953,9 @@ fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Repor
                 }
                 if mark {
                     let marks = w.entry(SET_BY_EDIT).or_insert_with(|| Json::Object(Default::default()));
+                    if !marks.is_object() {
+                        *marks = Json::Object(Default::default());
+                    }
                     marks[k] = Json::String(key("set").pointer());
                 }
             }
@@ -2419,6 +2429,19 @@ mod tests {
     }
 
     #[test]
+    fn set_refuses_the_checks_own_marks_and_a_widget_holding_one_does_not_stop_the_check() {
+        let file = serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "set": {"$set": 1, "at": [1, 1]}}]});
+        let r = check_file(&file, &|_| Ok(base()));
+        let found: Vec<String> = r.problems.iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect();
+        assert!(found.iter().any(|f| f == "edits[0].set.$set: '$set' is not a widget key"), "{found:#?}");
+        let mut marked = base();
+        marked["screens"]["battle"][1]["$set"] = 1.into();
+        // Used to panic writing the mark into the number.
+        let r = check_file(&serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "set": {"at": [1, 1]}}]}), &|_| Ok(marked.clone()));
+        assert!(r.problems.iter().all(|p| !p.at.dotted().starts_with("edits")), "the edit applies");
+    }
+
+    #[test]
     fn check_lists_the_files_a_layout_names() {
         let r = check(&serde_json::json!({
             "fonts": {"title": "fonts/Chancery.otf"},
@@ -2439,6 +2462,7 @@ mod tests {
         assert_eq!(t.fill(|_| "3".into()), "Slot_03");
         assert_eq!(t.fill(|_| "123".into()), "Slot_123", "longer than the width stays whole");
         assert!(Template::parse("{item.bank:2}", Scope::Gun).1[0].contains("the only format is :0N"));
+        assert!(Template::parse("{item.bank:0999999999}", Scope::Gun).1[0].contains("N at most 9"), "a typo cannot pad to a billion zeros");
         assert!(Template::parse("{item.bank}", Scope::None).1[0].contains("cannot be used outside a repeat"));
         let look = |r: Retail| match r {
             Retail::Offset("Slot_03") => Some(Vec2::new(80.0, 10.0)),

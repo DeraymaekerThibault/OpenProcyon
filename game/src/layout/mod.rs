@@ -77,7 +77,7 @@ struct Loaded(Arc<Layout>);
 fn load() -> Option<Layout> {
     let path = hl::path(crate::assets_dir());
     let retail = crate::data::try_json(&crate::assets_dir().join(hl::RETAIL));
-    let doc = match (crate::data::try_json(&path), retail) {
+    let doc = match (crate::data::try_json(&path), retail.clone()) {
         (Some(mut doc), Some(retail)) => {
             hl::fill_parts(&mut doc, &retail);
             doc
@@ -95,9 +95,12 @@ fn load() -> Option<Layout> {
     }
     match serde_json::from_value::<Layout>(doc) {
         Ok(l) => Some(l),
+        // The classic view no longer draws every part (the weapon panel is the retail file's): fall back to the retail layout.
         Err(e) => {
-            error!("HUD layout {}: {e}; the classic HUD is drawn", path.display());
-            None
+            let retail = retail.and_then(|r| serde_json::from_value::<Layout>(r).ok());
+            let drawn = if retail.is_some() { "the retail layout is drawn" } else { "the classic HUD is drawn" };
+            error!("HUD layout {}: {e}; {drawn}", path.display());
+            retail
         }
     }
 }
@@ -901,6 +904,10 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         _ => {}
     }
     live.art = art.filter(|_| tints);
+    // `apply` tints this art by state, the item colour included: `tints` must not write the item colour back over it.
+    if let Some(a) = live.art {
+        commands.entity(a).remove::<BoundTint>();
+    }
     commands.entity(id).insert(live);
     let flow = matches!(w.kind.as_str(), "row" | "column");
     for child in &w.children {

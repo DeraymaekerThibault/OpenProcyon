@@ -713,7 +713,11 @@ layout has, even emptied by an edit, stays its own). So:
   the battle screen, exactly as before (checked: the sequel HUD draws the same pixels as on main for all three factions, all but
   the mouse pointer it draws where the system pointer was);
 - a layout without one gets the retail battle screen: the weapon panel from the file and, through the file's `classic: true`, the
-  classic main bar, compass, talking head, ship bar and commands window, as before (checked in game with a labels-only layout).
+  classic main bar, compass, talking head, ship bar and commands window, as before (checked in game with a labels-only layout);
+- a layout whose battle screen is empty (`"battle": []`) keeps it as its own, so it gets no retail weapon panel, while the classic
+  view, which draws when there is no battle screen to draw, still draws its parts;
+- a layout that does not load (it is not an object, or a value has the wrong type) is replaced by `retail.json` alone, with an
+  error in the log: the classic view no longer has a weapon panel to fall back on.
 `classic` is a top-level key only the retail file has; the classic view draws its battle parts while the layout's battle screen
 has it (`LayoutHud::classic`). It goes when the last part moves (slice 9). The classic tree has a root of its own
 (`ClassicRoot`) beside the layout's, so rebuilding one does not remove the other.
