@@ -665,3 +665,31 @@ than §4.0, §4.1 and §4.5:
   Ship_{Navy_Frigate,Pirate_Galleon,Procyon_Frigate} --only-mod --shot-frame 300`, 1280x720) every one sits on the same pixels in
   all three sets; the only differences are the sweep frame (the classic one animates) and the parts the test leaves out.
 - Not in slice 0: `crop`, `flip`, `turn` (§4.1), frames (§4.2), the `crop` gauge (§4.3); they come with the slices that need them.
+
+### Slice 1 as built: changes from the §4.8 draft
+
+`extends` with edits by `id` is documented in docs/hud-layout.md "Changing another layout". Where it differs from §4.8:
+
+- **One `extends` for every mod file.** The overlay builder already merges any mod JSON with `"extends": "<name>"` over the sibling
+  `<name>.json`, and a file naming itself over the same file of the layers below (`modding::extends_parent`, docs/modding.md). A
+  layout uses that: `"extends": "layout"` is §4.8's `"base"`, and mods stack without a second mechanism. §4.8's `"content"`
+  keyword is dropped: `content/` is the lowest layer, so `"layout"` reaches it when no mod below has a layout. If the retail layout
+  should be reachable past other mods, it can ship under a name of its own (`data/hud/retail.json`, with `layout.json` extending
+  it) and be named directly; that choice is for the slice that ships it.
+- **Top level as any mod file**: objects merge key by key (styles, fonts, world, pointer, screens), lists and values replace, then
+  a top-level `set` (JSON pointers), then `edits`.
+- **Insert beside a widget, add into one.** §4.8's `add` with `before`/`after` naming a child becomes two edits: `{"before"|"after":
+  X, "insert": [...]}` puts widgets beside X in its list (no need to name the parent), and `{"id": X, "add": [...]}` appends to X's
+  children. `set` (null removes a key), `remove` and `replace` are as drafted; `set` replaces whole keys (no deep merge inside one).
+- **A bad edit is left out, not the file.** At launch the overlay applies the edits it can and logs the others; `check` and
+  `--check-mod` report each as an error at `edits[i]`.
+- **Circles** cannot happen in the overlay (it applies each file once, in order), so they are an error of `--check-mod`, whose
+  resolver follows `extends` through the layers (`hud_layout::resolve`).
+- **Places.** The merged layout is checked as one; problems in widgets an edit put in, or in keys an edit set, are reported in the
+  edit (check marks them while merging); the rest at their place in the merged layout.
+- `--check-mod` looks for the base in the required mods, `content/` and the import (its overlay has no `content/` layer; the
+  layout check adds it).
+- **Checked in game** (`local/hud-s1/` in the slice 1 worktree, not in git): a base layout mod and a mod requiring it that moves
+  the speed dial (`set` `at`), removes the weapon panel, recolours the name plate (`set` `fill`, `edge`) and inserts a text after
+  the name. With both mods (`--mod base --mod ext --only-mod`) the frame shows the four edits; `--check-mod` gives 0 errors with
+  the base installed and the missing base at `extends` without it.

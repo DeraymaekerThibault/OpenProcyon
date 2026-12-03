@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value as Json;
 
 use crate::EngineOrder;
-use crate::rules::check::{JsonPath, did_you_mean, nearest};
+use crate::rules::check::{JsonPath, Segment, did_you_mean, nearest};
 use crate::ship::Formation;
 
 /// The file, under the overlay root.
@@ -1160,7 +1160,11 @@ pub fn check(doc: &Json) -> Report {
             return r;
         }
     };
-    r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world", "pointer"]);
+    r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world", "pointer", "edits"]);
+    if doc.get("edits").is_some() {
+        r.error(&root.clone().key("edits"), "edits change the layout named by `extends`, and this file has none");
+    }
+    duplicate_ids(&mut r, doc);
     r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map", "chat", "plate"]);
     r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course", "target"]);
     r.keys(&root.clone().key("pointer"), &doc["pointer"], &["cursors", "menu"]);
@@ -1310,12 +1314,14 @@ fn count_type(v: &Json, kind: &str) -> usize {
 }
 
 fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope, place: Place) {
-    r.keys(at, v, WIDGET_KEYS.iter().chain(STYLE_KEYS).copied().collect::<Vec<_>>().as_slice());
+    // A widget an edit put in is reported where the edit has it, and a key an edit set where the edit sets it.
+    let at = &v.get(FROM_EDIT).and_then(Json::as_str).map_or_else(|| at.clone(), from_pointer);
+    r.keys(at, v, WIDGET_KEYS.iter().chain(STYLE_KEYS).chain(&[FROM_EDIT, SET_BY_EDIT]).copied().collect::<Vec<_>>().as_slice());
     let w: Widget = match serde_json::from_value(v.clone()) {
         Ok(w) => w,
         Err(e) => return r.error(at, format!("cannot be read: {e}")),
     };
-    let key = |k: &str| at.clone().key(k);
+    let key = |k: &str| v[SET_BY_EDIT].get(k).and_then(Json::as_str).map_or_else(|| at.clone(), from_pointer).key(k);
     if !WIDGET_TYPES.contains(&w.kind.as_str()) {
         let hint = did_you_mean(nearest(&w.kind, WIDGET_TYPES.iter().copied()));
         r.error(&key("type"), format!("no widget type '{}'{hint}", w.kind));
@@ -1347,7 +1353,7 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
             r.warn(&key("thumb"), "only a chat widget reads thumb");
         }
     }
-    sprite_keys(r, at, &w, scope);
+    sprite_keys(r, &key, &w, scope);
     if let Some(a) = &w.anchor
         && !ANCHORS.contains(&a.as_str())
     {
@@ -1441,8 +1447,7 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
 }
 
 /// `units`, `at`, `size` and the sprite keys (docs/hud-layout.md "Retail art").
-fn sprite_keys(r: &mut Report, at: &JsonPath, w: &Widget, scope: Scope) {
-    let key = |k: &str| at.clone().key(k);
+fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope: Scope) {
     if let Some(u) = &w.units
         && units_h(Some(u)).is_none()
     {
@@ -1496,6 +1501,270 @@ fn sprite_keys(r: &mut Report, at: &JsonPath, w: &Widget, scope: Scope) {
             r.warn(&key(k), format!("only a button reads {k} (an image has no hover or pressed state)"));
         }
     }
+}
+
+// ---- extends and edits ----------------------------------------------------------------------------------------------------
+
+/// The lists of widgets in a layout, and the single widgets, as JSON pointers.
+const WIDGET_LISTS: &[&str] = &["/screens/battle", "/screens/map", "/world/labels", "/world/target/widgets", "/pointer/menu/backdrop", "/pointer/menu/slots"];
+const WIDGET_ONES: &[&str] = &["/screens/chat", "/screens/plate"];
+/// The keys of one edit.
+pub const EDIT_KEYS: &[&str] = &["id", "set", "remove", "replace", "add", "insert", "before", "after"];
+const EDIT_OPS: &[&str] = &["set", "remove", "replace", "add", "insert"];
+/// Put on a widget by an edit when checking: where in the file the edit has it (a JSON pointer), so [`check`] reports it there.
+const FROM_EDIT: &str = "$edit";
+/// Put on a widget by a `set` edit when checking: per key, the pointer of the edit's `set`.
+const SET_BY_EDIT: &str = "$set";
+
+/// Where a widget stands: in a list (the list's pointer, its index) or alone under a key (its pointer).
+#[derive(Clone, Debug, PartialEq)]
+enum Spot {
+    InList(String, usize),
+    Alone(String),
+}
+impl Spot {
+    fn pointer(&self) -> String {
+        match self {
+            Spot::InList(list, i) => format!("{list}/{i}"),
+            Spot::Alone(p) => p.clone(),
+        }
+    }
+}
+
+/// Every widget with an `id`, in file order.
+fn ids(doc: &Json) -> Vec<(String, Spot)> {
+    fn walk(doc: &Json, spot: Spot, out: &mut Vec<(String, Spot)>) {
+        let p = spot.pointer();
+        let Some(w) = doc.pointer(&p).filter(|w| w.is_object()) else { return };
+        if let Some(id) = w.get("id").and_then(Json::as_str) {
+            out.push((id.to_string(), spot.clone()));
+        }
+        for i in 0..w.get("children").and_then(Json::as_array).map_or(0, Vec::len) {
+            walk(doc, Spot::InList(format!("{p}/children"), i), out);
+        }
+        if w.get("thumb").is_some_and(Json::is_object) {
+            walk(doc, Spot::Alone(format!("{p}/thumb")), out);
+        }
+    }
+    let mut out = vec![];
+    for list in WIDGET_LISTS {
+        for i in 0..doc.pointer(list).and_then(Json::as_array).map_or(0, Vec::len) {
+            walk(doc, Spot::InList(list.to_string(), i), &mut out);
+        }
+    }
+    for one in WIDGET_ONES {
+        walk(doc, Spot::Alone(one.to_string()), &mut out);
+    }
+    out
+}
+
+/// A JSON pointer as a path (`/edits/1/insert/0` is `edits[1].insert[0]`).
+fn from_pointer(p: &str) -> JsonPath {
+    JsonPath(
+        p.split('/')
+            .skip(1)
+            .map(|s| match s.parse::<usize>() {
+                Ok(i) => Segment::Index(i),
+                Err(_) => Segment::Key(s.replace("~1", "/").replace("~0", "~")),
+            })
+            .collect(),
+    )
+}
+
+/// The place [`check`] gives a widget at `spot` (where an edit has it, when one put it in).
+fn place_of(doc: &Json, spot: &Spot) -> JsonPath {
+    let p = spot.pointer();
+    doc.pointer(&p).and_then(|w| w.get(FROM_EDIT)).and_then(Json::as_str).map_or_else(|| from_pointer(&p), from_pointer)
+}
+
+/// An `id` on two widgets is an error at the later one: an edit could not tell them apart.
+fn duplicate_ids(r: &mut Report, doc: &Json) {
+    let all = ids(doc);
+    for (n, (id, spot)) in all.iter().enumerate() {
+        if let Some((_, first)) = all[..n].iter().find(|(other, _)| other == id) {
+            let message = format!("id '{id}' is also the id of {}: an id names one widget, so an edit can find it", place_of(doc, first).dotted());
+            r.error(&place_of(doc, spot).key("id"), message);
+        }
+    }
+}
+
+/// Takes a layout's `edits` out of it and applies them in order. An edit that cannot apply is left out and reported at
+/// `edits[i]`. `mark`: what an edit puts in carries where the edit has it, so [`check`] reports its problems in the edit.
+pub fn apply_edits(doc: &mut Json, mark: bool, r: &mut Report) {
+    let Some(edits) = doc.as_object_mut().and_then(|o| o.remove("edits")) else { return };
+    let at = JsonPath::default().key("edits");
+    let Some(edits) = edits.as_array() else { return r.error(&at, "edits is a list of edits") };
+    for (i, e) in edits.iter().enumerate() {
+        apply_edit(doc, e, &at.clone().index(i), mark, r);
+    }
+}
+
+fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Report) {
+    if !e.is_object() {
+        return r.error(at, "an edit is an object: {\"id\": ..., \"set\": {...}} (or remove, replace, add, insert)");
+    }
+    r.keys(at, e, EDIT_KEYS);
+    let key = |k: &str| at.clone().key(k);
+    let ops: Vec<&str> = EDIT_OPS.iter().copied().filter(|k| e.get(*k).is_some()).collect();
+    let [op] = ops.as_slice() else { return r.error(at, "an edit does one of set, remove, replace, add or insert") };
+    let target = if *op == "insert" {
+        match (e.get("before"), e.get("after"), e.get("id")) {
+            (Some(_), Some(_), _) | (None, None, _) => return r.error(at, "insert goes `before` or `after` a widget id (one of them)"),
+            (_, _, Some(_)) => return r.error(&key("id"), "insert names its place with `before` or `after`, not `id`"),
+            (Some(_), None, None) => "before",
+            (None, Some(_), None) => "after",
+        }
+    } else {
+        if let Some(k) = ["before", "after"].into_iter().find(|k| e.get(*k).is_some()) {
+            return r.error(&key(k), format!("only insert reads {k}"));
+        }
+        "id"
+    };
+    let Some(id) = e.get(target).and_then(Json::as_str) else { return r.error(&key(target), format!("an edit names the widget it changes by its id (`{target}`, a text)")) };
+    let all = ids(doc);
+    let spot = match all.iter().filter(|(i, _)| i == id).map(|(_, s)| s.clone()).collect::<Vec<_>>().as_slice() {
+        [] => return r.error(&key(target), format!("no widget with id '{id}' in the base layout{}", did_you_mean(nearest(id, all.iter().map(|(i, _)| i.as_str()))))),
+        [s] => s.clone(),
+        _ => return r.error(&key(target), format!("id '{id}' is on more than one widget of the base layout")),
+    };
+    let ptr = spot.pointer();
+    let put = |w: &Json, from: JsonPath| -> Json {
+        let mut w = w.clone();
+        if mark && let Some(o) = w.as_object_mut() {
+            o.insert(FROM_EDIT.into(), Json::String(from.pointer()));
+        }
+        w
+    };
+    let widgets = |k: &str| -> Option<Vec<Json>> {
+        let list = e[k].as_array().filter(|l| l.iter().all(Json::is_object))?;
+        Some(list.iter().enumerate().map(|(j, w)| put(w, key(k).index(j))).collect())
+    };
+    match *op {
+        "remove" if e["remove"] != Json::Bool(true) => r.error(&key("remove"), "remove is true"),
+        "remove" => match spot {
+            Spot::InList(list, i) => {
+                doc.pointer_mut(&list).and_then(Json::as_array_mut).map(|l| l.remove(i));
+            }
+            Spot::Alone(p) => {
+                let (parent, k) = p.rsplit_once('/').unwrap_or(("", &p));
+                doc.pointer_mut(parent).and_then(Json::as_object_mut).map(|o| o.remove(k));
+            }
+        },
+        "replace" if !e["replace"].is_object() => r.error(&key("replace"), "replace is a widget"),
+        "replace" => {
+            if let Some(slot) = doc.pointer_mut(&ptr) {
+                *slot = put(&e["replace"], key("replace"));
+            }
+        }
+        "set" => {
+            let (Some(set), Some(w)) = (e["set"].as_object(), doc.pointer_mut(&ptr).and_then(Json::as_object_mut)) else {
+                return r.error(&key("set"), "set is an object of the keys to change (null removes a key)");
+            };
+            for (k, v) in set {
+                // `$edit` and `$set` are the check's own marks (where a widget or key came from).
+                if k.starts_with('$') {
+                    r.error(&key("set").key(k), format!("'{k}' is not a widget key"));
+                    continue;
+                }
+                if v.is_null() {
+                    w.remove(k);
+                } else {
+                    w.insert(k.clone(), v.clone());
+                }
+                if mark {
+                    let marks = w.entry(SET_BY_EDIT).or_insert_with(|| Json::Object(Default::default()));
+                    if !marks.is_object() {
+                        *marks = Json::Object(Default::default());
+                    }
+                    marks[k] = Json::String(key("set").pointer());
+                }
+            }
+        }
+        "add" => {
+            let Some(new) = widgets("add") else { return r.error(&key("add"), "add is a list of widgets") };
+            let Some(w) = doc.pointer_mut(&ptr).and_then(Json::as_object_mut) else { return };
+            match w.entry("children").or_insert_with(|| Json::Array(vec![])).as_array_mut() {
+                Some(children) => children.extend(new),
+                None => r.error(&key("add"), format!("widget '{id}' has children that are not a list")),
+            }
+        }
+        _ => {
+            let Some(new) = widgets("insert") else { return r.error(&key("insert"), "insert is a list of widgets") };
+            let Spot::InList(list, i) = spot else { return r.error(&key(target), format!("widget '{id}' stands alone (a screen of its own): nothing goes before or after it")) };
+            let at = if target == "before" { i } else { i + 1 };
+            if let Some(l) = doc.pointer_mut(&list).and_then(Json::as_array_mut) {
+                l.splice(at..at, new);
+            }
+        }
+    }
+}
+
+/// What a layout file with `extends` makes of its base layout `parent`: the file merged over it as every mod file with
+/// `extends` is (`modding::extend`: objects key by key, lists and values replaced, then `set`), then its `edits`. `mark` as
+/// [`apply_edits`]. An `Err` is a `set` the merge cannot do.
+pub fn extend(parent: Json, doc: &Json, mark: bool) -> Result<(Json, Report), String> {
+    let mut diff = doc.clone();
+    let edits = diff.as_object_mut().and_then(|o| o.remove("edits"));
+    let (mut merged, _) = crate::modding::extend(parent, &diff, PATH)?;
+    let mut r = Report::default();
+    if let (Some(edits), Some(o)) = (edits, merged.as_object_mut()) {
+        o.insert("edits".into(), edits);
+        apply_edits(&mut merged, mark, &mut r);
+    }
+    Ok((merged, r))
+}
+
+/// The layout `name` (`data/hud/<name>.json`) as the overlay makes it from the layers `from..`, top first (`read(i, name)` is
+/// layer i's own file, if it has one): a file with `extends` laid over its parent, which is the same layer's (or a lower one's)
+/// `<parent>.json`, or for a file naming itself, its file in the layers below. `chain` holds the files being resolved; a file that
+/// comes round again is an error, as is a parent no layer has.
+pub fn resolve(read: &dyn Fn(usize, &str) -> Option<Json>, layers: usize, name: &str, from: usize, chain: &mut Vec<(String, usize)>) -> Result<Json, String> {
+    let Some((layer, doc)) = (from..layers).find_map(|i| read(i, name).map(|d| (i, d))) else {
+        return Err(format!("no layout '{name}' below this one (data/hud/{name}.json)"));
+    };
+    let Some(parent) = doc.get("extends") else { return Ok(doc) };
+    let Some(parent) = parent.as_str() else { return Err(format!("data/hud/{name}.json: extends is not a layout name")) };
+    let below = if parent == name { layer + 1 } else { layer };
+    if chain.contains(&(parent.to_string(), below)) {
+        let mut names: Vec<&str> = chain.iter().map(|c| c.0.as_str()).collect();
+        names.push(parent);
+        return Err(format!("extends goes round in a circle: {}", names.join(" -> ")));
+    }
+    chain.push((parent.to_string(), below));
+    let base = resolve(read, layers, parent, below, chain)?;
+    chain.pop();
+    extend(base, &doc, false).map(|(merged, _)| merged).map_err(|e| format!("data/hud/{name}.json: {e}"))
+}
+
+/// A layout file as a mod ships it. Without `extends` it is [`check`]ed as it is. With it, `base(name)` gives the layout it is laid
+/// over (or why there is none: missing, a circle), and the merged layout is checked as one: what an edit puts in or sets is reported
+/// where the edit has it, the rest where it stands in the merged layout.
+pub fn check_file(doc: &Json, base: &dyn Fn(&str) -> Result<Json, String>) -> Report {
+    let Some(ext) = doc.get("extends") else { return check(doc) };
+    let mut r = Report::default();
+    let at = JsonPath::default().key("extends");
+    let Some(name) = ext.as_str() else {
+        r.error(&at, "extends names the layout this file changes (\"layout\": the one below it)");
+        return r;
+    };
+    let parent = match base(name) {
+        Ok(p) => p,
+        Err(e) => {
+            r.error(&at, e);
+            return r;
+        }
+    };
+    match extend(parent, doc, true) {
+        Ok((merged, edits)) => {
+            r = edits;
+            let found = check(&merged);
+            r.problems.extend(found.problems);
+            r.files.extend(found.files);
+            r.art.extend(found.art);
+        }
+        Err(e) => r.error(&JsonPath::default().key("set"), e),
+    }
+    r
 }
 
 #[cfg(test)]
@@ -1724,6 +1993,171 @@ mod tests {
         assert_eq!(skin_of(Some("menu"), "Pirate"), "Navy");
         assert_eq!(skin_of(Some("player"), "Pirate"), "Pirate");
         assert_eq!(skin_of(Some("Procyon"), "Pirate"), "Procyon");
+    }
+
+    fn base() -> Json {
+        serde_json::json!({
+            "styles": {"glass": {"fill": "#102030"}},
+            "screens": {
+                "battle": [
+                    {"type": "panel", "id": "bar", "at": [0, 0], "children": [
+                        {"type": "button", "id": "bar.pause", "action": "pause", "fill": "#808080"},
+                        {"type": "button", "id": "bar.chat", "action": "chat"}]},
+                    {"type": "panel", "id": "compass"},
+                    {"type": "text", "id": "clock", "text": "x"}],
+                "plate": {"type": "text", "id": "plate", "text": "{selected.name}"}
+            }
+        })
+    }
+    fn ids_of(doc: &Json) -> Vec<String> {
+        ids(doc).into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn each_edit_kind_changes_the_base_by_id() {
+        let file = serde_json::json!({"extends": "layout", "styles": {"lit": {"fill": "#ffffff"}}, "edits": [
+            {"id": "bar.pause", "set": {"at": [5, 6], "fill": "#ff0000", "action": null}},
+            {"id": "compass", "remove": true},
+            {"id": "clock", "replace": {"type": "text", "id": "clock2", "text": "y"}},
+            {"id": "bar", "add": [{"type": "button", "id": "bar.map", "action": "map"}]},
+            {"before": "bar.chat", "insert": [{"type": "button", "id": "bar.ships", "action": "ships"}]},
+            {"after": "bar", "insert": [{"type": "panel", "id": "a"}, {"type": "panel", "id": "b"}]},
+            {"id": "plate", "remove": true}
+        ]});
+        let (merged, r) = extend(base(), &file, false).unwrap();
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        assert_eq!(ids_of(&merged), ["bar", "bar.pause", "bar.ships", "bar.chat", "bar.map", "a", "b", "clock2"]);
+        let pause = &merged["screens"]["battle"][0]["children"][0];
+        assert_eq!(pause["at"], serde_json::json!([5, 6]), "set replaces a key");
+        assert_eq!(pause["fill"], "#ff0000");
+        assert!(pause.get("action").is_none(), "null removes a key");
+        assert_eq!(pause["type"], "button", "keys not named stay");
+        assert!(merged["screens"].get("plate").is_none(), "a screen of its own is removed: the classic part draws");
+        assert!(merged["styles"]["glass"].is_object() && merged["styles"]["lit"].is_object(), "styles merge by name");
+        assert!(merged.get("extends").is_none() && merged.get("edits").is_none());
+        // A file that gives a list replaces it whole, as any mod file over its parent; edits then apply to the new list.
+        let (merged, _) = extend(base(), &serde_json::json!({"extends": "layout", "screens": {"battle": [{"type": "panel", "id": "only"}]}}), false).unwrap();
+        assert_eq!(ids_of(&merged), ["only", "plate"]);
+    }
+
+    #[test]
+    fn an_edit_that_cannot_apply_is_reported_at_its_place_and_left_out() {
+        let mut doc = base();
+        doc["screens"]["battle"].as_array_mut().unwrap().push(serde_json::json!({"type": "panel", "id": "clock"}));
+        doc["edits"] = serde_json::json!([
+            {"id": "bar.pase", "remove": true},
+            {"id": "bar", "remove": true, "set": {}},
+            {"insert": [{"type": "panel"}]},
+            {"before": "plate", "insert": [{"type": "panel"}]},
+            {"id": "compass", "remove": "yes"},
+            {"id": "compass", "add": {"type": "panel"}},
+            {"id": "clock", "set": {"at": [1, 1]}},
+            {"after": "bar", "id": "bar", "insert": []},
+            {"id": "bar", "before": "x", "remove": true},
+            {"id": 3, "remove": true},
+            {"id": "compass", "set": {"show": "paused"}, "colour": "#ffffff"}
+        ]);
+        let mut r = Report::default();
+        apply_edits(&mut doc, false, &mut r);
+        let found: Vec<String> = r.problems.iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect();
+        assert_eq!(
+            found,
+            [
+                "edits[0].id: no widget with id 'bar.pase' in the base layout (did you mean 'bar.pause'?)",
+                "edits[1]: an edit does one of set, remove, replace, add or insert",
+                "edits[2]: insert goes `before` or `after` a widget id (one of them)",
+                "edits[3].before: widget 'plate' stands alone (a screen of its own): nothing goes before or after it",
+                "edits[4].remove: remove is true",
+                "edits[5].add: add is a list of widgets",
+                "edits[6].id: id 'clock' is on more than one widget of the base layout",
+                "edits[7].id: insert names its place with `before` or `after`, not `id`",
+                "edits[8].before: only insert reads before",
+                "edits[9].id: an edit names the widget it changes by its id (`id`, a text)",
+                "edits[10].colour: unknown key 'colour'; nothing reads it",
+            ]
+        );
+        assert!(!r.problems[10].error, "an unknown key is a warning");
+        assert_eq!(doc["screens"]["battle"][1]["show"], "paused", "the edit with only an unknown key extra still applies");
+        assert_eq!(ids_of(&doc).len(), ids_of(&base()).len() + 1, "nothing else changed");
+    }
+
+    #[test]
+    fn check_reports_duplicate_ids_and_edits_without_extends() {
+        let mut doc = base();
+        doc["screens"]["battle"][2]["id"] = "bar.chat".into();
+        doc["edits"] = serde_json::json!([]);
+        assert_eq!(
+            messages(doc),
+            [
+                "edits: edits change the layout named by `extends`, and this file has none",
+                "screens.battle[2].id: id 'bar.chat' is also the id of screens.battle[0].children[1]: an id names one widget, so an edit can find it",
+            ]
+        );
+    }
+
+    #[test]
+    fn extends_finds_its_base_below_or_beside_and_refuses_circles() {
+        // Layers, top first: a mod, a mod under it, content/.
+        let files: Vec<Vec<(&str, Json)>> = vec![
+            vec![("layout", serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "remove": true}]}))],
+            vec![("layout", serde_json::json!({"extends": "mine", "edits": [{"id": "clock", "set": {"text": "z"}}]})), ("mine", base())],
+            vec![("layout", serde_json::json!({"screens": {"battle": [{"type": "panel", "id": "retail"}]}}))],
+        ];
+        let read = |i: usize, name: &str| files.get(i)?.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone());
+        let top = resolve(&read, 3, "layout", 0, &mut vec![]).unwrap();
+        assert_eq!(ids_of(&top), ["bar", "bar.pause", "bar.chat", "clock", "plate"], "the lower mod's edits, then the top one's");
+        assert_eq!(top["screens"]["battle"][1]["text"], "z");
+        assert_eq!(ids_of(&resolve(&read, 3, "layout", 2, &mut vec![]).unwrap()), ["retail"]);
+        assert_eq!(resolve(&read, 3, "layout", 3, &mut vec![]).unwrap_err(), "no layout 'layout' below this one (data/hud/layout.json)");
+        let circle: Vec<(&str, Json)> = vec![("layout", serde_json::json!({"extends": "a"})), ("a", serde_json::json!({"extends": "layout"}))];
+        let read = |_: usize, name: &str| circle.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone());
+        let e = resolve(&read, 1, "layout", 0, &mut vec![("layout".into(), 0)]).unwrap_err();
+        assert_eq!(e, "extends goes round in a circle: layout -> a -> layout");
+    }
+
+    #[test]
+    fn a_file_with_extends_is_checked_as_one_layout_with_its_edits_placed_in_the_file() {
+        let file = serde_json::json!({"extends": "layout", "edits": [
+            {"id": "bar.pause", "set": {"show": "pasued"}},
+            {"after": "compass", "insert": [{"type": "panel", "id": "bar", "children": [{"type": "text", "text": "{ship.nam}"}]}]},
+            {"id": "nothing", "remove": true}
+        ]});
+        let r = check_file(&file, &|name| if name == "layout" { Ok(base()) } else { Err(format!("no layout '{name}'")) });
+        let found: Vec<String> = r.problems.iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect();
+        let expected = [
+            "edits[2].id: no widget with id 'nothing' in the base layout",
+            "edits[1].insert[0].id: id 'bar' is also the id of screens.battle[0]: an id names one widget, so an edit can find it",
+            "edits[0].set.show: no condition 'pasued' (did you mean 'paused'?)",
+            "edits[1].insert[0].children[0].text: no text 'ship.nam' (did you mean 'ship.name'?)",
+        ];
+        for e in expected {
+            assert!(found.iter().any(|f| f == e), "missing {e:?} in {found:#?}");
+        }
+        assert_eq!(found.len(), expected.len(), "{found:#?}");
+        let missing = check_file(&serde_json::json!({"extends": "retail"}), &|name| Err(format!("no layout '{name}' below this one")));
+        assert_eq!(missing.problems[0].at.dotted(), "extends");
+        assert_eq!(
+            check_file(&serde_json::json!({"extends": 3}), &|_| Ok(base())).problems[0].message,
+            "extends names the layout this file changes (\"layout\": the one below it)"
+        );
+        // The overlay runs the same edits when it lays the file over its base; one that cannot apply is a warning there.
+        let (merged, warnings) = crate::modding::extend(base(), &file, PATH).unwrap();
+        assert_eq!(merged["screens"]["battle"][0]["children"][0]["show"], "pasued");
+        assert_eq!(warnings, ["edits[2].id: no widget with id 'nothing' in the base layout"]);
+        assert!(merged.get(FROM_EDIT).is_none() && !merged.to_string().contains(SET_BY_EDIT), "the game's layout carries no check marks");
+    }
+
+    #[test]
+    fn set_refuses_the_checks_own_marks_and_a_widget_holding_one_does_not_stop_the_check() {
+        let file = serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "set": {"$set": 1, "at": [1, 1]}}]});
+        let r = check_file(&file, &|_| Ok(base()));
+        let found: Vec<String> = r.problems.iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect();
+        assert!(found.iter().any(|f| f == "edits[0].set.$set: '$set' is not a widget key"), "{found:#?}");
+        let mut marked = base();
+        marked["screens"]["battle"][1]["$set"] = 1.into();
+        // Used to panic writing the mark into the number.
+        let r = check_file(&serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "set": {"at": [1, 1]}}]}), &|_| Ok(marked.clone()));
+        assert!(r.problems.iter().all(|p| !p.at.dotted().starts_with("edits")), "the edit applies");
     }
 
     #[test]
