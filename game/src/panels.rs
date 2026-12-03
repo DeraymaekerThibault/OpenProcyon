@@ -485,11 +485,6 @@ pub struct LayoutHud {
     /// The star map (`screens.map`).
     pub map: bool,
 }
-impl LayoutHud {
-    pub fn path(root: &std::path::Path) -> std::path::PathBuf {
-        root.join("data/hud/layout.json")
-    }
-}
 
 /// Run condition: the classic view draws this part (no layout draws it).
 pub fn classic_draws(part: fn(&LayoutHud) -> bool) -> impl FnMut(Option<Res<LayoutHud>>) -> bool + Clone {
@@ -668,18 +663,12 @@ fn talking_head(
 }
 
 /// The ships the radar shows this frame, whatever draws them: living ships the player sees within `RADAR_RANGE` of the player's
-/// ship, as world-axis offsets from it divided by the range (x east, y north; length at most 1). Empty while a mission has switched
-/// the radar off ('Set Radar Active State' FALSE).
+/// ship, as offsets from it in the ship's own frame divided by the range (x starboard, y forward; length at most 1), as the classic
+/// radar disc draws them. Empty while a mission has switched the radar off ('Set Radar Active State' FALSE).
 #[derive(Resource, Default, Debug, PartialEq)]
 pub struct Contacts {
     pub hostile: Vec<Vec2>,
     pub friendly: Vec<Vec2>,
-}
-
-/// A `Contacts` offset as seen from a ship turned by `rotation`: forward = up (+y), starboard = right (+x).
-pub fn contact_on_heading(v: Vec2, rotation: Quat) -> Vec2 {
-    let l = rotation.inverse() * Vec3::new(v.x, 0.0, -v.y);
-    Vec2::new(l.x, -l.z)
 }
 
 fn find_contacts(
@@ -690,15 +679,16 @@ fn find_contacts(
     mut out: ResMut<Contacts>,
 ) {
     let on = mission.as_deref().is_none_or(|m| m.script.radar);
-    // Retail shows friendly ships too and none past the rim.
+    // Living ships within range relative to the player's heading (forward = up); retail shows friendly ships too and none past the rim.
+    let inv = player.rotation.inverse();
     let list = |friendly: bool| -> Vec<Vec2> {
         others
             .iter()
             .filter(|_| on)
             .filter(|(e, sh, h, _, ms)| table.friendly(sh.side) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref()))
             .map(|(_, _, _, tf, _)| {
-                let d = tf.translation - player.translation;
-                Vec2::new(d.x, -d.z) / RADAR_RANGE
+                let l = inv * (tf.translation - player.translation);
+                Vec2::new(l.x, -l.z) / RADAR_RANGE
             })
             .filter(|v| v.length() <= 1.0)
             .collect()
@@ -724,15 +714,12 @@ pub fn objective_goal(mission: Option<&crate::campaign::Mission>, skirmish: Opti
 fn update_contacts(
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     radar: Option<Res<Radar>>,
-    player: Single<&Transform, With<PlayerShip>>,
     found: Res<Contacts>,
     mut q: Query<(&Contact, &mut Node, &mut Visibility)>,
 ) {
     let Some(radar) = radar else { return };
     let s = hud_scale(&window);
-    // Relative to the player's heading (forward = up).
-    let turn = |l: &[Vec2]| l.iter().map(|v| contact_on_heading(*v, player.rotation)).collect::<Vec<_>>();
-    let contacts = [turn(&found.hostile), turn(&found.friendly)];
+    let contacts = [&found.hostile, &found.friendly];
     for (Contact(i, friendly), mut node, mut vis) in &mut q {
         let Some(v) = contacts[usize::from(*friendly)].get(*i) else {
             vis.set_if_neq(Visibility::Hidden);
@@ -939,6 +926,11 @@ fn pause_button(
     }
 }
 
+/// The speed button's text: "Paused", else the game speed ("2x").
+pub fn speed_label(vtime: &Time<Virtual>) -> String {
+    if vtime.is_paused() { "Paused".to_string() } else { format!("{}x", vtime.relative_speed()) }
+}
+
 /// Speed buttons step the game speed; labels follow it (and `--speed`).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn speed_button(
@@ -957,7 +949,7 @@ fn speed_button(
         let speed = vtime.relative_speed() * if b == SpeedButton::Faster { 2.0 } else { 0.5 };
         crate::set_game_speed(&mut vtime, &mut window, speed.clamp(1.0, control.max));
     }
-    let label = if vtime.is_paused() { "Paused".to_string() } else { format!("{}x", vtime.relative_speed()) };
+    let label = speed_label(&vtime);
     for mut text in &mut labels {
         if text.0 != label {
             text.0 = label.clone();

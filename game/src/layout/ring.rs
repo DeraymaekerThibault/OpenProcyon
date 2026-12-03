@@ -1,4 +1,4 @@
-//! `world.ring` (docs/hud-layout.md): a mod's picture lying flat under the selected ship in place of the classic compass disc, the
+//! Not retail: `world.ring` (docs/hud-layout.md): a mod's picture lying flat under the selected ship in place of the classic compass disc, the
 //! objective mark pointing from the command ship at the current objective point, and one pip per radar contact at its bearing.
 //! Visibility follows the classic indicator: hidden in cinematics and with `hud off`; the objective mark only with an objective point.
 use bevy::prelude::*;
@@ -107,7 +107,9 @@ pub(super) fn update(
             }
             Part::Pip(i, friendly) => {
                 let (Some(p), Some(v)) = (&spec.contacts, (if *friendly { &contacts.friendly } else { &contacts.hostile }).get(*i)) else { continue };
-                let d = Vec3::new(v.x, 0.0, -v.y).normalize_or(Vec3::NEG_Z);
+                // Contacts are in the command ship's frame (x starboard, y forward), as the classic radar disc shows them.
+                let w = primary.rotation * Vec3::new(v.x, 0.0, -v.y);
+                let d = Vec3::new(w.x, 0.0, w.z).normalize_or(Vec3::NEG_Z);
                 tf.translation = below(primary, radius(pship)) + d * pr * p.at;
                 tf.scale = Vec3::splat(p.size * pr * 2.0);
                 tf.rotation = Quat::from_rotation_arc(Vec3::NEG_Z, d);

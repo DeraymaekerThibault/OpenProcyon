@@ -1,0 +1,7 @@
+{
+  "id": "data-hud",
+  "name": "Data-drawn HUD (example)",
+  "version": "0.1",
+  "category": "Interface",
+  "description": "Not in the original: an example HUD layout (docs/hud-layout.md) that redraws the battle HUD and the ship labels with plain panels, text and gauges. A starting point for HUD mods."
+}

@@ -20,6 +20,13 @@ classic view draws every part it leaves out:
 The target reticle, chat, the selected ship's name plate, speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
 Status: **stage 1** (branch `hud-layout`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
+`mods/data-hud` is a working example that uses no pictures of its own (panels, text, gauges and the retail icons by binding).
+
+The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
+bindings (and bindings used where their `item` does not exist, such as `item.selected` in a repeat over guns), actions and colours
+are reported with their place in the file (`screens.battle[2].children[0].show: no condition 'pasued' (did you mean 'paused'?)`).
+With imported assets `--check-mod` also reports pictures and fonts that neither the overlay nor `content/` has. The game draws the
+layout anyway: an unknown `show` hides its widget, an unknown value reads 0 and an unknown text is empty.
 
 ## Units and placement
 
@@ -61,7 +68,7 @@ see "Bindings"; the widget and its children are hidden while it is false).
 |---|---|---|
 | `panel` | a box | `children` |
 | `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
-| `image` | a picture from the overlay (`hud/...png`, any size, stretched to `size`) | `src` (path or an image binding), `fit`: `stretch`, `contain` |
+| `image` | a picture from the overlay (`hud/...png`, any size, stretched to `size`) | `src` (path or a picture binding) |
 | `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
 | `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
@@ -72,7 +79,8 @@ Stage 2 adds `"extends"` with edits by `id`.
 
 ## Bindings
 
-A binding is a dotted name. Inside a `repeat`, `item.` names the current item. Unknown names read as 0 / false / empty (stage 2: reported by `--check-mod`).
+A binding is a dotted name, resolved once when the widget is built. Inside a `repeat`, `item.` names the current item, and only
+the `item.` names of that list can be used there (each list below says which).
 
 **Values (0..1)**: `ship.hull`, `ship.crew` (the retail "combat strength" gauge), `ship.sail`, `head.open`; per gun bank
 `item.recharge`; per fleet ship `item.health`.
@@ -84,7 +92,8 @@ off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`; per fleet ship
 `item.selected`, `item.docking`, `item.boarding`; per formation `item.active`.
 
-**Text**: `ship.name`, `ship.class`, `speed.label` ("2x", "Paused"), `head.name` (the speaker's name from the face picture); `item.name`
+**Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `speed.label` ("2x", "Paused"), `head.name` (the speaker's
+name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture).
 
@@ -105,7 +114,7 @@ a fleet row (select it), an engine order or a formation.
 ```json
 "world": {"ring": {"image": "hud/sequel/ring.png", "radius": 1.0, "north": true,
                    "objective": {"image": "hud/sequel/objective.png", "at": 1.25, "size": 0.25},
-                   "contacts": {"enemy": "hud/sequel/pip_enemy.png", "friend": "hud/sequel/pip_friend.png", "at": 1.12, "size": 0.09, "range": "radar"}}}
+                   "contacts": {"enemy": "hud/sequel/pip_enemy.png", "friend": "hud/sequel/pip_friend.png", "at": 1.12, "size": 0.09}}}
 ```
 
 The ring picture lies flat under the ship, its top edge facing north (`north`; false turns it with the ship), sized to the ship's
@@ -121,8 +130,9 @@ anchors from the point above the ship's sails: `"anchor": "bottom", "at": [0, -1
 `item` is the ship: `item.name` (the banner's text: mission name, own name or class), `item.health`, `item.friendly`, `item.enemy`,
 `item.player`, and the colour binding `{item.colour}`: the banner's colour (the rules' banner type, else the owner's map colour,
 else red for our side and blue for the others), usable as a `fill`, `edge`, text `colour` or picture `tint`. A row or column
-without a `size` fits its contents and centres on its anchor (a name pill as wide as the name). PROVISIONAL: a label appears and
-disappears at once where the classic banner fades over a second.
+without a `size` fits its contents and centres on its anchor (a name pill as wide as the name). A label never takes a click: a
+painted label lets it through to the ship, as the classic banner does. PROVISIONAL: a label appears and disappears at once where
+the classic banner fades over a second.
 
 ## The course line
 
@@ -158,7 +168,6 @@ The objectives text is the text binding `map.objectives` (the active tasks, one 
 
 1. Stage 1: the format, the battle screen, `world.ring`, `world.labels`, `world.course` and `screens.map`. The chat panel and the
    selected ship's name plate are still classic.
-2. Stage 2: `--check-mod` checks of names and bindings, `extends` with edits by `id`, the target reticle as `world.target`, the map's
-   open animation.
+2. Stage 2: `extends` with edits by `id`, the target reticle as `world.target`, the map's open animation, a `contain` fit for pictures.
 3. Stage 3: the classic HUD written as a layout in `content/` (retail pictures as `image` widgets), and the Rust classic HUD removed,
    so there is one HUD and the retail one is its default file.

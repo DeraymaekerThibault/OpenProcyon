@@ -30,8 +30,8 @@ const MARK: f32 = 9.0; // destination star size
 
 /// How the course line and the waypoint marks look: retail by default, or a layout's `world.course` (`data/hud/layout.json`,
 /// docs/hud-layout.md "The course line"). Only the look: the point spacing, the fade, the stop rules and the click targets of the
-/// accept and cancel marks stay the original's.
-#[derive(Clone, Debug, PartialEq)]
+/// accept and cancel marks stay the original's. The view that reads the layout inserts it; without one the retail look is drawn.
+#[derive(Resource, Clone, Debug, PartialEq)]
 pub struct CourseLook {
     pub dash: String,
     /// A dash's size across and along the path.
@@ -61,12 +61,8 @@ impl Default for CourseLook {
     }
 }
 impl CourseLook {
-    /// `world.course` of the overlay's layout, keys left out keep the retail look.
-    pub fn load(root: &std::path::Path) -> Self {
-        let v = crate::data::try_json(&crate::panels::LayoutHud::path(root)).map(|l| l["world"]["course"].clone()).unwrap_or_default();
-        Self::from_json(&v)
-    }
-    fn from_json(v: &serde_json::Value) -> Self {
+    /// A layout's `world.course`: keys left out keep the retail look (`hud_layout::check` reports keys it does not know).
+    pub fn from_json(v: &serde_json::Value) -> Self {
         let mut look = Self::default();
         let num = |k: &str| v[k].as_f64().map(|x| x as f32);
         if let Some(d) = v["dash"].as_str() {
@@ -188,10 +184,10 @@ pub fn update(
     mark: Res<LastMoveMark>,
     time: Res<Time>,
     mut kept: Local<Kept>,
-    mut look: Local<Option<CourseLook>>,
+    (layout_look, retail): (Option<Res<CourseLook>>, Local<CourseLook>),
 ) {
     let CourseFrame { fleets, primary, ships, obstacles, mission, hover } = frame;
-    let look = look.get_or_insert_with(|| CourseLook::load(crate::assets_dir()));
+    let look = layout_look.as_deref().unwrap_or(&retail);
     let Ok(mesh) = course.single() else {
         let mesh = meshes.add(crate::fx::placeholder_mesh());
         let mat = mats.add(StandardMaterial {

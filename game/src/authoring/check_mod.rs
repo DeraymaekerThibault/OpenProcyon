@@ -229,6 +229,32 @@ impl Checker<'_> {
         self.scenery_lights();
         self.missions();
         self.skirmish_maps();
+        self.hud_layout(&files);
+    }
+
+    /// `data/hud/layout.json` (docs/hud-layout.md), when the mod brings one: keys nothing reads, and names the game does not know
+    /// (widget types, anchors, styles, bindings and where they may be used, actions, colours); with imported assets, also the
+    /// pictures and fonts it names that neither the overlay nor the engine's `content/` has.
+    fn hud_layout(&mut self, files: &[PathBuf]) {
+        let file = crate::hud_layout::PATH;
+        if !files.iter().any(|f| f.to_string_lossy().replace('\\', "/") == file) {
+            return;
+        }
+        // A file that does not parse is reported with the files the overlay skipped.
+        let Some(doc) = crate::data::try_json(&self.dir.join(file)) else { return };
+        let report = crate::hud_layout::check(&doc);
+        for p in report.problems {
+            let level = if p.error { Level::Error } else { Level::Warning };
+            self.out.push(Finding::in_file(level, file, p.at, p.message));
+        }
+        if self.have_base {
+            let content = crate::content_dir();
+            for (at, path) in report.files {
+                if !self.root.join(&path).is_file() && !content.join(&path).is_file() {
+                    self.error(file, at, format!("no file '{path}' in the imported assets, the mods or content/"));
+                }
+            }
+        }
     }
 
     /// `data/lights.json` as the battle reads it (merged over the base): every entry the game would leave out, by file and field.
@@ -918,6 +944,20 @@ mod tests {
             "nodes": [{"name": "Hull", "mesh": 0}, {"name": if damaged { "HullDamage_Two" } else { "Plank" }, "mesh": 0}, {"name": "Turret_1", "translation": [0.0, 1.0, 0.0]}, {"name": "Mount_B_aft", "translation": [0.0, 1.0, 1.0]}]
         });
         glb(json, &bin)
+    }
+
+    #[test]
+    fn a_hud_layout_is_checked_by_name_and_place() {
+        let mod_dir = scratch("layout");
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(&mod_dir, "data/hud/layout.json", json!({"screens": {"battle": [{"type": "button", "action": "pause", "show": "!pasued", "colour_": "#ffffff"}]}}));
+        let found = lines(&check_mod_with(&mod_dir, None, &[]));
+        let _ = std::fs::remove_dir_all(&mod_dir);
+        assert!(found.contains(&"data/hud/layout.json: Error screens.battle[0].show: no condition 'pasued' (did you mean 'paused'?)".to_string()), "{found:#?}");
+        assert!(
+            found.contains(&"data/hud/layout.json: Warning screens.battle[0].colour_: unknown key 'colour_' (did you mean 'colour'?); nothing reads it".to_string()),
+            "{found:#?}"
+        );
     }
 
     #[test]

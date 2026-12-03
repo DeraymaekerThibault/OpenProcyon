@@ -1,4 +1,4 @@
-//! `world.labels` (docs/hud-layout.md): a widget tree over every ship, standing on the point above its sails, in place of the classic
+//! Not retail: `world.labels` (docs/hud-layout.md): a widget tree over every ship, standing on the point above its sails, in place of the classic
 //! name ribbons. Which ships get one and when it shows follow the classic banner: `WorldMarks::banners` (alive, visible to the mission,
 //! seen by the player, HUD on), the `N` toggle, and 'On When Close' (within `BANNER_NEAR` of the camera). PROVISIONAL: the classic
 //! banner fades over a second; a layout label appears and disappears at once, when that fade would start.
@@ -44,7 +44,7 @@ pub(super) fn spawn(
         }
         return;
     }
-    let ctx = Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, snap: &snap, lib: &lib, class: 0, banks: vec![], map: None };
+    let ctx = Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, snap: &snap, lib: &lib, ship: None, map: None, solid: false };
     for ship in &ships {
         commands.entity(ship).insert(Labelled);
         let root = commands

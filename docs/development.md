@@ -259,6 +259,7 @@ shared core + model      ship, combat/, collision, rules/, campaign, docking, bo
 (the `openprocyon` lib)  menu.rs / panels.rs / options_menu.rs / pointer.rs (the one reader of the deprecated `Interaction`): UI state, Actions, marker components, input and their behaviour
         ▲
 classic/  (this binary)  retail-art views
+layout/   (this binary)  the data-drawn HUD a mod may ship (docs/hud-layout.md); the format is shared code (hud_layout.rs)
 ```
 
 - Shared code is the `openprocyon` library (`lib.rs`); the classic view lives in the binary (`main.rs`), which passes its view plugin to
@@ -306,6 +307,7 @@ Keep the existing module boundaries. New files should own a real feature, not ju
 | `options_menu.rs` | Right-click menu: opening, items, hit rects, actions and sounds (`OptionsMenuArt` for the views), which context cursor to show (`HoverCursor`: dock / can't / attack) | Adding menu items (Hold and Cloak are implemented; Board and Grapple live in `boarding.rs`) |
 | `briefing.rs` | Opening NIS, subtitles and skip behaviour (widgets: `BriefingUi`, `Subtitle`, `Portrait`) | Changing intro timing, camera handoff or skip placement |
 | `panels.rs` | HUD contract: widget markers, HUD input, gauge values, radar contacts, status icon, talking-head state, pause and speed buttons; `hud_scale` (window height over `REF_H`), `UiFocus` (the named "UI is blocking this input" predicates, one per call site's set) and `PauseClaim` (one owner's remembered pause) | Adding panel controls: marker + behaviour here, drawing in each view |
+| `hud_layout.rs` | The `data/hud/layout.json` format (docs/hud-layout.md): its JSON types, the binding names resolved into typed values, and `check` (also run by `--check-mod`). `layout/` in the binary draws it | Adding a binding, widget key or check; drawing goes in `layout/` |
 | `starmap.rs` | Star map opened by the radar disk (`docs/re/starmap.md`): open/close, sounds and what it shows (`StarmapContents`) | Which icons/labels the map shows; world extent comes from map JSON `world_half` |
 | `sprites.rs` | Retail sprite/font access for any view: `HudData` and faction skin choice, `Sprite`/`View` (a trimmed per-sprite PNG and where it sits in its untrimmed box), offsets, 9-slices and their HD scales, `Fonts` | Changing shared art metrics; keep menus (`MENU_SKIN`) separate from battle skin selection |
 | `setup.rs` | First run without imported assets: its own small app with the "Import your game" screen state, install discovery (Steam libraries, installed-program entries, Program Files or a Wine prefix) and folder checks, the importer child process and its `[n/total]` progress, then a relaunch of the game | Changing how a player gets from a download to the menu |
