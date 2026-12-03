@@ -151,9 +151,15 @@ fn attach(mut commands: Commands, lib: Res<Library>, new: Query<(Entity, &Ship),
     }
 }
 
-fn advance(time: Res<Time>, mut splashes: MessageReader<Splashed>, mut ships: Query<(Entity, &mut Cloak, &Ship, &mut Transform, &Health)>) {
+fn advance(
+    time: Res<Time>,
+    mut splashes: MessageReader<Splashed>,
+    mut ships: Query<(Entity, &mut Cloak, &Ship, &mut Transform, &Health)>,
+    mut slots: Query<&mut crate::ship::TargetSlot>,
+) {
     let dt = time.delta_secs();
     let splashed: Vec<Entity> = splashes.read().map(|s| s.0).collect();
+    let mut gone = Vec::new();
     for (e, mut c, ship, mut tf, health) in &mut ships {
         c.idle += dt;
         c.elapsed += dt;
@@ -161,7 +167,10 @@ fn advance(time: Res<Time>, mut splashes: MessageReader<Splashed>, mut ships: Qu
             c.stop();
         }
         match c.state {
-            State::Cloaking if c.elapsed >= FADE => (c.state, c.elapsed) = (State::Full, 0.0),
+            State::Cloaking if c.elapsed >= FADE => {
+                (c.state, c.elapsed) = (State::Full, 0.0);
+                gone.push(e);
+            }
             State::Decloaking if c.elapsed >= c.length => (c.state, c.elapsed, c.idle) = (State::Off, 0.0, 0.0),
             _ => {}
         }
@@ -173,6 +182,20 @@ fn advance(time: Res<Time>, mut splashes: MessageReader<Splashed>, mut ships: Qu
         if c.state != State::Off && !c.knows.contains(&ship.side) {
             c.knows.push(ship.side);
         }
+    }
+    if !gone.is_empty() {
+        for mut slot in &mut slots {
+            drop_cloaked(&mut slot, &gone);
+        }
+    }
+}
+
+/// The moment a ship is fully cloaked, every ship holding it as target drops it, an ordered target included and whether or not its
+/// team knows the ship is there; the guns follow the slot, so theirs go too. A captain picks it again only once its team knows it
+/// (the scan skips it otherwise), and a computer sub that nobody targets stays down (`ai`).
+fn drop_cloaked(slot: &mut crate::ship::TargetSlot, gone: &[Entity]) {
+    if slot.target().is_some_and(|t| gone.contains(&t)) {
+        slot.0 = None;
     }
 }
 
@@ -423,6 +446,17 @@ fn fade(
 mod tests {
     use super::*;
     use crate::alliance::empty as e;
+
+    #[test]
+    fn a_ship_going_fully_cloaked_is_dropped_by_everyone_holding_it() {
+        let (sub, other) = (Entity::from_bits(7), Entity::from_bits(8));
+        let mut ordered = crate::ship::TargetSlot::order(Some(sub), None);
+        let mut elsewhere = crate::ship::TargetSlot::order(Some(other), None);
+        drop_cloaked(&mut ordered, &[sub]);
+        drop_cloaked(&mut elsewhere, &[sub]);
+        assert_eq!(ordered.target(), None, "an ordered target is dropped too");
+        assert_eq!(elsewhere.target(), Some(other));
+    }
 
     #[test]
     fn a_cloak_takes_five_seconds_each_way_and_waits_out_the_idle_gate() {
