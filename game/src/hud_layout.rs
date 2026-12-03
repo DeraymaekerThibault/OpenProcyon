@@ -134,6 +134,10 @@ pub struct Screens {
     pub battle: Vec<Widget>,
     /// Drawn while the star map is open.
     pub map: Vec<Widget>,
+    /// The Chat History panel, drawn while the log is open; its `chat` widget holds the lines.
+    pub chat: Option<Widget>,
+    /// The selected ship's name plate, drawn while a ship other than the command ship is selected.
+    pub plate: Option<Widget>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -368,6 +372,15 @@ pub struct Widget {
     /// Pictures per kind: `player`, `ally`, `enemy`, `whale`, `objective`.
     pub icons: HashMap<String, ChartIcon>,
     pub labels: Option<ChartText>,
+    // image
+    /// How a picture fills its box: `stretch` (default), `contain`, `cover`.
+    pub fit: Option<String>,
+    // star map
+    /// `[from, to]`: the widget fades in over this part (0..1) of the star map's open animation.
+    pub reveal: Option<[f32; 2]>,
+    // chat
+    /// A `chat` widget's scroll thumb: a widget that runs down its right edge.
+    pub thumb: Option<Box<Widget>>,
 }
 
 const WIDGET_KEYS: &[&str] = &[
@@ -406,8 +419,12 @@ const WIDGET_KEYS: &[&str] = &[
     "lines",
     "icons",
     "labels",
+    "fit",
+    "reveal",
+    "thumb",
 ];
-pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart"];
+pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat"];
+pub const FITS: &[&str] = &["stretch", "contain", "cover"];
 pub const ANCHORS: &[&str] = &["top-left", "top", "top-right", "left", "centre", "center", "right", "bottom-left", "bottom", "bottom-right"];
 const CHART_KINDS: &[&str] = &["player", "ally", "enemy", "whale", "objective"];
 
@@ -435,6 +452,8 @@ impl Layout {
             target: self.world.target.is_some(),
             cursors: !self.pointer.cursors.is_empty(),
             menu: self.pointer.menu.is_some(),
+            chat: self.screens.chat.is_some(),
+            plate: self.screens.plate.is_some(),
         }
     }
 }
@@ -504,6 +523,8 @@ pub enum Flag {
     Radar,
     CeaseFire,
     MapHasObjectives,
+    /// A ship other than the command ship is selected (its name plate shows).
+    SelectedOther,
     GunReady,
     GunRecharging,
     GunDestroyed,
@@ -550,6 +571,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("radar", Flag::Radar, ANY),
     ("cease_fire", Flag::CeaseFire, ANY),
     ("map.has_objectives", Flag::MapHasObjectives, ANY),
+    ("selected.other", Flag::SelectedOther, ANY),
     ("item.ready", Flag::GunReady, &[S::Gun]),
     ("item.recharging", Flag::GunRecharging, &[S::Gun]),
     ("item.destroyed", Flag::GunDestroyed, &[S::Gun]),
@@ -612,6 +634,8 @@ pub enum Text {
     SpeedLabel,
     HeadName,
     MapObjectives,
+    /// The selected ship's name (the name plate's text).
+    SelectedName,
     /// A fleet row's, an engine order's or a labelled ship's name.
     ItemName,
     /// An engine order's or a formation's key (`full`, `line_abreast`).
@@ -623,6 +647,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("speed.label", Text::SpeedLabel, ANY),
     ("head.name", Text::HeadName, ANY),
     ("map.objectives", Text::MapObjectives, ANY),
+    ("selected.name", Text::SelectedName, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
 ];
@@ -896,6 +921,9 @@ impl Report {
     fn error(&mut self, at: &JsonPath, message: impl Into<String>) {
         self.problems.push(Problem { at: at.clone(), error: true, message: message.into() });
     }
+    fn warn(&mut self, at: &JsonPath, message: impl Into<String>) {
+        self.problems.push(Problem { at: at.clone(), error: false, message: message.into() });
+    }
     fn keys(&mut self, at: &JsonPath, v: &Json, known: &[&str]) {
         for k in v.as_object().into_iter().flat_map(|o| o.keys()) {
             if !known.contains(&k.as_str()) {
@@ -928,7 +956,7 @@ pub fn check(doc: &Json) -> Report {
         }
     };
     r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world", "pointer"]);
-    r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map"]);
+    r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map", "chat", "plate"]);
     r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course", "target"]);
     r.keys(&root.clone().key("pointer"), &doc["pointer"], &["cursors", "menu"]);
     let pointer = root.clone().key("pointer");
@@ -946,10 +974,10 @@ pub fn check(doc: &Json) -> Report {
         let m = &doc["pointer"]["menu"];
         r.keys(&at, m, &["slot", "ring", "start", "backdrop", "slots"]);
         for (i, w) in m["backdrop"].as_array().into_iter().flatten().enumerate() {
-            widget(&mut r, &layout, &at.clone().key("backdrop").index(i), w, Scope::None, false);
+            widget(&mut r, &layout, &at.clone().key("backdrop").index(i), w, Scope::None, Place::Hud);
         }
         for (i, w) in m["slots"].as_array().into_iter().flatten().enumerate() {
-            widget(&mut r, &layout, &at.clone().key("slots").index(i), w, Scope::Slot, false);
+            widget(&mut r, &layout, &at.clone().key("slots").index(i), w, Scope::Slot, Place::Hud);
         }
     }
     for (name, path) in &layout.fonts {
@@ -961,22 +989,32 @@ pub fn check(doc: &Json) -> Report {
         // A named style may be used under a label, where `{item.colour}` is known.
         style_colours(&mut r, &at, s, Scope::Ship);
     }
-    for (screen, scope) in [("battle", Scope::None), ("map", Scope::None)] {
+    for (screen, place) in [("battle", Place::Hud), ("map", Place::Map)] {
         let at = root.clone().key("screens").key(screen);
         for (i, w) in doc["screens"][screen].as_array().into_iter().flatten().enumerate() {
-            widget(&mut r, &layout, &at.clone().index(i), w, scope, screen == "map");
+            widget(&mut r, &layout, &at.clone().index(i), w, Scope::None, place);
+        }
+    }
+    for (screen, place) in [("chat", Place::Chat), ("plate", Place::Hud)] {
+        let (at, v) = (root.clone().key("screens").key(screen), &doc["screens"][screen]);
+        if v.is_null() {
+            continue;
+        }
+        widget(&mut r, &layout, &at, v, Scope::None, place);
+        if place == Place::Chat && count_type(v, "chat") != 1 {
+            r.warn(&at, "the chat panel needs exactly one `chat` widget to show the lines");
         }
     }
     let world = root.clone().key("world");
     for (i, w) in doc["world"]["labels"].as_array().into_iter().flatten().enumerate() {
-        widget(&mut r, &layout, &world.clone().key("labels").index(i), w, Scope::Ship, false);
+        widget(&mut r, &layout, &world.clone().key("labels").index(i), w, Scope::Ship, Place::Hud);
     }
     if layout.world.target.is_some() {
         let at = world.clone().key("target");
         let t = &doc["world"]["target"];
         r.keys(&at, t, &["min", "scale", "widgets"]);
         for (i, w) in t["widgets"].as_array().into_iter().flatten().enumerate() {
-            widget(&mut r, &layout, &at.clone().key("widgets").index(i), w, Scope::Ship, false);
+            widget(&mut r, &layout, &at.clone().key("widgets").index(i), w, Scope::Ship, Place::Hud);
         }
     }
     if let Some(ring) = &layout.world.ring {
@@ -1051,7 +1089,22 @@ fn style_ref(r: &mut Report, layout: &Layout, at: &JsonPath, s: &Option<StyleRef
     }
 }
 
-fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope, on_map: bool) {
+/// Where a widget is drawn, for the widgets and keys only one screen has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    Hud,
+    /// `screens.map`: `chart` and `reveal`.
+    Map,
+    /// `screens.chat`: the `chat` widget.
+    Chat,
+}
+
+/// How many widgets of `kind` a widget's tree has.
+fn count_type(v: &Json, kind: &str) -> usize {
+    usize::from(v["type"].as_str() == Some(kind)) + v["children"].as_array().into_iter().flatten().map(|c| count_type(c, kind)).sum::<usize>()
+}
+
+fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope, place: Place) {
     r.keys(at, v, WIDGET_KEYS.iter().chain(STYLE_KEYS).copied().collect::<Vec<_>>().as_slice());
     let w: Widget = match serde_json::from_value(v.clone()) {
         Ok(w) => w,
@@ -1062,8 +1115,32 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
         let hint = did_you_mean(nearest(&w.kind, WIDGET_TYPES.iter().copied()));
         r.error(&key("type"), format!("no widget type '{}'{hint}", w.kind));
     }
-    if w.kind == "chart" && !on_map {
+    if w.kind == "chart" && place != Place::Map {
         r.error(&key("type"), "a chart is drawn only on the map screen (screens.map)");
+    }
+    if w.kind == "chat" && place != Place::Chat {
+        r.error(&key("type"), "the chat lines are drawn only in the chat panel (screens.chat)");
+    }
+    if let Some([from, to]) = w.reveal {
+        if place != Place::Map {
+            r.error(&key("reveal"), "reveal is the star map's open animation (screens.map only)");
+        } else if !(0.0 <= from && from <= to && to <= 1.0) {
+            r.error(&key("reveal"), format!("reveal [{from}, {to}]: two shares of the open animation, 0 <= from <= to <= 1"));
+        }
+    }
+    if let Some(f) = &w.fit {
+        if !FITS.contains(&f.as_str()) {
+            r.error(&key("fit"), format!("fit '{f}' (stretch, contain or cover)"));
+        } else if w.kind != "image" {
+            r.warn(&key("fit"), "only an image reads fit");
+        }
+    }
+    if w.thumb.is_some() {
+        if w.kind == "chat" {
+            widget(r, layout, &key("thumb"), &v["thumb"], scope, place);
+        } else {
+            r.warn(&key("thumb"), "only a chat widget reads thumb");
+        }
     }
     if let Some(a) = &w.anchor
         && !ANCHORS.contains(&a.as_str())
@@ -1153,7 +1230,7 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
         }
     }
     for (i, c) in v["children"].as_array().into_iter().flatten().enumerate() {
-        widget(r, layout, &key("children").index(i), c, child_scope, on_map);
+        widget(r, layout, &key("children").index(i), c, child_scope, place);
     }
 }
 
@@ -1272,6 +1349,43 @@ mod tests {
             assert!(found.iter().any(|f| f == e), "missing {e:?} in {found:#?}");
         }
         assert_eq!(found.len(), expected.len(), "{found:#?}");
+    }
+
+    #[test]
+    fn stage_two_keys_are_checked_where_they_belong() {
+        let found = messages(serde_json::json!({
+            "screens": {
+                "battle": [{"type": "image", "src": "a.png", "fit": "contain", "reveal": [0, 1]},
+                           {"type": "chat"},
+                           {"type": "panel", "fit": "cover", "thumb": {"type": "panel"}},
+                           {"type": "image", "src": "b.png", "fit": "zoom"},
+                           {"type": "text", "text": "{selected.nam}", "show": "selected.other"}],
+                "map": [{"type": "panel", "reveal": [0.8, 0.2]}, {"type": "panel", "reveal": [0, 0.5]}],
+                "chat": {"type": "panel", "show": "chat_open", "children": [
+                    {"type": "chat", "font_size": 14, "thumb": {"type": "panel", "size": [6, 20], "fil": "#ffffff"}}]},
+                "plate": {"type": "text", "text": "{selected.name}", "reveal": [0, 1]}
+            }
+        }));
+        let expected = [
+            "screens.battle[0].reveal: reveal is the star map's open animation (screens.map only)",
+            "screens.battle[1].type: the chat lines are drawn only in the chat panel (screens.chat)",
+            "screens.battle[2].fit: only an image reads fit",
+            "screens.battle[2].thumb: only a chat widget reads thumb",
+            "screens.battle[3].fit: fit 'zoom' (stretch, contain or cover)",
+            "screens.battle[4].text: no text 'selected.nam' (did you mean 'selected.name'?)",
+            "screens.map[0].reveal: reveal [0.8, 0.2]: two shares of the open animation, 0 <= from <= to <= 1",
+            "screens.chat.children[0].thumb.fil: unknown key 'fil'; nothing reads it",
+            "screens.plate.reveal: reveal is the star map's open animation (screens.map only)",
+        ];
+        for e in expected {
+            assert!(found.iter().any(|f| f == e), "missing {e:?} in {found:#?}");
+        }
+        assert_eq!(found.len(), expected.len(), "{found:#?}");
+        let no_lines = messages(serde_json::json!({"screens": {"chat": {"type": "panel"}}}));
+        assert_eq!(no_lines, ["screens.chat: the chat panel needs exactly one `chat` widget to show the lines"]);
+        let l: Layout = serde_json::from_value(serde_json::json!({"screens": {"chat": {"type": "panel"}, "plate": {"type": "panel"}}})).unwrap();
+        let parts = l.parts();
+        assert!(parts.chat && parts.plate && !parts.battle, "chat and plate are parts of their own");
     }
 
     #[test]

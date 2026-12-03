@@ -3,6 +3,7 @@
 //! code (`hud_layout.rs`); every binding is resolved once, when a widget is built, so nothing here looks a name up per frame.
 //! Views only draw: every button is tagged with the shared marker of its action (`PauseButton`, `FleetButton`, `GunButton`,
 //! `EngineTab`, ...), so clicks go through the same shared systems as the classic HUD, and every value is read from shared state.
+mod chat;
 mod labels;
 mod map;
 mod pointer;
@@ -48,6 +49,8 @@ pub fn plugin(app: &mut App) {
                 target::spawn.run_if(draws(|p| p.target)),
                 pointer::menu.run_if(draws(|p| p.menu)),
                 map::open.run_if(draws(|p| p.map)),
+                chat::build.run_if(draws(|p| p.chat || p.plate)),
+                chat::lines.run_if(draws(|p| p.chat)),
                 apply,
                 gauges,
                 texts,
@@ -57,6 +60,8 @@ pub fn plugin(app: &mut App) {
                 .chain()
                 .after(HudSet),
             (labels::place.run_if(draws(|p| p.labels)), target::place.run_if(draws(|p| p.target)), map::chart.run_if(draws(|p| p.map))).after(crate::camera).after(apply),
+            map::reveal.after(map::chart).after(images).run_if(draws(|p| p.map)),
+            fit.after(images),
             ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(draws(|p| p.ring)),
         )
             .run_if(in_state(crate::menu::Screen::Battle)),
@@ -140,6 +145,9 @@ struct Snap {
     target: Option<Entity>,
     /// The open options menu.
     menu: Option<MenuSnap>,
+    /// The selected ship's name, and whether its name plate shows (a ship other than the command ship is selected).
+    selected_name: String,
+    selected_other: bool,
 }
 
 #[derive(Clone, Default)]
@@ -287,6 +295,9 @@ fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
     s.fleet.clone_from(&src.fleet.rows);
     s.formation = src.fleet.active;
     s.cease_fire = src.fleet.cease_fire;
+    s.selected_name.clone_from(&src.fleet.name);
+    // When the classic name plate shows (`name_plate` in classic/panels.rs).
+    s.selected_other = src.fleet.shown && !src.fleet.direct && !src.fleet.name.is_empty();
     s.target = src.marks.reticle;
     s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1)).collect(), hover: src.menu_state.hover() });
     // Only a layout with ship labels or a target mark reads every ship.
@@ -353,6 +364,7 @@ impl Snap {
             Flag::Radar => self.radar,
             Flag::CeaseFire => self.cease_fire,
             Flag::MapHasObjectives => self.map_objectives.as_ref().is_some_and(|t| !t.is_empty()),
+            Flag::SelectedOther => self.selected_other,
             Flag::GunReady => gun(&|g| g.state == Some(BankState::Ready)),
             Flag::GunRecharging => gun(&|g| g.state == Some(BankState::Recharging)),
             Flag::GunDestroyed => gun(&|g| g.state == Some(BankState::Destroyed)),
@@ -407,6 +419,7 @@ impl Snap {
             (hl::Text::SpeedLabel, _) => self.speed_label.clone(),
             (hl::Text::HeadName, _) => self.portrait.as_deref().map(speaker_name).unwrap_or_default(),
             (hl::Text::MapObjectives, _) => self.map_objectives.clone().unwrap_or_default(),
+            (hl::Text::SelectedName, _) => self.selected_name.clone(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -651,10 +664,12 @@ fn anchor_sides(a: &str) -> (Side, Side) {
     }
 }
 
+/// Builds a widget and its children under `parent`; its node (none for a `repeat`, whose cells are the parent's children).
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Option<Item>, in_flow: bool) {
+fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Option<Item>, in_flow: bool) -> Option<Entity> {
     if w.kind == "repeat" {
-        return spawn_repeat(commands, c, parent, w, in_flow);
+        spawn_repeat(commands, c, parent, w, in_flow);
+        return None;
     }
     let u = c.u;
     let sc = scope(item);
@@ -662,8 +677,8 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let base = c.layout.base_style(w);
     let gauge = w.kind == "gauge";
     shape_node(&mut node, &base, u);
-    if w.kind == "chart" {
-        // Icons near the edge stay inside the chart.
+    if w.kind == "chart" || (w.kind == "image" && w.fit.as_deref() == Some("cover")) {
+        // Icons near the edge stay inside the chart; a covering picture is cut to its box.
         node.overflow = Overflow::clip();
     }
     if w.kind == "text" {
@@ -704,6 +719,9 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     if let Some(id) = &w.id {
         e.insert(Name::new(id.clone()));
     }
+    if let (Some([from, to]), Some(_)) = (w.reveal, &c.map) {
+        e.insert(map::Reveal { from, to });
+    }
     if let Some(action) = w.action.as_deref().and_then(|a| Action::parse(a, sc).ok()) {
         e.insert((Interaction::None, FocusPolicy::Block, Solid));
         tag_action(&mut e, action, item, c.banks());
@@ -717,12 +735,14 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         "image" => spawn_image(commands, c, id, w, &base, item),
         "gauge" => spawn_gauge(commands, c, id, w, &base, item),
         "chart" => map::spawn_chart(commands, c, id, w),
+        "chat" => chat::spawn_lines(commands, c, id, w),
         _ => {}
     }
     let flow = matches!(w.kind.as_str(), "row" | "column");
     for child in &w.children {
         spawn(commands, c, id, child, item, flow);
     }
+    Some(id)
 }
 
 fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in_flow: bool) {
@@ -880,6 +900,12 @@ fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, bas
     let tint = base.tint.as_deref().map_or(Color::WHITE, |t| c.snap.colour(t, item));
     let bound_tint = base.tint.as_deref().is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)).then_some(BoundTint { item });
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    // `contain` and `cover` keep the picture's shape: `fit` sizes it once its size is known.
+    let fit = match w.fit.as_deref() {
+        Some("contain") => Some(Fit::Contain),
+        Some("cover") => Some(Fit::Cover),
+        _ => None,
+    };
     let mut e = match Source::parse(w.src.as_deref().unwrap_or(""), sc).0 {
         // A picture binding follows the game; a path is filled once per item (`formation_{item.key}.png`).
         Source::Bound(picture) => {
@@ -893,6 +919,40 @@ fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, bas
     };
     if let Some(t) = bound_tint {
         e.insert(t);
+    }
+    if let Some(f) = fit {
+        e.insert(f);
+    }
+}
+
+/// A picture that keeps its shape in its widget's box: whole and centred (`contain`), or filling it, centred and cut (`cover`).
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+enum Fit {
+    Contain,
+    Cover,
+}
+
+/// Where a picture of `image` px stands in a box of `outer` px: its top-left and size.
+fn fitted(fit: Fit, image: Vec2, outer: Vec2) -> (Vec2, Vec2) {
+    if image.x <= 0.0 || image.y <= 0.0 {
+        return (Vec2::ZERO, outer);
+    }
+    let (kx, ky) = (outer.x / image.x, outer.y / image.y);
+    let k = if fit == Fit::Contain { kx.min(ky) } else { kx.max(ky) };
+    let size = image * k;
+    ((outer - size) / 2.0, size)
+}
+
+/// Sizes `contain` and `cover` pictures in their boxes (again when the picture or the box changes).
+fn fit(images: Res<Assets<Image>>, boxes: Query<&ComputedNode>, mut q: Query<(&Fit, &ImageNode, &mut Node, &ChildOf)>) {
+    for (f, img, mut node, parent) in &mut q {
+        let Ok(outer) = boxes.get(parent.parent()) else { continue };
+        let Some(size) = img.rect.map(|r| r.size()).or_else(|| images.get(&img.image).map(|i| i.size_f32())) else { continue };
+        let (at, size) = fitted(*f, size, outer.size() * outer.inverse_scale_factor());
+        let want = [Val::Px(at.x), Val::Px(at.y), Val::Px(size.x), Val::Px(size.y)];
+        if [node.left, node.top, node.width, node.height] != want {
+            [node.left, node.top, node.width, node.height] = want;
+        }
     }
 }
 
@@ -1197,6 +1257,22 @@ mod tests {
         let (t, _) = Template::parse("{speed.label} on the {ship.name}", Scope::None);
         assert_eq!(s.fill(&t, None), "2x on the RLS Centurion", "speed.label inside a longer text");
         assert_eq!(s.text(hl::Text::ItemKey, Some(Item::Formation(Formation::LineAbreast))), "line_abreast");
+    }
+
+    #[test]
+    fn contain_shows_the_whole_picture_and_cover_fills_the_box() {
+        let (image, outer) = (Vec2::new(200.0, 100.0), Vec2::new(100.0, 100.0));
+        assert_eq!(fitted(Fit::Contain, image, outer), (Vec2::new(0.0, 25.0), Vec2::new(100.0, 50.0)), "letterboxed, centred");
+        assert_eq!(fitted(Fit::Cover, image, outer), (Vec2::new(-50.0, 0.0), Vec2::new(200.0, 100.0)), "cut at the sides, centred");
+        assert_eq!(fitted(Fit::Cover, Vec2::ZERO, outer), (Vec2::ZERO, outer), "a picture not loaded yet fills the box");
+    }
+
+    #[test]
+    fn the_selected_ship_binds_its_name_and_plate() {
+        let s = Snap { selected_name: "Kestrel".into(), selected_other: true, ..default() };
+        let (t, _) = Template::parse("{selected.name}", Scope::None);
+        assert_eq!(s.fill(&t, None), "Kestrel");
+        assert!(s.cond(&Cond::parse("selected.other", Scope::None).unwrap(), None));
     }
 
     #[test]

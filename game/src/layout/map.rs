@@ -1,11 +1,12 @@
 //! Not retail: `screens.map` (docs/hud-layout.md): while the star map is open, the layout's map widgets are drawn instead of the classic map art.
 //! Opening and closing (the `map` action, M, Esc, a click), the sounds, and what the map may show (`starmap::StarmapContents`) stay
 //! in `starmap.rs`. The `chart` widget draws the playable square: the mission's backdrop, an optional grid, a picture per kind of
-//! object at its place (turned with it when the layout asks), and the place names the mission shows.
+//! object at its place (turned with it when the layout asks), and the place names the mission shows. A widget with `reveal` fades in,
+//! children and all, over its share of the map's open animation, whose length is the original's (`starmap::OPEN_SECS`).
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
+use bevy::ui::{BackgroundGradient, BorderGradient, BoxShadow, FocusPolicy, Gradient, ShadowStyle};
 
 use super::{Ctx, Loaded, Snap, UNIT_H};
 use crate::Library;
@@ -216,6 +217,152 @@ pub(super) fn chart(
     }
 }
 
+/// `reveal`: the widget and its children fade in over `[from, to]` of the open animation.
+#[derive(Component)]
+pub(super) struct Reveal {
+    pub from: f32,
+    pub to: f32,
+}
+
+/// Every colour a node draws with.
+#[derive(Clone, PartialEq, Default)]
+struct Paints {
+    background: Option<BackgroundColor>,
+    border: Option<BorderColor>,
+    image: Option<Color>,
+    text: Option<Color>,
+    shadow: Option<BoxShadow>,
+    background_gradient: Option<BackgroundGradient>,
+    border_gradient: Option<BorderGradient>,
+}
+
+fn faded(c: Color, k: f32) -> Color {
+    c.with_alpha(c.alpha() * k)
+}
+
+fn faded_gradients(gs: &[Gradient], k: f32) -> Vec<Gradient> {
+    gs.iter()
+        .cloned()
+        .map(|mut g| {
+            match &mut g {
+                Gradient::Linear(l) => l.stops.iter_mut().for_each(|s| s.color = faded(s.color, k)),
+                Gradient::Radial(r) => r.stops.iter_mut().for_each(|s| s.color = faded(s.color, k)),
+                Gradient::Conic(c) => c.stops.iter_mut().for_each(|s| s.color = faded(s.color, k)),
+            }
+            g
+        })
+        .collect()
+}
+
+impl Paints {
+    /// The same paints at `k` of their alpha.
+    fn faded(&self, k: f32) -> Paints {
+        Paints {
+            background: self.background.map(|b| BackgroundColor(faded(b.0, k))),
+            border: self.border.map(|b| BorderColor { top: faded(b.top, k), right: faded(b.right, k), bottom: faded(b.bottom, k), left: faded(b.left, k) }),
+            image: self.image.map(|c| faded(c, k)),
+            text: self.text.map(|c| faded(c, k)),
+            shadow: self.shadow.as_ref().map(|s| BoxShadow(s.0.iter().map(|x| ShadowStyle { color: faded(x.color, k), ..*x }).collect())),
+            background_gradient: self.background_gradient.as_ref().map(|g| BackgroundGradient(faded_gradients(&g.0, k))),
+            border_gradient: self.border_gradient.as_ref().map(|g| BorderGradient(faded_gradients(&g.0, k))),
+        }
+    }
+}
+
+/// A node being faded in: the paints the view gave it, and the faded ones last written (a node the view paints again meanwhile, on
+/// hover say, has new paints to fade).
+#[derive(Component)]
+pub(super) struct Fading {
+    base: Paints,
+    written: Paints,
+}
+
+type PaintQuery<'a> = (
+    Option<&'a mut BackgroundColor>,
+    Option<&'a mut BorderColor>,
+    Option<&'a mut ImageNode>,
+    Option<&'a mut TextColor>,
+    Option<&'a mut BoxShadow>,
+    Option<&'a mut BackgroundGradient>,
+    Option<&'a mut BorderGradient>,
+    Option<&'a mut Fading>,
+);
+
+/// The open animation: each node under the map at the product of its own and its parents' `reveal` alphas, until the map is open.
+pub(super) fn reveal(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    maps: Query<(Entity, &Starmap)>,
+    reveals: Query<&Reveal>,
+    children: Query<&Children>,
+    mut paints: Query<PaintQuery>,
+    mut finished: Local<Option<Entity>>,
+) {
+    let Ok((root, map)) = maps.single() else { return };
+    if *finished == Some(root) {
+        return;
+    }
+    let t = map.opening(time.elapsed_secs());
+    let mut stack = vec![(root, 1.0_f32)];
+    while let Some((e, mut k)) = stack.pop() {
+        if let Ok(r) = reveals.get(e) {
+            k *= crate::starmap::reveal(t, r.from, r.to);
+        }
+        if let Ok((bg, border, img, text, shadow, bgg, bdg, fading)) = paints.get_mut(e) {
+            let now = Paints {
+                background: bg.as_deref().copied(),
+                border: border.as_deref().copied(),
+                image: img.as_ref().map(|i| i.color),
+                text: text.as_ref().map(|t| t.0),
+                shadow: shadow.as_deref().cloned(),
+                background_gradient: bgg.as_deref().cloned(),
+                border_gradient: bdg.as_deref().cloned(),
+            };
+            let base = match &fading {
+                Some(f) if f.written == now => f.base.clone(),
+                _ => now.clone(),
+            };
+            if k < 1.0 || fading.is_some() {
+                let out = base.faded(k);
+                if let (Some(mut c), Some(v)) = (bg, out.background) {
+                    *c = v;
+                }
+                if let (Some(mut c), Some(v)) = (border, out.border) {
+                    *c = v;
+                }
+                if let (Some(mut c), Some(v)) = (img, out.image) {
+                    c.color = v;
+                }
+                if let (Some(mut c), Some(v)) = (text, out.text) {
+                    c.0 = v;
+                }
+                if let (Some(mut c), Some(v)) = (shadow, out.shadow.clone()) {
+                    *c = v;
+                }
+                if let (Some(mut c), Some(v)) = (bgg, out.background_gradient.clone()) {
+                    *c = v;
+                }
+                if let (Some(mut c), Some(v)) = (bdg, out.border_gradient.clone()) {
+                    *c = v;
+                }
+                match (fading, k < 1.0) {
+                    (Some(mut f), true) => *f = Fading { base, written: out },
+                    (None, true) => {
+                        commands.entity(e).insert(Fading { base, written: out });
+                    }
+                    (_, false) => {
+                        commands.entity(e).remove::<Fading>();
+                    }
+                }
+            }
+        }
+        stack.extend(children.get(e).into_iter().flat_map(|c| c.iter()).map(|c| (c, k)));
+    }
+    if t >= 1.0 {
+        *finished = Some(root);
+    }
+}
+
 /// An icon's node: its box in the chart, in px.
 fn icon_node(r: Rect) -> Node {
     Node {
@@ -231,6 +378,27 @@ fn icon_node(r: Rect) -> Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reveal_fades_its_widget_and_children_in_over_its_share_of_the_open() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_systems(Update, reveal);
+        let now = app.world().resource::<Time<Real>>().elapsed_secs();
+        let map = app.world_mut().spawn(Starmap { opened: now + 100.0, half: 1.0, backdrop: None }).id();
+        let panel = app.world_mut().spawn((Reveal { from: 0.0, to: 1.0 }, BackgroundColor(Color::srgba(1.0, 0.0, 0.0, 0.8)), ChildOf(map))).id();
+        let text = app.world_mut().spawn((TextColor(Color::WHITE), ChildOf(panel))).id();
+        let plain = app.world_mut().spawn((BackgroundColor(Color::BLACK), ChildOf(map))).id();
+        app.update();
+        let alpha = |app: &App, e| app.world().get::<BackgroundColor>(e).map(|b| b.0.alpha());
+        assert_eq!(alpha(&app, panel), Some(0.0), "not open yet: hidden");
+        assert_eq!(app.world().get::<TextColor>(text).unwrap().0.alpha(), 0.0, "children fade with their widget");
+        assert_eq!(alpha(&app, plain), Some(1.0), "a widget without reveal shows at once");
+        app.world_mut().get_mut::<Starmap>(map).unwrap().opened = now - 10.0;
+        app.update();
+        assert_eq!(alpha(&app, panel), Some(0.8), "open: the panel's own alpha is back");
+        assert_eq!(app.world().get::<TextColor>(text).unwrap().0.alpha(), 1.0);
+        assert!(app.world().get::<Fading>(panel).is_none());
+    }
 
     #[test]
     fn the_world_lands_on_the_chart_with_north_up() {

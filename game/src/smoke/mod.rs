@@ -57,7 +57,7 @@ scripts! {
     Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
-    Fire => "fire", FxTest => "fxtest", HuntM3 => "hunt-m3", Impacts => "impacts",
+    Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
     Ingame => "ingame", IngameLoad => "ingame-load", IngameDoLoad => "ingame-do-load", IngameQuit => "ingame-quit",
     IngameSave => "ingame-save", IngameOptions => "ingame-options", IngameControls => "ingame-controls",
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
@@ -81,7 +81,8 @@ pub fn plugin(app: &mut App) {
     trace::plugin(app);
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
-        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs));
+        .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
+        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs, hud_parts));
 }
 
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
@@ -124,6 +125,35 @@ fn console(
         assert!(cheats.used && cheats.god, "the console's god command was not run");
         assert!(player.iter().all(|m| m.invuln >= 1.0), "god did not reach the player's ship");
         info!("console smoke: {} lines of output", console.log.len());
+    }
+}
+
+/// `--script hud-parts --allies Ship_Navy_Cutter`: from frame 20 the second ship of the fleet is selected (its name plate shows) and
+/// the Chat History is open with a dozen lines, for a screenshot of the plate and the chat panel (classic or a layout's).
+fn hud_parts(cfg: Res<Config>, mut fleets: ResMut<crate::ship::Fleets>, mut log: ResMut<crate::panels::ChatLog>, mut done: Local<bool>) {
+    if cfg.script != Some(Script::HudParts) || *done || cfg.frame < 20 {
+        return;
+    }
+    let Some(&second) = fleets.roster().get(1) else { return };
+    *done = true;
+    fleets.selected = Some(second);
+    for i in 1..=12 {
+        let colour = (i % 3 == 0).then_some([0.55, 0.85, 1.0, 1.0]);
+        log.push(format!("Line {i} of the battle's speech, long enough to show how a line wraps in the panel."), colour);
+    }
+    log.open = true;
+}
+
+/// `--script hud-parts`: at frame 150 the star map's key is pressed, so pictures just after it catch the map's open animation
+/// (`--starmap` opens it on the first frame, while loading still takes longer than the animation).
+fn hud_parts_map(cfg: Res<Config>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    if cfg.script != Some(Script::HudParts) {
+        return;
+    }
+    match cfg.frame {
+        150 => keys.press(KeyCode::KeyM),
+        151 => keys.release(KeyCode::KeyM),
+        _ => {}
     }
 }
 
