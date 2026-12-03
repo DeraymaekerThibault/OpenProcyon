@@ -282,6 +282,13 @@ impl Checker<'_> {
                     crate::hud_layout::ArtName::Offset(n) => {
                         ("hud.hdt offset", n, sets.iter().filter(|s| !hud[n.as_str()][**s]["TopLeft X"].is_number()).copied().collect(), "it reads 0 there")
                     }
+                    crate::hud_layout::ArtName::BarPart(n) => {
+                        let has = |set: &&str| {
+                            let bar = crate::data::try_json(&self.root.join(format!("hud/bar/{}.json", set.to_lowercase()))).unwrap_or_default();
+                            bar["parts"].as_array().is_some_and(|ps| ps.iter().any(|p| p["sprite"] == n.as_str()))
+                        };
+                        ("main bar part", n, sets.iter().filter(|s| !has(s)).copied().collect(), "it reads 0 there")
+                    }
                 };
                 if lacking.len() == sets.len() {
                     self.error(file, at, format!("no {what} '{n}' in the imported assets"));

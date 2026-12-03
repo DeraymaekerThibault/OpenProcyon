@@ -3,12 +3,11 @@
 //! A view builds its widgets under a `HudRoot` (while stage 3 of docs/hud-layout.md lasts, the classic tree and the layout's stand
 //! side by side) and tags them with the markers below (`PanicButton`, `GunButton`, `EngineDial`, ...);
 //! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), what the radar shows (`Contacts`), the
-//! docking/boarding status icon, the talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
+//! talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
 use bevy::prelude::*;
 
 use crate::bindings::Act;
 use crate::combat::{self, GunStates, Health};
-use crate::sprites::{HudData, Sprite};
 use crate::{Library, PlayerShip, Ship};
 
 /// Height of the reference screen the HUD art is scaled against (the reference video draws the 640x480 art at twice that height).
@@ -486,9 +485,6 @@ fn fleet_input(
     }
 }
 
-/// Image showing the primary ship's docking / boarding animation (hidden otherwise).
-#[derive(Component)]
-pub struct DockingStatus;
 /// Clickable gun-bank icon: an indirect bank's click arms it.
 #[derive(Component)]
 pub struct GunButton(pub usize);
@@ -621,7 +617,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::menu::overlay_closed),
         )
         .add_systems(PreUpdate, name_toggle)
-        .add_systems(Update, (fleet_model, update_visibility, find_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet))
+        .add_systems(Update, (fleet_model, update_visibility, find_contacts, talking_head, pause_button, speed_button).chain().in_set(HudSet))
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
 }
 
@@ -660,36 +656,6 @@ fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: O
         } else {
             Visibility::Inherited
         });
-    }
-}
-
-/// The primary ship's status icon: the retail docking animation while it docks, the boarding animation while it boards or is boarded.
-/// PROVISIONAL: the boarding icon shares the docking icon's slot and 8 fps cadence.
-fn update_docking_status(
-    time: Res<Time>,
-    hud: Res<HudData>,
-    assets: Res<AssetServer>,
-    player: Query<(Entity, Option<&crate::docking::Docker>, Option<&crate::boarding::Boarding>), With<PlayerShip>>,
-    fights: Query<&crate::boarding::Boarding>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    mut frames: Local<Option<(&'static str, [Vec<Sprite>; 2])>>,
-    mut icons: Query<(&mut ImageNode, &mut Node, &mut Visibility), With<DockingStatus>>,
-) {
-    if frames.as_ref().is_none_or(|f| f.0 != hud.skin) {
-        let load = |kind: &str| (0..6).filter_map(|i| crate::sprites::sprite(&assets, &hud, &format!("ShipStatus_Icon_{kind}_Frame{i}"))).collect();
-        *frames = Some((hud.skin, [load("Docking"), load("Boarding")]));
-    }
-    let [docking_art, boarding_art] = &frames.as_ref().unwrap().1;
-    if docking_art.is_empty() {
-        return;
-    }
-    let docking = player.iter().any(|p| p.1.is_some_and(|d| d.shows_status()));
-    let boarding = player.iter().any(|p| p.2.is_some_and(|f| f.live()) || fights.iter().any(|f| f.live() && f.target() == p.0));
-    let set = if docking || boarding_art.is_empty() || !boarding { docking_art } else { boarding_art };
-    let frame = &set[(time.elapsed_secs() * STATUS_FPS) as usize % set.len()];
-    for (mut img, mut node, mut vis) in &mut icons {
-        frame.show(&mut img, &mut node, hud_scale(&window));
-        vis.set_if_neq(if docking || boarding { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 

@@ -650,6 +650,8 @@ fn retail(skin: &str, r: Retail) -> Option<Vec2> {
     match r {
         Retail::Offset(n) => crate::sprites::offset_in(skin, n),
         Retail::Size(n) => crate::sprites::meta_in(skin, n, crate::sprites::IDLE).map(|m| m.size),
+        Retail::BarPart(n) => crate::sprites::bar_box_in(skin, n).map(|b| b.0),
+        Retail::BarSize(n) => crate::sprites::bar_box_in(skin, n).map(|b| b.1),
     }
 }
 
@@ -714,24 +716,35 @@ fn px(v: f32, u: f32) -> Val {
 
 /// A widget's node: its box, placed by `anchor` and `at` (resolved) in an absolute parent, or as the next item of a flowing
 /// (row/column) one. Its place and its size are each rounded to whole pixels, as the classic HUD places its sprites (`Ctx::put`).
-fn node_for(w: &Widget, at: [f32; 2], size: Option<[f32; 2]>, u: f32, in_flow: bool) -> Node {
+fn node_for(w: &Widget, at: [f32; 2], size: Option<[f32; 2]>, u: f32, in_flow: bool, refs: bool) -> Node {
     let [sw, sh] = size.unwrap_or([0.0, 0.0]);
     // A placed text without a size gets a box of no size, so `align` places the text on its point (centred by default); in a row
     // or column it takes its own size.
     let free = if w.kind == "text" && !in_flow { Val::Px(0.0) } else { Val::Auto };
     let mut n = Node { width: if size.is_some() { px(sw, u) } else { free }, height: if size.is_some() { px(sh, u) } else { free }, ..default() };
+    // Both edges on whole pixels (from the top-left, which the file check requires).
+    if w.snap.as_deref() == Some("edges") && size.is_some() && !in_flow {
+        let span = |at: f32, len: f32| Val::Px(((at + len) * u).round() - (at * u).round());
+        (n.width, n.height) = (span(at[0], sw), span(at[1], sh));
+    }
     if in_flow {
         n.position_type = PositionType::Relative;
     } else {
         n.position_type = PositionType::Absolute;
         let (h, v) = anchor_sides(w.anchor.as_deref().unwrap_or("top-left"));
         let [x, y] = at;
+        // Centred on the parent's centre. In reference px the box's whole-pixel length is centred, rounding down, as the classic HUD
+        // centred the main bar (`floor((W - w) / 2)` in an even W): half a pixel of slack would put it a pixel off.
+        let centred = |at: f32, len: f32| match (refs, size) {
+            (true, Some(_)) => Val::Px((at * u).round() - ((len * u).round() / 2.0).ceil()),
+            _ => px(at - len / 2.0, u),
+        };
         match h {
             Side::Start => n.left = px(x, u),
             Side::End => n.right = px(-x, u),
             Side::Centre => {
                 n.left = Val::Percent(50.0);
-                n.margin.left = px(x - sw / 2.0, u);
+                n.margin.left = centred(x, sw);
             }
         }
         match v {
@@ -739,7 +752,7 @@ fn node_for(w: &Widget, at: [f32; 2], size: Option<[f32; 2]>, u: f32, in_flow: b
             Side::End => n.bottom = px(-y, u),
             Side::Centre => {
                 n.top = Val::Percent(50.0);
-                n.margin.top = px(y - sh / 2.0, u);
+                n.margin.top = centred(y, sh);
             }
         }
     }
@@ -821,7 +834,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
             None => missing = true,
         }
     }
-    let mut node = node_for(w, at, size, u, in_flow);
+    let mut node = node_for(w, at, size, u, in_flow, c.refs);
     let base = c.layout.base_style(w);
     let gauge = w.kind == "gauge";
     shape_node(&mut node, &base, u);
@@ -895,7 +908,8 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         // An animation's frames fill the box as drawn (whole px), as the classic HUD swapped frames: frames trimmed differently
         // would otherwise be resampled differently.
         let to = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.frames.is_none());
-        art = Some(spawn_sprite(commands, c, id, w, sprite, frames, skin, box_px, to, &base, item));
+        let crop = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.crop == Some(true));
+        art = Some(spawn_sprite(commands, c, id, w, sprite, frames, skin, box_px, to, crop, &base, item));
     }
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
@@ -938,7 +952,7 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
         let cell = Widget { kind: "panel".into(), anchor: w.anchor.clone(), ..default() };
         let at = places.as_ref().and_then(|p| p.get(i)).map_or(at, |p| [at[0] + p[0], at[1] + p[1]]);
         let flow = in_flow && places.is_none();
-        let mut node = node_for(&cell, at, size, c.u, flow);
+        let mut node = node_for(&cell, at, size, c.u, flow, c.refs);
         shape_node(&mut node, &Style::default(), c.u);
         let live = Live {
             base: Style::default(),
@@ -1178,6 +1192,8 @@ struct SpriteArt {
     image: Entity,
     /// The widget's box in reference px, which the art fills (`None`: the node's box, a widget sized by its contents).
     to: Option<Vec2>,
+    /// `crop`: the part of the sprite's untrimmed box drawn, from its top-left, in reference px (the widget's box).
+    crop: Option<Vec2>,
     /// The sprite and cursor state last drawn.
     last: Option<(Option<String>, usize)>,
 }
@@ -1197,6 +1213,7 @@ fn spawn_sprite(
     skin: &'static str,
     box_px: [Val; 2],
     to: Option<Vec2>,
+    crop: Option<Vec2>,
     base: &Style,
     item: Option<Item>,
 ) -> Entity {
@@ -1233,6 +1250,7 @@ fn spawn_sprite(
         clock: w.clock(sc),
         image,
         to,
+        crop,
         last: None,
     });
     image
@@ -1295,9 +1313,11 @@ fn sprite_art(
         let Ok((mut img, mut node, mut vis)) = images.get_mut(art.image) else { continue };
         match shown.0.as_deref().and_then(|n| crate::sprites::sprite_in(&assets, art.skin, n, STATES[shown.1])) {
             Some(sprite) => {
-                match art.to {
-                    Some(to) => sprite.fit(to).flipped(img.flip_x, img.flip_y).show(&sprite.image, &mut img, &mut node, s, UiRect::DEFAULT),
-                    None => sprite.show(&mut img, &mut node, s),
+                match (art.crop, art.to) {
+                    // Cut to the widget's box, stretched over the node's box as drawn, as the classic bar's `show_region`.
+                    (Some(region), _) => sprite.show_region(&mut img, &mut node, s, Rect::from_corners(Vec2::ZERO, region)),
+                    (None, Some(to)) => sprite.fit(to).flipped(img.flip_x, img.flip_y).show(&sprite.image, &mut img, &mut node, s, UiRect::DEFAULT),
+                    (None, None) => sprite.show(&mut img, &mut node, s),
                 }
                 vis.set_if_neq(Visibility::Inherited);
             }
@@ -1740,12 +1760,31 @@ mod tests {
     fn reference_boxes_land_where_the_classic_hud_puts_its_sprites() {
         let w = Widget { kind: "image".into(), ..default() };
         // At 720 px high a reference px is 0.75 px: `Ctx::put` places a 98x99 sprite at (18, 12) at (14, 9), 74 px square.
-        let n = node_for(&w, [18.0, 12.0], Some([98.0, 99.0]), 0.75, false);
+        let n = node_for(&w, [18.0, 12.0], Some([98.0, 99.0]), 0.75, false, true);
         assert_eq!((n.left, n.top, n.width, n.height), (Val::Px(14.0), Val::Px(9.0), Val::Px(74.0), Val::Px(74.0)));
         // A bottom-anchored box keeps its own rounded height above its rounded distance from the bottom (the classic dial).
         let dial = Widget { anchor: Some("bottom-left".into()), ..w.clone() };
-        let n = node_for(&dial, [76.0, -66.0], Some([86.0, 101.0]), 0.75, false);
+        let n = node_for(&dial, [76.0, -66.0], Some([86.0, 101.0]), 0.75, false, true);
         assert_eq!((n.left, n.bottom, n.height), (Val::Px(57.0), Val::Px(50.0), Val::Px(76.0)));
+    }
+
+    #[test]
+    fn a_centred_reference_box_and_edge_snapped_parts_land_as_the_classic_main_bar() {
+        // The Navy bar (549 px wide) at 900 px high: classic `floor((1600 - round(549 * s)) / 2)` = 542. Centred on the parent's
+        // centre (50 %), its whole-pixel width rounds the half pixel down: 800 - 258.
+        let bar = Widget { kind: "panel".into(), anchor: Some("bottom".into()), ..default() };
+        let s = 900.0 / REF_H;
+        let n = node_for(&bar, [0.0, 0.0], Some([549.0, 76.0]), s, false, true);
+        assert_eq!((n.left, n.margin.left, n.width), (Val::Percent(50.0), Val::Px(-258.0), Val::Px(515.0)));
+        assert_eq!(n.margin.left, Val::Px(542.0 - 800.0));
+        // In layout units a centred box keeps rounding its offset as before (mods' layouts do not move).
+        assert_eq!(node_for(&bar, [0.0, 0.0], Some([549.0, 76.0]), s, false, false).margin.left, px(-549.0 / 2.0, s));
+        // A part box with `snap: edges` puts both edges on whole pixels, as the classic `Ctx::abs`: the Navy formations button at
+        // 720 px is 46 px wide (its place and size rounded on their own would make it 47).
+        let part = Widget { kind: "button".into(), snap: Some("edges".into()), ..default() };
+        let n = node_for(&part, [129.0, 0.0], Some([62.0, 76.0]), 0.75, false, true);
+        assert_eq!((n.left, n.width, n.height), (Val::Px(97.0), Val::Px(46.0), Val::Px(57.0)));
+        assert_eq!(node_for(&Widget { snap: None, ..part }, [129.0, 0.0], Some([62.0, 76.0]), 0.75, false, true).width, Val::Px(47.0));
     }
 
     #[test]
@@ -1886,6 +1925,33 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs imported assets"]
+    fn on_the_retail_main_bar_the_bar_and_its_buttons_take_the_pointer_and_name_their_actions() {
+        use crate::panels::{FleetButton, MovementButton, PanicButton, PauseButton, ShipIconButton};
+        let mut seen = std::collections::HashMap::<String, usize>::new();
+        each_node_of_retail_part("bar", |world, e, named, skin| {
+            let blocks = matches!(named, "bar" | "bar.pause" | "bar.commands" | "bar.panic" | "bar.ship" | "bar.chat" | "bar.movement");
+            assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
+            let marker = [
+                ("bar.pause", world.get::<PauseButton>(e).is_some()),
+                ("bar.commands", matches!(world.get::<FleetButton>(e), Some(FleetButton::Commands))),
+                ("bar.panic", world.get::<PanicButton>(e).is_some()),
+                ("bar.ship", world.get::<ShipIconButton>(e).is_some()),
+                ("bar.chat", matches!(world.get::<FleetButton>(e), Some(FleetButton::Chat))),
+                ("bar.movement", world.get::<MovementButton>(e).is_some()),
+            ];
+            for (id, has) in marker {
+                if has {
+                    assert_eq!(named, id, "{skin}");
+                    *seen.entry(id.to_string()).or_default() += 1;
+                }
+            }
+        });
+        assert_eq!(seen.len(), 6, "{seen:?}");
+        assert!(seen.values().all(|n| *n == 3), "each button once in each art set: {seen:?}");
+    }
+
+    #[test]
     fn radar_icons_stand_where_the_classic_compass_put_them() {
         // The Navy face (98x99 at its offset) at 720 px: centre, full range ahead, and a friend off the starboard beam.
         let b = Blip { friendly: false, i: 0, at: Vec2::new(14.0, 18.0), centre: Vec2::new(49.0, 49.5), radius: 98.0 * 0.47, size: Vec2::splat(22.0) };
@@ -1955,6 +2021,7 @@ mod tests {
             held: vec![],
             image: Entity::PLACEHOLDER,
             to: None,
+            crop: None,
             last: None,
         };
         let snap = Snap::default();
@@ -1988,6 +2055,7 @@ mod tests {
             held: vec![],
             image: Entity::PLACEHOLDER,
             to: None,
+            crop: None,
             last: None,
         };
         let shown = |art: &SpriteArt, snap: &Snap| sprite_shown(art, false, 0, snap).0.unwrap();

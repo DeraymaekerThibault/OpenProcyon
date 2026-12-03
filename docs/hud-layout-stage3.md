@@ -858,3 +858,57 @@ compared pixel by pixel (`tools/visdiff.py` does not run on Windows):
   scripted moves the mouse. The dial's click is the shared `engine_input` (its unit test moved with it) and an asset test checks
   that the dial, face and toggle carry their markers and take the pointer while the rest lets it through. Also not seen: the
   radar switched off by a mission (the shared `Contacts` is empty then, and no icon shows).
+
+### Slice 5 as built: the main bar
+
+The main bar is the fourth retail part in `retail.json`: `bar` (the composed picture `bar.backdrop`; the buttons `bar.pause`,
+`bar.commands`, `bar.panic`, `bar.ship` with `bar.ship.portrait`, `bar.ship.docking` and `bar.ship.boarding`, `bar.chat`,
+`bar.movement`; the troughs `bar.hull`, `bar.crew`, `bar.sail`, each with its `.fill`). Gone from `classic/panels.rs`: the bar's
+drawing in `build`, `spawn_part`, `BarButton`, `Fill`, `update_gauges`, `bar_button_art` and their two tests; from the shared
+`panels.rs`: `update_docking_status` and the `DockingStatus` marker, so shared code no longer writes art into a view node (the
+layout draws the status icon by the existing conditions `docking` and `boarding`, which read the same state the shared system
+did). `BarLayouts` stays in the classic view for the commands window, the speed plate and the chat panel, which stand on the
+bar's box (slice 6, stage 2's chat). `clip` stays for the ship bar's health. Pause, panic, chat, the commands window, the movement
+type, the portrait's click and what the gauges measure stay shared (`PauseButton`, `PanicButton`, `FleetButton`, `MovementButton`,
+`ShipIconButton`, `gauge_value`).
+
+Where it differs from the drafts:
+- **`@bar.` terms (§4.7).** `@bar.NAME` is a part's top-left `(x, 0)` and `@bar.NAME.size` its `(width, height)`, with `.x`, `.y`,
+  `.w`, `.h`; `@bar.size`, `@bar.w`, `@bar.h` are the whole bar's. They read the art set's `hud/bar/<set>.json`
+  (`sprites::bar_box_in`), and `--check-mod` looks each part up there in every set. The backdrop is an `image` with
+  `src: "hud/bar/{skin}.png"` and `size: "@bar.size"`, in a transparent painted panel that takes the clicks.
+- **`crop: true` and `snap: "edges"`** (new keys). A part button draws its hover and pressed art cut to its part's box
+  (`crop`, as the classic `show_region`; the draft's `crop` region is not needed), and its box has both edges on whole pixels
+  (`snap: "edges"`, as the classic part boxes, `Ctx::abs`): rounding a part's place and size on their own makes it a pixel wider
+  or narrower than the classic box at 720 px in seven parts across the sets (the Navy formations, chat and movement buttons, and
+  four Procyon parts), so its art was stretched differently.
+- **Centring in reference units.** A box centred by its anchor centres its whole-pixel length and rounds the half pixel down, as the
+  classic bar's `floor((W - w) / 2)`; rounding the offset `-w / 2` put the Navy bar a pixel right at 1600x900. Layout units keep the
+  old rule, so no mod's layout moves. The weapon panel (centred vertically) lands where it did.
+- **State priority** is the existing sprite order: `on_sprite` while `active` holds, whatever the pointer (pause by `paused`,
+  movement by `advanced_movement`), else nothing at rest (`idle: false`), else the hover and pressed art.
+- **Nesting as the classic tree.** The portrait and the status icon are the ship button's children and each fill is its trough's
+  child, so each lands at the part's rounded place plus its own (slice 0, "nesting rounds").
+- **Status icon** as two animations (`frames: 6`, `fps: 7.6923077`, i.e. `HUDRadar Ship Status Icon - Time To Next Frame` 0.13 s,
+  game time), docking by `docking` and boarding by `boarding & !docking`. The classic system counted `t * fps`; the layout counts
+  in frame lengths (slice 4), which can step a frame later on rare frames. The classic fallback to the docking art in a set without
+  boarding art is dropped (every set has both).
+- PROVISIONAL, copied (A3): the bar as tall as its shortest part (the import's composing rule), the combat gauge's value, the
+  boarding icon sharing the docking icon's slot and cadence, and the hourglass art swap while paused.
+
+**Checked in game** (`local/hud-s5/` in this worktree, not in git), main's build against this one, fixed-step shots compared pixel
+by pixel (`tools/visdiff.py` does not run on Windows):
+- The §3 shots, frames 298 to 301: the bar on the same pixels in all three sets (outside it, only a ship's flag differs).
+- With a temporary dev patch built into both binaries (not committed: hull 37 % and crew 55 % at frame 40, advanced movement at
+  frame 60, the game paused at frame 80): the low gauges, the advanced-movement art and the paused art, the same pixels in all
+  three sets; `--script damage` at frames 60, 120, 200 likewise.
+- The same at 1600x900 and 1366x768 (the patch also sets the shot window's size): the whole HUD on the same pixels in all three sets.
+- `--mission 1 --script dock-menu`: the docking icon animating over the portrait, the same pixels at frames 150 to 900. The mission's
+  speech follows its audio, so one run of each build in three was in a different state (a later docking); those runs were compared
+  again, not counted.
+- The sequel HUD draws as on main in all three sets; `--check-mod`: 0 errors, 0 warnings for every mod in `mods/`, the sequel HUD
+  and `retail.json` packed as a mod.
+- **Not seen:** the boarding icon (`--script board`, with the patch bringing an enemy alongside, never boarded in these runs; it is
+  the docking icon's animation with the existing `boarding` condition); every button's hover and pressed art and every click on
+  the bar (nothing scripted moves the mouse; an asset test checks that each button carries its marker and takes the pointer while
+  the rest lets it through).

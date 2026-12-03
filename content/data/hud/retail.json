@@ -102,6 +102,41 @@
         "children": [
           {"type": "image", "id": "compass.dial.art", "sprite": "SpeedControl_CurrActive{frame}_NextActive{frame}", "frames": 4, "by": "engine.level"}
         ]
+      },
+      {
+        "_comment": "The main bar (bottom centre): the composed picture of the art set's parts (hud/bar/<set>.png, made at import by tools/compose_bar.py from data/hud/bar.json), the parts at their boxes on it (@bar.NAME, the same file's .json). The picture shows every part's idle art, so the buttons draw only their hover and pressed art, cut to their part's box (idle: false, crop); pause shows its paused art while the game is paused and movement its advanced art while waypoint plotting is chosen, whatever the pointer. The bar is a transparent painted panel, so clicks on it do not reach the sea. PROVISIONAL: the bar is as tall as its shortest part (which bottom rows retail shows is not measured per set).",
+        "type": "panel", "id": "bar", "units": "ref", "anchor": "bottom", "at": [0, 0], "size": "@bar.size", "fill": "#00000000",
+        "children": [
+          {"type": "image", "id": "bar.backdrop", "src": "hud/bar/{skin}.png", "size": "@bar.size"},
+          {"_comment": "PROVISIONAL: the hourglass art swap while paused; any retail restrictions while paused are not decoded.",
+           "type": "button", "id": "bar.pause", "action": "pause", "sprite": "MAINBAR_IS_NOT_PAUSED_BUTTON", "on_sprite": "MAINBAR_IS_PAUSED_BUTTON", "active": "paused",
+           "idle": false, "crop": true, "snap": "edges", "at": "@bar.MAINBAR_IS_NOT_PAUSED_BUTTON", "size": "@bar.MAINBAR_IS_NOT_PAUSED_BUTTON.size"},
+          {"type": "button", "id": "bar.commands", "action": "commands", "sprite": "MainBar_FleetFormationsButton", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_FleetFormationsButton", "size": "@bar.MainBar_FleetFormationsButton.size"},
+          {"type": "button", "id": "bar.panic", "action": "panic_fire", "sprite": "MainBar_PanicButton", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_PanicButton", "size": "@bar.MainBar_PanicButton.size"},
+          {"_comment": "The command ship's portrait and its status icon (docking, or boarding while it boards or is boarded) stand on the part, as the classic HUD put them. PROVISIONAL: the boarding icon shares the docking icon's slot and cadence (HUDRadar Ship Status Icon - Time To Next Frame 0.13 s); game time.",
+           "type": "button", "id": "bar.ship", "action": "ship", "sprite": "MainBar_ShipIcon", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_ShipIcon", "size": "@bar.MainBar_ShipIcon.size",
+           "children": [
+             {"type": "image", "id": "bar.ship.portrait", "sprite": "{ship.icon}", "at": "@MainBar_ShipIcon_Offset_From_Background_TopLeft"},
+             {"type": "image", "id": "bar.ship.docking", "sprite": "ShipStatus_Icon_Docking_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "docking",
+              "at": "@MainBar_ShipIcon_Offset_From_Background_TopLeft + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"},
+             {"type": "image", "id": "bar.ship.boarding", "sprite": "ShipStatus_Icon_Boarding_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "boarding & !docking",
+              "at": "@MainBar_ShipIcon_Offset_From_Background_TopLeft + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"}
+           ]},
+          {"_comment": "The three status gauges: each fill hangs on its trough's part box and keeps its bottom (the value of its height, in whole reference px). What they measure is shared (panels::gauge_value); PROVISIONAL: the combat gauge reads the crew's defending strength.",
+           "type": "panel", "id": "bar.hull", "snap": "edges", "at": "@bar.MAINBAR_PRIMARY_SHIP_HEALTH_BAR_BACKGROUND", "size": "@bar.MAINBAR_PRIMARY_SHIP_HEALTH_BAR_BACKGROUND.size",
+           "children": [{"type": "gauge", "id": "bar.hull.fill", "shape": "crop", "sprite": "MainBar_ShipStatus_Health", "from": "bottom", "value": "ship.hull", "at": "@MainBar_ShipStatus_Health_Offset_From_MainBar_TopLeft"}]},
+          {"type": "panel", "id": "bar.crew", "snap": "edges", "at": "@bar.MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND", "size": "@bar.MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND.size",
+           "children": [{"type": "gauge", "id": "bar.crew.fill", "shape": "crop", "sprite": "MainBar_ShipStatus_CombatStrength", "from": "bottom", "value": "ship.crew", "at": "@MainBar_ShipStatus_Combat_Offset_From_MainBar_TopLeft"}]},
+          {"type": "panel", "id": "bar.sail", "snap": "edges", "at": "@bar.MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND", "size": "@bar.MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND.size",
+           "children": [{"type": "gauge", "id": "bar.sail.fill", "shape": "crop", "sprite": "MainBar_ShipStatus_SailPower", "from": "bottom", "value": "ship.sail", "at": "@MainBar_ShipStatus_SailPower_Offset_From_MainBar_TopLeft"}]},
+          {"type": "button", "id": "bar.chat", "action": "chat", "sprite": "MainBar_ChatButton", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_ChatButton", "size": "@bar.MainBar_ChatButton.size"},
+          {"type": "button", "id": "bar.movement", "action": "movement", "sprite": "MainBar_BeginnerMovementTypeButton", "on_sprite": "MainBar_AdvancedMovementTypeButton", "active": "advanced_movement",
+           "idle": false, "crop": true, "snap": "edges", "at": "@bar.MainBar_BeginnerMovementTypeButton", "size": "@bar.MainBar_BeginnerMovementTypeButton.size"}
+        ]
       }
     ]
   }
