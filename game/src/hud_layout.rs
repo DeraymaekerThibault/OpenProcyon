@@ -1849,6 +1849,11 @@ fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Repor
                 return r.error(&key("set"), "set is an object of the keys to change (null removes a key)");
             };
             for (k, v) in set {
+                // `$edit` and `$set` are the check's own marks (where a widget or key came from).
+                if k.starts_with('$') {
+                    r.error(&key("set").key(k), format!("'{k}' is not a widget key"));
+                    continue;
+                }
                 if v.is_null() {
                     w.remove(k);
                 } else {
@@ -1856,6 +1861,9 @@ fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Repor
                 }
                 if mark {
                     let marks = w.entry(SET_BY_EDIT).or_insert_with(|| Json::Object(Default::default()));
+                    if !marks.is_object() {
+                        *marks = Json::Object(Default::default());
+                    }
                     marks[k] = Json::String(key("set").pointer());
                 }
             }
@@ -2326,6 +2334,19 @@ mod tests {
         assert_eq!(merged["screens"]["battle"][0]["children"][0]["show"], "pasued");
         assert_eq!(warnings, ["edits[2].id: no widget with id 'nothing' in the base layout"]);
         assert!(merged.get(FROM_EDIT).is_none() && !merged.to_string().contains(SET_BY_EDIT), "the game's layout carries no check marks");
+    }
+
+    #[test]
+    fn set_refuses_the_checks_own_marks_and_a_widget_holding_one_does_not_stop_the_check() {
+        let file = serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "set": {"$set": 1, "at": [1, 1]}}]});
+        let r = check_file(&file, &|_| Ok(base()));
+        let found: Vec<String> = r.problems.iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)).collect();
+        assert!(found.iter().any(|f| f == "edits[0].set.$set: '$set' is not a widget key"), "{found:#?}");
+        let mut marked = base();
+        marked["screens"]["battle"][1]["$set"] = 1.into();
+        // Used to panic writing the mark into the number.
+        let r = check_file(&serde_json::json!({"extends": "layout", "edits": [{"id": "compass", "set": {"at": [1, 1]}}]}), &|_| Ok(marked.clone()));
+        assert!(r.problems.iter().all(|p| !p.at.dotted().starts_with("edits")), "the edit applies");
     }
 
     #[test]

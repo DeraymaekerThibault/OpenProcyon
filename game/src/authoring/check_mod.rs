@@ -50,9 +50,12 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         Ok(report) => {
             c.root = root;
             if let Some(entry) = report.mods.last() {
-                // The HUD layout's merge and edits are checked with their places in the file (`hud_layout`).
+                // The HUD layout's base and edits are checked with their places in the file (`hud_layout`), against `content/` too,
+                // which this overlay has not: its "extends unknown" and edit warnings would be wrong or repeated. Any other reason the
+                // overlay skipped the layout (it does not parse) is the game's too.
                 let layout = |file: &str| file == crate::hud_layout::PATH;
-                for (file, why) in entry.skipped.iter().filter(|(f, _)| !layout(f)) {
+                let shown = |(f, why): &&(String, String)| !(layout(f) && why.starts_with("extends unknown '"));
+                for (file, why) in entry.skipped.iter().filter(shown) {
                     // Without the game's files a mod that extends a retail file cannot be merged: not the mod's fault.
                     if !c.have_base && why.starts_with("extends unknown '") {
                         c.unchecked += 1;
@@ -131,7 +134,7 @@ impl Checker<'_> {
             self.warn(file, "", "no mod.json: the mod's id is its folder name and the Mods screen has no name or description for it".into());
             return vec![];
         }
-        // A file that does not parse is reported with the files the overlay skipped.
+        // A file that does not parse is reported with the files the overlay skipped (`check`).
         let Some(meta) = meta.and_then(Value::as_object) else { return vec![] };
         for key in ["id", "name", "version", "description", "category", "game_version"] {
             if meta.get(key).is_some_and(|v| !v.is_string()) {
@@ -245,7 +248,7 @@ impl Checker<'_> {
         if !files.iter().any(|f| f.to_string_lossy().replace('\\', "/") == file) {
             return;
         }
-        // A file that does not parse is reported with the files the overlay skipped.
+        // A file that does not parse is reported with the files the overlay skipped (`check`).
         let Some(doc) = crate::data::try_json(&self.dir.join(file)) else { return };
         // A layout with `extends` is laid over the one below it, as in the game: the required mods (the last one first), the
         // engine's `content/`, the imported assets.
@@ -977,6 +980,15 @@ mod tests {
             "nodes": [{"name": "Hull", "mesh": 0}, {"name": if damaged { "HullDamage_Two" } else { "Plank" }, "mesh": 0}, {"name": "Turret_1", "translation": [0.0, 1.0, 0.0]}, {"name": "Mount_B_aft", "translation": [0.0, 1.0, 1.0]}]
         });
         glb(json, &bin)
+    }
+
+    #[test]
+    fn a_hud_layout_that_does_not_parse_is_an_error() {
+        let m = scratch("layout-json");
+        put(&m, "data/hud/layout.json", "not json");
+        let found = lines(&check_mod(&m, None));
+        assert!(found.iter().any(|l| l.starts_with("data/hud/layout.json: Error")), "{found:#?}");
+        let _ = std::fs::remove_dir_all(m);
     }
 
     #[test]

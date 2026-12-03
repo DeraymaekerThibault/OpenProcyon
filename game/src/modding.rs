@@ -703,8 +703,8 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
                 }
             }
         });
-        // Files that extend another go last (stable sort over sorted names), so they see sibling mod files, not only the base.
-        // shortcut: one level; a chain of extends inside one mod needs a topological order.
+        // Files that extend another go last, after the files they extend in this mod (`extends_order`), so they see sibling mod
+        // files, not only the base.
         mf.sort();
         mf.retain(|rel| {
             let Some(k) = texture_override(rel) else { return true };
@@ -722,6 +722,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
         });
         models.extend(mf.iter().filter(|r| is_model(r)).cloned());
         mf.sort_by_key(|r| docs.get(r).is_some_and(|v| v.get("extends").is_some()));
+        extends_order(&mut mf, &docs);
         for rel in mf {
             let (from, to) = (m.join(&rel), root.join(&rel));
             let name = rel.to_string_lossy().replace('\\', "/");
@@ -832,6 +833,36 @@ pub fn merge_rule(rel: &str, doc: Option<&Value>) -> MergeRule {
     } else {
         MergeRule::Replaced
     }
+}
+
+/// Puts the files of one mod that extend another (the tail of `mf`) after the files of the same mod they extend, so a chain
+/// (`a` extends `b`, which extends `c`) is merged from its end; otherwise sorted names. A file extending itself (`layout` extends
+/// `layout`) extends the layer below. A circle is broken where it is first met; `--check-mod` reports it.
+fn extends_order(mf: &mut [PathBuf], docs: &HashMap<PathBuf, Value>) {
+    let first = mf.iter().position(|r| docs.get(r).is_some_and(|v| v.get("extends").is_some())).unwrap_or(mf.len());
+    let tail: Vec<PathBuf> = mf[first..].to_vec();
+    let slash = |r: &PathBuf| r.to_string_lossy().replace('\\', "/");
+    let parent = |r: &PathBuf| -> Option<usize> {
+        let to = extends_parent(&slash(r), docs.get(r)?["extends"].as_str()?)?;
+        tail.iter().position(|o| slash(o) == to && o != r)
+    };
+    // 0 unseen, 1 in progress (a circle), 2 placed.
+    fn visit(i: usize, parent: &dyn Fn(&PathBuf) -> Option<usize>, tail: &[PathBuf], state: &mut [u8], out: &mut Vec<PathBuf>) {
+        if state[i] != 0 {
+            return;
+        }
+        state[i] = 1;
+        if let Some(p) = parent(&tail[i]) {
+            visit(p, parent, tail, state, out);
+        }
+        state[i] = 2;
+        out.push(tail[i].clone());
+    }
+    let (mut state, mut out) = (vec![0u8; tail.len()], Vec::with_capacity(tail.len()));
+    for i in 0..tail.len() {
+        visit(i, &parent, &tail, &mut state, &mut out);
+    }
+    mf[first..].clone_from_slice(&out);
 }
 
 /// The file (relative to the asset root, `/` separators) that `rel` with `"extends": parent` is laid over: for `ships/<id>/<file>`
@@ -1083,6 +1114,22 @@ mod tests {
         assert_eq!((b["x"].as_i64(), b["y"].as_i64()), (Some(2), Some(3)), "b extends the mod's own a.json, not the base one");
         // overlay files may be links to the base: replacing one must never write through to the original
         assert_eq!(std::fs::read_to_string(base.join("data/a.json")).unwrap(), r#"{"x": 1, "y": 1}"#);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_chain_of_extends_inside_one_mod_is_merged_from_its_end() {
+        let dir = std::env::temp_dir().join(format!("procyon-mod-chain-{}", std::process::id()));
+        let (base, m) = (dir.join("assets"), dir.join("mod"));
+        for d in [base.join("data"), m.join("data")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // Sorted by name, `a` (extends `b`) would come before `b` (extends `c`), and `a` would find no `b` yet.
+        std::fs::write(m.join("data/c.json"), r#"{"x": 1}"#).unwrap();
+        std::fs::write(m.join("data/b.json"), r#"{"extends": "c", "y": 2}"#).unwrap();
+        std::fs::write(m.join("data/a.json"), r#"{"extends": "b", "z": 3}"#).unwrap();
+        let root = overlay(&base, &[m], None);
+        let a: Value = read(&root.join("data/a.json")).unwrap();
+        assert_eq!((a["x"].as_i64(), a["y"].as_i64(), a["z"].as_i64()), (Some(1), Some(2), Some(3)));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
