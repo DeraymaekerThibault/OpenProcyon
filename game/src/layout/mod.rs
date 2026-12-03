@@ -56,6 +56,7 @@ pub fn plugin(app: &mut App) {
                 images,
                 tints,
                 sprite_art,
+                blips,
             )
                 .chain()
                 .after(HudSet),
@@ -439,6 +440,7 @@ impl Snap {
             (hl::Value::Sail, _) => self.sail,
             (hl::Value::HeadOpen, _) => self.head_open,
             (hl::Value::Pulse, _) => self.pulse,
+            (hl::Value::EngineLevel, _) => self.engine.index() as f32 / 3.0,
             (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
             (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
             (hl::Value::ItemHealth, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map_or(0.0, |s| s.health),
@@ -890,7 +892,9 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let mut art = None;
     if let Some(sprite) = sprite.filter(|_| !crop) {
         // The art fills the widget's box as resolved, in reference px (the node's box is rounded to whole pixels).
-        let to = size.map(|[x, y]| Vec2::new(x, y) / c.k());
+        // An animation's frames fill the box as drawn (whole px), as the classic HUD swapped frames: frames trimmed differently
+        // would otherwise be resampled differently.
+        let to = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.frames.is_none());
         art = Some(spawn_sprite(commands, c, id, w, sprite, frames, skin, box_px, to, &base, item));
     }
     match w.kind.as_str() {
@@ -898,6 +902,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         // A sprite image is drawn by its `SpriteArt` (above).
         "image" if w.sprite.is_none() => art = Some(spawn_image(commands, c, id, w, &base, item)),
         "gauge" if crop => art = Some(spawn_crop(commands, c, id, w, skin, Vec2::from(at) / c.k(), &base, item)),
+        "radar" => spawn_radar(commands, c, id, w, skin, Vec2::from(at) / c.k(), size.map_or(Vec2::ZERO, |s| Vec2::from(s) / c.k())),
         "gauge" => spawn_gauge(commands, c, id, w, &base, item),
         "chart" => map::spawn_chart(commands, c, id, w),
         "chat" => chat::spawn_lines(commands, c, id, w),
@@ -1019,6 +1024,7 @@ fn tag_action(e: &mut EntityCommands, action: Action, item: Option<Item>, banks:
         (Action::Movement, _) => e.insert(MovementButton),
         (Action::Ship, _) => e.insert(ShipIconButton),
         (Action::Map, _) => e.insert(RadarButton),
+        (Action::EngineDial, _) => e.insert((EngineDial, bevy::ui::RelativeCursorPosition::default())),
         (Action::Attack, _) => e.insert(FleetButton::Attack),
         (Action::CeaseFire, _) => e.insert(FleetButton::CeaseFire),
         (Action::SpeedSlower, _) => e.insert(SpeedButton::Slower),
@@ -1099,6 +1105,58 @@ fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, bas
         e.insert(f);
     }
     e.id()
+}
+
+/// One icon of a `radar`: contact `i` of the hostile or friendly ships, placed by `blips`. Reference px: the radar's place in its
+/// parent (`at`, unrounded), its centre and full-range radius inside it, and the icon's untrimmed size.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+struct Blip {
+    friendly: bool,
+    i: usize,
+    at: Vec2,
+    centre: Vec2,
+    radius: f32,
+    size: Vec2,
+}
+
+/// A radar's icons: `MAX_CONTACTS` nodes per side, hidden until `blips` gives them a contact.
+fn spawn_radar(commands: &mut Commands, c: &Ctx, radar: Entity, w: &Widget, skin: &'static str, at: Vec2, size: Vec2) {
+    let s = c.u * c.k();
+    for (kind, friendly) in [("enemy", false), ("friend", true)] {
+        let Some(art) = w.icons.get(kind).and_then(|i| i.sprite.as_deref()).and_then(|n| crate::sprites::sprite_in(c.assets, skin, n, crate::sprites::IDLE)) else {
+            continue;
+        };
+        let mut node = Node { position_type: PositionType::Absolute, ..default() };
+        art.own().place(&mut node, s, UiRect::DEFAULT);
+        let blip = Blip { friendly, i: 0, at, centre: size / 2.0, radius: size.x * w.range.unwrap_or(0.5), size: art.size };
+        for i in 0..crate::panels::MAX_CONTACTS {
+            commands.spawn((Blip { i, ..blip }, art.image_node(), node.clone(), Visibility::Hidden, ChildOf(radar), FocusPolicy::Pass));
+        }
+    }
+}
+
+/// Where a radar icon stands in its radar's node, in px: the contact's offset (x starboard, y ahead; length 1 at full range) from
+/// the centre, ahead up. Placed from the radar's parent and less the radar's own rounded place, as the classic HUD placed its
+/// contacts in the compass.
+fn blip_place(b: &Blip, v: Vec2, s: f32) -> Vec2 {
+    let p = b.at + b.centre + Vec2::new(v.x, -v.y) * b.radius - b.size / 2.0;
+    (p * s).round() - (b.at * s).round()
+}
+
+/// Shows each radar icon on its contact of the shared `Contacts` (what the radar shows is shared code).
+fn blips(window: Single<&Window, With<bevy::window::PrimaryWindow>>, found: Res<crate::panels::Contacts>, mut q: Query<(&Blip, &mut Node, &mut Visibility)>) {
+    let s = window.height().max(1.0) / REF_H;
+    for (b, mut node, mut vis) in &mut q {
+        let Some(v) = (if b.friendly { &found.friendly } else { &found.hostile }).get(b.i) else {
+            vis.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        vis.set_if_neq(Visibility::Inherited);
+        let p = blip_place(b, *v, s);
+        if (node.left, node.top) != (Val::Px(p.x), Val::Px(p.y)) {
+            (node.left, node.top) = (Val::Px(p.x), Val::Px(p.y));
+        }
+    }
 }
 
 /// A widget's retail sprite: what it shows when, and the node that draws it (`sprite_art` swaps the art).
@@ -1207,7 +1265,8 @@ fn frame(art: &SpriteArt, snap: &Snap) -> usize {
     match art.clock {
         _ if n == 0 => 0,
         Some(hl::Clock::By(v)) => (snap.value(v, art.item).clamp(0.0, 1.0) * (n - 1) as f32).round() as usize,
-        Some(hl::Clock::Fps(fps)) => (snap.clock * fps) as usize % n,
+        // Counted in frame lengths, as the classic HUD counted its 0.1 s frames (`t * fps` steps a frame early now and then).
+        Some(hl::Clock::Fps(fps)) => (snap.clock / (1.0 / fps)) as usize % n,
         None => 0,
     }
 }
@@ -1744,14 +1803,12 @@ mod tests {
         assert!(checked > 0);
     }
 
-    #[test]
-    #[ignore = "needs imported assets"]
-    #[allow(deprecated)] // Interaction, see pointer.rs
-    fn on_the_retail_talking_head_only_the_housing_and_the_ship_bar_toggle_take_the_pointer() {
+    /// Builds the retail file's top-level part `id` in each art set (no ship) and calls `each` on every entity of it, by name.
+    fn each_node_of_retail_part(id: &str, mut each: impl FnMut(&World, Entity, &str, &str)) {
         let lib = Library::load(crate::assets_dir());
         let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
         let layout: Layout = serde_json::from_str(&text).unwrap();
-        let head = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some("head")).expect("the retail file has the head");
+        let part = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some(id)).unwrap_or_else(|| panic!("the retail file has {id}"));
         let mut app = App::new();
         app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Image>().init_asset::<bevy::text::Font>();
         let assets = app.world().resource::<AssetServer>().clone();
@@ -1761,26 +1818,88 @@ mod tests {
             let world = app.world_mut();
             let root = world.spawn_empty().id();
             let mut commands = world.commands();
-            let panel = spawn(&mut commands, &c, root, head, None, false).unwrap();
+            let top = spawn(&mut commands, &c, root, part, None, false).unwrap();
             world.flush();
-            let mut stack = vec![panel];
-            let mut toggles = 0;
+            let mut stack = vec![top];
             while let Some(e) = stack.pop() {
                 stack.extend(world.get::<Children>(e).into_iter().flat_map(|k| k.iter()));
                 let named = world.get::<Name>(e).map(|n| n.as_str().to_string()).unwrap_or_default();
-                let takes = (world.get::<FocusPolicy>(e), world.get::<Interaction>(e).is_some());
-                if matches!(named.as_str(), "head" | "head.toggle_arm" | "head.toggle") {
-                    assert_eq!(takes, (Some(&FocusPolicy::Block), true), "{skin}: {named} takes clicks");
-                } else {
-                    assert_eq!(takes, (Some(&FocusPolicy::Pass), false), "{skin}: {named} lets the pointer through");
-                }
-                if matches!(world.get::<crate::panels::FleetButton>(e), Some(crate::panels::FleetButton::Ships)) {
-                    assert_eq!(named, "head.toggle", "{skin}");
-                    toggles += 1;
+                each(world, e, &named, skin);
+            }
+        }
+    }
+
+    /// Whether a node takes the pointer: (blocks, has an `Interaction`).
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn takes(world: &World, e: Entity) -> (Option<&FocusPolicy>, bool) {
+        (world.get::<FocusPolicy>(e), world.get::<Interaction>(e).is_some())
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn on_the_retail_talking_head_only_the_housing_and_the_ship_bar_toggle_take_the_pointer() {
+        let mut toggles = 0;
+        each_node_of_retail_part("head", |world, e, named, skin| {
+            if matches!(named, "head" | "head.toggle_arm" | "head.toggle") {
+                assert_eq!(takes(world, e), (Some(&FocusPolicy::Block), true), "{skin}: {named} takes clicks");
+            } else {
+                assert_eq!(takes(world, e), (Some(&FocusPolicy::Pass), false), "{skin}: {named} lets the pointer through");
+            }
+            if matches!(world.get::<crate::panels::FleetButton>(e), Some(crate::panels::FleetButton::Ships)) {
+                assert_eq!(named, "head.toggle", "{skin}");
+                toggles += 1;
+            }
+        });
+        assert_eq!(toggles, 3, "one ship-bar toggle in each art set");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn on_the_retail_compass_the_face_toggle_and_dial_take_the_pointer_and_the_radar_has_its_icons() {
+        use crate::panels::{EngineDial, RadarButton, ToggleButton};
+        let mut seen = std::collections::HashMap::<&str, usize>::new();
+        let mut blips = 0;
+        each_node_of_retail_part("compass", |world, e, named, skin| {
+            let blocks = matches!(named, "compass" | "compass.face" | "compass.toggle_arm" | "compass.toggle");
+            assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
+            for (marker, has) in [("compass.face", world.get::<RadarButton>(e).is_some()), ("compass.toggle", world.get::<ToggleButton>(e).is_some())] {
+                if has {
+                    assert_eq!(named, marker, "{skin}");
+                    *seen.entry(marker).or_default() += 1;
                 }
             }
-            assert_eq!(toggles, 1, "{skin}: one ship-bar toggle");
+            blips += usize::from(world.get::<Blip>(e).is_some());
+        });
+        assert_eq!(seen, std::collections::HashMap::from([("compass.face", 3), ("compass.toggle", 3)]));
+        assert_eq!(blips, 3 * 2 * crate::panels::MAX_CONTACTS, "every contact of each side, in each art set");
+        let mut dials = 0;
+        each_node_of_retail_part("compass.dial", |world, e, named, skin| {
+            if named == "compass.dial" {
+                assert_eq!(takes(world, e), (Some(&FocusPolicy::Block), true), "{skin}");
+                assert!(world.get::<EngineDial>(e).is_some() && world.get::<bevy::ui::RelativeCursorPosition>(e).is_some(), "{skin}: the dial reads the click's place");
+                dials += 1;
+            } else {
+                assert_eq!(takes(world, e), (Some(&FocusPolicy::Pass), false), "{skin}: {named}");
+            }
+        });
+        assert_eq!(dials, 3);
+    }
+
+    #[test]
+    fn radar_icons_stand_where_the_classic_compass_put_them() {
+        // The Navy face (98x99 at its offset) at 720 px: centre, full range ahead, and a friend off the starboard beam.
+        let b = Blip { friendly: false, i: 0, at: Vec2::new(14.0, 18.0), centre: Vec2::new(49.0, 49.5), radius: 98.0 * 0.47, size: Vec2::splat(22.0) };
+        let s = 0.75;
+        let classic = |v: Vec2| {
+            let p = b.at + b.centre + Vec2::new(v.x, -v.y) * b.radius - b.size / 2.0;
+            (p * s).round()
+        };
+        for v in [Vec2::ZERO, Vec2::Y, Vec2::new(0.6, -0.2), Vec2::new(-1.0, 0.0)] {
+            // In the radar's node, whose own place is rounded: the same screen pixel as the classic contact in the compass.
+            assert_eq!(blip_place(&b, v, s) + (b.at * s).round(), classic(v), "{v}");
         }
+        assert!(blip_place(&b, Vec2::Y, s).y < blip_place(&b, Vec2::ZERO, s).y, "ahead is up");
+        assert!(blip_place(&b, Vec2::X, s).x > blip_place(&b, Vec2::ZERO, s).x, "starboard is right");
     }
 
     #[test]

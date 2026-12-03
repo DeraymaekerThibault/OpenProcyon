@@ -249,7 +249,7 @@ pub fn refresh_sensors(
     }
 }
 
-/// --script sight: exercise the shared contacts against real HUD widgets in either presentation.
+/// --script sight: exercise the shared contacts (what every view's radar draws) and sight.
 fn sensor_smoke(world: &mut World) {
     let cfg = world.resource::<crate::Config>();
     if cfg.script != Some(crate::smoke::Script::Sight) || ![30, 45, 65, 85, 105, 125].contains(&cfg.frame) {
@@ -266,7 +266,7 @@ fn sensor_smoke(world: &mut World) {
     let group = world.get::<crate::ship::FleetMember>(primary).unwrap().0.clone();
     if frame != 30 {
         let seen = world.resource::<Sensors>().sees_now(enemy, None);
-        let radar = world.query_filtered::<&Visibility, With<crate::panels::Contact>>().iter(world).any(|v| *v != Visibility::Hidden);
+        let radar = !world.resource::<crate::panels::Contacts>().hostile.is_empty();
         let expected = matches!(frame, 65 | 125);
         assert_eq!(seen, expected, "sight smoke contact frame {frame}");
         // The radar only reaches ~153 units (panels.rs): the enemy shared by the far ally at frame 65 is past the rim.

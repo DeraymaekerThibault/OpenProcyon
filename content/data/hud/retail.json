@@ -73,6 +73,35 @@
            "at": ["@TalkingHead_Solid_Background.w - @ShipBar_ToggleDetail.w + @ToggleShipBar_Button_Offset_From_Detail_TopLeft.x",
                   "@Move_ToggleShipBar_Detail_Down.y - @ShipBar_ToggleDetail.h + @ToggleShipBar_Button_Offset_From_Detail_TopLeft.y"]}
         ]
+      },
+      {
+        "_comment": "The compass corner (bottom left): the radar face (a click opens the star map), the sweep, the radar's contacts (what it shows is shared code: panels::Contacts), the overlay and the weapon toggle on its corner. The compass is a transparent painted panel, so the clicks on its art do not reach the sea; the face's button lies under the overlay picture, which lets the pointer through, so the face lights under the mouse.",
+        "type": "panel", "id": "compass", "units": "ref", "anchor": "bottom-left", "at": [0, 0],
+        "size": "@COMPASS_OVERLAY.size", "fill": "#00000000",
+        "children": [
+          {"type": "button", "id": "compass.face", "action": "map", "sprite": "Compass_Background", "at": "@COMPASS_WINDOW_BACKGROUND"},
+          {"_comment": "PROVISIONAL: 0.1 s a frame, as the classic HUD had it (no retail source found). Game time (stops while paused; not confirmed against the original).",
+           "type": "image", "id": "compass.sweep", "sprite": "HUDRadar_Sweep_Frame{frame}", "frames": 10, "fps": 10, "at": "@RADAR_SWEEP_OFFSET_FROM_TOPLEFT"},
+          {"_comment": "PROVISIONAL: full range (153 units, panels.rs) at 0.47 of the face's width from its centre, as the classic HUD had it (source not recorded). Only frame 0 of the icons is used.",
+           "type": "radar", "id": "compass.radar", "at": "@COMPASS_WINDOW_BACKGROUND", "size": "@Compass_Background.size", "range": 0.47,
+           "icons": {"enemy": {"sprite": "HUDRADAR_ICON_ENEMYSHIP_FRAME0"}, "friend": {"sprite": "HUDRADAR_ICON_FRIENDLYSHIP_FRAME0"}}},
+          {"type": "image", "id": "compass.overlay", "sprite": "COMPASS_OVERLAY"},
+          {"_comment": "The weapon toggle's arm stands on the compass's top-left corner, its bottom Move_ToggleWeaponBar_Detail_Down px behind the compass; its button is the compass's child at the arm's place plus its offset, as the classic HUD summed them.",
+           "type": "panel", "id": "compass.toggle_arm", "fill": "#00000000", "size": "@WeaponBar_ToggleDetail.size",
+           "at": [0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"],
+           "children": [{"type": "image", "id": "compass.toggle_arm.art", "sprite": "WeaponBar_ToggleDetail"}]},
+          {"type": "button", "id": "compass.toggle", "action": "toggle_weapons", "sprite": "WeaponBar_ToggleButton",
+           "at": ["@ToggleWeaponBar_Button_Offset_From_Detail_TopLeft.x",
+                  "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h + @ToggleWeaponBar_Button_Offset_From_Detail_TopLeft.y"]}
+        ]
+      },
+      {
+        "_comment": "The speed dial on the compass's top-right shoulder, by the ordered engine order (frames 0..3: Stop, Slow, Full, Emergency). A click orders the nearest order (shared: panels::engine_input). PROVISIONAL (A3): its place, 76 px from the left and its top 44 px above the compass (reference video), and the click centres, the Navy art's in every set (panels::speed_order_at).",
+        "type": "panel", "id": "compass.dial", "units": "ref", "anchor": "bottom-left", "action": "engine_dial",
+        "at": [76, "@SpeedControl_CurrActive0_NextActive0.h - @COMPASS_OVERLAY.h - 44"], "size": "@SpeedControl_CurrActive0_NextActive0.size",
+        "children": [
+          {"type": "image", "id": "compass.dial.art", "sprite": "SpeedControl_CurrActive{frame}_NextActive{frame}", "frames": 4, "by": "engine.level"}
+        ]
       }
     ]
   }

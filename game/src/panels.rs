@@ -1,8 +1,8 @@
 //! In-game HUD contract shared by every presentation (`classic/panels.rs` draws it with retail sprites).
 //!
 //! A view builds its widgets under a `HudRoot` (while stage 3 of docs/hud-layout.md lasts, the classic tree and the layout's stand
-//! side by side) and tags them with the markers below (`PanicButton`, `GunButton`, `Contact`, ...);
-//! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), radar contact placement (`Radar`), the
+//! side by side) and tags them with the markers below (`PanicButton`, `GunButton`, `EngineDial`, ...);
+//! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), what the radar shows (`Contacts`), the
 //! docking/boarding status icon, the talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
 use bevy::prelude::*;
 
@@ -495,16 +495,6 @@ pub struct GunButton(pub usize);
 /// The radar disk as a button: clicking it opens the star map (`starmap.rs`).
 #[derive(Component)]
 pub struct RadarButton;
-/// Radar blip `i` of a hostile (`false`) or friendly (`true`) ship, positioned by `update_contacts` inside the view's radar node.
-#[derive(Component)]
-pub struct Contact(pub usize, pub bool);
-/// The view's radar disk in its own reference px (inserted by the view's builder).
-#[derive(Resource)]
-pub struct Radar {
-    pub centre: Vec2,
-    pub radius: f32,
-    pub contact_size: Vec2,
-}
 #[derive(Clone, Copy)]
 pub enum Gauge {
     Health,
@@ -631,10 +621,7 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::menu::overlay_closed),
         )
         .add_systems(PreUpdate, name_toggle)
-        .add_systems(
-            Update,
-            (fleet_model, update_visibility, find_contacts, update_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet),
-        )
+        .add_systems(Update, (fleet_model, update_visibility, find_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet))
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
 }
 
@@ -777,28 +764,6 @@ pub fn objective_goal(mission: Option<&crate::campaign::Mission>, skirmish: Opti
             let (point, _) = sk.script.team_objective(sk.script.team_of(&fleets.local)?)?;
             Some(crate::game_to_bevy(&point?))
         }),
-    }
-}
-
-fn update_contacts(
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    radar: Option<Res<Radar>>,
-    found: Res<Contacts>,
-    mut q: Query<(&Contact, &mut Node, &mut Visibility)>,
-) {
-    let Some(radar) = radar else { return };
-    let s = hud_scale(&window);
-    let contacts = [&found.hostile, &found.friendly];
-    for (Contact(i, friendly), mut node, mut vis) in &mut q {
-        let Some(v) = contacts[usize::from(*friendly)].get(*i) else {
-            vis.set_if_neq(Visibility::Hidden);
-            continue;
-        };
-        vis.set_if_neq(Visibility::Inherited);
-        let size = radar.contact_size;
-        let p = radar.centre + Vec2::new(v.x, -v.y) * radar.radius - size / 2.0;
-        node.left = px(p.x, s);
-        node.top = px(p.y, s);
     }
 }
 
@@ -1052,6 +1017,50 @@ pub fn input_app() -> (App, Entity) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn speed_segments_and_frames_match_engine_orders() {
+        for (order, centre) in [
+            (crate::EngineOrder::Stop, Vec2::new(54.0, 71.0)),
+            (crate::EngineOrder::Slow, Vec2::new(44.0, 57.0)),
+            (crate::EngineOrder::Full, Vec2::new(31.0, 44.0)),
+            (crate::EngineOrder::Emergency, Vec2::new(14.0, 34.0)),
+        ] {
+            assert_eq!(speed_order_at(centre), order);
+            assert_eq!(speed_order_at(centre + Vec2::splat(1.0)), order);
+        }
+        let data = crate::sprites::HudData { comps: crate::data::hud_json().expect("hud/hud.json; run tools/build_assets.sh"), skin: "Navy" };
+        let frames: Vec<_> = (0..4).map(|i| crate::sprites::meta(&data, &format!("SpeedControl_CurrActive{i}_NextActive{i}"), crate::sprites::IDLE).unwrap()).collect();
+        for frame in &frames {
+            assert_eq!(frame.size, Vec2::new(86.0, 101.0));
+        }
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert_ne!(frames[i].inner(), frames[j].inner(), "distinct art");
+            }
+        }
+    }
+    #[test]
+    #[ignore = "needs imported assets"]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn dial_click_sets_the_engine_order_and_counts_as_a_hud_click() {
+        let (mut app, root) = input_app();
+        // The dial sends an order; outside a running battle clock `apply_tick` applies it at once.
+        app.add_systems(Update, (engine_input.before(hud_input), crate::commands::apply_tick.after(engine_input)));
+        let rel = bevy::ui::RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::new(31.0 / 86.0 - 0.5, 44.0 / 101.0 - 0.5)) };
+        app.world_mut().spawn((Solid, EngineDial, Interaction::Pressed, rel));
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let order = app.world_mut().query_filtered::<&Ship, With<PlayerShip>>().single(app.world()).unwrap().order;
+        assert_eq!(order, crate::EngineOrder::Full);
+        assert!(app.world().resource::<UiClick>().0);
+        // Hidden HUD (cinematics): the dial does nothing.
+        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
+        app.world_mut().query_filtered::<&mut Ship, With<PlayerShip>>().single_mut(app.world_mut()).unwrap().order = crate::EngineOrder::Stop;
+        app.update();
+        assert_eq!(app.world_mut().query_filtered::<&Ship, With<PlayerShip>>().single(app.world()).unwrap().order, crate::EngineOrder::Stop);
+    }
 
     #[test]
     fn a_minimised_window_keeps_hud_sizes_positive_and_finite() {
