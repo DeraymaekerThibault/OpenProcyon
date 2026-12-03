@@ -11,7 +11,6 @@ use crate::panels::{REF_H, hud_scale};
 use crate::sprites::{Fonts, HudData, sprite};
 use crate::starmap::{MapIconKind, Starmap, StarmapContents};
 
-const OPEN_SECS: f32 = 1.0; // PROVISIONAL: eyeballed timing
 const FRAME_SECS: f32 = 0.1;
 const ALIEN_COUNT: u32 = 10; // PROVISIONAL: eyeballed
 
@@ -118,9 +117,9 @@ fn animate(
     mut alien: Query<(&Alien, &mut Node)>,
 ) {
     let Ok(map) = root.single() else { return };
-    let t = (time.elapsed_secs() - map.opened) / OPEN_SECS;
+    let t = map.opening(time.elapsed_secs());
     for (fade, background, img) in &mut fades {
-        let alpha = ((t - fade.0) / (fade.1 - fade.0)).clamp(0.0, 1.0);
+        let alpha = crate::starmap::reveal(t, fade.0, fade.1);
         if let Some(mut img) = img {
             img.color = img.color.with_alpha(alpha);
         } else if let Some(mut background) = background {

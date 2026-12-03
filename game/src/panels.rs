@@ -269,8 +269,68 @@ pub fn chat_scroll_after_wheel(offset: f32, wheel: f32, scale: f32, reach: f32) 
 /// Where the scroll thumb's top sits, in reference px from the panel's top: the list's offset as a share of what it can scroll
 /// (`content` - `view`, both in px); a list that fits has the thumb at the bottom.
 pub fn chat_thumb_top(offset: f32, view: f32, content: f32) -> f32 {
-    let (reach, track) = ((content - view).max(0.0), CHAT_SIZE[1] - 2.0 * CHAT_LIST_MARGIN - CHAT_THUMB_H);
-    CHAT_LIST_MARGIN + track * if reach > 0.0 { (offset / reach).clamp(0.0, 1.0) } else { 1.0 }
+    CHAT_LIST_MARGIN + (CHAT_SIZE[1] - 2.0 * CHAT_LIST_MARGIN - CHAT_THUMB_H) * chat_scrolled(offset, view, content)
+}
+/// How far down the list is scrolled, 0..1, from its offset and its `view` and `content` heights (px); a list that fits is at the end.
+pub fn chat_scrolled(offset: f32, view: f32, content: f32) -> f32 {
+    let reach = (content - view).max(0.0);
+    if reach > 0.0 { (offset / reach).clamp(0.0, 1.0) } else { 1.0 }
+}
+/// The Chat History panel a view draws while the log is open: over it the mouse wheel scrolls its list, not the camera.
+#[derive(Component)]
+pub struct ChatPanel;
+/// The panel's clipped, scrolling list of lines (built scrolled to its end; `chat_follow` keeps it there as lines come).
+#[derive(Component)]
+pub struct ChatList;
+/// The scroll thumb: its node's top is `top` px with the list at its start and `top + travel` px at its end.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ChatThumb {
+    pub top: f32,
+    pub travel: f32,
+}
+
+/// Over the Chat History the wheel belongs to its list: the camera reads the accumulated wheel, so it is cleared here (as the console and
+/// the menus do); `chat_scroll` reads the wheel messages, which this leaves alone.
+#[allow(deprecated)] // Interaction, see pointer.rs
+pub fn chat_capture_wheel(panel: Query<&Interaction, With<ChatPanel>>, mut wheel: ResMut<bevy::input::mouse::AccumulatedMouseScroll>) {
+    if panel.iter().any(crate::pointer::over) {
+        wheel.delta = Vec2::ZERO;
+    }
+}
+
+/// Mouse wheel over the panel scrolls the list; the thumb follows the list.
+#[allow(deprecated)] // Interaction, see pointer.rs
+pub fn chat_scroll(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    panel: Query<&Interaction, With<ChatPanel>>,
+    mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatList>>,
+    mut thumb: Query<(&mut Node, &ChatThumb)>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    let over = panel.iter().any(crate::pointer::over);
+    let s = hud_scale(&window);
+    for (mut pos, node) in &mut list {
+        let (view, content) = (node.size.y * node.inverse_scale_factor, node.content_size.y * node.inverse_scale_factor);
+        for ev in wheel.read().filter(|_| over) {
+            pos.y = chat_scroll_after_wheel(pos.y, ev.y, s, content - view);
+        }
+        let share = chat_scrolled(pos.y, view, content);
+        for (mut t, at) in &mut thumb {
+            let top = Val::Px((at.top + at.travel * share).round());
+            if t.top != top {
+                t.top = top;
+            }
+        }
+    }
+}
+
+/// A new line (or the panel opening) scrolls the list to its end, so the newest line shows.
+pub fn chat_follow(log: Res<ChatLog>, mut list: Query<&mut ScrollPosition, With<ChatList>>) {
+    if log.is_changed() {
+        for mut pos in &mut list {
+            pos.y = 1.0e6;
+        }
+    }
 }
 /// Moves the lines of mission and skirmish speech that just started into the log.
 fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<ChatLog>) {
@@ -490,6 +550,10 @@ pub struct LayoutHud {
     pub cursors: bool,
     /// The right-click options menu (`pointer.menu`).
     pub menu: bool,
+    /// The Chat History panel (`screens.chat`).
+    pub chat: bool,
+    /// The selected ship's name plate (`screens.plate`).
+    pub plate: bool,
 }
 
 /// Run condition: the classic view draws this part (no layout draws it).
@@ -555,6 +619,8 @@ pub fn plugin(app: &mut App) {
         .init_resource::<ChatLog>()
         .init_resource::<Contacts>()
         .add_systems(Update, chat_feed.run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(PreUpdate, chat_capture_wheel.after(bevy::ui::UiSystems::Focus).run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(Update, (chat_follow, chat_scroll).chain().after(HudSet).run_if(in_state(crate::menu::Screen::Battle)))
         .configure_sets(Update, HudSet.after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             PreUpdate,
@@ -999,6 +1065,46 @@ pub mod tests {
         assert!(message_text_size(&window) > 0.0, "message text keeps a positive font size");
         let gone = Window { resolution: bevy::window::WindowResolution::new(0, 0), ..default() };
         assert!((gone.width() / hud_scale(&gone)).is_finite());
+    }
+
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn the_wheel_over_the_chat_panel_moves_its_list_and_thumb() {
+        use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_message::<MouseWheel>().add_systems(Update, chat_scroll);
+        app.world_mut().spawn((Window { resolution: (REF_H as u32 * 4 / 3, REF_H as u32).into(), ..default() }, bevy::window::PrimaryWindow));
+        app.world_mut().spawn((ChatPanel, Interaction::Hovered));
+        // 100 px of list showing 300 px of lines, built scrolled to the end.
+        let node = ComputedNode { size: Vec2::new(300.0, 100.0), content_size: Vec2::new(300.0, 300.0), inverse_scale_factor: 1.0, ..default() };
+        let list = app.world_mut().spawn((ChatList, ScrollPosition(Vec2::new(0.0, 1.0e6)), node)).id();
+        let thumb = app.world_mut().spawn((ChatThumb { top: 10.0, travel: 100.0 }, Node::default())).id();
+        let turn = |app: &mut App, y: f32| {
+            app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y, window: Entity::PLACEHOLDER, phase: bevy::input::touch::TouchPhase::Moved });
+            app.update();
+            (app.world().get::<ScrollPosition>(list).unwrap().y, app.world().get::<Node>(thumb).unwrap().top)
+        };
+        let (up, thumb_up) = turn(&mut app, 1.0);
+        assert_eq!(up, 200.0 - CHAT_WHEEL_STEP, "one notch up leaves the end");
+        let (down, thumb_down) = turn(&mut app, -1.0);
+        assert_eq!(down, 200.0, "one notch down is back at the end");
+        assert_ne!(thumb_up, thumb_down, "the thumb follows the list");
+    }
+
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn the_wheel_over_the_chat_panel_does_not_reach_the_camera() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).init_resource::<bevy::input::mouse::AccumulatedMouseScroll>().add_systems(Update, chat_capture_wheel);
+        let panel = app.world_mut().spawn((ChatPanel, Interaction::None)).id();
+        let turn = |app: &mut App| {
+            app.world_mut().resource_mut::<bevy::input::mouse::AccumulatedMouseScroll>().delta = Vec2::new(0.0, 2.0);
+            app.update();
+            app.world().resource::<bevy::input::mouse::AccumulatedMouseScroll>().delta.y
+        };
+        assert_eq!(turn(&mut app), 2.0, "off the panel the camera keeps the wheel");
+        app.world_mut().entity_mut(panel).insert(Interaction::Hovered);
+        assert_eq!(turn(&mut app), 0.0, "over the panel the list takes it");
     }
 
     #[test]

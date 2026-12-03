@@ -13,6 +13,8 @@ classic view draws every part it leaves out:
 |---|---|
 | `screens.battle` | the battle HUD: main bar, compass and speed dial, weapon panel, talking head, ship bar, commands window |
 | `screens.map` | the star map's art |
+| `screens.chat` | the Chat History panel |
+| `screens.plate` | the selected ship's name plate |
 | `world.ring` | the compass disc and objective arrow under the ship |
 | `world.labels` | the ship-name banners |
 | `world.course` | the look of the course line and the waypoint marks |
@@ -20,9 +22,9 @@ classic view draws every part it leaves out:
 | `pointer.cursors` | the context cursors (each one the file names; the others stay classic), and a plain pointer in battle |
 | `pointer.menu` | the right-click options menu |
 
-Chat, the selected ship's name plate, speech banners, mission texts and the boarding bar stay classic (see "Stages").
+Speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
-Status: **stage 1** (branch `hud-layout`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
+Status: **stage 2** (branch `hud-layout-2`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
 bindings (and bindings used where their `item` does not exist, such as `item.selected` in a repeat over guns), actions and colours
@@ -70,14 +72,15 @@ see "Bindings"; the widget and its children are hidden while it is false).
 |---|---|---|
 | `panel` | a box | `children` |
 | `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
-| `image` | a picture from the overlay (`hud/...png`, any size, stretched to `size`) | `src` (path or a picture binding) |
+| `image` | a picture from the overlay (`hud/...png`, any size) | `src` (path or a picture binding), `fit`: `stretch` (default: the picture fills the box, whatever its shape), `contain` (the whole picture, as large as fits, centred) or `cover` (fills the box, centred, the overflow cut off) |
 | `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
 | `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
 | `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (`place: "sides"` lays gun banks out by where their guns stand: port, centre line and starboard columns, bow first, `grid: [column distance, row pitch]`) | `over`, `children`, `max` |
+| `chat` | the Chat History's lines, only in `screens.chat` (see "The Chat History") | `font`, `font_size`, `colour`, `gap`, `thumb` |
 
 A mod that only changes part of another mod's layout ships the whole file (a JSON file replaces the base file of the same path).
-Stage 2 adds `"extends"` with edits by `id`.
+Stage 3 adds `"extends"` with edits by `id`.
 
 ## Bindings
 
@@ -89,13 +92,13 @@ the `item.` names of that list can be used there (each list below says which).
 
 **Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
 `menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
-`direct` (the command ship is the one flown), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
+`direct` (the command ship is the one flown), `selected.other` (a ship other than the command ship is selected: the name plate shows), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
 (the game-speed mod is on), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`; per fleet ship
 `item.selected`, `item.docking`, `item.boarding`; per formation `item.active`.
 
-**Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `speed.label` ("2x", "Paused"), `head.name` (the speaker's
+**Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture).
@@ -109,6 +112,38 @@ of a fleet ship or an engine order; `item.key` of an engine order or formation (
 **Actions**: `pause`, `panic_fire`, `toggle_weapons`, `ships`, `commands`, `chat`, `movement`, `ship` (back to the command
 ship), `map`, `engine.<order>`, `speed.slower`, `speed.faster`, `attack`, `cease_fire`; `item` on a gun bank (fire or arm it),
 a fleet row (select it), an engine order or a formation.
+
+## The Chat History
+
+`screens.chat` is one widget, the panel, drawn while the Chat History is open (the `chat` action, the main bar's speech bubble).
+Opening and closing it, which lines it holds and their order are the classic log's (`panels::ChatLog`); over the panel the mouse
+wheel scrolls the lines instead of the camera, and a new line scrolls them to the end, as in the classic panel. The panel takes the
+clicks that land on it. Inside, one widget of type `chat` is the box of the lines:
+
+```json
+"chat": {"type": "panel", "anchor": "bottom", "at": [0, -150], "size": [560, 190], "style": "glass", "children": [
+  {"type": "chat", "at": [16, 30], "size": [528, 146], "font": "body", "font_size": 15, "gap": 6,
+   "thumb": {"type": "panel", "size": [5, 28], "radius": "round", "fill": "#c8a560"}}]}
+```
+
+| key | |
+|---|---|
+| `font`, `font_size` | the lines' font |
+| `colour` | every line in this colour; left out, each line keeps its own (the speaker's colour, else the subtitle gold) |
+| `gap` | space under each line, and between the lines and the thumb |
+| `thumb` | a widget (its `size` and look) that runs down the box's right edge, at the top with the oldest line showing and at the bottom with the newest; left out, no thumb |
+
+Lines wrap at the box's width (less the thumb and `gap`).
+
+## The name plate
+
+`screens.plate` is one widget drawn while a ship other than the command ship is selected, where the classic HUD shows that ship's
+name plate (and hides the controls that only work on the command ship). Its text is `{selected.name}`:
+
+```json
+"plate": {"type": "row", "anchor": "top", "at": [0, 12], "padding": 8, "style": "glass", "children": [
+  {"type": "text", "text": "{selected.name}", "font": "title", "font_size": 26, "colour": "#e8cf94"}]}
+```
 
 ## The ring under the ship
 
@@ -214,10 +249,16 @@ bigger than the screen. It adds one widget, `chart`: the playable square stretch
 
 The objectives text is the text binding `map.objectives` (the active tasks, one per line), with the condition `map.has_objectives`.
 
+**Opening.** The original's map opens over 1 s (`Animation Speed MapBackdrop`): its blue background and world lines fade in over the
+whole second, the alien text over its last fifth. A widget of the map with `"reveal": [from, to]` fades in, children and all, over
+that share of the second (`[0, 1]` the whole of it, `[0.8, 1]` its end); a widget without it shows at once. The second is the
+original's whatever the layout says: `reveal` only chooses what shows when. Closing is at once, as in the classic map.
+
 ## Stages
 
 1. Stage 1: the format, the battle screen, `world.ring`, `world.labels`, `world.course`, `world.target`, `pointer` and
-   `screens.map`. The chat panel and the selected ship's name plate are still classic.
-2. Stage 2: `extends` with edits by `id`, the map's open animation, a `contain` fit for pictures.
-3. Stage 3: the classic HUD written as a layout in `content/` (retail pictures as `image` widgets), and the Rust classic HUD removed,
-   so there is one HUD and the retail one is its default file.
+   `screens.map`.
+2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
+   (`reveal`).
+3. Stage 3: `extends` with edits by `id`; the classic HUD written as a layout in `content/` (retail pictures as `image` widgets), and
+   the Rust classic HUD removed, so there is one HUD and the retail one is its default file.
