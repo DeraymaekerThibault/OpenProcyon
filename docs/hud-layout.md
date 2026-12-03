@@ -20,7 +20,6 @@ classic view draws every part it leaves out:
 The target reticle, chat, the selected ship's name plate, speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
 Status: **stage 1** (branch `hud-layout`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
-`mods/data-hud` is a working example that uses no pictures of its own (panels, text, gauges and the retail icons by binding).
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
 bindings (and bindings used where their `item` does not exist, such as `item.selected` in a repeat over guns), actions and colours

@@ -1106,18 +1106,4 @@ mod tests {
         files.sort();
         assert_eq!(files, ["fonts/Chancery.otf", "hud/my/frame.png", "hud/my/ring.png"]);
     }
-
-    /// The example mods' layouts stay valid as the binding names change.
-    #[test]
-    fn the_example_mods_layouts_have_no_problems() {
-        let mods = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
-        let mut seen = 0;
-        for m in std::fs::read_dir(&mods).into_iter().flatten().flatten() {
-            let Some(doc) = crate::data::try_json(&path(&m.path())) else { continue };
-            seen += 1;
-            let r = check(&doc);
-            assert!(r.problems.is_empty(), "{}: {:#?}", m.path().display(), r.problems);
-        }
-        assert!(seen > 0, "no mod in mods/ ships a layout");
-    }
 }

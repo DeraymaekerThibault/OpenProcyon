@@ -41,7 +41,7 @@ The longer walk-through below ("Your first mod") builds a mod from scratch.
 | `docs/wot-format.md` | notes on the retail property files the importer reads |
 | `docs/examples/` | tested example data (`gate-ambush.mission.json`, the mission the guide walks through) |
 | `docs/re/*.md` | specifications of the original game's behaviour (rules, numbers, formulas) written from data files, the manual and play, one file per system; read them to learn what a rule does, not to copy |
-| `mods/` | the example mods the project maintains: `data-hud`, `faction-colors`, `free-camera`, `game-speed`, `remaster`, `silver-skirmish` |
+| `mods/` | the example mods the project maintains: `faction-colors`, `free-camera`, `game-speed`, `remaster`, `silver-skirmish` |
 
 ## Your first mod
 
@@ -62,7 +62,7 @@ ship and changes only the keys you give: the parent is the ship folder named by 
 (from a source checkout: `make run ARGS='--mod /path/to/my-mod'`; repeatable, later mods win), or install it as a player does
 (below). The overlay is built at launch, so restart after every change; ["Testing a mod"](#testing-a-mod) lists the quick ways to
 see the result and ["Troubleshooting"](#troubleshooting) what to check when nothing changes. More examples in `mods/`:
-`data-hud` (a battle HUD drawn from `data/hud/layout.json`), `faction-colors` (JSON only: recoloured effects and a wake tint), `free-camera`, `game-speed`, `remaster` (a whole graphics look),
+`faction-colors` (JSON only: recoloured effects and a wake tint), `free-camera`, `game-speed`, `remaster` (a whole graphics look),
 `silver-skirmish` (this page's example, which also names an existing hull icon). A ship of your own needs only a model and a short
 `ship.json` (["A ship from a model"](#a-ship-from-a-model)); a weapon of your own is a gun entry and a bullet entry
 (["A new weapon"](#a-new-weapon)).
@@ -250,7 +250,7 @@ stops the game at launch (`mod <folder>: extends unknown '<parent>'`).
 | `menu/strings.json` | merged key by key with the retail string table: new ids for names a mod's ships and screens use (e.g. a ship's `display_name`); see "Strings and names" |
 | `fx/<Name>.json` | a new effect file is loaded without being listed anywhere (the effect's name is its file name, which a gun's `MuzzleFlashEffect`, a bullet's `hit_fx` / `bullet_fx` or a ship's engine `fx` then names); `extends` (the sibling file `<parent>.json`) + `set` recolours a copy of a retail effect, as `mods/faction-colors` does |
 | `data/hud/speed.json` (`{"max": 16}`) | shows the game-speed buttons beside the command bar (not retail), stepping 1x to `max` (default 16); absent: no speed control, as in retail. `--speed N` on the command line works either way |
-| `data/hud/layout.json` | redraws the battle HUD, the star map, the ship labels, the indicator under the ship and the course line from widgets and bindings (not retail; [docs/hud-layout.md](hud-layout.md), example `mods/data-hud`); each part the file has replaces its classic part. `--check-mod` checks its names |
+| `data/hud/layout.json` | redraws the battle HUD, the star map, the ship labels, the indicator under the ship and the course line from widgets and bindings (not retail; [docs/hud-layout.md](hud-layout.md)); each part the file has replaces its classic part. `--check-mod` checks its names |
 | `data/camera.json` (`{"pitch": [0.05, 1.5]}`) | the free battle camera (not retail): right-drag up and down tilts it between the two pitches (radians), the wheel and zoom keys move it 10 to 300 units out without easing; absent: the retail camera, whose tilt follows the zoom (`docs/re/camera.md`) |
 | `data/fx/wake_tint.json` (`{"Navy": [r, g, b], "Pirate": ..., "Procyon": ..., "Civilian": ...}`) | multiplies the wake texture per fleet type (multiplied in linear light, values may exceed 1); absent: retail colours |
 | `models/sky/<sky>_cube.png` (six square cube faces stacked vertically, +X -X +Y -Y +Z -Z in Bevy's cube-map frame) | drawn as the battle camera's skybox instead of that retail sky's sphere (not retail); a render profile's `sky` block also reads `<sky>_stars.png` (the stars on their own) and `<sky>_clouds.png` (painted clouds, straight alpha) when the mod has them, and `data/render/skies.json` (below) tunes the layers per sky; with a render profile's `sky_light` it also lights the scene. A sky made from the player's own imported sky is derived from game content: keep it local, never ship it |
@@ -330,7 +330,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Debug launch options `--fire-rule`, `--start-at` | the command line | control | `game/src/campaign.rs` |
 | Developer console | always (`~` or F12; in a release build Display Options > Developer Console or `--console`) | control (it runs rule actions) | `game/src/rules/console.rs`, `game/src/bindings.rs`, `game/src/menu/settings.rs` |
 | Game-speed buttons | `data/hud/speed.json` (the bundled `game-speed` mod, on by default) | control | `game/src/panels.rs`, `game/src/classic/panels.rs` |
-| Data-drawn HUD layouts | `data/hud/layout.json` (the bundled `data-hud` mod is an example) | presentation | `game/src/hud_layout.rs`, `game/src/layout/` |
+| Data-drawn HUD layouts | `data/hud/layout.json` | presentation | `game/src/hud_layout.rs`, `game/src/layout/` |
 | Pause key | always | control | `game/src/view.rs` |
 | Replace a retail texture by name (`textures/<name>.png` swapped into every model that uses it) | `textures/<name>.png` in a mod | presentation | `game/src/retail_tex.rs`, `game/src/modding.rs` |
 | Tow and homing points in `ship.json` (`tow`, `homing`) | a `tow` / `homing` key in `ship.json` | simulation | `game/src/data/ships.rs` |
