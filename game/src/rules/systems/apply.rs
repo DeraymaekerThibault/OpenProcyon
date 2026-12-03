@@ -348,7 +348,7 @@ pub(in crate::rules) fn apply(
                         ms.visible = v;
                         *vis = if v { Visibility::Inherited } else { Visibility::Hidden };
                         // The original sets the collidable state with the same value: a hidden ship collides with nothing, and
-                        // showing it makes it collide again, undoing an earlier 'Set Collidable' FALSE (docs/re/campaign.md).
+                        // showing it makes it collide again, undoing an earlier 'Set Collidable' FALSE (docs/re/collision.md).
                         marker(commands, vec![e], !v, crate::collision::Ghost);
                     }
                 }
