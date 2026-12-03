@@ -24,7 +24,8 @@ classic view draws every part it leaves out:
 
 Speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
-Status: **stage 2** (branch `hud-layout-2`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
+Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art"). Format version 1; every key
+below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
 bindings (and bindings used where their `item` does not exist, such as `item.selected` in a repeat over guns), actions and colours
@@ -35,7 +36,8 @@ layout anyway: an unknown `show` hides its widget, an unknown value reads 0 and 
 ## Units and placement
 
 - Lengths are **layout units**: 1 unit is 1/1080 of the window height, so a layout made at 1920x1080 is pixel-exact there and
-  scales with the window height elsewhere (the classic HUD scales the same way).
+  scales with the window height elsewhere (the classic HUD scales the same way). `"units": "ref"` on a widget makes its own and its
+  children's lengths retail reference px instead (see "Retail art").
 - `anchor` places a widget in its parent: `top-left`, `top`, `top-right`, `left`, `centre`, `right`, `bottom-left`, `bottom`,
   `bottom-right` (default `top-left`). `at: [x, y]` offsets it from that anchor point, x right and y down. `size: [w, h]`.
   The widget's own matching point sits on the anchor point (a `bottom` widget is centred and stands on the bottom edge).
@@ -72,7 +74,7 @@ see "Bindings"; the widget and its children are hidden while it is false).
 |---|---|---|
 | `panel` | a box | `children` |
 | `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
-| `image` | a picture from the overlay (`hud/...png`, any size) | `src` (path or a picture binding), `fit`: `stretch` (default: the picture fills the box, whatever its shape), `contain` (the whole picture, as large as fits, centred) or `cover` (fills the box, centred, the overflow cut off) |
+| `image` | a picture from the overlay (`hud/...png`, any size), or a retail sprite (see "Retail art") | `src` (path or a picture binding), `sprite`, `fit`: `stretch` (default: the picture fills the box, whatever its shape), `contain` (the whole picture, as large as fits, centred) or `cover` (fills the box, centred, the overflow cut off) |
 | `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
 | `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
@@ -98,7 +100,8 @@ off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`; per fleet ship
 `item.selected`, `item.docking`, `item.boarding`; per formation `item.active`.
 
-**Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
+**Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
+player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture).
@@ -112,6 +115,56 @@ of a fleet ship or an engine order; `item.key` of an engine order or formation (
 **Actions**: `pause`, `panic_fire`, `toggle_weapons`, `ships`, `commands`, `chat`, `movement`, `ship` (back to the command
 ship), `map`, `engine.<order>`, `speed.slower`, `speed.faster`, `attack`, `cease_fire`; `item` on a gun bank (fire or arm it),
 a fleet row (select it), an engine order or a formation.
+
+## Retail art
+
+A layout can draw the retail HUD art the way the classic HUD does, with the retail numbers as they are in the data.
+
+**Reference units.** `"units": "ref"` on a widget makes its lengths and those of its children (`at`, `size`, font sizes, gaps,
+radii, edges, shadows) **reference px**: the retail art's 640x480 pixels, 1/960 of the window height, so at 960 px high a sprite is
+drawn 1:1 (1 reference px = 1.125 layout units). As in every unit, a box's place and size are rounded to whole pixels the way the
+classic HUD places its sprites, so a sprite lands on the pixels the classic HUD draws it on. Each widget's place is rounded in its
+parent, so a part lands on the classic pixels when it is nested as the classic HUD nests it: the weapon toggle's button is the
+compass's child at the arm's place plus its own offset, not the arm's child. A child may switch back with `"units": "layout"`.
+
+**Sprites.** `sprite` on an `image` or a `button` draws a retail HUD sprite by name (`hud/sprites/<name>/<set>/...` of the import),
+in the player's art set: one widget looks Navy, Pirate or Procyon with the player's ship.
+
+```json
+{"type": "panel", "anchor": "bottom-left", "at": [0, 0], "units": "ref", "size": "@COMPASS_OVERLAY.size", "children": [
+  {"type": "button", "action": "map", "sprite": "Compass_Background", "at": "@COMPASS_WINDOW_BACKGROUND"},
+  {"type": "image", "sprite": "COMPASS_OVERLAY"},
+  {"type": "button", "action": "pause", "sprite": "MAINBAR_IS_NOT_PAUSED_BUTTON", "on_sprite": "MAINBAR_IS_PAUSED_BUTTON",
+   "active": "paused", "at": [200, -80]}]}
+```
+
+| key | |
+|---|---|
+| `sprite` | the sprite's name. A picture binding (`"{head.portrait}"`) or a name with text bindings (`"ShipStatus_Icon_{...}"`) follows the game, and then the widget needs a `size`, except `{ship.icon}` and `{ship.outline}`, which are known when the battle screen is built. A fixed name the art set lacks hides the widget, as the classic HUD leaves such parts out |
+| `size` | left out: the sprite's own untrimmed size (its hud.hdt rectangle). Given, that box is stretched over it |
+| `states` | the sprite's hover and pressed art (`CursorOver`, `CursorDown`) while the button is hovered or pressed; a state the art set lacks shows the idle art. Default `true` on a button; an image has no states |
+| `on_sprite` | the sprite shown, with its own hover and pressed art, while the widget's `active` condition holds (the pause button's paused art) |
+| `idle` | `false`: nothing is drawn while the button is idle, only its hover, pressed and `on_sprite` art (for a button whose idle art is part of a bigger picture, such as the composed main bar) |
+| `clip` | `true`: what is past the widget's box is not drawn (any widget) |
+| `skin` | the art set its sprite and its own `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or `Navy`, `Pirate`, `Procyon` |
+
+The sprite is drawn **trim-aware**: the import cuts the transparent border off every sprite, and the trimmed picture is put back
+where it was in the untrimmed box, at the picture's own resolution (a mod's 2x copy of a sprite stays sharp). The widget's box is the
+untrimmed box: a button takes the pointer on all of it. An image lets the pointer through, as any picture does; art that must take
+the clicks (so they do not reach the sea under it) stands in a painted panel, which may be transparent (`"fill": "#00000000"`). A
+sprite's `tint` colours it.
+
+**Retail numbers.** `at` and `size` may read the art set's numbers, in reference px (times 1.125 in layout units):
+
+| form | value |
+|---|---|
+| `"@NAME"` | the hud.hdt offset `NAME` (its `TopLeft X, Y`) |
+| `"@NAME.size"` | the untrimmed size of the sprite `NAME` |
+| `"@A + @B - @C.size"` | a sum of those |
+| `[x, y]` with `x`, `y` numbers or `"@NAME.x"`, `"@NAME.y"` (an offset's), `"@NAME.w"`, `"@NAME.h"` (a sprite's size), summed with `+`, `-` and numbers | one length each: `[0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"]` |
+
+A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
+name: in no art set is an error, missing from some a warning. Names with bindings (`@Slot_{item.bank}`) are not supported yet.
 
 ## The Chat History
 
@@ -260,5 +313,6 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
    `screens.map`.
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
-3. Stage 3: `extends` with edits by `id`; the classic HUD written as a layout in `content/` (retail pictures as `image` widgets), and
-   the Rust classic HUD removed, so there is one HUD and the retail one is its default file.
+3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
+   `id`; the classic HUD written as a layout in `content/`, and the Rust classic HUD removed, so there is one HUD and the retail one
+   is its default file.

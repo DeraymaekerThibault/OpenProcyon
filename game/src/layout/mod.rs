@@ -17,13 +17,10 @@ use bevy::prelude::*;
 use bevy::ui::{BorderGradient, BoxShadow, FocusPolicy, ShadowStyle};
 
 use crate::combat::{self, BankState, GunStates, Health};
-use crate::hud_layout::{self as hl, Action, Cond, Flag, Layout, List, Paint, Picture, Radius, Scope, Shadows, Source, Style, Template, Tint, Widget};
+use crate::hud_layout::{self as hl, Action, Cond, Flag, Layout, List, Paint, Pair, Picture, REF_H, Radius, Retail, Scope, Shadows, Source, Style, Template, Tint, UNIT_H, Widget};
 use crate::panels::{FleetRow, HudRoot, HudSet, Solid};
 use crate::ship::Formation;
 use crate::{EngineOrder, Library, PlayerShip, Ship};
-
-/// Layout units per window: 1 unit is 1/1080 of the window height.
-const UNIT_H: f32 = 1080.0;
 
 pub fn plugin(app: &mut App) {
     let Some(layout) = load() else { return };
@@ -56,6 +53,7 @@ pub fn plugin(app: &mut App) {
                 texts,
                 images,
                 tints,
+                sprite_art,
             )
                 .chain()
                 .after(HudSet),
@@ -148,6 +146,8 @@ struct Snap {
     /// The selected ship's name, and whether its name plate shows (a ship other than the command ship is selected).
     selected_name: String,
     selected_other: bool,
+    /// The player's art set.
+    skin: &'static str,
 }
 
 #[derive(Clone, Default)]
@@ -248,6 +248,7 @@ struct Sources<'w, 's> {
     marks: Res<'w, crate::panels::WorldMarks>,
     menu: Query<'w, 's, &'static crate::options_menu::OptionsMenuArt>,
     menu_state: Res<'w, crate::options_menu::OptionsMenu>,
+    hud: Option<Res<'w, crate::sprites::HudData>>,
 }
 
 fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
@@ -319,6 +320,7 @@ fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
             .collect();
     }
     s.map_objectives.clone_from(&src.map.objective);
+    s.skin = src.hud.as_ref().map_or(crate::sprites::MENU_SKIN, |h| h.skin);
 }
 
 impl Snap {
@@ -420,6 +422,7 @@ impl Snap {
             (hl::Text::HeadName, _) => self.portrait.as_deref().map(speaker_name).unwrap_or_default(),
             (hl::Text::MapObjectives, _) => self.map_objectives.clone().unwrap_or_default(),
             (hl::Text::SelectedName, _) => self.selected_name.clone(),
+            (hl::Text::Skin, _) => self.skin.to_lowercase(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -491,6 +494,8 @@ struct Live {
     last: Option<(u8, bool, u32)>,
     /// How the node lays out while shown; a hidden widget leaves the layout (`Display::None`), so a list closes up.
     display: Display,
+    /// Its units per window height (`units`: layout or ref), for the lengths of its styles.
+    unit_h: f32,
 }
 
 #[derive(Component)]
@@ -528,10 +533,16 @@ struct BoundImage {
     last: Option<String>,
 }
 
+#[derive(Clone)]
 struct Ctx<'a> {
     layout: &'a Layout,
     assets: &'a AssetServer,
+    /// Window px per unit of the widgets being built.
     u: f32,
+    /// Their units are retail reference px (`units: "ref"`), else layout units.
+    refs: bool,
+    /// The player's art set.
+    skin: &'static str,
     snap: &'a Snap,
     lib: &'a Library,
     /// The command ship's class and its selectable banks, in `combat::banks` order (the battle screen only: labels and the map
@@ -547,6 +558,39 @@ impl Ctx<'_> {
     fn banks(&self) -> &[usize] {
         self.ship.as_ref().map_or(&[], |s| &s.1)
     }
+    /// Units per window height.
+    fn unit_h(&self) -> f32 {
+        if self.refs { REF_H } else { UNIT_H }
+    }
+    /// Units per reference px.
+    fn k(&self) -> f32 {
+        self.unit_h() / REF_H
+    }
+    /// A template with `{skin}` read from the art set the tree is built for (the snapshot's may be a frame old).
+    fn fill(&self, t: &Template, item: Option<Item>) -> String {
+        t.fill(|b| if b == hl::Text::Skin { self.skin.to_lowercase() } else { self.snap.text(b, item) })
+    }
+    /// The command ship's own pictures, known when its tree is built (the battle screen); `None` for the others.
+    fn picture(&self, p: Picture) -> Option<String> {
+        let class = &self.lib.classes[self.ship.as_ref()?.0];
+        match p {
+            Picture::ShipIcon => Some(class.icon("ShipBar")),
+            Picture::ShipOutline => Some(class.icon("WeaponBar")),
+            _ => None,
+        }
+    }
+    /// An `at` or `size` in units, its `@` terms read in `skin`.
+    fn resolve(&self, p: &Pair, skin: &str) -> [f32; 2] {
+        p.resolve(self.k(), &|r| retail(skin, r))
+    }
+}
+
+/// A retail number in reference px: a hud.hdt offset or a sprite's untrimmed size in an art set.
+fn retail(skin: &str, r: Retail) -> Option<Vec2> {
+    match r {
+        Retail::Offset(n) => crate::sprites::offset_in(skin, n),
+        Retail::Size(n) => crate::sprites::meta_in(skin, n, crate::sprites::IDLE).map(|m| m.size),
+    }
 }
 
 type Key = (u32, usize, Vec<usize>);
@@ -560,6 +604,7 @@ fn build(
     player: Single<&Ship, With<PlayerShip>>,
     old: Query<Entity, With<LayoutRoot>>,
     snap: Res<Snap>,
+    hud: Option<Res<crate::sprites::HudData>>,
     mut last: Local<Option<Key>>,
 ) {
     let class = &lib.classes[player.class];
@@ -572,7 +617,19 @@ fn build(
     for e in &old {
         commands.entity(e).despawn();
     }
-    let ctx = Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, snap: &snap, lib: &lib, ship: Some((player.class, banks)), map: None, solid: true };
+    let skin = hud.as_ref().map_or(crate::sprites::MENU_SKIN, |h| h.skin);
+    let ctx = Ctx {
+        layout: &loaded.0,
+        assets: &assets,
+        u: window.height().max(1.0) / UNIT_H,
+        refs: false,
+        skin,
+        snap: &snap,
+        lib: &lib,
+        ship: Some((player.class, banks)),
+        map: None,
+        solid: true,
+    };
     // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
     // the selected ship's name plate, the player-names window) are built under it by the classic view. The classic ship bar is not:
     // it needs the classic weapon panel's `ShipBarAnchor`, which only the classic battle screen inserts.
@@ -595,19 +652,20 @@ fn px(v: f32, u: f32) -> Val {
     Val::Px((v * u).round())
 }
 
-/// A widget's node: its box, placed by `anchor` and `at` in an absolute parent, or as the next item of a flowing (row/column) one.
-fn node_for(w: &Widget, u: f32, in_flow: bool) -> Node {
-    let [sw, sh] = w.size.unwrap_or([0.0, 0.0]);
+/// A widget's node: its box, placed by `anchor` and `at` (resolved) in an absolute parent, or as the next item of a flowing
+/// (row/column) one. Its place and its size are each rounded to whole pixels, as the classic HUD places its sprites (`Ctx::put`).
+fn node_for(w: &Widget, at: [f32; 2], size: Option<[f32; 2]>, u: f32, in_flow: bool) -> Node {
+    let [sw, sh] = size.unwrap_or([0.0, 0.0]);
     // A placed text without a size gets a box of no size, so `align` places the text on its point (centred by default); in a row
     // or column it takes its own size.
     let free = if w.kind == "text" && !in_flow { Val::Px(0.0) } else { Val::Auto };
-    let mut n = Node { width: if w.size.is_some() { px(sw, u) } else { free }, height: if w.size.is_some() { px(sh, u) } else { free }, ..default() };
+    let mut n = Node { width: if size.is_some() { px(sw, u) } else { free }, height: if size.is_some() { px(sh, u) } else { free }, ..default() };
     if in_flow {
         n.position_type = PositionType::Relative;
     } else {
         n.position_type = PositionType::Absolute;
         let (h, v) = anchor_sides(w.anchor.as_deref().unwrap_or("top-left"));
-        let [x, y] = w.at;
+        let [x, y] = at;
         match h {
             Side::Start => n.left = px(x, u),
             Side::End => n.right = px(-x, u),
@@ -667,16 +725,46 @@ fn anchor_sides(a: &str) -> (Side, Side) {
 /// Builds a widget and its children under `parent`; its node (none for a `repeat`, whose cells are the parent's children).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Option<Item>, in_flow: bool) -> Option<Entity> {
+    // `units` changes the units of this widget and its children.
+    let sub;
+    let c = match hl::units_h(w.units.as_deref()) {
+        Some(h) if w.units.is_some() && h != c.unit_h() => {
+            sub = Ctx { u: c.u * c.unit_h() / h, refs: h == REF_H, ..c.clone() };
+            &sub
+        }
+        _ => c,
+    };
     if w.kind == "repeat" {
         spawn_repeat(commands, c, parent, w, in_flow);
         return None;
     }
     let u = c.u;
     let sc = scope(item);
-    let mut node = node_for(w, u, in_flow);
+    let skin = hl::skin_of(w.skin.as_deref(), c.skin);
+    let at = c.resolve(&w.at, skin);
+    let mut size = w.size.as_ref().map(|p| c.resolve(p, skin));
+    // A sprite is drawn in its untrimmed box: the widget's size, else the sprite's own (a fixed name; one with bindings needs a size).
+    let sprite = w.sprite.as_deref().filter(|_| matches!(w.kind.as_str(), "image" | "button")).map(|s| Source::parse(s, sc).0);
+    let mut missing = false;
+    let known = match &sprite {
+        Some(Source::Path(t)) if !t.is_live() => Some(c.fill(t, item)),
+        Some(Source::Bound(p)) if size.is_none() => c.picture(*p),
+        _ => None,
+    };
+    if let Some(name) = known {
+        match crate::sprites::meta_in(skin, &name, crate::sprites::IDLE) {
+            Some(m) => size = size.or(Some((m.size * c.k()).into())),
+            // A name the art set lacks hides the widget, as the classic HUD leaves such parts out.
+            None => missing = true,
+        }
+    }
+    let mut node = node_for(w, at, size, u, in_flow);
     let base = c.layout.base_style(w);
     let gauge = w.kind == "gauge";
     shape_node(&mut node, &base, u);
+    if w.clip == Some(true) {
+        node.overflow = Overflow::clip();
+    }
     if w.kind == "chart" || (w.kind == "image" && w.fit.as_deref() == Some("cover")) {
         // Icons near the edge stay inside the chart; a covering picture is cut to its box.
         node.overflow = Overflow::clip();
@@ -701,15 +789,17 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         pressed: state(&w.pressed),
         on: state(&w.on),
         active: w.active.as_deref().map(|s| Cond::parse(s, sc).unwrap_or_else(|_| never())),
-        show: w.show.as_deref().map(|s| Cond::parse(s, sc).unwrap_or_else(|_| never())),
+        show: if missing { Some(never()) } else { w.show.as_deref().map(|s| Cond::parse(s, sc).unwrap_or_else(|_| never())) },
         item,
         paints_fill: !gauge,
         last: None,
         display: node.display,
+        unit_h: c.unit_h(),
     };
+    let box_px = [node.width, node.height];
     let mut e = commands.spawn((node, live, ChildOf(parent), FocusPolicy::Pass));
     // A placed widget without a size (a row that fits its contents) centres on its anchor point by its own size.
-    if !in_flow && w.size.is_none() && w.kind != "text" {
+    if !in_flow && size.is_none() && w.kind != "text" {
         let (h, v) = anchor_sides(w.anchor.as_deref().unwrap_or("top-left"));
         let pc = |s: Side| Val::Percent(if s == Side::Centre { -50.0 } else { 0.0 });
         if h == Side::Centre || v == Side::Centre {
@@ -730,9 +820,13 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         e.insert((Interaction::None, FocusPolicy::Block, Solid));
     }
     let id = e.id();
+    if let Some(sprite) = sprite {
+        spawn_sprite(commands, c, id, w, sprite, skin, box_px, &base, item);
+    }
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
-        "image" => spawn_image(commands, c, id, w, &base, item),
+        // A sprite image is drawn by its `SpriteArt` (above).
+        "image" if w.sprite.is_none() => spawn_image(commands, c, id, w, &base, item),
         "gauge" => spawn_gauge(commands, c, id, w, &base, item),
         "chart" => map::spawn_chart(commands, c, id, w),
         "chat" => chat::spawn_lines(commands, c, id, w),
@@ -755,14 +849,14 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
     };
     let items: Vec<Item> = items.into_iter().take(w.max.unwrap_or(usize::MAX)).collect();
     let places = (w.place.as_deref() == Some("sides") && list == List::Guns).then(|| side_places(c, items.len(), w.grid.unwrap_or([40.0, 36.0])));
+    let skin = hl::skin_of(w.skin.as_deref(), c.skin);
+    let (at, size) = (c.resolve(&w.at, skin), w.size.as_ref().map(|p| c.resolve(p, skin)));
     for (i, item) in items.iter().enumerate() {
         // Each item is a box of the repeat's size holding the repeat's children; it hides when its row is empty.
-        let mut cell = Widget { kind: "panel".into(), size: w.size, anchor: w.anchor.clone(), at: w.at, ..default() };
-        if let Some(p) = places.as_ref().and_then(|p| p.get(i)) {
-            cell.at = [w.at[0] + p[0], w.at[1] + p[1]];
-        }
+        let cell = Widget { kind: "panel".into(), anchor: w.anchor.clone(), ..default() };
+        let at = places.as_ref().and_then(|p| p.get(i)).map_or(at, |p| [at[0] + p[0], at[1] + p[1]]);
         let flow = in_flow && places.is_none();
-        let mut node = node_for(&cell, c.u, flow);
+        let mut node = node_for(&cell, at, size, c.u, flow);
         shape_node(&mut node, &Style::default(), c.u);
         let live = Live {
             base: Style::default(),
@@ -775,6 +869,7 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
             paints_fill: false,
             last: None,
             display: node.display,
+            unit_h: c.unit_h(),
         };
         let id = commands.spawn((node, live, ChildOf(parent), FocusPolicy::Pass)).id();
         for child in &w.children {
@@ -913,7 +1008,7 @@ fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, bas
             commands.spawn((img, full, BoundImage { picture, item, last: None }, ChildOf(parent), FocusPolicy::Pass))
         }
         Source::Path(path) => {
-            let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..ImageNode::new(c.assets.load(c.snap.fill(&path, item))) };
+            let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..ImageNode::new(c.assets.load(c.fill(&path, item))) };
             commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass))
         }
     };
@@ -922,6 +1017,109 @@ fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, bas
     }
     if let Some(f) = fit {
         e.insert(f);
+    }
+}
+
+/// A widget's retail sprite: what it shows when, and the node that draws it (`sprite_art` swaps the art).
+#[derive(Component)]
+struct SpriteArt {
+    sprite: Source,
+    on: Option<Source>,
+    states: bool,
+    idle: bool,
+    skin: &'static str,
+    item: Option<Item>,
+    image: Entity,
+    /// The sprite and cursor state last drawn.
+    last: Option<(Option<String>, usize)>,
+}
+
+/// The art of a cursor state, by `crate::pointer` state: off, over, down.
+const STATES: [&str; 3] = [crate::sprites::IDLE, "CursorOver", "CursorDown"];
+
+/// The node a widget's sprite is drawn on: the widget's whole box (`box_px`), the art placed in it by its trim when it is drawn.
+#[allow(clippy::too_many_arguments)]
+fn spawn_sprite(commands: &mut Commands, c: &Ctx, widget: Entity, w: &Widget, sprite: Source, skin: &'static str, box_px: [Val; 2], base: &Style, item: Option<Item>) {
+    let sc = scope(item);
+    let tint = base.tint.as_deref().map_or(Color::WHITE, |t| c.snap.colour(t, item));
+    let node = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: box_px[0], height: box_px[1], ..default() };
+    let mut e = commands.spawn((ImageNode { color: tint, ..default() }, node, Visibility::Hidden, ChildOf(widget), FocusPolicy::Pass));
+    if base.tint.as_deref().is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)) {
+        e.insert(BoundTint { item });
+    }
+    let image = e.id();
+    // A fixed name with `{skin}` in it is filled for the art set of this tree now.
+    let fixed = |s: Source| match s {
+        Source::Path(t) if !t.is_live() || t.0.iter().all(|p| matches!(p, hl::Piece::Plain(_) | hl::Piece::Bound(hl::Text::Skin))) => {
+            Source::Path(Template(vec![hl::Piece::Plain(c.fill(&t, item))]))
+        }
+        s => s,
+    };
+    commands.entity(widget).insert(SpriteArt {
+        sprite: fixed(sprite),
+        on: w.on_sprite.as_deref().map(|s| fixed(Source::parse(s, sc).0)),
+        states: w.states.unwrap_or(w.kind == "button"),
+        idle: w.idle.unwrap_or(true),
+        skin,
+        item,
+        image,
+        last: None,
+    });
+}
+
+impl Snap {
+    /// The sprite name a sprite source shows now.
+    fn sprite(&self, s: &Source, item: Option<Item>) -> Option<String> {
+        match s {
+            Source::Bound(p) => self.image(*p, item),
+            Source::Path(t) => Some(self.fill(t, item)),
+        }
+    }
+}
+
+/// Which sprite a widget shows and in which cursor state: its `on_sprite` while `active` holds, else nothing while idle when it
+/// has `idle: false`, else its sprite; the hover/pressed art only with `states`.
+fn sprite_shown(art: &SpriteArt, on: bool, pointer: usize, snap: &Snap) -> (Option<String>, usize) {
+    let pointer = if art.states { pointer } else { 0 };
+    match &art.on {
+        Some(s) if on => (snap.sprite(s, art.item), pointer),
+        _ if pointer == 0 && !art.idle => (None, 0),
+        _ => (snap.sprite(&art.sprite, art.item), pointer),
+    }
+}
+
+/// Draws each widget's sprite for its state, trim-aware in the widget's box (swapping the art never moves the box).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn sprite_art(
+    snap: Res<Snap>,
+    assets: Res<AssetServer>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+    mut q: Query<(&mut SpriteArt, &Live, Option<&Interaction>)>,
+    mut images: Query<(&mut ImageNode, &mut Node, &mut Visibility), Without<SpriteArt>>,
+) {
+    let s = window.height().max(1.0) / REF_H;
+    for (mut art, live, interaction) in &mut q {
+        let pointer = interaction.map_or(0, |i| match crate::pointer::of(i) {
+            crate::pointer::Pointer::Off => 0,
+            crate::pointer::Pointer::Over => 1,
+            crate::pointer::Pointer::Down => 2,
+        });
+        let on = live.active.as_ref().is_some_and(|c| snap.cond(c, live.item));
+        let shown = sprite_shown(&art, on, pointer, &snap);
+        if art.last.as_ref() == Some(&shown) {
+            continue;
+        }
+        let Ok((mut img, mut node, mut vis)) = images.get_mut(art.image) else { continue };
+        match shown.0.as_deref().and_then(|n| crate::sprites::sprite_in(&assets, art.skin, n, STATES[shown.1])) {
+            Some(sprite) => {
+                sprite.show(&mut img, &mut node, s);
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+        art.last = Some(shown);
     }
 }
 
@@ -1109,8 +1307,8 @@ fn apply(
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     mut q: Query<(Entity, &mut Live, &mut Node, &mut Visibility, Option<&Interaction>)>,
 ) {
-    let u = window.height().max(1.0) / UNIT_H;
     for (e, mut live, mut node, mut vis, interaction) in &mut q {
+        let u = window.height().max(1.0) / live.unit_h;
         let shown = live.show.as_ref().is_none_or(|c| snap.cond(c, live.item));
         vis.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });
         let display = if shown { live.display } else { Display::None };
@@ -1273,6 +1471,43 @@ mod tests {
         let (t, _) = Template::parse("{selected.name}", Scope::None);
         assert_eq!(s.fill(&t, None), "Kestrel");
         assert!(s.cond(&Cond::parse("selected.other", Scope::None).unwrap(), None));
+    }
+
+    #[test]
+    fn reference_boxes_land_where_the_classic_hud_puts_its_sprites() {
+        let w = Widget { kind: "image".into(), ..default() };
+        // At 720 px high a reference px is 0.75 px: `Ctx::put` places a 98x99 sprite at (18, 12) at (14, 9), 74 px square.
+        let n = node_for(&w, [18.0, 12.0], Some([98.0, 99.0]), 0.75, false);
+        assert_eq!((n.left, n.top, n.width, n.height), (Val::Px(14.0), Val::Px(9.0), Val::Px(74.0), Val::Px(74.0)));
+        // A bottom-anchored box keeps its own rounded height above its rounded distance from the bottom (the classic dial).
+        let dial = Widget { anchor: Some("bottom-left".into()), ..w.clone() };
+        let n = node_for(&dial, [76.0, -66.0], Some([86.0, 101.0]), 0.75, false);
+        assert_eq!((n.left, n.bottom, n.height), (Val::Px(57.0), Val::Px(50.0), Val::Px(76.0)));
+    }
+
+    #[test]
+    fn a_sprite_shows_its_on_art_then_its_states() {
+        let art = |on: bool, states: bool, idle: bool| SpriteArt {
+            sprite: Source::Path(Template(vec![hl::Piece::Plain("PAUSE".into())])),
+            on: on.then(|| Source::Path(Template(vec![hl::Piece::Plain("PAUSED".into())]))),
+            states,
+            idle,
+            skin: "Navy",
+            item: None,
+            image: Entity::PLACEHOLDER,
+            last: None,
+        };
+        let snap = Snap::default();
+        let name = |s: &str| Some(s.to_string());
+        assert_eq!(sprite_shown(&art(true, true, false), true, 0, &snap), (name("PAUSED"), 0), "while on, whatever the pointer");
+        assert_eq!(sprite_shown(&art(true, true, false), true, 2, &snap), (name("PAUSED"), 2), "the on art's own pressed state");
+        assert_eq!(sprite_shown(&art(true, true, false), false, 0, &snap), (None, 0), "idle: false draws nothing at rest");
+        assert_eq!(sprite_shown(&art(true, true, false), false, 1, &snap), (name("PAUSE"), 1));
+        assert_eq!(sprite_shown(&art(false, false, true), false, 2, &snap), (name("PAUSE"), 0), "an image keeps its idle art");
+        let bound = SpriteArt { sprite: Source::Bound(Picture::ShipIcon), ..art(false, true, true) };
+        let snap = Snap { ship_icon: "ShipBar_ShipIcon_Navy_Cutter".into(), ..default() };
+        assert_eq!(sprite_shown(&bound, false, 0, &snap).0, name("ShipBar_ShipIcon_Navy_Cutter"));
+        assert_eq!(Snap { skin: "Pirate", ..default() }.text(hl::Text::Skin, None), "pirate");
     }
 
     #[test]

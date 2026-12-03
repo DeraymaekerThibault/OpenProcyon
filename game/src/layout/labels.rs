@@ -44,7 +44,8 @@ pub(super) fn spawn(
         }
         return;
     }
-    let ctx = Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, snap: &snap, lib: &lib, ship: None, map: None, solid: false };
+    let ctx =
+        Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, refs: false, skin: snap.skin, snap: &snap, lib: &lib, ship: None, map: None, solid: false };
     for ship in &ships {
         commands.entity(ship).insert(Labelled);
         let root = commands

@@ -311,6 +311,11 @@ pub fn sliced(assets: &AssetServer, group: &str, skin: &str, state: &str, left: 
     });
     img
 }
+/// A hud.hdt component's `TopLeft X, Y` in an art set (reference px), or `None` when the set lacks it.
+pub fn offset_in(skin: &str, name: &str) -> Option<Vec2> {
+    let d = crate::data::hud_json()?.get(name)?.get(skin)?.clone();
+    Some(Vec2::new(d.get("TopLeft X")?.as_f64()? as f32, d.get("TopLeft Y")?.as_f64()? as f32))
+}
 pub fn offset(h: &HudData, name: &str) -> Vec2 {
     h.comps.get(name).and_then(|c| c.get(h.skin)).map_or(Vec2::ZERO, |d| Vec2::new(d["TopLeft X"].as_f64().unwrap_or(0.0) as f32, d["TopLeft Y"].as_f64().unwrap_or(0.0) as f32))
 }

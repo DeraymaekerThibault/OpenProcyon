@@ -93,7 +93,7 @@ pub(super) fn menu(
 ) {
     let Some(spec) = loaded.0.pointer.menu.as_ref() else { return };
     let u = window.height().max(1.0) / UNIT_H;
-    let ctx = Ctx { layout: &loaded.0, assets: &assets, u, snap: &snap, lib: &lib, ship: None, map: None, solid: false };
+    let ctx = Ctx { layout: &loaded.0, assets: &assets, u, refs: false, skin: snap.skin, snap: &snap, lib: &lib, ship: None, map: None, solid: false };
     for (root, art) in &menus {
         // A box of no size on the menu point; everything hangs off it.
         let at = Node { position_type: PositionType::Absolute, left: Val::Px(art.centre.x.round()), top: Val::Px(art.centre.y.round()), ..default() };

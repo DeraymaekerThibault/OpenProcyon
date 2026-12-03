@@ -628,3 +628,40 @@ the shipped file. Until the last PR, a part the shipped file leaves out is drawn
   confirmed against the original; marked so.
 - **A9.** The format gets `units: "ref"` (the retail reference pixels), so the retail file's numbers stay the retail data's and can
   be checked against it.
+
+### Slice 0 as built: changes from the §4 drafts
+
+Slice 0 (`units`, `sprite`, `@` terms, `skin`) is documented in docs/hud-layout.md "Retail art". Where the code showed a better way
+than §4.0, §4.1 and §4.5:
+
+- **Rounding (§4.0).** The draft said every edge is rounded to whole pixels as `panels::snap` does. The classic HUD places its
+  sprites with `Ctx::put`: position rounded, size rounded on its own, and the art inside by `snap_span`. Only its click boxes
+  (`Ctx::abs`) put both edges on rounded positions. A layout box is placed like `put` in both units (the code layout units already
+  used), so a sprite lands on the classic pixels; snapping both edges moved bottom-anchored parts (the dial) by a pixel.
+- **`@` syntax (§4.5).** All retail names take `@`: `"@NAME"` is an offset pair, `"@NAME.size"` a sprite's untrimmed size (in place
+  of `"size": {"sprite": ...}`), and in `[x, y]` each length is a number or one expression such as
+  `"@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"` (in place of a flat list mixing pairs, axes and bare sprite
+  names). Offsets and sprites share hud.hdt's name space, so the suffix, not the prefix, says which number is read. A pair
+  expression sums pairs. In layout units a retail number is times 1.125.
+- **Names with bindings in `@` terms** (`@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`) are refused with "not supported yet":
+  they come with `item.bank` in slice 2 (§4.6).
+- **Clicks (A4).** A button with a sprite takes the pointer on the sprite's whole untrimmed box. A sprite `image` lets the pointer
+  through, as every picture does: making sprite images solid blocked the radar face's hover under the solid compass overlay (the
+  classic HUD puts a transparent `RadarButton` box on top for this). Art that must take clicks stands in a painted panel; a
+  transparent fill counts. Seen while building: the classic toggle button takes clicks on its trimmed art only (its node's margins
+  carry the trim), so A4's untrimmed box is a few px larger there.
+- **`sprite` with bindings needs a `size`**, because the tree is built before the frame's values are read; `{ship.icon}` and
+  `{ship.outline}` are exempt (read from the ship's class when the battle screen is built).
+- **`states`** is for buttons only (an image has no pointer state); `idle: false` likewise. **`clip`** is any widget's `overflow`
+  clip, not a crop of the art (`show_region`): with the widget's box on the part box the result is the same.
+- **`skin`** on a widget also reads that widget's own `@` terms in its set, not only its sprite. The text binding `{skin}` is the
+  player's set in lower case (`hud/bar/{skin}.png`), filled when the tree is built.
+- **Nesting rounds.** Every level rounds its own place, as the classic tree does. The classic toggle button stands in the compass
+  at the arm's place plus its offset (`Ctx::toggle` sums them before rounding); nested in the arm it lands a pixel lower in the
+  Navy set at 720 px. A retail layout nests as the classic code does.
+- **Same-pixel check** (`local/hud-s0/` in the slice 0 worktree, not in git): a test layout drew the compass background (a `map`
+  button with states), the sweep's frame 0, the overlay, the weapon toggle, the speed dial by engine order and the weapon panel's
+  background and outline from sprites at `@` places in ref units. Against the classic HUD (`--map the_maw --ship
+  Ship_{Navy_Frigate,Pirate_Galleon,Procyon_Frigate} --only-mod --shot-frame 300`, 1280x720) every one sits on the same pixels in
+  all three sets; the only differences are the sweep frame (the classic one animates) and the parts the test leaves out.
+- Not in slice 0: `crop`, `flip`, `turn` (§4.1), frames (§4.2), the `crop` gauge (§4.3); they come with the slices that need them.
