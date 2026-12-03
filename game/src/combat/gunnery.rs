@@ -460,7 +460,8 @@ pub(super) fn fire(
     let mut walk = shooters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
         let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, (boarding, member), scan, abandoned)) = item else { continue };
-        // A Dummy fires nothing, mines and point defence included (PROVISIONAL).
+        // A Dummy fires nothing, mines and point defence included (PROVISIONAL). A ship a rule has hidden still fires: the original tests
+        // "hidden" only on a target, never on the shooter (#808).
         if health.destroyed || abandoned || mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy) {
             ground.remove(&me);
             continue;
