@@ -1,0 +1,605 @@
+# HUD layouts, stage 3: the classic HUD as a layout (design note)
+
+Status: **draft for review**, read-only design pass (no code changed). Stage 3 of `docs/hud-layout.md` ("Stages"): the classic
+retail battle HUD written as a layout file in `content/`, then the Rust classic HUD removed so there is one HUD whose default file
+is the retail one. Stage 2 (chat panel, selected ship's name plate, a picture `fit` key, the map's open animation) is being built on
+`hud-layout-2`; `extends` (edits by `id`) moves from stage 2 into stage 3.
+
+Read against `hud-layout` at `4aae972` (identical tree to `main` after #806). `file:line` references are to that commit. Asset facts
+come from a vanilla import (`python -m tools.import_assets --print-assets`: the main checkout's `assets/`). Nothing here was checked
+against the original game; everything the code marks PROVISIONAL stays PROVISIONAL.
+
+## Contents
+
+1. Inventory of the classic battle HUD, part by part
+2. What differs per faction (Navy, Pirate, Procyon)
+3. Reference screenshots (where they are)
+4. Draft format for what the layout format lacks
+5. Slice plan and open questions
+
+---
+
+## 1. Inventory of the classic battle HUD
+
+### 1.0 How the classic HUD draws (applies to every part below)
+
+- **Units.** Retail art is in 640x480 reference px (`sprites.rs:5`). Every size is multiplied by `hud_scale = window height / 960`
+  (`panels.rs:14`, `panels.rs:19-21`): at 960 px high the art is 1:1. The layout format's unit is 1/1080 of the window height
+  (`layout/mod.rs:24-25`), so **1 reference px = 1.125 layout units**: every retail number becomes a fraction in layout units.
+- **Pixel snapping.** Every node edge is rounded to whole physical px (`classic/panels.rs:6`, `Ctx::abs` `classic/panels.rs:267-271`,
+  `panels::snap` `panels.rs:583-585`); the main bar is centred on a whole pixel so it does not blur (`classic/panels.rs:316-325`).
+- **Sprites are trim-aware.** Each sprite is a trimmed PNG plus its untrimmed reference size and trim (`hud/sprites/<name>/<skin>.json`,
+  `sprites.rs:57-76`); `Ctx::put`/`put_box` place the trimmed image where the untrimmed one would be (`classic/panels.rs:231-241`).
+  Layout always uses the untrimmed size (`size_of`, `classic/panels.rs:262-265`). A sprite's scale is its PNG size over its trimmed
+  size, so a mod can replace one PNG with a 2x copy (`sprites.rs:84-93`).
+- **Art set.** All lookups go through `HudData.skin`, the player's faction (`sprites.rs:16-41`); civilians use Navy.
+  `MENU_SKIN` (Navy) is used for front-end art (`sprites.rs:24`, used by the speed plate `classic/panels.rs:818-819`).
+- **Cursor states.** A sprite may have `CursorOver`/`CursorDown` states next to `NoCursor` (`IDLE`, `sprites.rs:43`); a missing state
+  falls back to idle (`sprites.rs:78-83`). `Ctx::states` loads all three (`classic/panels.rs:242-247`); `button_states` swaps them on
+  `Interaction` changes (`classic/panels.rs:890-895`, `state_index` `:896-903`).
+- **Rebuild.** The whole tree is rebuilt when the player's class, skin, window height or gun list changes (`classic/panels.rs:289-298`).
+- **Clicks.** Every clickable node carries `Solid` + `Interaction` + `FocusPolicy::Block`; art that must let the pointer through is
+  `FocusPolicy::Pass` (`classic/panels.rs:457-460`, #703).
+- **Visibility.** The shared `update_visibility` hides the whole `HudRoot` in cinematics, with the console's HUD-off, or when the fleet
+  model is not shown (star map open, mission locked); the weapon panel also needs the toggle and direct control (`panels.rs:597-616`).
+- **Clocks.** Animations read `Res<Time>` (virtual time in `Update`: they stop while paused) in the sweep (`classic/panels.rs:610-619`),
+  voice box (`:592`), fleet status icons (`:1011`) and the primary status icon (`panels.rs:618-645`); the star map reads `Time<Real>`
+  (`classic/starmap.rs:113-121`, `:160`); the gun volley pulse reads `Time<Real>` (`classic/panels.rs:671`, `:685`).
+  *Not confirmed:* whether the original's HUD animations stop while paused.
+
+### 1.1 Main bar (bottom centre)
+
+- **Art.** One composed image per faction, `hud/bar/<skin>.png`, with the part boxes in `hud/bar/<skin>.json`
+  (`classic/panels.rs:24-96`), made at import by `tools/compose_bar.py` from the hand-written part list `content/data/hud/bar.json`
+  (11 parts; the pause/formations parts sit on `MainBar_LeftStretchedDetail`, chat/movement on `MainBar_RightStretchedDetail`).
+  Bottom-docked and centred, as tall as its shortest part (`classic/panels.rs:307-334`; PROVISIONAL `:308`).
+- **Parts** (`spawn_part`, `classic/panels.rs:511-570`): each part is a box at its `x`; the composed image shows its idle art, so the
+  box draws only hover/pressed art (`BarButton`, `:98-109`; `bar_button_art`, `:717-739`). Parts whose three states share one image
+  (the gauge troughs) are only boxes (`:519-520`).
+  | part sprite | marker / action | states | extra |
+  |---|---|---|---|
+  | `MainBar_LeftDetail`, `MainBar_RightDetail` | none (solid) | idle only | |
+  | `MAINBAR_IS_NOT_PAUSED_BUTTON` | `PauseButton` (`:529-531`) | O/D; while paused always `MAINBAR_IS_PAUSED_BUTTON` art (`:521`, `:725-726`) | PROVISIONAL: hourglass art swap (`:719`) |
+  | `MainBar_FleetFormationsButton` | `FleetButton::Commands` (`:544-546`) | O/D | |
+  | `MainBar_PanicButton` | `PanicButton` (`:532-534`) | O/D | |
+  | `MainBar_ShipIcon` | `ShipIconButton` (`:535-537`) | O/D | class portrait `class.icon("ShipBar")` at `MainBar_ShipIcon_Offset_From_Background_TopLeft`; status icon at that + `PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT` (`:554-563`) |
+  | `MAINBAR_PRIMARY_SHIP_HEALTH_BAR_BACKGROUND` | none | idle | fill `MainBar_ShipStatus_Health` at `MainBar_ShipStatus_Health_Offset_From_MainBar_TopLeft`, `Gauge::Health` (`:565`) |
+  | `MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND` | none | idle | fill `MainBar_ShipStatus_CombatStrength` at `..._Combat_Offset_From_MainBar_TopLeft`, `Gauge::Combat` (`:566`) |
+  | `MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND` | none | idle | fill `MainBar_ShipStatus_SailPower` at `..._SailPower_Offset_From_MainBar_TopLeft`, `Gauge::Sail` (`:567`) |
+  | `MainBar_ChatButton` | `FleetButton::Chat` (`:547-549`) | O/D | |
+  | `MainBar_BeginnerMovementTypeButton` | `MovementButton` (`:550-552`) | O/D; while advanced movement is chosen always `MainBar_AdvancedMovementTypeButton` art (`:522`, `:727`) | |
+- **State priority** in `bar_button_art` (`:725-730`): paused art (any interaction) > advanced art (if advanced) > nothing when idle >
+  the button's own hover/pressed art. Hover/pressed art is drawn clipped to the part box (`show_region`, `:736`; art past the box's
+  right edge is not drawn, `:107-108`).
+- **Gauges** (`update_gauges`, `:629-644`; `clip`, `:646-660`): the fill sprite keeps its bottom `round(h * v)` reference px and crops
+  its top; the fill hangs on the part's untrimmed top-left (`:541`). Values from the shared `gauge_value` (`panels.rs:743-755`):
+  hull = `health.core / class.core_hp`; combat = crew defending strength / full (PROVISIONAL `panels.rs:747-748`); sail =
+  `speed_factor * sail_energy`.
+- **Status icon**: `ShipStatus_Icon_Docking_Frame0..5` / `ShipStatus_Icon_Boarding_Frame0..5` at `STATUS_FPS` = 1/0.13 s
+  (`panels.rs:37`), animated by the **shared** `update_docking_status` (`panels.rs:618-645`; PROVISIONAL: boarding shares the slot and
+  cadence `:616-617`). Note: shared code writes art into a view node here.
+
+### 1.2 Compass, radar, speed dial, weapon toggle (bottom left)
+
+Built in `build`, `classic/panels.rs:336-399`. Container: `COMPASS_OVERLAY`'s size at the bottom-left corner (`:337-343`).
+Draw order: background, sweep, contacts, overlay, click box, toggle (`:344-381`).
+
+- **Radar face** `Compass_Background` at offset `COMPASS_WINDOW_BACKGROUND`, with O/D states (`:344-347`) driven by the `RadarButton`
+  box's interaction (`radar_face`, `:621-627`). The button is a separate transparent box over the background (`:374`); a click opens
+  the star map (shared, `RadarButton` `panels.rs:438-439`).
+- **Sweep** `HUDRadar_Sweep_Frame0..9` at `RADAR_SWEEP_OFFSET_FROM_TOPLEFT` (`:359-362`), cycling at 0.1 s a frame, looping
+  (`update_sweep`, `:610-619`). *Not confirmed:* the 0.1 s rate's retail source (no comment cites one).
+- **Contacts** 16 enemy + 16 friendly nodes (`MAX_CONTACTS`, `panels.rs:32`) of `HUDRADAR_ICON_ENEMYSHIP_FRAME0` /
+  `HUDRADAR_ICON_FRIENDLYSHIP_FRAME0` (`:363-370`), placed by the shared `update_contacts` (`panels.rs:720-741`) from the shared
+  `Contacts` (`panels.rs:674-708`: living, seen, mission-visible ships within 153 units, ship frame, length <= 1; empty while the mission
+  switched the radar off). The view inserts `Radar { centre: bg_pos + bg/2, radius: bg.x * 0.47, contact_size }` (`:382`).
+  *Not confirmed:* where 0.47 comes from (no comment). Only frame 0 of the icons is used.
+- **Overlay** `COMPASS_OVERLAY` at (0, 0), solid (`:371-373`).
+- **Weapon toggle**: arm `WeaponBar_ToggleDetail` at `(0, Move_ToggleWeaponBar_Detail_Down.y - detail.h)` (standing on the compass's
+  top-left), button `WeaponBar_ToggleButton` at `ToggleWeaponBar_Button_Offset_From_Detail_TopLeft` inside it, O/D states,
+  `ToggleButton` marker (`:375-381`, `Ctx::toggle` `:248-258`). The arm has O/D art in the data but the code gives it none.
+- **Speed dial** `SpeedControl_CurrActive{i}_NextActive{i}`, i = engine order index 0..3 (Stop, Slow, Full, Emergency;
+  `update_dial`, `:572-579`). Box `left 76, bottom = overlay.h + 44 - sprite.h` reference px ("44 px above the compass", reference
+  video, `:383-399`), `EngineDial` + `RelativeCursorPosition`. The click maps the cursor to the nearest of four segment centres in
+  Navy 86x101 coordinates for **every** faction (`speed_order_at`, `panels.rs:852-862`, PROVISIONAL `:852`; `engine_input`
+  `panels.rs:864-887` scales the normalised cursor by 86x101). The `NextActive` half of the name (a pending order) is never used.
+
+### 1.3 Weapon panel (left edge, vertically centred)
+
+`weapon_panel`, `classic/panels.rs:457-509`; shown with the toggle and direct control (`panels.rs:612-615`).
+
+- Box `WeaponBar_ShipIcon_Background` wide, 255 reference px high, `top = (window_h - 255 s) / 2` (`:466-473`). *Not confirmed:* why
+  255 when the sprite is 256 high.
+- Ship outline `class.icon("WeaponBar")` at `WEAPONBAR_SHIPICON_OFFSET_FROM_TOPLEFT` (`:477-480`).
+- Per selectable gun bank (`combat::banks`): slot origin `WeaponBar_SlotOffset_From_TopLeft_{bank:02}` (80 entries `_00`..`_79`, the
+  same in every skin); frame and icon at origin + `Offset_WeaponBar_GunIcon`, recharge bar at origin + `Offset_WeaponBar_Recharge`
+  (`:481-497`).
+  - Frame: one of `WeaponBar_GunBankCanHitTarget`, `..NotFullyRecharged`, `..Destroyed`, `WeaponBar_SlotBackground` by
+    `BankState::index` = Ready, Recharging, Destroyed, OutOfRange (`:350-353`, `:704-705`; `combat/status.rs:139-146`). Built with
+    `filter_map`, so a missing sprite would shift the indices (`:352`).
+  - Icon: `combat::gun_icon(gun)` (`WeaponBar_GunIcon_*`, `combat/status.rs:172-`), the only clickable node (`GunButton(bank)`, `:487-489`).
+  - Recharge: `WeaponBar_SlotBackground` with `WeaponBar_RechargeStatus` growing from the bottom, `Gauge::Recharge(bank)`
+    (`:490-496`; PROVISIONAL draw order and fill direction `:491`).
+  - PROVISIONAL tints, no retail hover/pressed art for banks (`update_guns`, `:662-715`): icon at 25% alpha when destroyed, 0.55 grey
+    while recharging, 0.7 grey hovered (0.4 if both); frame yellow (1, 0.9, 0.3) while a lob bank is armed, pulsing yellow at 2 Hz while
+    a clicked bank's volley waits, pale yellow hovered.
+- Not retail: "AUTO FIRE ON" text, 11 px, gold, at (4, 258), shown while `ManualFire.auto` (`:498-508`, `:679-681`).
+
+### 1.4 Talking head and ship-bar toggle (bottom right)
+
+`talking_head`, `classic/panels.rs:406-455`; art by `head_art`, `:581-608`; state by the shared `talking_head` (`panels.rs:647-672`).
+
+- Housing `TalkingHead_Solid_Background` at the bottom-right corner, solid (`:412-426`, `:438-440`).
+- Draw order: portrait, iris, housing, light, voice box (`:435`).
+  - Portrait: the speaker's face sprite (`HeadState.speaker`, a `TalkingHead_Character_*` or crew face name) at
+    `Right_TalkingHead_Character_From_TopLeft`, an 80x80 box (`:427-436`); shown while `open > 0` (`:597-602`).
+  - Iris: `TalkingHead_Portal_Closed`, `..ClosedToOpen0..9`, `..Portal_Open` (12 frames, `:416-418`) at
+    `Right_TalkingHead_PortalOverlay_From_TopLeft`; frame = `round(open * 11)` (`iris_frame`, `:132-135`, `:595`).
+  - Light `TalkingHead_Portal_Light_On` at `(housing.w - 52, 2)`, shown while speaking and fully open (`:444`, `:603-605`).
+  - Voice box `TalkingHead_Portal_VoiceBox_{Start,Frame0,Frame1,Stop}` cycling at 10 fps (`VOICE_FPS`, from `Talking Head Voice Box -
+    Time To Next Frame` 0.1 s, `:121-122`) while speaking and fully open, else `..._Off` (`:592`, `:596`), at `(13 + iris_at.x, 103)`.
+  - PROVISIONAL placement of light and voice box, measured on the housing art (`:441-445`).
+- `HeadState.open` moves at 2/s (`HEAD_SPEED`, PROVISIONAL reading of `Animation Speed TalkingHeadWindow` 2.0, `panels.rs:38-39`),
+  opens on a campaign voice line (outside cutscenes) or a crew voice line and plays `HUD_TalkingHead_Iris_Open/Close`
+  (`panels.rs:647-672`).
+- Ship-bar toggle: arm `ShipBar_ToggleDetail` on the housing's top-right corner at `(housing.w - detail.w,
+  Move_ToggleShipBar_Detail_Down.y - detail.h)`, button `ShipBar_ToggleButton` at `ToggleShipBar_Button_Offset_From_Detail_TopLeft`,
+  O/D, `FleetButton::Ships` (`:447-451`). `ShipBarAnchor` = housing.h - arm y - button y + `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON`.y
+  (`:452-454`).
+
+### 1.5 Ship bar (right edge)
+
+`fleet_art`, `classic/panels.rs:905-1016`; model `FleetHud` from the shared `fleet_model` (`panels.rs:297-351`: up to 10 rows after
+the command ship, icon, name, hull share, status `Docking`/`Boarding`/none, selected).
+
+- Frame: `ShipBar_TopDetail`, `rows - 1` x `ShipBar_StretchedCenter`, `ShipBar_BottomDetail`, rows = ceil(n/2) (`:943-959`).
+  Placed vertically centred, never below `ShipBarAnchor` (`ship_bar_bottom`, `:745-749`; PROVISIONAL from play, `:946-947`).
+- Slots: two columns inside `top.w - 8` ("the gold post"), equal gaps, a lone last slot centred; rows `StretchedCenter.h` apart from
+  `SHIPBAR_SHIPICON_ORIGIN_OFFSET_FROM_SHIPBAR_TOPLEFT`.y (`:960-967`; PROVISIONAL `:908-909`).
+  - Background `ShipBar_SlotBackground` (O/D) or `ShipBar_Selected_SlotBackground` for the selected row (`:984-987`), `FleetButton::Slot(i)`.
+  - Icon: the row's `ShipBar_ShipIcon_*` at `Offset_ShipBar_ShipIcon`, box sized from `ShipBar_ShipIcon_Navy_Cutter` for every class
+    (`:968-969`).
+  - Health `ShipBar_Health` cropped from the top by the row's health (same `clip`, `:1001-1007`).
+  - Status `ShipStatus_Icon_{Docking|Boarding}_Frame0..5` at `STATUS_FPS`, at `Offset_ShipBar_ShipIcon` +
+    `PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT` (`:973-976`, `:1008-1015`).
+- Not drawn: scroll arrows, open/close slide (`:909`).
+
+### 1.6 Fleet commands window (above the main bar)
+
+`commands_window`, `classic/panels.rs:764-804`; shown while `FleetHud.commands` (`:979-981`).
+
+- Frame as wide as the main bar, standing on it at `MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft`.y; `FormationBar_LeftDetail`
+  | stretched `FormationBar_StretchedCenter` | `FormationBar_RightDetail` (`:771-785`). PROVISIONAL: no retail capture of the open
+  window; width and help-button place inferred (`:766-767`). The offset's x is not used.
+- Buttons from `Offset_FormationBar_Icons`, butted by sprite width: six formations `FormationBar_Icon_{LineAbreast, EchelonLeft,
+  EchelonRight, Column, Diamond, Convoy}` (`ship.rs:754`) with `FORMATIONBAR_ICON_<NAME>_ACTIVE` while active (all ships held,
+  `panels.rs:347-349`); then `FORMATIONBAR_ICON_ATTACK_MY_TARGET` after a gap of `Offset_FleetHelpBar_Icons`.x; then
+  `FORMATIONBAR_ICON_HOLD_FIRE`, or `FORMATIONBAR_ICON_NOT_HOLD_FIRE` while the fleet holds fire (PROVISIONAL `:795`) (`:786-803`,
+  art pick `:988-989`). Each has its own O/D states; the `_ACTIVE` sprites have only a `CursorDown` state.
+
+### 1.7 Speed plate (not retail; with the `game-speed` mod's `data/hud/speed.json`)
+
+`speed_plate`, `classic/panels.rs:806-832`; built only when `SpeedControl` exists (`:312-314`, `panels.rs:177-187`).
+110 x `ToolTipBackdrop_Center`.h plate, 6 px right of the bar and 6 px up; backdrop the `tooltip` slice strip; `FrontEnd_Prev_Button` /
+`FrontEnd_Next_Button` from the **Navy** set stretched to 30 px (`SpeedButton::Slower/Faster`); label `SpeedLabel` in `UniversBold14`,
+dark brown (`speed_label`, `panels.rs:936-940`).
+
+### 1.8 Chat History panel (stage 2 is moving it)
+
+`chat_panel`, `classic/panels.rs:1018-1086`; scroll `chat_scroll`/`chat_capture_wheel` `:1088-1117`; model `ChatLog` (`panels.rs:239-283`).
+391x151 (`CHAT_SIZE`, measured, `panels.rs:256-258`), centred, standing where the commands window stands (`:1058-1063`); nine-part
+frame `ChatBar_{Top,Center,Bottom}{Left,Center,Right}` stretched (`:1064-1075`); a scrolling list of `Univers10` lines in each line's
+colour (`:1076-1083`); a 7x20 dark-blue rounded thumb (`:1084-1085`, not retail art). Rebuilt on every new line. PROVISIONAL: no
+open/close animation, engine text wrapping (`:1031`).
+
+### 1.9 Selected ship's name plate (stage 2 is moving it)
+
+`name_plate`, `classic/panels.rs:834-888`: shown while a secondary ship is selected (`model.shown && !model.direct`). A centred row
+4 px from the top: `ShipName_HUDComponent_Backdrop_{Left,Center,Right}_<Navy|Pirate|Procyon>`, the centre stretching with the name
+(at least its own width); name in `UniversBold14` dark brown, `ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft`.y below the
+top. PROVISIONAL: placement, art set (the player's), font (`:852-853`). The suffix picks a faction inside each skin's art, so 9
+variants exist.
+
+### 1.10 Mission overlay
+
+`overlay`, `classic/panels.rs:185-218`: the mission rules' full-screen texture `hud/overlay/<name>.png` centred at native size,
+z 40. PROVISIONAL placement (`:188`). Not a layout part today.
+
+### 1.11 World HUD (`classic/world_hud.rs`)
+
+- **Ship-name banners** (`spawn_labels` `:265-302`, `place_labels` `:304-355`): the `ribbon` slice strip (`ShipNameBackdrop_{Left,
+  Center,Right}_WhiteBanner` sizes) tinted by `banner_tint` (`panels.rs:513-524`: the rules' banner type, else the owner's colour, else
+  red ours / blue theirs), width `l + r + max(c, text + 8)`; text `Immi14` x1.05 white, PROVISIONAL size and +3 px (`:283-287`);
+  50 reference px above the projected point (`Offset_ShipName_Background`, `:346-348`); fades over 1 s within 150 units
+  (`banner_alpha`, `panels.rs:502-511`). Replaced by `world.labels` (stage 1).
+- **Target chevrons** (`spawn_reticle` `:231-243`, placement `:356-381`): four `ShipTargeted_Icon_Enemy` turned 0/90/180/270 degrees on the
+  diagonals; size `clamp(edge * 0.3, 16 s, 40 s)`, distance `max(edge, 20 s) * 0.8 + size * 0.2` from the target's projected centre,
+  `edge` = projected hull radius. *Not confirmed:* the source of 0.3/0.8/0.2. Replaced by `world.target`.
+- **Objective indicator** (`navigation`, `:143-205`): two **3D meshes** `SELECTION_INDICATOR_COMPASS_SMALL.glb` (on the selected
+  ship) and `SELECTION_INDICATOR_ARROW_SMALL.glb` (on the command ship, turned to `objective_goal`, hidden without one), scaled
+  `radius * ring / 5.9`; plus a PROVISIONAL backing disc (radius 5.2, blue 80%, eyeballed, `:165-177`). Replaced by `world.ring`
+  (a flat picture, not the meshes).
+- **Lob marker** (`lob_marker`, `:32-58`): a 3D mesh `LOBTARGET_<WEAPON>[_HAS_NO_FIRING_SOLUTION].glb` on the sea under the mouse
+  (PROVISIONAL size and plane, `:32-34`). Not a layout part; stays world rendering.
+- **End line** (`end_line`, `:60-87`) and **loading cover** (`:89-119`, not retail): full-screen texts. Not layout parts.
+
+### 1.12 Options menu and context cursors (`classic/options_menu.rs`)
+
+- **Menu** (`draw`, `:15-46`): the variant's four corners (`OPTIONS_MENU_{ENEMY,FRIENDLY,SELECTED}_SHIP_BACKGROUND_{TOPLEFT,TOPRIGHT,
+  BOTTOMRIGHT,BOTTOMLEFT}`, `options_menu.rs:207-227`) at fixed (-66,-68), (0,-68), (0,0), (-66,0) from the centre (`:32`; *not
+  confirmed* where these numbers come from); icons `OPTIONS_MENU_BUTTON_*` at `OPTIONS_MENU_SLOT_OFFSET_{i}_OF_{n}` (n = 3 or 4,
+  `options_menu.rs:583`), 35% alpha when disabled (`:40-42`). The icons have O/D art in the data, unused. The centre keeps 70 px from
+  the window edge (PROVISIONAL, `options_menu.rs:604-608`). Replaced by `pointer.menu` (stage 1).
+- **Context cursors** (`draw_cursor`, `:51-90`): the `Cursor_*` sprite the shared `context_cursor` picks (`options_menu.rs:686-767`)
+  at the mouse plus its hot spot `Offset_<sprite>` (`:71-72`); `FocusPolicy::Pass`, z 180. Replaced per key by `pointer.cursors`.
+
+### 1.13 Star map (`classic/starmap.rs`)
+
+Opened by the shared `starmap.rs` (`Starmap`, `StarmapContents`). `build` `:51-110`, `animate` `:112-137`, `redraw` `:142-229`.
+- Root: full screen, blue `(0, 0.1, 0.3)` fading to 95% over `OPEN_SECS` 1 s (PROVISIONAL, `:14`, `:62-69`, `:127`).
+- World lines: `MapBackdrop_TopLeftCorner` fitted to each window quarter and mirrored (flip x / y) into the four quadrants, fading in
+  over 1 s (`:70-80`; PROVISIONAL layout, `:5-6`).
+- Square: side 0.92 x window height, centred; the mission backdrop `maps/<id>/backdrop.png` stretched in it (`:81-99`).
+- Alien text: 10 (PROVISIONAL `:16`) `MapBackdrop_RandomText0` strips at pseudo-random places scrolling right at 10..100 px/s,
+  wrapping, fading in over 0.8..1 s of the open animation (`:100-109`, `:130-136`).
+- Icons, rebuilt every frame (`:155-194`): `MAPBACKDROP_ICON_PRIMARYSHIP_FRAME0..3` and `MapBackdrop_Icon_ObjectivePoint_Frame0..3` at
+  0.1 s a frame (`FRAME_SECS`, `:15`, `:160`), `MapBackdrop_Icon_{AlliedShip,EnemyShip,Whale}`, each turned by `-yaw` about the
+  untrimmed box centre (PROVISIONAL sign, `:6`); off-square icons skipped.
+- Objectives panel: blue box with a 3 px gold border at (8, 8), "Objectives:" white over the task text in gold `LABEL_GOLD`, `Univers12`
+  (`:196-218`). Labels: gold text centred under their point (`:219-228`). Not retail art (drawn boxes).
+- Replaced by `screens.map` (stage 1; stage 2 adds the open animation).
+
+### 1.14 Other classic battle-screen parts (not inventoried here)
+
+`classic/boarding_bar.rs` (BOARDINGSTATUS_* bar over a live fight, PROVISIONAL position, `:1-3`), `classic/mission_ui.rs` (speech banner,
+subtitles, letterbox), `classic/player_names.rs` (skirmish player list, `PLAYER_NAMES_WINDOW_*`), `classic/battle_notice.rs` (network
+line). Stage 3 as scoped here does not cover them; removing "the Rust classic HUD" must say whether they go too (open question Q6).
+
+---
+
+## 2. What differs per faction
+
+From `hud/sprites/<name>/<skin>.json` (untrimmed size; trim l,t,r,b) and `hud/hud.json` (`TopLeft X, Y`). Sprites not listed here
+are the same size in all three sets (options menu icons and most corners, cursors' hot spots except two, gun icons, radar icons,
+fleet slots, status icons, map icons, banner ribbon). Script used: a throwaway reader of the sidecars, not committed.
+
+### 2.1 Composed main bar (`hud/bar/<skin>.json`)
+
+| | Navy | Pirate | Procyon |
+|---|---|---|---|
+| bar size | 549 x 76 | 503 x 92 | 538 x 90 |
+| LeftDetail | x 0, w 57 | 0, 52 | 0, 81 |
+| PAUSE | 56, 74 | 52, 51 | 81, 56 |
+| FleetFormations | 129, 62 | 103, 53 | 137, 63 |
+| Panic | 190, 43 | 156, 48 | 200, 34 |
+| ShipIcon | 232, 102 | 204, 88 | 234, 66 |
+| Health trough | 333, 9 | 292, 21 | 300, 7 |
+| Combat trough | 341, 9 | 313, 8 | 307, 7 |
+| Sail trough | 349, 21 | 321, 23 | 314, 22 |
+| Chat | 369, 62 | 344, 52 | 336, 71 |
+| Movement | 430, 62 | 396, 56 | 407, 51 |
+| RightDetail | 491, 58 | 452, 51 | 458, 80 |
+
+Every part's `height` in the file equals the bar height. Navy parts share one edge pixel (PAUSE starts at 56 inside a 57-wide
+LeftDetail); Pirate/Procyon widths drop transparent right columns (`tools/compose_bar.py` docstring). The Pirate **health** trough is
+21 wide where Navy's is 9: the troughs are not in the same order of widths across sets.
+
+### 2.2 Sprite sizes that differ (Navy | Pirate | Procyon)
+
+| sprite | Navy | Pirate | Procyon |
+|---|---|---|---|
+| `COMPASS_OVERLAY` | 128x123 | 132x123 | 132x123 |
+| `Compass_Background` | 98x99 | 100x100 | 100x101 |
+| `HUDRadar_Sweep_Frame*` | 99x99 | 97x97 | 97x97 (identical trim on all 10 frames: *not confirmed* the Procyon sweep animates) |
+| `SpeedControl_CurrActive{0..3}_NextActive*` | 86x101 | 96x108 | 95x108 |
+| `TalkingHead_Solid_Background` | 127x123 | **160x121** (trim left 29) | 132x123 |
+| `TalkingHead_Portal_Open`, `..ClosedToOpen9` | 81x81 | 81x81 | **1x1** (no art: Procyon's open iris is empty) |
+| `TalkingHead_Portal_VoiceBox_Frame0` | 56x10 | 56x10 | 56x16 |
+| `WeaponBar_ShipIcon_Background` | 148x256 | 153x256 | 148x256 |
+| `ShipBar_TopDetail` / `StretchedCenter` / `BottomDetail` | 149x52 / 149x51 / 149x56 | 162x53 / **161x33** / 162x55 (left trim 8-12) | 149x52 / 149x51 / 149x56 |
+| `FormationBar_{Left,Center,Right}` heights | 76 | 76 | 79 |
+| `ChatBar_*` row heights (top / centre / bottom) | 9 / 2 / 65 | 14 / 4 / 60 | 16 / 7 / 58 |
+| `MainBar_*` buttons, details, troughs | 76-77 high | 92-94 high | 90-91 high |
+| `MainBar_ShipStatus_{Health,CombatStrength,SailPower}` (fills) | 6x32 | 5x27 | 4x31 |
+| `ShipName_HUDComponent_Backdrop_*` | 47 high, sides 53 | 49 high, sides 64/60 | 49 high, sides 63/61 |
+| `PLAYER_NAMES_WINDOW_*` | 197 wide | 196 | 194 |
+| Formation icons Column, Diamond, LineAbreast and the attack icon | 50-54 wide | 1-2 px different | as Navy |
+| `Cursor_*` (focus, select, attack, can't) | e.g. focus 76x65 | 89x70 | 105x76 |
+| `OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMRIGHT` | 67x67 | 67x67 | 67x71 |
+
+### 2.3 Offsets that differ (Navy | Pirate | Procyon)
+
+| offset | Navy | Pirate | Procyon |
+|---|---|---|---|
+| `COMPASS_WINDOW_BACKGROUND` | 18,12 | 18,10 | 18,10 |
+| `RADAR_SWEEP_OFFSET_FROM_TOPLEFT` | 17,13 | 19,12 | 21,13 |
+| `Move_ToggleWeaponBar_Detail_Down` / `Move_ToggleShipBar_Detail_Down` | 0,30 / 0,31 | 0,28 / 0,28 | 0,28 / 0,28 |
+| `Right_TalkingHead_Character_From_TopLeft` | 7,11 | **37,11** | 10,11 |
+| `Right_TalkingHead_PortalOverlay_From_TopLeft` | 7,11 | **35,11** (2 px left of the face) | 10,11 |
+| `MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft` | 48,-70 | 30,-58 | 50,-60 |
+| `MainBar_ShipIcon_Offset_From_Background_TopLeft` | 24,16 | 21,27 | 10,26 |
+| `MainBar_ShipStatus_Health_Offset_From_MainBar_TopLeft` | 1,21 | 14,35 | 3,30 |
+| `MainBar_ShipStatus_Combat_Offset_From_MainBar_TopLeft` | 1,21 | 2,35 | 2,30 |
+| `MainBar_ShipStatus_SailPower_Offset_From_MainBar_TopLeft` | 0,21 | 3,35 | 2,30 |
+| `PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT` | 7,4 | 7,4 | 8,4 |
+| `Offset_FormationBar_Icons` | 60,18 | 60,12 | 60,15 |
+| `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON` | 0,7 | 0,6 | 0,8 |
+| `SHIPBAR_SHIPICON_ORIGIN_OFFSET_FROM_SHIPBAR_TOPLEFT` | 0,26 | 0,18 | 0,16 |
+| `PLAYER_NAMES_WINDOW_*` (3 offsets) | 0 / 8 / 8 | -2 / 14 / 6 | -2 / 13 / 12 |
+| `Offset_Cursor_Cant_Do_Anything...`, `Offset_Cursor_DoNothing` | -36,-23 / -8,-2 | -44,-26 / -10,-3 | -41,-25 / -8,-2 |
+
+The same in all three: weapon-panel slot offsets (`WeaponBar_SlotOffset_From_TopLeft_00..79`), `Offset_WeaponBar_GunIcon` (6,0),
+`Offset_WeaponBar_Recharge` (0,0), `WEAPONBAR_SHIPICON_OFFSET_FROM_TOPLEFT` (13,12), toggle button offsets, `Offset_ShipBar_ShipIcon`,
+`Offset_FleetHelpBar_Icons`, options-menu slot offsets, `ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft`.
+
+### 2.4 What this means for one layout file
+
+- Most differences are absorbed if a widget's size and position come from the **skin's** sprite size and offset (§4.1, §4.5): one
+  widget, three looks. The Pirate housing (160 wide, portal at 35-37) and the Pirate ship bar (161 wide, 33 px rows) need nothing
+  else as long as positions are expressed relative to the right edge and the art's own size, as the classic code does
+  (`classic/panels.rs:444-449`, `:943-967`).
+- Hard-coded numbers in the classic code that are **not** per skin and may be wrong outside Navy: the dial's click geometry (Navy
+  86x101 for all, `panels.rs:852-862`), the dial's place (76, +44), the weapon panel height 255, the voice box (13, 103) and light
+  (w - 52, 2) placements, the ship bar's 8 px post, the chat panel 391x151, the menu corners' (-66,-68). A layout written from the
+  classic code inherits them; side-by-side screenshots per faction (§3) are the check.
+
+---
+
+## 3. Reference screenshots
+
+Taken from this worktree's build (`cargo build --profile fast`, no `--mod`), the main checkout's vanilla import, 1280x720:
+
+    game/target/fast/openprocyon.exe --map the_maw --ship <class> --shot <png> --shot-frame 300 [--script menu-enemy | --starmap]
+
+**Folder:** `local/hud-stage3/` in this worktree (`C:\Users\thiba\projects\OpenProcyon\.claude\worktrees\bridge-cse_01V2A3kbQTn4J2t744D49oWK\local\hud-stage3\`),
+git-ignored (`local/`). Classes: `Ship_Navy_Frigate`, `Ship_Pirate_Galleon`, `Ship_Procyon_Frigate`. Files: `<faction>.png` (battle),
+`<faction>_menu.png` (`--script menu-enemy`), `<faction>_map.png` (`--starmap`). See `local/hud-stage3/README.txt` there for the exact
+commands and anything that failed. The folder is not in git and is lost with the worktree; copy it before removing the worktree.
+
+---
+
+## 4. Draft format: what the layout format lacks (written in the style of `docs/hud-layout.md`)
+
+Everything below is a proposal for review; keys and names are PROVISIONAL. Each item says how the classic code does it today and what
+shared state it would need that is not shared yet.
+
+### 4.0 Reference units
+
+A layout made from retail art wants retail numbers. A widget may set `"units": "ref"`: its own and its descendants' lengths are then
+**reference px** (1/960 of the window height, the classic `hud_scale`), so `COMPASS_WINDOW_BACKGROUND`'s 18,12 is written as 18,12
+and not 20.25,13.5. Default `"layout"` (1/1080). Every edge is rounded to whole physical px in both units, as the classic HUD does
+(`panels::snap`), so a retail-unit layout can match the classic HUD pixel for pixel.
+
+- Classic today: `hud_scale` + `px`/`snap` everywhere (§1.0).
+- `--check-mod`: `units` is `ref` or `layout`.
+- New shared state: none.
+
+### 4.1 Sprite pictures
+
+```json
+{"type": "image", "sprite": "Compass_Background", "at": "@COMPASS_WINDOW_BACKGROUND"}
+{"type": "button", "action": "pause", "sprite": "MAINBAR_IS_NOT_PAUSED_BUTTON",
+ "on_sprite": "MAINBAR_IS_PAUSED_BUTTON", "active": "paused"}
+```
+
+| key | |
+|---|---|
+| `sprite` | a retail HUD sprite by name, in the player's art set (`hud/sprites/<name>/<skin>/...`). Text bindings in braces are filled (`"{ship.icon}"`, `"ShipStatus_Icon_{item.status}_Frame0"`); a name the set lacks hides the widget, as the classic `filter_map`s do |
+| `size` | default: the sprite's untrimmed reference size (in the widget's units). Given, the untrimmed box is stretched over it (`put_box`) |
+| `skin` | `"player"` (default), `"menu"` (the front-end Navy set, as the speed plate's arrows), or a set name |
+| `states` | default `true` on a `button`: the sprite's `CursorOver`/`CursorDown` art shows while hovered/pressed (a state the set lacks shows the idle art). `false` for none |
+| `on_sprite` | the sprite shown (with its own states) while `active` holds: PAUSE's paused art, the movement button's advanced art, a formation's `_ACTIVE` art, hold fire |
+| `idle` | `false`: draw nothing while idle (only hover/pressed/on art), for buttons whose idle art is already in a composed backdrop such as the main bar (`BarButton`) |
+| `clip` | `true`: art past the widget's box is not drawn (`show_region`) |
+| `crop` | `[x, y, w, h]` in reference px of the untrimmed box: draw only that part |
+| `flip` | `"x"`, `"y"` or `"xy"` (the star map's world-line quadrants) |
+| `turn` | degrees clockwise, or a binding (`item.yaw` on the map); the untrimmed box turns about its centre |
+
+Placement is **trim-aware**: the trimmed PNG lands where the untrimmed sprite would, at the PNG's own resolution (a mod's 2x PNG
+stays sharp). The widget's box is the untrimmed box, and a button takes the pointer on the whole box, as the classic HUD does
+(open question Q4).
+
+- Classic today: `Ctx::put`, `put_box`, `states`, `toggle`, `BarButton`, `CommandArt` (`classic/panels.rs:98-109`, `:226-258`,
+  `:760-762`), `sprites::Sprite::view/show_region` (`sprites.rs:169-210`).
+- Today's `image` widget stretches the trimmed PNG over its box (`layout/mod.rs:878-897`) and picture bindings are sprite names
+  loaded the same way (`layout/mod.rs:1149-1166`), so retail art drawn through `src` today is misplaced by its trim. `sprite` is a
+  second source, not a change of `src` (`src` stays a path for mods' own pictures).
+- `--check-mod`: with imported assets, a fixed `sprite` name exists in at least one art set and warns per set that lacks it; a
+  templated name is checked for each value its binding can take where that is a finite list (engine orders, formations, states).
+  `on_sprite` needs `active`; `idle: false` needs a `button`.
+- New shared state: none (the art set is `HudData`, already a resource).
+
+### 4.2 Frame animations and frames by value
+
+```json
+{"type": "image", "sprite": "HUDRadar_Sweep_Frame{frame}", "frames": 10, "fps": 10}
+{"type": "image", "sprite": "SpeedControl_CurrActive{engine.index}_NextActive{engine.index}"}
+{"type": "image", "frames": ["TalkingHead_Portal_Closed", "TalkingHead_Portal_ClosedToOpen{frame}", 10, "TalkingHead_Portal_Open"],
+ "by": "head.open"}
+```
+
+| key | |
+|---|---|
+| `frames` | a count `n` (the name's `{frame}` runs 0..n-1), or a list of names where a number after a templated name repeats it that many times |
+| `fps` | frames a second, looping; `clock`: `game` (default, stops while paused) or `real` |
+| `by` | a value binding 0..1 picks frame `round(v * (n - 1))` instead of a clock (the iris) |
+
+A frame by a discrete state is a text binding in the sprite name: new integer texts `engine.index` (0..3, Stop..Emergency) and, per gun
+bank, `item.state` (`ready`, `recharging`, `destroyed`, `out_of_range`) mapped to sprites with a small table:
+`"sprite": {"by": "item.state", "ready": "WeaponBar_GunBankCanHitTarget", "recharging": "...", ...}`.
+
+- Classic today: sweep 10 frames at 0.1 s (`classic/panels.rs:610-619`); iris `round(open*11)` (`:132-135`); voice box 4 frames at
+  10 fps while speaking and open, else Off (`:592-596`); dial by engine order index (`:572-579`); bank frame by `BankState::index`
+  (`:704`); status icons 6 frames at `STATUS_FPS` (`:1011`, `panels.rs:618-645`); map icons 4 frames at 0.1 s real time
+  (`classic/starmap.rs:160-168`).
+- The voice box needs a condition for "fully open": new flag `head.opened` (`open >= 1`). Docking/boarding icons need `docking` /
+  `boarding` (exist) and per fleet row `item.docking`/`item.boarding` (exist).
+- `--check-mod`: `frames` count >= 1, `by` is a value binding, `fps` > 0, `{frame}` only with `frames`.
+- New shared state: `engine.index` (from `Ship.order`, already read by the layout snapshot as `engine`), `item.state` (from
+  `combat::bank_state`, already computed per bank in the snapshot for the existing gun flags), `head.opened` (from `HeadState.open`).
+
+### 4.3 Sprite gauges
+
+```json
+{"type": "gauge", "value": "ship.hull", "shape": "crop", "sprite": "MainBar_ShipStatus_Health", "from": "bottom",
+ "at": "@MainBar_ShipStatus_Health_Offset_From_MainBar_TopLeft"}
+```
+
+`shape: "crop"`: the sprite drawn in its untrimmed box, of which only the part `round(v * length)` reference px long from `from`
+(`bottom`, `top`, `left`, `right`) shows; the rest is cut, not squeezed. Rounded to whole reference px as the classic bars are.
+
+- Classic today: `clip` keeps the bottom `round(h * v)` (`classic/panels.rs:640-660`) for the three status bars, the recharge bars
+  and the fleet health strips (`:1001-1007`).
+- `--check-mod`: `sprite` required with `crop`; `fill`/`track` paints not allowed with it (the trough is a separate image).
+- New shared state: none (`ship.hull`, `ship.crew`, `ship.sail`, `item.recharge`, `item.health` exist).
+
+### 4.4 Radar
+
+```json
+{"type": "radar", "at": "@COMPASS_WINDOW_BACKGROUND", "size": {"sprite": "Compass_Background"}, "radius": 0.47,
+ "icons": {"enemy": {"sprite": "HUDRADAR_ICON_ENEMYSHIP_FRAME0"}, "friend": {"sprite": "HUDRADAR_ICON_FRIENDLYSHIP_FRAME0"}}}
+```
+
+Draws one icon per ship of the shared `Contacts` (at most 16 per side) at its bearing and range inside the box: centre of the box,
+`radius` times the box width for the full range; ahead is up. The radar is a picture only; the click that opens the map is a `button`
+with `action: "map"` over it (it exists), whose `sprite` states give the face its hover/pressed art.
+
+- Classic today: `Contact` nodes placed by the shared `update_contacts` from the view's `Radar` resource (`panels.rs:720-741`,
+  `classic/panels.rs:363-370`, `:382`). `world.ring.contacts` already draws the same list on the ring (docs/hud-layout.md "The ring under the ship").
+- `--check-mod`: `radar` only in `screens.battle`; `icons` keys `enemy`, `friend`.
+- New shared state: none (`Contacts` is shared). The view-inserted `Radar` resource and `Contact` component become unused once the
+  classic HUD goes.
+
+### 4.5 Positions and sizes from per-skin retail offsets
+
+```json
+"at": "@COMPASS_WINDOW_BACKGROUND"
+"at": ["@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}", "@Offset_WeaponBar_GunIcon"]
+"at": [0, "@Move_ToggleWeaponBar_Detail_Down.y", "-WeaponBar_ToggleDetail.h"]
+"size": {"sprite": "TalkingHead_Solid_Background"}
+```
+
+`at` may be a hud.hdt offset name prefixed `@` (its `TopLeft X, Y` in the player's art set, reference px), a list of such terms summed
+(each an offset, a number pair, or a single axis `.x`/`.y` of an offset, or a sprite size `.w`/`.h`, with `-` to subtract), or the
+plain `[x, y]` it is today. `size` may name a sprite whose untrimmed size it takes. An offset the set lacks reads 0, as
+`sprites::offset` does (`sprites.rs:314-316`), and is reported by `--check-mod`.
+
+- Classic today: `offset(&hud, name)` and `size_of` arithmetic at build time everywhere (§1).
+- Alternative considered: per-skin override blocks (`"skins": {"Pirate": {"at": [37, 11]}}`). Rejected as the default because the
+  data already holds the per-skin numbers; kept as an escape hatch for the hard-coded classic numbers (§2.4) if footage shows they
+  differ per faction (Q3).
+- `--check-mod`: every `@name` exists in `hud/hud.json` for at least one set; `.x/.y/.w/.h` only where they apply; `{item.bank}` only
+  in a repeat over guns.
+- New shared state: none at runtime (offsets are read when the tree is built; the tree is rebuilt on a skin change, as now).
+
+### 4.6 Gun banks at their slot offsets
+
+```json
+{"type": "repeat", "over": "guns", "place": "slots", "children": [ ... ]}
+```
+
+`place: "slots"`: each bank's cell stands at `WeaponBar_SlotOffset_From_TopLeft_{bank:02}` of the art set (bank = the class's bank
+number, not the list index). New text binding `item.bank` (the bank number) for templated offsets inside the cell.
+
+- Classic today: `classic/panels.rs:481-497`. Stage 1's `place: "sides"` lays banks out by where their guns stand
+  (`layout/mod.rs:766-`), which is the layout's own invention, not retail.
+- `--check-mod`: `slots` only over `guns`; `grid` not allowed with it.
+- New shared state: the bank number per gun item (the layout snapshot has `banks()`; the number is there, only not bound).
+
+### 4.7 Composed backdrops
+
+The main bar is one composed image per faction (`hud/bar/<skin>.png`) with part boxes in `hud/bar/<skin>.json`. A layout keeps using
+it: an `image` with `src: "hud/bar/{skin}.png"`, size from the JSON, and the parts as widgets at `"at": "@bar.<sprite>"` (a new
+offset namespace reading `hud/bar/<skin>.json`'s `x` and `width`), with `idle: false` buttons. New text binding `skin` (lower case).
+Alternative: draw the 11 parts as separate sprites (seams at fractional scales: the reason the bar was composed, `tools/compose_bar.py`).
+
+### 4.8 `extends` with edits by `id` (moved from stage 2)
+
+```json
+{"extends": "content", "edits": [
+  {"id": "speed-dial", "set": {"at": [80, 0]}},
+  {"id": "weapon-panel", "remove": true},
+  {"id": "main-bar", "add": [{"type": "button", "id": "my-button", "...": "..."}], "before": "chat-button"}
+]}
+```
+
+| key | |
+|---|---|
+| `extends` | `"content"` (the shipped retail layout) or `"base"` (the file this one overlays: the next mod down, else content) |
+| `edits[].id` | a widget's `id` anywhere in the base (unique, already required by docs/hud-layout.md "Widgets") |
+| `set` | keys merged into that widget (a key set to `null` removes it) |
+| `remove` | `true` removes the widget and its children |
+| `add` | widgets added as its children, at the end or `before`/`after` a child id |
+| `replace` | a widget put in its place |
+
+Edits apply in order; `styles`, `world`, `pointer` entries merge by key. Without `extends` a file replaces the base, as now.
+
+- Classic today: no equivalent (a mod overlays whole files; `content/` is overlaid like a mod, `assets_dir()` `paths.rs:64`).
+- `--check-mod`: every `id` exists in the base after the earlier edits; a removed id is not edited again; ids stay unique after adds.
+- New shared state: none. Every widget of the retail file gets a stable `id` (they become part of the modding contract; Q5).
+
+### 4.9 Smaller gaps
+
+| gap | classic today | proposal | new shared state |
+|---|---|---|---|
+| a 9-slice picture (chat frame, commands window, ship bar, name plate, banner ribbon) | stretched pieces (`classic/panels.rs:776-785`, `:1064-1075`, `:952-959`, `:862-880`), `sprites::slice` strips | `"slice": ["ChatBar_TopLeft", ... 9 names]` or `"slice": "tooltip"` (a `data/hud/slices.json` group); widths from the corner sprites | none |
+| a row of N stretched centre pieces (ship bar rows) | `rows - 1` copies (`:952-958`) | `repeat` over a new count list `fleet.rows` (`ceil(n/2)`) | `fleet.rows` |
+| a picture's own colour per state (bank frame yellow when armed, pulse) | `update_guns` tints (`:686-714`), PROVISIONAL | `on` styles with `tint` (exists); pulse: `"tint": {"pulse": ["#ffe64d", "#ffffff"], "hz": 2}` | none |
+| the mission overlay texture | `overlay` (`classic/panels.rs:185-218`) | binding `mission.overlay` (a path) on an `image` with no `size` (native size) | `mission.overlay` |
+| ship-bar toggle anchor (`ShipBarAnchor`) and centred-but-above-toggle ship bar | `ship_bar_bottom` (`:745-749`) | a widget rule `"keep_above": "<id>"`: centred as placed, never lower than just above that widget | none |
+| dial click segments per art set | Navy 86x101 centres for all (`panels.rs:852-862`) | a `button` per order with `action: "engine.<order>"` (exists) over per-skin boxes, or keep the dial's nearest-centre rule with centres given in the layout | per-skin centres (*not known*: Q3) |
+| star map alien text, quadrant lines, fades | `classic/starmap.rs:70-136` | `flip` (§4.1), a `scroll` key on `image` (`[min, max]` px/s, `count`, random rows), stage 2's open animation for fades | none |
+| the objective indicator meshes | 3D meshes (`world_hud.rs:155-178`) | out of the layout: keep the meshes as world rendering when `world.ring` is absent (Q2) | none |
+
+---
+
+## 5. Slice plan and open questions
+
+Each PR adds one slice of `content/data/hud/layout.json` (the retail layout) and removes the classic Rust code it replaces, smallest
+first. Check per PR: the same `--map the_maw --ship <class> --shot-frame 300` screenshots for the three factions (§3), classic (before)
+against layout (after), with `tools/visdiff.py` where the slice does not animate; plus the slice's own unit tests and `--check-mod` on
+the shipped file. Until the last PR, a part the shipped file leaves out is drawn by the classic view (the stage 1 rule).
+
+0. **Format groundwork, no retail file yet**: `units: "ref"` with snapping (§4.0), `sprite` pictures trim-aware with `states`,
+   `on_sprite`, `idle`, `clip`, `size` from a sprite (§4.1), `@offset` positions (§4.5), `skin` binding. Tests on a test layout; no
+   behaviour change. (Could split: units + offsets, then sprites.)
+1. **`extends` by `id`** (§4.8): needed before `content/` ships a layout, or every mod that touches the HUD must copy the whole retail
+   file. Check: a test mod that moves one widget of a test base.
+2. **Weapon panel**: outline, `place: "slots"`, bank frame by `item.state`, icon button, recharge `crop` gauge, PROVISIONAL tints,
+   the auto-fire line (§4.2, §4.3, §4.6). Removes `weapon_panel`/`update_guns`/`GunSlot`. Smallest self-contained part with gauges.
+3. **Talking head**: housing, portrait, iris by `head.open`, light, voice box (`frames`, `fps`, `head.opened`), ship-bar toggle.
+   Removes `talking_head`/`head_art`/`HeadFrames`. Check also with `--script talk` (the shared code's talk smoke, `panels.rs:657`).
+4. **Compass corner**: radar face button with states, sweep animation, `radar` widget, overlay, weapon toggle, speed dial by
+   `engine.index` and its click (§4.4). Removes the compass block of `build`, `update_dial`, `update_sweep`, `radar_face`, `Radar`.
+5. **Main bar**: the composed backdrop and part widgets (§4.7), status gauges, ship portrait and status icon (`frames` at
+   `STATUS_FPS`). Removes `BarLayouts` drawing, `spawn_part`, `bar_button_art`, `update_gauges`, and moves the status icon animation
+   out of the shared `update_docking_status`.
+6. **Ship bar and commands window**: slices, `fleet.rows`, slot backgrounds by `item.selected`, health crop, status frames, formation
+   and help buttons with `on_sprite`. Removes `fleet_art`, `commands_window`. (Chat and name plate are stage 2's.)
+7. **Speed plate** (not retail, `speed_control` condition): could instead move into the `game-speed` mod as an `extends` edit (Q7).
+8. **Star map, banners, chevrons, menu, cursors as retail data** (they already have layout keys): only the art they need
+   (`flip`, `scroll`, `turn`, frames) and the retail entries in the file. Removes `classic/starmap.rs`, the banner/reticle half of
+   `classic/world_hud.rs`, `classic/options_menu.rs`.
+9. **Remove the classic view's HUD paths**: `classic_draws` and `LayoutHud` go (every part is always drawn by the layout), the
+   classic HUD markers that only the classic view tagged, `BarLayout`'s view half. Check: the full gate plus a playtest per faction.
+
+### Open questions for the owner
+
+- **Q1. Order and size.** Is `extends` (slice 1) wanted before the first retail slice ships, as proposed, or after the whole retail
+  file is in? And may slice 0 land without any shipped layout (format only)?
+- **Q2. World meshes.** The classic objective indicator is two retail 3D meshes plus a PROVISIONAL disc, and the lob marker is a mesh.
+  Keep them as world rendering outside the layout (so "one HUD" means the screen-space HUD), or add a mesh source to `world.ring`?
+- **Q3. Per-faction numbers the code hard-codes** (§2.4: dial click centres, dial place, voice box, light, 255 panel height, chat
+  size, menu corners). Faithful stage 3 means copying them as they are; can you check them against Pirate and Procyon footage or
+  play, or should they stay single numbers marked PROVISIONAL?
+- **Q4. Click boxes.** The classic HUD takes clicks on a sprite's whole untrimmed box. Keep that, or only on opaque art?
+- **Q5. Ids as a modding contract.** Every widget of the retail file gets an `id` mods can `extends` against; renaming one breaks
+  mods. Is a naming scheme wanted (e.g. `bar.pause`, `compass.dial`), and is the retail layout's id list frozen at stage 3?
+- **Q6. Scope of "remove the Rust classic HUD".** `boarding_bar.rs`, `mission_ui.rs`, `player_names.rs`, `battle_notice.rs`, the end
+  line and the loading cover are classic battle-screen drawing not covered by stage 3 as written in docs/hud-layout.md. In stage 3, or
+  a later stage?
+- **Q7. Not-retail parts in the retail file.** The speed plate (game-speed mod), the "AUTO FIRE ON" line and the PROVISIONAL bank
+  tints: ship them in `content/`'s retail layout, or move them out to mods/edits?
+- **Q8. Animation clock.** The classic HUD animates on game time (stops while paused), the map on real time. Is pausing the sweep,
+  the voice box and the status icons right for the original? (Not confirmed; affects the `clock` default.)
+- **Q9. Units.** `units: "ref"` (1/960) beside the layout unit (1/1080), or convert the retail numbers to layout units in the file?
