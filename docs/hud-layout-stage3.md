@@ -349,12 +349,19 @@ The same in all three: weapon-panel slot offsets (`WeaponBar_SlotOffset_From_Top
 
 Taken from this worktree's build (`cargo build --profile fast`, no `--mod`), the main checkout's vanilla import, 1280x720:
 
-    game/target/fast/openprocyon.exe --map the_maw --ship <class> --shot <png> --shot-frame 300 [--script menu-enemy | --starmap]
+    XDG_DATA_HOME=<empty dir> PROCYON_OVERLAY=<scratch dir> PROCYON_ASSETS=<main checkout>/assets \
+    game/target/fast/openprocyon --map the_maw --ship <class> --shot <png> --shot-frame 300 [--script menu-enemy | --starmap]
 
-**Folder:** `local/hud-stage3/` in this worktree (`C:\Users\thiba\projects\OpenProcyon\.claude\worktrees\bridge-cse_01V2A3kbQTn4J2t744D49oWK\local\hud-stage3\`),
+The empty `XDG_DATA_HOME` matters: without it the game loads the mods installed in the user folder (`modding.rs:396-401`), and an
+installed HUD mod with its own `data/hud/layout.json` replaces the classic HUD in the picture. With it only the bundled default mods
+load (`game-speed`, `free-camera`), as on a fresh install; the speed plate (§1.7) is therefore in the pictures. `PROCYON_OVERLAY`
+keeps the run from rebuilding the main checkout's overlay (`paths.rs:59-62`).
+
+**Folder:** `local/hud-stage3/` in the worktree this note was written in (the one checked out on `hud-layout-stage3-plan`),
 git-ignored (`local/`). Classes: `Ship_Navy_Frigate`, `Ship_Pirate_Galleon`, `Ship_Procyon_Frigate`. Files: `<faction>.png` (battle),
-`<faction>_menu.png` (`--script menu-enemy`), `<faction>_map.png` (`--starmap`). See `local/hud-stage3/README.txt` there for the exact
-commands and anything that failed. The folder is not in git and is lost with the worktree; copy it before removing the worktree.
+`<faction>_menu.png` (`--script menu-enemy`), `<faction>_map.png` (`--starmap`). `local/hud-stage3/README.txt` there repeats the
+commands; all nine runs exited 0 and each has its log beside it. The folder is not in git and is lost with the
+worktree; copy it before removing the worktree.
 
 ---
 
