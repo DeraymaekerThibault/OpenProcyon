@@ -254,8 +254,8 @@ pub fn mount_rotation(rot: [f64; 3]) -> bevy::math::Quat {
 /// The inverse of [`mount_rotation`]: the `rot` triple that gives `rotation` (each angle in radians; one of the triples when there
 /// are several).
 pub fn mount_rot(rotation: bevy::math::Quat) -> [f64; 3] {
-    let (z, y, x) = rotation.to_euler(bevy::math::EulerRot::ZYX);
-    [y as f64, -z as f64, x as f64]
+    let (y, x, z) = rotation.to_euler(bevy::math::EulerRot::YXZ);
+    [y as f64, x as f64, -z as f64]
 }
 
 /// The lists of the file `rel` (its path inside the assets, `/` separators: `maps/<id>/map.json`) that an `extends` file merges by

@@ -484,7 +484,7 @@ pub struct BulletDef {
 #[derive(Clone)]
 pub struct Mount {
     pub pos: Vec3,
-    pub rot: Quat, // mount orientation in the ship frame (yaw, plus roll for inverted mounts)
+    pub rot: Quat, // mount orientation in the ship frame (yaw, pitch, roll; inverted mounts are pitched 180 degrees)
     pub arc: f32,  // radians; PROVISIONAL: WOT placement angle is interpreted as the total horizontal arc
     pub gun: String,
     pub bank: usize,           // weapon-panel slot (WOT `BankNN`; indexes WeaponBar_SlotOffset_From_TopLeft_NN)

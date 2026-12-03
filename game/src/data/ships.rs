@@ -381,10 +381,12 @@ pub(super) fn point(v: [f64; 3]) -> Vec3 {
     conv(v[0] as f32, v[1] as f32, v[2] as f32)
 }
 
-/// A `rot` triple of a gun (or a crew node) as the node's rotation; preserves the rolled frame of inverted mounts.
+/// A `rot` triple of a gun (or a crew node) as the node's rotation: yaw about up, then pitch about starboard, then roll about the
+/// bow, as the original builds a node's axes (docs/re/gunnery.md "Mount orientation"). An inverted mount under the hull has pitch
+/// 180 degrees: it hangs upside down and faces the other way, so a stern mount with yaw 0 faces aft (#706).
 pub(crate) fn mount_rotation(rot: [f64; 3]) -> Quat {
     let r = rot.map(|v| v as f32);
-    Quat::from_rotation_z(-r[1]) * Quat::from_rotation_y(r[0]) * Quat::from_rotation_x(r[2])
+    Quat::from_rotation_y(r[0]) * Quat::from_rotation_x(r[1]) * Quat::from_rotation_z(-r[2])
 }
 
 fn optional_point(v: Option<&Vec<f64>>) -> Vec3 {
@@ -648,6 +650,24 @@ mod tests {
     fn geometry() -> Value {
         serde_json::json!({"Hull":{"aabb":[[-1,-2,-3],[1,2,3]],"tris":[1,2,3,4,5,6,7,8,9]}})
     }
+    #[test]
+    fn a_mount_pitched_half_a_turn_faces_the_other_way_upside_down() {
+        use std::f64::consts::PI;
+        let fwd = |rot| mount_rotation(rot) * Vec3::NEG_Z;
+        let up = |rot| mount_rotation(rot) * Vec3::Y;
+        // The original's forward (-cos p sin y, cos p cos y, sin p), game axes x starboard, y forward, z up.
+        for (yaw, pitch) in [(0.3f32, 0.0f32), (0.3, 0.4), (-1.2, -0.7), (2.0, std::f32::consts::PI)] {
+            let (cp, sp, cy, sy) = (bevy::math::ops::cos(pitch), bevy::math::ops::sin(pitch), bevy::math::ops::cos(yaw), bevy::math::ops::sin(yaw));
+            let game = conv(-cp * sy, cp * cy, sp);
+            assert!(fwd([yaw as f64, pitch as f64, 0.25]).distance(game) < 1e-5, "yaw {yaw} pitch {pitch}");
+        }
+        // A stern mount (yaw 0, pitch 180) faces aft and hangs upside down; a bow mount (yaw 180, pitch 180) faces forward.
+        assert!(fwd([0.0, -PI, 0.0]).distance(Vec3::Z) < 1e-5 && up([0.0, -PI, 0.0]).distance(Vec3::NEG_Y) < 1e-5);
+        assert!(fwd([-PI, -PI, 0.0]).distance(Vec3::NEG_Z) < 1e-5 && up([-PI, -PI, 0.0]).distance(Vec3::NEG_Y) < 1e-5);
+        // A roll alone keeps the facing.
+        assert!(fwd([0.0, 0.0, PI]).distance(Vec3::NEG_Z) < 1e-5);
+    }
+
     #[test]
     fn ordered_maps_keep_first_position_and_last_value_like_json_values() {
         #[derive(Deserialize)]
