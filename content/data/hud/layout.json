@@ -1,0 +1,4 @@
+{
+  "_comment": "The layout drawn: the retail one (retail.json). A mod that changes it extends \"layout\" (docs/hud-layout.md).",
+  "extends": "retail"
+}

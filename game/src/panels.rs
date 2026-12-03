@@ -1,6 +1,7 @@
 //! In-game HUD contract shared by every presentation (`classic/panels.rs` draws it with retail sprites).
 //!
-//! A view builds its widgets under one `HudRoot` and tags them with the markers below (`PanicButton`, `GunButton`, `Contact`, ...);
+//! A view builds its widgets under a `HudRoot` (while stage 3 of docs/hud-layout.md lasts, the classic tree and the layout's stand
+//! side by side) and tags them with the markers below (`PanicButton`, `GunButton`, `Contact`, ...);
 //! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), radar contact placement (`Radar`), the
 //! docking/boarding status icon, the talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
 use bevy::prelude::*;
@@ -166,7 +167,7 @@ fn decide_world_marks(
     }
 }
 
-/// Root of the view's HUD tree: hidden during cinematics, and clicks only count while it shows.
+/// Root of a view's HUD tree: hidden during cinematics, and clicks only count while every one shows.
 #[derive(Component)]
 pub struct HudRoot;
 /// Every node that takes the mouse: clicks on it must not reach the world.
@@ -198,9 +199,6 @@ pub struct SpeedLabel;
 pub struct EngineDial;
 #[derive(Component)]
 pub struct EngineTab(pub crate::EngineOrder);
-/// Weapon panel container: shown or hidden by the weapon-bar toggle (button or key).
-#[derive(Component)]
-pub struct WeaponPanel;
 #[derive(Component)]
 pub struct ToggleButton;
 #[derive(Component)]
@@ -554,6 +552,8 @@ pub struct LayoutHud {
     pub chat: bool,
     /// The selected ship's name plate (`screens.plate`).
     pub plate: bool,
+    /// Stage 3: the layout's battle screen is the retail one, which does not have every part yet; the classic view draws the others.
+    pub classic: bool,
 }
 
 /// Run condition: the classic view draws this part (no layout draws it).
@@ -660,22 +660,19 @@ pub fn px(v: f32, s: f32) -> Val {
     Val::Px(snap(v, s))
 }
 
-fn update_visibility(
-    mut root: Query<&mut Visibility, (With<HudRoot>, Without<WeaponPanel>)>,
-    mut weapons: Query<&mut Visibility, With<WeaponPanel>>,
-    toggles: Res<Toggles>,
-    mission: Option<Res<crate::campaign::Mission>>,
-    fleet: Option<Res<FleetHud>>,
-) {
+/// The beat a clicked bank's volley pulses to while it waits for its guns: 0..1 and back twice a second of real time. PROVISIONAL
+/// (#703): not the original's; hud.hdt has no art for a waiting volley.
+pub fn volley_pulse(real_secs: f32) -> f32 {
+    0.5 + 0.5 * ops::sin(real_secs * std::f32::consts::TAU * 2.0)
+}
+
+fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: Option<Res<crate::campaign::Mission>>, fleet: Option<Res<FleetHud>>) {
     for mut v in &mut root {
         v.set_if_neq(if cinematic(mission.as_deref()) || crate::rules::console::hud_hidden() || fleet.as_ref().is_some_and(|f| !f.shown) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
-    }
-    for mut v in &mut weapons {
-        v.set_if_neq(if toggles.weapons && fleet.as_ref().is_none_or(|f| f.direct) { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -1304,7 +1301,6 @@ pub mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).insert_resource(Toggles { weapons: false, names: true }).add_systems(Update, update_visibility);
         let root = app.world_mut().spawn((HudRoot, Visibility::Inherited)).id();
-        let weapons = app.world_mut().spawn((WeaponPanel, Visibility::Inherited)).id();
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited);
         app.insert_resource(crate::campaign::load());
@@ -1320,7 +1316,7 @@ pub mod tests {
         app.world_mut().resource_mut::<crate::campaign::Mission>().script.nis = false;
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited, "gameplay restored");
-        assert_eq!(*app.world().get::<Visibility>(weapons).unwrap(), Visibility::Hidden, "player toggle preserved");
+        assert!(!app.world().resource::<Toggles>().weapons, "player toggle preserved");
     }
 
     #[test]

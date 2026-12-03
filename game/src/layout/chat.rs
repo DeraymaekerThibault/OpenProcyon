@@ -34,8 +34,11 @@ fn holder(commands: &mut Commands, root: Entity, show: Flag) -> Entity {
         pressed: None,
         on: None,
         active: None,
+        when: vec![],
         show: Some(Cond::Flag(show)),
         item: None,
+        art: None,
+        style: Style::default(),
         paints_fill: false,
         last: None,
         display: node.display,
@@ -85,9 +88,9 @@ pub(super) fn build(
 /// A `chat` widget: the scrolling list of lines filling its box (less the thumb's width and `gap` on the right), and the thumb, which
 /// runs from the box's top to its bottom as the list scrolls.
 pub(super) fn spawn_lines(commands: &mut Commands, c: &Ctx, id: Entity, w: &Widget) {
-    let [_, h] = w.size.as_ref().map_or([0.0, 0.0], |p| c.resolve(p, c.skin));
+    let [_, h] = w.size.as_ref().map_or([0.0, 0.0], |p| c.resolve(p, c.skin, None));
     let thumb = w.thumb.as_deref().map(|t| Widget { anchor: Some("top-right".into()), at: Default::default(), ..t.clone() });
-    let [tw, th] = thumb.as_ref().and_then(|t| t.size.as_ref()).map_or([0.0, 0.0], |p| c.resolve(p, c.skin));
+    let [tw, th] = thumb.as_ref().and_then(|t| t.size.as_ref()).map_or([0.0, 0.0], |p| c.resolve(p, c.skin, None));
     let right = if thumb.is_some() { tw + w.gap } else { 0.0 };
     let list = Node {
         position_type: PositionType::Absolute,
