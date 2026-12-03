@@ -28,6 +28,104 @@ pub struct Layout {
     pub styles: HashMap<String, Style>,
     pub screens: Screens,
     pub world: World,
+    pub pointer: Pointer,
+}
+
+/// `pointer`: what is drawn under the mouse.
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct Pointer {
+    /// Pictures by cursor key ([`CURSORS`], and `default` for the plain pointer in battle); a key left out stays classic.
+    pub cursors: HashMap<String, CursorPic>,
+    /// The right-click options menu.
+    pub menu: Option<Menu>,
+}
+
+/// One cursor: its picture, size and the point of it that sits on the mouse (layout units from its top-left; default its centre).
+#[derive(Deserialize, Default, Clone, Debug)]
+#[serde(default)]
+pub struct CursorPic {
+    pub image: String,
+    pub size: [f32; 2],
+    pub hot: Option<[f32; 2]>,
+}
+
+/// The classic cursor sprites a layout draws (`pointer.cursors`): the classic view draws the others.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct DrawnCursors(pub Vec<&'static str>);
+
+/// The cursor keys a layout may draw, with the classic cursor sprite each one replaces (`options_menu::HoverCursor`).
+pub const CURSORS: &[(&str, &str)] = &[
+    ("focus", "Cursor_Focus_On_WorldObject_Under_Cursor"),
+    ("select_command", "Cursor_PrimaryShip_Select"),
+    ("select_other", "Cursor_SecondaryShip_Select"),
+    ("dock", "Cursor_Dock_With_WorldObject_Under_Cursor"),
+    ("cant", "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"),
+    ("attack", "Cursor_PrimaryShip_AttackShip"),
+    ("attack_order", "Cursor_SecondaryShip_AttackShip"),
+    ("lob_grav", "Cursor_PrimaryShip_SetLobTarget_GravCharge"),
+    ("lob_grav_no", "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION"),
+    ("lob_nova", "Cursor_PrimaryShip_SetLobTarget_NovaMortar"),
+    ("lob_nova_no", "Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION"),
+    ("lob_star", "Cursor_PrimaryShip_SetLobTarget_StarMortar"),
+    ("lob_star_no", "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"),
+];
+/// The plain pointer's key.
+pub const DEFAULT_CURSOR: &str = "default";
+
+/// The classic cursor sprite a cursor key replaces.
+pub fn cursor_sprite(k: &str) -> Option<&'static str> {
+    CURSORS.iter().find(|(n, _)| *n == k).map(|(_, s)| *s)
+}
+
+/// The cursor key of a classic cursor sprite.
+pub fn cursor_key(sprite: &str) -> Option<&'static str> {
+    CURSORS.iter().find(|(_, s)| *s == sprite).map(|(k, _)| *k)
+}
+
+/// `pointer.menu`: the options menu as widgets round the click point. Which slots it has and what they do stay the classic
+/// menu's (`options_menu.rs`); the layout says where the slots stand and how everything looks.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Menu {
+    /// Side of a slot's square box (the click target), layout units.
+    pub slot: f32,
+    /// Distance of the slot centres from the menu point.
+    pub ring: f32,
+    /// Where the first slot stands, degrees clockwise from up; the others follow clockwise, evenly spread.
+    pub start: f32,
+    /// Hung on the menu point (anchor them `centre`).
+    pub backdrop: Vec<Widget>,
+    /// Drawn in each slot's box, with `item` the slot.
+    pub slots: Vec<Widget>,
+}
+impl Default for Menu {
+    fn default() -> Self {
+        Self { slot: 56.0, ring: 64.0, start: 0.0, backdrop: vec![], slots: vec![] }
+    }
+}
+impl Menu {
+    /// The top-left of slot `i` of `n`, from the menu point, layout units.
+    pub fn slot_at(&self, i: usize, n: usize) -> Vec2 {
+        let a = (self.start + 360.0 * i as f32 / n.max(1) as f32).to_radians();
+        Vec2::new(bevy::math::ops::sin(a), -bevy::math::ops::cos(a)) * self.ring - Vec2::splat(self.slot / 2.0)
+    }
+}
+
+/// `world.target`: widgets on a square box round the marked target.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Target {
+    /// The box's least side, layout units (else it is as wide as the target's hull on screen).
+    pub min: f32,
+    /// Times the target's width on screen.
+    pub scale: f32,
+    pub widgets: Vec<Widget>,
+}
+impl Default for Target {
+    fn default() -> Self {
+        Self { min: 48.0, scale: 1.0, widgets: vec![] }
+    }
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -46,6 +144,8 @@ pub struct World {
     pub labels: Option<Vec<Widget>>,
     /// The course line's look, read by `course::CourseLook::from_json`.
     pub course: Option<Json>,
+    /// The mark on the target, in place of the classic chevrons.
+    pub target: Option<Target>,
 }
 
 /// `world.ring`: the picture under the selected ship, the objective mark and the contact pips.
@@ -332,6 +432,9 @@ impl Layout {
             ring: self.world.ring.is_some(),
             labels: self.world.labels.is_some(),
             map: !self.screens.map.is_empty(),
+            target: self.world.target.is_some(),
+            cursors: !self.pointer.cursors.is_empty(),
+            menu: self.pointer.menu.is_some(),
         }
     }
 }
@@ -364,6 +467,8 @@ pub enum Scope {
     Engine,
     Formation,
     Ship,
+    /// A slot of the options menu.
+    Slot,
 }
 impl Scope {
     fn name(self) -> &'static str {
@@ -373,7 +478,8 @@ impl Scope {
             Scope::Fleet => "in a repeat over fleet",
             Scope::Engine => "in a repeat over engine_orders",
             Scope::Formation => "in a repeat over formations",
-            Scope::Ship => "in a ship label",
+            Scope::Ship => "in a ship label or the target mark",
+            Scope::Slot => "in a menu slot",
         }
     }
 }
@@ -414,6 +520,13 @@ pub enum Flag {
     ShipFriendly,
     ShipEnemy,
     ShipPlayer,
+    /// The open options menu is the enemy, friendly or own-ship variant.
+    MenuEnemy,
+    MenuFriendly,
+    MenuOwn,
+    /// A menu slot can be clicked; the mouse is on it.
+    SlotEnabled,
+    SlotHover,
 }
 
 use Scope as S;
@@ -450,6 +563,11 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("item.friendly", Flag::ShipFriendly, &[S::Ship]),
     ("item.enemy", Flag::ShipEnemy, &[S::Ship]),
     ("item.player", Flag::ShipPlayer, &[S::Ship]),
+    ("menu.enemy", Flag::MenuEnemy, ANY),
+    ("menu.friendly", Flag::MenuFriendly, ANY),
+    ("menu.own", Flag::MenuOwn, ANY),
+    ("item.enabled", Flag::SlotEnabled, &[S::Slot]),
+    ("item.hover", Flag::SlotHover, &[S::Slot]),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -506,7 +624,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("head.name", Text::HeadName, ANY),
     ("map.objectives", Text::MapObjectives, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
-    ("item.key", Text::ItemKey, &[S::Engine, S::Formation]),
+    ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -809,9 +927,31 @@ pub fn check(doc: &Json) -> Report {
             return r;
         }
     };
-    r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world"]);
+    r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world", "pointer"]);
     r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map"]);
-    r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course"]);
+    r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course", "target"]);
+    r.keys(&root.clone().key("pointer"), &doc["pointer"], &["cursors", "menu"]);
+    let pointer = root.clone().key("pointer");
+    for (k, c) in &layout.pointer.cursors {
+        let at = pointer.clone().key("cursors").key(k.clone());
+        r.keys(&at, &doc["pointer"]["cursors"][k], &["image", "size", "hot"]);
+        if k != DEFAULT_CURSOR && cursor_sprite(k).is_none() {
+            let names = CURSORS.iter().map(|c| c.0).chain([DEFAULT_CURSOR]);
+            r.error(&at, format!("no cursor '{k}'{}", did_you_mean(nearest(k, names))));
+        }
+        r.file(at.clone().key("image"), &c.image);
+    }
+    if layout.pointer.menu.is_some() {
+        let at = pointer.clone().key("menu");
+        let m = &doc["pointer"]["menu"];
+        r.keys(&at, m, &["slot", "ring", "start", "backdrop", "slots"]);
+        for (i, w) in m["backdrop"].as_array().into_iter().flatten().enumerate() {
+            widget(&mut r, &layout, &at.clone().key("backdrop").index(i), w, Scope::None, false);
+        }
+        for (i, w) in m["slots"].as_array().into_iter().flatten().enumerate() {
+            widget(&mut r, &layout, &at.clone().key("slots").index(i), w, Scope::Slot, false);
+        }
+    }
     for (name, path) in &layout.fonts {
         r.file(root.clone().key("fonts").key(name.clone()), path);
     }
@@ -830,6 +970,14 @@ pub fn check(doc: &Json) -> Report {
     let world = root.clone().key("world");
     for (i, w) in doc["world"]["labels"].as_array().into_iter().flatten().enumerate() {
         widget(&mut r, &layout, &world.clone().key("labels").index(i), w, Scope::Ship, false);
+    }
+    if layout.world.target.is_some() {
+        let at = world.clone().key("target");
+        let t = &doc["world"]["target"];
+        r.keys(&at, t, &["min", "scale", "widgets"]);
+        for (i, w) in t["widgets"].as_array().into_iter().flatten().enumerate() {
+            widget(&mut r, &layout, &at.clone().key("widgets").index(i), w, Scope::Ship, false);
+        }
     }
     if let Some(ring) = &layout.world.ring {
         let at = world.clone().key("ring");
@@ -1031,6 +1179,39 @@ mod tests {
         assert!(s.edge.is_some());
         assert!(matches!(s.radius, Some(Radius::All(r)) if r == 6.0));
         assert_eq!(w.children[0].value.as_deref(), Some("ship.hull"));
+    }
+
+    #[test]
+    fn the_target_cursors_and_menu_are_checked_in_their_own_scopes() {
+        let found = messages(serde_json::json!({
+            "world": {"target": {"min": 40, "widgets": [{"type": "text", "text": "{item.name}", "show": "item.enemy", "colour": "{item.colour}"}],
+                                 "size": 3}},
+            "pointer": {
+                "cursors": {"atack": {"image": "a.png", "size": [32, 32]}, "default": {"image": "p.png", "size": [24, 24], "hot": [2, 2]}},
+                "menu": {"slot": 50, "backdrop": [{"type": "panel", "show": "menu.enemy | item.hover"}],
+                         "slots": [{"type": "image", "src": "hud/menu_{item.key}.png", "show": "item.enabled", "hover": {"tint": "#ffffff"}},
+                                   {"type": "text", "text": "{item.name}"}]}}
+        }));
+        assert_eq!(
+            found,
+            [
+                "pointer.cursors.atack: no cursor 'atack' (did you mean 'attack'?)",
+                "pointer.menu.backdrop[0].show: condition 'item.hover' cannot be used outside a repeat",
+                "pointer.menu.slots[1].text: text 'item.name' cannot be used in a menu slot",
+                "world.target.size: unknown key 'size'; nothing reads it",
+            ]
+        );
+        assert_eq!(cursor_key("Cursor_PrimaryShip_AttackShip"), Some("attack"));
+        assert_eq!(cursor_sprite("dock"), Some("Cursor_Dock_With_WorldObject_Under_Cursor"));
+    }
+
+    #[test]
+    fn menu_slots_stand_evenly_round_the_point_from_start() {
+        let m = Menu { slot: 20.0, ring: 50.0, start: 0.0, ..Menu::default() };
+        assert!(m.slot_at(0, 4).abs_diff_eq(Vec2::new(-10.0, -60.0), 1e-4), "the first slot is straight up");
+        assert!(m.slot_at(1, 4).abs_diff_eq(Vec2::new(40.0, -10.0), 1e-4), "then clockwise");
+        let turned = Menu { start: 90.0, ..m };
+        assert!(turned.slot_at(0, 3).abs_diff_eq(Vec2::new(40.0, -10.0), 1e-4));
     }
 
     #[test]

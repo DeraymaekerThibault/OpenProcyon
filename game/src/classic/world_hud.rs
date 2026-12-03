@@ -8,14 +8,14 @@ use crate::sprites::{Fonts, HudData, size_of, slice, sprite};
 use crate::{Library, PlayerShip, Ship};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(PostStartup, spawn_reticle.run_if(resource_exists::<HudData>))
+    app.add_systems(PostStartup, spawn_reticle.run_if(resource_exists::<HudData>).run_if(classic_draws(|l| l.target)))
         .add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(classic_draws(|l| l.ring)))
         .add_systems(Update, lob_marker.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<crate::combat::LobAim>))
         .add_systems(Update, end_line.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<Fonts>))
         .add_systems(Update, loading_cover)
         .add_systems(
             Update,
-            // With a layout's `world.labels` no classic banner is spawned; the target reticle stays.
+            // With a layout's `world.labels` no classic banner is spawned; with its `world.target` no chevron.
             (place_ref_rects, scale_label_text, spawn_labels.run_if(classic_draws(|l| l.labels)), place_labels)
                 .chain()
                 .after(crate::sprites::choose_skin)

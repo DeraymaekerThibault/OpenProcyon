@@ -5,7 +5,9 @@
 //! `EngineTab`, ...), so clicks go through the same shared systems as the classic HUD, and every value is read from shared state.
 mod labels;
 mod map;
+mod pointer;
 mod ring;
+mod target;
 
 use std::sync::Arc;
 
@@ -30,16 +32,36 @@ pub fn plugin(app: &mut App) {
     if let Some(course) = &layout.world.course {
         app.insert_resource(crate::course::CourseLook::from_json(course));
     }
+    if let Some(menu) = &layout.pointer.menu {
+        app.insert_resource(crate::options_menu::MenuGeometry(menu.clone()));
+    }
+    // The classic view draws the cursors this layout leaves out.
+    let drawn = layout.pointer.cursors.keys().filter_map(|k| hl::cursor_sprite(k)).collect();
+    app.insert_resource(hl::DrawnCursors(drawn));
     app.insert_resource(parts).insert_resource(Loaded(Arc::new(layout))).init_resource::<Snap>().add_systems(
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin).run_if(draws(|p| p.battle)),
-            (snapshot, labels::spawn.run_if(draws(|p| p.labels)), map::open.run_if(draws(|p| p.map)), apply, gauges, texts, images, tints).chain().after(HudSet),
-            (labels::place.run_if(draws(|p| p.labels)), map::chart.run_if(draws(|p| p.map))).after(crate::camera).after(apply),
+            (
+                snapshot,
+                labels::spawn.run_if(draws(|p| p.labels)),
+                target::spawn.run_if(draws(|p| p.target)),
+                pointer::menu.run_if(draws(|p| p.menu)),
+                map::open.run_if(draws(|p| p.map)),
+                apply,
+                gauges,
+                texts,
+                images,
+                tints,
+            )
+                .chain()
+                .after(HudSet),
+            (labels::place.run_if(draws(|p| p.labels)), target::place.run_if(draws(|p| p.target)), map::chart.run_if(draws(|p| p.map))).after(crate::camera).after(apply),
             ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(draws(|p| p.ring)),
         )
             .run_if(in_state(crate::menu::Screen::Battle)),
     );
+    app.add_systems(PostUpdate, pointer::cursor.run_if(draws(|p| p.cursors)).before(bevy::ui::UiSystems::Prepare));
 }
 
 #[derive(Resource)]
@@ -114,6 +136,19 @@ struct Snap {
     ships: std::collections::HashMap<Entity, ShipSnap>,
     /// The star map's "Objectives:" text.
     map_objectives: Option<String>,
+    /// The ship or animal the target mark stands on.
+    target: Option<Entity>,
+    /// The open options menu.
+    menu: Option<MenuSnap>,
+}
+
+#[derive(Clone, Default)]
+struct MenuSnap {
+    /// `enemy`, `friendly` or `own`.
+    kind: &'static str,
+    /// Per slot: its key and whether it can be clicked.
+    slots: Vec<(&'static str, bool)>,
+    hover: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -135,6 +170,10 @@ enum Item {
     Formation(Formation),
     /// A ship under a `world.labels` label.
     Ship(Entity),
+    /// Whatever the target mark stands on.
+    Target,
+    /// A slot of the open options menu.
+    Slot(usize),
 }
 
 /// What `item.` names in a binding read under `item`.
@@ -145,7 +184,8 @@ fn scope(item: Option<Item>) -> Scope {
         Some(Item::Fleet(_)) => Scope::Fleet,
         Some(Item::Engine(_)) => Scope::Engine,
         Some(Item::Formation(_)) => Scope::Formation,
-        Some(Item::Ship(_)) => Scope::Ship,
+        Some(Item::Ship(_) | Item::Target) => Scope::Ship,
+        Some(Item::Slot(_)) => Scope::Slot,
     }
 }
 
@@ -197,6 +237,9 @@ struct Sources<'w, 's> {
     table: crate::alliance::Viewer<'w>,
     map: Res<'w, crate::starmap::StarmapContents>,
     parts: Res<'w, crate::panels::LayoutHud>,
+    marks: Res<'w, crate::panels::WorldMarks>,
+    menu: Query<'w, 's, &'static crate::options_menu::OptionsMenuArt>,
+    menu_state: Res<'w, crate::options_menu::OptionsMenu>,
 }
 
 fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
@@ -244,8 +287,10 @@ fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
     s.fleet.clone_from(&src.fleet.rows);
     s.formation = src.fleet.active;
     s.cease_fire = src.fleet.cease_fire;
-    // Only a layout with ship labels reads every ship.
-    if src.parts.labels {
+    s.target = src.marks.reticle;
+    s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1)).collect(), hover: src.menu_state.hover() });
+    // Only a layout with ship labels or a target mark reads every ship.
+    if src.parts.labels || src.parts.target {
         s.ships = src
             .ships
             .iter()
@@ -266,6 +311,15 @@ fn snapshot(src: Sources, mut snap: ResMut<Snap>) {
 }
 
 impl Snap {
+    /// The ship `item` stands for (a label's ship, or the target).
+    fn ship_of(&self, item: Option<Item>) -> Option<&ShipSnap> {
+        match item {
+            Some(Item::Ship(e)) => self.ships.get(&e),
+            Some(Item::Target) => self.ships.get(&self.target?),
+            _ => None,
+        }
+    }
+
     fn flag(&self, f: Flag, item: Option<Item>) -> bool {
         let gun = |f: &dyn Fn(&GunSnap) -> bool| match item {
             Some(Item::Gun(i)) => self.guns.get(i).is_some_and(f),
@@ -275,8 +329,10 @@ impl Snap {
             Some(Item::Fleet(i)) => self.fleet.get(i).is_some_and(f),
             _ => false,
         };
-        let ship = |f: &dyn Fn(&ShipSnap) -> bool| match item {
-            Some(Item::Ship(e)) => self.ships.get(&e).is_some_and(f),
+        let ship = |f: &dyn Fn(&ShipSnap) -> bool| self.ship_of(item).is_some_and(f);
+        let menu = |k: &str| self.menu.as_ref().is_some_and(|m| m.kind == k);
+        let slot = |f: &dyn Fn(usize, &MenuSnap) -> bool| match (item, &self.menu) {
+            (Some(Item::Slot(i)), Some(m)) => f(i, m),
             _ => false,
         };
         match f {
@@ -319,6 +375,11 @@ impl Snap {
             Flag::ShipFriendly => ship(&|s| s.friendly),
             Flag::ShipEnemy => ship(&|s| !s.friendly),
             Flag::ShipPlayer => ship(&|s| s.player),
+            Flag::MenuEnemy => menu("enemy"),
+            Flag::MenuFriendly => menu("friendly"),
+            Flag::MenuOwn => menu("own"),
+            Flag::SlotEnabled => slot(&|i, m| m.slots.get(i).is_some_and(|s| s.1)),
+            Flag::SlotHover => slot(&|i, m| m.hover == Some(i)),
         }
     }
 
@@ -334,7 +395,7 @@ impl Snap {
             (hl::Value::HeadOpen, _) => self.head_open,
             (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
             (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
-            (hl::Value::ItemHealth, Some(Item::Ship(e))) => self.ships.get(&e).map_or(0.0, |s| s.health),
+            (hl::Value::ItemHealth, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map_or(0.0, |s| s.health),
             _ => 0.0,
         }
     }
@@ -347,10 +408,11 @@ impl Snap {
             (hl::Text::HeadName, _) => self.portrait.as_deref().map(speaker_name).unwrap_or_default(),
             (hl::Text::MapObjectives, _) => self.map_objectives.clone().unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
-            (hl::Text::ItemName, Some(Item::Ship(e))) => self.ships.get(&e).map(|s| s.name.clone()).unwrap_or_default(),
+            (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
             (hl::Text::ItemKey, Some(Item::Engine(o))) => hl::engine_name(o).to_lowercase(),
             (hl::Text::ItemKey, Some(Item::Formation(f))) => hl::formation_key(f),
+            (hl::Text::ItemKey, Some(Item::Slot(i))) => self.menu.as_ref().and_then(|m| m.slots.get(i)).map(|s| s.0.to_string()).unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -374,8 +436,7 @@ impl Snap {
     fn tint(&self, t: Tint, item: Option<Item>) -> Color {
         match (t, item) {
             (Tint::Fixed(c), _) => c,
-            (Tint::ItemColour, Some(Item::Ship(e))) => self.ships.get(&e).map_or(Color::WHITE, |s| s.colour),
-            (Tint::ItemColour, _) => Color::WHITE,
+            (Tint::ItemColour, _) => self.ship_of(item).map_or(Color::WHITE, |s| s.colour),
         }
     }
 
@@ -996,17 +1057,20 @@ fn apply(
         if node.display != display {
             node.display = display;
         }
-        let pointer = interaction.map_or(0, |i| match crate::pointer::of(i) {
-            crate::pointer::Pointer::Off => 0,
-            crate::pointer::Pointer::Over => 1,
-            crate::pointer::Pointer::Down => 2,
-        });
+        // A menu slot is hovered by the menu's own hit test (its boxes take no clicks).
+        let slot_hover = matches!((live.item, &snap.menu), (Some(Item::Slot(i)), Some(m)) if m.hover == Some(i));
+        let pointer = if slot_hover {
+            1
+        } else {
+            interaction.map_or(0, |i| match crate::pointer::of(i) {
+                crate::pointer::Pointer::Off => 0,
+                crate::pointer::Pointer::Over => 1,
+                crate::pointer::Pointer::Down => 2,
+            })
+        };
         let on = live.active.as_ref().is_some_and(|c| snap.cond(c, live.item));
         // A labelled ship's colour is part of the state: its owner (or the mission's banner) can change.
-        let tint = match live.item {
-            Some(Item::Ship(e)) => snap.ships.get(&e).map_or(0, |s| u32::from_be_bytes(s.colour.to_srgba().to_u8_array())),
-            _ => 0,
-        };
+        let tint = snap.ship_of(live.item).map_or(0, |s| u32::from_be_bytes(s.colour.to_srgba().to_u8_array()));
         let state = (pointer, on, tint);
         if live.last == Some(state) {
             continue;

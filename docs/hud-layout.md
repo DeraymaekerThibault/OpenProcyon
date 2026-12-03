@@ -16,8 +16,11 @@ classic view draws every part it leaves out:
 | `world.ring` | the compass disc and objective arrow under the ship |
 | `world.labels` | the ship-name banners |
 | `world.course` | the look of the course line and the waypoint marks |
+| `world.target` | the chevrons on the target |
+| `pointer.cursors` | the context cursors (each one the file names; the others stay classic), and a plain pointer in battle |
+| `pointer.menu` | the right-click options menu |
 
-The target reticle, chat, the selected ship's name plate, speech banners, mission texts and the boarding bar stay classic (see "Stages").
+Chat, the selected ship's name plate, speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
 Status: **stage 1** (branch `hud-layout`). Format version 1; every key below is PROVISIONAL until the first mod has been played.
 
@@ -84,7 +87,8 @@ the `item.` names of that list can be used there (each list below says which).
 **Values (0..1)**: `ship.hull`, `ship.crew` (the retail "combat strength" gauge), `ship.sail`, `head.open`; per gun bank
 `item.recharge`; per fleet ship `item.health`.
 
-**Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
+**Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
+`menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
 `direct` (the command ship is the one flown), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
 (the game-speed mod is on), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
@@ -133,6 +137,53 @@ without a `size` fits its contents and centres on its anchor (a name pill as wid
 painted label lets it through to the ship, as the classic banner does. PROVISIONAL: a label appears and disappears at once where
 the classic banner fades over a second.
 
+## The target
+
+`world.target` replaces the classic chevrons on the target. It marks what they mark (the target the player aimed at while flying
+the selected ship, else the one that ship was ordered at) and shows and hides with them:
+
+```json
+"world": {"target": {"min": 56, "scale": 1.25, "widgets": [{"type": "panel", "anchor": "top-left", "size": [16, 2], "fill": "#ec6a52"}]}}
+```
+
+The widgets hang in a square box centred on the target, as wide as its hull on screen times `scale` and never narrower than `min`
+units, so a widget anchored to a corner sits on that corner of the target. Inside, `item` is the target with the names of a ship
+label (`item.name`, `item.health`, `item.friendly`, `item.enemy`, `item.player`, `{item.colour}`); a space animal has none of them
+(no name, 0 health, neither friendly nor enemy). The mark takes no clicks.
+
+## Under the mouse
+
+`pointer.cursors` gives the cursors their pictures, by key:
+
+```json
+"pointer": {"cursors": {"default": {"image": "hud/my/pointer.png", "size": [36, 36], "hot": [4.5, 3.4]},
+                        "attack": {"image": "hud/my/attack.png", "size": [36, 36]}}}
+```
+
+`size` is in layout units and `hot` is the point of the picture on the mouse, in units from its top-left (default its centre).
+Which cursor shows when is the classic choice: `focus` (the selected ship), `select_command` and `select_other` (a ship of the
+fleet), `dock`, `cant` (nothing to do), `attack` (an enemy, flying the command ship) and `attack_order` (an enemy, giving a fleet
+ship its order), and over the sea with a lob bank armed `lob_grav`, `lob_nova`, `lob_star`, each with a `_no` twin for no firing
+solution. A key the file leaves out keeps the classic sprite. `default` is the plain pointer in battle (the system pointer is hidden
+while it shows); without it the system pointer stays.
+
+`pointer.menu` draws the right-click options menu. When it opens, which slots it has, which are greyed and what a click does are the
+classic menu's:
+
+```json
+"pointer": {"menu": {"slot": 54, "ring": 66, "start": 0,
+                     "backdrop": [{"type": "panel", "anchor": "centre", "size": [204, 204], "radius": "round", "fill": "#101a28e0"}],
+                     "slots": [{"type": "image", "src": "hud/my/menu_{item.key}.png", "anchor": "centre", "size": [38, 38], "show": "item.enabled"}]}}
+```
+
+`backdrop` hangs on the click point (anchor its widgets `centre`); `menu.enemy`, `menu.friendly` and `menu.own` say which menu is
+open (an enemy ship or base; another ship of ours, a dockable base or scenery; the selected ship itself). Each slot is a `slot` x
+`slot` box whose centre stands `ring` units from the point, the first `start` degrees clockwise from up and the others following
+clockwise, evenly spread; the box is the slot's click target. `slots` is drawn in every box with `item` the slot: `item.key`
+(`focus`, `stop`, `dock`, `tow`, `tow_stop`, `board`, `board_stop`, `grapple`, `grapple_stop`, `hold`, `hold_stop`, `cloak`,
+`cloak_stop`), `item.enabled` (it can be clicked) and `item.hover` (the mouse is on it; a slot widget's `hover` style applies then
+too). The menu's widgets take no clicks.
+
 ## The course line
 
 `world.course` changes how the predicted course and the waypoint marks look; where the dashes fall, how the line fades after an
@@ -165,8 +216,8 @@ The objectives text is the text binding `map.objectives` (the active tasks, one 
 
 ## Stages
 
-1. Stage 1: the format, the battle screen, `world.ring`, `world.labels`, `world.course` and `screens.map`. The chat panel and the
-   selected ship's name plate are still classic.
-2. Stage 2: `extends` with edits by `id`, the target reticle as `world.target`, the map's open animation, a `contain` fit for pictures.
+1. Stage 1: the format, the battle screen, `world.ring`, `world.labels`, `world.course`, `world.target`, `pointer` and
+   `screens.map`. The chat panel and the selected ship's name plate are still classic.
+2. Stage 2: `extends` with edits by `id`, the map's open animation, a `contain` fit for pictures.
 3. Stage 3: the classic HUD written as a layout in `content/` (retail pictures as `image` widgets), and the Rust classic HUD removed,
    so there is one HUD and the retail one is its default file.

@@ -484,6 +484,12 @@ pub struct LayoutHud {
     pub labels: bool,
     /// The star map (`screens.map`).
     pub map: bool,
+    /// The mark on the target (`world.target`).
+    pub target: bool,
+    /// Some of the context cursors (`pointer.cursors`; the classic view draws the ones it leaves out).
+    pub cursors: bool,
+    /// The right-click options menu (`pointer.menu`).
+    pub menu: bool,
 }
 
 /// Run condition: the classic view draws this part (no layout draws it).
