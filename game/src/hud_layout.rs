@@ -1665,8 +1665,8 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     if let Some(f) = &w.fit {
         if !FITS.contains(&f.as_str()) {
             r.error(&key("fit"), format!("fit '{f}' (stretch, contain or cover)"));
-        } else if w.kind != "image" {
-            r.warn(&key("fit"), "only an image reads fit");
+        } else if w.kind != "image" && !(w.kind == "button" && f == "stretch" && w.sprite.is_some()) {
+            r.warn(&key("fit"), "only an image reads fit (a button with a sprite reads stretch)");
         }
     }
     if w.thumb.is_some() {
@@ -2353,7 +2353,8 @@ mod tests {
                            {"type": "chat"},
                            {"type": "panel", "fit": "cover", "thumb": {"type": "panel"}},
                            {"type": "image", "src": "b.png", "fit": "zoom"},
-                           {"type": "text", "text": "{selected.nam}", "show": "selected.other"}],
+                           {"type": "text", "text": "{selected.nam}", "show": "selected.other"},
+                           {"type": "button", "sprite": "X", "fit": "stretch"}, {"type": "button", "sprite": "X", "fit": "contain"}],
                 "map": [{"type": "panel", "reveal": [0.8, 0.2]}, {"type": "panel", "reveal": [0, 0.5]}],
                 "chat": {"type": "panel", "show": "chat_open", "children": [
                     {"type": "chat", "font_size": 14, "thumb": {"type": "panel", "size": [6, 20], "fil": "#ffffff"}}]},
@@ -2363,10 +2364,11 @@ mod tests {
         let expected = [
             "screens.battle[0].reveal: reveal is the star map's open animation (screens.map only)",
             "screens.battle[1].type: the chat lines are drawn only in the chat panel (screens.chat)",
-            "screens.battle[2].fit: only an image reads fit",
+            "screens.battle[2].fit: only an image reads fit (a button with a sprite reads stretch)",
             "screens.battle[2].thumb: only a chat widget reads thumb",
             "screens.battle[3].fit: fit 'zoom' (stretch, contain or cover)",
             "screens.battle[4].text: no text 'selected.nam' (did you mean 'selected.name'?)",
+            "screens.battle[6].fit: only an image reads fit (a button with a sprite reads stretch)",
             "screens.map[0].reveal: reveal [0.8, 0.2]: two shares of the open animation, 0 <= from <= to <= 1",
             "screens.chat.children[0].thumb.fil: unknown key 'fil'; nothing reads it",
             "screens.plate.reveal: reveal is the star map's open animation (screens.map only)",
@@ -2923,7 +2925,8 @@ mod tests {
         let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
         // Each top-level part is named for itself, and everything in it starts with its name.
         let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
-        assert_eq!(parts, ["weapons", "head", "compass", "bar", "ships", "commands"]);
+        // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
+        assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships"]);
         assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
     }
 }

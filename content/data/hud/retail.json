@@ -104,6 +104,42 @@
         ]
       },
       {
+        "_comment": "The fleet commands window, standing on the main bar (the MainBarExtension offset's y; its x is not used) and as wide as it (@bar: the composed bar), opened by the bar's formations button: the six formation buttons butted from Offset_FormationBar_Icons, each with its active art while the fleet holds that formation, then the attack and hold-fire buttons Offset_FleetHelpBar_Icons.x further. PROVISIONAL: no retail capture of the open window; its width and the help buttons' place are inferred from the data, and its height is the left piece's (the three pieces are as high in every set).",
+        "type": "panel", "id": "commands", "units": "ref", "anchor": "bottom", "show": "commands_open", "fill": "#00000000",
+        "at": [0, "@MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft.y + @FormationBar_LeftDetail.h - @bar.h"],
+        "size": ["@bar.w", "@FormationBar_LeftDetail.h"],
+        "children": [
+          {"type": "image", "id": "commands.centre", "sprite": "FormationBar_StretchedCenter", "fit": "stretch", "at": ["@FormationBar_LeftDetail.w", 0],
+           "size": ["@bar.w - @FormationBar_LeftDetail.w - @FormationBar_RightDetail.w", "@FormationBar_StretchedCenter.h"]},
+          {"type": "image", "id": "commands.left", "sprite": "FormationBar_LeftDetail", "fit": "stretch"},
+          {"type": "image", "id": "commands.right", "sprite": "FormationBar_RightDetail", "fit": "stretch", "at": ["@bar.w - @FormationBar_RightDetail.w", 0]},
+          {"type": "button", "id": "commands.line_abreast", "action": "formation.line_abreast", "sprite": "FormationBar_Icon_LineAbreast",
+           "on_sprite": "FORMATIONBAR_ICON_LINEABREAST_ACTIVE", "active": "formation.line_abreast",
+           "at": ["@Offset_FormationBar_Icons.x", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.echelon_left", "action": "formation.echelon_left", "sprite": "FormationBar_Icon_EchelonLeft",
+           "on_sprite": "FORMATIONBAR_ICON_ECHELONLEFT_ACTIVE", "active": "formation.echelon_left",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.echelon_right", "action": "formation.echelon_right", "sprite": "FormationBar_Icon_EchelonRight",
+           "on_sprite": "FORMATIONBAR_ICON_ECHELONRIGHT_ACTIVE", "active": "formation.echelon_right",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.column", "action": "formation.column", "sprite": "FormationBar_Icon_Column",
+           "on_sprite": "FORMATIONBAR_ICON_COLUMN_ACTIVE", "active": "formation.column",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.diamond", "action": "formation.diamond", "sprite": "FormationBar_Icon_Diamond",
+           "on_sprite": "FORMATIONBAR_ICON_DIAMOND_ACTIVE", "active": "formation.diamond",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.convoy", "action": "formation.convoy", "sprite": "FormationBar_Icon_Convoy",
+           "on_sprite": "FORMATIONBAR_ICON_CONVOY_ACTIVE", "active": "formation.convoy",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.attack", "action": "attack", "sprite": "FORMATIONBAR_ICON_ATTACK_MY_TARGET",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w + @FormationBar_Icon_Convoy.w + @Offset_FleetHelpBar_Icons.x", "@Offset_FormationBar_Icons.y"]},
+          {"_comment": "PROVISIONAL: the art shows the order a click gives (hold fire, or resume once the fleet holds fire).",
+           "type": "button", "id": "commands.hold_fire", "action": "cease_fire", "sprite": "FORMATIONBAR_ICON_HOLD_FIRE",
+           "on_sprite": "FORMATIONBAR_ICON_NOT_HOLD_FIRE", "active": "cease_fire",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w + @FormationBar_Icon_Convoy.w + @Offset_FleetHelpBar_Icons.x + @FORMATIONBAR_ICON_ATTACK_MY_TARGET.w", "@Offset_FormationBar_Icons.y"]}
+        ]
+      },
+      {
         "_comment": "The main bar (bottom centre): the composed picture of the art set's parts (hud/bar/<set>.png, made at import by tools/compose_bar.py from data/hud/bar.json), the parts at their boxes on it (@bar.NAME, the same file's .json). The picture shows every part's idle art, so the buttons draw only their hover and pressed art, cut to their part's box (idle: false, crop); pause shows its paused art while the game is paused and movement its advanced art while waypoint plotting is chosen, whatever the pointer. The bar is a transparent painted panel, so clicks on it do not reach the sea. PROVISIONAL: the bar is as tall as its shortest part (which bottom rows retail shows is not measured per set).",
         "type": "panel", "id": "bar", "units": "ref", "anchor": "bottom", "at": [0, 0], "size": "@bar.size", "fill": "#00000000",
         "children": [
@@ -164,42 +200,6 @@
              {"type": "image", "id": "ships.slot.boarding", "sprite": "ShipStatus_Icon_Boarding_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "item.boarding",
               "at": "@Offset_ShipBar_ShipIcon + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"}
            ]}
-        ]
-      },
-      {
-        "_comment": "The fleet commands window, standing on the main bar (the MainBarExtension offset's y; its x is not used) and as wide as it (@bar: the composed bar), opened by the bar's formations button: the six formation buttons butted from Offset_FormationBar_Icons, each with its active art while the fleet holds that formation, then the attack and hold-fire buttons Offset_FleetHelpBar_Icons.x further. PROVISIONAL: no retail capture of the open window; its width and the help buttons' place are inferred from the data, and its height is the left piece's (the three pieces are as high in every set).",
-        "type": "panel", "id": "commands", "units": "ref", "anchor": "bottom", "show": "commands_open", "fill": "#00000000",
-        "at": [0, "@MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft.y + @FormationBar_LeftDetail.h - @bar.h"],
-        "size": ["@bar.w", "@FormationBar_LeftDetail.h"],
-        "children": [
-          {"type": "image", "id": "commands.centre", "sprite": "FormationBar_StretchedCenter", "at": ["@FormationBar_LeftDetail.w", 0],
-           "size": ["@bar.w - @FormationBar_LeftDetail.w - @FormationBar_RightDetail.w", "@FormationBar_StretchedCenter.h"]},
-          {"type": "image", "id": "commands.left", "sprite": "FormationBar_LeftDetail"},
-          {"type": "image", "id": "commands.right", "sprite": "FormationBar_RightDetail", "at": ["@bar.w - @FormationBar_RightDetail.w", 0]},
-          {"type": "button", "id": "commands.line_abreast", "action": "formation.line_abreast", "sprite": "FormationBar_Icon_LineAbreast",
-           "on_sprite": "FORMATIONBAR_ICON_LINEABREAST_ACTIVE", "active": "formation.line_abreast",
-           "at": ["@Offset_FormationBar_Icons.x", "@Offset_FormationBar_Icons.y"]},
-          {"type": "button", "id": "commands.echelon_left", "action": "formation.echelon_left", "sprite": "FormationBar_Icon_EchelonLeft",
-           "on_sprite": "FORMATIONBAR_ICON_ECHELONLEFT_ACTIVE", "active": "formation.echelon_left",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w", "@Offset_FormationBar_Icons.y"]},
-          {"type": "button", "id": "commands.echelon_right", "action": "formation.echelon_right", "sprite": "FormationBar_Icon_EchelonRight",
-           "on_sprite": "FORMATIONBAR_ICON_ECHELONRIGHT_ACTIVE", "active": "formation.echelon_right",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w", "@Offset_FormationBar_Icons.y"]},
-          {"type": "button", "id": "commands.column", "action": "formation.column", "sprite": "FormationBar_Icon_Column",
-           "on_sprite": "FORMATIONBAR_ICON_COLUMN_ACTIVE", "active": "formation.column",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w", "@Offset_FormationBar_Icons.y"]},
-          {"type": "button", "id": "commands.diamond", "action": "formation.diamond", "sprite": "FormationBar_Icon_Diamond",
-           "on_sprite": "FORMATIONBAR_ICON_DIAMOND_ACTIVE", "active": "formation.diamond",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w", "@Offset_FormationBar_Icons.y"]},
-          {"type": "button", "id": "commands.convoy", "action": "formation.convoy", "sprite": "FormationBar_Icon_Convoy",
-           "on_sprite": "FORMATIONBAR_ICON_CONVOY_ACTIVE", "active": "formation.convoy",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w", "@Offset_FormationBar_Icons.y"]},
-          {"type": "button", "id": "commands.attack", "action": "attack", "sprite": "FORMATIONBAR_ICON_ATTACK_MY_TARGET",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w + @FormationBar_Icon_Convoy.w + @Offset_FleetHelpBar_Icons.x", "@Offset_FormationBar_Icons.y"]},
-          {"_comment": "PROVISIONAL: the art shows the order a click gives (hold fire, or resume once the fleet holds fire).",
-           "type": "button", "id": "commands.hold_fire", "action": "cease_fire", "sprite": "FORMATIONBAR_ICON_HOLD_FIRE",
-           "on_sprite": "FORMATIONBAR_ICON_NOT_HOLD_FIRE", "active": "cease_fire",
-           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w + @FormationBar_Icon_Convoy.w + @Offset_FleetHelpBar_Icons.x + @FORMATIONBAR_ICON_ATTACK_MY_TARGET.w", "@Offset_FormationBar_Icons.y"]}
         ]
       }
     ]

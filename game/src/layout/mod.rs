@@ -707,7 +707,7 @@ fn build(
         map: None,
         solid: true,
         fleet: fleet.rows.len(),
-        parent_h: Some(window.height().max(1.0) / UNIT_H),
+        parent_h: Some(screen_h()),
     };
     // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
     // the selected ship's name plate, the player-names window) may be built under it by the classic view.
@@ -928,7 +928,8 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         // The art fills the widget's box as resolved, in reference px (the node's box is rounded to whole pixels).
         // An animation's frames fill the box as drawn (whole px), as the classic HUD swapped frames: frames trimmed differently
         // would otherwise be resampled differently.
-        let to = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.frames.is_none());
+        // A button's art fills its box as drawn (whole px), as the classic HUD redrew a button's art on its rounded box.
+        let to = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.frames.is_none() && !w.states.unwrap_or(w.kind == "button"));
         let crop = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.crop == Some(true));
         art = Some(spawn_sprite(commands, c, id, w, sprite, frames, skin, box_px, to, crop, &base, item));
     }
@@ -963,6 +964,11 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         spawn(commands, c, id, child, item, flow);
     }
     Some(id)
+}
+
+/// A screen's height in layout units, whatever the window's size: the `parent_h` its own widgets stand on.
+const fn screen_h() -> f32 {
+    UNIT_H
 }
 
 /// `floor`: a vertically centred widget `h` high, `y` below the centre of a screen `screen` high, is placed from the screen's bottom,
@@ -1263,6 +1269,8 @@ struct SpriteArt {
     to: Option<Vec2>,
     /// `crop`: the part of the sprite's untrimmed box drawn, from its top-left, in reference px (the widget's box).
     crop: Option<Vec2>,
+    /// `fit: "stretch"`: the art stretched over its box to the pixel (Bevy's `Stretch`), not drawn at its own shape inside it.
+    stretch: bool,
     /// The sprite and cursor state last drawn.
     last: Option<(Option<String>, usize)>,
 }
@@ -1305,6 +1313,7 @@ fn spawn_sprite(
         sprite: fixed(sprite),
         on: w.on_sprite.as_deref().map(|s| fixed(Source::parse(s, sc).0)),
         states: w.states.unwrap_or(w.kind == "button"),
+        stretch: w.fit.as_deref() == Some("stretch"),
         idle: w.idle.unwrap_or(true),
         skin,
         item,
@@ -1382,6 +1391,13 @@ fn sprite_art(
         let Ok((mut img, mut node, mut vis)) = images.get_mut(art.image) else { continue };
         match shown.0.as_deref().and_then(|n| crate::sprites::sprite_in(&assets, art.skin, n, STATES[shown.1])) {
             Some(sprite) => {
+                // `Auto` keeps the picture's shape in its box, as the classic HUD drew its sprites: their rounded boxes are a
+                // fraction of a pixel off the art's shape, so stretching them all would move their pixels, and art drawn in a
+                // box of another shape (the star map's world lines) keeps its own.
+                let mode = if art.stretch { NodeImageMode::Stretch } else { NodeImageMode::Auto };
+                if img.image_mode != mode {
+                    img.image_mode = mode;
+                }
                 match (art.crop, art.to) {
                     // Cut to the widget's box, stretched over the node's box as drawn, as the classic bar's `show_region`.
                     (Some(region), _) => sprite.show_region(&mut img, &mut node, s, Rect::from_corners(Vec2::ZERO, region)),
@@ -2078,6 +2094,43 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs imported assets"]
+    fn the_retail_ship_bar_is_centred_on_the_screen() {
+        // 720 px high, three ships (two rows): the Navy bar is centred, as far above the bottom as its top is below the top (to the
+        // pixel). With the window's px per unit as the screen's height it stood on its floor instead, 135 px above the bottom.
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        let part = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some("ships")).unwrap();
+        let lib = Library::load(crate::assets_dir());
+        let mut app = App::new();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Image>().init_asset::<bevy::text::Font>();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let snap = Snap::default();
+        let c = Ctx {
+            layout: &layout,
+            assets: &assets,
+            u: 720.0 / UNIT_H,
+            refs: false,
+            skin: "Navy",
+            snap: &snap,
+            lib: &lib,
+            ship: None,
+            map: None,
+            solid: true,
+            fleet: 3,
+            parent_h: Some(screen_h()),
+        };
+        let world = app.world_mut();
+        let root = world.spawn_empty().id();
+        let mut commands = world.commands();
+        let bar = spawn(&mut commands, &c, root, part, None, false).unwrap();
+        world.flush();
+        let node = world.get::<Node>(bar).unwrap();
+        let (Val::Auto, Val::Px(bottom), Val::Px(h)) = (node.top, node.bottom, node.height) else { panic!("{node:?}") };
+        assert!((bottom - (720.0 - h) / 2.0).abs() <= 1.0, "bottom {bottom}, height {h}");
+    }
+
+    #[test]
     fn ship_bar_rows_and_formations_read_the_fleet() {
         let s = Snap { fleet: vec![FleetRow::default(); 3], formation: Some(Formation::Column), ..default() };
         let flag = |f: Flag, item| s.flag(f, item);
@@ -2104,6 +2157,12 @@ mod tests {
         assert_eq!(slots.len(), 3 * 10, "ten slots in each art set");
         let mut buttons = std::collections::HashMap::<String, usize>::new();
         each_node_of_retail_part("commands", |world, e, named, skin| {
+            // The frame's pieces stretch over their boxes (`fit: stretch`), as the classic window's did; a button's art fills its
+            // box as drawn (no `to`), as the classic HUD redrew a button's art on its rounded box.
+            if let Some(art) = world.get::<SpriteArt>(e) {
+                assert_eq!(art.stretch, matches!(named, "commands.centre" | "commands.left" | "commands.right"), "{skin}: {named}");
+                assert_eq!(art.to.is_none(), world.get::<B>(e).is_some(), "{skin}: {named}");
+            }
             let button = world.get::<B>(e).copied();
             let blocks = named == "commands" || button.is_some();
             assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
@@ -2183,6 +2242,7 @@ mod tests {
             image: Entity::PLACEHOLDER,
             to: None,
             crop: None,
+            stretch: false,
             last: None,
         };
         let snap = Snap::default();
@@ -2217,6 +2277,7 @@ mod tests {
             image: Entity::PLACEHOLDER,
             to: None,
             crop: None,
+            stretch: false,
             last: None,
         };
         let shown = |art: &SpriteArt, snap: &Snap| sprite_shown(art, false, 0, snap).0.unwrap();
