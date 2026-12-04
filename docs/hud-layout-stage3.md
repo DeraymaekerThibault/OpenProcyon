@@ -1052,4 +1052,17 @@ Where it differs from §1.12, §1.13 and the classic code:
   the window's height, the mirrored quarters, the ten alien strips and their 10..100 speeds, the icons' turn sign and the
   objectives box. The map's clocks follow A8: its icons run on real time.
 
-**Not checked in game**: written without imported assets; the checklist is in its PR.
+Checked in game (main's build against this one, fixed-step shots compared pixel by pixel at 1280x720, in all three sets):
+- **The star map**, open (`--starmap`, frames 5 to 300): the world lines, the backdrop, the icons, the place names and the fade are
+  on main's pixels, but for the background's blue (one level: `f2` against 0.95), the alien text's places and speed (above) and the
+  player icon's animation phase. The world lines keep their corner picture's shape in a 16:9 quarter, centred, as the classic map
+  drew them (Bevy draws a picture at its own shape in its box): a sprite stretches only with `fit: "stretch"` (slice 6).
+- **The options menu** (`--script menu-enemy`, `menu-friendly`, `menu-selected`): the right half and the icons on main's pixels; the
+  left quarters stand a pixel off main's at 720 px. Their -66 reference px is -49.5 px there: the layout rounds it away from zero
+  as it rounds every place, the classic menu left it fractional and Bevy rounded it up.
+- **The chevrons** (`--script target`) and **the banners** (`--script damage`) are on main's pixels; so is the docking icon in
+  mission 1 (`--script dock-menu`).
+- **The sequel HUD** draws as on main (its map and menu included), but for its mouse pointer, which follows the real mouse.
+
+Not seen: the cursors (nothing scripted moves the mouse, and the shots draw no cursor), a second window height for the map and
+the menu, the objectives box in a mission, and every click.
