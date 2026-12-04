@@ -2,7 +2,6 @@
 //! (`menu.rs`, `panels.rs`, `options_menu.rs`, ...). Other views live in other crates; see docs/development.md "Layers".
 use bevy::prelude::*;
 
-mod battle_notice;
 mod boarding_bar;
 mod console;
 pub mod crew_arms;
@@ -32,5 +31,5 @@ pub fn plugin(app: &mut App) {
         mission_ui::plugin,
         ropes::plugin,
     ))
-    .add_plugins((waiting::plugin, net_dialog::plugin, battle_notice::plugin));
+    .add_plugins((waiting::plugin, net_dialog::plugin));
 }

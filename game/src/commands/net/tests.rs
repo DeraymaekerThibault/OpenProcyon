@@ -570,3 +570,28 @@ fn a_player_whose_turn_never_comes_is_handed_over_and_one_ahead_is_not() {
     assert!(h.net.links.iter().any(|l| l.player == Some(PlayerId(1))), "the machine ahead stays");
     assert_eq!(h.gone(), None);
 }
+
+/// The battle notice shows from the first frame after it is set, for `NOTICE_SECS` of real time; a newer line starts the time again,
+/// and a line set outside the battle screen is dropped.
+#[test]
+fn a_battle_notice_shows_for_its_seconds_and_a_newer_line_starts_them_again() {
+    let mut n = BattleNotice::default();
+    n.show("Connection lost with Bob.");
+    assert_eq!(n.shown(), None, "not before its clock starts");
+    n.tick(10.0);
+    assert_eq!(n.shown(), Some("Connection lost with Bob."));
+    n.tick(10.0 + NOTICE_SECS - 0.1);
+    assert!(n.shown().is_some(), "still within its seconds");
+    n.show("Connection lost with Ann.");
+    n.tick(15.0);
+    n.tick(15.0 + NOTICE_SECS - 0.1);
+    assert_eq!(n.shown(), Some("Connection lost with Ann."), "the newer line has its own seconds");
+    n.tick(15.0 + NOTICE_SECS);
+    assert_eq!((n.shown(), n.text.as_deref(), n.count), (None, None, 2), "gone, still counted");
+
+    let mut app = App::new();
+    app.add_plugins((bevy::state::app::StatesPlugin, bevy::time::TimePlugin)).init_state::<crate::menu::Screen>().init_resource::<BattleNotice>().add_systems(Update, notice_clock);
+    app.world_mut().resource_mut::<BattleNotice>().show("Connection lost with Bob.");
+    app.update();
+    assert_eq!(app.world().resource::<BattleNotice>().text, None, "outside the battle screen the line is dropped");
+}

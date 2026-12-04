@@ -6,6 +6,7 @@
 mod chat;
 mod labels;
 mod map;
+mod messages;
 mod pointer;
 mod ring;
 mod target;
@@ -38,7 +39,7 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin),
-            (snapshot, labels::spawn, target::spawn, pointer::menu, map::open, chat::build, chat::lines, apply, gauges, texts, images, tints, sprite_art, blips)
+            (snapshot, labels::spawn, target::spawn, pointer::menu, map::open, chat::build, chat::lines, messages::build, apply, gauges, texts, images, tints, sprite_art, blips)
                 .chain()
                 .after(HudSet),
             (labels::place, target::place, map::chart).after(crate::camera).after(apply),
@@ -154,6 +155,10 @@ struct Snap {
     selected_other: bool,
     /// The player's art set.
     skin: &'static str,
+    /// The network match's battle notice, while it shows.
+    notice: Option<String>,
+    /// The battle's end line: its string id and its text, once the battle is decided.
+    end_line: Option<(String, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -261,14 +266,23 @@ struct Sources<'w, 's> {
     menu_state: Res<'w, crate::options_menu::OptionsMenu>,
     hud: Option<Res<'w, crate::sprites::HudData>>,
     real: Res<'w, Time<Real>>,
+    notice: Res<'w, crate::commands::net::BattleNotice>,
+    end_line: Option<Res<'w, crate::scenario::EndLine>>,
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Interaction)>, mut snap: ResMut<Snap>) {
+    let s = &mut *snap;
+    // The message layer's facts first: they show whether or not the player's ship exists.
+    s.notice = src.notice.shown().map(str::to_string);
+    let end = src.end_line.as_ref().and_then(|l| l.0.as_deref());
+    if end != s.end_line.as_ref().map(|(id, _)| id.as_str()) {
+        // The string table is read once, when the line appears.
+        s.end_line = end.map(|id| (id.to_string(), crate::menu::text_of(crate::menu::strings(), id)));
+    }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
     let mission = src.mission.as_deref();
-    let s = &mut *snap;
     s.paused = src.vtime.is_paused();
     s.cinematic = crate::panels::cinematic(mission) || crate::rules::console::hud_hidden();
     s.weapons_shown = src.toggles.weapons;
@@ -387,6 +401,8 @@ impl Snap {
             Flag::CeaseFire => self.cease_fire,
             Flag::MapHasObjectives => self.map_objectives.as_ref().is_some_and(|t| !t.is_empty()),
             Flag::SelectedOther => self.selected_other,
+            Flag::Notice => self.notice.is_some(),
+            Flag::Ended => self.end_line.is_some(),
             Flag::GunReady => gun(&|g| g.state == Some(BankState::Ready)),
             Flag::GunRecharging => gun(&|g| g.state == Some(BankState::Recharging)),
             Flag::GunDestroyed => gun(&|g| g.state == Some(BankState::Destroyed)),
@@ -450,6 +466,8 @@ impl Snap {
             (hl::Text::Skin, _) => self.skin.to_lowercase(),
             (hl::Text::Faction, _) => self.skin.to_string(),
             (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet.len()).to_string(),
+            (hl::Text::Notice, _) => self.notice.clone().unwrap_or_default(),
+            (hl::Text::EndLine, _) => self.end_line.as_ref().map(|l| l.1.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -2346,6 +2364,15 @@ mod tests {
         assert!(flag(Flag::Formation(Formation::Column), None) && !flag(Flag::Formation(Formation::Convoy), None));
         assert_eq!(s.text(hl::Text::FleetRows, None), "2");
         assert_eq!(Snap::default().text(hl::Text::FleetRows, None), "1", "an empty bar still has its frame");
+    }
+
+    #[test]
+    fn the_message_layer_reads_the_notice_and_the_end_line() {
+        let s = Snap { notice: Some("Connection lost with Bob.".into()), end_line: Some(("IDS_LOST".into(), "Game Lost!".into())), ..default() };
+        assert!(s.flag(Flag::Notice, None) && s.flag(Flag::Ended, None));
+        assert_eq!((s.text(hl::Text::Notice, None), s.text(hl::Text::EndLine, None)), ("Connection lost with Bob.".to_string(), "Game Lost!".to_string()));
+        let quiet = Snap::default();
+        assert!(!quiet.flag(Flag::Notice, None) && !quiet.flag(Flag::Ended, None) && quiet.text(hl::Text::EndLine, None).is_empty());
     }
 
     #[test]

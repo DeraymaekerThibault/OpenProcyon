@@ -23,6 +23,7 @@ file:
 | `screens.map` | the star map's art |
 | `screens.chat` | the Chat History panel |
 | `screens.plate` | the selected ship's name plate |
+| `screens.messages` | the lines over the whole window: the network match's battle notice, the end line |
 | `world.ring` | the compass disc and objective arrow under the ship |
 | `world.labels` | the ship-name banners |
 | `world.course` | the look of the course line and the waypoint marks |
@@ -112,7 +113,7 @@ volley pulses to while it waits for its guns (PROVISIONAL, not the original's); 
 **Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
 `menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
 `direct` (the command ship is the one flown), `selected.other` (a ship other than the command ship is selected: the name plate shows), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
-(the game-speed mod is on), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
+(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
 fully open: `head.open` is 0, or 1), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
@@ -123,7 +124,7 @@ per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_ran
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `faction` (the same as retail names
 write it, `Navy`, `Pirate` or `Procyon`: `"sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}"`; such a name is fixed for the
-art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
+art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture);
@@ -318,6 +319,23 @@ name plate (and hides the controls that only work on the command ship). Its text
 ```json
 "plate": {"type": "row", "anchor": "top", "at": [0, 12], "padding": 8, "style": "glass", "children": [
   {"type": "text", "text": "{selected.name}", "font": "title", "font_size": 26, "colour": "#e8cf94"}]}
+```
+
+## Messages
+
+`screens.messages` is a list of widgets drawn over the whole window on a root of their own, above the battle HUD, the Chat History
+and the star map and below the options menu and the cursor. The shared HUD systems do not hide it: it shows in cinematics, with
+the HUD hidden, and before the player's ship exists. Each widget shows by its own `show`; the list's order is the drawing order (a
+later widget draws over an earlier one). A painted message never takes a click.
+
+Its bindings: `notice` and `{notice.text}`, the network match's line ("Connection lost with Bob.") while it shows (6 s of real time,
+PROVISIONAL); `ended` and `{end.line}`, the battle's game-over line ("Game Lost!  Exiting...") from the decision until the Game
+Summary.
+
+```json
+"messages": [
+  {"type": "text", "show": "ended", "anchor": "centre", "text": "{end.line}", "font_size": 40, "colour": "#ffffff"}
+]
 ```
 
 ## The ring under the ship
