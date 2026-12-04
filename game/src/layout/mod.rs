@@ -2220,8 +2220,13 @@ mod tests {
             assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
             if let Some(b) = world.get::<S>(e) {
                 buttons.push(format!("{skin} {named} {b:?}"));
+                // The arrows stretch over their 30 px boxes, as the classic plate's did.
+                assert!(world.get::<SpriteArt>(e).is_some_and(|a| a.stretch), "{skin}: {named}");
             }
         });
+        // The plate stands 6 px above the bar's bottom, measured from it (from the bar's top it rounds a pixel lower).
+        let plate = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some("bar")).and_then(|b| b.children.iter().find(|w| w.id.as_deref() == Some("speed")));
+        assert_eq!(plate.and_then(|p| p.anchor.as_deref()), Some("bottom-left"));
         buttons.sort();
         let mut want: Vec<String> = hl::SKINS.iter().flat_map(|s| [format!("{s} speed.faster Faster"), format!("{s} speed.slower Slower")]).collect();
         want.sort();
