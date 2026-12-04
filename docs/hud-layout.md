@@ -173,7 +173,9 @@ in the player's art set: one widget looks Navy, Pirate or Procyon with the playe
 | `clip` | `true`: what is past the widget's box is not drawn (any widget) |
 | `skin` | the art set its sprite and its own `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or `Navy`, `Pirate`, `Procyon` |
 | `fit` | `stretch`: the sprite stretched over its box to the pixel, whatever its shape (the commands window's pieces). Left out, it keeps its shape in its box as the classic HUD drew its sprites: a box rounded a fraction of a pixel off the art's shape changes nothing, and a box of another shape shows the art at its own shape, centred (the star map's world lines). Also on a `button` with a `sprite` |
-| `slice` | an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
+| `min` | the least size of a `panel`, `row` or `column` without `size` (which fits its contents): two lengths, retail terms allowed |
+| `padding` | a row's or column's room inside its edges: one number, or `[top, right, bottom, left]` lengths with retail terms (`"0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 4"`) |
+| `slice` | on a `panel`, `row` or `column`: the strip as its backdrop, under its children, over its whole box (its `tint` applies). On an `image`: an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
 | `crop` | `true`: the sprite's untrimmed box is cut to the widget's `size` from its top-left instead of stretched over it (the main bar's buttons, whose art reaches past their part's box); a still sprite only |
 | `snap` | `edges`: both edges of the box on whole pixels, so boxes that tile one picture share their edges (the main bar's parts); needs a `size` and the top-left anchor. `box` (default): its place and its size rounded on their own |
 | `frames` | an animation (images only): the sprite's `{frame}` is filled with each frame in turn, a count `n` (`0` to `n - 1`) or a list of texts. The widget's box is the first frame's, and each frame fills it as drawn, in whole px |
@@ -330,8 +332,9 @@ anchors from the point above the ship's sails: `"anchor": "bottom", "at": [0, -1
 `item.player`, and the colour binding `{item.colour}`: the banner's colour (the rules' banner type, else the owner's map colour,
 else red for our side and blue for the others), usable as a `fill`, `edge`, text `colour` or picture `tint`. A row or column
 without a `size` fits its contents and centres on its anchor (a name pill as wide as the name). A label never takes a click: a
-painted label lets it through to the ship, as the classic banner does. PROVISIONAL: a label appears and disappears at once where
-the classic banner fades over a second.
+painted label lets it through to the ship, as the retail banner does. A label fades in and out over a second of real time, as the
+retail banner (`banner_alpha`). The retail file's banner is a `row` with the `ribbon` slice as its backdrop, tinted `{item.colour}`,
+fitting the name between its caps (`min`, `padding`).
 
 ## The target
 
@@ -343,7 +346,11 @@ the selected ship, else the one that ship was ordered at) and shows and hides wi
 ```
 
 The widgets hang in a square box centred on the target, as wide as its hull on screen times `scale` and never narrower than `min`
-units, so a widget anchored to a corner sits on that corner of the target. Inside, `item` is the target with the names of a ship
+units, so a widget anchored to a corner sits on that corner of the target. `units` (`layout` or `ref`) is the units of `min` and
+`corners`. `corners` draws four copies of a retail sprite round the target, as the retail chevrons: `{"sprite":
+"ShipTargeted_Icon_Enemy", "size": [0.3, 16, 40], "from": [0.8, 20, 0.2]}`; the sprite's own picture is the bottom-left one and the
+others are it turned a quarter each; with `r` the target's radius on screen in units, each is `clamp(size[0] * r, size[1],
+size[2])` square, its centre `from[0] * max(r, from[1]) + from[2] * side` out from the target's centre along both axes. Inside, `item` is the target with the names of a ship
 label (`item.name`, `item.health`, `item.friendly`, `item.enemy`, `item.player`, `{item.colour}`); a space animal has none of them
 (no name, 0 health, neither friendly nor enemy). The mark takes no clicks.
 

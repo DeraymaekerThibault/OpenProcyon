@@ -775,7 +775,9 @@ fn node_for(w: &Widget, at: [f32; 2], size: Option<[f32; 2]>, u: f32, in_flow: b
         n.flex_direction = if w.kind == "row" { FlexDirection::Row } else { FlexDirection::Column };
         n.column_gap = px(w.gap, u);
         n.row_gap = px(w.gap, u);
-        n.padding = UiRect::all(px(w.padding, u));
+        if let hl::Padding::All(p) = w.padding {
+            n.padding = UiRect::all(px(p, u));
+        }
         n.align_items = AlignItems::Center;
         n.justify_content = match w.align.as_deref() {
             Some("start") => JustifyContent::FlexStart,
@@ -850,6 +852,14 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         }
     }
     let mut node = node_for(w, at, size, u, in_flow, c.refs);
+    if let hl::Padding::Sides(sides) = &w.padding {
+        let [top, right, bottom, left] = sides.clone().map(|l| px(c.resolve(&l.as_pair(), skin, item)[1], u));
+        node.padding = UiRect { left, right, top, bottom };
+    }
+    if let Some(m) = w.min.as_ref().filter(|_| size.is_none()) {
+        let [x, y] = c.resolve(m, skin, item);
+        (node.min_width, node.min_height) = (px(x, u), px(y, u));
+    }
     if let (Some(f), Some(screen), Some([_, h])) = (&w.floor, c.parent_h.filter(|_| !in_flow), size) {
         let floor = c.resolve(&f.as_pair(), skin, item)[1];
         floor_node(&mut node, w, at[1], h, screen, floor, u);
@@ -933,7 +943,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     }
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
-        "image" if w.slice.is_some() => art = spawn_slice(commands, c, id, w, skin, &base, item),
+        "image" | "panel" | "row" | "column" if w.slice.is_some() => art = spawn_slice(commands, c, id, w, skin, &base, item),
         // A sprite image is drawn by its `SpriteArt` (above).
         "image" if w.sprite.is_none() => art = Some(spawn_image(commands, c, id, w, &base, item)),
         "gauge" if crop => art = Some(spawn_crop(commands, c, id, w, skin, Vec2::from(at) / c.k(), &base, item)),
@@ -1169,8 +1179,13 @@ fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base
 fn spawn_slice(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, skin: &'static str, base: &Style, item: Option<Item>) -> Option<Entity> {
     let mut img = crate::sprites::slice(c.assets, w.slice.as_deref()?, skin, "nocursor")?;
     img.color = c.snap.tint_of(base.tint.as_ref(), item);
-    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    Some(commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass)).id())
+    // Under the widget's children, over its whole box (a row's padding included).
+    let full = Node { position_type: PositionType::Absolute, left: Val::ZERO, top: Val::ZERO, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    let mut e = commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass));
+    if base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, scope(item)) == Ok(Tint::ItemColour)) {
+        e.insert(BoundTint { item });
+    }
+    Some(e.id())
 }
 
 fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) -> Entity {

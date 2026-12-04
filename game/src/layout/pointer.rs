@@ -124,11 +124,10 @@ pub(super) fn menu(
         }
         let n = art.keys.len();
         let s = window.height().max(1.0) / hl::REF_H;
-        for i in 0..n {
+        for (i, &(sprite, _, at)) in art.slots.iter().enumerate().take(n) {
             let (min, size) = if spec.at_offsets() {
                 // The retail icon's box at its slot offset (the shared hit test uses the same box).
-                let (_, _, at) = art.slots[i];
-                (at * s, crate::sprites::meta_in(snap.skin, art.slots[i].0, crate::sprites::IDLE).map_or(Vec2::ZERO, |m| m.size) * s)
+                (at * s, crate::sprites::meta_in(snap.skin, sprite, crate::sprites::IDLE).map_or(Vec2::ZERO, |m| m.size) * s)
             } else {
                 (spec.slot_at(i, n) * u, Vec2::splat(spec.slot * u))
             };

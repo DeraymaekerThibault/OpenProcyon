@@ -1,29 +1,17 @@
-//! World-anchored HUD: ship-name banners and the target chevrons (retail hud.hdt art projected over the 3D view), and the objective
-//! navigation indicator under the player's ship. `N` (`panels::Toggles::names`) toggles the banners.
+//! World-anchored HUD: the objective navigation indicator under the player's ship, the lob marker, the end line and the loading
+//! cover. The ship-name banners and the target chevrons are `content/`'s retail layout (`world.labels`, `world.target`), drawn by
+//! `layout/`.
 use bevy::prelude::*;
 
-use crate::combat::Health;
-use crate::panels::{Toggles, banner_alpha, banner_height, banner_tint, cinematic, classic_draws, hud_scale, message_text_size};
-use crate::sprites::{Fonts, HudData, size_of, slice, sprite};
+use crate::panels::{cinematic, classic_draws, message_text_size};
+use crate::sprites::Fonts;
 use crate::{Library, PlayerShip, Ship};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(PostStartup, spawn_reticle.run_if(resource_exists::<HudData>).run_if(classic_draws(|l| l.target)))
-        .add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(classic_draws(|l| l.ring)))
+    app.add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(classic_draws(|l| l.ring)))
         .add_systems(Update, lob_marker.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<crate::combat::LobAim>))
         .add_systems(Update, end_line.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<Fonts>))
-        .add_systems(Update, loading_cover)
-        .add_systems(
-            Update,
-            // With a layout's `world.labels` no classic banner is spawned; with its `world.target` no chevron.
-            (place_ref_rects, scale_label_text, spawn_labels.run_if(classic_draws(|l| l.labels)), place_labels)
-                .chain()
-                .after(crate::sprites::choose_skin)
-                .after(crate::panels::HudSet)
-                .run_if(in_state(crate::menu::Screen::Battle))
-                .run_if(resource_exists::<HudData>)
-                .run_if(resource_exists::<Fonts>),
-        );
+        .add_systems(Update, loading_cover);
 }
 
 #[derive(Component)]
@@ -118,23 +106,6 @@ fn loading_cover(
     }
 }
 
-/// A label child placed in reference pixels relative to its label root (scaled to the window by `place_ref_rects`).
-#[derive(Component)]
-struct RefRect {
-    pos: Vec2,
-    size: Vec2,
-}
-/// Scales label children (ribbon pieces) from reference pixels to the window.
-fn place_ref_rects(window: Single<&Window, With<bevy::window::PrimaryWindow>>, mut q: Query<(&RefRect, &mut Node)>) {
-    let s = hud_scale(&window);
-    for (r, mut n) in &mut q {
-        n.left = Val::Px(r.pos.x * s);
-        n.top = Val::Px(r.pos.y * s);
-        n.width = Val::Px(r.size.x * s);
-        n.height = Val::Px(r.size.y * s);
-    }
-}
-
 #[derive(Component)]
 struct Navigation {
     arrow: bool,
@@ -212,179 +183,11 @@ fn navigation_heading(ship: Vec3, goal: Vec3) -> f32 {
     crate::geom::heading_of(d)
 }
 
-// ---- ship name banners and the target reticle -----------------------------------------------------------------
-
-/// Root of a banner that follows `ship`; its children are positioned relative to it (Anchor::Parent).
-#[derive(Component)]
-struct Label {
-    ship: Entity,
-    width: f32,
-    /// The original's per-banner open/close monitor: 0 hidden, 1 fully shown.
-    alpha: f32,
-}
-#[derive(Component)]
-struct Labeled;
-/// One of the four target chevrons (the original's 'ShipTargeted_Icon_Enemy', a corner pointer) set round the target like a 45-degree cross.
-#[derive(Component)]
-struct Reticle(usize);
-
-fn spawn_reticle(mut commands: Commands, assets: Res<AssetServer>, hud: Res<HudData>) {
-    let Some(art) = sprite(&assets, &hud, "ShipTargeted_Icon_Enemy") else { return };
-    // The sprite's tip points up-right, i.e. it belongs at the bottom-left corner; the others are the same sprite turned by 90 degrees.
-    // The turning node is the whole (square) box, sized every frame; the art sits in it by shares, so it turns about the box centre.
-    let [left, top, width, height] = art.own().fractions();
-    for i in 0..4 {
-        commands
-            .spawn((Reticle(i), Node { position_type: PositionType::Absolute, ..default() }, UiTransform::from_rotation(Rot2::degrees(-90.0 * i as f32)), Visibility::Hidden))
-            .with_children(|turn| {
-                turn.spawn((art.image_node(), Node { position_type: PositionType::Absolute, left, top, width, height, ..default() }));
-            });
-    }
-}
-
-/// Ribbon text: a wrapper laid out in reference px (centred flex row) and its text child, scaled to the window like the sprites.
-#[derive(Component)]
-struct LabelText {
-    pos: Vec2,
-    width: f32,
-}
-#[derive(Component)]
-struct LabelSize(f32);
-fn scale_label_text(window: Single<&Window, With<bevy::window::PrimaryWindow>>, mut w: Query<(&LabelText, &mut Node)>, mut t: Query<(&LabelSize, &mut TextFont)>) {
-    let s = hud_scale(&window);
-    for (l, mut n) in &mut w {
-        n.left = Val::Px(l.pos.x * s);
-        n.top = Val::Px(l.pos.y * s);
-        n.width = Val::Px(l.width * s);
-    }
-    for (z, mut f) in &mut t {
-        f.font_size = FontSize::Px(z.0 * s);
-    }
-}
-
-fn spawn_labels(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    hud: Res<HudData>,
-    fonts: Res<Fonts>,
-    lib: Res<Library>,
-    ships: Query<(Entity, &Ship, Option<&crate::campaign::MissionShip>, Option<&crate::ShipName>, Option<&crate::scenario::PlayerColor>), Without<Labeled>>,
-    table: crate::alliance::Viewer,
-) {
-    let Some(font) = fonts.0.get("Immi14") else { return };
-    for (e, ship, mission, named, owner) in &ships {
-        commands.entity(e).insert(Labeled);
-        let Some(mut img) = slice(&assets, "ribbon", hud.skin, "nocursor") else { continue };
-        // Reference video: thin white ribbon (ShipNameBackdrop_*_WhiteBanner) tinted red for our side, blue for the others.
-        let tint = banner_tint(table.friendly(ship.side), mission, owner);
-        let part = |side: &str| size_of(&hud, &format!("ShipNameBackdrop_{side}_WhiteBanner"));
-        let (Some(l), Some(c), Some(r)) = (part("Left"), part("Center"), part("Right")) else { continue };
-        let text = crate::panels::banner_text(&lib, ship, mission, named);
-        // PROVISIONAL font scale; the ribbon's opaque strip is only 21 px, not its 33 px atlas height.
-        let font_scale = 1.05;
-        let tw = font.width(&text) * font_scale;
-        let total = l.x + r.x + c.x.max(tw + 8.0);
-        let text_pos = Vec2::new(((total - tw) / 2.0).round(), ((22.0 - font.height * font_scale) / 2.0 + 3.0).round()); // PROVISIONAL: +3, the line box sits above the ribbon strip
-        let root = commands.spawn((Label { ship: e, width: total, alpha: 0.0 }, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden)).id();
-        let mut kids = vec![];
-        img.color = tint;
-        kids.push(commands.spawn((img, Node { position_type: PositionType::Absolute, ..default() }, RefRect { pos: Vec2::ZERO, size: Vec2::new(total, l.y) })).id());
-        let wrapper = commands
-            .spawn((
-                Node { position_type: PositionType::Absolute, justify_content: JustifyContent::Center, ..default() },
-                LabelText { pos: Vec2::new(0.0, text_pos.y), width: total },
-            ))
-            .id();
-        commands.spawn((font.text(&text, 1.0, Color::WHITE), TextLayout::no_wrap(), LabelSize(font.size * font_scale), ChildOf(wrapper)));
-        kids.push(wrapper);
-        commands.entity(root).add_children(&kids);
-    }
-}
-
-fn place_labels(
-    mut commands: Commands,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    cam: Single<(&Camera, &GlobalTransform), (With<Camera3d>, With<crate::MainCamera>)>,
-    marks: Res<crate::panels::WorldMarks>,
-    ships: Query<(&GlobalTransform, &Health, &Ship, Option<&crate::campaign::MissionShip>, Option<&crate::scenario::PlayerColor>)>,
-    animals: Query<(&GlobalTransform, &crate::environment::SpaceAnimal)>,
-    (lib, table): (Res<Library>, crate::alliance::Viewer),
-    toggles: Res<Toggles>,
-    mut labels: Query<(Entity, &mut Label, &mut Node, &mut Visibility, Option<&Children>), Without<Reticle>>,
-    mut imgs: Query<&mut ImageNode, Without<Reticle>>,
-    (wrappers, mut texts, real): (Query<&Children, With<LabelText>>, Query<&mut TextColor>, Res<Time<Real>>),
-    mut reticle: Query<(&Reticle, &mut Node, &mut Visibility), With<Reticle>>,
-) {
-    let s = hud_scale(&window);
-    let (camera, ctf) = *cam;
-    let project = |g: &GlobalTransform, up: f32| crate::view::project(camera, ctf, g.translation() + Vec3::Y * up);
-    for (e, mut label, mut node, mut vis, kids) in &mut labels {
-        let Ok((g, _, sh, ms, owner)) = ships.get(label.ship) else {
-            commands.entity(e).despawn();
-            continue;
-        };
-        let far = if toggles.names { ctf.translation().distance(g.translation()) } else { f32::INFINITY };
-        label.alpha = banner_alpha(label.alpha, far, real.delta_secs());
-        match project(g, banner_height(&lib.classes[sh.class])) {
-            Some(p) if label.alpha > 0.0 && marks.banners.contains(&label.ship) => {
-                let a = label.alpha;
-                // The first three children are the ribbon pieces; the rules' banner type ('Banner BlueTeam' ...) picks their tint.
-                let tint = banner_tint(table.friendly(sh.side), ms, owner);
-                for (n, k) in kids.into_iter().flatten().enumerate() {
-                    if let Ok(mut i) = imgs.get_mut(*k) {
-                        if n < 3 {
-                            i.color = tint;
-                        }
-                        i.color.set_alpha(a);
-                    }
-                    for t in wrappers.get(*k).into_iter().flatten() {
-                        if let Ok(mut c) = texts.get_mut(*t) {
-                            c.0.set_alpha(a);
-                        }
-                    }
-                }
-                // Backdrop sits 50 reference px above the anchor point (Offset_ShipName_Background).
-                node.left = Val::Px(p.x - label.width * s / 2.0);
-                node.top = Val::Px(p.y - 50.0 * s);
-                vis.set_if_neq(Visibility::Inherited);
-            }
-            _ => {
-                vis.set_if_neq(Visibility::Hidden);
-            }
-        }
-    }
-    let shown = (|| {
-        let entity = marks.reticle?;
-        let (g, r) = if let Ok((g, _, ship, ..)) = ships.get(entity) {
-            (g, lib.classes[ship.class].radius)
-        } else {
-            let (g, a) = animals.get(entity).ok()?;
-            (g, a.radius)
-        };
-        let p = project(g, 0.0)?;
-        // Chevrons stand on the diagonals just outside the target's projected radius.
-        let edge = crate::view::project(camera, ctf, g.translation() + ctf.right() * r).map_or(0.0, |q| (q - p).length());
-        Some((p, edge))
-    })();
-    for (Reticle(i), mut node, mut vis) in &mut reticle {
-        vis.set_if_neq(Visibility::Hidden);
-        let Some((p, edge)) = shown else { continue };
-        let size = (edge * 0.3).clamp(16.0 * s, 40.0 * s);
-        let corner = [Vec2::new(-1.0, 1.0), Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0)][*i];
-        let c = p + corner * (edge.max(20.0 * s) * 0.8 + size * 0.2);
-        node.left = Val::Px(c.x - size / 2.0);
-        node.top = Val::Px(c.y - size / 2.0);
-        // Size comes from layout_and_fill (Sprite); set it here after that system ran.
-        node.width = Val::Px(size);
-        node.height = Val::Px(size);
-        vis.set_if_neq(Visibility::Inherited);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::assets_dir;
+    use crate::panels::banner_height;
     #[test]
     #[ignore = "needs imported assets"]
     fn banners_clear_the_sails_of_large_and_small_ships() {
@@ -407,7 +210,8 @@ mod tests {
 
 #[cfg(test)]
 mod banner_tests {
-    use super::*;
+    use crate::panels::{banner_alpha, banner_tint};
+    use bevy::prelude::*;
 
     #[test]
     fn a_banner_fades_in_within_150_units_of_the_camera_and_out_beyond_in_one_second() {

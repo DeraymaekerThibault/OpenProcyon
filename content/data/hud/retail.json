@@ -204,6 +204,23 @@
       }
     ]
   },
+  "world": {
+    "labels": [
+      {"_comment": "The ship-name banner: the ribbon slice strip (ShipNameBackdrop_{Left,Center,Right}_WhiteBanner) tinted with the banner colour (the rules' banner type, else the owner's map colour, else red ours, blue theirs), as wide as its caps and the name plus 8 px, at least as wide as its three pieces, its top 50 px above the point over the sails (Offset_ShipName_Background), fading over a second within 150 units of the camera. The name in the Immi14 stand-in (Sans at 14 x 0.95) x 1.05, white. PROVISIONAL (as the classic banner had them): the 1.05 font scale and the name's height on the ribbon (the classic +3 px under a 22 px strip: the name centred 5 px above the ribbon's middle here); 'Immi14' drew letters it lacks as capitals, the stand-in draws the name as given.",
+       "type": "row", "id": "label", "units": "ref", "anchor": "top", "at": [0, -50], "slice": "ribbon", "tint": "{item.colour}",
+       "min": ["@ShipNameBackdrop_Left_WhiteBanner.w + @ShipNameBackdrop_Center_WhiteBanner.w + @ShipNameBackdrop_Right_WhiteBanner.w", "@ShipNameBackdrop_Left_WhiteBanner.h"],
+       "padding": [0, "0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 0.5 * @ShipNameBackdrop_Right_WhiteBanner.w + 4", 5,
+                   "0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 0.5 * @ShipNameBackdrop_Right_WhiteBanner.w + 4"],
+       "children": [
+         {"type": "text", "id": "label.name", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 13.965, "colour": "#ffffff"}
+       ]}
+    ],
+    "target": {
+      "_comment": "The four target chevrons: ShipTargeted_Icon_Enemy (its own picture the bottom-left one) turned a quarter each, on the diagonals round the target: each clamp(0.3 r, 16, 40) px square, its centre 0.8 max(r, 20) + 0.2 side out along both axes, r the target's radius on screen. PROVISIONAL: the source of 0.3, 0.8 and 0.2 is not confirmed.",
+      "units": "ref", "min": 0, "widgets": [],
+      "corners": {"sprite": "ShipTargeted_Icon_Enemy", "size": [0.3, 16, 40], "from": [0.8, 20, 0.2]}
+    }
+  },
   "pointer": {
     "_comment": "The context cursors: the Cursor_* sprite the shared code picks (options_menu::context_cursor), its top-left at Offset_<sprite> from the mouse (so `hot` is minus that offset), in the player's art set. The system pointer is the plain one (no `default`).",
     "cursors": {

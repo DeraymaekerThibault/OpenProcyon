@@ -281,7 +281,7 @@ pub(super) struct Fading {
     written: Paints,
 }
 
-type PaintQuery<'a> = (
+pub(super) type PaintQuery<'a> = (
     Option<&'a mut BackgroundColor>,
     Option<&'a mut BorderColor>,
     Option<&'a mut ImageNode>,
@@ -307,11 +307,19 @@ pub(super) fn reveal(
         return;
     }
     let t = map.opening(time.elapsed_secs());
-    let mut stack = vec![(root, 1.0_f32)];
+    let own = |e: Entity| reveals.get(e).map_or(1.0, |r| crate::starmap::reveal(t, r.from, r.to));
+    fade_tree(&mut commands, root, 1.0, &own, &children, &mut paints);
+    if t >= 1.0 {
+        *finished = Some(root);
+    }
+}
+
+/// Fades the tree under `root` to `alpha` of the paints the view gave it, each node also at its own share `own(node)` and its
+/// parents'. A node at full alpha gets its paints back (and loses its `Fading`).
+pub(super) fn fade_tree(commands: &mut Commands, root: Entity, alpha: f32, own: &dyn Fn(Entity) -> f32, children: &Query<&Children>, paints: &mut Query<PaintQuery>) {
+    let mut stack = vec![(root, alpha)];
     while let Some((e, mut k)) = stack.pop() {
-        if let Ok(r) = reveals.get(e) {
-            k *= crate::starmap::reveal(t, r.from, r.to);
-        }
+        k *= own(e);
         if let Ok((bg, border, img, text, shadow, bgg, bdg, fading)) = paints.get_mut(e) {
             let now = Paints {
                 background: bg.as_deref().copied(),
@@ -361,9 +369,6 @@ pub(super) fn reveal(
             }
         }
         stack.extend(children.get(e).into_iter().flat_map(|c| c.iter()).map(|c| (c, k)));
-    }
-    if t >= 1.0 {
-        *finished = Some(root);
     }
 }
 

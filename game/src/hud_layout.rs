@@ -136,10 +136,33 @@ pub struct Target {
     /// Times the target's width on screen.
     pub scale: f32,
     pub widgets: Vec<Widget>,
+    /// `layout` (default) or `ref`: the units of `min` and of `corners`' numbers.
+    pub units: Option<String>,
+    /// Four copies of a retail sprite round the target, its own picture the bottom-left one and the others turned a quarter each.
+    pub corners: Option<Corners>,
 }
 impl Default for Target {
     fn default() -> Self {
-        Self { min: 48.0, scale: 1.0, widgets: vec![] }
+        Self { min: 48.0, scale: 1.0, widgets: vec![], units: None, corners: None }
+    }
+}
+
+/// `world.target.corners`, with `r` the target's radius on screen (units): each corner is a square `clamp(size[0] * r, size[1],
+/// size[2])` units wide, its centre `from[0] * max(r, from[1]) + from[2] * side` units from the target's centre along both axes.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Corners {
+    pub sprite: String,
+    pub size: [f32; 3],
+    pub from: [f32; 3],
+}
+impl Corners {
+    /// A corner's side and its centre's distance from the target's centre along each axis, for a target `r` units wide from its
+    /// centre.
+    pub fn place(&self, r: f32) -> (f32, f32) {
+        let [k, lo, hi] = self.size;
+        let side = (k * r).clamp(lo, hi.max(lo));
+        (side, self.from[0] * r.max(self.from[1]) + self.from[2] * side)
     }
 }
 
@@ -429,7 +452,9 @@ pub struct Widget {
     /// the step from one item to the next; `"pairs"`: the width the two columns share, and the row pitch.
     pub grid: Option<Pair>,
     pub gap: f32,
-    pub padding: f32,
+    pub padding: Padding,
+    /// The least size of a widget that fits its contents (a `row`, `column` or `panel` without `size`).
+    pub min: Option<Pair>,
     // chart (star map)
     /// The mission's backdrop picture under the chart (default true).
     pub backdrop: Option<bool>,
@@ -478,6 +503,20 @@ pub struct Widget {
     /// A vertically centred widget on a screen (anchor `left`, `centre` or `right`) never stands lower than this far above the
     /// screen's bottom (the ship bar above its toggle).
     pub floor: Option<Len>,
+}
+
+/// A row's or column's room inside its edges: one number for all four, or `[top, right, bottom, left]` lengths (numbers or retail
+/// terms: `"0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 4"`).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum Padding {
+    All(f32),
+    Sides([Len; 4]),
+}
+impl Default for Padding {
+    fn default() -> Self {
+        Padding::All(0.0)
+    }
 }
 
 /// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
@@ -787,6 +826,7 @@ const WIDGET_KEYS: &[&str] = &[
     "snap",
     "slice",
     "floor",
+    "min",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
 /// A radar's icon kinds.
@@ -1550,7 +1590,22 @@ pub fn check(doc: &Json) -> Report {
     if layout.world.target.is_some() {
         let at = world.clone().key("target");
         let t = &doc["world"]["target"];
-        r.keys(&at, t, &["min", "scale", "widgets"]);
+        r.keys(&at, t, &["min", "scale", "widgets", "units", "corners"]);
+        if let Some(u) = t["units"].as_str().filter(|u| units_h(Some(u)).is_none()) {
+            r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
+        }
+        if let Some(c) = layout.world.target.as_ref().and_then(|t| t.corners.as_ref()) {
+            let at = at.clone().key("corners");
+            r.keys(&at, &t["corners"], &["sprite", "size", "from"]);
+            if c.sprite.is_empty() {
+                r.error(&at.clone().key("sprite"), "corners draw a retail `sprite`: give its name");
+            } else {
+                r.art.push((at.clone().key("sprite"), ArtName::Sprite(c.sprite.clone())));
+            }
+            if c.size.iter().chain(&c.from).any(|v| *v < 0.0) || c.size[1] > c.size[2] {
+                r.error(&at, "size is [times the target's radius, least, most] and from [times its radius, least radius, times the side], none below 0");
+            }
+        }
         for (i, w) in t["widgets"].as_array().into_iter().flatten().enumerate() {
             widget(&mut r, &layout, &at.clone().key("widgets").index(i), w, Scope::Ship, Place::Hud);
         }
@@ -1851,7 +1906,12 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         r.error(&key("units"), format!("units '{u}' (ref or layout)"));
     }
     let floor = w.floor.as_ref().map(Len::as_pair);
-    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref())] {
+    let padding: Vec<Pair> = match &w.padding {
+        Padding::Sides(ls) => ls.iter().map(Len::as_pair).collect(),
+        Padding::All(_) => vec![],
+    };
+    let pads = padding.iter().map(|p| ("padding", Some(p)));
+    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref()), ("min", w.min.as_ref())].into_iter().chain(pads) {
         match p.map(Pair::names) {
             // A name with bindings is looked up when the widget is built (a name the art set lacks reads 0).
             Some(Ok(names)) => r.art.extend(
@@ -1940,17 +2000,23 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         r.error(&key("crop"), "crop cuts a still sprite to its widget's box: only an image or a button with a `sprite` and no frames");
     }
     if let Some(g) = &w.slice {
-        if w.kind != "image" || w.sprite.is_some() || w.src.is_some() {
-            r.error(&key("slice"), "a slice is an `image`'s picture: not with `sprite` or `src`");
+        if !matches!(w.kind.as_str(), "image" | "panel" | "row" | "column") || w.sprite.is_some() || w.src.is_some() {
+            r.error(&key("slice"), "a slice is an `image`'s picture or a panel's, row's or column's backdrop: not with `sprite` or `src`");
         }
-        if w.size.is_none() {
-            r.error(&key("slice"), "a slice is stretched over the widget's `size`: give it one");
+        if w.kind == "image" && w.size.is_none() {
+            r.error(&key("slice"), "a slice image is stretched over the widget's `size`: give it one");
         }
         if g.is_empty() || !g.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
             r.error(&key("slice"), format!("'{g}' is not a group of data/hud/slices.json (a lower-case name: tooltip, ribbon)"));
         } else {
             r.art.push((key("slice"), ArtName::Slice(g.clone())));
         }
+    }
+    if w.min.is_some() && (w.size.is_some() || !matches!(w.kind.as_str(), "panel" | "row" | "column")) {
+        r.error(&key("min"), "min is the least size of a panel, row or column that fits its contents (no `size`)");
+    }
+    if matches!(w.padding, Padding::Sides(_)) && !matches!(w.kind.as_str(), "row" | "column") {
+        r.error(&key("padding"), "only a row or column reads padding");
     }
     if w.crop == Some(true) && w.size.is_none() {
         r.error(&key("crop"), "crop cuts the sprite to the widget's `size`: give it one");
@@ -3019,15 +3085,48 @@ mod tests {
         assert_eq!(
             messages(doc.clone()),
             [
-                "screens.battle[1].slice: a slice is an `image`'s picture: not with `sprite` or `src`",
-                "screens.battle[2].slice: a slice is an `image`'s picture: not with `sprite` or `src`",
-                "screens.battle[3].slice: a slice is stretched over the widget's `size`: give it one",
+                "screens.battle[1].slice: a slice is an `image`'s picture or a panel's, row's or column's backdrop: not with `sprite` or `src`",
+                "screens.battle[2].slice: a slice is an `image`'s picture or a panel's, row's or column's backdrop: not with `sprite` or `src`",
+                "screens.battle[3].slice: a slice image is stretched over the widget's `size`: give it one",
                 "screens.battle[4].slice: 'Tool Tip' is not a group of data/hud/slices.json (a lower-case name: tooltip, ribbon)",
             ]
         );
         // --check-mod looks each group's strip up per art set.
         let art: Vec<ArtName> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted() == "screens.battle[0].slice").map(|(_, n)| n).collect();
         assert_eq!(art, [ArtName::Slice("tooltip".into())]);
+    }
+
+    #[test]
+    fn min_padding_and_target_corners_are_checked() {
+        let doc = serde_json::json!({
+            "screens": {"battle": [
+                {"type": "row", "slice": "ribbon", "min": ["@L.w + @C.w", "@L.h"], "padding": [0, "0.5 * @L.w + 4", 5, 4]},
+                {"type": "row", "size": [1, 1], "min": [1, 1]},
+                {"type": "image", "src": "x.png", "size": [1, 1], "min": [1, 1], "padding": [1, 1, 1, 1]},
+                {"type": "row", "padding": [0, "@L.x.y", 0, 0]}]},
+            "world": {"target": {"units": "ref", "widgets": [], "corners": {"sprite": "", "size": [0.3, 40, 16], "from": [0.8, 20, 0.2]}}}});
+        assert_eq!(
+            messages(doc.clone()),
+            [
+                "screens.battle[1].min: min is the least size of a panel, row or column that fits its contents (no `size`)",
+                "screens.battle[2].min: min is the least size of a panel, row or column that fits its contents (no `size`)",
+                "screens.battle[2].padding: only a row or column reads padding",
+                "screens.battle[3].padding: '@L.x.y': '@L.x' is not a hud.hdt name",
+                "world.target.corners.sprite: corners draw a retail `sprite`: give its name",
+                "world.target.corners: size is [times the target's radius, least, most] and from [times its radius, least radius, times the side], none below 0",
+            ]
+        );
+        let names: Vec<String> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted().starts_with("screens.battle[0]")).map(|(k, n)| format!("{}: {n:?}", k.dotted())).collect();
+        assert_eq!(
+            names,
+            [
+                "screens.battle[0].min: Sprite(\"L\")",
+                "screens.battle[0].min: Sprite(\"C\")",
+                "screens.battle[0].min: Sprite(\"L\")",
+                "screens.battle[0].padding: Sprite(\"L\")",
+                "screens.battle[0].slice: Slice(\"ribbon\")",
+            ]
+        );
     }
 
     #[test]
