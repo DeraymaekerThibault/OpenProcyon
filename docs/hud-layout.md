@@ -7,9 +7,9 @@ a layout only says what is drawn where, and which value or action a widget stand
 effect are the same as in the classic HUD, so a layout cannot give the player information or powers the classic HUD does not have.
 
 The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
-draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel, the talking head and the compass
-corner). Until it is done, the retail file's `"classic": true` has the classic view draw the battle-screen parts the file does not
-have yet (main bar, ship bar, commands window) and every part below that the file leaves out.
+draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel, the talking head, the compass
+corner and the main bar). Until it is done, the retail file's `"classic": true` has the classic view draw the battle-screen parts
+the file does not have yet (ship bar, commands window) and every part below that the file leaves out.
 
 A mod's `layout.json` that extends `"layout"` changes the retail layout (see "Changing another layout"). One without `extends`
 replaces it part by part: each part the file has replaces the retail one, and each part it leaves out is drawn from the retail
@@ -31,7 +31,7 @@ file (and, for now, by the classic view as said above):
 Speech banners, mission texts and the boarding bar stay classic (see "Stages").
 
 Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art"), `extends` ("Changing
-another layout") and the first retail parts, the weapon panel, the talking head and the compass corner. Format version 1; every key
+another layout") and the first retail parts, the weapon panel, the talking head, the compass corner and the main bar. Format version 1; every key
 below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
@@ -144,7 +144,9 @@ radii, edges, shadows) **reference px**: the retail art's 640x480 pixels, 1/960 
 drawn 1:1 (1 reference px = 1.125 layout units). As in every unit, a box's place and size are rounded to whole pixels the way the
 classic HUD places its sprites, so a sprite lands on the pixels the classic HUD draws it on. Each widget's place is rounded in its
 parent, so a part lands on the classic pixels when it is nested as the classic HUD nests it: the weapon toggle's button is the
-compass's child at the arm's place plus its own offset, not the arm's child. A child may switch back with `"units": "layout"`.
+compass's child at the arm's place plus its own offset, not the arm's child. A child may switch back with `"units": "layout"`. A
+box centred by its anchor (`bottom`, `left`, ...) centres its whole-pixel length and rounds the half pixel down, as the classic HUD
+centred the main bar (in layout units it rounds its offset).
 
 **Sprites.** `sprite` on an `image` or a `button` draws a retail HUD sprite by name (`hud/sprites/<name>/<set>/...` of the import),
 in the player's art set: one widget looks Navy, Pirate or Procyon with the player's ship.
@@ -166,6 +168,8 @@ in the player's art set: one widget looks Navy, Pirate or Procyon with the playe
 | `idle` | `false`: nothing is drawn while the button is idle, only its hover, pressed and `on_sprite` art (for a button whose idle art is part of a bigger picture, such as the composed main bar) |
 | `clip` | `true`: what is past the widget's box is not drawn (any widget) |
 | `skin` | the art set its sprite and its own `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or `Navy`, `Pirate`, `Procyon` |
+| `crop` | `true`: the sprite's untrimmed box is cut to the widget's `size` from its top-left instead of stretched over it (the main bar's buttons, whose art reaches past their part's box); a still sprite only |
+| `snap` | `edges`: both edges of the box on whole pixels, so boxes that tile one picture share their edges (the main bar's parts); needs a `size` and the top-left anchor. `box` (default): its place and its size rounded on their own |
 | `frames` | an animation (images only): the sprite's `{frame}` is filled with each frame in turn, a count `n` (`0` to `n - 1`) or a list of texts. The widget's box is the first frame's, and each frame fills it as drawn, in whole px |
 | `fps` | the frames a second of an animation, looping on game time (it stops while the game is paused, as the classic HUD's animations did; not confirmed against the original) |
 | `by` | a value (0..1) that picks the frame instead: `round(v * (n - 1))`, the first at 0 and the last only at 1 |
@@ -190,6 +194,8 @@ sprite's `tint` colours it.
 | `"@NAME.size"` | the untrimmed size of the sprite `NAME` |
 | `"@A + @B - @C.size"` | a sum of those |
 | `[x, y]` with `x`, `y` numbers or `"@NAME.x"`, `"@NAME.y"` (an offset's), `"@NAME.w"`, `"@NAME.h"` (a sprite's size), summed with `+`, `-` and numbers | one length each: `[0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"]` |
+| `"@bar.size"`, `"@bar.w"`, `"@bar.h"` | the art set's composed main bar (`hud/bar/<set>.png`, made at import; its boxes are in the `.json` beside it) |
+| `"@bar.NAME"`, `"@bar.NAME.size"`; `"@bar.NAME.x"`, `.y`, `.w`, `.h` | the box of the bar's part `NAME` (its sprite's name): its top-left `(x, 0)` and its size |
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
 name: in no art set is an error, missing from some a warning. A name may hold text bindings, filled when the widget is built:
@@ -391,5 +397,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head and the compass corner done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner and the main bar done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
    is its default file.

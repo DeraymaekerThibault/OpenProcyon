@@ -457,6 +457,11 @@ pub struct Widget {
     pub by: Option<String>,
     /// A radar's full range (the shared `Contacts`' length 1) as a share of its box's width, from its centre.
     pub range: Option<f32>,
+    /// `true`: the sprite's untrimmed box is cut to the widget's box (from its top-left) instead of stretched over it.
+    pub crop: Option<bool>,
+    /// `edges`: both edges of the box on whole pixels (tiles that share their edges, as the classic HUD's part boxes); `box`
+    /// (default): its place and its size rounded on their own.
+    pub snap: Option<String>,
 }
 
 /// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
@@ -488,6 +493,10 @@ pub enum Retail<'a> {
     Offset(&'a str),
     /// A sprite's untrimmed size.
     Size(&'a str),
+    /// A part's box on the composed main bar (`hud/bar/<set>.json`): its top-left, `(x, 0)`.
+    BarPart(&'a str),
+    /// A part's box size on the composed main bar, `(width, height)`; the whole bar's for `""`.
+    BarSize(&'a str),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -544,6 +553,25 @@ fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
     };
     if t.is_empty() {
         return Err("a term is missing".into());
+    }
+    // The composed main bar's boxes (`hud/bar/<set>.json`): `@bar.size`, `@bar.w`, `@bar.h` (the whole bar), `@bar.NAME` (a part's
+    // top-left), `@bar.NAME.size`, and `.x`, `.y`, `.w`, `.h` of a part.
+    if let Some(rest) = t.strip_prefix("@bar.") {
+        let bad = || format!("'{t}': on the main bar, @bar.size, .w or .h (the whole bar), or @bar.NAME, .size, .x, .y, .w or .h (a part's box)");
+        let (n, a) = match rest {
+            "size" | "w" | "h" => ("", rest),
+            _ => rest.rsplit_once('.').filter(|(_, a)| matches!(*a, "size" | "x" | "y" | "w" | "h")).unwrap_or((rest, "")),
+        };
+        if !n.is_empty() {
+            named(n)?;
+        }
+        return match (pair, a) {
+            (true, "") if !n.is_empty() => Ok(Term::Pair(Retail::BarPart(n))),
+            (true, "size") => Ok(Term::Pair(Retail::BarSize(n))),
+            (false, "x" | "y") if !n.is_empty() => Ok(Term::Axis(Retail::BarPart(n), usize::from(a == "y"))),
+            (false, "w" | "h") => Ok(Term::Axis(Retail::BarSize(n), usize::from(a == "h"))),
+            _ => Err(bad()),
+        };
     }
     if pair {
         let Some(n) = t.strip_prefix('@') else { return Err(format!("'{t}': a pair is an offset (@Name) or a sprite's size (@Name.size)")) };
@@ -706,6 +734,8 @@ const WIDGET_KEYS: &[&str] = &[
     "fps",
     "by",
     "range",
+    "crop",
+    "snap",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
 /// A radar's icon kinds.
@@ -1291,12 +1321,15 @@ pub struct Report {
 pub enum ArtName {
     Sprite(String),
     Offset(String),
+    /// A part of the composed main bar (`hud/bar/<set>.json`); `""`: the bar itself.
+    BarPart(String),
 }
 impl From<Retail<'_>> for ArtName {
     fn from(r: Retail) -> Self {
         match r {
             Retail::Offset(n) => ArtName::Offset(n.to_string()),
             Retail::Size(n) => ArtName::Sprite(n.to_string()),
+            Retail::BarPart(n) | Retail::BarSize(n) => ArtName::BarPart(n.to_string()),
         }
     }
 }
@@ -1685,7 +1718,12 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref())] {
         match p.map(Pair::names) {
             // A name with bindings is looked up when the widget is built (a name the art set lacks reads 0).
-            Some(Ok(names)) => r.art.extend(names.into_iter().filter(|n| !matches!(n, Retail::Offset(n) | Retail::Size(n) if n.contains('{'))).map(|n| (key(k), n.into()))),
+            Some(Ok(names)) => r.art.extend(
+                names
+                    .into_iter()
+                    .filter(|n| !matches!(n, Retail::Offset(n) | Retail::Size(n) | Retail::BarPart(n) | Retail::BarSize(n) if n.contains('{') || n.is_empty()))
+                    .map(|n| (key(k), n.into())),
+            ),
             Some(Err(e)) => r.error(&key(k), e),
             None => {}
         }
@@ -1761,6 +1799,18 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         if w.active.is_none() {
             r.error(&key("on_sprite"), "on_sprite shows while `active` holds: give the widget `active`");
         }
+    }
+    if w.crop == Some(true) && (w.sprite.is_none() || !matches!(w.kind.as_str(), "image" | "button") || w.frames.is_some()) {
+        r.error(&key("crop"), "crop cuts a still sprite to its widget's box: only an image or a button with a `sprite` and no frames");
+    }
+    if w.crop == Some(true) && w.size.is_none() {
+        r.error(&key("crop"), "crop cuts the sprite to the widget's `size`: give it one");
+    }
+    match w.snap.as_deref() {
+        None | Some("box") => {}
+        Some("edges") if w.size.is_some() && w.anchor.as_deref().is_none_or(|a| a == "top-left") => {}
+        Some("edges") => r.error(&key("snap"), "snap \"edges\" needs a `size` and the top-left anchor"),
+        Some(o) => r.error(&key("snap"), format!("snap '{o}' (box or edges)")),
     }
     for (k, set) in [("states", w.states.is_some()), ("idle", w.idle.is_some())] {
         if set && w.sprite.is_none() {
@@ -2579,6 +2629,61 @@ mod tests {
     }
 
     #[test]
+    fn bar_terms_read_the_composed_main_bar() {
+        let look = |r: Retail| match r {
+            Retail::BarPart("MainBar_PanicButton") => Some(Vec2::new(190.0, 0.0)),
+            Retail::BarSize("MainBar_PanicButton") => Some(Vec2::new(43.0, 76.0)),
+            Retail::BarSize("") => Some(Vec2::new(549.0, 76.0)),
+            Retail::Offset("Icon") => Some(Vec2::new(6.0, 5.0)),
+            _ => None,
+        };
+        let pair = |v: Json| serde_json::from_value::<Pair>(v).unwrap();
+        assert_eq!(pair(serde_json::json!("@bar.size")).resolve(1.0, &look), [549.0, 76.0], "the whole bar");
+        assert_eq!(pair(serde_json::json!("@bar.MainBar_PanicButton")).resolve(1.0, &look), [190.0, 0.0], "a part's top-left");
+        assert_eq!(pair(serde_json::json!("@bar.MainBar_PanicButton.size")).resolve(1.0, &look), [43.0, 76.0]);
+        assert_eq!(pair(serde_json::json!("@bar.MainBar_PanicButton + @Icon")).resolve(1.0, &look), [196.0, 5.0], "with hud.hdt offsets");
+        assert_eq!(pair(serde_json::json!(["@bar.MainBar_PanicButton.x + @bar.MainBar_PanicButton.w", "@bar.h"])).resolve(1.0, &look), [233.0, 76.0]);
+        assert_eq!(pair(serde_json::json!("@bar.MainBar_PanicButton + @bar.size")).names().unwrap(), [Retail::BarPart("MainBar_PanicButton"), Retail::BarSize("")]);
+        for (bad, why) in [
+            (serde_json::json!("@bar.w"), "on the main bar"),
+            (serde_json::json!(["@bar.size", 0]), "on the main bar"),
+            (serde_json::json!(["@bar.MainBar_PanicButton", 0]), "on the main bar"),
+            (serde_json::json!("@bar.Main Bar"), "is not a hud.hdt name"),
+        ] {
+            let e = pair(bad.clone()).names().unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        // The file check lists the parts (not the bar itself) for --check-mod to look up.
+        let doc = serde_json::json!({"screens": {"battle": [{"type": "panel", "units": "ref", "size": "@bar.size", "children": [
+            {"type": "button", "action": "pause", "sprite": "P", "at": "@bar.P", "size": "@bar.P.size", "crop": true, "snap": "edges", "idle": false}]}]}});
+        assert_eq!(messages(doc.clone()), Vec::<String>::new());
+        let art: Vec<ArtName> = check(&doc).art.into_iter().filter(|(k, _)| !k.dotted().ends_with("sprite")).map(|(_, n)| n).collect();
+        assert_eq!(art, [ArtName::BarPart("P".into()), ArtName::BarPart("P".into())]);
+    }
+
+    #[test]
+    fn crop_and_snap_are_checked() {
+        let doc = serde_json::json!({"screens": {"battle": [
+            {"type": "panel", "crop": true, "size": [1, 1]},
+            {"type": "image", "sprite": "S{frame}", "frames": 2, "fps": 1, "crop": true, "size": [1, 1]},
+            {"type": "image", "sprite": "S", "crop": true},
+            {"type": "panel", "snap": "edges"},
+            {"type": "panel", "snap": "edges", "size": [1, 1], "anchor": "bottom"},
+            {"type": "panel", "snap": "pixels", "size": [1, 1]}]}});
+        assert_eq!(
+            messages(doc),
+            [
+                "screens.battle[0].crop: crop cuts a still sprite to its widget's box: only an image or a button with a `sprite` and no frames",
+                "screens.battle[1].crop: crop cuts a still sprite to its widget's box: only an image or a button with a `sprite` and no frames",
+                "screens.battle[2].crop: crop cuts the sprite to the widget's `size`: give it one",
+                "screens.battle[3].snap: snap \"edges\" needs a `size` and the top-left anchor",
+                "screens.battle[4].snap: snap \"edges\" needs a `size` and the top-left anchor",
+                "screens.battle[5].snap: snap 'pixels' (box or edges)",
+            ]
+        );
+    }
+
+    #[test]
     fn radar_and_dial_keys_are_checked() {
         let doc = serde_json::json!({"screens": {"battle": [
             {"type": "radar", "size": [10, 10], "range": 0.47, "icons": {"enemy": {"sprite": "E"}, "friend": {"sprite": "F"}}},
@@ -2654,7 +2759,7 @@ mod tests {
         let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
         // Each top-level part is named for itself, and everything in it starts with its name.
         let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
-        assert_eq!(parts, ["weapons", "head", "compass"]);
+        assert_eq!(parts, ["weapons", "head", "compass", "bar"]);
         assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
     }
 }

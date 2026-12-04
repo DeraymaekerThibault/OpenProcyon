@@ -1,21 +1,18 @@
-//! Classic (retail) in-game HUD: the main bar, the ship bar and the commands window, as trees of Bevy UI nodes (the compass corner,
+//! Classic (retail) in-game HUD: the ship bar and the commands window, as trees of Bevy UI nodes (the main bar, the compass corner,
 //! the weapon panel and the talking head are drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`; stage 3
-//! moves the rest there). Behaviour (clicks, gauge values, contacts, status icon, talking-head state) is in the shared `panels.rs`.
+//! moves the rest there). Behaviour (clicks, gauge values, contacts, talking-head state) is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
 //! 640x480 reference pixels of that data, multiplied by `window height / REF_H` when the tree is built; the tree is rebuilt when the ship,
-//! faction or window size changes. Every node edge is rounded to whole physical pixels (`panels::snap`). The main bar is one image per
-//! faction composed at import (`tools/compose_bar.py`: `hud/bar/<skin>.png` and the part boxes in `.json`); only what moves is drawn on
-//! it: the buttons' hover and pressed art and the gauge fills. Parts share their top edge (the data's gauge offsets are "from MainBar
-//! TopLeft"), and the bar is docked with its shortest part's bottom on the screen edge.
+//! faction or window size changes. Every node edge is rounded to whole physical pixels (`panels::snap`). The commands window and the
+//! speed plate stand on the main bar's box, read from the composed bar's `hud/bar/<skin>.json` (`BarLayouts`).
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
-use crate::combat::{self, GunStates, Health};
-use crate::panels::{DockingStatus, Gauge, HudRoot, HudSet, PanicButton, PauseButton, ShipIconButton, Solid, gauge_value, hud_scale, px};
+use crate::panels::{HudRoot, HudSet, Solid, hud_scale, px};
 use crate::pointer::Pointer;
 use crate::sprites::{HudData, IDLE, Sprite, offset, size_of, sprite, sprite_state};
-use crate::{Library, PlayerShip, Ship};
+use crate::{PlayerShip, Ship};
 
 /// The composed main bar of an art set (`hud/bar/<skin>.json` next to its `.png`): the image holds every part's idle art, the parts
 /// are the boxes the dynamic pieces sit on. Reference pixels.
@@ -91,26 +88,6 @@ impl BarLayout {
     }
 }
 
-/// A main-bar button: its box is drawn by the composed bar, so it shows art only while hovered or pressed (or, for PAUSE, while paused).
-#[derive(Component)]
-struct BarButton {
-    /// Idle / hover / pressed art.
-    states: States,
-    /// The same for the paused game, on the PAUSE button.
-    paused: Option<States>,
-    /// The same for the advanced (waypoint-plotting) movement type, on the movement-type button: shown, always, while it is chosen.
-    advanced: Option<States>,
-    /// The part's box in reference pixels (art past its right edge is not part of the layout).
-    region: Rect,
-}
-/// A gauge fill that grows from the bottom: `top` is the y (reference px, inside the parent) of its sprite's box when full.
-#[derive(Component)]
-struct Fill {
-    gauge: Gauge,
-    art: Sprite,
-    top: f32,
-}
-
 /// Idle / hover / pressed art of a button, swapped by its own `Interaction` (`s`: the scale it was built at).
 #[derive(Component, Clone)]
 pub(super) struct States {
@@ -122,7 +99,7 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle && !l.classic)),
-            (overlay, button_states, update_gauges, bar_button_art, fleet_art).after(HudSet),
+            (overlay, button_states, fleet_art).after(HudSet),
             // The shared `panels::chat_scroll` moves the list this builds.
             chat_panel.after(HudSet).before(crate::panels::chat_follow).run_if(crate::panels::classic_draws(|l| l.chat)),
             name_plate.after(HudSet).run_if(crate::panels::classic_draws(|l| l.plate)),
@@ -215,7 +192,6 @@ fn build(
     mut commands: Commands,
     assets: Res<AssetServer>,
     hud: Res<HudData>,
-    lib: Res<Library>,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     fonts: Option<Res<crate::sprites::Fonts>>,
     player: Single<&Ship, With<PlayerShip>>,
@@ -234,9 +210,7 @@ fn build(
     for e in &old {
         commands.entity(e).despawn();
     }
-    let class = &lib.classes[player.class];
     let c = Ctx { assets: &assets, hud: &hud, s };
-    let solid = || (Interaction::None, FocusPolicy::Block, Solid);
 
     let root = commands
         .spawn((
@@ -248,35 +222,13 @@ fn build(
         ))
         .id();
 
-    // ---- main bar: the composed image bottom-docked and centred, the dynamic parts on their boxes ---------------------------
-    // PROVISIONAL: which bottom rows retail shows is not measured per faction; the composed bar ends on its shortest part.
+    // The main bar is drawn by the retail layout (`bar`); the commands window and the speed plate stand on its box.
     let layout = bars.get(hud.skin);
     let (bar_w, floor) = (layout.size.x, layout.size.y);
     commands_window(&mut commands, &c, root, window.width() / s, bar_w, floor);
     if speed.is_some() {
         speed_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0);
     }
-    {
-        // Centred on a whole pixel: half a pixel of slack would blur the whole image.
-        let width = crate::panels::snap(bar_w, s);
-        let node = Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(((window.width() - width) / 2.0).floor()),
-            bottom: Val::Px(0.0),
-            width: Val::Px(width),
-            height: px(floor, s),
-            ..default()
-        };
-        let bar = commands.spawn((node, ChildOf(root))).id();
-        let mut art = ImageNode::new(assets.load(format!("{}.png", BarLayout::path(hud.skin))));
-        art.image_mode = NodeImageMode::Stretch;
-        let fill = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-        commands.spawn((art, fill, ChildOf(bar), solid(), Name::new("MainBar")));
-        for part in &layout.parts {
-            spawn_part(&mut commands, &c, class, bar, part, floor);
-        }
-    }
-
     commands.insert_resource(ship_bar_anchor(&hud));
 }
 
@@ -289,85 +241,7 @@ fn ship_bar_anchor(hud: &HudData) -> ShipBarAnchor {
     ShipBarAnchor(size("TalkingHead_Solid_Background").y - arm_y - button.y + offset(hud, "SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON").y)
 }
 
-/// One bar part plus whatever sits on it: the ship icon and docking icon on the ship frame, a fill on each status gauge.
-/// The box of one bar part: clicks, hover and pressed art; what is drawn on the part (gauge fills, portrait) is measured from its untrimmed top-left.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn spawn_part(commands: &mut Commands, c: &Ctx, class: &combat::Class, parent: Entity, part: &BarPart, floor: f32) {
-    let name = part.sprite.as_str();
-    let Some(art) = c.sprite(name) else { return };
-    let size = Vec2::new(part.size.x, part.size.y.min(floor));
-    let node = c.abs(part.x, 0.0, size);
-    // Retail art without hover or pressed variants (the gauge troughs) is only a box.
-    let states = c.states(name).filter(|st| st.art[1].image != st.art[0].image || st.art[2].image != st.art[0].image);
-    let paused = (name == "MAINBAR_IS_NOT_PAUSED_BUTTON").then(|| c.states("MAINBAR_IS_PAUSED_BUTTON")).flatten();
-    let advanced = (name == "MainBar_BeginnerMovementTypeButton").then(|| c.states("MainBar_AdvancedMovementTypeButton")).flatten();
-    let mut img = art.image_node();
-    img.color = Color::NONE;
-    let part_entity = commands.spawn((node, ChildOf(parent), Solid, Interaction::None, FocusPolicy::Block)).id();
-    if let Some(states) = states {
-        commands.entity(part_entity).insert((img, BarButton { states, paused, advanced, region: Rect::from_corners(Vec2::ZERO, size) }));
-    }
-    if name == "MAINBAR_IS_NOT_PAUSED_BUTTON" {
-        commands.entity(part_entity).insert(PauseButton);
-    }
-    if name == "MainBar_PanicButton" {
-        commands.entity(part_entity).insert(PanicButton);
-    }
-    if name == "MainBar_ShipIcon" {
-        commands.entity(part_entity).insert(ShipIconButton);
-    }
-    let fill = |commands: &mut Commands, sprite: &str, offset_name: &str, gauge: Gauge| {
-        let Some(art) = c.sprite(sprite) else { return };
-        let o = offset(c.hud, offset_name);
-        // Gauge offsets count from the part's untrimmed top-left, so the fill hangs on the part itself (a child node would start at the sprite's trimmed art).
-        commands.spawn((Fill { gauge, art: art.clone(), top: o.y }, c.put(&art, o.x, o.y), ChildOf(part_entity)));
-    };
-    if name == "MainBar_FleetFormationsButton" {
-        commands.entity(part_entity).insert(crate::panels::FleetButton::Commands);
-    }
-    if name == "MainBar_ChatButton" {
-        commands.entity(part_entity).insert(crate::panels::FleetButton::Chat);
-    }
-    if name == "MainBar_BeginnerMovementTypeButton" {
-        commands.entity(part_entity).insert(crate::panels::MovementButton);
-    }
-    match name {
-        "MainBar_ShipIcon" => {
-            if let Some(icon) = c.sprite(&class.icon("ShipBar")) {
-                let o = offset(c.hud, "MainBar_ShipIcon_Offset_From_Background_TopLeft");
-                // Both offsets count from untrimmed top-lefts (the part's, then the portrait's), so both hang on the part itself.
-                commands.spawn((c.put(&icon, o.x, o.y), ChildOf(part_entity)));
-                if let Some(status) = c.sprite("ShipStatus_Icon_Docking_Frame0") {
-                    let at = o + offset(c.hud, "PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT");
-                    commands.spawn((DockingStatus, c.put(&status, at.x, at.y), Visibility::Hidden, ChildOf(part_entity)));
-                }
-            }
-        }
-        "MAINBAR_PRIMARY_SHIP_HEALTH_BAR_BACKGROUND" => fill(commands, "MainBar_ShipStatus_Health", "MainBar_ShipStatus_Health_Offset_From_MainBar_TopLeft", Gauge::Health),
-        "MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND" => fill(commands, "MainBar_ShipStatus_CombatStrength", "MainBar_ShipStatus_Combat_Offset_From_MainBar_TopLeft", Gauge::Combat),
-        "MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND" => fill(commands, "MainBar_ShipStatus_SailPower", "MainBar_ShipStatus_SailPower_Offset_From_MainBar_TopLeft", Gauge::Sail),
-        _ => {}
-    }
-}
-
-fn update_gauges(
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    lib: Res<Library>,
-    player: Single<(&Ship, &Health, &crate::boarding::Boardable), With<PlayerShip>>,
-    mut q: Query<(&Fill, &mut Node, &mut ImageNode)>,
-    guns: Single<&GunStates, With<PlayerShip>>,
-) {
-    let s = hud_scale(&window);
-    let (ship, health, crew) = *player;
-    for (f, mut node, mut img) in &mut q {
-        let v = gauge_value(f.gauge, &lib, ship, health, crew, &guns).clamp(0.0, 1.0);
-        // Gauges fill from the bottom: keep the bottom of the sprite, crop the top.
-        let h = (f.art.size.y * v).round();
-        clip(&mut node, &mut img, &f.art, f.top, h, s);
-    }
-}
-
-/// A bar that empties from the top: the bottom `h` reference px of the sprite `art`, whose box starts at `top` when full. Written
+/// A bar (the ship bar's health) that empties from the top: the bottom `h` reference px of the sprite `art`, whose box starts at `top` when full. Written
 /// only on a change.
 fn clip(node: &mut Mut<Node>, img: &mut Mut<ImageNode>, art: &Sprite, top: f32, h: f32, s: f32) {
     let full = art.size.y;
@@ -380,30 +254,6 @@ fn clip(node: &mut Mut<Node>, img: &mut Mut<ImageNode>, art: &Sprite, top: f32, 
     }
     if img.rect != view.rect {
         img.rect = view.rect;
-    }
-}
-
-/// Bar buttons draw their hover and pressed art over the composed bar (PAUSE: the paused art, always, while the game is paused;
-/// the movement-type button: the advanced art, always, while waypoint plotting is chosen).
-/// PROVISIONAL: the retail hourglass art is swapped; any retail restrictions while paused are not decoded.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn bar_button_art(vtime: Res<Time<Virtual>>, plot: Option<Res<crate::course::Plot>>, mut q: Query<(&BarButton, &Interaction, &mut ImageNode, &mut Node)>) {
-    let advanced = plot.is_some_and(|p| p.advanced);
-    for (button, interaction, mut img, mut node) in &mut q {
-        let at = state_index(interaction);
-        let art = match (&button.paused, vtime.is_paused(), &button.advanced, at) {
-            (Some(paused), true, _, _) => Some(&paused.art[at]),
-            (_, _, Some(alt), _) if advanced => Some(&alt.art[at]),
-            (_, _, _, 0) => None,
-            _ => Some(&button.states.art[at]),
-        };
-        let color = if art.is_some() { Color::WHITE } else { Color::NONE };
-        if img.color != color {
-            img.color = color;
-        }
-        if let Some(art) = art {
-            art.show_region(&mut img, &mut node, button.states.s, button.region);
-        }
     }
 }
 
@@ -754,63 +604,22 @@ mod tests {
     use crate::assets_dir;
 
     #[test]
-    #[allow(deprecated)] // Interaction, see pointer.rs
-    fn bar_buttons_draw_art_only_when_hovered_or_paused() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins).add_systems(Update, bar_button_art);
-        let art = |image: Handle<Image>, trim: f32| Sprite { image, size: Vec2::new(20.0, 20.0), trim: crate::sprites::Trim { left: trim, ..default() }, scale: 1.0 };
-        let states = |a: &Sprite| States { art: [a.clone(), a.clone(), a.clone()], s: 1.0 };
-        let (idle, paused) =
-            (art(bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000001"), 0.0), art(bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000002"), 4.0));
-        let node = Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() };
-        let region = Rect::from_corners(Vec2::ZERO, Vec2::splat(20.0));
-        let button =
-            app.world_mut().spawn((BarButton { states: states(&idle), paused: Some(states(&paused)), advanced: None, region }, Interaction::None, idle.image_node(), node)).id();
-        app.update();
-        // Idle and running: the composed bar shows the button, the node draws nothing.
-        assert_eq!(app.world().get::<ImageNode>(button).unwrap().color, Color::NONE);
-        *app.world_mut().get_mut::<Interaction>(button).unwrap() = Interaction::Hovered;
-        app.update();
-        assert_eq!(app.world().get::<ImageNode>(button).unwrap().color, Color::WHITE);
-        *app.world_mut().get_mut::<Interaction>(button).unwrap() = Interaction::None;
-        app.world_mut().resource_mut::<Time<Virtual>>().pause();
-        app.update();
-        assert_eq!(app.world().get::<ImageNode>(button).unwrap().image, paused.image);
-        // The paused art has 4 transparent columns on the left: the node keeps its 20 px box and draws the rest.
-        let node = app.world().get::<Node>(button).unwrap();
-        assert_eq!((node.width, node.margin.left), (Val::Px(16.0), Val::Px(4.0)));
-        app.world_mut().resource_mut::<Time<Virtual>>().unpause();
-        app.update();
-        assert_eq!(app.world().get::<ImageNode>(button).unwrap().color, Color::NONE);
-    }
-
-    #[test]
     fn the_ship_bar_is_centred_but_stays_above_its_toggle() {
         assert_eq!(ship_bar_bottom(720.0, 120.0, 200.0), 300.0, "a short bar: centred");
         assert_eq!(ship_bar_bottom(720.0, 500.0, 200.0), 200.0, "a tall one: just above the toggle");
     }
 
-    /// The movement-type button keeps the advanced art while waypoint plotting is chosen, not only while the mouse is down.
     #[test]
-    #[allow(deprecated)] // Interaction, see pointer.rs
-    fn the_movement_button_shows_the_chosen_type() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins).add_systems(Update, bar_button_art).init_resource::<crate::course::Plot>();
-        let art = |image: Handle<Image>| Sprite { image, size: Vec2::new(20.0, 20.0), trim: default(), scale: 1.0 };
-        let states = |a: &Sprite| States { art: [a.clone(), a.clone(), a.clone()], s: 1.0 };
-        let (beginner, advanced) = (art(bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000003")), art(bevy::asset::uuid_handle!("00000000-0000-0000-0000-000000000004")));
-        let node = Node { width: Val::Px(20.0), height: Val::Px(20.0), ..default() };
-        let region = Rect::from_corners(Vec2::ZERO, Vec2::splat(20.0));
-        let button = app
-            .world_mut()
-            .spawn((BarButton { states: states(&beginner), paused: None, advanced: Some(states(&advanced)), region }, Interaction::None, beginner.image_node(), node))
-            .id();
-        app.update();
-        assert_eq!(app.world().get::<ImageNode>(button).unwrap().color, Color::NONE, "basic: the composed bar shows it");
-        app.world_mut().resource_mut::<crate::course::Plot>().advanced = true;
-        app.update();
-        let img = app.world().get::<ImageNode>(button).unwrap();
-        assert_eq!((img.color, img.image.clone()), (Color::WHITE, advanced.image.clone()), "advanced, with the mouse up");
+    #[ignore = "needs imported assets"]
+    fn the_layouts_bar_terms_read_the_boxes_the_classic_loader_reads() {
+        for skin in crate::hud_layout::SKINS {
+            let bar = BarLayout::load(skin);
+            assert!(!bar.parts.is_empty(), "{skin}");
+            assert_eq!(crate::sprites::bar_box_in(skin, ""), Some((Vec2::ZERO, bar.size)), "{skin}");
+            for p in &bar.parts {
+                assert_eq!(crate::sprites::bar_box_in(skin, &p.sprite), Some((Vec2::new(p.x, 0.0), p.size)), "{skin} {}", p.sprite);
+            }
+        }
     }
 
     #[test]

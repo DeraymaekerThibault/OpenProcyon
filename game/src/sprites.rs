@@ -316,6 +316,20 @@ pub fn offset_in(skin: &str, name: &str) -> Option<Vec2> {
     let d = crate::data::hud_json()?.get(name)?.get(skin)?.clone();
     Some(Vec2::new(d.get("TopLeft X")?.as_f64()? as f32, d.get("TopLeft Y")?.as_f64()? as f32))
 }
+/// A box of an art set's composed main bar (`hud/bar/<set>.json`, made at import by `tools/compose_bar.py`), in reference px: a
+/// part's top-left `(x, 0)` and its `(width, height)`, or for `""` the whole bar's `(0, 0)` and size.
+pub fn bar_box_in(skin: &str, name: &str) -> Option<(Vec2, Vec2)> {
+    static CACHE: std::sync::OnceLock<Cache<Option<Arc<Value>>>> = std::sync::OnceLock::new();
+    let path = assets_dir().join(format!("hud/bar/{}.json", skin.to_lowercase()));
+    let doc = CACHE.get_or_init(Default::default).lock().unwrap().entry(path.clone()).or_insert_with(|| crate::data::try_json(&path).map(Arc::new)).clone()?;
+    let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).map(|n| n as f32);
+    let size = |v: &Value| Some(Vec2::new(num(v, "width")?, num(v, "height")?));
+    if name.is_empty() {
+        return Some((Vec2::ZERO, size(&doc)?));
+    }
+    let part = doc.get("parts")?.as_array()?.iter().find(|p| p.get("sprite").and_then(Value::as_str) == Some(name))?;
+    Some((Vec2::new(num(part, "x")?, 0.0), size(part)?))
+}
 pub fn offset(h: &HudData, name: &str) -> Vec2 {
     h.comps.get(name).and_then(|c| c.get(h.skin)).map_or(Vec2::ZERO, |d| Vec2::new(d["TopLeft X"].as_f64().unwrap_or(0.0) as f32, d["TopLeft Y"].as_f64().unwrap_or(0.0) as f32))
 }
