@@ -50,6 +50,7 @@ pub(super) fn spawn(
         solid: false,
         fleet: 0,
         parent_h: None,
+        screen: window.size(),
     };
     let root =
         commands.spawn((crate::Scenario, TargetRoot, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, FocusPolicy::Pass, GlobalZIndex(5))).id();

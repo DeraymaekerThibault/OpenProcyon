@@ -1,7 +1,7 @@
-//! Not retail: `screens.map` (docs/hud-layout.md): while the star map is open, the layout's map widgets are drawn instead of the classic map art.
+//! `screens.map` (docs/hud-layout.md): the star map's widgets, drawn while it is open (the retail map: `content/data/hud/retail.json`).
 //! Opening and closing (the `map` action, M, Esc, a click), the sounds, and what the map may show (`starmap::StarmapContents`) stay
 //! in `starmap.rs`. The `chart` widget draws the playable square: the mission's backdrop, an optional grid, a picture per kind of
-//! object at its place (turned with it when the layout asks), and the place names the mission shows. A widget with `reveal` fades in,
+//! object at its place (a picture, or a retail sprite's frames on the game or the real clock, turned with it when the layout asks), and the place names the mission shows. A widget with `reveal` fades in,
 //! children and all, over its share of the map's open animation, whose length is the original's (`starmap::OPEN_SECS`).
 use std::collections::HashMap;
 
@@ -13,20 +13,40 @@ use crate::Library;
 use crate::hud_layout::{ChartText, Widget};
 use crate::starmap::{MapIconKind, Starmap, StarmapContents};
 
+/// One kind's picture: a picture file, or a retail sprite's frames (trim-aware, in their untrimmed box).
+enum IconArt {
+    Image(Handle<Image>),
+    Sprite { frames: Vec<crate::sprites::Sprite>, fps: f32, real: bool },
+}
+
+struct IconSpec {
+    art: IconArt,
+    /// The side of the icon's box in the chart's units; 0: a sprite's own untrimmed size.
+    size: f32,
+    /// Turned with the object's heading.
+    turn: bool,
+}
+
 #[derive(Component)]
 pub(super) struct Chart {
-    /// Per kind of object: its picture, side in layout units and whether it turns with the object.
-    icons: HashMap<&'static str, (Handle<Image>, f32, bool)>,
+    icons: HashMap<&'static str, IconSpec>,
     labels: Option<ChartText>,
     /// Half the side of the playable square in world units.
     half: f32,
+    /// Units per window height of the chart's lengths (icon sides, the names' font size).
+    unit_h: f32,
     /// The place names drawn, as (text, px position): they are built again only when these change.
     drawn_labels: Vec<(String, [i32; 2])>,
 }
 
-/// Icon `n` of a chart: the chart keeps as many as it has ever needed and moves them, hiding the ones not used this frame.
+/// Icon `n` of a chart: the chart keeps as many as it has ever needed and moves them, hiding the ones not used this frame. Its node
+/// is the icon's box (turned with the object); its one child draws the picture.
 #[derive(Component)]
 pub(super) struct ChartIconSlot(usize);
+
+/// The picture of a `ChartIconSlot`.
+#[derive(Component)]
+pub(super) struct ChartIconArt;
 
 /// A place name on a chart.
 #[derive(Component)]
@@ -63,6 +83,7 @@ pub(super) fn open(
         solid: true,
         fleet: 0,
         parent_h: None,
+        screen: window.size(),
     };
     for w in &loaded.0.screens.map {
         super::spawn(&mut commands, &ctx, root, w, None, false);
@@ -75,8 +96,27 @@ pub(super) fn spawn_chart(commands: &mut Commands, c: &Ctx, id: Entity, w: &Widg
         warn!("HUD layout: a chart is drawn only on the map screen");
         return;
     };
-    let icons = KINDS.iter().filter_map(|(k, _)| w.icons.get(*k).map(|i| (*k, (c.assets.load(i.image.clone()), i.size.max(1.0), i.turn)))).collect();
-    commands.entity(id).insert(Chart { icons, labels: w.labels.clone(), half, drawn_labels: vec![] });
+    let skin = crate::hud_layout::skin_of(w.skin.as_deref(), c.skin);
+    let icons = KINDS
+        .iter()
+        .filter_map(|(k, _)| {
+            let i = w.icons.get(*k)?;
+            let art = match &i.sprite {
+                // Every frame is loaded now and held, so a frame shows the first time it is due; a kind the art set lacks is not drawn.
+                Some(_) => {
+                    let frames: Vec<_> = i.frame_names().iter().filter_map(|n| crate::sprites::sprite_in(c.assets, skin, n, crate::sprites::IDLE)).collect();
+                    if frames.is_empty() {
+                        return None;
+                    }
+                    IconArt::Sprite { frames, fps: i.fps.unwrap_or(0.0), real: i.clock.as_deref() == Some("real") }
+                }
+                None => IconArt::Image(c.assets.load(i.image.clone())),
+            };
+            let size = if i.sprite.is_some() { i.size.max(0.0) } else { i.size.max(1.0) };
+            Some((*k, IconSpec { art, size, turn: i.turn }))
+        })
+        .collect();
+    commands.entity(id).insert(Chart { icons, labels: w.labels.clone(), half, unit_h: c.unit_h(), drawn_labels: vec![] });
     let full = || Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     if w.backdrop != Some(false)
         && let Some(map) = backdrop
@@ -120,45 +160,67 @@ fn on_chart(p: Vec3, half: f32, size: Vec2) -> Vec2 {
     Vec2::new(p.x + half, p.z + half) / (2.0 * half) * size
 }
 
+/// An icon drawn this frame: its picture and the part of it shown, the picture's place in the icon's box (shares of it), the box in
+/// px in the chart, and the heading it turns by.
+type Wanted = (Handle<Image>, Option<Rect>, [Val; 4], Rect, Option<f32>);
+
+/// The icon `spec` draws now for an object at `at` (px in the chart) heading `yaw`; `u` is px per chart unit, `s` px per reference px.
+fn icon_now(spec: &IconSpec, at: Vec2, yaw: f32, u: f32, s: f32, snap: &Snap) -> Option<Wanted> {
+    let turn = spec.turn.then_some(yaw);
+    let whole = [Val::Percent(0.0), Val::Percent(0.0), Val::Percent(100.0), Val::Percent(100.0)];
+    match &spec.art {
+        IconArt::Image(image) => Some((image.clone(), None, whole, Rect::from_center_size(at, Vec2::splat(spec.size * u)), turn)),
+        IconArt::Sprite { frames, fps, real } => {
+            // Counted in frame lengths, as the classic map counted its 0.1 s frames.
+            let clock = if *real { snap.real_clock } else { snap.clock };
+            let n = if *fps > 0.0 { (clock / (1.0 / fps)) as usize % frames.len() } else { 0 };
+            let sprite = frames.get(n)?;
+            let size = if spec.size > 0.0 { Vec2::splat(spec.size * u) } else { sprite.size * s };
+            let view = sprite.own();
+            Some((sprite.image.clone(), view.rect, view.fractions(), Rect::from_center_size(at, size), turn))
+        }
+    }
+}
+
 /// The chart's icons and place names this frame. Icons are kept and moved (one slot per icon); place names are built again only
 /// when what they say or where they stand changes.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn chart(
     mut commands: Commands,
     assets: Res<AssetServer>,
     loaded: Res<Loaded>,
+    snap: Res<Snap>,
     contents: Res<StarmapContents>,
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     mut charts: Query<(Entity, &mut Chart, &ComputedNode, Option<&Children>)>,
-    mut slots: Query<(&ChartIconSlot, &mut Node, &mut ImageNode, &mut UiTransform, &mut Visibility)>,
+    mut slots: Query<(&ChartIconSlot, &mut Node, &mut UiTransform, &mut Visibility, &Children), Without<ChartIconArt>>,
+    mut arts: Query<(&mut ImageNode, &mut Node), (With<ChartIconArt>, Without<ChartIconSlot>)>,
     labels: Query<Entity, With<ChartLabel>>,
 ) {
-    let u = window.height().max(1.0) / UNIT_H;
+    let s = window.height().max(1.0) / crate::hud_layout::REF_H;
     for (e, mut chart, computed, children) in &mut charts {
+        let u = window.height().max(1.0) / chart.unit_h;
         let size = computed.size() * computed.inverse_scale_factor();
-        // This frame's icons: (picture, px box, turn).
-        let wanted: Vec<(Handle<Image>, Rect, Option<f32>)> = contents
+        let wanted: Vec<Wanted> = contents
             .icons
             .iter()
             .filter_map(|icon| {
-                let (image, side, turn) = chart.icons.get(kind_name(icon.kind))?;
+                let spec = chart.icons.get(kind_name(icon.kind))?;
                 let at = on_chart(icon.position, chart.half, size);
                 let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= size.x && at.y <= size.y;
-                inside.then(|| (image.clone(), Rect::from_center_size(at, Vec2::splat(side * u)), turn.then_some(icon.yaw)))
+                inside.then(|| icon_now(spec, at, icon.yaw, u, s, &snap)).flatten()
             })
             .collect();
         let mut have = 0;
         for child in children.into_iter().flat_map(|c| c.iter()) {
-            let Ok((ChartIconSlot(i), mut node, mut img, mut turn, mut vis)) = slots.get_mut(child) else { continue };
+            let Ok((ChartIconSlot(i), mut node, mut turn, mut vis, inner)) = slots.get_mut(child) else { continue };
             have = have.max(i + 1);
-            let Some((image, rect, yaw)) = wanted.get(*i) else {
+            let Some((image, rect, place, r, yaw)) = wanted.get(*i) else {
                 vis.set_if_neq(Visibility::Hidden);
                 continue;
             };
             vis.set_if_neq(Visibility::Inherited);
-            if img.image != *image {
-                img.image = image.clone();
-            }
-            let next = icon_node(*rect);
+            let next = icon_node(*r);
             if *node != next {
                 *node = next;
             }
@@ -166,11 +228,24 @@ pub(super) fn chart(
             if *turn != rot {
                 *turn = rot;
             }
+            let Some(Ok((mut img, mut art))) = inner.iter().next().map(|a| arts.get_mut(a)) else { continue };
+            if img.image != *image {
+                img.image = image.clone();
+            }
+            if img.rect != *rect {
+                img.rect = *rect;
+            }
+            let next = art_node(*place);
+            if *art != next {
+                *art = next;
+            }
         }
-        for (i, (image, rect, yaw)) in wanted.iter().enumerate().skip(have) {
-            let img = ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) };
+        for (i, (image, rect, place, r, yaw)) in wanted.iter().enumerate().skip(have) {
             let turn = UiTransform::from_rotation(Rot2::radians(-yaw.unwrap_or(0.0)));
-            commands.spawn((ChartIconSlot(i), img, icon_node(*rect), turn, Visibility::Inherited, ChildOf(e), FocusPolicy::Pass));
+            let img = ImageNode { image_mode: NodeImageMode::Stretch, rect: *rect, ..ImageNode::new(image.clone()) };
+            commands.spawn((ChartIconSlot(i), icon_node(*r), turn, Visibility::Inherited, ChildOf(e), FocusPolicy::Pass)).with_children(|slot| {
+                slot.spawn((ChartIconArt, img, art_node(*place), FocusPolicy::Pass));
+            });
         }
         let Some(text) = chart.labels.clone() else { continue };
         let drawn: Vec<(String, [i32; 2])> = contents
@@ -372,6 +447,11 @@ pub(super) fn fade_tree(commands: &mut Commands, root: Entity, alpha: f32, own: 
     }
 }
 
+/// An icon's picture in its box: its left, top, width and height as shares of the box.
+fn art_node([left, top, width, height]: [Val; 4]) -> Node {
+    Node { position_type: PositionType::Absolute, left, top, width, height, ..default() }
+}
+
 /// An icon's node: its box in the chart, in px.
 fn icon_node(r: Rect) -> Node {
     Node {
@@ -415,5 +495,45 @@ mod tests {
         assert_eq!(on_chart(Vec3::ZERO, 1500.0, size), Vec2::new(100.0, 50.0));
         assert_eq!(on_chart(Vec3::new(-1500.0, 0.0, -1500.0), 1500.0, size), Vec2::ZERO);
         assert!(on_chart(Vec3::new(0.0, 0.0, -750.0), 1500.0, size).y < 50.0, "north is up");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn every_sprite_of_the_retail_map_is_in_every_art_set() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(crate::hud_layout::RETAIL);
+        let retail: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let art = crate::hud_layout::check(&retail).art;
+        let names: Vec<String> = art
+            .into_iter()
+            .filter(|(at, _)| at.dotted().starts_with("screens.map"))
+            .filter_map(|(_, n)| if let crate::hud_layout::ArtName::Sprite(n) = n { Some(n) } else { None })
+            .collect();
+        assert_eq!(names.len(), 14, "the world lines, the alien text and 12 icon frames: {names:?}");
+        for skin in crate::hud_layout::SKINS {
+            for n in &names {
+                assert!(crate::sprites::meta_in(skin, n, crate::sprites::IDLE).is_some(), "{skin}: {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn map_icons_run_their_frames_on_their_clock_in_their_own_box() {
+        let sprite = |i: usize| crate::sprites::Sprite { image: Handle::default(), size: Vec2::new(20.0 + i as f32, 10.0), trim: default(), scale: 1.0 };
+        let frames = |real| IconArt::Sprite { frames: (0..4).map(sprite).collect(), fps: 10.0, real };
+        let at = Vec2::new(100.0, 60.0);
+        let snap = Snap { clock: 0.05, real_clock: 0.25, ..default() };
+        let spec = IconSpec { art: frames(true), size: 0.0, turn: true };
+        let (_, rect, place, r, yaw) = icon_now(&spec, at, 0.5, 1.0, 0.75, &snap).unwrap();
+        assert_eq!(r.size(), Vec2::new(22.0, 10.0) * 0.75, "frame 2 at 0.25 s of real time (0.1 s a frame), its own untrimmed size");
+        assert_eq!(r.center(), at, "centred on its point");
+        assert_eq!(yaw, Some(0.5), "turned with the object");
+        assert_eq!((rect, place[2]), (None, Val::Percent(100.0)), "an untrimmed sprite fills its box");
+        let game = IconSpec { art: frames(false), size: 0.0, turn: false };
+        let (_, _, _, r, yaw) = icon_now(&game, at, 0.5, 1.0, 1.0, &snap).unwrap();
+        assert_eq!((r.size().x, yaw), (20.0, None), "frame 0 at 0.05 s of game time; not turned");
+        let sized = IconSpec { art: frames(true), size: 12.0, turn: false };
+        assert_eq!(icon_now(&sized, at, 0.0, 2.0, 1.0, &snap).unwrap().3.size(), Vec2::splat(24.0), "a given side, in the chart's units");
+        let picture = IconSpec { art: IconArt::Image(Handle::default()), size: 8.0, turn: true };
+        assert_eq!(icon_now(&picture, at, 0.0, 1.5, 1.0, &snap).unwrap().3.size(), Vec2::splat(12.0));
     }
 }

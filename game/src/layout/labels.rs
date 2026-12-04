@@ -60,6 +60,7 @@ pub(super) fn spawn(
         solid: false,
         fleet: 0,
         parent_h: None,
+        screen: window.size(),
     };
     for ship in &ships {
         commands.entity(ship).insert(Labelled);

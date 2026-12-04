@@ -83,6 +83,7 @@ pub(super) fn build(
         solid: true,
         fleet: 0,
         parent_h: None,
+        screen: window.size(),
     };
     if let Some(w) = &loaded.0.screens.chat {
         let hold = holder(&mut commands, root, Flag::ChatOpen);

@@ -14,7 +14,6 @@ mod player_names;
 mod ropes;
 pub mod setup;
 mod ship_preview;
-mod starmap;
 mod waiting;
 mod widgets;
 mod world_hud;
@@ -29,7 +28,6 @@ pub fn plugin(app: &mut App) {
         ship_preview::plugin,
         boarding_bar::plugin,
         console::plugin,
-        starmap::plugin,
         world_hud::plugin,
         mission_ui::plugin,
         ropes::plugin,

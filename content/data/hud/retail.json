@@ -202,6 +202,35 @@
            ]}
         ]
       }
+    ],
+    "map": [
+      {"_comment": "The star map, opened and closed by the shared starmap.rs (which also says what it shows). It opens over the original's 1 s (Animation Speed MapBackdrop): the blue background, the world lines and the mission's backdrop fade in over the whole second, the alien text over its last fifth; the icons, place names and objectives show at once. PROVISIONAL, as the classic map had them: the background's blue (0, 0.1, 0.3) at 95%, the world-line corner fitted to each quarter of the window and mirrored into the other three, the playable square 0.92 of the window's height, centred.",
+       "type": "panel", "id": "map.background", "units": "ref", "size": "@screen.size", "fill": "#001a4df2", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.top_left", "units": "ref", "sprite": "MapBackdrop_TopLeftCorner", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.top_right", "units": "ref", "anchor": "top-right", "sprite": "MapBackdrop_TopLeftCorner", "flip": "x", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.bottom_left", "units": "ref", "anchor": "bottom-left", "sprite": "MapBackdrop_TopLeftCorner", "flip": "y", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.bottom_right", "units": "ref", "anchor": "bottom-right", "sprite": "MapBackdrop_TopLeftCorner", "flip": "xy", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"_comment": "The mission's backdrop over the playable square (maps/<id>/backdrop.png), fading in.",
+       "type": "chart", "id": "map.backdrop", "units": "ref", "anchor": "centre", "size": [883.2, 883.2], "reveal": [0, 1]},
+      {"_comment": "The square's objects, turned by their heading (PROVISIONAL sign), the player's ship and the objective point at 0.1 s a frame on real time (A8); the place names in gold (read off a Border Dispute screenshot) in the Univers12 stand-in (Sans at 12 x 0.95), centred under their point. An icon whose point is on the square is drawn whole, past the square's edge (clip: false).",
+       "type": "chart", "id": "map.chart", "units": "ref", "anchor": "centre", "size": [883.2, 883.2], "backdrop": false, "clip": false,
+       "icons": {
+         "player": {"sprite": "MAPBACKDROP_ICON_PRIMARYSHIP_FRAME{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true},
+         "ally": {"sprite": "MapBackdrop_Icon_AlliedShip", "turn": true},
+         "enemy": {"sprite": "MapBackdrop_Icon_EnemyShip", "turn": true},
+         "whale": {"sprite": "MapBackdrop_Icon_Whale", "turn": true},
+         "objective": {"sprite": "MapBackdrop_Icon_ObjectivePoint_Frame{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true}
+       },
+       "labels": {"font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#f2d94d"}},
+      {"_comment": "The alien text: ten strips strewn over the window, scrolling right and wrapping, fading in over the open's last fifth. PROVISIONAL, as the classic map had them: the count, and 10 to 100 a second (window px there, reference px here: the same at 960 px high).",
+       "type": "image", "id": "map.alien", "units": "ref", "sprite": "MapBackdrop_RandomText0", "scroll": {"count": 10, "speed": [10, 100]}, "reveal": [0.8, 1]},
+      {"_comment": "Not retail art (drawn boxes, as the classic map drew them): the objectives at the top left, a blue box with a gold edge, 'Objectives:' in white over the tasks in gold (Border Dispute at 1440x1080, about 160x58 px). PROVISIONAL: its place, padding, colours and edge.",
+       "type": "column", "id": "map.objectives", "units": "ref", "show": "map.has_objectives", "at": [8, 8],
+       "padding": [6, 10, 6, 10], "fill": "#1a5999", "edge": ["#d9b340", 3],
+       "children": [
+         {"type": "text", "id": "map.objectives.title", "text": "Objectives:", "align": "left", "font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#ffffff"},
+         {"type": "text", "id": "map.objectives.text", "text": "{map.objectives}", "align": "left", "font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#f2d94d"}
+       ]}
     ]
   },
   "world": {

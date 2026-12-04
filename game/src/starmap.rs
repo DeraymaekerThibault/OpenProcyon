@@ -8,7 +8,7 @@
 //! whales are static sprites. Map text points show their translated name when visible (rules `Set Map Text Visibility`); the
 //! current objective point obeys `Set Current Objective Point Visible On Starmap`. Open/close play `HUD_Map_Open/Close`, a
 //! `HUD_Map_BackgroundLoop` runs while open and `HUD_Map_MouseOver` plays when the cursor enters the radar.
-//! This module owns opening/closing, the sounds and what the map shows (`StarmapContents`); `classic/starmap.rs` draws it.
+//! This module owns opening/closing, the sounds and what the map shows (`StarmapContents`); the HUD layout's `screens.map` draws it (`layout/map.rs`; the retail map is in `content/data/hud/retail.json`).
 //! PROVISIONAL: the window layout (centred square, flipped quadrants of the world-line corner texture), close controls
 //! (click, Esc, M), label colour and icon orientation sign are unknown; the original's pause-when-open gate is a tutorial rule
 //! (`Pause when starmap opens`) the remake does not model, so the battle keeps running behind the map.
