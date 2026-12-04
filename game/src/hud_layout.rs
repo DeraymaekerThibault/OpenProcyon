@@ -25,9 +25,6 @@ pub fn path(root: &std::path::Path) -> std::path::PathBuf {
 #[serde(default)]
 pub struct Layout {
     pub version: u32,
-    /// Stage 3, until the last retail part moves (docs/hud-layout-stage3.md §5): the classic view still draws the battle screen's
-    /// parts this file does not have yet. Only the retail file sets it; a layout with a battle screen of its own does not.
-    pub classic: bool,
     /// Font names to overlay paths (`fonts/Chancery.otf`).
     pub fonts: HashMap<String, String>,
     pub styles: HashMap<String, Style>,
@@ -899,21 +896,6 @@ impl Layout {
     pub fn base_style(&self, w: &Widget) -> Style {
         self.style(w.style.as_ref()).merged(&w.own)
     }
-    /// Which HUD parts the layout draws (the classic view draws the rest).
-    pub fn parts(&self) -> crate::panels::LayoutHud {
-        crate::panels::LayoutHud {
-            battle: !self.screens.battle.is_empty(),
-            ring: self.world.ring.is_some(),
-            labels: self.world.labels.is_some(),
-            map: !self.screens.map.is_empty(),
-            target: self.world.target.is_some(),
-            cursors: !self.pointer.cursors.is_empty(),
-            menu: self.pointer.menu.is_some(),
-            chat: self.screens.chat.is_some(),
-            plate: self.screens.plate.is_some(),
-            classic: self.classic,
-        }
-    }
 }
 
 /// `#RRGGBB` or `#RRGGBBAA`; anything else is magenta (reported by [`check`]).
@@ -1569,7 +1551,7 @@ pub fn check(doc: &Json) -> Report {
             return r;
         }
     };
-    r.keys(&root, doc, &["version", "classic", "fonts", "styles", "screens", "world", "pointer", "edits"]);
+    r.keys(&root, doc, &["version", "fonts", "styles", "screens", "world", "pointer", "edits"]);
     if doc.get("edits").is_some() {
         r.error(&root.clone().key("edits"), "edits change the layout named by `extends`, and this file has none");
     }
@@ -2163,7 +2145,7 @@ pub const PARTS: &[&str] =
     &["/screens/battle", "/screens/map", "/screens/chat", "/screens/plate", "/world/ring", "/world/labels", "/world/course", "/world/target", "/pointer/cursors", "/pointer/menu"];
 
 /// Puts in `doc` every part of `retail` that `doc` does not have (a part it has, even empty, stays its own), with the retail styles
-/// and fonts those parts may name (a name `doc` has keeps `doc`'s). The retail battle screen brings `classic` with it.
+/// and fonts those parts may name (a name `doc` has keeps `doc`'s).
 pub fn fill_parts(doc: &mut Json, retail: &Json) {
     if !doc.is_object() {
         return;
@@ -2186,11 +2168,6 @@ pub fn fill_parts(doc: &mut Json, retail: &Json) {
             slot = &mut slot[k];
         }
         slot[key] = from.clone();
-        if *part == "/screens/battle"
-            && let Some(c) = retail.get("classic")
-        {
-            doc["classic"] = c.clone();
-        }
         filled = true;
     }
     for table in ["styles", "fonts"] {
@@ -2661,9 +2638,9 @@ mod tests {
         assert_eq!(found.len(), expected.len(), "{found:#?}");
         let no_lines = messages(serde_json::json!({"screens": {"chat": {"type": "panel"}}}));
         assert_eq!(no_lines, ["screens.chat: the chat panel needs exactly one `chat` widget to show the lines"]);
-        let l: Layout = serde_json::from_value(serde_json::json!({"screens": {"chat": {"type": "panel"}, "plate": {"type": "panel"}}})).unwrap();
-        let parts = l.parts();
-        assert!(parts.chat && parts.plate && !parts.battle, "chat and plate are parts of their own");
+        let mut own = serde_json::json!({"screens": {"chat": {"type": "panel", "id": "mine"}}});
+        fill_parts(&mut own, &serde_json::json!({"screens": {"chat": {"type": "panel"}, "plate": {"type": "panel", "id": "plate"}}}));
+        assert_eq!((own["screens"]["chat"]["id"].as_str(), own["screens"]["plate"]["id"].as_str()), (Some("mine"), Some("plate")), "chat and plate are parts of their own");
     }
 
     #[test]
@@ -2790,7 +2767,7 @@ mod tests {
         assert_eq!(pause["fill"], "#ff0000");
         assert!(pause.get("action").is_none(), "null removes a key");
         assert_eq!(pause["type"], "button", "keys not named stay");
-        assert!(merged["screens"].get("plate").is_none(), "a screen of its own is removed: the classic part draws");
+        assert!(merged["screens"].get("plate").is_none(), "a screen of its own is removed: the retail part draws");
         assert!(merged["styles"]["glass"].is_object() && merged["styles"]["lit"].is_object(), "styles merge by name");
         assert!(merged.get("extends").is_none() && merged.get("edits").is_none());
         // A file that gives a list replaces it whole, as any mod file over its parent; edits then apply to the new list.
@@ -2956,7 +2933,7 @@ mod tests {
 
     #[test]
     fn slice_two_keys_are_checked() {
-        let doc = serde_json::json!({"_comment": "a note", "classic": true, "screens": {"battle": [
+        let doc = serde_json::json!({"_comment": "a note", "screens": {"battle": [
             {"type": "image", "sprite": "X", "at": "@Slot_{item.bank:02}", "_comment": "also a note"},
             {"type": "repeat", "over": "guns", "children": [
                 {"type": "image", "sprite": "X", "at": "@Slot_{item.bank:02} + @Icon", "when": [
@@ -3272,20 +3249,19 @@ mod tests {
 
     #[test]
     fn parts_a_layout_leaves_out_come_from_the_retail_file() {
-        let retail = serde_json::json!({"classic": true, "styles": {"r": {"fill": "#000000"}, "shared": {"fill": "#111111"}},
+        let retail = serde_json::json!({"styles": {"r": {"fill": "#000000"}, "shared": {"fill": "#111111"}},
                                         "screens": {"battle": [{"type": "panel", "id": "weapons"}]}});
-        // A layout with a battle screen of its own (the sequel HUD) keeps it, and the classic view draws nothing of the battle screen.
+        // A layout with a battle screen of its own (the sequel HUD) keeps it.
         let mut own = serde_json::json!({"screens": {"battle": [{"type": "panel", "id": "mine"}]}, "world": {"labels": []}});
         fill_parts(&mut own, &retail);
         assert_eq!(own, serde_json::json!({"screens": {"battle": [{"type": "panel", "id": "mine"}]}, "world": {"labels": []}}));
-        // One without: the retail battle screen, with the classic parts it does not have yet and the styles it names.
+        // One without: the retail battle screen, with the styles it names.
         let mut labels = serde_json::json!({"styles": {"shared": {"fill": "#222222"}}, "world": {"labels": []}});
         fill_parts(&mut labels, &retail);
         assert_eq!(labels["screens"]["battle"][0]["id"], "weapons");
-        assert_eq!(labels["classic"], true);
         assert_eq!((labels["styles"]["shared"]["fill"].as_str(), labels["styles"]["r"]["fill"].as_str()), (Some("#222222"), Some("#000000")), "the layout's own name wins");
         let parsed: Layout = serde_json::from_value(labels).unwrap();
-        assert!(parsed.parts().battle && parsed.parts().classic && parsed.parts().labels);
+        assert!(!parsed.screens.battle.is_empty() && parsed.world.labels.is_some());
         // An emptied battle screen (an edit removed every widget) is the layout's own: nothing comes back.
         let mut empty = serde_json::json!({"screens": {"battle": []}});
         fill_parts(&mut empty, &retail);
@@ -3377,8 +3353,19 @@ mod tests {
         assert_eq!(problems(check(&retail)), Vec::<String>::new());
         assert_eq!(layout["extends"], "retail", "content's layout.json is the retail one, so mods extend \"layout\"");
         assert_eq!(problems(check_file(&layout, &|name| if name == "retail" { Ok(retail.clone()) } else { Err(name.into()) })), Vec::<String>::new());
-        let parts = serde_json::from_value::<Layout>(retail.clone()).unwrap().parts();
-        assert!(parts.battle && parts.classic && parts.cursors && parts.menu && parts.chat && parts.plate, "{parts:?}");
+        let l = serde_json::from_value::<Layout>(retail.clone()).unwrap();
+        let has = [
+            !l.screens.battle.is_empty(),
+            !l.screens.map.is_empty(),
+            l.screens.chat.is_some(),
+            l.screens.plate.is_some(),
+            l.world.labels.is_some(),
+            l.world.target.is_some(),
+            !l.pointer.cursors.is_empty(),
+            l.pointer.menu.is_some(),
+        ];
+        assert!(has.iter().all(|h| *h), "the retail file draws every part of the classic HUD: {has:?}");
+        assert!(l.world.ring.is_none(), "the classic objective indicator's meshes are world rendering, not the retail layout's (A2)");
         // Each top-level part of the battle screen is named for itself, and everything in it starts with its name.
         let battle = serde_json::json!({"screens": {"battle": retail["screens"]["battle"]}});
         let ids_of = |doc: &Json| ids(doc).into_iter().map(|(id, _)| id).collect::<Vec<String>>();

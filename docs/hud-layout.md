@@ -7,15 +7,15 @@ a layout only says what is drawn where, and which value or action a widget stand
 effect are the same as in the classic HUD, so a layout cannot give the player information or powers the classic HUD does not have.
 
 The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
-draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel, the talking head, the compass
-corner, the main bar, the ship bar and the commands window, the cursors, the right-click menu, the banners, the chevrons, the star
-map, the Chat History panel and the name plate; the `game-speed` mod adds its speed plate to the main bar with an edit,
-`mods/game-speed/data/hud/layout.json`). Every screen part below is in it now; the classic objective indicator stays world rendering
-unless a layout has `world.ring`.
+draws, extends it. It holds the whole retail screen HUD: the weapon panel, the talking head, the compass corner, the main bar, the
+ship bar and the commands window, the cursors, the right-click menu, the banners, the chevrons, the star map, the Chat History
+panel and the name plate (the `game-speed` mod adds its speed plate to the main bar with an edit,
+`mods/game-speed/data/hud/layout.json`). Nothing else draws these parts. The classic objective indicator is world rendering, not
+part of the file: its retail meshes show unless a layout has `world.ring`, which hides them.
 
 A mod's `layout.json` that extends `"layout"` changes the retail layout (see "Changing another layout"). One without `extends`
 replaces it part by part: each part the file has replaces the retail one, and each part it leaves out is drawn from the retail
-file (and, for now, by the classic view as said above):
+file:
 
 | key | replaces |
 |---|---|
@@ -27,7 +27,7 @@ file (and, for now, by the classic view as said above):
 | `world.labels` | the ship-name banners |
 | `world.course` | the look of the course line and the waypoint marks |
 | `world.target` | the chevrons on the target |
-| `pointer.cursors` | the context cursors (each one the file names; the others stay classic), and a plain pointer in battle |
+| `pointer.cursors` | the context cursors (each one the file names; the others keep the retail file's), and a plain pointer in battle |
 | `pointer.menu` | the right-click options menu |
 
 Speech banners, mission texts and the boarding bar stay classic (see "Stages").
@@ -446,5 +446,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window, the cursors, the options menu, the ship banners, the target chevrons and the star map done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
-   is its default file.
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window, the cursors, the options menu, the ship banners, the target chevrons, the star map, the Chat History panel and the name plate: `retail.json`, done), and the Rust classic HUD removed (done), so there is one
+   HUD and the retail one is its default file.

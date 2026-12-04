@@ -1,7 +1,6 @@
 //! In-game HUD contract shared by every presentation (`classic/panels.rs` draws it with retail sprites).
 //!
-//! A view builds its widgets under a `HudRoot` (while stage 3 of docs/hud-layout.md lasts, the classic tree and the layout's stand
-//! side by side) and tags them with the markers below (`PanicButton`, `GunButton`, `EngineDial`, ...);
+//! A view builds its widgets under a `HudRoot` and tags them with the markers below (`PanicButton`, `GunButton`, `EngineDial`, ...);
 //! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), what the radar shows (`Contacts`), the
 //! talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
 use bevy::prelude::*;
@@ -511,36 +510,10 @@ pub struct HeadState {
     pub speaker: Option<String>,
 }
 
-/// Which parts of the HUD a layout (`data/hud/layout.json`, docs/hud-layout.md) draws; the view that reads the file inserts it, and the
-/// classic view draws every part it does not (`classic_draws`).
-#[derive(Resource, Default, Clone, Copy, Debug)]
-pub struct LayoutHud {
-    /// The battle screen's panels (`screens.battle`).
-    pub battle: bool,
-    /// The indicator under the ship (`world.ring`).
-    pub ring: bool,
-    /// Ship-name banners (`world.labels`).
-    pub labels: bool,
-    /// The star map (`screens.map`).
-    pub map: bool,
-    /// The mark on the target (`world.target`).
-    pub target: bool,
-    /// Some of the context cursors (`pointer.cursors`; the classic view draws the ones it leaves out).
-    pub cursors: bool,
-    /// The right-click options menu (`pointer.menu`).
-    pub menu: bool,
-    /// The Chat History panel (`screens.chat`).
-    pub chat: bool,
-    /// The selected ship's name plate (`screens.plate`).
-    pub plate: bool,
-    /// Stage 3: the layout's battle screen is the retail one, which does not have every part yet; the classic view draws the others.
-    pub classic: bool,
-}
-
-/// Run condition: the classic view draws this part (no layout draws it).
-pub fn classic_draws(part: fn(&LayoutHud) -> bool) -> impl FnMut(Option<Res<LayoutHud>>) -> bool + Clone {
-    move |layout: Option<Res<LayoutHud>>| layout.is_none_or(|l| !part(&l))
-}
+/// A layout draws the indicator under the ship (`world.ring`, docs/hud-layout.md): the classic objective indicator's retail meshes
+/// (world rendering, not the layout's) then stay hidden.
+#[derive(Resource)]
+pub struct LayoutRing;
 
 /// 'Max Banner Visible World Distance - Near' in the original's hud.hdt: camera-to-ship distance inside which a banner shows under
 /// the profile default 'On When Close'.

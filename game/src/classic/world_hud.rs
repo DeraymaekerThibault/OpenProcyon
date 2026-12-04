@@ -3,12 +3,12 @@
 //! `layout/`.
 use bevy::prelude::*;
 
-use crate::panels::{cinematic, classic_draws, message_text_size};
+use crate::panels::{LayoutRing, cinematic, message_text_size};
 use crate::sprites::Fonts;
 use crate::{Library, PlayerShip, Ship};
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(classic_draws(|l| l.ring)))
+    app.add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(not(resource_exists::<LayoutRing>)))
         .add_systems(Update, lob_marker.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<crate::combat::LobAim>))
         .add_systems(Update, end_line.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<Fonts>))
         .add_systems(Update, loading_cover);
