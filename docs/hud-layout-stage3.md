@@ -912,3 +912,62 @@ by pixel (`tools/visdiff.py` does not run on Windows):
   the docking icon's animation with the existing `boarding` condition); every button's hover and pressed art and every click on
   the bar (nothing scripted moves the mouse; an asset test checks that each button carries its marker and takes the pointer while
   the rest lets it through).
+
+### Slice 6 as built: the ship bar and the commands window
+
+The ship bar and the commands window are the fifth and sixth retail parts in `retail.json`: `ships` (`ships.top`, the frame rows
+`ships.rows` with `.centre` and `.bottom`, the slots `ships.slot` with `.back`, `.icon`, `.health`, `.docking`, `.boarding`) and
+`commands` (`commands.centre`, `.left`, `.right`, the formation buttons `commands.<key>` by formation key, `commands.attack`,
+`commands.hold_fire`). Gone from `classic/panels.rs`: `fleet_art`, `commands_window`, `FleetIcon`, `FleetHealth`, `FleetStatus`,
+`CommandArt`, `clip` (the health strip's), `ShipBarAnchor`, `ship_bar_anchor` (the talking head's slice 3 workaround) and
+`ship_bar_bottom`; from the shared `panels.rs` the `FleetWindow` marker only they used. `"classic": true` now draws only the
+`game-speed` mod's speed plate (slice 7 moves it); `BarLayouts` stays for it and the chat panel.
+What the bar lists, selecting a ship, the formations and the help buttons stay shared (`panels::FleetHud`, `fleet_input`,
+`FleetButton`); the `--script` fleet smoke clicks the layout's buttons through the same markers.
+
+Where it differs from §4.9 and §5:
+- **`fleet.rows` and products, not a `fleet.rows` list alone.** The frame's centre pieces are a repeat over a new list
+  `fleet_rows` (one item per row; `item.last` shows the bottom piece in the last row's place, so the bottom stands where the classic
+  code put it), placed by a new `place: "stack"` (`grid` the step). The bar's own height needs the row count in a length:
+  expressions take products, `N * term`, and a number binding `{fleet.rows}` filled when the widget is built.
+- **The slots: `place: "pairs"`.** Two columns spread evenly over `grid[0]` (the frame less its 8 px post), rows `grid[1]` apart,
+  a lone last ship centred: the classic rule, as a placement of the repeat's cells (each cell is a slot's untrimmed box).
+- **`keep_above` became `floor`** (§4.9): a length, not a widget id, on a vertically centred widget of the screen: the classic
+  `ShipBarAnchor` written as hud.hdt numbers (the housing's height less the toggle's arm and button places, plus
+  `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON`). A widget id would need the toggle's place after layout, a frame late.
+- **The tree is rebuilt when the fleet's size changes** (the build key holds it), as the classic bar was; the rows and the lone
+  slot are read when the tree is built.
+- **Formations: an action and a condition `formation.<key>`** in place of a repeat over `formations`: the classic buttons are
+  butted by their own sprites' widths, which a repeat cannot sum. Each button's `at` sums the widths before it, so a button the
+  art set lacks is hidden and the next one closes up, as the classic loop skipped it.
+- **`@bar.w` and `@bar.h`** (slice 5): the commands window is as wide as the main bar and stands on its top.
+- Differences from main seen in the code, kept on purpose: the classic attack button never showed its hover and pressed art (its
+  match arm was missing); the layout's button shows the retail `CursorOver` / `CursorDown` art. The formation button whose active
+  art is missing still shows its idle art (the classic loop left the whole button out).
+- PROVISIONAL, copied (A3): the bar centred but never below the toggle, the 8 px post, one row a `StretchedCenter` high, the icons
+  in a Navy cutter's box, the status icons' 1/0.13 s frames (game time, A8), the commands window's width, height (the left piece's;
+  the classic code took the taller of the left and right pieces, which are as high in every set, §2.2) and its help buttons'
+  place.
+
+Found when checked in game (main's build against this one, fixed-step shots compared pixel by pixel, 1280x720 and the fleet
+smoke's 1024x600):
+- **The screen's height for `floor`** was the window's px per unit, not the screen's height in units (1080), so the bar always
+  stood on its floor. Now centred, on the classic rows in every set.
+- **Sprites keep their shape unless told to stretch.** Bevy draws a picture at its own shape inside its box (`Auto`), and the
+  classic HUD drew its sprites so, except the pieces it stretched (`NodeImageMode::Stretch`): the commands window's centre was
+  drawn 9 px wide in the middle of its box. `fit: "stretch"` on a retail sprite (an `image`, or a `button` with a `sprite`) now
+  stretches it over its box to the pixel; the window's three pieces say so. Stretching every sprite would move the pixels of all
+  the others (their rounded boxes are a fraction of a pixel off their art's shape) and the star map's world lines (a square
+  corner picture in a 16:9 quarter) out of the shape the classic map drew them in.
+- **A button's art fills its box as drawn**, as the classic HUD redrew a button's art (`Sprite::show`) on its rounded box: the
+  four 50 px formation buttons, 37.5 px at 720, were a pixel off.
+- **The commands window draws before the main bar** (the part order in `retail.json`), so the bar's rim covers the window's
+  bottom edge where their rounded boxes overlap (1024x600), as the classic HUD drew them.
+- Kept on purpose: a slot's icon, health strip and status icon stand at their hud.hdt offsets from the slot's untrimmed box. The
+  classic slot node was the slot art's trimmed box (`put_box`), so they stood one reference px right and down of the data's
+  place, the health strip off the slot art it is cut to fit. Here they are 1 px up and left of main's at 720.
+- At 1024x600 the attack button is drawn a pixel wider than main's, where the classic code never redrew its art (above).
+
+The commands window, the frame and the slot backgrounds are on main's pixels in all three sets. Not seen: every hover, pressed
+and active art, and the clicks (nothing scripted moves the mouse); the docking and boarding icons in a slot.
+

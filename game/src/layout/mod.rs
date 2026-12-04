@@ -204,6 +204,8 @@ enum Item {
     Target,
     /// A slot of the open options menu.
     Slot(usize),
+    /// A row of the ship bar (`fleet_rows`).
+    Row(usize),
 }
 
 /// What `item.` names in a binding read under `item`.
@@ -216,6 +218,7 @@ fn scope(item: Option<Item>) -> Scope {
         Some(Item::Formation(_)) => Scope::Formation,
         Some(Item::Ship(_) | Item::Target) => Scope::Ship,
         Some(Item::Slot(_)) => Scope::Slot,
+        Some(Item::Row(_)) => Scope::Row,
     }
 }
 
@@ -416,6 +419,7 @@ impl Snap {
             Flag::ItemExists => match item {
                 Some(Item::Fleet(i)) => i < self.fleet.len(),
                 Some(Item::Gun(i)) => i < self.guns.len(),
+                Some(Item::Row(i)) => i < hl::ship_bar_rows(self.fleet.len()),
                 _ => true,
             },
             Flag::ShipFriendly => ship(&|s| s.friendly),
@@ -426,6 +430,8 @@ impl Snap {
             Flag::MenuOwn => menu("own"),
             Flag::SlotEnabled => slot(&|i, m| m.slots.get(i).is_some_and(|s| s.1)),
             Flag::ItemHover => slot(&|i, m| m.hover == Some(i)) || gun(&|g| g.hover),
+            Flag::RowLast => matches!(item, Some(Item::Row(i)) if i + 1 == hl::ship_bar_rows(self.fleet.len())),
+            Flag::Formation(f) => self.formation == Some(f),
         }
     }
 
@@ -457,6 +463,7 @@ impl Snap {
             (hl::Text::MapObjectives, _) => self.map_objectives.clone().unwrap_or_default(),
             (hl::Text::SelectedName, _) => self.selected_name.clone(),
             (hl::Text::Skin, _) => self.skin.to_lowercase(),
+            (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet.len()).to_string(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -608,6 +615,11 @@ struct Ctx<'a> {
     map: Option<(Option<String>, f32)>,
     /// Painted panels take the clicks that land on them (HUD screens); a ship label lets them through to the ship under it.
     solid: bool,
+    /// The fleet ships when the tree was built (the battle screen: the ship bar's rows and slots follow it; the tree is rebuilt when
+    /// it changes).
+    fleet: usize,
+    /// The height of the screen the widgets being built stand on, in their units (a screen's own widgets: `floor` reads it).
+    parent_h: Option<f32>,
 }
 
 impl Ctx<'_> {
@@ -627,6 +639,7 @@ impl Ctx<'_> {
         t.fill(|b| match (b, item) {
             (hl::Text::Skin, _) => self.skin.to_lowercase(),
             (hl::Text::ItemBank, Some(Item::Gun(i))) => self.banks().get(i).map(usize::to_string).unwrap_or_default(),
+            (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet).to_string(),
             _ => self.snap.text(b, item),
         })
     }
@@ -655,7 +668,7 @@ fn retail(skin: &str, r: Retail) -> Option<Vec2> {
     }
 }
 
-type Key = (u32, usize, Vec<usize>, &'static str);
+type Key = (u32, usize, Vec<usize>, &'static str, usize);
 
 fn build(
     mut commands: Commands,
@@ -667,12 +680,14 @@ fn build(
     old: Query<Entity, With<LayoutRoot>>,
     snap: Res<Snap>,
     hud: Option<Res<crate::sprites::HudData>>,
+    fleet: Res<crate::panels::FleetHud>,
     mut last: Local<Option<Key>>,
 ) {
     let class = &lib.classes[player.class];
     let banks: Vec<usize> = combat::banks(&lib, class).iter().map(|b| b.0).collect();
     let skin = hud.as_ref().map_or(crate::sprites::MENU_SKIN, |h| h.skin);
-    let key = (window.height() as u32, player.class, banks.clone(), skin);
+    // The ship bar's size and slots follow the fleet (as the classic bar was rebuilt when a ship joined or left).
+    let key = (window.height() as u32, player.class, banks.clone(), skin, fleet.rows.len());
     if last.as_ref() == Some(&key) && !old.is_empty() {
         return;
     }
@@ -691,10 +706,11 @@ fn build(
         ship: Some((player.class, banks)),
         map: None,
         solid: true,
+        fleet: fleet.rows.len(),
+        parent_h: Some(screen_h()),
     };
     // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
-    // the selected ship's name plate, the player-names window) may be built under it by the classic view. The classic ship bar needs
-    // its `ShipBarAnchor` (above the retail head's toggle), which only the classic battle screen inserts (with the retail file's `classic`).
+    // the selected ship's name plate, the player-names window) may be built under it by the classic view.
     let root = commands
         .spawn((
             crate::Scenario,
@@ -802,7 +818,8 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let sub;
     let c = match hl::units_h(w.units.as_deref()) {
         Some(h) if w.units.is_some() && h != c.unit_h() => {
-            sub = Ctx { u: c.u * c.unit_h() / h, refs: h == REF_H, ..c.clone() };
+            let u = c.u * c.unit_h() / h;
+            sub = Ctx { u, refs: h == REF_H, parent_h: c.parent_h.map(|p| p * c.u / u), ..c.clone() };
             &sub
         }
         _ => c,
@@ -835,6 +852,10 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         }
     }
     let mut node = node_for(w, at, size, u, in_flow, c.refs);
+    if let (Some(f), Some(screen), Some([_, h])) = (&w.floor, c.parent_h.filter(|_| !in_flow), size) {
+        let floor = c.resolve(&f.as_pair(), skin, item)[1];
+        floor_node(&mut node, w, at[1], h, screen, floor, u);
+    }
     let base = c.layout.base_style(w);
     let gauge = w.kind == "gauge";
     shape_node(&mut node, &base, u);
@@ -907,7 +928,8 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         // The art fills the widget's box as resolved, in reference px (the node's box is rounded to whole pixels).
         // An animation's frames fill the box as drawn (whole px), as the classic HUD swapped frames: frames trimmed differently
         // would otherwise be resampled differently.
-        let to = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.frames.is_none());
+        // A button's art fills its box as drawn (whole px), as the classic HUD redrew a button's art on its rounded box.
+        let to = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.frames.is_none() && !w.states.unwrap_or(w.kind == "button"));
         let crop = size.map(|[x, y]| Vec2::new(x, y) / c.k()).filter(|_| w.crop == Some(true));
         art = Some(spawn_sprite(commands, c, id, w, sprite, frames, skin, box_px, to, crop, &base, item));
     }
@@ -929,24 +951,64 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     }
     commands.entity(id).insert(live);
     let flow = matches!(w.kind.as_str(), "row" | "column");
+    let inner;
+    let c = match c.parent_h {
+        // A widget's children stand in it, not on the screen.
+        Some(_) => {
+            inner = Ctx { parent_h: None, ..c.clone() };
+            &inner
+        }
+        None => c,
+    };
     for child in &w.children {
         spawn(commands, c, id, child, item, flow);
     }
     Some(id)
 }
 
+/// A screen's height in layout units, whatever the window's size: the `parent_h` its own widgets stand on.
+const fn screen_h() -> f32 {
+    UNIT_H
+}
+
+/// `floor`: a vertically centred widget `h` high, `y` below the centre of a screen `screen` high, is placed from the screen's bottom,
+/// centred but never closer to it than `floor` (the classic ship bar: centred, never below its toggle).
+fn floor_node(n: &mut Node, w: &Widget, y: f32, h: f32, screen: f32, floor: f32, u: f32) {
+    if anchor_sides(w.anchor.as_deref().unwrap_or("top-left")).1 != Side::Centre {
+        return;
+    }
+    let centred = (screen - h) / 2.0 - y;
+    (n.top, n.margin.top, n.bottom) = (Val::Auto, Val::ZERO, px(centred.max(floor), u));
+}
+
 fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in_flow: bool) {
     let Some(list) = w.over.as_deref().and_then(|o| List::parse(o).ok()) else { return };
+    let inner;
+    let c = match c.parent_h {
+        Some(_) => {
+            inner = Ctx { parent_h: None, ..c.clone() };
+            &inner
+        }
+        None => c,
+    };
     let items: Vec<Item> = match list {
         List::Guns => (0..c.banks().len()).map(Item::Gun).collect(),
         List::Fleet => (0..w.max.unwrap_or(10)).map(Item::Fleet).collect(),
         List::EngineOrders => EngineOrder::ALL.iter().copied().map(Item::Engine).collect(),
         List::Formations => Formation::BUTTONS.iter().copied().map(Item::Formation).collect(),
+        List::FleetRows => (0..hl::ship_bar_rows(c.fleet)).map(Item::Row).collect(),
     };
     let items: Vec<Item> = items.into_iter().take(w.max.unwrap_or(usize::MAX)).collect();
-    let places = (w.place.as_deref() == Some("sides") && list == List::Guns).then(|| side_places(c, items.len(), w.grid.unwrap_or([40.0, 36.0])));
     let skin = hl::skin_of(w.skin.as_deref(), c.skin);
     let (at, size) = (c.resolve(&w.at, skin, None), w.size.as_ref().map(|p| c.resolve(p, skin, None)));
+    let grid = w.grid.as_ref().map(|g| c.resolve(g, skin, None));
+    let n = items.len();
+    let places = match (w.place.as_deref(), list) {
+        (Some("sides"), List::Guns) => Some(side_places(c, n, grid.unwrap_or([40.0, 36.0]))),
+        (Some("stack"), _) => grid.map(|[x, y]| (0..n).map(|i| [i as f32 * x, i as f32 * y]).collect()),
+        (Some("pairs"), List::Fleet) => grid.zip(size).map(|(g, s)| pair_places(c.fleet.min(n), n, s[0], g)),
+        _ => None,
+    };
     for (i, item) in items.iter().enumerate() {
         // Each item is a box of the repeat's size holding the repeat's children; it hides when its row is empty.
         let cell = Widget { kind: "panel".into(), anchor: w.anchor.clone(), ..default() };
@@ -975,6 +1037,18 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
             spawn(commands, c, id, child, Some(*item), false);
         }
     }
+}
+
+/// `place: "pairs"`: `n` cells `w` wide in two columns spread evenly over `grid[0]` (equal gaps beside and between them), rows
+/// `grid[1]` apart; the last of `count` items alone in its row is centred (the classic ship bar's slots, docs/re/fleet-controls.md).
+fn pair_places(count: usize, n: usize, w: f32, grid: [f32; 2]) -> Vec<[f32; 2]> {
+    let gap = (grid[0] - 2.0 * w) / 3.0;
+    (0..n)
+        .map(|i| {
+            let x = if i + 1 == count && i % 2 == 0 { (grid[0] - w) / 2.0 } else { gap + (i % 2) as f32 * (w + gap) };
+            [x, (i / 2) as f32 * grid[1]]
+        })
+        .collect()
 }
 
 /// `place: "sides"`: gun banks in three columns by where their guns stand (port, centre line, starboard), bow first, as offsets
@@ -1044,6 +1118,7 @@ fn tag_action(e: &mut EntityCommands, action: Action, item: Option<Item>, banks:
         (Action::SpeedSlower, _) => e.insert(SpeedButton::Slower),
         (Action::SpeedFaster, _) => e.insert(SpeedButton::Faster),
         (Action::Engine(o), _) | (Action::Item, Some(Item::Engine(o))) => e.insert(EngineTab(o)),
+        (Action::Formation(f), _) => e.insert(FleetButton::Formation(f)),
         (Action::Item, Some(Item::Gun(i))) => match banks.get(i) {
             Some(bank) => e.insert(GunButton(*bank)),
             None => e,
@@ -1194,6 +1269,8 @@ struct SpriteArt {
     to: Option<Vec2>,
     /// `crop`: the part of the sprite's untrimmed box drawn, from its top-left, in reference px (the widget's box).
     crop: Option<Vec2>,
+    /// `fit: "stretch"`: the art stretched over its box to the pixel (Bevy's `Stretch`), not drawn at its own shape inside it.
+    stretch: bool,
     /// The sprite and cursor state last drawn.
     last: Option<(Option<String>, usize)>,
 }
@@ -1236,6 +1313,7 @@ fn spawn_sprite(
         sprite: fixed(sprite),
         on: w.on_sprite.as_deref().map(|s| fixed(Source::parse(s, sc).0)),
         states: w.states.unwrap_or(w.kind == "button"),
+        stretch: w.fit.as_deref() == Some("stretch"),
         idle: w.idle.unwrap_or(true),
         skin,
         item,
@@ -1313,6 +1391,13 @@ fn sprite_art(
         let Ok((mut img, mut node, mut vis)) = images.get_mut(art.image) else { continue };
         match shown.0.as_deref().and_then(|n| crate::sprites::sprite_in(&assets, art.skin, n, STATES[shown.1])) {
             Some(sprite) => {
+                // `Auto` keeps the picture's shape in its box, as the classic HUD drew its sprites: their rounded boxes are a
+                // fraction of a pixel off the art's shape, so stretching them all would move their pixels, and art drawn in a
+                // box of another shape (the star map's world lines) keeps its own.
+                let mode = if art.stretch { NodeImageMode::Stretch } else { NodeImageMode::Auto };
+                if img.image_mode != mode {
+                    img.image_mode = mode;
+                }
                 match (art.crop, art.to) {
                     // Cut to the widget's box, stretched over the node's box as drawn, as the classic bar's `show_region`.
                     (Some(region), _) => sprite.show_region(&mut img, &mut node, s, Rect::from_corners(Vec2::ZERO, region)),
@@ -1804,7 +1889,20 @@ mod tests {
         let mut checked = 0;
         for (ci, class) in lib.classes.iter().enumerate().filter(|(_, c)| c.name.starts_with("Ship_Navy") && !combat::banks(&lib, c).is_empty()) {
             let banks: Vec<usize> = combat::banks(&lib, class).iter().map(|b| b.0).collect();
-            let c = Ctx { layout: &layout, assets: &assets, u: 0.75, refs: false, skin: "Navy", snap: &snap, lib: &lib, ship: Some((ci, banks.clone())), map: None, solid: true };
+            let c = Ctx {
+                layout: &layout,
+                assets: &assets,
+                u: 0.75,
+                refs: false,
+                skin: "Navy",
+                snap: &snap,
+                lib: &lib,
+                ship: Some((ci, banks.clone())),
+                map: None,
+                solid: true,
+                fleet: 0,
+                parent_h: None,
+            };
             let world = app.world_mut();
             let root = world.spawn_empty().id();
             let mut commands = world.commands();
@@ -1853,7 +1951,7 @@ mod tests {
         let assets = app.world().resource::<AssetServer>().clone();
         let snap = Snap::default();
         for skin in hl::SKINS {
-            let c = Ctx { layout: &layout, assets: &assets, u: 0.75, refs: false, skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true };
+            let c = Ctx { layout: &layout, assets: &assets, u: 0.75, refs: false, skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true, fleet: 0, parent_h: None };
             let world = app.world_mut();
             let root = world.spawn_empty().id();
             let mut commands = world.commands();
@@ -1969,6 +2067,128 @@ mod tests {
     }
 
     #[test]
+    fn ship_bar_slots_pair_up_and_a_lone_last_one_is_centred() {
+        // The classic ship bar: two 60 px slots over the Navy frame's 149 px less its 8 px post, rows 51 px apart.
+        let (w, grid) = (60.0, [141.0, 51.0]);
+        let gap = (141.0 - 2.0 * w) / 3.0;
+        let three = pair_places(3, 10, w, grid);
+        assert_eq!(three[0], [gap, 0.0]);
+        assert_eq!(three[1], [gap + w + gap, 0.0]);
+        assert_eq!(three[2], [(141.0 - w) / 2.0, 51.0], "the lone third ship is centred");
+        assert_eq!(three[3], [gap + w + gap, 51.0], "past the fleet: cells stand on, hidden");
+        assert_eq!(pair_places(4, 4, w, grid)[2], [gap, 51.0], "a full row keeps its columns");
+    }
+
+    #[test]
+    fn a_floor_keeps_a_centred_widget_above_it() {
+        let w = Widget { kind: "panel".into(), anchor: Some("right".into()), ..default() };
+        let mut n = node_for(&w, [0.0, 0.0], Some([149.0, 120.0]), 1.0, false, true);
+        floor_node(&mut n, &w, 0.0, 120.0, 720.0, 200.0, 1.0);
+        assert_eq!((n.top, n.margin.top, n.bottom), (Val::Auto, Val::ZERO, Val::Px(300.0)), "a short bar: centred");
+        floor_node(&mut n, &w, 0.0, 500.0, 720.0, 200.0, 1.0);
+        assert_eq!(n.bottom, Val::Px(200.0), "a tall one: just above its floor");
+        let top = Widget { anchor: Some("top-right".into()), ..w };
+        let mut n = node_for(&top, [0.0, 0.0], Some([1.0, 1.0]), 1.0, false, true);
+        floor_node(&mut n, &top, 0.0, 1.0, 720.0, 200.0, 1.0);
+        assert_eq!(n.bottom, Val::Auto, "only a vertically centred widget has a floor");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_retail_ship_bar_is_centred_on_the_screen() {
+        // 720 px high, three ships (two rows): the Navy bar is centred, as far above the bottom as its top is below the top (to the
+        // pixel). With the window's px per unit as the screen's height it stood on its floor instead, 135 px above the bottom.
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        let part = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some("ships")).unwrap();
+        let lib = Library::load(crate::assets_dir());
+        let mut app = App::new();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Image>().init_asset::<bevy::text::Font>();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let snap = Snap::default();
+        let c = Ctx {
+            layout: &layout,
+            assets: &assets,
+            u: 720.0 / UNIT_H,
+            refs: false,
+            skin: "Navy",
+            snap: &snap,
+            lib: &lib,
+            ship: None,
+            map: None,
+            solid: true,
+            fleet: 3,
+            parent_h: Some(screen_h()),
+        };
+        let world = app.world_mut();
+        let root = world.spawn_empty().id();
+        let mut commands = world.commands();
+        let bar = spawn(&mut commands, &c, root, part, None, false).unwrap();
+        world.flush();
+        let node = world.get::<Node>(bar).unwrap();
+        let (Val::Auto, Val::Px(bottom), Val::Px(h)) = (node.top, node.bottom, node.height) else { panic!("{node:?}") };
+        assert!((bottom - (720.0 - h) / 2.0).abs() <= 1.0, "bottom {bottom}, height {h}");
+    }
+
+    #[test]
+    fn ship_bar_rows_and_formations_read_the_fleet() {
+        let s = Snap { fleet: vec![FleetRow::default(); 3], formation: Some(Formation::Column), ..default() };
+        let flag = |f: Flag, item| s.flag(f, item);
+        assert!(!flag(Flag::RowLast, Some(Item::Row(0))) && flag(Flag::RowLast, Some(Item::Row(1))), "three ships: two rows");
+        assert!(flag(Flag::ItemExists, Some(Item::Row(1))) && !flag(Flag::ItemExists, Some(Item::Row(2))));
+        assert!(flag(Flag::Formation(Formation::Column), None) && !flag(Flag::Formation(Formation::Convoy), None));
+        assert_eq!(s.text(hl::Text::FleetRows, None), "2");
+        assert_eq!(Snap::default().text(hl::Text::FleetRows, None), "1", "an empty bar still has its frame");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn on_the_retail_ship_bar_and_commands_window_the_frames_slots_and_buttons_take_the_pointer() {
+        use crate::panels::FleetButton as B;
+        let mut slots = std::collections::HashSet::new();
+        each_node_of_retail_part("ships", |world, e, named, skin| {
+            let blocks = matches!(named, "ships" | "ships.slot.back");
+            assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
+            if let Some(B::Slot(i)) = world.get::<B>(e) {
+                assert_eq!(named, "ships.slot.back", "{skin}");
+                slots.insert((skin.to_string(), *i));
+            }
+        });
+        assert_eq!(slots.len(), 3 * 10, "ten slots in each art set");
+        let mut buttons = std::collections::HashMap::<String, usize>::new();
+        each_node_of_retail_part("commands", |world, e, named, skin| {
+            // The frame's pieces stretch over their boxes (`fit: stretch`), as the classic window's did; a button's art fills its
+            // box as drawn (no `to`), as the classic HUD redrew a button's art on its rounded box.
+            if let Some(art) = world.get::<SpriteArt>(e) {
+                assert_eq!(art.stretch, matches!(named, "commands.centre" | "commands.left" | "commands.right"), "{skin}: {named}");
+                assert_eq!(art.to.is_none(), world.get::<B>(e).is_some(), "{skin}: {named}");
+            }
+            let button = world.get::<B>(e).copied();
+            let blocks = named == "commands" || button.is_some();
+            assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
+            if let Some(b) = button {
+                *buttons.entry(format!("{named} {b:?}")).or_default() += 1;
+            }
+        });
+        let mut want: Vec<String> = Formation::BUTTONS.iter().map(|f| format!("commands.{} Formation({f:?})", hl::formation_key(*f))).collect();
+        want.extend(["commands.attack Attack".to_string(), "commands.hold_fire CeaseFire".to_string()]);
+        let mut got: Vec<String> = buttons
+            .iter()
+            .map(|(k, n)| {
+                assert_eq!(*n, 3, "{k}: one in each art set");
+                k.clone()
+            })
+            .collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+        // The window is as wide as the composed bar of each set.
+        for skin in hl::SKINS {
+            assert!(crate::sprites::bar_box_in(skin, "").is_some_and(|b| b.1.x > 0.0), "{skin}: hud/bar/<set>.json");
+        }
+    }
+
+    #[test]
     fn a_crop_gauge_shows_whole_reference_px_from_its_edge() {
         let bar = Vec2::new(32.0, 32.0);
         assert_eq!(crop_region(bar, "bottom", 1.0), Rect::new(0.0, 0.0, 32.0, 32.0));
@@ -2022,6 +2242,7 @@ mod tests {
             image: Entity::PLACEHOLDER,
             to: None,
             crop: None,
+            stretch: false,
             last: None,
         };
         let snap = Snap::default();
@@ -2056,6 +2277,7 @@ mod tests {
             image: Entity::PLACEHOLDER,
             to: None,
             crop: None,
+            stretch: false,
             last: None,
         };
         let shown = |art: &SpriteArt, snap: &Snap| sprite_shown(art, false, 0, snap).0.unwrap();

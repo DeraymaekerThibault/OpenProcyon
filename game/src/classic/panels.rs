@@ -1,11 +1,12 @@
-//! Classic (retail) in-game HUD: the ship bar and the commands window, as trees of Bevy UI nodes (the main bar, the compass corner,
-//! the weapon panel and the talking head are drawn from `content/`'s retail layout, `data/hud/retail.json`, by `layout/`; stage 3
-//! moves the rest there). Behaviour (clicks, gauge values, contacts, talking-head state) is in the shared `panels.rs`.
+//! Classic (retail) in-game HUD: the speed plate of the `game-speed` mod, as a tree of Bevy UI nodes (the main bar, the compass
+//! corner, the weapon panel, the talking head, the ship bar and the commands window are drawn from `content/`'s retail layout,
+//! `data/hud/retail.json`, by `layout/`; stage 3 moves the rest there). Behaviour (clicks, gauge values, contacts, talking-head state)
+//! is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
 //! 640x480 reference pixels of that data, multiplied by `window height / REF_H` when the tree is built; the tree is rebuilt when the ship,
-//! faction or window size changes. Every node edge is rounded to whole physical pixels (`panels::snap`). The commands window and the
-//! speed plate stand on the main bar's box, read from the composed bar's `hud/bar/<skin>.json` (`BarLayouts`).
+//! faction or window size changes. Every node edge is rounded to whole physical pixels (`panels::snap`). The speed plate stands
+//! beside the main bar's box, read from the composed bar's `hud/bar/<skin>.json` (`BarLayouts`).
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
@@ -99,7 +100,7 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle && !l.classic)),
-            (overlay, button_states, fleet_art).after(HudSet),
+            (overlay, button_states).after(HudSet),
             // The shared `panels::chat_scroll` moves the list this builds.
             chat_panel.after(HudSet).before(crate::panels::chat_follow).run_if(crate::panels::classic_draws(|l| l.chat)),
             name_plate.after(HudSet).run_if(crate::panels::classic_draws(|l| l.plate)),
@@ -222,106 +223,16 @@ fn build(
         ))
         .id();
 
-    // The main bar is drawn by the retail layout (`bar`); the commands window and the speed plate stand on its box.
-    let layout = bars.get(hud.skin);
-    let (bar_w, floor) = (layout.size.x, layout.size.y);
-    commands_window(&mut commands, &c, root, window.width() / s, bar_w, floor);
+    // The main bar is drawn by the retail layout (`bar`); the speed plate stands beside its box.
+    let bar_w = bars.get(hud.skin).size.x;
     if speed.is_some() {
         speed_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0);
     }
-    commands.insert_resource(ship_bar_anchor(&hud));
 }
 
-/// Where the classic ship bar opens: `SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON` above the ship-bar toggle's button, which stands on
-/// the talking head's housing (drawn by the retail layout, `head.toggle`), in reference px from the screen's bottom.
-fn ship_bar_anchor(hud: &HudData) -> ShipBarAnchor {
-    let size = |n: &str| size_of(hud, n).unwrap_or(Vec2::ZERO);
-    let arm_y = offset(hud, "Move_ToggleShipBar_Detail_Down").y - size("ShipBar_ToggleDetail").y;
-    let button = offset(hud, "ToggleShipBar_Button_Offset_From_Detail_TopLeft");
-    ShipBarAnchor(size("TalkingHead_Solid_Background").y - arm_y - button.y + offset(hud, "SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON").y)
-}
-
-/// A bar (the ship bar's health) that empties from the top: the bottom `h` reference px of the sprite `art`, whose box starts at `top` when full. Written
-/// only on a change.
-fn clip(node: &mut Mut<Node>, img: &mut Mut<ImageNode>, art: &Sprite, top: f32, h: f32, s: f32) {
-    let full = art.size.y;
-    let region = Rect::new(0.0, full - h, art.size.x, full);
-    let view = art.view(region, region.size());
-    let (width, height, margin) = view.geometry(s, UiRect::DEFAULT);
-    let top = px(top + full - h, s);
-    if (node.top, node.width, node.height, node.margin) != (top, width, height, margin) {
-        (node.top, node.width, node.height, node.margin) = (top, width, height, margin);
-    }
-    if img.rect != view.rect {
-        img.rect = view.rect;
-    }
-}
-
-/// Reference-px height above the screen bottom where the ship bar starts (top of the toggle button + the data's gap).
-#[derive(Resource)]
-struct ShipBarAnchor(f32);
-
-/// The ship bar's distance from the screen bottom, in window px: centred on a `window_h` screen, or `lowest` when centring would
-/// bring it lower (a tall bar on a short screen).
-fn ship_bar_bottom(window_h: f32, bar_h: f32, lowest: f32) -> f32 {
-    ((window_h - bar_h) / 2.0).max(lowest)
-}
-/// Ship-bar slot parts, by row index.
-#[derive(Component)]
-struct FleetIcon(usize);
-#[derive(Component)]
-struct FleetHealth(usize);
-#[derive(Component)]
-struct FleetStatus(usize);
 /// The selected secondary ship's name on its plate.
 #[derive(Component)]
 struct PlateText;
-/// A Fleet Commands button whose art follows the fleet state (active formation, hold fire).
-#[derive(Component)]
-struct CommandArt([States; 2]);
-
-/// Fleet Commands window (`FormationBar_*` art): a frame as wide as the main bar standing on it (`MainBarExtension` top offset),
-/// the six formation buttons from `Offset_FormationBar_Icons`, then the attack and hold-fire buttons `Offset_FleetHelpBar_Icons`.x
-/// apart. PROVISIONAL: no retail capture of the open window; the frame width and the help buttons' place are inferred from the data
-/// (the icons end at x 470 on the 487 px Navy bar).
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn commands_window(commands: &mut Commands, c: &Ctx, root: Entity, screen_w: f32, bar_w: f32, floor: f32) {
-    use crate::panels::FleetButton as B;
-    let top = offset(c.hud, "MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft").y;
-    let (l, r) = (c.size_of("FormationBar_LeftDetail"), c.size_of("FormationBar_RightDetail"));
-    let h = l.y.max(r.y);
-    let node = Node { bottom: px(floor - top - h, c.s), ..c.abs((screen_w - bar_w) / 2.0, 0.0, Vec2::new(bar_w, h)) };
-    let bar = commands.spawn((crate::panels::FleetWindow(false), Node { top: Val::Auto, ..node }, Visibility::Hidden, ChildOf(root))).id();
-    let piece = |commands: &mut Commands, name: &str, x: f32, w: f32| {
-        if let Some(art) = c.sprite(name) {
-            let (mut img, node) = c.put_box(&art, x, 0.0, Vec2::new(w, art.size.y));
-            img.image_mode = NodeImageMode::Stretch;
-            commands.spawn((img, node, ChildOf(bar), Solid, Interaction::None, FocusPolicy::Block));
-        }
-    };
-    piece(commands, "FormationBar_StretchedCenter", l.x, bar_w - l.x - r.x);
-    piece(commands, "FormationBar_LeftDetail", 0.0, l.x);
-    piece(commands, "FormationBar_RightDetail", bar_w - r.x, r.x);
-    let mut buttons: Vec<(B, String, String, f32)> = crate::ship::Formation::BUTTONS
-        .iter()
-        .map(|kind| {
-            let name = format!("{kind:?}");
-            (B::Formation(*kind), format!("FormationBar_Icon_{name}"), format!("FORMATIONBAR_ICON_{}_ACTIVE", name.to_uppercase()), 0.0)
-        })
-        .collect();
-    let attack = "FORMATIONBAR_ICON_ATTACK_MY_TARGET".to_string();
-    buttons.push((B::Attack, attack.clone(), attack, offset(c.hud, "Offset_FleetHelpBar_Icons").x));
-    // PROVISIONAL: shows the order a click gives (hold fire, or resume once held).
-    buttons.push((B::CeaseFire, "FORMATIONBAR_ICON_HOLD_FIRE".into(), "FORMATIONBAR_ICON_NOT_HOLD_FIRE".into(), 0.0));
-    let mut at = offset(c.hud, "Offset_FormationBar_Icons");
-    for (action, idle, on, gap) in buttons {
-        let (Some(art), Some(a), Some(b)) = (c.sprite(&idle), c.states(&idle), c.states(&on)) else { continue };
-        at.x += gap;
-        commands.spawn((action, c.put(&art, at.x, at.y), CommandArt([a, b]), ChildOf(bar), Solid, Interaction::None, FocusPolicy::Block));
-        at.x += art.size.x;
-    }
-}
-
 /// Not retail: the game-speed control (only with `SpeedControl`, from the `game-speed` mod), a tooltip-backdrop plate beside the main bar's right end between round slower /
 /// faster buttons (the front-end Prev / Next art at 30 px, which only the Navy set has).
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -421,119 +332,6 @@ fn state_index(i: &Interaction) -> usize {
     }
 }
 
-/// Ship bar (secondary ships, `ShipBar_*` art) above the ship-bar toggle at the right edge: `TopDetail`, one `StretchedCenter` per
-/// extra row, `BottomDetail`; two slot columns, a lone last slot centred (docs/re/fleet-controls.md). Each slot: its background
-/// (selected art for the selected ship), the class icon at `Offset_ShipBar_ShipIcon`, the `ShipBar_Health` strip clipped from the
-/// top as the ship loses health, and the docking/boarding icon. PROVISIONAL: slot columns and the 51 px row pitch are read off the
-/// art (first row at `SHIPBAR_SHIPICON_ORIGIN_OFFSET_FROM_SHIPBAR_TOPLEFT`.y); scroll arrows and the open/close slide are not drawn.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn fleet_art(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    hud: Res<HudData>,
-    time: Res<Time>,
-    model: Res<crate::panels::FleetHud>,
-    anchor: Option<Res<ShipBarAnchor>>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    roots: Query<Entity, With<HudRoot>>,
-    mut built: Local<Option<(Entity, usize)>>,
-    old: Query<(Entity, &crate::panels::FleetWindow)>,
-    mut windows: Query<(&crate::panels::FleetWindow, &mut Visibility), (Without<crate::panels::FleetButton>, Without<FleetStatus>, Without<crate::panels::SelectedName>)>,
-    mut buttons: Query<
-        (&crate::panels::FleetButton, &Interaction, &mut ImageNode, &mut Node, Option<&CommandArt>),
-        (Without<FleetIcon>, Without<FleetHealth>, Without<FleetStatus>),
-    >,
-    mut icons: Query<(&FleetIcon, &mut ImageNode, &mut Node), (Without<crate::panels::FleetButton>, Without<FleetHealth>, Without<FleetStatus>)>,
-    mut health: Query<(&FleetHealth, &mut Node, &mut ImageNode), (Without<crate::panels::FleetButton>, Without<FleetIcon>, Without<FleetStatus>)>,
-    mut status: Query<(&FleetStatus, &mut ImageNode, &mut Node, &mut Visibility), (Without<crate::panels::FleetButton>, Without<FleetIcon>, Without<FleetHealth>)>,
-) {
-    use crate::panels::{FleetButton as B, FleetWindow};
-    let (Some(root), Some(anchor)) = (roots.iter().next(), anchor) else { return };
-    let s = hud_scale(&window);
-    let c = Ctx { assets: &assets, hud: &hud, s };
-    let n = model.rows.len();
-    if *built != Some((root, n)) {
-        *built = Some((root, n));
-        for (e, w) in &old {
-            if w.0 {
-                commands.entity(e).despawn();
-            }
-        }
-        let (top, mid, bottom) = (c.size_of("ShipBar_TopDetail"), c.size_of("ShipBar_StretchedCenter"), c.size_of("ShipBar_BottomDetail"));
-        let rows = n.div_ceil(2).max(1);
-        let h = top.y + (rows - 1) as f32 * mid.y + bottom.y;
-        // Vertically centred on the right edge like the weapon panel, and never lower than just above its toggle.
-        // PROVISIONAL: from play (the retail bar stands about halfway up the screen); the data's offset only places it above the toggle.
-        let lift = ship_bar_bottom(window.height(), h * s, anchor.0 * s);
-        let node = Node { right: Val::Px(0.0), bottom: Val::Px(lift), left: Val::Auto, top: Val::Auto, ..c.abs(0.0, 0.0, Vec2::new(top.x, h)) };
-        let bar = commands.spawn((FleetWindow(true), node, Visibility::Hidden, ChildOf(root))).id();
-        let mut y = 0.0;
-        for (name, size, count) in [("ShipBar_TopDetail", top, 1), ("ShipBar_StretchedCenter", mid, rows - 1), ("ShipBar_BottomDetail", bottom, 1)] {
-            for _ in 0..count {
-                if let Some(art) = c.sprite(name) {
-                    commands.spawn((c.put_box(&art, 0.0, y, size), ChildOf(bar), Solid, Interaction::None, FocusPolicy::Block));
-                }
-                y += size.y;
-            }
-        }
-        let slot = c.size_of("ShipBar_SlotBackground");
-        let first = offset(&hud, "SHIPBAR_SHIPICON_ORIGIN_OFFSET_FROM_SHIPBAR_TOPLEFT").y;
-        let inner = top.x - 8.0; // the gold post on the right
-        let gap = (inner - 2.0 * slot.x) / 3.0;
-        for i in 0..n {
-            let x = if i + 1 == n && i % 2 == 0 { (inner - slot.x) / 2.0 } else { gap + (i % 2) as f32 * (slot.x + gap) };
-            let Some(art) = c.sprite("ShipBar_SlotBackground") else { continue };
-            let cell = commands.spawn((B::Slot(i), c.put_box(&art, x, first + (i / 2) as f32 * mid.y, slot), ChildOf(bar), Solid, Interaction::None, FocusPolicy::Block)).id();
-            let o = offset(&hud, "Offset_ShipBar_ShipIcon");
-            commands.spawn((FleetIcon(i), ImageNode::default(), c.abs(o.x, o.y, c.size_of("ShipBar_ShipIcon_Navy_Cutter")), ChildOf(cell)));
-            if let Some(art) = c.sprite("ShipBar_Health") {
-                commands.spawn((FleetHealth(i), c.put(&art, 0.0, 0.0), ChildOf(cell)));
-            }
-            if let Some(art) = c.sprite("ShipStatus_Icon_Docking_Frame0") {
-                let at = o + offset(&hud, "PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT");
-                commands.spawn((FleetStatus(i), c.put(&art, at.x, at.y), Visibility::Hidden, ChildOf(cell)));
-            }
-        }
-    }
-    for (w, mut v) in &mut windows {
-        v.set_if_neq(if if w.0 { model.ships } else { model.commands } { Visibility::Inherited } else { Visibility::Hidden });
-    }
-    for (b, interaction, mut img, mut node, art) in &mut buttons {
-        let pick = match b {
-            B::Slot(i) => model.rows.get(*i).and_then(|row| {
-                let art = if row.selected { "ShipBar_Selected_SlotBackground" } else { "ShipBar_SlotBackground" };
-                c.states(art).map(|st| st.art[state_index(interaction)].clone())
-            }),
-            B::Formation(kind) => art.map(|a| a.0[(model.active == Some(*kind)) as usize].art[state_index(interaction)].clone()),
-            B::CeaseFire => art.map(|a| a.0[model.cease_fire as usize].art[state_index(interaction)].clone()),
-            _ => None,
-        };
-        if let Some(pick) = pick {
-            pick.show(&mut img, &mut node, s);
-        }
-    }
-    for (FleetIcon(i), mut img, mut node) in &mut icons {
-        if let Some(art) = model.rows.get(*i).and_then(|row| c.sprite(&row.icon)) {
-            art.show(&mut img, &mut node, s);
-        }
-    }
-    let health_art = c.sprite("ShipBar_Health");
-    for (FleetHealth(i), mut node, mut img) in &mut health {
-        let (Some(row), Some(art)) = (model.rows.get(*i), health_art.as_ref()) else { continue };
-        // Clipped from the top: the strip shrinks towards the bottom as the ship loses health.
-        let h = (art.size.y * row.health).round();
-        clip(&mut node, &mut img, art, 0.0, h, s);
-    }
-    for (FleetStatus(i), mut img, mut node, mut v) in &mut status {
-        let kind = model.rows.get(*i).map_or("", |r| r.status);
-        v.set_if_neq(if kind.is_empty() { Visibility::Hidden } else { Visibility::Inherited });
-        let frame = (time.elapsed_secs() * crate::panels::STATUS_FPS) as usize % 6;
-        if let Some(art) = (!kind.is_empty()).then(|| c.sprite(&format!("ShipStatus_Icon_{kind}_Frame{frame}"))).flatten() {
-            art.show(&mut img, &mut node, s);
-        }
-    }
-}
-
 use crate::panels::{ChatList, ChatPanel, ChatThumb};
 
 const CHAT_SIZE: Vec2 = Vec2::new(crate::panels::CHAT_SIZE[0], crate::panels::CHAT_SIZE[1]);
@@ -602,12 +400,6 @@ fn chat_panel(
 mod tests {
     use super::*;
     use crate::assets_dir;
-
-    #[test]
-    fn the_ship_bar_is_centred_but_stays_above_its_toggle() {
-        assert_eq!(ship_bar_bottom(720.0, 120.0, 200.0), 300.0, "a short bar: centred");
-        assert_eq!(ship_bar_bottom(720.0, 500.0, 200.0), 200.0, "a tall one: just above the toggle");
-    }
 
     #[test]
     #[ignore = "needs imported assets"]

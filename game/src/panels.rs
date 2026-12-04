@@ -337,8 +337,6 @@ fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<
         }
     }
 }
-#[derive(Component)]
-pub struct FleetWindow(pub bool); // true: ship bar, false: commands
 /// Name plate of the selected ship, shown while it is a secondary (not the command ship).
 #[derive(Component)]
 pub struct SelectedName;

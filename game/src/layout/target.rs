@@ -32,8 +32,20 @@ pub(super) fn spawn(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let ctx =
-        Ctx { layout: &loaded.0, assets: &assets, u: window.height().max(1.0) / UNIT_H, refs: false, skin: snap.skin, snap: &snap, lib: &lib, ship: None, map: None, solid: false };
+    let ctx = Ctx {
+        layout: &loaded.0,
+        assets: &assets,
+        u: window.height().max(1.0) / UNIT_H,
+        refs: false,
+        skin: snap.skin,
+        snap: &snap,
+        lib: &lib,
+        ship: None,
+        map: None,
+        solid: false,
+        fleet: 0,
+        parent_h: None,
+    };
     let root =
         commands.spawn((crate::Scenario, TargetRoot, Node { position_type: PositionType::Absolute, ..default() }, Visibility::Hidden, FocusPolicy::Pass, GlobalZIndex(5))).id();
     for w in &target.widgets {

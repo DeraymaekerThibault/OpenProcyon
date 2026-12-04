@@ -415,8 +415,9 @@ pub struct Widget {
     pub over: Option<String>,
     pub max: Option<usize>,
     pub place: Option<String>,
-    /// `place: "sides"`: the horizontal distance of the port and starboard columns from the centre, and the row pitch.
-    pub grid: Option<[f32; 2]>,
+    /// `place: "sides"`: the horizontal distance of the port and starboard columns from the centre, and the row pitch; `"stack"`:
+    /// the step from one item to the next; `"pairs"`: the width the two columns share, and the row pitch.
+    pub grid: Option<Pair>,
     pub gap: f32,
     pub padding: f32,
     // chart (star map)
@@ -462,6 +463,9 @@ pub struct Widget {
     /// `edges`: both edges of the box on whole pixels (tiles that share their edges, as the classic HUD's part boxes); `box`
     /// (default): its place and its size rounded on their own.
     pub snap: Option<String>,
+    /// A vertically centred widget on a screen (anchor `left`, `centre` or `right`) never stands lower than this far above the
+    /// screen's bottom (the ship bar above its toggle).
+    pub floor: Option<Len>,
 }
 
 /// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
@@ -520,11 +524,37 @@ fn terms(s: &str, pair: bool) -> Result<Vec<(f32, Term<'_>)>, String> {
             return Err(format!("'{s}': expected + or - before '{rest}'"));
         }
         let end = rest.find(['+', '-']).unwrap_or(rest.len());
-        out.push((sign, term(rest[..end].trim(), pair).map_err(|e| format!("'{s}': {e}"))?));
+        let (k, t) = product(rest[..end].trim(), pair).map_err(|e| format!("'{s}': {e}"))?;
+        out.push((sign * k, t));
         rest = rest[end..].trim_start();
         if rest.is_empty() {
             return Ok(out);
         }
+    }
+}
+
+/// A term times numbers (`2 * @ShipBar_StretchedCenter.h`, `{fleet.rows} * @Name.h`): one retail term or number, and numbers. A text
+/// binding standing alone for a number is filled when the widget is built; until then (the check) it counts as 1.
+fn product(t: &str, pair: bool) -> Result<(f32, Term<'_>), String> {
+    if !t.contains('*') {
+        return Ok((1.0, term(t, pair)?));
+    }
+    let (mut k, mut found) = (1.0, None);
+    for f in t.split('*').map(str::trim) {
+        if let Ok(v) = f.parse::<f32>() {
+            k *= v;
+        } else if f.len() > 2 && f.starts_with('{') && f.ends_with('}') && !f[1..f.len() - 1].contains(['{', '}']) {
+            // A number binding, filled when the widget is built.
+        } else if found.is_some() {
+            return Err(format!("'{t}': a product is one term times numbers"));
+        } else {
+            found = Some(term(f, pair)?);
+        }
+    }
+    match found {
+        Some(f) => Ok((k, f)),
+        None if !pair => Ok((1.0, Term::Num(k))),
+        None => Err(format!("'{t}': a pair is an offset (@Name) or a sprite's size (@Name.size), times numbers")),
     }
 }
 
@@ -659,6 +689,13 @@ impl Pair {
     }
 }
 
+impl Len {
+    /// The length as the second of a pair (the pair's code reads, fills and checks it).
+    pub fn as_pair(&self) -> Pair {
+        Pair::Two([Len::Num(0.0), self.clone()])
+    }
+}
+
 /// Reference px per window height (the classic HUD's 640x480 art at 960 px high is 1:1).
 pub const REF_H: f32 = 960.0;
 /// Layout units per window height.
@@ -736,6 +773,7 @@ const WIDGET_KEYS: &[&str] = &[
     "range",
     "crop",
     "snap",
+    "floor",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
 /// A radar's icon kinds.
@@ -805,6 +843,8 @@ pub enum Scope {
     Ship,
     /// A slot of the options menu.
     Slot,
+    /// A row of the ship bar's frame (`fleet_rows`).
+    Row,
 }
 impl Scope {
     fn name(self) -> &'static str {
@@ -816,6 +856,7 @@ impl Scope {
             Scope::Formation => "in a repeat over formations",
             Scope::Ship => "in a ship label or the target mark",
             Scope::Slot => "in a menu slot",
+            Scope::Row => "in a repeat over fleet_rows",
         }
     }
 }
@@ -870,6 +911,10 @@ pub enum Flag {
     SlotEnabled,
     /// The mouse is on the item: a menu slot, or a gun bank's button (hovered or pressed).
     ItemHover,
+    /// The ship bar's last row (its frame's bottom piece).
+    RowLast,
+    /// The fleet's formation is this one (`formation.<key>`; the formation buttons' active art).
+    Formation(Formation),
 }
 
 use Scope as S;
@@ -914,6 +959,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("menu.own", Flag::MenuOwn, ANY),
     ("item.enabled", Flag::SlotEnabled, &[S::Slot]),
     ("item.hover", Flag::ItemHover, &[S::Slot, S::Gun]),
+    ("item.last", Flag::RowLast, &[S::Row]),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -974,6 +1020,8 @@ pub enum Text {
     Skin,
     /// A gun bank's number on its class (`combat::banks`), for retail names such as `@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`.
     ItemBank,
+    /// The ship bar's rows: two fleet ships a row, at least one ([`ship_bar_rows`]); a number for lengths (`{fleet.rows} * @Name.h`).
+    FleetRows,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -986,6 +1034,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
     ("item.bank", Text::ItemBank, &[S::Gun]),
+    ("fleet.rows", Text::FleetRows, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1055,6 +1104,8 @@ pub enum Action {
     SpeedSlower,
     SpeedFaster,
     Engine(EngineOrder),
+    /// A formation button (`formation.<key>`): the fleet takes that formation.
+    Formation(Formation),
     /// The retail speed dial: the order nearest the click in the widget's box (shared `panels::engine_input`).
     EngineDial,
     /// The item's own action: fire or arm a gun bank, select a fleet row, order an engine order or a formation.
@@ -1085,6 +1136,8 @@ pub enum List {
     Fleet,
     EngineOrders,
     Formations,
+    /// The ship bar's rows ([`ship_bar_rows`]).
+    FleetRows,
 }
 impl List {
     pub fn scope(self) -> Scope {
@@ -1093,11 +1146,22 @@ impl List {
             List::Fleet => Scope::Fleet,
             List::EngineOrders => Scope::Engine,
             List::Formations => Scope::Formation,
+            List::FleetRows => Scope::Row,
         }
     }
 }
-const LISTS: &[(&str, List, &[Scope])] =
-    &[("guns", List::Guns, ANY), ("fleet", List::Fleet, ANY), ("engine_orders", List::EngineOrders, ANY), ("formations", List::Formations, ANY)];
+const LISTS: &[(&str, List, &[Scope])] = &[
+    ("guns", List::Guns, ANY),
+    ("fleet", List::Fleet, ANY),
+    ("engine_orders", List::EngineOrders, ANY),
+    ("formations", List::Formations, ANY),
+    ("fleet_rows", List::FleetRows, ANY),
+];
+
+/// The rows of the ship bar for `n` fleet ships: two a row, at least one (the frame's top and bottom pieces).
+pub fn ship_bar_rows(n: usize) -> usize {
+    n.div_ceil(2).max(1)
+}
 
 pub fn engine_order(s: &str) -> Option<EngineOrder> {
     match s {
@@ -1117,6 +1181,14 @@ pub fn engine_name(o: EngineOrder) -> &'static str {
 /// A formation's key (`line_abreast`).
 pub fn formation_key(f: Formation) -> String {
     serde_json::to_value(f).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+}
+
+/// The formation button a key names (`formation.<key>`).
+fn formation(key: &str) -> Result<Formation, String> {
+    Formation::BUTTONS.iter().copied().find(|f| formation_key(*f) == key).ok_or_else(|| {
+        let keys: Vec<String> = Formation::BUTTONS.iter().map(|f| formation_key(*f)).collect();
+        format!("no formation '{key}' ({})", keys.join(", "))
+    })
 }
 
 /// Looks `name` up in `table`; the error says why it cannot be used here.
@@ -1144,6 +1216,9 @@ impl Cond {
         }
         if let Some(o) = s.strip_prefix("engine.") {
             return engine_order(o).map(Cond::Engine).ok_or_else(|| format!("no engine order '{o}' (stop, slow, full, emergency)"));
+        }
+        if let Some(f) = s.strip_prefix("formation.") {
+            return formation(f).map(|f| Cond::Flag(Flag::Formation(f)));
         }
         find("condition", FLAGS, s, scope).map(Cond::Flag)
     }
@@ -1216,6 +1291,9 @@ impl Action {
     pub fn parse(s: &str, scope: Scope) -> Result<Action, String> {
         if let Some(o) = s.strip_prefix("engine.") {
             return engine_order(o).map(Action::Engine).ok_or_else(|| format!("no engine order '{o}' (stop, slow, full, emergency)"));
+        }
+        if let Some(f) = s.strip_prefix("formation.") {
+            return formation(f).map(Action::Formation);
         }
         find("action", ACTIONS, s, scope)
     }
@@ -1563,6 +1641,17 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
             r.error(&key("range"), format!("range {range}: a share of the box's width, more than 0"));
         }
     }
+    if w.floor.is_some() {
+        if w.size.is_none() {
+            r.error(&key("floor"), "a floor keeps the widget's bottom edge up: give the widget a `size`");
+        }
+        if !matches!(w.anchor.as_deref(), Some("left" | "centre" | "center" | "right")) {
+            r.error(&key("floor"), "a floor is for a vertically centred widget (anchor left, centre or right)");
+        }
+    }
+    if w.grid.is_some() && w.kind != "repeat" {
+        r.warn(&key("grid"), "only a repeat reads grid");
+    }
     if w.kind == "chat" && place != Place::Chat {
         r.error(&key("type"), "the chat lines are drawn only in the chat panel (screens.chat)");
     }
@@ -1576,8 +1665,8 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     if let Some(f) = &w.fit {
         if !FITS.contains(&f.as_str()) {
             r.error(&key("fit"), format!("fit '{f}' (stretch, contain or cover)"));
-        } else if w.kind != "image" {
-            r.warn(&key("fit"), "only an image reads fit");
+        } else if w.kind != "image" && !(w.kind == "button" && f == "stretch" && w.sprite.is_some()) {
+            r.warn(&key("fit"), "only an image reads fit (a button with a sprite reads stretch)");
         }
     }
     if w.thumb.is_some() {
@@ -1699,8 +1788,16 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
         if scope != Scope::None {
             r.error(at, format!("a repeat cannot be used {}", scope.name()));
         }
-        if w.place.as_deref().is_some_and(|p| p != "sides") || (w.place.is_some() && w.over.as_deref() != Some("guns")) {
-            r.error(&key("place"), "place \"sides\" is only for a repeat over guns");
+        match (w.place.as_deref(), w.over.as_deref()) {
+            (None | Some("stack"), _) | (Some("sides"), Some("guns")) => {}
+            (Some("pairs"), Some("fleet")) if w.size.is_some() => {}
+            (Some("pairs"), Some("fleet")) => r.error(&key("size"), "place \"pairs\" spreads cells of the repeat's `size`: give it one"),
+            (Some("sides"), _) => r.error(&key("place"), "place \"sides\" is only for a repeat over guns"),
+            (Some("pairs"), _) => r.error(&key("place"), "place \"pairs\" is only for a repeat over fleet"),
+            (Some(p), _) => r.error(&key("place"), format!("place '{p}' (sides, pairs or stack)")),
+        }
+        if matches!(w.place.as_deref(), Some("pairs" | "stack")) && w.grid.is_none() {
+            r.error(&key("grid"), "place \"pairs\" and \"stack\" need a `grid`");
         }
     }
     for (i, c) in v["children"].as_array().into_iter().flatten().enumerate() {
@@ -1715,7 +1812,8 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     {
         r.error(&key("units"), format!("units '{u}' (ref or layout)"));
     }
-    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref())] {
+    let floor = w.floor.as_ref().map(Len::as_pair);
+    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref())] {
         match p.map(Pair::names) {
             // A name with bindings is looked up when the widget is built (a name the art set lacks reads 0).
             Some(Ok(names)) => r.art.extend(
@@ -2255,7 +2353,8 @@ mod tests {
                            {"type": "chat"},
                            {"type": "panel", "fit": "cover", "thumb": {"type": "panel"}},
                            {"type": "image", "src": "b.png", "fit": "zoom"},
-                           {"type": "text", "text": "{selected.nam}", "show": "selected.other"}],
+                           {"type": "text", "text": "{selected.nam}", "show": "selected.other"},
+                           {"type": "button", "sprite": "X", "fit": "stretch"}, {"type": "button", "sprite": "X", "fit": "contain"}],
                 "map": [{"type": "panel", "reveal": [0.8, 0.2]}, {"type": "panel", "reveal": [0, 0.5]}],
                 "chat": {"type": "panel", "show": "chat_open", "children": [
                     {"type": "chat", "font_size": 14, "thumb": {"type": "panel", "size": [6, 20], "fil": "#ffffff"}}]},
@@ -2265,10 +2364,11 @@ mod tests {
         let expected = [
             "screens.battle[0].reveal: reveal is the star map's open animation (screens.map only)",
             "screens.battle[1].type: the chat lines are drawn only in the chat panel (screens.chat)",
-            "screens.battle[2].fit: only an image reads fit",
+            "screens.battle[2].fit: only an image reads fit (a button with a sprite reads stretch)",
             "screens.battle[2].thumb: only a chat widget reads thumb",
             "screens.battle[3].fit: fit 'zoom' (stretch, contain or cover)",
             "screens.battle[4].text: no text 'selected.nam' (did you mean 'selected.name'?)",
+            "screens.battle[6].fit: only an image reads fit (a button with a sprite reads stretch)",
             "screens.map[0].reveal: reveal [0.8, 0.2]: two shares of the open animation, 0 <= from <= to <= 1",
             "screens.chat.children[0].thumb.fil: unknown key 'fil'; nothing reads it",
             "screens.plate.reveal: reveal is the star map's open animation (screens.map only)",
@@ -2713,6 +2813,72 @@ mod tests {
     }
 
     #[test]
+    fn products_in_expressions() {
+        let look = |r: Retail| match r {
+            Retail::Size("Mid") => Some(Vec2::new(149.0, 51.0)),
+            Retail::Size("Top") => Some(Vec2::new(149.0, 52.0)),
+            Retail::BarSize("") => Some(Vec2::new(549.0, 76.0)),
+            _ => None,
+        };
+        let pair = |v: Json| serde_json::from_value::<Pair>(v).unwrap();
+        // The ship bar's height for three rows, as the layout fills `{fleet.rows}` when it builds the bar.
+        let h = pair(serde_json::json!([0, "@Top.h + {fleet.rows} * @Mid.h - @Mid.h"]));
+        assert_eq!(h.filled(&|e| e.replace("{fleet.rows}", "3")).resolve(1.0, &look), [0.0, 154.0]);
+        assert_eq!(pair(serde_json::json!(["2 * @Mid.w * 0.5", "@Top.h * 2 - 4"])).resolve(1.0, &look), [149.0, 100.0]);
+        assert_eq!(pair(serde_json::json!("2 * @Mid.size")).resolve(1.0, &look), [298.0, 102.0], "a pair times a number");
+        assert_eq!(pair(serde_json::json!(["@bar.w - @Top.w", "@bar.h"])).resolve(1.0, &look), [400.0, 76.0]);
+        assert_eq!(pair(serde_json::json!("@bar.size")).resolve(1.125, &look), [617.625, 85.5]);
+        assert_eq!(h.names().unwrap(), [Retail::Size("Top"), Retail::Size("Mid"), Retail::Size("Mid")], "a number binding is not a name");
+        for (bad, why) in [
+            (serde_json::json!(["@A.w * @B.h", 0]), "one term times numbers"),
+            (serde_json::json!(["2 * @bar.x", 0]), "on the main bar"),
+            (serde_json::json!("2 * 3"), "a pair is an offset"),
+            (serde_json::json!(["2 *", 0]), "a term is missing"),
+        ] {
+            let e = pair(bad.clone()).names().unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        assert_eq!([0, 1, 2, 3, 4, 10].map(ship_bar_rows), [1, 1, 1, 2, 2, 5], "two ships a row, at least one row");
+    }
+
+    #[test]
+    fn ship_bar_and_commands_keys_are_checked() {
+        let doc = serde_json::json!({"screens": {"battle": [
+            {"type": "panel", "anchor": "right", "size": [10, "{fleet.rows} * 4"], "floor": "@Head.h + 2", "children": [
+                {"type": "repeat", "over": "fleet_rows", "place": "stack", "grid": [0, 4], "children": [{"type": "panel", "show": "item.last"}]},
+                {"type": "repeat", "over": "fleet", "place": "pairs", "size": [4, 4], "grid": ["@Top.w - 8", 4]}]},
+            {"type": "panel", "anchor": "bottom", "floor": 3},
+            {"type": "repeat", "over": "guns", "place": "pairs", "grid": [1, 1]},
+            {"type": "repeat", "over": "fleet", "place": "pairs", "grid": [1, 1]},
+            {"type": "repeat", "over": "fleet", "place": "stack"},
+            {"type": "repeat", "over": "fleet", "place": "grid", "grid": [1, 1]},
+            {"type": "panel", "show": "item.last | formation.convoy", "grid": [1, 1]},
+            {"type": "button", "action": "formation.wedge", "active": "formation.line_abreast"},
+            {"type": "text", "text": "{fleet.rows} rows of {fleet.row}"}]}});
+        assert_eq!(
+            messages(doc.clone()),
+            [
+                "screens.battle[1].floor: a floor keeps the widget's bottom edge up: give the widget a `size`",
+                "screens.battle[1].floor: a floor is for a vertically centred widget (anchor left, centre or right)",
+                "screens.battle[2].place: place \"pairs\" is only for a repeat over fleet",
+                "screens.battle[3].size: place \"pairs\" spreads cells of the repeat's `size`: give it one",
+                "screens.battle[4].grid: place \"pairs\" and \"stack\" need a `grid`",
+                "screens.battle[5].place: place 'grid' (sides, pairs or stack)",
+                "screens.battle[6].grid: only a repeat reads grid",
+                "screens.battle[6].show: condition 'item.last' cannot be used outside a repeat",
+                "screens.battle[7].action: no formation 'wedge' (line_abreast, echelon_left, echelon_right, column, diamond, convoy)",
+                "screens.battle[8].text: no text 'fleet.row' (did you mean 'fleet.rows'?)",
+            ]
+        );
+        let art: Vec<String> = check(&doc).art.into_iter().map(|(k, n)| format!("{}: {n:?}", k.dotted())).collect();
+        assert!(art.contains(&"screens.battle[0].floor: Sprite(\"Head\")".to_string()), "{art:?}");
+        assert!(art.contains(&"screens.battle[0].children[1].grid: Sprite(\"Top\")".to_string()), "{art:?}");
+        assert_eq!(Action::parse("formation.convoy", Scope::None), Ok(Action::Formation(Formation::Convoy)));
+        assert_eq!(Cond::parse("formation.column", Scope::None), Ok(Cond::Flag(Flag::Formation(Formation::Column))));
+        assert_eq!(List::parse("fleet_rows").map(List::scope), Ok(Scope::Row));
+    }
+
+    #[test]
     fn a_tint_by_a_value_mixes_its_stops() {
         let (y, w) = (crate::theme::hex("#ffe64d").unwrap(), Color::WHITE);
         let close = |a: Color, b: Color| (a.to_srgba().to_vec4() - b.to_srgba().to_vec4()).abs().max_element() < 1e-4;
@@ -2759,7 +2925,8 @@ mod tests {
         let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
         // Each top-level part is named for itself, and everything in it starts with its name.
         let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
-        assert_eq!(parts, ["weapons", "head", "compass", "bar"]);
+        // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
+        assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships"]);
         assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
     }
 }
