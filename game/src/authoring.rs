@@ -30,6 +30,8 @@
 //! - [`resolved_ship`]: a ship as the loader sees it ([`ResolvedShip`]): speed, thrust, mass, hit points, mounts and every hardpoint
 //!   in game axes, each value with its [`Source`] (a JSON pointer into `ship.json`, a model node, or a fallback rule), serializable.
 //!   It is built from the merged document the loader hands back, so which of `ship.json` and the model wins is decided once.
+//! - [`scenery_collision`]: the `data/collision.json` entry of a scenery type made from its model (`--scenery-collision`), so a mod's
+//!   own island or rock blocks ships and shells.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
 //! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
@@ -45,6 +47,7 @@ use serde_json::Value;
 mod annotate;
 mod art;
 mod check_mod;
+mod collision;
 mod extensions;
 mod json;
 #[cfg(test)]
@@ -59,6 +62,7 @@ pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use art::{GunBank, ShipArt, ship_art};
 pub use check_mod::{check_mod, check_mod_with, unknown_key_findings, unknown_keys};
+pub use collision::scenery_collision;
 pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;
 pub use rule_report::{RuleReport, RuleReportEntry, RuleReportOutcome, rule_report_schema};

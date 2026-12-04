@@ -1,5 +1,5 @@
 //! The command-line flags that print something and exit, before any window, asset or mod work: `--version`, `--help` / `-h`,
-//! `--dump-schemas <dir>` and `--check-mod <dir> [--json]`. (The mission-authoring flags are in `rules/cli.rs`.)
+//! `--dump-schemas <dir>`, `--check-mod <dir> [--json]` and `--scenery-collision <model.glb> [file]`. (The mission-authoring flags are in `rules/cli.rs`.)
 
 use std::io::Write;
 use std::path::Path;
@@ -123,6 +123,8 @@ Mod authoring (no window, no assets needed unless said):
   --check-mission <map id|all>   check the mission rules of a map (needs assets; takes --mod)
   --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, mod, map, mission, script and media files
   --dump-rule-schema [file]      write the mission rule schema (stdout without a file)
+  --scenery-collision <model.glb> [file]  write the data/collision.json entry a scenery model collides with (stdout
+                                 without a file), to store under the scenery's type in a mod's data/collision.json
   --rule-trace, --why <rule>     while a mission plays, log why rules have not fired
   --rule-report <file>           when the battle ends, write what each rule of the mission did to <file> (JSON)
   --console                      open the developer console (~) in a release build
@@ -163,7 +165,8 @@ Other:
 Environment: PROCYON_ASSETS is the folder of the imported assets (default: the per-user folder). Docs: docs/modding.md.
 ";
 
-/// Runs `--help`, `--version` or `--dump-schemas <dir>` when given and returns the exit status; `None` when neither is.
+/// Runs `--help`, `--version`, `--scenery-collision`, `--check-mod` or `--dump-schemas <dir>` when given and returns the exit status;
+/// `None` when none is.
 pub fn quick(args: &[String]) -> Option<i32> {
     if args.iter().skip(1).any(|a| a == "--version") {
         println!("OpenProcyon {}", crate::authoring::ENGINE_VERSION);
@@ -172,6 +175,9 @@ pub fn quick(args: &[String]) -> Option<i32> {
     if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
         print!("{HELP}");
         return Some(0);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--scenery-collision") {
+        return Some(scenery_collision(args.get(i + 1).filter(|a| !a.starts_with("--")), args.get(i + 2).filter(|a| !a.starts_with("--"))));
     }
     if let Some(i) = args.iter().position(|a| a == "--check-mod") {
         return Some(check_mod(args.get(i + 1).filter(|a| !a.starts_with("--")), args.iter().any(|a| a == "--json")));
@@ -189,6 +195,42 @@ pub fn quick(args: &[String]) -> Option<i32> {
         Err(e) => {
             eprintln!("cannot write the schemas to {dir}: {e}");
             Some(2)
+        }
+    }
+}
+
+/// `--scenery-collision <model.glb> [file]`: the entry of `authoring::scenery_collision` as compact JSON, to `file` or stdout. 0 when it
+/// was written, 1 when the model gives none (the reason on stderr), 2 when no model is given or a file cannot be read or written.
+fn scenery_collision(model: Option<&String>, out: Option<&String>) -> i32 {
+    let Some(model) = model else {
+        eprintln!("--scenery-collision takes the scenery model (.glb)");
+        return 2;
+    };
+    let bytes = match std::fs::read(model) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{model}: {e}");
+            return 2;
+        }
+    };
+    let entry = match crate::authoring::scenery_collision(&bytes) {
+        Ok(v) => v.to_string(),
+        Err(e) => {
+            eprintln!("{model}: {e}");
+            return 1;
+        }
+    };
+    match out {
+        Some(file) => match std::fs::write(file, entry) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                2
+            }
+        },
+        None => {
+            println!("{entry}");
+            0
         }
     }
 }

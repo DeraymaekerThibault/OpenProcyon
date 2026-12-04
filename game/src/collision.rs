@@ -75,6 +75,12 @@ impl FromWorld for Shapes {
     fn from_world(_: &mut World) -> Self {
         let path = crate::assets_dir().join("data/collision.json");
         let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).expect("Invalid collision data");
+        Self::from_doc(&doc)
+    }
+}
+impl Shapes {
+    /// The shapes of a parsed `data/collision.json` (panics on a malformed entry, as loading the file does).
+    pub(crate) fn from_doc(doc: &serde_json::Value) -> Self {
         let array = |v: &serde_json::Value| serde_json::from_value(v.clone()).expect("Invalid collision vector");
         Self(
             doc.as_object()
