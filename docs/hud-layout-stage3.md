@@ -1134,3 +1134,10 @@ seeded from the entity. With a stand-in resource where `LayoutHud` was, the batt
 only with `LayoutRing`, so a layout without a ring does not touch the mesh assets every frame.
 
 Not seen: a layout with `world.ring` (the sequel HUD) hiding the classic indicator; it is the same condition as before.
+
+### Stage 3 done: the ids frozen
+
+With slice 10 every retail part is in `retail.json` and stage 3 ends. As A5 says, the retail layout's ids are now frozen: the test
+`the_retail_layout_ids_are_frozen` in `hud_layout.rs` lists all 116 of them. Removing or renaming one fails it (mods' `extends`
+edits name them), and a new id must be added to the list, which freezes it too. Moving a widget keeps its id. docs/hud-layout.md
+"Changing another layout" states the rule for modders.
