@@ -46,18 +46,20 @@ pub struct Pointer {
     pub menu: Option<Menu>,
 }
 
-/// One cursor: its picture, size and the point of it that sits on the mouse (layout units from its top-left; default its centre).
+/// One cursor: its picture (an overlay `image`, or a retail `sprite` in the player's art set, placed by its trim), its size and the
+/// point of it that sits on the mouse (from its top-left; default its centre), in its `units`.
 #[derive(Deserialize, Default, Clone, Debug)]
 #[serde(default)]
 pub struct CursorPic {
     pub image: String,
+    pub sprite: Option<String>,
+    /// `layout` (default) or `ref` (retail reference px, as `units` on a widget).
+    pub units: Option<String>,
+    /// Default for a sprite: its untrimmed size.
     pub size: [f32; 2],
-    pub hot: Option<[f32; 2]>,
+    /// A pair: numbers, or retail terms (`"-@Offset_Cursor_Dock_With_WorldObject_Under_Cursor"`, read in the player's art set).
+    pub hot: Option<Pair>,
 }
-
-/// The classic cursor sprites a layout draws (`pointer.cursors`): the classic view draws the others.
-#[derive(Resource, Default, Clone, Debug)]
-pub struct DrawnCursors(pub Vec<&'static str>);
 
 /// The cursor keys a layout may draw, with the classic cursor sprite each one replaces (`options_menu::HoverCursor`).
 pub const CURSORS: &[(&str, &str)] = &[
@@ -99,6 +101,10 @@ pub struct Menu {
     pub ring: f32,
     /// Where the first slot stands, degrees clockwise from up; the others follow clockwise, evenly spread.
     pub start: f32,
+    /// `ring` (default: `slot`, `ring` and `start` place the slots) or `offsets`: each slot is its retail icon's untrimmed box at the
+    /// art set's hud.hdt `OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n>` from the menu point, in reference px (the retail menu), and its click
+    /// target there too.
+    pub place: Option<String>,
     /// Hung on the menu point (anchor them `centre`).
     pub backdrop: Vec<Widget>,
     /// Drawn in each slot's box, with `item` the slot.
@@ -106,10 +112,14 @@ pub struct Menu {
 }
 impl Default for Menu {
     fn default() -> Self {
-        Self { slot: 56.0, ring: 64.0, start: 0.0, backdrop: vec![], slots: vec![] }
+        Self { slot: 56.0, ring: 64.0, start: 0.0, place: None, backdrop: vec![], slots: vec![] }
     }
 }
 impl Menu {
+    /// The slots stand at the retail offsets, each its icon's box (`place: "offsets"`).
+    pub fn at_offsets(&self) -> bool {
+        self.place.as_deref() == Some("offsets")
+    }
     /// The top-left of slot `i` of `n`, from the menu point, layout units.
     pub fn slot_at(&self, i: usize, n: usize) -> Vec2 {
         let a = (self.start + 360.0 * i as f32 / n.max(1) as f32).to_radians();
@@ -126,10 +136,33 @@ pub struct Target {
     /// Times the target's width on screen.
     pub scale: f32,
     pub widgets: Vec<Widget>,
+    /// `layout` (default) or `ref`: the units of `min` and of `corners`' numbers.
+    pub units: Option<String>,
+    /// Four copies of a retail sprite round the target, its own picture the bottom-left one and the others turned a quarter each.
+    pub corners: Option<Corners>,
 }
 impl Default for Target {
     fn default() -> Self {
-        Self { min: 48.0, scale: 1.0, widgets: vec![] }
+        Self { min: 48.0, scale: 1.0, widgets: vec![], units: None, corners: None }
+    }
+}
+
+/// `world.target.corners`, with `r` the target's radius on screen (units): each corner is a square `clamp(size[0] * r, size[1],
+/// size[2])` units wide, its centre `from[0] * max(r, from[1]) + from[2] * side` units from the target's centre along both axes.
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Corners {
+    pub sprite: String,
+    pub size: [f32; 3],
+    pub from: [f32; 3],
+}
+impl Corners {
+    /// A corner's side and its centre's distance from the target's centre along each axis, for a target `r` units wide from its
+    /// centre.
+    pub fn place(&self, r: f32) -> (f32, f32) {
+        let [k, lo, hi] = self.size;
+        let side = (k * r).clamp(lo, hi.max(lo));
+        (side, self.from[0] * r.max(self.from[1]) + self.from[2] * side)
     }
 }
 
@@ -209,11 +242,36 @@ impl Default for Pips {
 #[serde(default)]
 pub struct ChartIcon {
     pub image: String,
-    /// A retail HUD sprite (a radar's icons).
+    /// A retail HUD sprite (a radar's icons; a map's, drawn trim-aware in its untrimmed box).
     pub sprite: Option<String>,
+    /// The side of the icon's box; 0 (unset) for a map sprite: its own untrimmed size.
     pub size: f32,
     /// Turned with the object's heading.
     pub turn: bool,
+    /// A map sprite's animation: `{frame}` in its name runs 0..frames-1 at `fps`, on the `clock` (`game` or `real`).
+    pub frames: Option<u32>,
+    pub fps: Option<f32>,
+    pub clock: Option<String>,
+}
+
+impl ChartIcon {
+    /// The sprite names of a map icon: each frame's, or the one name.
+    pub fn frame_names(&self) -> Vec<String> {
+        match (&self.sprite, self.frames) {
+            (Some(s), Some(n)) => (0..n).map(|i| s.replace("{frame}", &i.to_string())).collect(),
+            (Some(s), None) => vec![s.clone()],
+            (None, _) => vec![],
+        }
+    }
+}
+
+/// `scroll`: copies of an image strewn over its parent and scrolling right, each wrapping back past the left edge when it leaves on
+/// the right (the star map's alien text).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Scroll {
+    pub count: u32,
+    /// Each copy's speed in the widget's units a second, spread between these two.
+    pub speed: [f32; 2],
 }
 
 /// A `chart` widget's place names.
@@ -419,7 +477,9 @@ pub struct Widget {
     /// the step from one item to the next; `"pairs"`: the width the two columns share, and the row pitch.
     pub grid: Option<Pair>,
     pub gap: f32,
-    pub padding: f32,
+    pub padding: Padding,
+    /// The least size of a widget that fits its contents (a `row`, `column` or `panel` without `size`).
+    pub min: Option<Pair>,
     // chart (star map)
     /// The mission's backdrop picture under the chart (default true).
     pub backdrop: Option<bool>,
@@ -456,6 +516,12 @@ pub struct Widget {
     pub fps: Option<f32>,
     /// A value binding 0..1 that picks the frame `round(v * (n - 1))` instead of a clock.
     pub by: Option<String>,
+    /// The clock `fps` runs on: `game` (default; stops while paused) or `real` (the star map's).
+    pub clock: Option<String>,
+    /// `x`, `y` or `xy`: the sprite mirrored across its box (the star map's world-line quarters).
+    pub flip: Option<String>,
+    /// Copies of the image scrolling across its parent (`Scroll`).
+    pub scroll: Option<Scroll>,
     /// A radar's full range (the shared `Contacts`' length 1) as a share of its box's width, from its centre.
     pub range: Option<f32>,
     /// `true`: the sprite's untrimmed box is cut to the widget's box (from its top-left) instead of stretched over it.
@@ -468,6 +534,20 @@ pub struct Widget {
     /// A vertically centred widget on a screen (anchor `left`, `centre` or `right`) never stands lower than this far above the
     /// screen's bottom (the ship bar above its toggle).
     pub floor: Option<Len>,
+}
+
+/// A row's or column's room inside its edges: one number for all four, or `[top, right, bottom, left]` lengths (numbers or retail
+/// terms: `"0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 4"`).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum Padding {
+    All(f32),
+    Sides([Len; 4]),
+}
+impl Default for Padding {
+    fn default() -> Self {
+        Padding::All(0.0)
+    }
 }
 
 /// A widget's `at` or `size`: two lengths, or one expression of retail pairs (`"@COMPASS_WINDOW_BACKGROUND"`, `"@Name.size"`).
@@ -503,6 +583,8 @@ pub enum Retail<'a> {
     BarPart(&'a str),
     /// A part's box size on the composed main bar, `(width, height)`; the whole bar's for `""`.
     BarSize(&'a str),
+    /// The window's size (`@screen.size`, `.w`, `.h`), in reference px: no art reads it.
+    Screen,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -577,7 +659,7 @@ fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
         }
         if depth != 0 {
             Err(format!("'@{n}': unbalanced braces"))
-        } else if plain.is_empty() || !plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        } else if (plain.is_empty() && !n.contains('{')) || !plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             Err(format!("'@{n}' is not a hud.hdt name"))
         } else {
             Ok(())
@@ -585,6 +667,14 @@ fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
     };
     if t.is_empty() {
         return Err("a term is missing".into());
+    }
+    // The window: `@screen.size`, `@screen.w`, `@screen.h` (the star map's world-line quarters).
+    if let Some(a) = t.strip_prefix("@screen.") {
+        return match (pair, a) {
+            (true, "size") => Ok(Term::Pair(Retail::Screen)),
+            (false, "w" | "h") => Ok(Term::Axis(Retail::Screen, usize::from(a == "h"))),
+            _ => Err("the window is @screen.size, or @screen.w or .h in a length".into()),
+        };
     }
     // The composed main bar's boxes (`hud/bar/<set>.json`): `@bar.size`, `@bar.w`, `@bar.h` (the whole bar), `@bar.NAME` (a part's
     // top-left), `@bar.NAME.size`, and `.x`, `.y`, `.w`, `.h` of a part.
@@ -777,6 +867,10 @@ const WIDGET_KEYS: &[&str] = &[
     "snap",
     "slice",
     "floor",
+    "min",
+    "clock",
+    "flip",
+    "scroll",
 ];
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
 /// A radar's icon kinds.
@@ -1019,6 +1113,8 @@ pub enum Text {
     ItemName,
     /// An engine order's or a formation's key (`full`, `line_abreast`).
     ItemKey,
+    /// A menu slot's retail icon (`OPTIONS_MENU_BUTTON_DOCK`), as the classic menu picks it.
+    ItemSprite,
     /// The player's art set in lower case (`navy`, `pirate`, `procyon`), for paths such as `hud/bar/{skin}.png`.
     Skin,
     /// A gun bank's number on its class (`combat::banks`), for retail names such as `@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`.
@@ -1036,6 +1132,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("skin", Text::Skin, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
+    ("item.sprite", Text::ItemSprite, &[S::Slot]),
     ("item.bank", Text::ItemBank, &[S::Gun]),
     ("fleet.rows", Text::FleetRows, ANY),
 ];
@@ -1241,8 +1338,8 @@ impl Cond {
 /// How an animated sprite picks its frame.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Clock {
-    /// Frames a second, looping on game time.
-    Fps(f32),
+    /// Frames a second, looping on game time (`false`) or real time (`true`).
+    Fps(f32, bool),
     /// `round(v * (n - 1))` of a value 0..1.
     By(Value),
 }
@@ -1273,7 +1370,7 @@ impl Widget {
     /// What picks an animation's frame: `fps` or `by` (`None` when neither or both are given, which the check reports).
     pub fn clock(&self, scope: Scope) -> Option<Clock> {
         match (self.fps, &self.by) {
-            (Some(f), None) if f > 0.0 && f.is_finite() => Some(Clock::Fps(f)),
+            (Some(f), None) if f > 0.0 && f.is_finite() => Some(Clock::Fps(f, self.clock.as_deref() == Some("real"))),
             (None, Some(b)) => Value::parse(b, scope).ok().map(Clock::By),
             _ => None,
         }
@@ -1407,12 +1504,14 @@ pub enum ArtName {
     /// A group of `data/hud/slices.json`, drawn from its strip `hud/tex/slice_<group>_<set>_nocursor.png`.
     Slice(String),
 }
-impl From<Retail<'_>> for ArtName {
-    fn from(r: Retail) -> Self {
+impl ArtName {
+    /// The art a retail term reads (`None`: the window, which is not art).
+    pub fn of(r: Retail) -> Option<ArtName> {
         match r {
-            Retail::Offset(n) => ArtName::Offset(n.to_string()),
-            Retail::Size(n) => ArtName::Sprite(n.to_string()),
-            Retail::BarPart(n) | Retail::BarSize(n) => ArtName::BarPart(n.to_string()),
+            Retail::Offset(n) => Some(ArtName::Offset(n.to_string())),
+            Retail::Size(n) => Some(ArtName::Sprite(n.to_string())),
+            Retail::BarPart(n) | Retail::BarSize(n) => Some(ArtName::BarPart(n.to_string())),
+            Retail::Screen => None,
         }
     }
 }
@@ -1467,17 +1566,37 @@ pub fn check(doc: &Json) -> Report {
     let pointer = root.clone().key("pointer");
     for (k, c) in &layout.pointer.cursors {
         let at = pointer.clone().key("cursors").key(k.clone());
-        r.keys(&at, &doc["pointer"]["cursors"][k], &["image", "size", "hot"]);
+        r.keys(&at, &doc["pointer"]["cursors"][k], &["image", "sprite", "units", "size", "hot"]);
         if k != DEFAULT_CURSOR && cursor_sprite(k).is_none() {
             let names = CURSORS.iter().map(|c| c.0).chain([DEFAULT_CURSOR]);
             r.error(&at, format!("no cursor '{k}'{}", did_you_mean(nearest(k, names))));
         }
-        r.file(at.clone().key("image"), &c.image);
+        match (&c.sprite, c.image.is_empty()) {
+            (Some(n), true) => r.art.push((at.clone().key("sprite"), ArtName::Sprite(n.clone()))),
+            (None, false) => r.file(at.clone().key("image"), &c.image),
+            _ => r.error(&at, "a cursor is an overlay `image` or a retail `sprite`: give one of them"),
+        }
+        if c.sprite.is_none() && c.size.iter().any(|v| *v <= 0.0) {
+            r.error(&at.clone().key("size"), "an image cursor needs a `size`");
+        }
+        if let Some(u) = &c.units
+            && units_h(Some(u)).is_none()
+        {
+            r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
+        }
+        match c.hot.as_ref().map(Pair::names) {
+            Some(Ok(names)) => r.art.extend(names.into_iter().filter_map(|n| ArtName::of(n).map(|a| (at.clone().key("hot"), a)))),
+            Some(Err(e)) => r.error(&at.clone().key("hot"), e),
+            None => {}
+        }
     }
     if layout.pointer.menu.is_some() {
         let at = pointer.clone().key("menu");
         let m = &doc["pointer"]["menu"];
-        r.keys(&at, m, &["slot", "ring", "start", "backdrop", "slots"]);
+        r.keys(&at, m, &["slot", "ring", "start", "place", "backdrop", "slots"]);
+        if let Some(p) = m["place"].as_str().filter(|p| !matches!(*p, "ring" | "offsets")) {
+            r.error(&at.clone().key("place"), format!("place '{p}' (ring or offsets)"));
+        }
         for (i, w) in m["backdrop"].as_array().into_iter().flatten().enumerate() {
             widget(&mut r, &layout, &at.clone().key("backdrop").index(i), w, Scope::None, Place::Hud);
         }
@@ -1517,7 +1636,22 @@ pub fn check(doc: &Json) -> Report {
     if layout.world.target.is_some() {
         let at = world.clone().key("target");
         let t = &doc["world"]["target"];
-        r.keys(&at, t, &["min", "scale", "widgets"]);
+        r.keys(&at, t, &["min", "scale", "widgets", "units", "corners"]);
+        if let Some(u) = t["units"].as_str().filter(|u| units_h(Some(u)).is_none()) {
+            r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
+        }
+        if let Some(c) = layout.world.target.as_ref().and_then(|t| t.corners.as_ref()) {
+            let at = at.clone().key("corners");
+            r.keys(&at, &t["corners"], &["sprite", "size", "from"]);
+            if c.sprite.is_empty() {
+                r.error(&at.clone().key("sprite"), "corners draw a retail `sprite`: give its name");
+            } else {
+                r.art.push((at.clone().key("sprite"), ArtName::Sprite(c.sprite.clone())));
+            }
+            if c.size.iter().chain(&c.from).any(|v| *v < 0.0) || c.size[1] > c.size[2] {
+                r.error(&at, "size is [times the target's radius, least, most] and from [times its radius, least radius, times the side], none below 0");
+            }
+        }
         for (i, w) in t["widgets"].as_array().into_iter().flatten().enumerate() {
             widget(&mut r, &layout, &at.clone().key("widgets").index(i), w, Scope::Ship, Place::Hud);
         }
@@ -1621,6 +1755,7 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     // A widget an edit put in is reported where the edit has it, and a key an edit set where the edit sets it.
     let at = &v.get(FROM_EDIT).and_then(Json::as_str).map_or_else(|| at.clone(), from_pointer);
     r.keys(at, v, WIDGET_KEYS.iter().chain(STYLE_KEYS).chain(&[FROM_EDIT, SET_BY_EDIT]).copied().collect::<Vec<_>>().as_slice());
+    r.keys(&at.clone().key("scroll"), &v["scroll"], &["count", "speed"]);
     let w: Widget = match serde_json::from_value(v.clone()) {
         Ok(w) => w,
         Err(e) => return r.error(at, format!("cannot be read: {e}")),
@@ -1776,12 +1911,8 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     }
     for (k, icon) in &w.icons {
         let at = key("icons").key(k.clone());
-        match (&icon.sprite, w.kind == "radar") {
-            (Some(s), true) => r.art.push((at.key("sprite"), ArtName::Sprite(s.clone()))),
-            (None, true) => r.error(&at, "a radar icon is a retail `sprite`"),
-            (Some(_), false) => r.error(&at.key("sprite"), "a map icon is an `image` (a sprite is a radar's)"),
-            (None, false) => r.file(at.key("image"), &icon.image),
-        }
+        r.keys(&at, &v["icons"][k], &["image", "sprite", "size", "turn", "frames", "fps", "clock"]);
+        chart_icon(r, &at, icon, w.kind == "radar");
     }
     let mut child_scope = scope;
     if w.kind == "repeat" {
@@ -1810,6 +1941,40 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     }
 }
 
+/// A chart's or a radar's picture of one kind of object.
+fn chart_icon(r: &mut Report, at: &JsonPath, icon: &ChartIcon, radar: bool) {
+    let animated = icon.frames.is_some() || icon.fps.is_some() || icon.clock.is_some();
+    match (&icon.sprite, radar) {
+        (Some(s), true) => r.art.push((at.clone().key("sprite"), ArtName::Sprite(s.clone()))),
+        (None, true) => r.error(at, "a radar icon is a retail `sprite`"),
+        (Some(s), false) => {
+            if !icon.image.is_empty() {
+                r.error(&at.clone().key("image"), "a map icon is an `image` or a `sprite`, not both");
+            }
+            match (s.contains("{frame}"), icon.frames) {
+                (true, None) => r.error(&at.clone().key("sprite"), "`{frame}` is filled by `frames`: give the icon `frames`"),
+                (false, Some(_)) => r.error(&at.clone().key("frames"), "the sprite's name has no `{frame}` for the frames to fill"),
+                (_, Some(0)) => r.error(&at.clone().key("frames"), "frames 0: a count of 1 or more"),
+                (true, Some(_)) if !icon.fps.is_some_and(|f| f > 0.0 && f.is_finite()) => {
+                    r.error(&at.clone().key("fps"), "an animated icon needs `fps` (frames a second, more than 0)")
+                }
+                (false, None) if icon.fps.is_some() || icon.clock.is_some() => r.error(&at.clone().key("fps"), "fps and clock run `frames`: give the icon `frames`"),
+                _ => {}
+            }
+            if let Some(c) = icon.clock.as_deref().filter(|c| !matches!(*c, "game" | "real")) {
+                r.error(&at.clone().key("clock"), format!("clock '{c}' (game or real)"));
+            }
+            if !(s.contains("{frame}") && icon.frames.is_none()) {
+                r.art.extend(icon.frame_names().into_iter().map(|n| (at.clone().key("sprite"), ArtName::Sprite(n))));
+            }
+        }
+        (None, false) => r.file(at.clone().key("image"), &icon.image),
+    }
+    if animated && (radar || icon.sprite.is_none()) {
+        r.error(&at.clone().key(if icon.frames.is_some() { "frames" } else { "fps" }), "only a map icon's `sprite` animates");
+    }
+}
+
 /// `units`, `at`, `size` and the sprite keys (docs/hud-layout.md "Retail art").
 fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope: Scope) {
     if let Some(u) = &w.units
@@ -1818,14 +1983,19 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         r.error(&key("units"), format!("units '{u}' (ref or layout)"));
     }
     let floor = w.floor.as_ref().map(Len::as_pair);
-    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref())] {
+    let padding: Vec<Pair> = match &w.padding {
+        Padding::Sides(ls) => ls.iter().map(Len::as_pair).collect(),
+        Padding::All(_) => vec![],
+    };
+    let pads = padding.iter().map(|p| ("padding", Some(p)));
+    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref()), ("min", w.min.as_ref())].into_iter().chain(pads) {
         match p.map(Pair::names) {
             // A name with bindings is looked up when the widget is built (a name the art set lacks reads 0).
             Some(Ok(names)) => r.art.extend(
                 names
                     .into_iter()
                     .filter(|n| !matches!(n, Retail::Offset(n) | Retail::Size(n) | Retail::BarPart(n) | Retail::BarSize(n) if n.contains('{') || n.is_empty()))
-                    .map(|n| (key(k), n.into())),
+                    .filter_map(|n| ArtName::of(n).map(|a| (key(k), a))),
             ),
             Some(Err(e)) => r.error(&key(k), e),
             None => {}
@@ -1865,7 +2035,15 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         if w.kind != "image" {
             r.error(&key("frames"), "only an image animates its sprite");
         }
+        match w.clock.as_deref() {
+            Some("game" | "real") if w.fps.is_none() => r.error(&key("clock"), "clock is the clock `fps` runs on: give the widget `fps`"),
+            Some(c) if !matches!(c, "game" | "real") => r.error(&key("clock"), format!("clock '{c}' (game or real)")),
+            _ => {}
+        }
     } else {
+        if w.clock.is_some() {
+            r.error(&key("clock"), "clock is the clock `fps` runs on: give the widget `frames` and `fps`");
+        }
         for (k, set) in [("fps", w.fps.is_some()), ("by", w.by.is_some())] {
             if set {
                 r.error(&key(k), format!("{k} picks a frame of `frames`: give the widget `frames`"));
@@ -1892,6 +2070,25 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
             _ => {}
         }
     }
+    if let Some(f) = &w.flip {
+        if !matches!(f.as_str(), "x" | "y" | "xy") {
+            r.error(&key("flip"), format!("flip '{f}' (x, y or xy)"));
+        } else if w.kind != "image" || w.sprite.is_none() {
+            r.error(&key("flip"), "only an image's `sprite` is flipped");
+        }
+    }
+    if let Some(s) = &w.scroll {
+        if w.kind != "image" {
+            r.error(&key("scroll"), "only an image scrolls");
+        }
+        if !(1..=100).contains(&s.count) {
+            r.error(&key("scroll").key("count"), format!("count {}: 1 to 100 copies", s.count));
+        }
+        let [lo, hi] = s.speed;
+        if !(lo.is_finite() && hi.is_finite() && 0.0 <= lo && lo <= hi) {
+            r.error(&key("scroll").key("speed"), format!("speed [{lo}, {hi}]: the least and the most, 0 <= least <= most"));
+        }
+    }
     if w.sprite.is_some() && w.src.is_some() {
         r.error(&key("src"), "an image draws either src or sprite, not both");
     }
@@ -1907,17 +2104,23 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         r.error(&key("crop"), "crop cuts a still sprite to its widget's box: only an image or a button with a `sprite` and no frames");
     }
     if let Some(g) = &w.slice {
-        if w.kind != "image" || w.sprite.is_some() || w.src.is_some() {
-            r.error(&key("slice"), "a slice is an `image`'s picture: not with `sprite` or `src`");
+        if !matches!(w.kind.as_str(), "image" | "panel" | "row" | "column") || w.sprite.is_some() || w.src.is_some() {
+            r.error(&key("slice"), "a slice is an `image`'s picture or a panel's, row's or column's backdrop: not with `sprite` or `src`");
         }
-        if w.size.is_none() {
-            r.error(&key("slice"), "a slice is stretched over the widget's `size`: give it one");
+        if w.kind == "image" && w.size.is_none() {
+            r.error(&key("slice"), "a slice image is stretched over the widget's `size`: give it one");
         }
         if g.is_empty() || !g.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
             r.error(&key("slice"), format!("'{g}' is not a group of data/hud/slices.json (a lower-case name: tooltip, ribbon)"));
         } else {
             r.art.push((key("slice"), ArtName::Slice(g.clone())));
         }
+    }
+    if w.min.is_some() && (w.size.is_some() || !matches!(w.kind.as_str(), "panel" | "row" | "column")) {
+        r.error(&key("min"), "min is the least size of a panel, row or column that fits its contents (no `size`)");
+    }
+    if matches!(w.padding, Padding::Sides(_)) && !matches!(w.kind.as_str(), "row" | "column") {
+        r.error(&key("padding"), "only a row or column reads padding");
     }
     if w.crop == Some(true) && w.size.is_none() {
         r.error(&key("crop"), "crop cuts the sprite to the widget's `size`: give it one");
@@ -1951,6 +2154,12 @@ pub fn fill_parts(doc: &mut Json, retail: &Json) {
         return;
     }
     let mut filled = false;
+    // A cursor the layout leaves out keeps the retail file's picture (a layout may give only its `default` pointer).
+    if let (Some(from), Some(to)) = (retail.pointer("/pointer/cursors").and_then(Json::as_object), doc.pointer_mut("/pointer/cursors").and_then(Json::as_object_mut)) {
+        for (k, v) in from {
+            to.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     for part in PARTS {
         let (Some(from), None) = (retail.pointer(part), doc.pointer(part)) else { continue };
         let (parent, key) = part.rsplit_once('/').unwrap_or_default();
@@ -2292,6 +2501,46 @@ mod tests {
         );
         assert_eq!(cursor_key("Cursor_PrimaryShip_AttackShip"), Some("attack"));
         assert_eq!(cursor_sprite("dock"), Some("Cursor_Dock_With_WorldObject_Under_Cursor"));
+    }
+
+    #[test]
+    fn retail_cursors_and_the_offsets_menu_are_checked() {
+        let doc = serde_json::json!({"pointer": {
+            "cursors": {
+                "dock": {"sprite": "Cursor_Dock", "units": "ref", "hot": "-@Offset_Cursor_Dock"},
+                "cant": {"image": "c.png", "sprite": "Cursor_Cant"},
+                "attack": {},
+                "focus": {"image": "f.png"},
+                "select_command": {"sprite": "S", "units": "px", "hot": "@A + @B.x"}},
+            "menu": {"place": "offsets", "slots": [{"type": "image", "units": "ref", "sprite": "{item.sprite}", "size": "@{item.sprite}.size"}]}}});
+        let mut found = messages(doc.clone());
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "pointer.cursors.attack.size: an image cursor needs a `size`",
+                "pointer.cursors.attack: a cursor is an overlay `image` or a retail `sprite`: give one of them",
+                "pointer.cursors.cant: a cursor is an overlay `image` or a retail `sprite`: give one of them",
+                "pointer.cursors.focus.size: an image cursor needs a `size`",
+                "pointer.cursors.select_command.hot: '@A + @B.x': '@B.x' is not a hud.hdt name",
+                "pointer.cursors.select_command.units: units 'px' (ref or layout)",
+            ]
+        );
+        // --check-mod looks the sprite and its offset up; the slot's name is known only when the menu opens.
+        let mut art: Vec<String> = check(&doc).art.into_iter().map(|(k, n)| format!("{}: {n:?}", k.dotted())).collect();
+        art.sort();
+        assert_eq!(
+            art,
+            [
+                "pointer.cursors.dock.hot: Offset(\"Offset_Cursor_Dock\")",
+                "pointer.cursors.dock.sprite: Sprite(\"Cursor_Dock\")",
+                "pointer.cursors.select_command.sprite: Sprite(\"S\")",
+            ]
+        );
+        let bad = serde_json::json!({"pointer": {"menu": {"place": "circle"}}});
+        assert_eq!(messages(bad), ["pointer.menu.place: place 'circle' (ring or offsets)"]);
+        let m: Menu = serde_json::from_value(serde_json::json!({"place": "offsets"})).unwrap();
+        assert!(m.at_offsets() && !Menu::default().at_offsets());
     }
 
     #[test]
@@ -2827,7 +3076,94 @@ mod tests {
         art.sort();
         assert_eq!(art, ["screens.battle[0].icons.enemy.sprite: Sprite(\"E\")", "screens.battle[0].icons.friend.sprite: Sprite(\"F\")"]);
         let map: Json = serde_json::json!({"screens": {"map": [{"type": "chart", "icons": {"enemy": {"sprite": "E"}}}]}});
-        assert_eq!(messages(map), ["screens.map[0].icons.enemy.sprite: a map icon is an `image` (a sprite is a radar's)"]);
+        assert_eq!(messages(map), Vec::<String>::new(), "a map icon may be a retail sprite");
+    }
+
+    #[test]
+    fn map_icons_animate_their_sprite_frames() {
+        let doc = serde_json::json!({"screens": {
+            "map": [{"type": "chart", "icons": {
+                "player": {"sprite": "P_FRAME{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true},
+                "ally": {"sprite": "A", "image": "a.png"},
+                "enemy": {"sprite": "E{frame}"},
+                "whale": {"sprite": "W", "frames": 2, "fps": 1, "clok": "real"},
+                "objective": {"sprite": "O{frame}", "frames": 2, "clock": "wall"}
+            }}, {"type": "chart", "icons": {"enemy": {"image": "e.png", "fps": 10}}}],
+            "battle": [{"type": "radar", "size": [10, 10], "icons": {"enemy": {"sprite": "E", "frames": 2}}}]
+        }});
+        let mut found = messages(doc.clone());
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "screens.battle[0].icons.enemy.frames: only a map icon's `sprite` animates",
+                "screens.map[0].icons.ally.image: a map icon is an `image` or a `sprite`, not both",
+                "screens.map[0].icons.enemy.sprite: `{frame}` is filled by `frames`: give the icon `frames`",
+                "screens.map[0].icons.objective.clock: clock 'wall' (game or real)",
+                "screens.map[0].icons.objective.fps: an animated icon needs `fps` (frames a second, more than 0)",
+                "screens.map[0].icons.whale.clok: unknown key 'clok' (did you mean 'clock'?); nothing reads it",
+                "screens.map[0].icons.whale.frames: the sprite's name has no `{frame}` for the frames to fill",
+                "screens.map[1].icons.enemy.fps: only a map icon's `sprite` animates",
+            ]
+        );
+        let art: Vec<String> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted().contains("icons.player")).map(|(_, n)| format!("{n:?}")).collect();
+        assert_eq!(art, ["Sprite(\"P_FRAME0\")", "Sprite(\"P_FRAME1\")", "Sprite(\"P_FRAME2\")", "Sprite(\"P_FRAME3\")"], "every frame is looked up");
+    }
+
+    #[test]
+    fn flip_clock_and_scroll_are_checked() {
+        let doc = serde_json::json!({"screens": {"map": [
+            {"type": "image", "sprite": "S", "flip": "xy", "scroll": {"count": 10, "speed": [10, 100]}},
+            {"type": "image", "sprite": "S", "flip": "z"},
+            {"type": "image", "src": "a.png", "flip": "x"},
+            {"type": "panel", "scroll": {"count": 0, "speed": [5, 1], "sped": 1}},
+            {"type": "image", "sprite": "S{frame}", "frames": 2, "fps": 10, "clock": "real"},
+            {"type": "image", "sprite": "S{frame}", "frames": 2, "by": "head.open", "clock": "real"},
+            {"type": "image", "sprite": "S", "clock": "game"}
+        ]}});
+        let mut found = messages(doc);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "screens.map[1].flip: flip 'z' (x, y or xy)",
+                "screens.map[2].flip: only an image's `sprite` is flipped",
+                "screens.map[3].scroll.count: count 0: 1 to 100 copies",
+                "screens.map[3].scroll.sped: unknown key 'sped' (did you mean 'speed'?); nothing reads it",
+                "screens.map[3].scroll.speed: speed [5, 1]: the least and the most, 0 <= least <= most",
+                "screens.map[3].scroll: only an image scrolls",
+                "screens.map[5].clock: clock is the clock `fps` runs on: give the widget `fps`",
+                "screens.map[6].clock: clock is the clock `fps` runs on: give the widget `frames` and `fps`",
+            ]
+        );
+        let w = |clock: Option<&str>| Widget { fps: Some(10.0), clock: clock.map(String::from), ..Default::default() };
+        assert_eq!(w(None).clock(Scope::None), Some(Clock::Fps(10.0, false)), "game time by default (A8)");
+        assert_eq!(w(Some("real")).clock(Scope::None), Some(Clock::Fps(10.0, true)));
+    }
+
+    #[test]
+    fn the_window_is_a_term() {
+        let look = |r: Retail| match r {
+            Retail::Screen => Some(Vec2::new(1706.0, 960.0)),
+            _ => None,
+        };
+        let pair = |v: Json| serde_json::from_value::<Pair>(v).unwrap();
+        assert_eq!(pair(serde_json::json!("0.5 * @screen.size")).resolve(1.0, &look), [853.0, 480.0]);
+        assert_eq!(pair(serde_json::json!(["@screen.w - 10", "@screen.h"])).resolve(1.0, &look), [1696.0, 960.0]);
+        assert_eq!(pair(serde_json::json!("@screen.size")).names().unwrap(), [Retail::Screen]);
+        let found = messages(serde_json::json!({"screens": {"map": [
+            {"type": "panel", "size": "@screen.size"},
+            {"type": "panel", "size": "@screen.w"},
+            {"type": "panel", "size": ["@screen.x", 1]}
+        ]}}));
+        assert_eq!(
+            found,
+            [
+                "screens.map[1].size: '@screen.w': the window is @screen.size, or @screen.w or .h in a length",
+                "screens.map[2].size: '@screen.x': the window is @screen.size, or @screen.w or .h in a length",
+            ]
+        );
+        assert!(check(&serde_json::json!({"screens": {"map": [{"type": "panel", "size": "@screen.size"}]}})).art.is_empty(), "the window is not art");
     }
 
     #[test]
@@ -2940,15 +3276,48 @@ mod tests {
         assert_eq!(
             messages(doc.clone()),
             [
-                "screens.battle[1].slice: a slice is an `image`'s picture: not with `sprite` or `src`",
-                "screens.battle[2].slice: a slice is an `image`'s picture: not with `sprite` or `src`",
-                "screens.battle[3].slice: a slice is stretched over the widget's `size`: give it one",
+                "screens.battle[1].slice: a slice is an `image`'s picture or a panel's, row's or column's backdrop: not with `sprite` or `src`",
+                "screens.battle[2].slice: a slice is an `image`'s picture or a panel's, row's or column's backdrop: not with `sprite` or `src`",
+                "screens.battle[3].slice: a slice image is stretched over the widget's `size`: give it one",
                 "screens.battle[4].slice: 'Tool Tip' is not a group of data/hud/slices.json (a lower-case name: tooltip, ribbon)",
             ]
         );
         // --check-mod looks each group's strip up per art set.
         let art: Vec<ArtName> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted() == "screens.battle[0].slice").map(|(_, n)| n).collect();
         assert_eq!(art, [ArtName::Slice("tooltip".into())]);
+    }
+
+    #[test]
+    fn min_padding_and_target_corners_are_checked() {
+        let doc = serde_json::json!({
+            "screens": {"battle": [
+                {"type": "row", "slice": "ribbon", "min": ["@L.w + @C.w", "@L.h"], "padding": [0, "0.5 * @L.w + 4", 5, 4]},
+                {"type": "row", "size": [1, 1], "min": [1, 1]},
+                {"type": "image", "src": "x.png", "size": [1, 1], "min": [1, 1], "padding": [1, 1, 1, 1]},
+                {"type": "row", "padding": [0, "@L.x.y", 0, 0]}]},
+            "world": {"target": {"units": "ref", "widgets": [], "corners": {"sprite": "", "size": [0.3, 40, 16], "from": [0.8, 20, 0.2]}}}});
+        assert_eq!(
+            messages(doc.clone()),
+            [
+                "screens.battle[1].min: min is the least size of a panel, row or column that fits its contents (no `size`)",
+                "screens.battle[2].min: min is the least size of a panel, row or column that fits its contents (no `size`)",
+                "screens.battle[2].padding: only a row or column reads padding",
+                "screens.battle[3].padding: '@L.x.y': '@L.x' is not a hud.hdt name",
+                "world.target.corners.sprite: corners draw a retail `sprite`: give its name",
+                "world.target.corners: size is [times the target's radius, least, most] and from [times its radius, least radius, times the side], none below 0",
+            ]
+        );
+        let names: Vec<String> = check(&doc).art.into_iter().filter(|(k, _)| k.dotted().starts_with("screens.battle[0]")).map(|(k, n)| format!("{}: {n:?}", k.dotted())).collect();
+        assert_eq!(
+            names,
+            [
+                "screens.battle[0].min: Sprite(\"L\")",
+                "screens.battle[0].min: Sprite(\"C\")",
+                "screens.battle[0].min: Sprite(\"L\")",
+                "screens.battle[0].padding: Sprite(\"L\")",
+                "screens.battle[0].slice: Slice(\"ribbon\")",
+            ]
+        );
     }
 
     #[test]
@@ -2982,12 +3351,17 @@ mod tests {
         assert_eq!(layout["extends"], "retail", "content's layout.json is the retail one, so mods extend \"layout\"");
         assert_eq!(problems(check_file(&layout, &|name| if name == "retail" { Ok(retail.clone()) } else { Err(name.into()) })), Vec::<String>::new());
         let parts = serde_json::from_value::<Layout>(retail.clone()).unwrap().parts();
-        assert!(parts.battle && parts.classic && !parts.map && !parts.chat, "{parts:?}");
-        let ids: Vec<String> = ids(&retail).into_iter().map(|(id, _)| id).collect();
-        // Each top-level part is named for itself, and everything in it starts with its name.
-        let parts: Vec<&str> = ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
+        assert!(parts.battle && parts.classic && parts.cursors && parts.menu && !parts.chat, "{parts:?}");
+        // Each top-level part of the battle screen is named for itself, and everything in it starts with its name.
+        let battle = serde_json::json!({"screens": {"battle": retail["screens"]["battle"]}});
+        let ids_of = |doc: &Json| ids(doc).into_iter().map(|(id, _)| id).collect::<Vec<String>>();
+        let battle_ids = ids_of(&battle);
+        let parts: Vec<&str> = battle_ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
         // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
         assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships"]);
-        assert!(ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {ids:?}");
+        assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
+        // The other lists name their widgets for their part: `menu.*`, `map.*`, `label.*`, `target.*`.
+        let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
+        assert!(rest.iter().all(|id| ["menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
     }
 }

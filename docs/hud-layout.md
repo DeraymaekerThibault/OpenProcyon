@@ -173,11 +173,16 @@ in the player's art set: one widget looks Navy, Pirate or Procyon with the playe
 | `clip` | `true`: what is past the widget's box is not drawn (any widget) |
 | `skin` | the art set its sprite and its own `@` terms are read in: `player` (default), `menu` (the front-end Navy set) or `Navy`, `Pirate`, `Procyon` |
 | `fit` | `stretch`: the sprite stretched over its box to the pixel, whatever its shape (the commands window's pieces). Left out, it keeps its shape in its box as the classic HUD drew its sprites: a box rounded a fraction of a pixel off the art's shape changes nothing, and a box of another shape shows the art at its own shape, centred (the star map's world lines). Also on a `button` with a `sprite` |
-| `slice` | an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
+| `min` | the least size of a `panel`, `row` or `column` without `size` (which fits its contents): two lengths, retail terms allowed |
+| `padding` | a row's or column's room inside its edges: one number, or `[top, right, bottom, left]` lengths with retail terms (`"0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 4"`) |
+| `slice` | on a `panel`, `row` or `column`: the strip as its backdrop, under its children, over its whole box (its `tint` applies). On an `image`: an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
+| `flip` | `x`, `y` or `xy`: an image's sprite mirrored across its box, its trim mirrored with it (the star map's world lines, one corner picture in four quarters) |
+| `scroll` | `{"count": 10, "speed": [10, 100]}`: `count` copies of an image strewn over its parent, each scrolling right at its own speed between the two (units a second, real time) and starting again past the parent's left edge once it has left on the right (the star map's alien text). The widget's own `at` and `anchor` are not read; the places and speeds are the classic map's |
 | `crop` | `true`: the sprite's untrimmed box is cut to the widget's `size` from its top-left instead of stretched over it (the main bar's buttons, whose art reaches past their part's box); a still sprite only |
 | `snap` | `edges`: both edges of the box on whole pixels, so boxes that tile one picture share their edges (the main bar's parts); needs a `size` and the top-left anchor. `box` (default): its place and its size rounded on their own |
 | `frames` | an animation (images only): the sprite's `{frame}` is filled with each frame in turn, a count `n` (`0` to `n - 1`) or a list of texts. The widget's box is the first frame's, and each frame fills it as drawn, in whole px |
 | `fps` | the frames a second of an animation, looping on game time (it stops while the game is paused, as the classic HUD's animations did; not confirmed against the original) |
+| `clock` | the clock `fps` runs on: `game` (default) or `real` (it runs on while the game is paused, as the star map's do) |
 | `by` | a value (0..1) that picks the frame instead: `round(v * (n - 1))`, the first at 0 and the last only at 1 |
 
 ```json
@@ -202,6 +207,7 @@ sprite's `tint` colours it.
 | `[x, y]` with `x`, `y` numbers or `"@NAME.x"`, `"@NAME.y"` (an offset's), `"@NAME.w"`, `"@NAME.h"` (a sprite's size), summed with `+`, `-` and numbers | one length each: `[0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"]` |
 | `"@bar.size"`, `"@bar.w"`, `"@bar.h"` | the art set's composed main bar (`hud/bar/<set>.png`, made at import; its boxes are in the `.json` beside it) |
 | `"@bar.NAME"`, `"@bar.NAME.size"`; `"@bar.NAME.x"`, `.y`, `.w`, `.h` | the box of the bar's part `NAME` (its sprite's name): its top-left `(x, 0)` and its size |
+| `"@screen.size"`, `"@screen.w"`, `"@screen.h"` | the window, in reference px (`"0.5 * @screen.size"`: a quarter of it) |
 | `N * term` | any term times numbers, or times a number binding filled when the widget is built: `"{fleet.rows} * @ShipBar_StretchedCenter.h"` |
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
@@ -330,8 +336,9 @@ anchors from the point above the ship's sails: `"anchor": "bottom", "at": [0, -1
 `item.player`, and the colour binding `{item.colour}`: the banner's colour (the rules' banner type, else the owner's map colour,
 else red for our side and blue for the others), usable as a `fill`, `edge`, text `colour` or picture `tint`. A row or column
 without a `size` fits its contents and centres on its anchor (a name pill as wide as the name). A label never takes a click: a
-painted label lets it through to the ship, as the classic banner does. PROVISIONAL: a label appears and disappears at once where
-the classic banner fades over a second.
+painted label lets it through to the ship, as the retail banner does. A label fades in and out over a second of real time, as the
+retail banner (`banner_alpha`). The retail file's banner is a `row` with the `ribbon` slice as its backdrop, tinted `{item.colour}`,
+fitting the name between its caps (`min`, `padding`).
 
 ## The target
 
@@ -343,7 +350,11 @@ the selected ship, else the one that ship was ordered at) and shows and hides wi
 ```
 
 The widgets hang in a square box centred on the target, as wide as its hull on screen times `scale` and never narrower than `min`
-units, so a widget anchored to a corner sits on that corner of the target. Inside, `item` is the target with the names of a ship
+units, so a widget anchored to a corner sits on that corner of the target. `units` (`layout` or `ref`) is the units of `min` and
+`corners`. `corners` draws four copies of a retail sprite round the target, as the retail chevrons: `{"sprite":
+"ShipTargeted_Icon_Enemy", "size": [0.3, 16, 40], "from": [0.8, 20, 0.2]}`; the sprite's own picture is the bottom-left one and the
+others are it turned a quarter each; with `r` the target's radius on screen in units, each is `clamp(size[0] * r, size[1],
+size[2])` square, its centre `from[0] * max(r, from[1]) + from[2] * side` out from the target's centre along both axes. Inside, `item` is the target with the names of a ship
 label (`item.name`, `item.health`, `item.friendly`, `item.enemy`, `item.player`, `{item.colour}`); a space animal has none of them
 (no name, 0 health, neither friendly nor enemy). The mark takes no clicks.
 
@@ -356,12 +367,15 @@ label (`item.name`, `item.health`, `item.friendly`, `item.enemy`, `item.player`,
                         "attack": {"image": "hud/my/attack.png", "size": [36, 36]}}}
 ```
 
-`size` is in layout units and `hot` is the point of the picture on the mouse, in units from its top-left (default its centre).
+`size` is in layout units and `hot` is the point of the picture on the mouse, in units from its top-left (default its centre). A
+cursor may instead be a retail `sprite` of the player's art set, placed by its trim in its untrimmed box (its `size` by default),
+with `"units": "ref"` and a `hot` made of retail terms, as the retail file's: `{"sprite": "Cursor_PrimaryShip_Select", "units":
+"ref", "hot": "-@Offset_Cursor_PrimaryShip_Select"}` (the classic cursor's top-left stood `Offset_<sprite>` from the mouse).
 Which cursor shows when is the classic choice: `focus` (the selected ship), `select_command` and `select_other` (a ship of the
 fleet), `dock`, `cant` (nothing to do), `attack` (an enemy, flying the command ship) and `attack_order` (an enemy, giving a fleet
 ship its order), and over the sea with a lob bank armed `lob_grav`, `lob_nova`, `lob_star`, each with a `_no` twin for no firing
-solution. A key the file leaves out keeps the classic sprite. `default` is the plain pointer in battle (the system pointer is hidden
-while it shows); without it the system pointer stays.
+solution. A key the file leaves out keeps the retail file's cursor (the cursors are filled in key by key, not as one part).
+`default` is the plain pointer in battle (the system pointer is hidden while it shows); without it the system pointer stays.
 
 `pointer.menu` draws the right-click options menu. When it opens, which slots it has, which are greyed and what a click does are the
 classic menu's:
@@ -375,10 +389,13 @@ classic menu's:
 `backdrop` hangs on the click point (anchor its widgets `centre`); `menu.enemy`, `menu.friendly` and `menu.own` say which menu is
 open (an enemy ship or base; another ship of ours, a dockable base or scenery; the selected ship itself). Each slot is a `slot` x
 `slot` box whose centre stands `ring` units from the point, the first `start` degrees clockwise from up and the others following
-clockwise, evenly spread; the box is the slot's click target. `slots` is drawn in every box with `item` the slot: `item.key`
-(`focus`, `stop`, `dock`, `tow`, `tow_stop`, `board`, `board_stop`, `grapple`, `grapple_stop`, `hold`, `hold_stop`, `cloak`,
-`cloak_stop`), `item.enabled` (it can be clicked) and `item.hover` (the mouse is on it; a slot widget's `hover` style applies then
-too). The menu's widgets take no clicks.
+clockwise, evenly spread; the box is the slot's click target. With `"place": "offsets"` (the retail file's) the slots stand as the
+retail menu's instead: each is its retail icon's untrimmed box at the art set's hud.hdt `OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n>` from
+the point, in reference px, and `slot`, `ring` and `start` are not read. `slots` is drawn in every box with `item` the slot:
+`item.key` (`focus`, `stop`, `dock`, `tow`, `tow_stop`, `board`, `board_stop`, `grapple`, `grapple_stop`, `hold`, `hold_stop`,
+`cloak`, `cloak_stop`), `item.sprite` (its retail icon, `OPTIONS_MENU_BUTTON_DOCK`: `"sprite": "{item.sprite}", "size":
+"@{item.sprite}.size"`), `item.enabled` (it can be clicked) and `item.hover` (the mouse is on it; a slot widget's `hover` style
+applies then too). The menu's widgets take no clicks.
 
 ## The course line
 
@@ -398,17 +415,20 @@ order, where it stops and where the accept and cancel marks take clicks stay the
 ## The star map
 
 `screens.map` is the widget tree drawn while the star map is open. Opening and closing (the `map` action, M, Esc, a click), its
-sounds and what it may show are the classic map's (`starmap.rs`). Its root covers the screen; a full-screen dimmer is a panel
-bigger than the screen. It adds one widget, `chart`: the playable square stretched over the widget's box, north up, with
+sounds and what it may show are the shared map's (`starmap.rs`). Its root covers the screen; a full-screen dimmer is a panel of
+`"@screen.size"`. It adds one widget, `chart`: the playable square stretched over the widget's box, north up, with
 
 | key | |
 |---|---|
 | `backdrop` | the mission's backdrop picture under it (default true; `tint` colours it) |
 | `lines` | `[paint, width, cells]`: a grid of `cells` x `cells` |
-| `icons` | per kind (`player`, `ally`, `enemy`, `whale`, `objective`): `{"image", "size", "turn"}`; `turn` turns it with the ship. A kind left out is not drawn |
-| `labels` | the place names the mission shows: `{"font", "font_size", "colour"}`; left out, none |
+| `icons` | per kind (`player`, `ally`, `enemy`, `whale`, `objective`): a picture, `{"image", "size", "turn"}`, or a retail sprite of the player's art set, `{"sprite", "turn"}`, drawn trim-aware in its untrimmed box (in reference px, or a square of `size` in the chart's units). A sprite with `{frame}` in its name animates: `"frames": 4, "fps": 10`, on the `clock` `game` (default) or `real`. `turn` turns it with the ship. A kind left out is not drawn; an icon whose point is off the chart is not drawn |
+| `labels` | the place names the mission shows: `{"font", "font_size", "colour"}`, centred under their point; left out, none |
+| `clip` | `false`: an icon near the edge is drawn whole, past the chart's box (default: cut to it) |
 
 The objectives text is the text binding `map.objectives` (the active tasks, one per line), with the condition `map.has_objectives`.
+Two charts may lie on one square: the retail file's first draws the backdrop (fading in), the second the icons and names (shown at
+once), with the alien text between them and the objectives box.
 
 **Opening.** The original's map opens over 1 s (`Animation Speed MapBackdrop`): its blue background and world lines fade in over the
 whole second, the alien text over its last fifth. A widget of the map with `"reveal": [from, to]` fades in, children and all, over
@@ -422,5 +442,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window, the cursors, the options menu, the ship banners, the target chevrons and the star map done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
    is its default file.

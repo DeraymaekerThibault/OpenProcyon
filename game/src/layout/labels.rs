@@ -1,12 +1,13 @@
-//! Not retail: `world.labels` (docs/hud-layout.md): a widget tree over every ship, standing on the point above its sails, in place of the classic
-//! name ribbons. Which ships get one and when it shows follow the classic banner: `WorldMarks::banners` (alive, visible to the mission,
-//! seen by the player, HUD on), the `N` toggle, and 'On When Close' (within `BANNER_NEAR` of the camera). PROVISIONAL: the classic
-//! banner fades over a second; a layout label appears and disappears at once, when that fade would start.
+//! `world.labels` (docs/hud-layout.md): a widget tree over every ship, standing on the point above its sails (the retail name ribbons
+//! are `content/`'s `data/hud/retail.json`). Which ships get one and when it shows follow the retail banner: `WorldMarks::banners`
+//! (alive, visible to the mission, seen by the player, HUD on), the `N` toggle, and 'On When Close' (within `BANNER_NEAR` of the
+//! camera), fading in and out over a second of real time (`banner_alpha`).
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
+use super::map::{PaintQuery, fade_tree};
 use super::{Ctx, Item, Loaded, Snap, UNIT_H};
-use crate::panels::{BANNER_NEAR, Toggles, WorldMarks, banner_height};
+use crate::panels::{Toggles, WorldMarks, banner_alpha, banner_height};
 use crate::{Library, Ship};
 
 /// On a ship that has its label.
@@ -17,6 +18,8 @@ pub(super) struct Labelled;
 #[derive(Component)]
 pub(super) struct Label {
     ship: Entity,
+    /// The original's per-banner open/close monitor: 0 hidden, 1 fully shown.
+    alpha: f32,
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
@@ -57,13 +60,14 @@ pub(super) fn spawn(
         solid: false,
         fleet: 0,
         parent_h: None,
+        screen: window.size(),
     };
     for ship in &ships {
         commands.entity(ship).insert(Labelled);
         let root = commands
             .spawn((
                 crate::Scenario,
-                Label { ship },
+                Label { ship, alpha: 0.0 },
                 Node { position_type: PositionType::Absolute, width: Val::Px(0.0), height: Val::Px(0.0), ..default() },
                 Visibility::Hidden,
                 FocusPolicy::Pass,
@@ -75,29 +79,41 @@ pub(super) fn spawn(
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub(super) fn place(
     mut commands: Commands,
     cam: Single<(&Camera, &GlobalTransform), (With<Camera3d>, With<crate::MainCamera>)>,
     marks: Res<WorldMarks>,
     toggles: Res<Toggles>,
     lib: Res<Library>,
+    real: Res<Time<Real>>,
     ships: Query<(&GlobalTransform, &Ship)>,
-    mut labels: Query<(Entity, &Label, &mut Node, &mut Visibility)>,
+    mut labels: Query<(Entity, &mut Label, &mut Node, &mut Visibility)>,
+    children: Query<&Children>,
+    mut paints: Query<PaintQuery>,
 ) {
     let (camera, ctf) = *cam;
-    for (e, label, mut node, mut vis) in &mut labels {
+    for (e, mut label, mut node, mut vis) in &mut labels {
         let Ok((g, ship)) = ships.get(label.ship) else {
             commands.entity(e).despawn();
             continue;
         };
-        let near = toggles.names && ctf.translation().distance(g.translation()) <= BANNER_NEAR;
-        let point =
-            (near && marks.banners.contains(&label.ship)).then(|| crate::view::project(camera, ctf, g.translation() + Vec3::Y * banner_height(&lib.classes[ship.class]))).flatten();
+        // Opening while the camera is within `BANNER_NEAR` (and `N` shows names), closing otherwise, a second either way.
+        let far = if toggles.names { ctf.translation().distance(g.translation()) } else { f32::INFINITY };
+        let alpha = banner_alpha(label.alpha, far, real.delta_secs());
+        let point = (alpha > 0.0 && marks.banners.contains(&label.ship))
+            .then(|| crate::view::project(camera, ctf, g.translation() + Vec3::Y * banner_height(&lib.classes[ship.class])))
+            .flatten();
+        let fade = alpha != label.alpha || (alpha < 1.0 && point.is_some());
+        label.alpha = alpha;
         match point {
             Some(p) => {
                 if node.left != Val::Px(p.x.round()) || node.top != Val::Px(p.y.round()) {
                     node.left = Val::Px(p.x.round());
                     node.top = Val::Px(p.y.round());
+                }
+                if fade {
+                    fade_tree(&mut commands, e, alpha, &|_| 1.0, &children, &mut paints);
                 }
                 vis.set_if_neq(Visibility::Inherited);
             }

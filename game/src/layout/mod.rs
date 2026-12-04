@@ -35,9 +35,6 @@ pub fn plugin(app: &mut App) {
     if let Some(menu) = &layout.pointer.menu {
         app.insert_resource(crate::options_menu::MenuGeometry(menu.clone()));
     }
-    // The classic view draws the cursors this layout leaves out.
-    let drawn = layout.pointer.cursors.keys().filter_map(|k| hl::cursor_sprite(k)).collect();
-    app.insert_resource(hl::DrawnCursors(drawn));
     app.insert_resource(parts).insert_resource(Loaded(Arc::new(layout))).init_resource::<Snap>().add_systems(
         Update,
         (
@@ -63,6 +60,7 @@ pub fn plugin(app: &mut App) {
             (labels::place.run_if(draws(|p| p.labels)), target::place.run_if(draws(|p| p.target)), map::chart.run_if(draws(|p| p.map))).after(crate::camera).after(apply),
             map::reveal.after(map::chart).after(images).run_if(draws(|p| p.map)),
             fit.after(images),
+            scroll.after(apply),
             ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(draws(|p| p.ring)),
         )
             .run_if(in_state(crate::menu::Screen::Battle)),
@@ -138,6 +136,8 @@ struct Snap {
     head_open: f32,
     /// Game time in seconds (stops while paused): the clock of `fps` animations.
     clock: f32,
+    /// Real time in seconds: the clock of `fps` animations with `clock: real` (the star map's).
+    real_clock: f32,
     docking: bool,
     boarding: bool,
     auto_fire: bool,
@@ -176,8 +176,8 @@ struct Snap {
 struct MenuSnap {
     /// `enemy`, `friendly` or `own`.
     kind: &'static str,
-    /// Per slot: its key and whether it can be clicked.
-    slots: Vec<(&'static str, bool)>,
+    /// Per slot: its key, whether it can be clicked and its retail icon.
+    slots: Vec<(&'static str, bool, &'static str)>,
     hover: Option<usize>,
 }
 
@@ -298,6 +298,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.speaking = src.head.speaking;
     s.head_open = src.head.open;
     s.clock = src.time.elapsed_secs();
+    s.real_clock = src.real.elapsed_secs();
     s.portrait = src.head.speaker.clone();
     s.docking = dock.is_some_and(|d| d.shows_status());
     s.boarding = board.is_some_and(|f| f.live()) || src.fights.iter().any(|f| f.live() && f.target() == e);
@@ -333,7 +334,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     // When the classic name plate shows (`name_plate` in classic/panels.rs).
     s.selected_other = src.fleet.shown && !src.fleet.direct && !src.fleet.name.is_empty();
     s.target = src.marks.reticle;
-    s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1)).collect(), hover: src.menu_state.hover() });
+    s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1, s.0)).collect(), hover: src.menu_state.hover() });
     // Only a layout with ship labels or a target mark reads every ship.
     if src.parts.labels || src.parts.target {
         s.ships = src
@@ -471,6 +472,7 @@ impl Snap {
             (hl::Text::ItemKey, Some(Item::Formation(f))) => hl::formation_key(f),
             (hl::Text::ItemBank, Some(Item::Gun(i))) => self.guns.get(i).map(|g| g.bank.to_string()).unwrap_or_default(),
             (hl::Text::ItemKey, Some(Item::Slot(i))) => self.menu.as_ref().and_then(|m| m.slots.get(i)).map(|s| s.0.to_string()).unwrap_or_default(),
+            (hl::Text::ItemSprite, Some(Item::Slot(i))) => self.menu.as_ref().and_then(|m| m.slots.get(i)).map(|s| s.2.to_string()).unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -620,6 +622,8 @@ struct Ctx<'a> {
     fleet: usize,
     /// The height of the screen the widgets being built stand on, in their units (a screen's own widgets: `floor` reads it).
     parent_h: Option<f32>,
+    /// The window's size in px (`@screen`).
+    screen: Vec2,
 }
 
 impl Ctx<'_> {
@@ -654,7 +658,9 @@ impl Ctx<'_> {
     }
     /// An `at` or `size` in units, its `@` terms read in `skin` (the text bindings in their names filled for `item`).
     fn resolve(&self, p: &Pair, skin: &str, item: Option<Item>) -> [f32; 2] {
-        p.filled(&|e| self.fill(&Template::parse(e, scope(item)).0, item)).resolve(self.k(), &|r| retail(skin, r))
+        // The window in reference px, as the retail numbers are.
+        let screen = self.screen * REF_H / self.screen.y.max(1.0);
+        p.filled(&|e| self.fill(&Template::parse(e, scope(item)).0, item)).resolve(self.k(), &|r| if r == Retail::Screen { Some(screen) } else { retail(skin, r) })
     }
 }
 
@@ -665,6 +671,8 @@ fn retail(skin: &str, r: Retail) -> Option<Vec2> {
         Retail::Size(n) => crate::sprites::meta_in(skin, n, crate::sprites::IDLE).map(|m| m.size),
         Retail::BarPart(n) => crate::sprites::bar_box_in(skin, n).map(|b| b.0),
         Retail::BarSize(n) => crate::sprites::bar_box_in(skin, n).map(|b| b.1),
+        // The window is read where it is known (`Ctx::resolve`).
+        Retail::Screen => None,
     }
 }
 
@@ -708,6 +716,7 @@ fn build(
         solid: true,
         fleet: fleet.rows.len(),
         parent_h: Some(screen_h()),
+        screen: window.size(),
     };
     // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
     // the selected ship's name plate, the player-names window) may be built under it by the classic view.
@@ -777,7 +786,9 @@ fn node_for(w: &Widget, at: [f32; 2], size: Option<[f32; 2]>, u: f32, in_flow: b
         n.flex_direction = if w.kind == "row" { FlexDirection::Row } else { FlexDirection::Column };
         n.column_gap = px(w.gap, u);
         n.row_gap = px(w.gap, u);
-        n.padding = UiRect::all(px(w.padding, u));
+        if let hl::Padding::All(p) = w.padding {
+            n.padding = UiRect::all(px(p, u));
+        }
         n.align_items = AlignItems::Center;
         n.justify_content = match w.align.as_deref() {
             Some("start") => JustifyContent::FlexStart,
@@ -828,6 +839,17 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         spawn_repeat(commands, c, parent, w, in_flow);
         return None;
     }
+    if let Some(s) = &w.scroll {
+        // Its copies, each strewn over the parent and scrolling on its own (`scroll`); the widget's own place is not read.
+        let copy = Widget { scroll: None, at: Pair::default(), anchor: None, ..w.clone() };
+        let [lo, hi] = s.speed;
+        for i in 0..s.count {
+            if let Some(e) = spawn(commands, c, parent, &copy, item, false) {
+                commands.entity(e).insert(Scrolling { slot: i, speed: (lo + scroll_rnd(i, 3) * (hi - lo)) * c.u, placed: false });
+            }
+        }
+        return None;
+    }
     let u = c.u;
     let sc = scope(item);
     let skin = hl::skin_of(w.skin.as_deref(), c.skin);
@@ -852,6 +874,14 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
         }
     }
     let mut node = node_for(w, at, size, u, in_flow, c.refs);
+    if let hl::Padding::Sides(sides) = &w.padding {
+        let [top, right, bottom, left] = sides.clone().map(|l| px(c.resolve(&l.as_pair(), skin, item)[1], u));
+        node.padding = UiRect { left, right, top, bottom };
+    }
+    if let Some(m) = w.min.as_ref().filter(|_| size.is_none()) {
+        let [x, y] = c.resolve(m, skin, item);
+        (node.min_width, node.min_height) = (px(x, u), px(y, u));
+    }
     if let (Some(f), Some(screen), Some([_, h])) = (&w.floor, c.parent_h.filter(|_| !in_flow), size) {
         let floor = c.resolve(&f.as_pair(), skin, item)[1];
         floor_node(&mut node, w, at[1], h, screen, floor, u);
@@ -862,8 +892,8 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     if w.clip == Some(true) {
         node.overflow = Overflow::clip();
     }
-    if w.kind == "chart" || (w.kind == "image" && w.fit.as_deref() == Some("cover")) {
-        // Icons near the edge stay inside the chart; a covering picture is cut to its box.
+    if (w.kind == "chart" && w.clip != Some(false)) || (w.kind == "image" && w.fit.as_deref() == Some("cover")) {
+        // Icons near the edge stay inside the chart (unless it has `clip: false`); a covering picture is cut to its box.
         node.overflow = Overflow::clip();
     }
     if w.kind == "text" {
@@ -935,7 +965,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     }
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
-        "image" if w.slice.is_some() => art = spawn_slice(commands, c, id, w, skin, &base, item),
+        "image" | "panel" | "row" | "column" if w.slice.is_some() => art = spawn_slice(commands, c, id, w, skin, &base, item),
         // A sprite image is drawn by its `SpriteArt` (above).
         "image" if w.sprite.is_none() => art = Some(spawn_image(commands, c, id, w, &base, item)),
         "gauge" if crop => art = Some(spawn_crop(commands, c, id, w, skin, Vec2::from(at) / c.k(), &base, item)),
@@ -1171,8 +1201,13 @@ fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base
 fn spawn_slice(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, skin: &'static str, base: &Style, item: Option<Item>) -> Option<Entity> {
     let mut img = crate::sprites::slice(c.assets, w.slice.as_deref()?, skin, "nocursor")?;
     img.color = c.snap.tint_of(base.tint.as_ref(), item);
-    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    Some(commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass)).id())
+    // Under the widget's children, over its whole box (a row's padding included).
+    let full = Node { position_type: PositionType::Absolute, left: Val::ZERO, top: Val::ZERO, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    let mut e = commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass));
+    if base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, scope(item)) == Ok(Tint::ItemColour)) {
+        e.insert(BoundTint { item });
+    }
+    Some(e.id())
 }
 
 fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) -> Entity {
@@ -1258,6 +1293,48 @@ fn blips(window: Single<&Window, With<bevy::window::PrimaryWindow>>, found: Res<
     }
 }
 
+/// `flip`: the sprite mirrored across x, y (`sprite_art` places the art mirrored by the node's flags).
+fn flip_of(w: &Widget) -> (bool, bool) {
+    let f = w.flip.as_deref().unwrap_or("");
+    (f.contains('x'), f.contains('y'))
+}
+
+/// One copy of a `scroll` image: its slot (which picks its place and speed) and its speed in px a second.
+#[derive(Component)]
+struct Scrolling {
+    slot: u32,
+    speed: f32,
+    /// Strewn over its parent yet (once the parent has a size).
+    placed: bool,
+}
+
+/// Pseudo-random in [0, 1) from a copy's slot and a salt (only the spread matters): the classic map's, so the alien text stands
+/// where it stood.
+fn scroll_rnd(i: u32, salt: u32) -> f32 {
+    ((i.wrapping_add(1).wrapping_mul(2654435761) ^ salt.wrapping_mul(40503)).wrapping_mul(2246822519) >> 8) as f32 / 16_777_216.0
+}
+
+/// Moves each `scroll` copy right on real time, back past its parent's left edge once it has left on the right; strews it over its
+/// parent first.
+fn scroll(time: Res<Time<Real>>, mut q: Query<(&mut Scrolling, &mut Node, &ComputedNode, &ChildOf)>, parents: Query<&ComputedNode>) {
+    for (mut s, mut node, own, parent) in &mut q {
+        let Ok(p) = parents.get(parent.parent()) else { continue };
+        let size = p.size() * p.inverse_scale_factor();
+        if size.x <= 0.0 {
+            continue;
+        }
+        let x = match node.left {
+            Val::Px(x) if s.placed => x + s.speed * time.delta_secs(),
+            _ => {
+                s.placed = true;
+                node.top = Val::Px(scroll_rnd(s.slot, 2) * size.y);
+                scroll_rnd(s.slot, 1) * size.x
+            }
+        };
+        node.left = Val::Px(if x > size.x { -own.size().x * own.inverse_scale_factor() } else { x });
+    }
+}
+
 /// A widget's retail sprite: what it shows when, and the node that draws it (`sprite_art` swaps the art).
 #[derive(Component)]
 struct SpriteArt {
@@ -1307,7 +1384,9 @@ fn spawn_sprite(
     let sc = scope(item);
     let tint = c.snap.tint_of(base.tint.as_ref(), item);
     let node = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: box_px[0], height: box_px[1], ..default() };
-    let mut e = commands.spawn((ImageNode { color: tint, ..default() }, node, Visibility::Hidden, ChildOf(widget), FocusPolicy::Pass));
+    let (flip_x, flip_y) = flip_of(w);
+    let img = ImageNode { color: tint, flip_x, flip_y, ..default() };
+    let mut e = commands.spawn((img, node, Visibility::Hidden, ChildOf(widget), FocusPolicy::Pass));
     if base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)) {
         e.insert(BoundTint { item });
     }
@@ -1372,7 +1451,7 @@ fn frame(art: &SpriteArt, snap: &Snap) -> usize {
         _ if n == 0 => 0,
         Some(hl::Clock::By(v)) => (snap.value(v, art.item).clamp(0.0, 1.0) * (n - 1) as f32).round() as usize,
         // Counted in frame lengths, as the classic HUD counted its 0.1 s frames (`t * fps` steps a frame early now and then).
-        Some(hl::Clock::Fps(fps)) => (snap.clock / (1.0 / fps)) as usize % n,
+        Some(hl::Clock::Fps(fps, real)) => ((if real { snap.real_clock } else { snap.clock }) / (1.0 / fps)) as usize % n,
         None => 0,
     }
 }
@@ -1807,6 +1886,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scroll_copies_are_strewn_over_their_parent_and_wrap_past_its_right_edge() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_systems(Update, scroll);
+        let parent = app.world_mut().spawn(ComputedNode { size: Vec2::new(1000.0, 500.0), inverse_scale_factor: 1.0, ..default() }).id();
+        let own = ComputedNode { size: Vec2::new(50.0, 10.0), inverse_scale_factor: 1.0, ..default() };
+        let copies: Vec<Entity> = (0..10).map(|i| app.world_mut().spawn((Scrolling { slot: i, speed: 0.0, placed: false }, Node::default(), own, ChildOf(parent))).id()).collect();
+        app.update();
+        let at = |app: &App, e: Entity| {
+            let n = app.world().get::<Node>(e).unwrap();
+            match (n.left, n.top) {
+                (Val::Px(x), Val::Px(y)) => Vec2::new(x, y),
+                other => panic!("{other:?}"),
+            }
+        };
+        let places: Vec<Vec2> = copies.iter().map(|e| at(&app, *e)).collect();
+        assert_eq!(places[3], Vec2::new(scroll_rnd(3, 1) * 1000.0, scroll_rnd(3, 2) * 500.0), "the classic map's places");
+        assert!(places.iter().all(|p| (0.0..1000.0).contains(&p.x) && (0.0..500.0).contains(&p.y)));
+        assert!(places.windows(2).all(|w| w[0] != w[1]), "spread");
+        app.world_mut().get_mut::<Node>(copies[0]).unwrap().left = Val::Px(1000.5);
+        app.update();
+        assert_eq!(at(&app, copies[0]).x, -50.0, "back past the left edge by its own width");
+        assert_eq!(at(&app, copies[1]), places[1], "a copy at 0 px a second stays");
+    }
+
+    #[test]
+    fn a_flip_mirrors_the_sprite() {
+        let w = |f: Option<&str>| Widget { kind: "image".into(), flip: f.map(String::from), ..default() };
+        assert_eq!(flip_of(&w(Some("x"))), (true, false));
+        assert_eq!(flip_of(&w(Some("y"))), (false, true));
+        assert_eq!(flip_of(&w(Some("xy"))), (true, true));
+        assert_eq!(flip_of(&w(None)), (false, false));
+        let v = crate::sprites::Sprite { image: Handle::default(), size: Vec2::new(10.0, 10.0), trim: crate::sprites::Trim { left: 2.0, ..default() }, scale: 1.0 }.own();
+        assert_eq!(v.flipped(true, false).offset.x, 0.0, "the trimmed left edge lands on the right");
+    }
+
+    #[test]
     fn speaker_names_drop_the_mood() {
         assert_eq!(speaker_name("TalkingHead_Character_Amelia_Happy"), "Amelia");
         assert_eq!(speaker_name("TalkingHead_Character_Admiral_Hoyt_Stern"), "Admiral Hoyt");
@@ -1912,6 +2027,7 @@ mod tests {
                 solid: true,
                 fleet: 0,
                 parent_h: None,
+                screen: Vec2::ZERO,
             };
             let world = app.world_mut();
             let root = world.spawn_empty().id();
@@ -1965,7 +2081,21 @@ mod tests {
         let assets = app.world().resource::<AssetServer>().clone();
         let snap = Snap::default();
         for skin in hl::SKINS {
-            let c = Ctx { layout, assets: &assets, u: 0.75, refs: false, skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true, fleet: 0, parent_h: None };
+            let c = Ctx {
+                layout,
+                assets: &assets,
+                u: 0.75,
+                refs: false,
+                skin,
+                snap: &snap,
+                lib: &lib,
+                ship: None,
+                map: None,
+                solid: true,
+                fleet: 0,
+                parent_h: None,
+                screen: Vec2::ZERO,
+            };
             let world = app.world_mut();
             let root = world.spawn_empty().id();
             let mut commands = world.commands();
@@ -2133,6 +2263,7 @@ mod tests {
             solid: true,
             fleet: 3,
             parent_h: Some(screen_h()),
+            screen: Vec2::new(1280.0, 720.0),
         };
         let world = app.world_mut();
         let root = world.spawn_empty().id();
@@ -2332,9 +2463,12 @@ mod tests {
         let open = |v: f32| Snap { head_open: v, ..default() };
         // round(open * 3), as the classic iris was: closed, then open only when fully open.
         assert_eq!([0.0, 0.2, 0.5, 0.9, 1.0, 2.0].map(|v| shown(&art, &open(v))), ["Iris_Closed", "Iris_A", "Iris_B", "Iris_Open", "Iris_Open", "Iris_Open"]);
-        art.clock = Some(hl::Clock::Fps(10.0));
+        art.clock = Some(hl::Clock::Fps(10.0, false));
         let at = |t: f32| Snap { clock: t, ..default() };
         assert_eq!([0.0, 0.05, 0.1, 0.25, 0.39, 0.4].map(|t| shown(&art, &at(t))), ["Iris_Closed", "Iris_Closed", "Iris_A", "Iris_B", "Iris_Open", "Iris_Closed"]);
+        // `clock: real` (the star map's, A8) runs on while the game is paused.
+        art.clock = Some(hl::Clock::Fps(10.0, true));
+        assert_eq!(shown(&art, &Snap { clock: 0.0, real_clock: 0.25, ..default() }), "Iris_B");
     }
 
     #[test]

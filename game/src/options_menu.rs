@@ -580,7 +580,8 @@ fn spawn_menu(
     for (i, (act, sprite, on)) in list.into_iter().enumerate() {
         let Some(rect) = slot_rect(hud, geometry, window, centre, sprite, i, n) else { continue };
         rects.push((act, rect, on));
-        slots.push((sprite, on, if geometry.is_some() { Vec2::ZERO } else { offset(hud, &format!("OPTIONS_MENU_SLOT_OFFSET_{i}_OF_{n}")) }));
+        let ring = geometry.is_some_and(|g| !g.0.at_offsets());
+        slots.push((sprite, on, if ring { Vec2::ZERO } else { offset(hud, &format!("OPTIONS_MENU_SLOT_OFFSET_{i}_OF_{n}")) }));
         keys.push(act.key());
     }
     let art = OptionsMenuArt { centre, background: background(kind), slots, kind: kind.key(), keys };
@@ -590,7 +591,7 @@ fn spawn_menu(
 
 /// Slot `i` of `n` (showing `sprite`) of a menu at `centre`, in window px: the retail icon at its retail offset, or a layout's slot box.
 fn slot_rect(hud: &HudData, geometry: Option<&MenuGeometry>, window: &Window, centre: Vec2, sprite: &str, i: usize, n: usize) -> Option<Rect> {
-    let (min, size) = if let Some(MenuGeometry(m)) = geometry {
+    let (min, size) = if let Some(MenuGeometry(m)) = geometry.filter(|g| !g.0.at_offsets()) {
         // Layout units: 1/1080 of the window height.
         let u = window.height().max(1.0) / 1080.0;
         (centre + m.slot_at(i, n) * u, Vec2::splat(m.slot * u))

@@ -202,6 +202,92 @@
            ]}
         ]
       }
+    ],
+    "map": [
+      {"_comment": "The star map, opened and closed by the shared starmap.rs (which also says what it shows). It opens over the original's 1 s (Animation Speed MapBackdrop): the blue background, the world lines and the mission's backdrop fade in over the whole second, the alien text over its last fifth; the icons, place names and objectives show at once. PROVISIONAL, as the classic map had them: the background's blue (0, 0.1, 0.3) at 95%, the world-line corner fitted to each quarter of the window and mirrored into the other three, the playable square 0.92 of the window's height, centred.",
+       "type": "panel", "id": "map.background", "units": "ref", "size": "@screen.size", "fill": "#001a4df2", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.top_left", "units": "ref", "sprite": "MapBackdrop_TopLeftCorner", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.top_right", "units": "ref", "anchor": "top-right", "sprite": "MapBackdrop_TopLeftCorner", "flip": "x", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.bottom_left", "units": "ref", "anchor": "bottom-left", "sprite": "MapBackdrop_TopLeftCorner", "flip": "y", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.bottom_right", "units": "ref", "anchor": "bottom-right", "sprite": "MapBackdrop_TopLeftCorner", "flip": "xy", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"_comment": "The mission's backdrop over the playable square (maps/<id>/backdrop.png), fading in.",
+       "type": "chart", "id": "map.backdrop", "units": "ref", "anchor": "centre", "size": [883.2, 883.2], "reveal": [0, 1]},
+      {"_comment": "The square's objects, turned by their heading (PROVISIONAL sign), the player's ship and the objective point at 0.1 s a frame on real time (A8); the place names in gold (read off a Border Dispute screenshot) in the Univers12 stand-in (Sans at 12 x 0.95), centred under their point. An icon whose point is on the square is drawn whole, past the square's edge (clip: false).",
+       "type": "chart", "id": "map.chart", "units": "ref", "anchor": "centre", "size": [883.2, 883.2], "backdrop": false, "clip": false,
+       "icons": {
+         "player": {"sprite": "MAPBACKDROP_ICON_PRIMARYSHIP_FRAME{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true},
+         "ally": {"sprite": "MapBackdrop_Icon_AlliedShip", "turn": true},
+         "enemy": {"sprite": "MapBackdrop_Icon_EnemyShip", "turn": true},
+         "whale": {"sprite": "MapBackdrop_Icon_Whale", "turn": true},
+         "objective": {"sprite": "MapBackdrop_Icon_ObjectivePoint_Frame{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true}
+       },
+       "labels": {"font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#f2d94d"}},
+      {"_comment": "The alien text: ten strips strewn over the window, scrolling right and wrapping, fading in over the open's last fifth. PROVISIONAL, as the classic map had them: the count, and 10 to 100 a second (window px there, reference px here: the same at 960 px high).",
+       "type": "image", "id": "map.alien", "units": "ref", "sprite": "MapBackdrop_RandomText0", "scroll": {"count": 10, "speed": [10, 100]}, "reveal": [0.8, 1]},
+      {"_comment": "Not retail art (drawn boxes, as the classic map drew them): the objectives at the top left, a blue box with a gold edge, 'Objectives:' in white over the tasks in gold (Border Dispute at 1440x1080, about 160x58 px). PROVISIONAL: its place, padding, colours and edge.",
+       "type": "column", "id": "map.objectives", "units": "ref", "show": "map.has_objectives", "at": [8, 8],
+       "padding": [6, 10, 6, 10], "fill": "#1a5999", "edge": ["#d9b340", 3],
+       "children": [
+         {"type": "text", "id": "map.objectives.title", "text": "Objectives:", "align": "left", "font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#ffffff"},
+         {"type": "text", "id": "map.objectives.text", "text": "{map.objectives}", "align": "left", "font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#f2d94d"}
+       ]}
     ]
+  },
+  "world": {
+    "labels": [
+      {"_comment": "The ship-name banner: the ribbon slice strip (ShipNameBackdrop_{Left,Center,Right}_WhiteBanner) tinted with the banner colour (the rules' banner type, else the owner's map colour, else red ours, blue theirs), as wide as its caps and the name plus 8 px, at least as wide as its three pieces, its top 50 px above the point over the sails (Offset_ShipName_Background), fading over a second within 150 units of the camera. The name in the Immi14 stand-in (Sans at 14 x 0.95) x 1.05, white. PROVISIONAL (as the classic banner had them): the 1.05 font scale and the name's height on the ribbon (the classic +3 px under a 22 px strip: the name centred 5 px above the ribbon's middle here); 'Immi14' drew letters it lacks as capitals, the stand-in draws the name as given.",
+       "type": "row", "id": "label", "units": "ref", "anchor": "top", "at": [0, -50], "slice": "ribbon", "tint": "{item.colour}",
+       "min": ["@ShipNameBackdrop_Left_WhiteBanner.w + @ShipNameBackdrop_Center_WhiteBanner.w + @ShipNameBackdrop_Right_WhiteBanner.w", "@ShipNameBackdrop_Left_WhiteBanner.h"],
+       "padding": [0, "0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 0.5 * @ShipNameBackdrop_Right_WhiteBanner.w + 4", 5,
+                   "0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 0.5 * @ShipNameBackdrop_Right_WhiteBanner.w + 4"],
+       "children": [
+         {"type": "text", "id": "label.name", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 13.965, "colour": "#ffffff"}
+       ]}
+    ],
+    "target": {
+      "_comment": "The four target chevrons: ShipTargeted_Icon_Enemy (its own picture the bottom-left one) turned a quarter each, on the diagonals round the target: each clamp(0.3 r, 16, 40) px square, its centre 0.8 max(r, 20) + 0.2 side out along both axes, r the target's radius on screen. PROVISIONAL: the source of 0.3, 0.8 and 0.2 is not confirmed.",
+      "units": "ref", "min": 0, "widgets": [],
+      "corners": {"sprite": "ShipTargeted_Icon_Enemy", "size": [0.3, 16, 40], "from": [0.8, 20, 0.2]}
+    }
+  },
+  "pointer": {
+    "_comment": "The context cursors: the Cursor_* sprite the shared code picks (options_menu::context_cursor), its top-left at Offset_<sprite> from the mouse (so `hot` is minus that offset), in the player's art set. The system pointer is the plain one (no `default`).",
+    "cursors": {
+      "focus": {"sprite": "Cursor_Focus_On_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Focus_On_WorldObject_Under_Cursor"},
+      "select_command": {"sprite": "Cursor_PrimaryShip_Select", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_Select"},
+      "select_other": {"sprite": "Cursor_SecondaryShip_Select", "units": "ref", "hot": "-@Offset_Cursor_SecondaryShip_Select"},
+      "dock": {"sprite": "Cursor_Dock_With_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Dock_With_WorldObject_Under_Cursor"},
+      "cant": {"sprite": "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"},
+      "attack": {"sprite": "Cursor_PrimaryShip_AttackShip", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_AttackShip"},
+      "attack_order": {"sprite": "Cursor_SecondaryShip_AttackShip", "units": "ref", "hot": "-@Offset_Cursor_SecondaryShip_AttackShip"},
+      "lob_grav": {"sprite": "Cursor_PrimaryShip_SetLobTarget_GravCharge", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_GravCharge"},
+      "lob_grav_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION"},
+      "lob_nova": {"sprite": "Cursor_PrimaryShip_SetLobTarget_NovaMortar", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_NovaMortar"},
+      "lob_nova_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION"},
+      "lob_star": {"sprite": "Cursor_PrimaryShip_SetLobTarget_StarMortar", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_StarMortar"},
+      "lob_star_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"}
+    },
+    "menu": {
+      "_comment": "The right-click options menu: the variant's four background corners round the menu point and the retail icons at OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n> (place: offsets; the icons and their click boxes as the classic menu had them). A slot that cannot be clicked is drawn at 35 % alpha. Which slots, their icons and what they do are the shared options_menu.rs. PROVISIONAL (from the classic code, not confirmed where these numbers come from): the corners at (-66, -68), (0, -68), (0, 0) and (-66, 0) from the point; the 35 %; the icons' hover and pressed art in the data are not drawn.",
+      "place": "offsets",
+      "backdrop": [
+        {"type": "image", "id": "menu.enemy.top_left", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.enemy.top_right", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.enemy.bottom_right", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.enemy.bottom_left", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]},
+        {"type": "image", "id": "menu.friendly.top_left", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.friendly.top_right", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.friendly.bottom_right", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.friendly.bottom_left", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]},
+        {"type": "image", "id": "menu.own.top_left", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.own.top_right", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.own.bottom_right", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.own.bottom_left", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]}
+      ],
+      "slots": [
+        {"type": "image", "id": "menu.icon", "units": "ref", "sprite": "{item.sprite}", "size": "@{item.sprite}.size",
+         "when": [{"if": "!item.enabled", "tint": "#ffffff59"}]}
+      ]
+    }
   }
 }

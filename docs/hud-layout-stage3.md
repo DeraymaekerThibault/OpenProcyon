@@ -1002,3 +1002,67 @@ Found when checked in game (main's build against this one, at 1x and paused, in 
 than main's, measured from the bar's top; it is now anchored to the bar's bottom, as the classic plate stood 6 px above the
 screen's. The arrows say `fit: "stretch"` (slice 6), as the classic plate stretched them. The plate is now on main's pixels but
 for the label's antialiasing (1/255). Not seen: the arrows' hover and pressed art, the clicks and the speeds past 1x.
+
+### Slice 8 as built: cursors, the options menu, banners, chevrons and the star map
+
+The last classic battle art that already had layout keys is now retail data in `retail.json`: `pointer.cursors` (13 keys, each a
+`Cursor_*` sprite), `pointer.menu` (`menu.{enemy,friendly,own}.{top_left,top_right,bottom_right,bottom_left}` and the slot
+`menu.icon`), `world.labels` (`label`, `label.name`), `world.target` (the `corners`) and `screens.map` (`map.background`,
+`map.lines.*`, `map.backdrop`, `map.chart`, `map.alien`, `map.objectives` with `.title` and `.text`). Gone: `classic/options_menu.rs`,
+`classic/starmap.rs`, and the banner and chevron half of `classic/world_hud.rs` (the objective indicator, the lob marker, the end
+line and the loading cover stay there). `DrawnCursors` is gone: the classic cursor was its only user.
+
+New format pieces (documented in `docs/hud-layout.md`):
+- **Cursors as sprites**: a cursor is `{image, size, hot}` or `{sprite, units, size, hot}`; `hot` may be retail terms. A layout's
+  `pointer.cursors` is filled from the retail file key by key, not as one part.
+- **`place: "offsets"` on `pointer.menu`** and the slot text `item.sprite`: the slots stand on `OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n>`
+  and each slot's box is its icon's untrimmed box, which is also its click box (the shared hit test reads `MenuGeometry`).
+- **`padding` as four lengths, `min`, and `slice` as the backdrop of a panel, row or column** (the banner ribbon), `{item.colour}`
+  as its tint.
+- **`world.target` `units` and `corners`**: `[k, lo, hi]` and `[a, m, b]` say the classic chevron rule as numbers.
+- **Labels fade** over a second of real time (`banner_alpha`, through the map's `fade_tree`), as the classic banners did.
+- **`@screen.size`, `.w`, `.h`**: the window in reference px (no art reads it, so `--check-mod` looks nothing up for it).
+- **`flip`** (`x`, `y`, `xy`) on an image's sprite, **`clock: real`** for `fps`, **`scroll`** (`count`, `speed`) on an image.
+- **Map icons as retail sprites** with `frames`, `fps` and `clock`, trim-aware in their untrimmed box, turned about its centre;
+  **`clip: false`** on a chart draws an icon near the edge whole, as the classic square did (it did not cut its icons).
+
+Where it differs from §1.12, §1.13 and the classic code:
+- **The cursor's hot point** is `-@Offset_<sprite>`: the classic cursor's top-left stood `Offset_<sprite>` from the mouse, so the mouse
+  is minus that offset in the sprite's box.
+- **The banner's name** is centred in the ribbon with 5 reference px of bottom padding, standing in for the classic `+3` under a
+  22 px strip; the same place to within a pixel, not checked against the import. Letters the retail `Immi14` lacks were drawn as
+  capitals by the classic banner (`Font::shown`); the layout draws the name as given (as slice 7's label).
+- **The menu icons' hover and pressed (O / D) art** in the data is not drawn, as the classic menu did not draw it.
+- **The star map is two charts on one square**: the backdrop chart fades in with the open animation, the icon chart shows at once,
+  as the classic map faded its backdrop but rebuilt its icons each frame at full alpha. The alien text is drawn over the icons and
+  under the objectives box, the classic order.
+- **The alien text's speed** is in reference px a second (10..100); the classic map's was window px a second. They are the same at
+  960 px high; at 720 px the layout's strips move at 3/4 of the classic speed. The places use the classic hash (`scroll_rnd`), so
+  the strips start where the classic ones did. Not confirmed against the original either way (A3).
+- **The playable square** is centred by the layout's whole-pixel centring (`(W - side) / 2` rounded down), the classic square stood at
+  the fractional px; under a pixel. The quarters of the world lines are `"0.5 * @screen.size"` boxes, as the classic `fit` to a
+  quarter of the window.
+- **The objectives box** shows with `map.has_objectives` (some text); the classic box also showed an empty one. Its edge is rounded
+  to whole px (the classic 3 px edge was scaled, not rounded). Colours are the classic floats rounded to bytes: background
+  `#001a4d` at `f2` (0.95 is 242.25), box `#1a5999`, edge `#d9b340`, gold `#f2d94d`.
+- **The map's texts** use `fonts/Sans.otf` at 11.4 reference px, the `Univers12` stand-in; letters `Univers12` lacks were capitals
+  in the classic map.
+- PROVISIONAL, copied (A3): the menu corners at (-66, -68), (0, -68), (0, 0), (-66, 0) and the 35 % alpha of a greyed slot; the
+  banner's 1.05 font scale and its 150-unit range; the chevrons' 0.3, 16, 40, 0.8, 20 and 0.2; the map's blue, the square's 0.92 of
+  the window's height, the mirrored quarters, the ten alien strips and their 10..100 speeds, the icons' turn sign and the
+  objectives box. The map's clocks follow A8: its icons run on real time.
+
+Checked in game (main's build against this one, fixed-step shots compared pixel by pixel at 1280x720, in all three sets):
+- **The star map**, open (`--starmap`, frames 5 to 300): the world lines, the backdrop, the icons, the place names and the fade are
+  on main's pixels, but for the background's blue (one level: `f2` against 0.95), the alien text's places and speed (above) and the
+  player icon's animation phase. The world lines keep their corner picture's shape in a 16:9 quarter, centred, as the classic map
+  drew them (Bevy draws a picture at its own shape in its box): a sprite stretches only with `fit: "stretch"` (slice 6).
+- **The options menu** (`--script menu-enemy`, `menu-friendly`, `menu-selected`): the right half and the icons on main's pixels; the
+  left quarters stand a pixel off main's at 720 px. Their -66 reference px is -49.5 px there: the layout rounds it away from zero
+  as it rounds every place, the classic menu left it fractional and Bevy rounded it up.
+- **The chevrons** (`--script target`) and **the banners** (`--script damage`) are on main's pixels; so is the docking icon in
+  mission 1 (`--script dock-menu`).
+- **The sequel HUD** draws as on main (its map and menu included), but for its mouse pointer, which follows the real mouse.
+
+Not seen: the cursors (nothing scripted moves the mouse, and the shots draw no cursor), a second window height for the map and
+the menu, the objectives box in a mission, and every click.
