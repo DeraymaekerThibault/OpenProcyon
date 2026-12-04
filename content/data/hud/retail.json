@@ -203,6 +203,37 @@
         ]
       }
     ],
+    "chat": {
+      "_comment": "The Chat History panel, opened by the main bar's chat button (shared: panels::ChatLog, its wheel and scrolling). It stands where the commands window stands (the MainBarExtension offset's y above the main bar), centred: the ChatBar nine-piece frame stretched over 391x151, the lines in the Univers10 stand-in (Sans at 10 x 0.95) in each line's colour, 4 px apart, from 2 px inside the frame's left piece and 14 px from the top and bottom, and a 7x20 rounded thumb 15 px from the right edge. Not retail: the thumb's dark blue. PROVISIONAL, as the classic panel had them: the 391x151 size (measured), the list's margins, the thumb, no open or close animation.",
+      "type": "panel", "id": "chat", "units": "ref", "anchor": "bottom", "size": [391, 151],
+      "at": [0, "@MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft.y + @FormationBar_LeftDetail.h - @bar.h"],
+      "children": [
+          {"type": "image", "id": "chat.top_left", "sprite": "ChatBar_TopLeft", "fit": "stretch", "at": [0, 0], "size": ["@ChatBar_TopLeft.w", "@ChatBar_TopLeft.h"]},
+          {"type": "image", "id": "chat.top_centre", "sprite": "ChatBar_TopCenter", "fit": "stretch", "at": ["@ChatBar_TopLeft.w", 0], "size": ["391 - @ChatBar_TopLeft.w - @ChatBar_BottomRight.w", "@ChatBar_TopLeft.h"]},
+          {"type": "image", "id": "chat.top_right", "sprite": "ChatBar_TopRight", "fit": "stretch", "at": ["391 - @ChatBar_BottomRight.w", 0], "size": ["@ChatBar_BottomRight.w", "@ChatBar_TopLeft.h"]},
+          {"type": "image", "id": "chat.centre_left", "sprite": "ChatBar_CenterLeft", "fit": "stretch", "at": [0, "@ChatBar_TopLeft.h"], "size": ["@ChatBar_TopLeft.w", "151 - @ChatBar_TopLeft.h - @ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.centre_centre", "sprite": "ChatBar_CenterCenter", "fit": "stretch", "at": ["@ChatBar_TopLeft.w", "@ChatBar_TopLeft.h"], "size": ["391 - @ChatBar_TopLeft.w - @ChatBar_BottomRight.w", "151 - @ChatBar_TopLeft.h - @ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.centre_right", "sprite": "ChatBar_CenterRight", "fit": "stretch", "at": ["391 - @ChatBar_BottomRight.w", "@ChatBar_TopLeft.h"], "size": ["@ChatBar_BottomRight.w", "151 - @ChatBar_TopLeft.h - @ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.bottom_left", "sprite": "ChatBar_BottomLeft", "fit": "stretch", "at": [0, "151 - @ChatBar_BottomRight.h"], "size": ["@ChatBar_TopLeft.w", "@ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.bottom_centre", "sprite": "ChatBar_BottomCenter", "fit": "stretch", "at": ["@ChatBar_TopLeft.w", "151 - @ChatBar_BottomRight.h"], "size": ["391 - @ChatBar_TopLeft.w - @ChatBar_BottomRight.w", "@ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.bottom_right", "sprite": "ChatBar_BottomRight", "fit": "stretch", "at": ["391 - @ChatBar_BottomRight.w", "151 - @ChatBar_BottomRight.h"], "size": ["@ChatBar_BottomRight.w", "@ChatBar_BottomRight.h"]},
+          {"_comment": "The box ends 14 px inside the panel's right edge (its edges on whole pixels): the lines stop 11 px short of it (the thumb's 7 and the 4 px gap), 24 px inside the panel, and the thumb stands 5.5 px past it, from 15 to 8 px inside the panel, as the classic list and thumb did.",
+           "type": "chat", "id": "chat.lines", "snap": "edges", "at": ["@ChatBar_TopLeft.w + 2", 14], "size": ["375 - @ChatBar_TopLeft.w", 123],
+           "font": "fonts/Sans.otf", "font_size": 9.5, "gap": 4,
+           "thumb": {"type": "panel", "id": "chat.thumb", "at": [5.5, 0], "size": [7, 20], "radius": "round", "fill": "#0d1f4d"}}
+      ]
+    },
+    "plate": {
+      "_comment": "The selected fleet ship's name plate, while a ship other than the command ship is selected (shared: panels::FleetHud). A row as wide as the window 4 px from the top, its pieces centred in it on whole pixels (a row centred by its own width can stand on a half pixel, which blurs the pieces' seams): the three ShipName_HUDComponent_Backdrop pieces of the player's faction, the centre as wide as the name and at least its own width, the name in the UniversBold14 stand-in (SansBold at 14 x 0.95) dark brown, ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft's y below the top. PROVISIONAL, as the classic plate had them: the place, the faction's pieces (the player's, not the selected ship's), the font and its colour.",
+      "type": "row", "id": "plate", "units": "ref", "at": [0, 4], "size": ["@screen.w", "@ShipName_HUDComponent_Backdrop_Center_{faction}.h"], "children": [
+        {"type": "image", "id": "plate.left", "sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}", "fit": "stretch"},
+        {"type": "column", "id": "plate.centre", "sprite": "ShipName_HUDComponent_Backdrop_Center_{faction}", "align": "start",
+         "min": "@ShipName_HUDComponent_Backdrop_Center_{faction}.size",
+         "padding": ["@ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft.y", 0, 0, 0],
+         "children": [{"type": "text", "id": "plate.name", "text": "{selected.name}", "font": "fonts/SansBold.otf", "font_size": 13.3, "colour": "#401f08"}]},
+        {"type": "image", "id": "plate.right", "sprite": "ShipName_HUDComponent_Backdrop_Right_{faction}", "fit": "stretch"}
+      ]
+    },
     "map": [
       {"_comment": "The star map, opened and closed by the shared starmap.rs (which also says what it shows). It opens over the original's 1 s (Animation Speed MapBackdrop): the blue background, the world lines and the mission's backdrop fade in over the whole second, the alien text over its last fifth; the icons, place names and objectives show at once. PROVISIONAL, as the classic map had them: the background's blue (0, 0.1, 0.3) at 95%, the world-line corner fitted to each quarter of the window and mirrored into the other three, the playable square 0.92 of the window's height, centred.",
        "type": "panel", "id": "map.background", "units": "ref", "size": "@screen.size", "fill": "#001a4df2", "reveal": [0, 1]},

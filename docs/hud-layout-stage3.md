@@ -587,8 +587,13 @@ the shipped file. Until the last PR, a part the shipped file leaves out is drawn
 8. **Star map, banners, chevrons, menu, cursors as retail data** (they already have layout keys): only the art they need
    (`flip`, `scroll`, `turn`, frames) and the retail entries in the file. Removes `classic/starmap.rs`, the banner/reticle half of
    `classic/world_hud.rs`, `classic/options_menu.rs`.
-9. **Remove the classic view's HUD paths**: `classic_draws` and `LayoutHud` go (every part is always drawn by the layout), the
-   classic HUD markers that only the classic view tagged, `BarLayout`'s view half. Check: the full gate plus a playtest per faction.
+9. **Chat History panel and name plate as retail data** (added 2026-12-04: stage 2 moved their format, not their retail look, so
+   the classic view still drew them): the ChatBar frame, the lines and the thumb; the faction's ShipName plate. Removes
+   `chat_panel`, `name_plate`, `BarLayouts`.
+10. **Remove the classic view's HUD paths**: `classic_draws` and `LayoutHud` go (every part is always drawn by the layout), the
+   classic HUD markers that only the classic view tagged. One flag stays: whether the layout draws `world.ring`, so the retail
+   objective indicator's meshes (world rendering, A2) hide under a layout's ring, as today. Check: the full gate plus a playtest
+   per faction.
 
 ### Open questions for the owner
 
@@ -628,6 +633,13 @@ the shipped file. Until the last PR, a part the shipped file leaves out is drawn
   confirmed against the original; marked so.
 - **A9.** The format gets `units: "ref"` (the retail reference pixels), so the retail file's numbers stay the retail data's and can
   be checked against it.
+
+### Owner's answers (2026-12-04)
+
+- **A10.** The removal of the classic paths waits for the chat panel and the name plate: slice 9 moves them into `retail.json`,
+  slice 10 removes the paths.
+- **A11.** When `LayoutHud` goes, one flag stays: whether the layout draws `world.ring`. The retail meshes hide under a layout's
+  ring (the sequel HUD's), as today.
 
 ### Slice 0 as built: changes from the §4 drafts
 
@@ -1066,3 +1078,40 @@ Checked in game (main's build against this one, fixed-step shots compared pixel 
 
 Not seen: the cursors (nothing scripted moves the mouse, and the shots draw no cursor), a second window height for the map and
 the menu, the objectives box in a mission, and every click.
+
+### Slice 9 as built: the Chat History panel and the name plate
+
+`retail.json` gains `screens.chat` (`chat`, the nine frame pieces `chat.<top|centre|bottom>_<left|centre|right>`, the lines
+`chat.lines` with the thumb `chat.thumb`) and `screens.plate` (`plate`, `plate.left`, `plate.centre` with the name `plate.name`,
+`plate.right`). Gone from `classic/panels.rs`: `chat_panel`, `name_plate`, `PlateText`, `BarLayouts` and `BarLayout` (only the chat
+panel read the composed bar there; the layout reads it through `@bar.` terms) with their tests; from the shared `panels.rs` the
+`SelectedName` marker only the classic plate used. What the log holds, opening it, the wheel, following the newest line and the
+thumb's place stay shared (`panels::ChatLog`, `chat_capture_wheel`, `chat_scroll`, `chat_follow`); who is selected stays
+`panels::FleetHud`. `LayoutHud` and `classic_draws` are left for slice 10.
+
+New format pieces (documented in `docs/hud-layout.md`):
+- **`{faction}`**, the player's art set as retail names write it (`Navy`): the plate's pieces are
+  `ShipName_HUDComponent_Backdrop_<side>_<faction>` in each set. A name whose only binding is `{faction}` is fixed for a tree: an
+  image is sized by it, `@` terms read it, and `--check-mod` looks it up in each set with the set's name filled in.
+- **A `sprite` on a panel, row or column** is its backdrop, stretched over the whole box under its children: the plate's centre
+  piece, as wide as the name and at least its own width (`min`). Across it is placed in shares of the box; down, with a `size` or
+  `min` height, in whole px as an image's trimmed art is, so it lines up with the pieces beside it.
+- **The chat `thumb`'s `at`** moves it from the box's top-right corner: the classic thumb stands past the lines' right edge.
+
+Where it differs from the classic code, found when checked in game (main's build against this one, `--script hud-parts` with a
+fleet ship selected and the log open, frames 60 and 120, in all three sets):
+- **The chat panel** is on main's pixels but for the thumb's colour, one level off (`#0d1f4d` for the classic 0.05, 0.12, 0.3).
+  To get there the lines' box has its edges on whole pixels (`snap`) and ends 14 px inside the panel, so the lines stop 24 px and
+  the thumb 8 px inside it, as the classic list and thumb did, and the thumb stands `[5.5, 0]` past the box.
+- **The plate's art** is on main's pixels. Its row is as wide as the window with the pieces centred in it, as the classic row was:
+  a row centred by its own width can stand on a half pixel, which blurred the seams between the pieces.
+- **The name stands one px higher** than main's at 720 px: `ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft` is read from
+  the plate's untrimmed top, where the classic text stood below the centre piece's trimmed top (1 reference px lower), as slice 6
+  kept the slots' contents at the data's offsets. Letters the retail fonts lack are drawn as given (lower case), as in slices 7
+  and 8.
+- **The sequel HUD** draws its own chat panel and plate as on main.
+- PROVISIONAL, copied (A3): the panel's 391x151 and place, the lines' margins and 4 px gap, the thumb, the plate's place 4 px from
+  the top, its art set (the player's faction, not the selected ship's), the fonts (`Univers10`, `UniversBold14` stand-ins) and the
+  name's colour.
+
+Not seen: the wheel and the thumb moving, another window height, and the plate hiding when the command ship is selected again.

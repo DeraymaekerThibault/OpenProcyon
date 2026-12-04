@@ -464,6 +464,7 @@ impl Snap {
             (hl::Text::MapObjectives, _) => self.map_objectives.clone().unwrap_or_default(),
             (hl::Text::SelectedName, _) => self.selected_name.clone(),
             (hl::Text::Skin, _) => self.skin.to_lowercase(),
+            (hl::Text::Faction, _) => self.skin.to_string(),
             (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet.len()).to_string(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
@@ -642,6 +643,7 @@ impl Ctx<'_> {
     fn fill(&self, t: &Template, item: Option<Item>) -> String {
         t.fill(|b| match (b, item) {
             (hl::Text::Skin, _) => self.skin.to_lowercase(),
+            (hl::Text::Faction, _) => self.skin.to_string(),
             (hl::Text::ItemBank, Some(Item::Gun(i))) => self.banks().get(i).map(usize::to_string).unwrap_or_default(),
             (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet).to_string(),
             _ => self.snap.text(b, item),
@@ -862,7 +864,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let sprite = w.sprite.as_deref().filter(|_| matches!(w.kind.as_str(), "image" | "button") || crop).map(|s| frames.first().cloned().unwrap_or_else(|| Source::parse(s, sc).0));
     let mut missing = false;
     let known = match &sprite {
-        Some(Source::Path(t)) if !t.is_live() => Some(c.fill(t, item)),
+        Some(Source::Path(t)) if !t.is_live() || t.per_faction() => Some(c.fill(t, item)),
         Some(Source::Bound(p)) if size.is_none() => c.picture(*p),
         _ => None,
     };
@@ -966,6 +968,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
         "image" | "panel" | "row" | "column" if w.slice.is_some() => art = spawn_slice(commands, c, id, w, skin, &base, item),
+        "panel" | "row" | "column" if w.sprite.is_some() => art = spawn_backdrop(commands, c, id, w, skin, &base, item),
         // A sprite image is drawn by its `SpriteArt` (above).
         "image" if w.sprite.is_none() => art = Some(spawn_image(commands, c, id, w, &base, item)),
         "gauge" if crop => art = Some(spawn_crop(commands, c, id, w, skin, Vec2::from(at) / c.k(), &base, item)),
@@ -1210,6 +1213,25 @@ fn spawn_slice(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, ski
     Some(e.id())
 }
 
+/// A panel's, row's or column's `sprite`: its idle art stretched over the whole box (a row's padding included), under its children,
+/// placed by its trim in its untrimmed box (the name plate's centre piece, as wide as the name).
+fn spawn_backdrop(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, skin: &'static str, base: &Style, item: Option<Item>) -> Option<Entity> {
+    let name = c.fill(&Template::parse(w.sprite.as_deref()?, scope(item)).0, item);
+    let art = crate::sprites::sprite_in(c.assets, skin, &name, crate::sprites::IDLE)?;
+    // Across, shares of the box (its width may follow its contents). Down, with a known height (`size`, else `min`), whole px as an
+    // image's art is placed (so the plate's centre lines up with the pieces beside it); else shares too.
+    let tall = w.size.as_ref().or(w.min.as_ref()).map(|p| c.resolve(p, skin, item)[1] / c.k());
+    let view = art.fit(Vec2::new(art.size.x, tall.unwrap_or(art.size.y)));
+    let [left, top, width, height] = view.fractions();
+    let mut node = Node { position_type: PositionType::Absolute, left, top, width, height, ..default() };
+    if tall.is_some() {
+        let (_, h, m) = view.geometry(c.u * c.k(), UiRect::DEFAULT);
+        (node.top, node.height) = (m.top, h);
+    }
+    let img = ImageNode { color: c.snap.tint_of(base.tint.as_ref(), item), image_mode: NodeImageMode::Stretch, rect: view.rect, ..ImageNode::new(art.image.clone()) };
+    Some(commands.spawn((img, node, ChildOf(parent), FocusPolicy::Pass)).id())
+}
+
 fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) -> Entity {
     let sc = scope(item);
     let tint = c.snap.tint_of(base.tint.as_ref(), item);
@@ -1393,7 +1415,7 @@ fn spawn_sprite(
     let image = e.id();
     // A fixed name with `{skin}` in it is filled for the art set of this tree now.
     let fixed = |s: Source| match s {
-        Source::Path(t) if !t.is_live() || t.0.iter().all(|p| matches!(p, hl::Piece::Plain(_) | hl::Piece::Bound(hl::Text::Skin))) => {
+        Source::Path(t) if !t.is_live() || t.0.iter().all(|p| matches!(p, hl::Piece::Plain(_) | hl::Piece::Bound(hl::Text::Skin | hl::Text::Faction))) => {
             Source::Path(Template(vec![hl::Piece::Plain(c.fill(&t, item))]))
         }
         s => s,
@@ -2239,6 +2261,62 @@ mod tests {
 
     #[test]
     #[ignore = "needs imported assets"]
+    fn the_retail_chat_panel_and_name_plate_draw_their_art_in_every_set() {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        let lib = Library::load(crate::assets_dir());
+        let mut app = App::new();
+        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Image>().init_asset::<bevy::text::Font>();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let snap = Snap::default();
+        for skin in hl::SKINS {
+            let c = Ctx {
+                layout: &layout,
+                assets: &assets,
+                u: 720.0 / UNIT_H,
+                refs: false,
+                skin,
+                snap: &snap,
+                lib: &lib,
+                ship: None,
+                map: None,
+                solid: true,
+                fleet: 0,
+                parent_h: None,
+                screen: Vec2::new(1280.0, 720.0),
+            };
+            let world = app.world_mut();
+            let root = world.spawn_empty().id();
+            let mut commands = world.commands();
+            let chat = spawn(&mut commands, &c, root, layout.screens.chat.as_ref().unwrap(), None, false).unwrap();
+            let plate = spawn(&mut commands, &c, root, layout.screens.plate.as_ref().unwrap(), None, false).unwrap();
+            world.flush();
+            let mut stretched = 0;
+            let mut stack = vec![chat, plate];
+            let mut backdrop = false;
+            while let Some(e) = stack.pop() {
+                stack.extend(world.get::<Children>(e).into_iter().flat_map(|k| k.iter()));
+                let named = world.get::<Name>(e).map(|n| n.as_str().to_string()).unwrap_or_default();
+                if let Some(art) = world.get::<SpriteArt>(e) {
+                    assert!(art.stretch, "{skin}: {named} stretches over its box, as the classic pieces did");
+                    stretched += 1;
+                }
+                if named == "plate.centre" {
+                    // Its backdrop: the faction's centre piece, found in the set and stretched under the name.
+                    let img = world.get::<Children>(e).and_then(|k| k.iter().find_map(|k| world.get::<ImageNode>(k)));
+                    backdrop = img.is_some_and(|i| i.image_mode == NodeImageMode::Stretch);
+                }
+                if named == "plate.left" || named == "plate.right" {
+                    assert!(world.get::<Node>(e).is_some_and(|n| matches!(n.width, Val::Px(w) if w > 0.0)), "{skin}: {named} is sized by its sprite");
+                }
+            }
+            assert_eq!(stretched, 9 + 2, "{skin}: the chat frame's nine pieces and the plate's two ends");
+            assert!(backdrop, "{skin}: the plate's centre piece");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
     fn the_retail_ship_bar_is_centred_on_the_screen() {
         // 720 px high, three ships (two rows): the Navy bar is centred, as far above the bottom as its top is below the top (to the
         // pixel). With the window's px per unit as the screen's height it stood on its floor instead, 135 px above the bottom.
@@ -2435,6 +2513,7 @@ mod tests {
         let snap = Snap { ship_icon: "ShipBar_ShipIcon_Navy_Cutter".into(), ..default() };
         assert_eq!(sprite_shown(&bound, false, 0, &snap).0, name("ShipBar_ShipIcon_Navy_Cutter"));
         assert_eq!(Snap { skin: "Pirate", ..default() }.text(hl::Text::Skin, None), "pirate");
+        assert_eq!(Snap { skin: "Pirate", ..default() }.text(hl::Text::Faction, None), "Pirate", "as retail names write it");
     }
 
     #[test]

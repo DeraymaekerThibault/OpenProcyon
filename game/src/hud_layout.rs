@@ -642,6 +642,12 @@ fn product(t: &str, pair: bool) -> Result<(f32, Term<'_>), String> {
     }
 }
 
+/// Whether a retail name's only binding is `{faction}` (`ShipName_HUDComponent_Backdrop_Center_{faction}`): fixed for a tree, so
+/// `--check-mod` looks it up in each art set with the set's name filled in.
+pub fn per_faction(n: &str) -> bool {
+    !n.replace("{faction}", "").contains('{')
+}
+
 fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
     let named = |n: &'_ str| -> Result<(), String> {
         // Text bindings in a name (`_{item.bank:02}`) are filled when the widget is built; the rest is a hud.hdt name.
@@ -1117,6 +1123,9 @@ pub enum Text {
     ItemSprite,
     /// The player's art set in lower case (`navy`, `pirate`, `procyon`), for paths such as `hud/bar/{skin}.png`.
     Skin,
+    /// The player's art set as retail names write it (`Navy`, `Pirate`, `Procyon`), for sprites such as
+    /// `ShipName_HUDComponent_Backdrop_Left_{faction}`. Fixed for a tree, so such a name is looked up in each art set.
+    Faction,
     /// A gun bank's number on its class (`combat::banks`), for retail names such as `@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`.
     ItemBank,
     /// The ship bar's rows: two fleet ships a row, at least one ([`ship_bar_rows`]); a number for lengths (`{fleet.rows} * @Name.h`).
@@ -1130,6 +1139,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("map.objectives", Text::MapObjectives, ANY),
     ("selected.name", Text::SelectedName, ANY),
     ("skin", Text::Skin, ANY),
+    ("faction", Text::Faction, ANY),
     ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
     ("item.sprite", Text::ItemSprite, &[S::Slot]),
@@ -1151,6 +1161,10 @@ impl Template {
     /// Whether any part changes with the game.
     pub fn is_live(&self) -> bool {
         self.0.iter().any(|p| !matches!(p, Piece::Plain(_)))
+    }
+    /// Whether its only binding is `{faction}`: a retail name fixed for a tree, which `--check-mod` looks up in each art set.
+    pub fn per_faction(&self) -> bool {
+        self.0.iter().all(|p| matches!(p, Piece::Plain(_) | Piece::Bound(Text::Faction)))
     }
     /// The text, with `bound` filling each binding.
     pub fn fill(&self, mut bound: impl FnMut(Text) -> String) -> String {
@@ -1994,7 +2008,7 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
             Some(Ok(names)) => r.art.extend(
                 names
                     .into_iter()
-                    .filter(|n| !matches!(n, Retail::Offset(n) | Retail::Size(n) | Retail::BarPart(n) | Retail::BarSize(n) if n.contains('{') || n.is_empty()))
+                    .filter(|n| !matches!(n, Retail::Offset(n) | Retail::Size(n) | Retail::BarPart(n) | Retail::BarSize(n) if (n.contains('{') && !per_faction(n)) || n.is_empty()))
                     .filter_map(|n| ArtName::of(n).map(|a| (key(k), a))),
             ),
             Some(Err(e)) => r.error(&key(k), e),
@@ -2011,7 +2025,8 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     {
         r.error(&key("skin"), format!("skin '{sk}' (player, menu, {})", SKINS.join(", ")));
     }
-    let draws = matches!(w.kind.as_str(), "image" | "button") || (w.kind == "gauge" && w.shape.as_deref() == Some("crop"));
+    // A panel's, row's or column's sprite is its backdrop, over its whole box under its children.
+    let draws = matches!(w.kind.as_str(), "image" | "button" | "panel" | "row" | "column") || (w.kind == "gauge" && w.shape.as_deref() == Some("crop"));
     // An animation's sprite is each of its frames' names.
     let frames = match w.frame_names() {
         Ok(f) => f,
@@ -2055,15 +2070,15 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     let sprites: Vec<(&str, String)> = plain.chain(frames).map(|s| ("sprite", s)).chain(w.on_sprite.clone().map(|s| ("on_sprite", s))).collect();
     for (k, s) in &sprites {
         let k = *k;
-        if !draws || (k == "on_sprite" && w.kind == "gauge") {
-            r.error(&key(k), if k == "sprite" { "only an image, a button or a crop gauge draws a sprite" } else { "only an image or a button has an on_sprite" });
+        if !draws || (k == "on_sprite" && !matches!(w.kind.as_str(), "image" | "button")) {
+            r.error(&key(k), if k == "sprite" { "only an image, a button, a crop gauge or a box's backdrop draws a sprite" } else { "only an image or a button has an on_sprite" });
         }
         let (src, errors) = Source::parse(s, scope);
         for e in errors {
             r.error(&key(k), e);
         }
         match src {
-            Source::Path(t) if !t.is_live() => r.art.push((key(k), ArtName::Sprite(s.clone()))),
+            Source::Path(t) if !t.is_live() || t.per_faction() => r.art.push((key(k), ArtName::Sprite(s.clone()))),
             // The command ship's pictures are known when the battle screen is built.
             Source::Bound(Picture::ShipIcon | Picture::ShipOutline) => {}
             _ if k == "sprite" && w.size.is_none() => r.error(&key(k), "a sprite with bindings needs a `size` (its own is not known when the widget is built)"),
@@ -2691,7 +2706,7 @@ mod tests {
                 {"type": "button", "action": "pause", "sprite": "MAINBAR_IS_NOT_PAUSED_BUTTON", "on_sprite": "MAINBAR_IS_PAUSED_BUTTON",
                  "active": "paused", "idle": false, "clip": true},
                 {"type": "image", "sprite": "{ship.icon}", "size": "@ShipBar_ShipIcon_Navy_Cutter.size"}]},
-            {"type": "panel", "units": "px", "sprite": "A", "skin": "Martian"},
+            {"type": "text", "text": "a", "units": "px", "sprite": "A", "skin": "Martian"},
             {"type": "image", "sprite": "{head.portrait}", "states": true},
             {"type": "button", "action": "pause", "on_sprite": "B", "src": "x.png", "sprite": "C"},
             {"type": "image", "sprite": "{ship.nam}", "size": [4, 4]},
@@ -2701,7 +2716,7 @@ mod tests {
         let expected = [
             "screens.battle[1].units: units 'px' (ref or layout)",
             "screens.battle[1].skin: skin 'Martian' (player, menu, Navy, Pirate, Procyon)",
-            "screens.battle[1].sprite: only an image, a button or a crop gauge draws a sprite",
+            "screens.battle[1].sprite: only an image, a button, a crop gauge or a box's backdrop draws a sprite",
             "screens.battle[2].sprite: a sprite with bindings needs a `size` (its own is not known when the widget is built)",
             "screens.battle[2].states: only a button reads states (an image has no hover or pressed state)",
             "screens.battle[3].src: an image draws either src or sprite, not both",
@@ -2720,6 +2735,18 @@ mod tests {
         assert!(art.contains(&("screens.battle[0].children[1].on_sprite".into(), s("MAINBAR_IS_PAUSED_BUTTON"))));
         assert!(art.contains(&("screens.battle[0].children[2].size".into(), s("ShipBar_ShipIcon_Navy_Cutter"))));
         assert!(!art.iter().any(|(_, n)| *n == s("{ship.icon}")), "a bound sprite is not looked up");
+        // A name whose only binding is `{faction}` is fixed for a tree: listed as written (`--check-mod` fills each set's name in), and
+        // an image of such a sprite is sized by it. A box's sprite is its backdrop.
+        let faction = serde_json::json!({"screens": {"plate": {"type": "row", "children": [
+            {"type": "image", "sprite": "Plate_Left_{faction}"},
+            {"type": "column", "sprite": "Plate_Center_{faction}", "min": "@Plate_Center_{faction}.size"},
+            {"type": "image", "sprite": "Plate_{ship.name}"}]}}});
+        assert_eq!(messages(faction.clone()), ["screens.plate.children[2].sprite: a sprite with bindings needs a `size` (its own is not known when the widget is built)"]);
+        let art: Vec<(String, ArtName)> = check(&faction).art.into_iter().map(|(at, n)| (at.dotted(), n)).collect();
+        assert!(art.contains(&("screens.plate.children[0].sprite".into(), s("Plate_Left_{faction}"))), "{art:?}");
+        assert!(art.contains(&("screens.plate.children[1].sprite".into(), s("Plate_Center_{faction}"))), "{art:?}");
+        assert!(art.contains(&("screens.plate.children[1].min".into(), s("Plate_Center_{faction}"))), "{art:?}");
+        assert!(per_faction("Plate_{faction}") && per_faction("Plate") && !per_faction("Plate_{item.bank}_{faction}"));
         assert_eq!(units_h(Some("ref")), Some(REF_H));
         assert_eq!(skin_of(Some("menu"), "Pirate"), "Navy");
         assert_eq!(skin_of(Some("player"), "Pirate"), "Pirate");
@@ -2939,7 +2966,7 @@ mod tests {
                     {"tint": "#fff", "fill": "#000000"}]},
                 {"type": "gauge", "shape": "crop", "value": "item.recharge"},
                 {"type": "gauge", "shape": "crop", "sprite": "Bar", "from": "middle", "track": "#000000"},
-                {"type": "panel", "sprite": "Bar"}]}]}});
+                {"type": "text", "text": "a", "sprite": "Bar"}]}]}});
         assert_eq!(
             messages(doc),
             [
@@ -2952,7 +2979,7 @@ mod tests {
                 "screens.battle[1].children[1].shape: a crop gauge shows part of a `sprite`: give it one",
                 "screens.battle[1].children[2].track: a crop gauge draws its sprite, not paints (a trough is an image of its own)",
                 "screens.battle[1].children[2].from: from \"middle\" (bottom, top, left or right)",
-                "screens.battle[1].children[3].sprite: only an image, a button or a crop gauge draws a sprite",
+                "screens.battle[1].children[3].sprite: only an image, a button, a crop gauge or a box's backdrop draws a sprite",
             ]
         );
     }
@@ -3351,7 +3378,7 @@ mod tests {
         assert_eq!(layout["extends"], "retail", "content's layout.json is the retail one, so mods extend \"layout\"");
         assert_eq!(problems(check_file(&layout, &|name| if name == "retail" { Ok(retail.clone()) } else { Err(name.into()) })), Vec::<String>::new());
         let parts = serde_json::from_value::<Layout>(retail.clone()).unwrap().parts();
-        assert!(parts.battle && parts.classic && parts.cursors && parts.menu && !parts.chat, "{parts:?}");
+        assert!(parts.battle && parts.classic && parts.cursors && parts.menu && parts.chat && parts.plate, "{parts:?}");
         // Each top-level part of the battle screen is named for itself, and everything in it starts with its name.
         let battle = serde_json::json!({"screens": {"battle": retail["screens"]["battle"]}});
         let ids_of = |doc: &Json| ids(doc).into_iter().map(|(id, _)| id).collect::<Vec<String>>();
@@ -3360,8 +3387,8 @@ mod tests {
         // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
         assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships"]);
         assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
-        // The other lists name their widgets for their part: `menu.*`, `map.*`, `label.*`, `target.*`.
+        // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
-        assert!(rest.iter().all(|id| ["menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
+        assert!(rest.iter().all(|id| ["chat", "plate", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
     }
 }
