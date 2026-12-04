@@ -102,7 +102,8 @@ pub(super) fn build(
 /// runs from the box's top to its bottom as the list scrolls.
 pub(super) fn spawn_lines(commands: &mut Commands, c: &Ctx, id: Entity, w: &Widget) {
     let [_, h] = w.size.as_ref().map_or([0.0, 0.0], |p| c.resolve(p, c.skin, None));
-    let thumb = w.thumb.as_deref().map(|t| Widget { anchor: Some("top-right".into()), at: Default::default(), ..t.clone() });
+    // The thumb stands at the box's top-right corner, moved by its own `at` (the classic thumb stands past the lines' right edge).
+    let thumb = w.thumb.as_deref().map(|t| Widget { anchor: Some("top-right".into()), ..t.clone() });
     let [tw, th] = thumb.as_ref().and_then(|t| t.size.as_ref()).map_or([0.0, 0.0], |p| c.resolve(p, c.skin, None));
     let right = if thumb.is_some() { tw + w.gap } else { 0.0 };
     let list = Node {

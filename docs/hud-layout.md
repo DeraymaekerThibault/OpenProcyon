@@ -8,9 +8,10 @@ effect are the same as in the classic HUD, so a layout cannot give the player in
 
 The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
 draws, extends it. Stage 3 moves the retail HUD into that file one part at a time (so far the weapon panel, the talking head, the compass
-corner, the main bar, the ship bar and the commands window; the `game-speed` mod adds its speed plate to the main bar with an edit,
-`mods/game-speed/data/hud/layout.json`). The retail file's `"classic": true` has the classic view draw every part below that the
-file leaves out (the battle screen's panels are all in it now).
+corner, the main bar, the ship bar and the commands window, the cursors, the right-click menu, the banners, the chevrons, the star
+map, the Chat History panel and the name plate; the `game-speed` mod adds its speed plate to the main bar with an edit,
+`mods/game-speed/data/hud/layout.json`). Every screen part below is in it now; the classic objective indicator stays world rendering
+unless a layout has `world.ring`.
 
 A mod's `layout.json` that extends `"layout"` changes the retail layout (see "Changing another layout"). One without `extends`
 replaces it part by part: each part the file has replaces the retail one, and each part it leaves out is drawn from the retail
@@ -120,7 +121,9 @@ per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_ran
 `formation.line_abreast`, the keys of `item.key`); per row of the ship bar (`fleet_rows`) `item.last` (the bottom row).
 
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
-player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
+player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `faction` (the same as retail names
+write it, `Navy`, `Pirate` or `Procyon`: `"sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}"`; such a name is fixed for the
+art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (braces inside a path are filled once per item; `{binding}` alone is a live picture);
@@ -178,6 +181,7 @@ in the player's art set: one widget looks Navy, Pirate or Procyon with the playe
 | `slice` | on a `panel`, `row` or `column`: the strip as its backdrop, under its children, over its whole box (its `tint` applies). On an `image`: an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
 | `flip` | `x`, `y` or `xy`: an image's sprite mirrored across its box, its trim mirrored with it (the star map's world lines, one corner picture in four quarters) |
 | `scroll` | `{"count": 10, "speed": [10, 100]}`: `count` copies of an image strewn over its parent, each scrolling right at its own speed between the two (units a second, real time) and starting again past the parent's left edge once it has left on the right (the star map's alien text). The widget's own `at` and `anchor` are not read; the places and speeds are the classic map's |
+| `sprite` on a `panel`, `row` or `column` | its backdrop: the sprite's idle art stretched over the whole box under its children, placed by its trim (across in shares of the box, whose width may follow its contents; down in whole px when the box has a `size` or `min` height). The name plate's centre piece, as wide as the name |
 | `crop` | `true`: the sprite's untrimmed box is cut to the widget's `size` from its top-left instead of stretched over it (the main bar's buttons, whose art reaches past their part's box); a still sprite only |
 | `snap` | `edges`: both edges of the box on whole pixels, so boxes that tile one picture share their edges (the main bar's parts); needs a `size` and the top-left anchor. `box` (default): its place and its size rounded on their own |
 | `frames` | an animation (images only): the sprite's `{frame}` is filled with each frame in turn, a count `n` (`0` to `n - 1`) or a list of texts. The widget's box is the first frame's, and each frame fills it as drawn, in whole px |
@@ -265,7 +269,7 @@ here replaces the base's list, and its edits then apply to the new list). A top-
 | edit | does |
 |---|---|
 | `{"id": X, "set": {...}}` | each key given replaces that key of widget X (a whole key: `children`, `style`, `at`); `null` removes the key |
-| `{"id": X, "remove": true}` | removes X and its children. Removing `screens.chat` or `screens.plate` gives that part back to the retail file (the classic view, while the retail file has none) |
+| `{"id": X, "remove": true}` | removes X and its children. Removing `screens.chat` or `screens.plate` gives that part back to the retail file's |
 | `{"id": X, "replace": {...}}` | puts a widget in X's place |
 | `{"id": X, "add": [...]}` | adds widgets to X's children, after the ones it has |
 | `{"before": X, "insert": [...]}`, `{"after": X, ...}` | puts widgets in X's list just before or after it (not beside a part that stands alone, such as `screens.plate`) |
@@ -298,7 +302,7 @@ clicks that land on it. Inside, one widget of type `chat` is the box of the line
 | `font`, `font_size` | the lines' font |
 | `colour` | every line in this colour; left out, each line keeps its own (the speaker's colour, else the subtitle gold) |
 | `gap` | space under each line, and between the lines and the thumb |
-| `thumb` | a widget (its `size` and look) that runs down the box's right edge, at the top with the oldest line showing and at the bottom with the newest; left out, no thumb |
+| `thumb` | a widget (its `size` and look) that runs down the box's right edge, at the top with the oldest line showing and at the bottom with the newest; its `at` moves it from the box's top-right corner (the retail thumb stands past the lines' right edge: `[5.5, 0]`); left out, no thumb |
 
 Lines wrap at the box's width (less the thumb and `gap`).
 

@@ -276,11 +276,15 @@ impl Checker<'_> {
             for (at, name) in report.art {
                 let (what, n, lacking, there): (&str, &str, Vec<&str>, &str) = match &name {
                     crate::hud_layout::ArtName::Sprite(n) => {
-                        let has = |set: &&str| [&self.root, &content].iter().any(|r| r.join(format!("hud/sprites/{n}/{set}.json")).is_file());
+                        // `{faction}` is the set's own name (`ShipName_HUDComponent_Backdrop_Left_{faction}`).
+                        let has = |set: &&str| {
+                            let n = n.replace("{faction}", set);
+                            [&self.root, &content].iter().any(|r| r.join(format!("hud/sprites/{n}/{set}.json")).is_file())
+                        };
                         ("sprite", n, sets.iter().filter(|s| !has(s)).copied().collect(), "its widget is left out there")
                     }
                     crate::hud_layout::ArtName::Offset(n) => {
-                        ("hud.hdt offset", n, sets.iter().filter(|s| !hud[n.as_str()][**s]["TopLeft X"].is_number()).copied().collect(), "it reads 0 there")
+                        ("hud.hdt offset", n, sets.iter().filter(|s| !hud[n.replace("{faction}", s).as_str()][**s]["TopLeft X"].is_number()).copied().collect(), "it reads 0 there")
                     }
                     crate::hud_layout::ArtName::BarPart(n) => {
                         let has = |set: &&str| {

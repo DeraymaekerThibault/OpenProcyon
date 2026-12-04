@@ -337,9 +337,6 @@ fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<
         }
     }
 }
-/// Name plate of the selected ship, shown while it is a secondary (not the command ship).
-#[derive(Component)]
-pub struct SelectedName;
 #[derive(Clone, Default)]
 pub struct FleetRow {
     pub entity: Option<Entity>,
