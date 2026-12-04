@@ -503,15 +503,41 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(crate::hud_layout::RETAIL);
         let retail: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let art = crate::hud_layout::check(&retail).art;
-        let names: Vec<String> = art
+        let mut names: Vec<String> = art
             .into_iter()
             .filter(|(at, _)| at.dotted().starts_with("screens.map"))
             .filter_map(|(_, n)| if let crate::hud_layout::ArtName::Sprite(n) = n { Some(n) } else { None })
             .collect();
-        assert_eq!(names.len(), 14, "the world lines, the alien text and 12 icon frames: {names:?}");
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 13, "the world-line corner, the alien text and 11 icon pictures: {names:?}");
         for skin in crate::hud_layout::SKINS {
             for n in &names {
                 assert!(crate::sprites::meta_in(skin, n, crate::sprites::IDLE).is_some(), "{skin}: {n}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn every_retail_name_of_the_cursors_menu_banners_and_chevrons_is_in_every_art_set() {
+        use crate::hud_layout::ArtName;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(crate::hud_layout::RETAIL);
+        let retail: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let art: Vec<(String, ArtName)> =
+            crate::hud_layout::check(&retail).art.into_iter().map(|(at, n)| (at.dotted(), n)).filter(|(at, _)| at.starts_with("pointer") || at.starts_with("world")).collect();
+        for part in ["pointer.cursors", "pointer.menu", "world.labels", "world.target"] {
+            assert!(art.iter().any(|(at, _)| at.starts_with(part)), "{part} reads retail art");
+        }
+        for skin in crate::hud_layout::SKINS {
+            for (at, n) in &art {
+                let found = match n {
+                    ArtName::Sprite(n) => crate::sprites::meta_in(skin, n, crate::sprites::IDLE).is_some(),
+                    ArtName::Offset(n) => crate::sprites::offset_in(skin, n).is_some(),
+                    ArtName::Slice(g) => crate::sprites::slice_caps(g, skin).is_some(),
+                    ArtName::BarPart(_) => true,
+                };
+                assert!(found, "{skin}: {at}: {n:?}");
             }
         }
     }

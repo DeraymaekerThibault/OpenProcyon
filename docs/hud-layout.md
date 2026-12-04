@@ -176,10 +176,13 @@ in the player's art set: one widget looks Navy, Pirate or Procyon with the playe
 | `min` | the least size of a `panel`, `row` or `column` without `size` (which fits its contents): two lengths, retail terms allowed |
 | `padding` | a row's or column's room inside its edges: one number, or `[top, right, bottom, left]` lengths with retail terms (`"0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 4"`) |
 | `slice` | on a `panel`, `row` or `column`: the strip as its backdrop, under its children, over its whole box (its `tint` applies). On an `image`: an `image` drawn as a group of `data/hud/slices.json` (`"tooltip"`, `"ribbon"`): the group's strip in the widget's art set, its end caps kept at their width (grown with the box's height) and its middle stretched over the widget's `size`; not with `sprite` or `src`. `--check-mod` looks the strip up in every art set (the game-speed plate's backdrop) |
+| `flip` | `x`, `y` or `xy`: an image's sprite mirrored across its box, its trim mirrored with it (the star map's world lines, one corner picture in four quarters) |
+| `scroll` | `{"count": 10, "speed": [10, 100]}`: `count` copies of an image strewn over its parent, each scrolling right at its own speed between the two (units a second, real time) and starting again past the parent's left edge once it has left on the right (the star map's alien text). The widget's own `at` and `anchor` are not read; the places and speeds are the classic map's |
 | `crop` | `true`: the sprite's untrimmed box is cut to the widget's `size` from its top-left instead of stretched over it (the main bar's buttons, whose art reaches past their part's box); a still sprite only |
 | `snap` | `edges`: both edges of the box on whole pixels, so boxes that tile one picture share their edges (the main bar's parts); needs a `size` and the top-left anchor. `box` (default): its place and its size rounded on their own |
 | `frames` | an animation (images only): the sprite's `{frame}` is filled with each frame in turn, a count `n` (`0` to `n - 1`) or a list of texts. The widget's box is the first frame's, and each frame fills it as drawn, in whole px |
 | `fps` | the frames a second of an animation, looping on game time (it stops while the game is paused, as the classic HUD's animations did; not confirmed against the original) |
+| `clock` | the clock `fps` runs on: `game` (default) or `real` (it runs on while the game is paused, as the star map's do) |
 | `by` | a value (0..1) that picks the frame instead: `round(v * (n - 1))`, the first at 0 and the last only at 1 |
 
 ```json
@@ -204,6 +207,7 @@ sprite's `tint` colours it.
 | `[x, y]` with `x`, `y` numbers or `"@NAME.x"`, `"@NAME.y"` (an offset's), `"@NAME.w"`, `"@NAME.h"` (a sprite's size), summed with `+`, `-` and numbers | one length each: `[0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"]` |
 | `"@bar.size"`, `"@bar.w"`, `"@bar.h"` | the art set's composed main bar (`hud/bar/<set>.png`, made at import; its boxes are in the `.json` beside it) |
 | `"@bar.NAME"`, `"@bar.NAME.size"`; `"@bar.NAME.x"`, `.y`, `.w`, `.h` | the box of the bar's part `NAME` (its sprite's name): its top-left `(x, 0)` and its size |
+| `"@screen.size"`, `"@screen.w"`, `"@screen.h"` | the window, in reference px (`"0.5 * @screen.size"`: a quarter of it) |
 | `N * term` | any term times numbers, or times a number binding filled when the widget is built: `"{fleet.rows} * @ShipBar_StretchedCenter.h"` |
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset
@@ -411,17 +415,20 @@ order, where it stops and where the accept and cancel marks take clicks stay the
 ## The star map
 
 `screens.map` is the widget tree drawn while the star map is open. Opening and closing (the `map` action, M, Esc, a click), its
-sounds and what it may show are the classic map's (`starmap.rs`). Its root covers the screen; a full-screen dimmer is a panel
-bigger than the screen. It adds one widget, `chart`: the playable square stretched over the widget's box, north up, with
+sounds and what it may show are the shared map's (`starmap.rs`). Its root covers the screen; a full-screen dimmer is a panel of
+`"@screen.size"`. It adds one widget, `chart`: the playable square stretched over the widget's box, north up, with
 
 | key | |
 |---|---|
 | `backdrop` | the mission's backdrop picture under it (default true; `tint` colours it) |
 | `lines` | `[paint, width, cells]`: a grid of `cells` x `cells` |
-| `icons` | per kind (`player`, `ally`, `enemy`, `whale`, `objective`): `{"image", "size", "turn"}`; `turn` turns it with the ship. A kind left out is not drawn |
-| `labels` | the place names the mission shows: `{"font", "font_size", "colour"}`; left out, none |
+| `icons` | per kind (`player`, `ally`, `enemy`, `whale`, `objective`): a picture, `{"image", "size", "turn"}`, or a retail sprite of the player's art set, `{"sprite", "turn"}`, drawn trim-aware in its untrimmed box (in reference px, or a square of `size` in the chart's units). A sprite with `{frame}` in its name animates: `"frames": 4, "fps": 10`, on the `clock` `game` (default) or `real`. `turn` turns it with the ship. A kind left out is not drawn; an icon whose point is off the chart is not drawn |
+| `labels` | the place names the mission shows: `{"font", "font_size", "colour"}`, centred under their point; left out, none |
+| `clip` | `false`: an icon near the edge is drawn whole, past the chart's box (default: cut to it) |
 
 The objectives text is the text binding `map.objectives` (the active tasks, one per line), with the condition `map.has_objectives`.
+Two charts may lie on one square: the retail file's first draws the backdrop (fading in), the second the icons and names (shown at
+once), with the alien text between them and the objectives box.
 
 **Opening.** The original's map opens over 1 s (`Animation Speed MapBackdrop`): its blue background and world lines fade in over the
 whole second, the alien text over its last fifth. A widget of the map with `"reveal": [from, to]` fades in, children and all, over
@@ -435,5 +442,5 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 2. Stage 2: `screens.chat`, `screens.plate` (and `selected.name`, `selected.other`), `fit` on pictures, the map's open animation
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
-   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
+   `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window, the cursors, the options menu, the ship banners, the target chevrons and the star map done: `retail.json`), and the Rust classic HUD removed, so there is one HUD and the retail one
    is its default file.
