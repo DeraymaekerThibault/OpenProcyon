@@ -971,3 +971,34 @@ smoke's 1024x600):
 The commands window, the frame and the slot backgrounds are on main's pixels in all three sets. Not seen: every hover, pressed
 and active art, and the clicks (nothing scripted moves the mouse); the docking and boarding icons in a slot.
 
+### Slice 7 as built: the speed plate in the game-speed mod
+
+The plate is `mods/game-speed/data/hud/layout.json`, an `extends: "layout"` file with one edit: it `add`s the panel `speed`
+(`speed.backdrop`, `speed.slower`, `speed.faster`, `speed.label`) to the retail layout's main bar `bar`, so the plate stands on the
+bar's box (`@bar.w + 6` from its left, anchored `bottom-left` 6 px above its bottom) and moves with it. `show: "speed_control"` and the existing
+actions `speed.slower` / `speed.faster` and text `speed.label` (stage 2) keep it as before: drawn only while the mod's
+`data/hud/speed.json` is loaded. Gone from `classic/panels.rs`: `speed_plate` and, with nothing left to draw on the battle screen,
+`build` and `ClassicRoot`. `"classic": true` stays in the retail file and `LayoutHud::classic` in the code until slice 9; it no
+longer draws anything on the battle screen.
+
+Where it differs from §1.7 and §4.9:
+- **`slice` on an `image`** (§4.9, the group form only): `"slice": "tooltip"` draws `sprites::slice` (the group's strip in the
+  widget's art set, as the classic `sprites::slice(.., c.hud.skin, "nocursor")`) over the widget's box. The nine-sprite form of
+  the draft is not built: nothing needs it yet. The strip takes the clicks through a transparent `fill`, as the classic strip
+  was `Solid`.
+- **The label's font**: the layout names fonts by file, so the plate uses `fonts/SansBold.otf` at 13.3 reference px, the stand-in
+  `sprites::Fonts` gives `UniversBold14` (14 x 0.95). The classic label was left out when the import had no `hud/fonts/
+  UniversBold14.json`; the layout's always draws (the face is `content/`'s). Letters the retail font lacks were drawn as capitals
+  by the classic label (`Font::shown`); the layout draws them as given. Main's plate reads "Paused" too (seen in game).
+  The dark brown is `#401f08` (the classic 0.25, 0.12, 0.03 rounded to bytes).
+- **The buttons** are vertically centred by their anchor (`left`, `right`) instead of placed at `(h - 30) / 2`: the same place up
+  to the half pixel the centring rounds down.
+- A mod above `game-speed` that replaces the whole layout (no `extends`) has no `bar`: the edit is left out and logged, and the
+  plate is not drawn, as the classic plate was not drawn under such a layout.
+- PROVISIONAL, copied (A3): 110 px wide, as tall as `ToolTipBackdrop_Center`, 6 px right of the bar and 6 px up, the 30 px
+  front-end Navy arrows, the strip from button centre to button centre, the label's font and colour.
+
+Found when checked in game (main's build against this one, at 1x and paused, in all three sets): the plate stood a pixel lower
+than main's, measured from the bar's top; it is now anchored to the bar's bottom, as the classic plate stood 6 px above the
+screen's. The arrows say `fit: "stretch"` (slice 6), as the classic plate stretched them. The plate is now on main's pixels but
+for the label's antialiasing (1/255). Not seen: the arrows' hover and pressed art, the clicks and the speeds past 1x.

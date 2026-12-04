@@ -935,6 +935,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     }
     match w.kind.as_str() {
         "text" => spawn_text(commands, c, id, w, &base, item),
+        "image" if w.slice.is_some() => art = spawn_slice(commands, c, id, w, skin, &base, item),
         // A sprite image is drawn by its `SpriteArt` (above).
         "image" if w.sprite.is_none() => art = Some(spawn_image(commands, c, id, w, &base, item)),
         "gauge" if crop => art = Some(spawn_crop(commands, c, id, w, skin, Vec2::from(at) / c.k(), &base, item)),
@@ -1163,6 +1164,15 @@ fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base
     if matches!(bound, Some(Ok(Tint::ItemColour))) {
         e.insert(BoundTint { item });
     }
+}
+
+/// A `slice` image: the group's strip in the widget's art set as one 9-slice node over the widget's box (caps kept, middle stretched).
+/// A group or a strip the import lacks draws nothing.
+fn spawn_slice(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, skin: &'static str, base: &Style, item: Option<Item>) -> Option<Entity> {
+    let mut img = crate::sprites::slice(c.assets, w.slice.as_deref()?, skin, "nocursor")?;
+    img.color = c.snap.tint_of(base.tint.as_ref(), item);
+    let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
+    Some(commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass)).id())
 }
 
 fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) -> Entity {
@@ -1941,17 +1951,21 @@ mod tests {
     }
 
     /// Builds the retail file's top-level part `id` in each art set (no ship) and calls `each` on every entity of it, by name.
-    fn each_node_of_retail_part(id: &str, mut each: impl FnMut(&World, Entity, &str, &str)) {
-        let lib = Library::load(crate::assets_dir());
+    fn each_node_of_retail_part(id: &str, each: impl FnMut(&World, Entity, &str, &str)) {
         let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
-        let layout: Layout = serde_json::from_str(&text).unwrap();
+        each_node_of_part(&serde_json::from_str(&text).unwrap(), id, each);
+    }
+
+    /// `each_node_of_retail_part` on any layout.
+    fn each_node_of_part(layout: &Layout, id: &str, mut each: impl FnMut(&World, Entity, &str, &str)) {
+        let lib = Library::load(crate::assets_dir());
         let part = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some(id)).unwrap_or_else(|| panic!("the retail file has {id}"));
         let mut app = App::new();
         app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default())).init_asset::<Image>().init_asset::<bevy::text::Font>();
         let assets = app.world().resource::<AssetServer>().clone();
         let snap = Snap::default();
         for skin in hl::SKINS {
-            let c = Ctx { layout: &layout, assets: &assets, u: 0.75, refs: false, skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true, fleet: 0, parent_h: None };
+            let c = Ctx { layout, assets: &assets, u: 0.75, refs: false, skin, snap: &snap, lib: &lib, ship: None, map: None, solid: true, fleet: 0, parent_h: None };
             let world = app.world_mut();
             let root = world.spawn_empty().id();
             let mut commands = world.commands();
@@ -2185,6 +2199,40 @@ mod tests {
         // The window is as wide as the composed bar of each set.
         for skin in hl::SKINS {
             assert!(crate::sprites::bar_box_in(skin, "").is_some_and(|b| b.1.x > 0.0), "{skin}: hud/bar/<set>.json");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_game_speed_plate_on_the_retail_bar_takes_the_pointer_on_its_strip_and_buttons() {
+        use crate::panels::SpeedButton as S;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let read = |p: &str| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(root.join(p)).unwrap()).unwrap();
+        let content = hl::extend(read("content/data/hud/retail.json"), &read("content/data/hud/layout.json"), false).unwrap().0;
+        let merged = hl::extend(content, &read("mods/game-speed/data/hud/layout.json"), false).unwrap().0;
+        let layout: Layout = serde_json::from_value(merged).unwrap();
+        let mut buttons = vec![];
+        each_node_of_part(&layout, "bar", |world, e, named, skin| {
+            if !named.starts_with("speed") {
+                return;
+            }
+            let blocks = matches!(named, "speed.backdrop" | "speed.slower" | "speed.faster");
+            assert_eq!(takes(world, e), if blocks { (Some(&FocusPolicy::Block), true) } else { (Some(&FocusPolicy::Pass), false) }, "{skin}: {named}");
+            if let Some(b) = world.get::<S>(e) {
+                buttons.push(format!("{skin} {named} {b:?}"));
+                // The arrows stretch over their 30 px boxes, as the classic plate's did.
+                assert!(world.get::<SpriteArt>(e).is_some_and(|a| a.stretch), "{skin}: {named}");
+            }
+        });
+        // The plate stands 6 px above the bar's bottom, measured from it (from the bar's top it rounds a pixel lower).
+        let plate = layout.screens.battle.iter().find(|w| w.id.as_deref() == Some("bar")).and_then(|b| b.children.iter().find(|w| w.id.as_deref() == Some("speed")));
+        assert_eq!(plate.and_then(|p| p.anchor.as_deref()), Some("bottom-left"));
+        buttons.sort();
+        let mut want: Vec<String> = hl::SKINS.iter().flat_map(|s| [format!("{s} speed.faster Faster"), format!("{s} speed.slower Slower")]).collect();
+        want.sort();
+        assert_eq!(buttons, want, "both buttons in every art set (their art is the front-end Navy set's)");
+        for skin in hl::SKINS {
+            assert!(crate::sprites::slice_caps("tooltip", skin).is_some(), "{skin}: the tooltip strip's caps");
         }
     }
 

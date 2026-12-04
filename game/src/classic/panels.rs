@@ -1,19 +1,17 @@
-//! Classic (retail) in-game HUD: the speed plate of the `game-speed` mod, as a tree of Bevy UI nodes (the main bar, the compass
-//! corner, the weapon panel, the talking head, the ship bar and the commands window are drawn from `content/`'s retail layout,
-//! `data/hud/retail.json`, by `layout/`; stage 3 moves the rest there). Behaviour (clicks, gauge values, contacts, talking-head state)
-//! is in the shared `panels.rs`.
+//! Classic (retail) in-game HUD: the parts no layout draws yet, as trees of Bevy UI nodes: the Chat History panel and the selected
+//! ship's name plate when the layout leaves them out (`screens.chat`, `screens.plate`), and the mission overlay. The battle screen's
+//! panels are `content/`'s retail layout, `data/hud/retail.json`, drawn by `layout/`; the `game-speed` mod's speed plate is an edit
+//! of it. Behaviour (clicks, gauge values, contacts, talking-head state) is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
-//! 640x480 reference pixels of that data, multiplied by `window height / REF_H` when the tree is built; the tree is rebuilt when the ship,
-//! faction or window size changes. Every node edge is rounded to whole physical pixels (`panels::snap`). The speed plate stands
-//! beside the main bar's box, read from the composed bar's `hud/bar/<skin>.json` (`BarLayouts`).
+//! 640x480 reference pixels of that data, multiplied by `window height / REF_H`. Every node edge is rounded to whole physical pixels
+//! (`panels::snap`). The chat panel stands on the main bar's box, read from the composed bar's `hud/bar/<skin>.json` (`BarLayouts`).
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
 use crate::panels::{HudRoot, HudSet, Solid, hud_scale, px};
 use crate::pointer::Pointer;
 use crate::sprites::{HudData, IDLE, Sprite, offset, size_of, sprite, sprite_state};
-use crate::{PlayerShip, Ship};
 
 /// The composed main bar of an art set (`hud/bar/<skin>.json` next to its `.png`): the image holds every part's idle art, the parts
 /// are the boxes the dynamic pieces sit on. Reference pixels.
@@ -99,7 +97,6 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<BarLayouts>().add_systems(
         Update,
         (
-            build.before(HudSet).after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::panels::classic_draws(|l| l.battle && !l.classic)),
             (overlay, button_states).after(HudSet),
             // The shared `panels::chat_scroll` moves the list this builds.
             chat_panel.after(HudSet).before(crate::panels::chat_follow).run_if(crate::panels::classic_draws(|l| l.chat)),
@@ -183,84 +180,9 @@ impl Ctx<'_> {
     }
 }
 
-/// The root of the tree `build` makes (a layout's battle screen has a `HudRoot` of its own beside it).
-#[derive(Component)]
-struct ClassicRoot;
-
-/// (Re)builds the whole HUD tree.
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn build(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    hud: Res<HudData>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    fonts: Option<Res<crate::sprites::Fonts>>,
-    player: Single<&Ship, With<PlayerShip>>,
-    old: Query<Entity, With<ClassicRoot>>,
-    mut last: Local<Option<(usize, &'static str, u32)>>,
-    speed: Option<Res<crate::panels::SpeedControl>>,
-    mut bars: ResMut<BarLayouts>,
-) {
-    let s = hud_scale(&window);
-    let player = *player;
-    let key = (player.class, hud.skin, window.height() as u32);
-    if last.as_ref() == Some(&key) && !old.is_empty() {
-        return;
-    }
-    *last = Some(key);
-    for e in &old {
-        commands.entity(e).despawn();
-    }
-    let c = Ctx { assets: &assets, hud: &hud, s };
-
-    let root = commands
-        .spawn((
-            crate::Scenario,
-            HudRoot,
-            ClassicRoot,
-            Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
-            GlobalZIndex(10),
-        ))
-        .id();
-
-    // The main bar is drawn by the retail layout (`bar`); the speed plate stands beside its box.
-    let bar_w = bars.get(hud.skin).size.x;
-    if speed.is_some() {
-        speed_plate(&mut commands, &c, fonts.as_deref(), root, (window.width() / s + bar_w) / 2.0);
-    }
-}
-
 /// The selected secondary ship's name on its plate.
 #[derive(Component)]
 struct PlateText;
-/// Not retail: the game-speed control (only with `SpeedControl`, from the `game-speed` mod), a tooltip-backdrop plate beside the main bar's right end between round slower /
-/// faster buttons (the front-end Prev / Next art at 30 px, which only the Navy set has).
-#[allow(deprecated)] // Interaction, see pointer.rs
-fn speed_plate(commands: &mut Commands, c: &Ctx, fonts: Option<&crate::sprites::Fonts>, root: Entity, bar_right: f32) {
-    use crate::panels::{SpeedButton, SpeedLabel};
-    let h = c.size_of("ToolTipBackdrop_Center").y;
-    let (w, b) = (110.0, 30.0);
-    let plate = commands.spawn((Node { top: Val::Auto, bottom: px(6.0, c.s), ..c.abs(bar_right + 6.0, 0.0, Vec2::new(w, h)) }, ChildOf(root))).id();
-    let (x0, x1) = (b / 2.0, w - b / 2.0);
-    if let Some(art) = crate::sprites::slice(c.assets, "tooltip", c.hud.skin, "nocursor") {
-        commands.spawn((art, c.abs(x0, 0.0, Vec2::new(x1 - x0, h)), ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
-    }
-    let menu = HudData { comps: c.hud.comps.clone(), skin: crate::sprites::MENU_SKIN };
-    let arrows = Ctx { hud: &menu, ..*c };
-    for (button, name, x) in [(SpeedButton::Slower, "FrontEnd_Prev_Button", 0.0), (SpeedButton::Faster, "FrontEnd_Next_Button", w - b)] {
-        if let (Some(art), Some(states)) = (arrows.sprite(name), arrows.states(name)) {
-            let (mut img, node) = c.put_box(&art, x, (h - b) / 2.0, Vec2::splat(b));
-            img.image_mode = NodeImageMode::Stretch;
-            commands.spawn((button, img, node, states, ChildOf(plate), Solid, Interaction::None, FocusPolicy::Block));
-        }
-    }
-    let Some(font) = fonts.and_then(|f| f.0.get("UniversBold14")) else { return };
-    let label = Node { justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..c.abs(b, 0.0, Vec2::new(w - 2.0 * b, h)) };
-    commands.spawn((label, ChildOf(plate))).with_children(|p| {
-        p.spawn((SpeedLabel, font.text("", c.s, Color::srgb(0.25, 0.12, 0.03))));
-    });
-}
-
 /// Name plate of a selected secondary ship (the HUD then hides the controls that only work on the command ship).
 fn name_plate(
     mut commands: Commands,
