@@ -278,6 +278,10 @@ An id is found anywhere: in every screen and world list, in children, in a chat 
 edit that cannot apply (no widget has the id, the id is on two widgets, two operations in one edit) is left out and logged when
 the game starts; the other edits still apply.
 
+The retail layout's ids follow a `part.thing` scheme (`bar.pause`, `compass.dial`, `ships.slot.icon`) and are frozen: a later
+version of `retail.json` keeps every id it has now, on the widget it names, so an edit written against it keeps applying. New
+widgets get new ids. The test `the_retail_layout_ids_are_frozen` (`hud_layout.rs`) holds the list.
+
 `check` and `--check-mod` check the merged layout as one: an `id` used twice is an error, as are an unknown id in an edit, a base
 that no layer has, and files whose `extends` go round in a circle. What an edit puts in or sets is reported in the edit
 (`edits[3].insert[0].text: no text 'ship.nam'`), the rest where it stands in the merged layout. `--check-mod` finds the base in
@@ -447,4 +451,4 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
    (`reveal`).
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
    `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window, the cursors, the options menu, the ship banners, the target chevrons, the star map, the Chat History panel and the name plate: `retail.json`, done), and the Rust classic HUD removed (done), so there is one
-   HUD and the retail one is its default file.
+   HUD and the retail one is its default file. Stage 3 is done; the retail layout's ids are frozen ("Changing another layout").
