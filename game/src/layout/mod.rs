@@ -1,8 +1,6 @@
 //! Data-drawn HUD (Not retail: the layout format, docs/hud-layout.md; the retail layout is a file in it): this view builds the HUD
 //! from `data/hud/layout.json` in the overlay, the parts it leaves out taken from the retail layout `content/` ships
-//! (`data/hud/retail.json`); while stage 3 lasts the classic view draws the parts the retail file does not have yet
-//! (`panels::LayoutHud`). The file's format and binding names are shared
-//! code (`hud_layout.rs`); every binding is resolved once, when a widget is built, so nothing here looks a name up per frame.
+//! (`data/hud/retail.json`). The file's format and binding names are shared code (`hud_layout.rs`); every binding is resolved once, when a widget is built, so nothing here looks a name up per frame.
 //! Views only draw: every button is tagged with the shared marker of its action (`PauseButton`, `FleetButton`, `GunButton`,
 //! `EngineTab`, ...), so clicks go through the same shared systems as the classic HUD, and every value is read from shared state.
 mod chat;
@@ -26,46 +24,32 @@ use crate::{EngineOrder, Library, PlayerShip, Ship};
 
 pub fn plugin(app: &mut App) {
     let Some(layout) = load() else { return };
-    // Tell the classic view which parts this layout draws; it draws the rest.
-    let parts = layout.parts();
-    let draws = move |part: fn(&crate::panels::LayoutHud) -> bool| move || part(&parts);
+    // The classic objective indicator stays hidden under a layout's ring.
+    if layout.world.ring.is_some() {
+        app.insert_resource(crate::panels::LayoutRing);
+    }
     if let Some(course) = &layout.world.course {
         app.insert_resource(crate::course::CourseLook::from_json(course));
     }
     if let Some(menu) = &layout.pointer.menu {
         app.insert_resource(crate::options_menu::MenuGeometry(menu.clone()));
     }
-    app.insert_resource(parts).insert_resource(Loaded(Arc::new(layout))).init_resource::<Snap>().add_systems(
+    app.insert_resource(Loaded(Arc::new(layout))).init_resource::<Snap>().add_systems(
         Update,
         (
-            build.before(HudSet).after(crate::sprites::choose_skin).run_if(draws(|p| p.battle)),
-            (
-                snapshot,
-                labels::spawn.run_if(draws(|p| p.labels)),
-                target::spawn.run_if(draws(|p| p.target)),
-                pointer::menu.run_if(draws(|p| p.menu)),
-                map::open.run_if(draws(|p| p.map)),
-                chat::build.run_if(draws(|p| p.chat || p.plate)),
-                chat::lines.run_if(draws(|p| p.chat)),
-                apply,
-                gauges,
-                texts,
-                images,
-                tints,
-                sprite_art,
-                blips,
-            )
+            build.before(HudSet).after(crate::sprites::choose_skin),
+            (snapshot, labels::spawn, target::spawn, pointer::menu, map::open, chat::build, chat::lines, apply, gauges, texts, images, tints, sprite_art, blips)
                 .chain()
                 .after(HudSet),
-            (labels::place.run_if(draws(|p| p.labels)), target::place.run_if(draws(|p| p.target)), map::chart.run_if(draws(|p| p.map))).after(crate::camera).after(apply),
-            map::reveal.after(map::chart).after(images).run_if(draws(|p| p.map)),
+            (labels::place, target::place, map::chart).after(crate::camera).after(apply),
+            map::reveal.after(map::chart).after(images),
             fit.after(images),
             scroll.after(apply),
-            ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(draws(|p| p.ring)),
+            ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(resource_exists::<crate::panels::LayoutRing>),
         )
             .run_if(in_state(crate::menu::Screen::Battle)),
     );
-    app.add_systems(PostUpdate, pointer::cursor.run_if(draws(|p| p.cursors)).before(bevy::ui::UiSystems::Prepare));
+    app.add_systems(PostUpdate, pointer::cursor.before(bevy::ui::UiSystems::Prepare));
 }
 
 #[derive(Resource)]
@@ -94,10 +78,10 @@ fn load() -> Option<Layout> {
     }
     match serde_json::from_value::<Layout>(doc) {
         Ok(l) => Some(l),
-        // The classic view no longer draws every part (the weapon panel is the retail file's): fall back to the retail layout.
+        // A layout that does not load falls back to the retail one: nothing else draws the HUD.
         Err(e) => {
             let retail = retail.and_then(|r| serde_json::from_value::<Layout>(r).ok());
-            let drawn = if retail.is_some() { "the retail layout is drawn" } else { "the classic HUD is drawn" };
+            let drawn = if retail.is_some() { "the retail layout is drawn" } else { "no HUD is drawn" };
             error!("HUD layout {}: {e}; {drawn}", path.display());
             retail
         }
@@ -271,7 +255,7 @@ struct Sources<'w, 's> {
     >,
     table: crate::alliance::Viewer<'w>,
     map: Res<'w, crate::starmap::StarmapContents>,
-    parts: Res<'w, crate::panels::LayoutHud>,
+    loaded: Res<'w, Loaded>,
     marks: Res<'w, crate::panels::WorldMarks>,
     menu: Query<'w, 's, &'static crate::options_menu::OptionsMenuArt>,
     menu_state: Res<'w, crate::options_menu::OptionsMenu>,
@@ -331,12 +315,12 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.formation = src.fleet.active;
     s.cease_fire = src.fleet.cease_fire;
     s.selected_name.clone_from(&src.fleet.name);
-    // When the classic name plate shows (`name_plate` in classic/panels.rs).
+    // When the name plate shows: a fleet ship other than the command ship is selected.
     s.selected_other = src.fleet.shown && !src.fleet.direct && !src.fleet.name.is_empty();
     s.target = src.marks.reticle;
     s.menu = src.menu.iter().next().map(|m| MenuSnap { kind: m.kind, slots: m.keys.iter().zip(&m.slots).map(|(k, s)| (*k, s.1, s.0)).collect(), hover: src.menu_state.hover() });
     // Only a layout with ship labels or a target mark reads every ship.
-    if src.parts.labels || src.parts.target {
+    if src.loaded.0.world.labels.is_some() || src.loaded.0.world.target.is_some() {
         s.ships = src
             .ships
             .iter()
@@ -720,8 +704,8 @@ fn build(
         parent_h: Some(screen_h()),
         screen: window.size(),
     };
-    // The root is the `HudRoot`: the shared HUD systems show and hide it, and the classic parts a layout does not replace yet (chat,
-    // the selected ship's name plate, the player-names window) may be built under it by the classic view.
+    // The root is the `HudRoot`: the shared HUD systems show and hide it; the chat panel, the name plate and the classic
+    // player-names window are built under it.
     let root = commands
         .spawn((
             crate::Scenario,

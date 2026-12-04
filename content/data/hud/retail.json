@@ -1,7 +1,6 @@
 {
-  "_comment": "The retail battle HUD as a layout (docs/hud-layout.md, docs/hud-layout-stage3.md). Stage 3 moves it here one part at a time; `classic: true` keeps the classic view drawing the parts not here yet. Numbers are the retail art's (units: ref, @ names from hud.hdt); the ones the classic code hard-coded are marked PROVISIONAL, and what is not retail says so.",
+  "_comment": "The retail battle HUD as a layout (docs/hud-layout.md, docs/hud-layout-stage3.md). Numbers are the retail art's (units: ref, @ names from hud.hdt); the ones the classic code hard-coded are marked PROVISIONAL, and what is not retail says so.",
   "version": 1,
-  "classic": true,
   "screens": {
     "battle": [
       {

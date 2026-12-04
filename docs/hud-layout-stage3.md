@@ -1115,3 +1115,22 @@ fleet ship selected and the log open, frames 60 and 120, in all three sets):
   name's colour.
 
 Not seen: the wheel and the thumb moving, another window height, and the plate hiding when the command ship is selected again.
+
+### Slice 10 as built: the classic HUD paths removed
+
+`panels::LayoutHud`, `panels::classic_draws`, `Layout::parts` and the `classic` key (in `retail.json`, the format and `fill_parts`)
+are gone: the layout's systems run whatever the file has, each part doing nothing when the file leaves it out (an emptied battle
+screen still builds the `HudRoot` the chat panel and the plate hang under). One flag stays (A11): `panels::LayoutRing`, inserted
+when the layout has `world.ring`; the classic objective indicator's meshes (`classic/world_hud.rs`, world rendering, A2) run only
+without it. The snapshot reads every ship only for a layout with `world.labels` or `world.target`, as before, now from the layout
+itself. No marker was left that only the classic view tagged: every HUD marker in `panels.rs` is tagged by `layout/`.
+
+A mod's file that still has `"classic"` gets "unknown key" from `--check-mod`; nothing reads it.
+
+Checked in game (main's build against this one, `--map red_rover` at frame 300, `--script hud-parts` at 60 and 120, `--script
+damage` at 120, fixed step): the HUD is on main's pixels everywhere. The scene is not quite: the wake behind the player's ship
+differs by a few pixels, because one fewer resource shifts the ids of the entities spawned after it and some cosmetic draws are
+seeded from the entity. With a stand-in resource where `LayoutHud` was, the battle shot is main's to the pixel. `ring::update` runs
+only with `LayoutRing`, so a layout without a ring does not touch the mesh assets every frame.
+
+Not seen: a layout with `world.ring` (the sequel HUD) hiding the classic indicator; it is the same condition as before.
