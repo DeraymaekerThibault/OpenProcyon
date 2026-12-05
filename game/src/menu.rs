@@ -478,7 +478,7 @@ pub fn plugin(app: &mut App) {
         .insert_resource(MissionList::load())
         .init_resource::<BakeJob>()
         .init_resource::<KindCheck>()
-        .add_systems(OnEnter(Screen::Mods), start_kind_check)
+        .add_systems(Update, start_kind_check.run_if(in_state(Screen::Mods)))
         .add_systems(Update, (apply_settings, poll_bake, poll_kind_check))
         .add_systems(Last, stop_bake_on_exit)
         .configure_sets(Update, BuildMenu.after(capture_key).before(RunButtons).run_if(menu_active))
