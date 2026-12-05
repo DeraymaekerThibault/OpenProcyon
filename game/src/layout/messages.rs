@@ -1,6 +1,7 @@
 //! Not retail: `screens.messages` (docs/hud-layout.md "Messages"): the lines drawn over the whole window whatever the battle HUD
 //! shows, on a root of their own that the shared HUD systems do not hide, built whether or not the player's ship exists. What they
-//! say and when they show is shared (`commands::net::BattleNotice`, `scenario::EndLine`); the layout only says how they look.
+//! say and when they show is shared (`rules::MissionScreen`, `commands::net::BattleNotice`, `scenario::EndLine`, `loading::Loading`);
+//! the layout only says how they look.
 use bevy::prelude::*;
 use bevy::ui::FocusPolicy;
 
@@ -12,7 +13,8 @@ use crate::Library;
 pub(super) struct MessagesRoot;
 const Z: i32 = 160;
 
-/// Builds `screens.messages` once a battle, again when the window's height changes (a restart despawns it with the `Scenario`).
+/// Builds `screens.messages` once a battle, again when the window's height or the player's art set changes (a restart despawns it
+/// with the `Scenario`).
 pub(super) fn build(
     mut commands: Commands,
     loaded: Res<Loaded>,
@@ -21,13 +23,13 @@ pub(super) fn build(
     window: Single<&Window, With<bevy::window::PrimaryWindow>>,
     snap: Res<Snap>,
     old: Query<Entity, With<MessagesRoot>>,
-    mut last: Local<u32>,
+    mut last: Local<(u32, &'static str)>,
 ) {
-    let h = window.height() as u32;
-    if *last == h && !old.is_empty() || loaded.0.screens.messages.is_empty() {
+    let now = (window.height() as u32, snap.skin);
+    if *last == now && !old.is_empty() || loaded.0.screens.messages.is_empty() {
         return;
     }
-    *last = h;
+    *last = now;
     for e in &old {
         commands.entity(e).despawn();
     }

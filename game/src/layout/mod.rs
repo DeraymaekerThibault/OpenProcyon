@@ -180,6 +180,8 @@ struct Snap {
     loading: bool,
     /// The mission rules' full-screen picture.
     overlay: Option<String>,
+    /// What the mission's (or the skirmish map's) script shows over the battle.
+    mission: crate::rules::MissionScreen,
 }
 
 #[derive(Clone, Default)]
@@ -290,6 +292,7 @@ struct Sources<'w, 's> {
     notice: Res<'w, crate::commands::net::BattleNotice>,
     end_line: Option<Res<'w, crate::scenario::EndLine>>,
     loading: Option<Res<'w, crate::loading::Loading>>,
+    screen: Res<'w, crate::rules::MissionScreen>,
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -306,6 +309,9 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     let overlay = src.mission.as_ref().and_then(|m| m.script.overlay.as_deref());
     if s.overlay.as_deref() != overlay {
         s.overlay = overlay.map(str::to_string);
+    }
+    if s.mission != *src.screen {
+        s.mission = src.screen.clone();
     }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
@@ -432,6 +438,15 @@ impl Snap {
             Flag::Ended => self.end_line.is_some(),
             Flag::Loading => self.loading,
             Flag::Overlay => self.overlay.is_some(),
+            Flag::MissionSpeech => self.mission.speech.is_some(),
+            Flag::MissionCutscene => self.mission.cutscene.is_some(),
+            Flag::MissionPortrait => self.mission.portrait.is_some(),
+            Flag::MissionBars => self.mission.bars,
+            Flag::MissionFade => self.mission.fade > 0.0,
+            Flag::MissionHint => self.mission.hint.is_some(),
+            Flag::MissionEnd => self.mission.end.is_some(),
+            Flag::Briefing => self.mission.briefing.is_some(),
+            Flag::BriefingLine => self.mission.briefing.as_ref().is_some_and(|l| !l.is_empty()),
             Flag::GunReady => gun(&|g| g.state == Some(BankState::Ready)),
             Flag::GunRecharging => gun(&|g| g.state == Some(BankState::Recharging)),
             Flag::GunDestroyed => gun(&|g| g.state == Some(BankState::Destroyed)),
@@ -477,6 +492,7 @@ impl Snap {
             (hl::Value::HeadOpen, _) => self.head_open,
             (hl::Value::Pulse, _) => self.pulse,
             (hl::Value::EngineLevel, _) => self.engine.index() as f32 / 3.0,
+            (hl::Value::MissionFade, _) => self.mission.fade,
             (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
             (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
             (hl::Value::ItemHealth, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map_or(0.0, |s| s.health),
@@ -498,6 +514,11 @@ impl Snap {
             (hl::Text::Notice, _) => self.notice.clone().unwrap_or_default(),
             (hl::Text::EndLine, _) => self.end_line.as_ref().map(|l| l.1.clone()).unwrap_or_default(),
             (hl::Text::Overlay, _) => self.overlay.clone().unwrap_or_default(),
+            (hl::Text::MissionSpeech, _) => self.mission.speech.clone().unwrap_or_default(),
+            (hl::Text::MissionCutscene, _) => self.mission.cutscene.clone().unwrap_or_default(),
+            (hl::Text::MissionHint, _) => self.mission.hint.clone().unwrap_or_default(),
+            (hl::Text::MissionEnd, _) => self.mission.end.clone().unwrap_or_default(),
+            (hl::Text::BriefingLine, _) => self.mission.briefing.clone().unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -522,6 +543,7 @@ impl Snap {
             (Picture::HeadPortrait, _) => self.portrait.clone(),
             (Picture::ItemIcon, Some(Item::Gun(i))) => self.guns.get(i).map(|g| g.icon.clone()),
             (Picture::ItemIcon, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.icon.clone()),
+            (Picture::MissionPortrait, _) => self.mission.portrait.clone(),
             _ => None,
         }
     }
@@ -530,6 +552,17 @@ impl Snap {
         match (t, item) {
             (Tint::Fixed(c), _) => c,
             (Tint::ItemColour, _) => self.ship_of(item).map_or(Color::WHITE, |s| s.colour),
+            // PROVISIONAL, as the classic view had it: gold when the speech event names no colour.
+            (Tint::SpeechColour, _) => self.mission.speech_colour.map_or(SPEECH_GOLD, |[r, g, b, a]| Color::srgba(r, g, b, a)),
+        }
+    }
+
+    /// A style's `opacity` now (none is 1; an unknown binding, reported when the file loads, is 0).
+    fn opacity(&self, o: Option<&hl::Opacity>, item: Option<Item>) -> f32 {
+        match o {
+            None => 1.0,
+            Some(hl::Opacity::Fixed(v)) => *v,
+            Some(hl::Opacity::By(by)) => hl::Value::parse(by, scope(item)).map_or(0.0, |v| self.value(v, item)).clamp(0.0, 1.0),
         }
     }
 
@@ -586,7 +619,7 @@ struct Live {
     /// Whether `base.fill` paints this node (not on gauges, whose fill is the filled part).
     paints_fill: bool,
     /// Last applied (hover/pressed state, on, tint, the `when` entries that held) and whether it was applied at all.
-    last: Option<(u8, bool, u32, u64)>,
+    last: Option<(u8, bool, u32, u64, u32)>,
     /// How the node lays out while shown; a hidden widget leaves the layout (`Display::None`), so a list closes up.
     display: Display,
     /// Its units per window height (`units`: layout or ref), for the lengths of its styles.
@@ -622,7 +655,19 @@ struct BoundText {
 #[derive(Component)]
 struct BoundTint {
     item: Option<Item>,
+    tint: Tint,
 }
+
+/// A colour binding that follows the game (a fixed colour is set once), as a [`BoundTint`].
+fn bound_tint(colour: Option<&str>, item: Option<Item>) -> Option<BoundTint> {
+    match Tint::parse(colour?, scope(item)) {
+        Ok(Tint::Fixed(_)) | Err(_) => None,
+        Ok(tint) => Some(BoundTint { item, tint }),
+    }
+}
+
+/// Gameplay and cutscene speech without a colour of its own.
+const SPEECH_GOLD: Color = Color::srgb(1.0, 0.65, 0.1);
 
 #[derive(Component)]
 struct BoundImage {
@@ -938,7 +983,12 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
             Some("right") | Some("end") => JustifyContent::FlexEnd,
             _ => JustifyContent::Center,
         };
-        node.align_items = AlignItems::Center;
+        // A wrapped text stands at its box's edge on its anchor's side, so its lines grow away from the anchor.
+        node.align_items = match (w.wrap, anchor_sides(w.anchor.as_deref().unwrap_or("top-left")).1) {
+            (Some(true), Side::Start) => AlignItems::FlexStart,
+            (Some(true), Side::End) => AlignItems::FlexEnd,
+            _ => AlignItems::Center,
+        };
         node.overflow = Overflow::visible();
     }
     let state = |r: &Option<hl::StyleRef>| r.as_ref().map(|r| base.merged(&c.layout.style(Some(r))));
@@ -1204,7 +1254,6 @@ fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base
     let sc = scope(item);
     let template = w.text.as_deref().map(|t| Template::parse(t, sc).0).unwrap_or_default();
     let tint = c.snap.tint_of(base.tint.as_ref(), item);
-    let bound = w.colour.as_deref().map(|s| Tint::parse(s, sc));
     let colour = w.colour.as_deref().map_or(Color::WHITE, |s| c.snap.colour(s, item));
     let (a, b) = (colour.to_linear(), tint.to_linear());
     let colour = Color::LinearRgba(LinearRgba::new(a.red * b.red, a.green * b.green, a.blue * b.blue, a.alpha * b.alpha));
@@ -1214,20 +1263,21 @@ fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base
         _ => Justify::Center,
     };
     let size = w.font_size.unwrap_or(16.0) * c.u;
+    let wrap = w.wrap == Some(true);
     let mut e = commands.spawn((
         Text::new(c.snap.fill(&template, item)),
         TextFont { font: c.assets.load(font_path(c.layout, w.font.as_deref())).into(), font_size: FontSize::Px(size), ..default() },
         TextColor(colour),
-        TextLayout::new(justify, LineBreak::NoWrap),
-        Node { flex_shrink: 0.0, ..default() },
+        TextLayout::new(justify, if wrap { LineBreak::WordBoundary } else { LineBreak::NoWrap }),
+        Node { flex_shrink: 0.0, width: if wrap { Val::Percent(100.0) } else { Val::Auto }, ..default() },
         ChildOf(parent),
         FocusPolicy::Pass,
     ));
     if template.is_live() {
         e.insert(BoundText { template, item });
     }
-    if matches!(bound, Some(Ok(Tint::ItemColour))) {
-        e.insert(BoundTint { item });
+    if let Some(t) = bound_tint(w.colour.as_deref(), item) {
+        e.insert(t);
     }
 }
 
@@ -1239,8 +1289,8 @@ fn spawn_slice(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, ski
     // Under the widget's children, over its whole box (a row's padding included).
     let full = Node { position_type: PositionType::Absolute, left: Val::ZERO, top: Val::ZERO, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     let mut e = commands.spawn((img, full, ChildOf(parent), FocusPolicy::Pass));
-    if base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, scope(item)) == Ok(Tint::ItemColour)) {
-        e.insert(BoundTint { item });
+    if let Some(t) = bound_tint(base.tint.as_ref().and_then(hl::TintSpec::colour), item) {
+        e.insert(t);
     }
     Some(e.id())
 }
@@ -1267,7 +1317,7 @@ fn spawn_backdrop(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, 
 fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base: &Style, item: Option<Item>) -> Entity {
     let sc = scope(item);
     let tint = c.snap.tint_of(base.tint.as_ref(), item);
-    let bound_tint = base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)).then_some(BoundTint { item });
+    let bound_tint = bound_tint(base.tint.as_ref().and_then(hl::TintSpec::colour), item);
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
     // `contain`, `cover` and `none` keep the picture's shape: `fit` sizes it once its size is known.
     let fit = match w.fit.as_deref() {
@@ -1447,8 +1497,8 @@ fn spawn_sprite(
     let (flip_x, flip_y) = flip_of(w);
     let img = ImageNode { color: tint, flip_x, flip_y, ..default() };
     let mut e = commands.spawn((img, node, Visibility::Hidden, ChildOf(widget), FocusPolicy::Pass));
-    if base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)) {
-        e.insert(BoundTint { item });
+    if let Some(t) = bound_tint(base.tint.as_ref().and_then(hl::TintSpec::colour), item) {
+        e.insert(t);
     }
     let image = e.id();
     // A fixed name with `{skin}` in it is filled for the art set of this tree now.
@@ -1748,7 +1798,7 @@ fn faded(c: Color, opacity: f32) -> Color {
 
 /// Everything a style draws, on a node built earlier (fill only where the widget is not a gauge).
 fn paint_style(e: &mut EntityCommands, s: &Style, u: f32, paints_fill: bool, snap: &Snap, item: Option<Item>) {
-    let o = s.opacity.unwrap_or(1.0);
+    let o = snap.opacity(s.opacity.as_ref(), item);
     if paints_fill {
         match &s.fill {
             Some(Paint::Colour(c)) => e.insert((BackgroundColor(faded(snap.colour(c, item), o)), bevy::ui::BackgroundGradient(vec![]))),
@@ -1807,7 +1857,12 @@ fn apply(
         // A labelled ship's colour is part of the state: its owner (or the mission's banner) can change.
         let tint = snap.ship_of(live.item).map_or(0, |s| u32::from_be_bytes(s.colour.to_srgba().to_u8_array()));
         let when = live.when.iter().enumerate().filter(|(_, (c, _))| snap.cond(c, live.item)).fold(0u64, |m, (i, _)| m | 1 << i.min(63));
-        let state = (pointer, on, tint, when);
+        // An opacity by a value repaints as the value changes (to a thousandth).
+        let fade = match &live.style.opacity {
+            Some(hl::Opacity::By(_)) => (snap.opacity(live.style.opacity.as_ref(), live.item) * 1000.0).round() as u32,
+            _ => 0,
+        };
+        let state = (pointer, on, tint, when, fade);
         if live.last != Some(state) {
             live.last = Some(state);
             let s = live.styled(pointer, on, when);
@@ -1905,13 +1960,13 @@ fn gauges(
 
 fn tints(snap: Res<Snap>, mut texts: Query<(&BoundTint, &mut TextColor)>, mut images: Query<(&BoundTint, &mut ImageNode), Without<TextColor>>) {
     for (b, mut c) in &mut texts {
-        let next = snap.tint(Tint::ItemColour, b.item);
+        let next = snap.tint(b.tint, b.item);
         if c.0 != next {
             c.0 = next;
         }
     }
     for (b, mut img) in &mut images {
-        let next = snap.tint(Tint::ItemColour, b.item);
+        let next = snap.tint(b.tint, b.item);
         if img.color != next {
             img.color = next;
         }
@@ -2466,6 +2521,28 @@ mod tests {
         let quiet = Snap::default();
         assert!(!quiet.flag(Flag::Loading, None) && !quiet.flag(Flag::Overlay, None));
         assert_eq!(quiet.path(&path), None, "no picture while the name is empty");
+    }
+
+    #[test]
+    fn the_message_layer_reads_the_mission_screen() {
+        let mission = crate::rules::MissionScreen {
+            speech: Some("Ahoy".into()),
+            portrait: Some("TalkingHead_Character_Jim_Stoic".into()),
+            speech_colour: Some([0.5, 0.0, 1.0, 1.0]),
+            fade: 0.25,
+            briefing: Some(String::new()),
+            ..default()
+        };
+        let s = Snap { mission, ..default() };
+        assert!(s.flag(Flag::MissionSpeech, None) && s.flag(Flag::MissionPortrait, None) && s.flag(Flag::MissionFade, None) && s.flag(Flag::Briefing, None));
+        assert!(!s.flag(Flag::MissionCutscene, None) && !s.flag(Flag::BriefingLine, None), "the opening between two lines");
+        assert_eq!(s.text(hl::Text::MissionSpeech, None), "Ahoy");
+        assert_eq!(s.image(Picture::MissionPortrait, None).as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
+        assert_eq!(s.tint(Tint::SpeechColour, None), Color::srgba(0.5, 0.0, 1.0, 1.0));
+        assert_eq!(Snap::default().tint(Tint::SpeechColour, None), SPEECH_GOLD, "a line without a colour of its own");
+        assert_eq!(s.opacity(Some(&hl::Opacity::By("mission.fade".into())), None), 0.25);
+        assert_eq!(s.opacity(Some(&hl::Opacity::Fixed(0.5)), None), 0.5);
+        assert_eq!(s.opacity(None, None), 1.0);
     }
 
     #[test]

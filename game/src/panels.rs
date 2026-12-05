@@ -484,8 +484,8 @@ pub enum Gauge {
     /// Weapon-panel recharge bar of a gun bank.
     Recharge(usize),
 }
-/// Face sprite (`TalkingHead_Character_*`) of the campaign line being spoken outside cutscenes; written by `rules/systems.rs::ui`.
-#[derive(Resource, Default)]
+/// Face sprite (`TalkingHead_Character_*`) of the campaign line being spoken outside cutscenes; written by `rules::screen`.
+#[derive(Resource, Default, PartialEq)]
 pub struct Talk(pub Option<String>);
 /// A crew voice line's audio entity (helm acknowledgement or callout) with its speaker's face (`crew::voice_line`): the talking
 /// head shows it while the line plays.
