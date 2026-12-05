@@ -335,6 +335,12 @@ pub fn mod_label(source: &str) -> String {
     }
 }
 
+/// The game `info` runs another release or network protocol than this machine (#833 phase D): the game list hides it unless the
+/// player asks to see every game. A difference of CPU alone is not another version.
+pub fn other_version(info: &GameInfo) -> bool {
+    info.protocol != PROTOCOL || info.build != crate::commands::net::hello::build()
+}
+
 /// The status of a game `info` for this machine, whose data for that game's map is `local` (none: the map is not installed).
 pub fn status(info: &GameInfo, local: Option<&Local>) -> Status {
     let host = Hello { protocol: info.protocol, build: info.build.clone(), os: info.os.clone(), ..Hello::default() };

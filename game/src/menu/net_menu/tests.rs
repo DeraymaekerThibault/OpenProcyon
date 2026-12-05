@@ -37,9 +37,30 @@ fn each_row_shows_the_maps_name_its_status_and_the_pick() {
     assert!(full[0].greyed(), "a full game is greyed");
 }
 
+/// #833 phase D: a game of another release or protocol is hidden until "Show all", then greyed (picked to read why, never joined);
+/// a CPU difference alone is not another version.
+#[test]
+fn games_of_other_versions_are_hidden_unless_all_are_shown() {
+    let local = HashMap::from([("red_rover".to_string(), Some(Local { data: "aa".into(), mods: vec![] }))]);
+    let newer = GameInfo { build: "9.9.9".into(), ..info(2, "red_rover", "aa") };
+    let older_protocol = GameInfo { protocol: PROTOCOL - 1, ..info(3, "red_rover", "aa") };
+    let other_cpu = GameInfo { os: "linux some-other-cpu".into(), ..info(4, "red_rover", "aa") };
+    let games = [(info(1, "red_rover", "aa"), None), (newer, None), (older_protocol, Some("K7QXM".to_string())), (other_cpu, None)];
+    let all = rows(&games, Some(2), &maps(), &local);
+    assert_eq!(all.iter().map(|r| r.other_version).collect::<Vec<_>>(), [false, true, true, false]);
+    let (shown, hidden) = filter(all.clone(), false);
+    assert_eq!((shown.iter().map(|r| r.id).collect::<Vec<_>>(), hidden), (vec![1, 4], 2), "this version's games and the other CPU's");
+    let (shown, hidden) = filter(all, true);
+    assert_eq!((shown.len(), hidden), (4, 0));
+    assert_eq!(shown.iter().map(GameRow::greyed).collect::<Vec<_>>(), [false, true, true, false], "shown, other versions are greyed");
+    assert!(matches!(&shown[1].status, Status::Version(why) if why[0].contains("9.9.9")), "the reason names the host's version");
+    let menu = NetMenu { rows: shown, ..NetMenu::default() };
+    assert_eq!(menu.joinable(), None, "a picked game of another version cannot be joined");
+}
+
 #[test]
 fn join_needs_a_picked_game_whose_map_is_here_and_no_join_on_its_way() {
-    let row = |selected, status| GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status, selected, code: None };
+    let row = |selected, status| GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status, selected, code: None, other_version: false };
     let mut menu = NetMenu { rows: vec![row(false, Status::Ready), row(false, Status::MapMissing)], ..NetMenu::default() };
     assert_eq!(menu.joinable(), None, "nothing picked");
     menu.rows[1].selected = true;
@@ -67,7 +88,8 @@ fn the_network_screens_buttons() {
     assert!(matches!(press(Screen::GameList, "Refresh List Of Available Games", &menu, &sk, false), Some(RetailButton::Run(Action::RefreshGames))));
     assert!(matches!(press(Screen::GameList, "Open Prev Arrow Button", &menu, &sk, false), Some(RetailButton::Run(Action::Goto(Screen::Main)))));
     assert!(matches!(press(Screen::GameList, "Open Next Screen Button", &menu, &sk, false), Some(RetailButton::Disabled)), "Join without a pick");
-    menu.rows = vec![GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status: Status::Ready, selected: true, code: None }];
+    menu.rows =
+        vec![GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status: Status::Ready, selected: true, code: None, other_version: false }];
     assert!(matches!(press(Screen::GameList, "Open Next Screen Button", &menu, &sk, false), Some(RetailButton::Run(Action::JoinGame))));
     // Create Network Game: Next once the game has a name (and a map is chosen).
     assert!(press(Screen::CreateNetwork, "Open Next Arrow Button", &menu, &sk, false).is_none());
