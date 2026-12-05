@@ -848,3 +848,19 @@ fn a_report_is_stored_by_the_relay_and_refusals_are_worded() {
     assert_eq!(why, "the report is larger than the relay takes");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #833 phase D: `--relay` wins, then the Relay option (empty: off), then the release's default; a release file's relay is one
+/// address without spaces.
+#[test]
+fn the_relay_comes_from_the_command_line_the_option_or_the_release() {
+    let default = || Some("relay.example.org:47625".to_string());
+    assert_eq!(pick_relay(None, None, default()), default(), "unset option: the release's default");
+    assert_eq!(pick_relay(None, None, None), None, "a development build without a release file: no relay");
+    assert_eq!(pick_relay(None, Some(""), default()), None, "the option emptied: local network only");
+    assert_eq!(pick_relay(None, Some("10.0.0.2:47625"), default()).as_deref(), Some("10.0.0.2:47625"));
+    assert_eq!(pick_relay(Some(" 127.0.0.1:9 ".into()), Some(""), default()).as_deref(), Some("127.0.0.1:9"), "--relay wins");
+    assert_eq!(release_relay(&serde_json::json!({"relay": "relay.example.org:47625"})), default());
+    for bad in [serde_json::json!({}), serde_json::json!({"relay": ""}), serde_json::json!({"relay": "a b"}), serde_json::json!({"relay": 5})] {
+        assert_eq!(release_relay(&bad), None, "{bad}");
+    }
+}

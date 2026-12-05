@@ -1070,7 +1070,7 @@ pub fn plugin(app: &mut App) {
                 app.insert_resource(start_join(Route::Relay { relay, code }, name, false));
             }
             (None, _) => {
-                app.insert_resource(Notice(Some("An invite link joins an internet game through a relay: set `relay` in settings.json.".into())));
+                app.insert_resource(Notice(Some("An invite link joins an internet game through a relay: set a relay in Options.".into())));
             }
             (_, None) => {}
         }
@@ -1106,7 +1106,7 @@ pub fn plugin(app: &mut App) {
         let route = match (join, code) {
             (Some(addr), _) => Route::Direct(addr),
             (None, Some(code)) => {
-                let Some(relay) = relay_address() else { fail("--join-code joins through a relay: give --relay <host:port> or set `relay` in settings.json") };
+                let Some(relay) = relay_address() else { fail("--join-code joins through a relay: give --relay <host:port> or set a relay in Options") };
                 let Some(code) = relay::clean_code(&code) else { fail(&format!("--join-code {code}: not a game code (4 to 6 letters and digits)")) };
                 Route::Relay { relay, code }
             }
@@ -1116,11 +1116,45 @@ pub fn plugin(app: &mut App) {
     }
 }
 
-/// The relay internet games go through (#833): `--relay <host:port>`, else the `relay` setting (`settings.json`); none when neither
-/// is given. No relay address is built into the game.
+/// The relay internet games go through (#833): `--relay <host:port>`, else the Relay option (`settings.json` `relay`), else the
+/// release's default (`release.json` beside the program, phase D). None: local network games only, and the game contacts no relay.
+/// No relay address is built into the game.
 pub fn relay_address() -> Option<String> {
-    let from_settings = || crate::menu::Settings::load().relay;
-    Some(crate::cli::value("--relay").unwrap_or_else(from_settings).trim().to_string()).filter(|r| !r.is_empty())
+    pick_relay(crate::cli::value("--relay"), crate::menu::Settings::load().relay.as_deref(), default_relay())
+}
+
+/// [`relay_address`] from its sources: the command line wins, then the setting (empty: off), then the release's default.
+pub fn pick_relay(cli: Option<String>, setting: Option<&str>, default: Option<String>) -> Option<String> {
+    let chosen = match (cli, setting) {
+        (Some(cli), _) => cli,
+        (None, Some(setting)) => setting.to_string(),
+        (None, None) => default?,
+    };
+    Some(chosen.trim().to_string()).filter(|r| !r.is_empty())
+}
+
+/// The release package's file beside the program (`tools/package_release.py`): `{"relay": "<host:port>"}`. None in a development
+/// build, which has no such file.
+pub const RELEASE_FILE: &str = "release.json";
+
+/// The relay a release uses unless the player sets another: `relay` in [`RELEASE_FILE`] beside the program (#833 phase D), read
+/// once. None without that file.
+pub fn default_relay() -> Option<String> {
+    static DEFAULT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DEFAULT
+        .get_or_init(|| {
+            let path = std::env::current_exe().ok()?.parent()?.join(RELEASE_FILE);
+            let relay = release_relay(&crate::data::try_json(&path)?);
+            info!("network: {} gives the default relay {}", path.display(), relay.as_deref().unwrap_or("(none)"));
+            relay
+        })
+        .clone()
+}
+
+/// The `relay` of a release file's JSON: a `host:port` without spaces, at most 256 characters.
+pub fn release_relay(doc: &serde_json::Value) -> Option<String> {
+    let relay = doc.get("relay")?.as_str()?.trim();
+    (!relay.is_empty() && relay.len() <= 256 && !relay.contains(char::is_whitespace)).then(|| relay.to_string())
 }
 
 /// How a joining machine reaches the host: at its address (a LAN game, `--join`), or through a relay by the game's code

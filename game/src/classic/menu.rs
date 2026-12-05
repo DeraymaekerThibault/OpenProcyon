@@ -106,6 +106,9 @@ fn build(
                 if let Some(controls) = page {
                     options_page(&ctx, c, controls, ingame, strings, binds, cui);
                 }
+                if page == Some(false) && !ingame {
+                    relay_option(&ctx, c, settings, &model.net);
+                }
                 if mods_page {
                     mods_page_view(&ctx, c, &model.mods);
                 }
@@ -482,6 +485,27 @@ fn save_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ui
     }
     if let Some(m) = ui.status {
         ctx.text(c, BODY_FONT, strings[m].as_str().unwrap_or(m), l, r - l, t - 10.0, false, Color::srgb(1.0, 0.9, 0.4));
+    }
+}
+
+/// Not retail: the Relay option under the Options buttons (#833 phase D): one box holding the relay internet games go through, the
+/// release's default while none is set; emptied, the game offers local network games only and contacts no relay. Reset brings the
+/// default back. PROVISIONAL: its place and words.
+fn relay_option(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Settings, net: &crate::menu::NetMenu) {
+    let default = crate::commands::net::default_relay();
+    let shown = settings.relay.clone().or_else(|| default.clone()).unwrap_or_default();
+    let typing = net.field == Some(crate::menu::Field::Relay);
+    text_box(ctx, c, [200.0, 392.0, 520.0, 420.0], "Relay:", &shown, typing, crate::menu::Field::Relay);
+    if settings.relay.is_some() && default.is_some() {
+        ctx.text_button(c, [530.0, 394.0, 600.0, 418.0], "Reset", BODY_FONT, Action::ResetRelay);
+    }
+    let note = match (settings.relay.as_deref(), &default) {
+        (Some(""), _) | (None, None) => "No relay: local network games only; the game contacts no relay.",
+        (None, Some(_)) => "The project's relay: the game list and internet games contact it. Empty: local network only.",
+        (Some(_), _) => "Internet games go through this relay. Empty: local network only.",
+    };
+    for (i, line) in ctx.lines(BODY_FONT, note, 480.0).iter().take(2).enumerate() {
+        ctx.text(c, BODY_FONT, line, 200.0, 480.0, 434.0 + 16.0 * i as f32, false, Color::srgb(0.85, 0.85, 0.85));
     }
 }
 

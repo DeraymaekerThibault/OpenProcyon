@@ -34,6 +34,19 @@ pub enum Field {
     GameName,
     /// A game's code to join through the relay (game list, #833 phase B).
     Code,
+    /// The Relay option (Options, #833 phase D): saved in the user settings as it is typed.
+    Relay,
+}
+
+impl Field {
+    /// The screen whose box this is.
+    pub fn screen(self) -> Screen {
+        match self {
+            Field::Name | Field::Address | Field::Code => Screen::GameList,
+            Field::GameName => Screen::CreateNetwork,
+            Field::Relay => Screen::Options,
+        }
+    }
 }
 
 /// Not retail: where Create Network Game's game is found (#833 phase B; the original's Friends Only toggle's place). Without a
@@ -321,11 +334,8 @@ pub(super) fn type_text(
     mut actions: MessageWriter<NetAction>,
 ) {
     use bevy::input::keyboard::Key;
-    if !matches!(state.get(), Screen::GameList | Screen::CreateNetwork) {
-        keys.clear();
-        return;
-    }
-    let Some(field) = menu.field else {
+    // A box types only on its own screen (the name and address boxes of the game list also while Create Network Game shows).
+    let Some(field) = menu.field.filter(|f| f.screen() == *state.get() || (f.screen() == Screen::GameList && *state.get() == Screen::CreateNetwork)) else {
         keys.clear();
         return;
     };
@@ -335,6 +345,8 @@ pub(super) fn type_text(
             Field::Address => menu.address.clone(),
             Field::GameName => menu.game_name.clone(),
             Field::Code => menu.code.clone(),
+            // Typing starts from what the box shows: the release's default while none is set.
+            Field::Relay => settings.relay.clone().or_else(crate::commands::net::default_relay).unwrap_or_default(),
         };
         let ctrl = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         match &k.logical_key {
@@ -385,6 +397,13 @@ pub(super) fn type_text(
             Field::Address => menu.address = text.chars().filter(|c| !c.is_whitespace()).take(MAX_ADDRESS).collect(),
             Field::GameName => menu.game_name = clean_name(&text, MAX_GAME_NAME),
             Field::Code => menu.code = text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).take(6).collect(),
+            Field::Relay => {
+                let relay = Some(super::settings::clean_relay(&text));
+                if settings.relay != relay {
+                    settings.relay = relay;
+                    settings.save();
+                }
+            }
         }
     }
 }
@@ -425,7 +444,7 @@ pub(super) fn run_actions(world: &mut World) {
             NetAction::JoinCode(_) if world.contains_resource::<crate::commands::net::Joining>() => {}
             NetAction::JoinCode(code) => {
                 let Some(relay) = world.resource::<Games>().internet.as_ref().map(|(_, r)| r.clone()) else {
-                    world.resource_mut::<crate::commands::net::Notice>().0 = Some("Joining by code needs a relay: set `relay` in settings.json.".into());
+                    world.resource_mut::<crate::commands::net::Notice>().0 = Some("Joining by code needs a relay: set one in Options.".into());
                     continue;
                 };
                 world.resource_mut::<crate::commands::net::Notice>().0 = None;

@@ -1,6 +1,8 @@
 """Package a player download: the release game binary, content/, mods/ and the importer frozen by PyInstaller. No game content.
-usage: python -m tools.package_release NAME   (after `cargo build --release` in game/; needs requirements-release.txt)
+usage: python -m tools.package_release NAME [--relay HOST:PORT]   (after `cargo build --release` in game/; needs requirements-release.txt)
 Writes dist/NAME/ (the folder players unpack) and, outside Windows, dist/NAME.tar.gz (keeps the executable bits).
+--relay: the relay the game list and internet games use unless the player sets another in Options, written to release.json beside
+the game (#833 phase D; release.yml gives the project's). Without it the package has no default relay.
 Used by .github/workflows/release.yml; runs the same locally."""
 
 import importlib.metadata
@@ -45,6 +47,15 @@ content/README.md lists the licences of the files in content/ (fonts, hand-writt
 THIRD-PARTY-NOTICES.txt those of the libraries inside the game and the importer.
 Not affiliated with or endorsed by Disney or the original developers.
 """
+
+# The part of PLAY.txt about the default relay (only in a package that has one).
+INTERNET = """
+Internet games: the game list and internet games contact the project's relay, {relay}. What it keeps and for how long:
+{repo}/blob/main/docs/relay-data.md
+To stay on the local network, empty the Relay box in Options; the game then contacts no relay.
+"""
+# Where the game reads the default relay, beside its program (`commands::net::RELEASE_FILE`).
+RELEASE_FILE = "release.json"
 
 
 LICENCE_NAMES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE")
@@ -178,8 +189,16 @@ def freeze_importer(work):
     return work / "dist" / f"openprocyon-import{SUFFIX}"
 
 
+def release_json(relay):
+    """release.json's text: the default relay."""
+    return json.dumps({"relay": relay}, indent=2) + "\n"
+
+
 def main(argv):
-    if len(argv) != 1:
+    relay = None
+    if len(argv) == 3 and argv[1] == "--relay" and argv[2].strip():
+        relay = argv[2].strip()
+    elif len(argv) != 1:
         sys.exit(__doc__)
     name = argv[0]
     game = REPO / "game/target/release" / f"openprocyon{SUFFIX}"
@@ -201,6 +220,9 @@ def main(argv):
     # The bundled mods (JSON diffs of our own, no game content) are listed in the Mods screen, off until the player ticks them.
     shutil.copytree(REPO / "mods", out / "mods")
     windows = sys.platform == "win32"
+    if relay:
+        (out / RELEASE_FILE).write_text(release_json(relay), encoding="utf-8")
+    internet = INTERNET.format(relay=relay, repo=REPO_URL) if relay else ""
     (out / "PLAY.txt").write_text(
         PLAY.format(
             repo=REPO_URL,
@@ -209,7 +231,8 @@ def main(argv):
             assets=r"%APPDATA%\openprocyon\assets"
             if windows
             else "~/.local/share/openprocyon/assets",
-        ),
+        )
+        + internet,
         newline="\r\n" if windows else "\n",
         encoding="utf-8",
     )
