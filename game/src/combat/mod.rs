@@ -237,7 +237,9 @@ impl SimRng {
             z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
             (z ^ (z >> 31)) | 1
         };
-        Self { seed, battle: Rng(if seed == 0 { stream(0) } else { seed }), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
+        let battle = if seed == 0 { stream(0) } else { seed };
+        rng_trace::reset(battle);
+        Self { seed, battle: Rng(battle), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
     }
     /// The four streams' states, for the desync check's hash (`commands::desync`).
     pub fn states(&self) -> [u64; 4] {
@@ -313,25 +315,70 @@ pub struct Look {
     pub enemy_shell: Handle<StandardMaterial>,
 }
 
+/// `PROCYON_RNG_TRACE=<file>` (#792 diagnosis): every draw from the battle stream, one line each with the code that drew it, and a
+/// `tick N` line at each state hash (`commands::desync`), so `diff` of two machines' files names the first draw one of them skipped
+/// or added. The battle stream is told apart from the other streams by its state (the one the last battle draw left).
+pub mod rng_trace {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BATTLE: AtomicU64 = AtomicU64::new(0);
+    static OUT: Mutex<Option<std::io::BufWriter<std::fs::File>>> = Mutex::new(None);
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    fn on() -> bool {
+        *ON.get_or_init(|| {
+            let Ok(path) = std::env::var("PROCYON_RNG_TRACE") else { return false };
+            let Ok(file) = std::fs::File::create(path) else { return false };
+            *OUT.lock().unwrap() = Some(std::io::BufWriter::new(file));
+            true
+        })
+    }
+    pub fn reset(state: u64) {
+        BATTLE.store(state, Ordering::Relaxed);
+        line(format_args!("reset {state:016x}"));
+    }
+    pub fn draw(before: u64, after: u64, at: &std::panic::Location) {
+        if on() && BATTLE.compare_exchange(before, after, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            line(format_args!("{}:{}", at.file(), at.line()));
+        }
+    }
+    pub fn line(text: std::fmt::Arguments) {
+        if on()
+            && let Some(out) = OUT.lock().unwrap().as_mut()
+        {
+            let _ = writeln!(out, "{text}");
+            let _ = out.flush();
+        }
+    }
+}
+
 impl Rng {
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }
+    #[track_caller]
     fn direction(&mut self) -> Vec3 {
         Vec3::new(self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0).try_normalize().unwrap_or(Vec3::X)
     }
+    #[track_caller]
     pub fn f(&mut self) -> f32 {
-        xorshift_unit(&mut self.0)
+        let before = self.0;
+        let v = xorshift_unit(&mut self.0);
+        rng_trace::draw(before, self.0, std::panic::Location::caller());
+        v
     }
     /// Uniform in `lo..hi` (a damage or speed range).
+    #[track_caller]
     pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + self.f() * (hi - lo)
     }
     /// 1..=n: one of the numbered variants of a sound (`Explosion_Med01` .. `08`).
+    #[track_caller]
     pub fn variant(&mut self, n: u32) -> u32 {
         1 + (self.f() * n as f32) as u32 % n
     }
     /// A random entry of a non-empty pool.
+    #[track_caller]
     pub fn pick<'a, T>(&mut self, pool: &'a [T]) -> &'a T {
         &pool[(self.f() * pool.len() as f32) as usize % pool.len()]
     }

@@ -91,7 +91,7 @@ def lobby(name, spec, seconds, expect):
 # "leave" (with "network"): a third machine (`--join`, row 2) plays the first third of the battle and quits; the host hands its
 # player to the computer (#750 phase 5 L) and the other two machines play on and must give the same report.
 # BATTLE_CHECK_TRACE=1: each machine of a network match also writes its trace, command log and hash dump beside its log
-# (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv), for finding where two machines first differ (tools/tracediff.py, diff).
+# (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv, .rng.txt: every battle-stream draw by its code line), for finding where two machines first differ (tools/tracediff.py, diff).
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
@@ -128,6 +128,14 @@ SCENARIOS = [
         90,
         {"network"},
     ),
+    # Two humans whose fleets meet: the_maw's first two rows start 360 apart on opposite teams, so the ships close and
+    # collide within the first minute (#792: the round 5 desync showed only once fleets met; border_dispute's never do).
+    lobby(
+        "net_contact",
+        "map=the_maw;points=1000;limit=10;slots=human,human,closed",
+        90,
+        {"network"},
+    ),
     lobby(
         "net_leave",
         "map=border_dispute;points=1000;limit=10;slots=human,human,human,computer",
@@ -135,6 +143,11 @@ SCENARIOS = [
         {"network", "leave"},
     ),
 ]
+# Scenarios that fail today for a known reason: played only when named, so the gate stays green until the fix. Remove the entry
+# with the fix.
+KNOWN_FAILING = {
+    "net_contact": "#792, crew damage control's clock keeps the lobby's time, so the machines roll repairs on other ticks",
+}
 HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
     r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
@@ -374,7 +387,14 @@ def main():
         "rules are not judged in this mode)",
     )
     args = ap.parse_args()
-    chosen = [s for s in SCENARIOS if not args.names or s.name in args.names]
+    chosen = [
+        s
+        for s in SCENARIOS
+        if s.name in args.names or (not args.names and s.name not in KNOWN_FAILING)
+    ]
+    for name, why in KNOWN_FAILING.items():
+        if not args.names:
+            print(f"skip {name:<16} (known to fail: {why}; run it by name)")
     if not chosen:
         sys.exit(
             f"no scenario named {args.names}; known: {[s.name for s in SCENARIOS]}"
@@ -538,6 +558,7 @@ def main():
                         "PROCYON_TRACE": str(out / f"{name}.{role}.trace.csv"),
                         "PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl"),
                         "PROCYON_SYNC_DUMP": str(out / f"{name}.{role}.sync.csv"),
+                        "PROCYON_RNG_TRACE": str(out / f"{name}.{role}.rng.txt"),
                     }
                     if os.environ.get("BATTLE_CHECK_TRACE")
                     else {},
