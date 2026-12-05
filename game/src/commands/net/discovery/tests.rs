@@ -82,6 +82,8 @@ fn a_host_with_no_lobby_open_and_a_short_query_get_no_answer() {
     socket.send_to(&encode(&Datagram::Query { game: GAME.into(), pad: String::new() }), localhost(advert.port())).unwrap();
     assert!(socket.recv_from(&mut [0u8; 4096]).is_err(), "a short query was answered");
     socket.send_to(&query(), localhost(advert.port())).unwrap();
+    // The answer may take longer than the silence above when the whole test suite runs at once (it failed the gate at 500 ms).
+    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let (n, _) = socket.recv_from(&mut [0u8; 4096]).expect("a full query is answered");
     assert!(n <= query().len());
 }

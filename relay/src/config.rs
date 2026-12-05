@@ -40,6 +40,19 @@ pub struct Config {
     pub lobby_unused: Duration,
     /// Characters in a game code (#833: 4 to 6).
     pub code_len: usize,
+    /// Folder the players' reports of failed matches are stored in (#833 phase C); None refuses reports (`reports_off`).
+    pub report_dir: Option<PathBuf>,
+    /// Largest report, in bytes (#833: 2 MB). A run's log is well under that; a desync's CSVs are a few hundred KB.
+    pub report_max: u64,
+    /// Reports one IP address may send an hour. A match that ends badly gives one report per machine; a LAN party behind one
+    /// address sends up to 8 at once.
+    pub reports_per_hour: usize,
+    /// Bytes all stored reports may take; a report past it is refused (`full`), so a flood cannot fill the disk.
+    pub report_space: u64,
+    /// Days a report is kept before the relay deletes it (#833: 30, like the log).
+    pub report_days: u64,
+    /// A report must arrive whole within this.
+    pub report_time: Duration,
 }
 
 impl Default for Config {
@@ -61,6 +74,12 @@ impl Default for Config {
             control_idle: Duration::from_secs(60),
             lobby_unused: Duration::from_secs(2 * 60 * 60),
             code_len: 5,
+            report_dir: None,
+            report_max: 2 * 1024 * 1024,
+            reports_per_hour: 10,
+            report_space: 1024 * 1024 * 1024,
+            report_days: 30,
+            report_time: Duration::from_secs(120),
         }
     }
 }
@@ -96,6 +115,12 @@ impl Config {
                 "control_idle_secs" => c.control_idle = secs()?,
                 "lobby_unused_secs" => c.lobby_unused = secs()?,
                 "code_len" => c.code_len = num()? as usize,
+                "report_dir" => c.report_dir = (!value.is_empty()).then(|| PathBuf::from(value)),
+                "report_max" => c.report_max = num()?,
+                "reports_per_hour" => c.reports_per_hour = num()? as usize,
+                "report_space" => c.report_space = num()?,
+                "report_days" => c.report_days = num()?,
+                "report_secs" => c.report_time = secs()?,
                 _ => return Err(at(format!("unknown key `{key}`"))),
             }
         }
@@ -125,10 +150,14 @@ impl Config {
             ("splice_idle_secs", self.splice_idle),
             ("control_idle_secs", self.control_idle),
             ("lobby_unused_secs", self.lobby_unused),
+            ("report_secs", self.report_time),
         ] {
             if d.is_zero() {
                 return Err(format!("{name} must be above 0"));
             }
+        }
+        if self.report_days == 0 {
+            return Err("report_days must be above 0".into());
         }
         Ok(())
     }

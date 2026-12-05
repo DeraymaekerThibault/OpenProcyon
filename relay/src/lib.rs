@@ -7,6 +7,7 @@
 pub mod config;
 pub mod json;
 mod log;
+mod report;
 
 pub use config::Config;
 
@@ -50,6 +51,8 @@ impl Relay {
         shared.log.event("-", format_args!("started listen={addr} version={VERSION}"));
         let s = shared.clone();
         spawn(move || janitor(s));
+        let s = shared.clone();
+        spawn(move || report::janitor(s));
         spawn(move || {
             for conn in listener.incoming() {
                 match conn {
@@ -92,6 +95,8 @@ struct State {
     conns: usize,
     conns_by_ip: HashMap<IpAddr, usize>,
     joins_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+    /// When each IP address sent its reports in the last hour.
+    reports_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
     splices: usize,
     next_id: u64,
 }
@@ -249,7 +254,7 @@ fn admit(shared: &Arc<Shared>, stream: TcpStream) {
         let mine = st.conns_by_ip.get(&ip).copied().unwrap_or(0);
         if st.conns >= shared.cfg.conns_total || mine >= shared.cfg.conns_per_ip {
             drop(st);
-            shared.log.event("-", format_args!("refused ip={ip} reason=too_many_connections"));
+            shared.log.event("-", format_args!("refused ip={ip} reason=too_many_connections", ip = log::mask(ip)));
             refuse(&stream, "busy");
             return;
         }
@@ -277,17 +282,17 @@ fn serve(shared: Arc<Shared>, stream: TcpStream, slot: Slot) {
                 LineError::NotText => "not_text",
                 LineError::Gone(_) => "no_first_line",
             };
-            shared.log.event("-", format_args!("dropped ip={ip} reason={why}"));
+            shared.log.event("-", format_args!("dropped ip={ip} reason={why}", ip = log::mask(ip)));
             return;
         }
     };
     let Some(msg) = json::parse(&line).filter(|m| m.get("relay").is_some()) else {
-        shared.log.event("-", format_args!("dropped ip={ip} reason=not_relay"));
+        shared.log.event("-", format_args!("dropped ip={ip} reason=not_relay", ip = log::mask(ip)));
         return;
     };
     let op = msg.get("op").and_then(Json::as_str).unwrap_or("").to_string();
     if msg.get("relay").and_then(Json::as_uint) != Some(VERSION) {
-        shared.log.event("-", format_args!("refused ip={ip} op={} reason=version", short(&op)));
+        shared.log.event("-", format_args!("refused ip={ip} op={} reason=version", short(&op), ip = log::mask(ip)));
         refuse(&lines.stream, "version");
         return;
     }
@@ -297,8 +302,9 @@ fn serve(shared: Arc<Shared>, stream: TcpStream, slot: Slot) {
         "accept" => accept(&shared, lines, slot, &msg),
         "list" => list(&shared, &lines.stream, ip),
         "status" => status(&shared, &lines.stream, ip),
+        "report" => report::report(&shared, lines, slot, &msg),
         _ => {
-            shared.log.event("-", format_args!("refused ip={ip} op={} reason=bad_request", short(&op)));
+            shared.log.event("-", format_args!("refused ip={ip} op={} reason=bad_request", short(&op), ip = log::mask(ip)));
             refuse(&lines.stream, "bad_request");
         }
     }
@@ -325,7 +331,7 @@ fn info_of(line: &str, msg: &Json) -> Option<String> {
 fn host(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, line: &str, msg: &Json) {
     let (cfg, ip) = (&shared.cfg, slot.ip);
     let Some(info) = info_of(line, msg) else {
-        shared.log.event("-", format_args!("refused ip={ip} op=host reason=bad_request"));
+        shared.log.event("-", format_args!("refused ip={ip} op=host reason=bad_request", ip = log::mask(ip)));
         refuse(&lines.stream, "bad_request");
         return;
     };
@@ -357,12 +363,12 @@ fn host(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, line: &str, msg: &Js
         Ok(v) => v,
         Err(why) => {
             drop(first);
-            shared.log.event("-", format_args!("refused ip={ip} op=host reason={why}"));
+            shared.log.event("-", format_args!("refused ip={ip} op=host reason={why}", ip = log::mask(ip)));
             refuse(&lines.stream, why);
             return;
         }
     };
-    shared.log.event(&code, format_args!("listed ip={ip}{}", if private { " private" } else { "" }));
+    shared.log.event(&code, format_args!("listed ip={ip}{}", if private { " private" } else { "" }, ip = log::mask(ip)));
     // `"private":true` is echoed only when asked: a host that asked for it learns that this relay keeps its game out of `list`.
     let private = if private { r#","private":true"# } else { "" };
     let answer = format!(r#"{{"relay":{VERSION},"code":{},"key":{}{private}}}"#, quote(&code), quote(&key));
@@ -428,7 +434,7 @@ fn close_game(shared: &Arc<Shared>, code: &str, id: u64, reason: &str, tell_host
     };
     let Some(game) = game else { return };
     for (n, w) in game.waiting {
-        shared.log.event(code, format_args!("join_refused n={n} ip={} reason=host_left", w.ip));
+        shared.log.event(code, format_args!("join_refused n={n} ip={} reason=host_left", log::mask(w.ip)));
         refuse(&w.lines.stream, "host_left");
     }
     let c = game.control.lock().unwrap_or_else(|e| e.into_inner());
@@ -469,7 +475,7 @@ fn join(shared: &Arc<Shared>, lines: Lines, slot: Slot, msg: &Json) {
     match held {
         Ok((code, n, control)) => notify_host(shared, &code, n, ip, &control),
         Err(why) => {
-            shared.log.event("-", format_args!("refused ip={ip} op=join reason={why}"));
+            shared.log.event("-", format_args!("refused ip={ip} op=join reason={why}", ip = log::mask(ip)));
             if let Some(lines) = lines {
                 refuse(&lines.stream, why);
             }
@@ -479,7 +485,7 @@ fn join(shared: &Arc<Shared>, lines: Lines, slot: Slot, msg: &Json) {
 }
 
 fn notify_host(shared: &Arc<Shared>, code: &str, n: u64, ip: IpAddr, control: &Mutex<TcpStream>) {
-    shared.log.event(code, format_args!("join n={n} ip={ip}"));
+    shared.log.event(code, format_args!("join n={n} ip={ip}", ip = log::mask(ip)));
     // A host that cannot be told is gone; its control thread notices and closes the game, which turns this joiner away.
     let _ = write_control(control, &format!(r#"{{"relay":{VERSION},"waiting":{n}}}"#));
 }
@@ -507,7 +513,7 @@ fn accept(shared: &Arc<Shared>, lines: Lines, slot: Slot, msg: &Json) {
     let code = code.unwrap_or_else(|| "-".into());
     match taken {
         Err(why) => {
-            shared.log.event(&code, format_args!("refused ip={ip} op=accept reason={why}"));
+            shared.log.event(&code, format_args!("refused ip={ip} op=accept reason={why}", ip = log::mask(ip)));
             refuse(&lines.stream, why);
         }
         Ok(joiner) => {
@@ -531,7 +537,7 @@ fn list(shared: &Arc<Shared>, stream: &TcpStream, ip: IpAddr) {
         let games: Vec<String> = rows.iter().map(|(code, g)| format!(r#"{{"code":{},"info":{}}}"#, quote(code), g.info)).collect();
         (games.join(","), rows.len())
     };
-    shared.log.event("-", format_args!("list ip={ip} games={n}"));
+    shared.log.event("-", format_args!("list ip={ip} games={n}", ip = log::mask(ip)));
     let _ = send(stream, &format!(r#"{{"relay":{VERSION},"games":[{games}]}}"#));
     let _ = stream.shutdown(Shutdown::Both);
 }
@@ -548,7 +554,7 @@ fn status(shared: &Arc<Shared>, stream: &TcpStream, ip: IpAddr) {
             shared.started.elapsed().as_secs()
         )
     };
-    shared.log.event("-", format_args!("status ip={ip}"));
+    shared.log.event("-", format_args!("status ip={ip}", ip = log::mask(ip)));
     let _ = send(stream, &line);
     let _ = stream.shutdown(Shutdown::Both);
 }
@@ -575,9 +581,10 @@ fn janitor(shared: Arc<Shared>) {
                 }
             }
             st.joins_by_ip.retain(|_, tries| tries.back().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60)));
+            st.reports_by_ip.retain(|_, sent| sent.back().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60 * 60)));
         }
         for (code, n, w) in expired {
-            shared.log.event(&code, format_args!("join_refused n={n} ip={} reason=no_answer", w.ip));
+            shared.log.event(&code, format_args!("join_refused n={n} ip={} reason=no_answer", log::mask(w.ip)));
             refuse(&w.lines.stream, "no_answer");
         }
         for (code, id) in unused {
@@ -590,7 +597,7 @@ fn janitor(shared: Arc<Shared>) {
 fn splice(shared: &Arc<Shared>, code: &str, n: u64, host: Lines, joiner: Waiting) {
     let started = Instant::now();
     let (h, j) = (host.stream, joiner.lines.stream);
-    shared.log.event(code, format_args!("splice_opened n={n} host={} joiner={}", h.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default(), joiner.ip));
+    shared.log.event(code, format_args!("splice_opened n={n} host={} joiner={}", h.peer_addr().map(|a| log::mask(a.ip()).to_string()).unwrap_or_default(), log::mask(joiner.ip)));
     let _ = j.set_nodelay(true);
     if send(&h, &ok_line()).is_err() || send(&j, &ok_line()).is_err() {
         let _ = h.shutdown(Shutdown::Both);

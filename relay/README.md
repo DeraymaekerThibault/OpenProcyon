@@ -33,6 +33,7 @@ with another `relay` version gets `{"relay":1,"error":"version"}`: the game says
 | `{"relay":1,"op":"accept","code":"K7QXM","n":3,"key":"..."}` | From the host, a new connection for joiner `n`: `{"relay":1,"ok":true}`, then the joiner's bytes. |
 | `{"relay":1,"op":"list"}` | `{"relay":1,"games":[{"code":"K7QXM","info":{...}},...]}`, then the relay closes. |
 | `{"relay":1,"op":"status"}` | `{"relay":1,"games":1,"waiting":0,"splices":2,"connections":5,"uptime":3600}`, then the relay closes. |
+| `{"relay":1,"op":"report","code":"K7QXM","player":1,"bytes":52311}` | A report of a failed match (below): `{"relay":1,"ready":true}`, then the client sends exactly `bytes` bytes, and the relay answers `{"relay":1,"ok":true,"report":"<id>"}` and closes. |
 
 **Private games** were added after the first relay release without a version bump: an older relay ignores the `private` key
 and lists the game. The answer's `"private":true` tells the host that this relay honoured it; the game says so when it is
@@ -40,6 +41,27 @@ missing. A host that does not ask gets the same answer as before.
 
 A client may send its first game bytes right after its `join` or `accept` line, without waiting. The relay keeps whatever
 arrives before the splice and passes it on after the `ok` line.
+
+**Reports** were added after the first relay release without a version bump: an older relay answers `bad_request`.
+
+### Reports
+
+A player who chooses to send a report of a failed match (#833 phase C; what the game puts in one is in `docs/relay-data.md`)
+opens a connection with the `report` op. `code` (the match's game code) and `player` (the player's row, 0 to 15) are optional:
+a report of a crash outside a match has neither. `bytes` is the report's size, 1 to `report_max` (2 MiB).
+
+The relay checks the first line before any byte of the report is sent, answers `ready`, then reads exactly `bytes` bytes within
+`report_secs` (120 s). It stores them as they came in `report_dir`, as `<UTC time>-<code or none>-p<player or x>-<8 hex
+digits>.report` (the id in the answer is the name without `.report`). The name is built from those checked values only, never
+from other text the client sent. The relay never opens a report. It deletes reports older than `report_days` (30) once an hour,
+and only its own `.report` files (and `.part` files left by a crash) in that folder.
+
+```
+client -> relay   {"relay":1,"op":"report","code":"K7QXM","player":1,"bytes":52311}
+relay  -> client  {"relay":1,"ready":true}
+client -> relay   the 52311 bytes
+relay  -> client  {"relay":1,"ok":true,"report":"20261205T201402Z-K7QXM-p1-3f9a01c2"}
+```
 
 ### A join, step by step
 
@@ -100,6 +122,12 @@ may send up to `burst` (128 KiB) at once. Over the cap, the relay slows the spli
 | `wrong_key` | An `accept` without the key the host got with its code. |
 | `not_waiting` | An `accept` for a joiner that is not waiting (never joined, timed out, or already accepted). |
 | `unused` | To the host: its game was dropped as unused. |
+| `reports_off` | A `report` to a relay without `report_dir`. |
+| `too_large` | A `report` over `report_max`. |
+| `too_many_reports` | More than `reports_per_hour` reports from this IP address in the last hour (refusals before this check do not count). |
+| `full` | Stored reports would take more than `report_space`. |
+| `too_slow` / `cut_off` | The report's bytes did not all arrive within `report_secs`, or the connection closed first. Nothing is stored. |
+| `store_failed` | The relay could not write the report (disk full, permissions). |
 
 ### Game codes
 
@@ -113,12 +141,16 @@ knows the code cannot take over the host's place.
 `relay.log` in `log_dir` (stderr when unset) has one line per event:
 `<UTC time> <game code or -> <event> key=value ...`. It records games listed (`private` marks a private one) and closed (with the reason and how long the game
 was listed), joins, refusals (with the reason), splices opened and closed (with the reason, bytes each way, and duration), and
-`list`/`status` calls. It holds IP addresses and never what the machines send each other. A test checks this.
+`list`/`status` calls, and reports (`report_stored` with the player, size and id, `report_refused` with the reason, and
+`reports_deleted` with how many old ones went). It never holds what the machines send each other, and addresses only shortened:
+an IPv4 address with its last number 0, an IPv6 address to its first 48 bits. That is enough to see one network's trouble, but no
+line points to one machine. The limits use the full addresses, in memory only. Tests check both. A `report_stored` line has no
+address at all, so nothing links a report to where it came from.
 
 ```
-2026-12-05T20:14:02Z K7QXM listed ip=203.0.113.7
-2026-12-05T20:14:31Z K7QXM join n=1 ip=198.51.100.4
-2026-12-05T20:14:31Z K7QXM splice_opened n=1 host=203.0.113.7 joiner=198.51.100.4
+2026-12-05T20:14:02Z K7QXM listed ip=203.0.113.0
+2026-12-05T20:14:31Z K7QXM join n=1 ip=198.51.100.0
+2026-12-05T20:14:31Z K7QXM splice_opened n=1 host=203.0.113.0 joiner=198.51.100.0
 2026-12-05T20:16:10Z K7QXM closed reason=host_closed secs=128
 2026-12-05T20:41:55Z K7QXM splice_closed n=1 reason=joiner_closed up=210345 down=1630877 secs=1644
 ```
