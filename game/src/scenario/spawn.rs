@@ -359,6 +359,8 @@ fn spawn_skirmish(
         // A scripted map's ships answer to their map player's name (`MissionShip::owner`), so the fleet is keyed the same way, or the
         // fleet bookkeeping drops the human's command ship (no control, no HUD).
         let owner: crate::names::Owner = if script_names.is_some() { p["name"].as_str().unwrap_or_default().to_string() } else { format!("player{}", g.player) }.into();
+        let computer = crate::menu::strings()["IDGS_TPFRONTENDTEXT01_COMPUTER"].as_str().unwrap_or("Computer");
+        let shown = crate::stats::summary_name(g.row.as_ref().map(|(n, _)| n), g.player, p["name"].as_str(), computer);
         if let Some((name, flag)) = &g.row {
             let colour = p["color"]
                 .as_array()
@@ -385,8 +387,8 @@ fn spawn_skirmish(
             let e = spawn_ship(commands, assets, lib, fxl, name, g.side, pos, heading, label.clone().or_else(|| namer.pick(lib, name)));
             let id = g.ids.get(i).copied().flatten();
             commands.entity(e).insert((ship::FleetMember(owner.clone(), i), MapObject { id, start: g.side }));
-            if let Some(n) = p["name"].as_str().filter(|n| !n.is_empty()) {
-                commands.entity(e).insert(crate::stats::MapPlayerName(n.to_string()));
+            if let Some(n) = &shown {
+                commands.entity(e).insert(crate::stats::SummaryName(n.clone()));
             }
             if let Some(c) = p["color"].as_array().filter(|c| c.len() >= 3) {
                 let k = |i: usize| c[i].as_f64().unwrap_or(0.0) as f32;

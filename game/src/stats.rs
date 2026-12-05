@@ -17,8 +17,7 @@ pub struct Line {
     pub taken: f32,
     /// Race of the player's first ship (picks the flag on the summary).
     pub race: String,
-    /// The name the summary shows: the map player's `name` (`map.json` `players`) of the fleet's first ship, when it has one
-    /// ([`MapPlayerName`]); empty: the row's key (the owner) is shown.
+    /// The name the summary shows ([`SummaryName`] of the fleet's first ship); empty: the row's key (the owner) is shown.
     pub name: String,
 }
 impl Line {
@@ -66,9 +65,22 @@ fn reset(mut commands: Commands) {
     commands.insert_resource(GameStats::default());
 }
 
-/// The map player's name (`map.json` `players[i].name`) of the skirmish fleet a ship starts in, for the summary's rows.
+/// The name the summary shows for the skirmish fleet a ship starts in ([`summary_name`]).
 #[derive(Component, Clone, Debug, PartialEq)]
-pub struct MapPlayerName(pub String);
+pub struct SummaryName(pub String);
+
+/// The summary's name of a skirmish fleet: its lobby name (`lobby`: the human's typed name, or `None` for a computer, which shows as
+/// `computer` and the map player index, "Computer 1"), else the map player's `name` (`map.json` `players[i].name`), else none.
+/// Source: the two retail summaries measured (docs/re/scoring-saves.md section 3) show lobby names, "Computer 0" and "player 0".
+/// PROVISIONAL: the number after "Computer" (the map player index here), and the map name as the fallback for a fleet with no
+/// lobby slot (a quick `--map` battle, a map script's fleets); format 1 defines `players[i].name` as that fallback.
+pub fn summary_name(lobby: Option<&Option<String>>, map_player: usize, map_name: Option<&str>, computer: &str) -> Option<String> {
+    match lobby {
+        Some(Some(typed)) if !typed.trim().is_empty() => Some(typed.clone()),
+        Some(None) => Some(format!("{computer} {map_player}")),
+        _ => map_name.filter(|n| !n.is_empty()).map(String::from),
+    }
+}
 
 /// The key of a ship's row: its owner, as the rules (`MissionShip::owner`) or else its fleet (`FleetMember`) name it, so a ship keeps
 /// its row when the console later gives it a `MissionShip` owned by the same fleet (#792); a ship of neither counts for "Your fleet"
@@ -82,7 +94,7 @@ pub(crate) fn collect(
     lib: Res<crate::combat::Library>,
     mut hits: MessageReader<Hit>,
     ships: Query<
-        (Entity, &Ship, &Health, Option<&crate::campaign::MissionShip>, Option<&crate::ship::FleetMember>, Option<&MapPlayerName>, Has<crate::blackhole::Swallowed>),
+        (Entity, &Ship, &Health, Option<&crate::campaign::MissionShip>, Option<&crate::ship::FleetMember>, Option<&SummaryName>, Has<crate::blackhole::Swallowed>),
         Without<crate::lifeboats::Lifeboat>,
     >,
     table: crate::alliance::Viewer,
@@ -163,6 +175,16 @@ mod tests {
         assert_eq!(s.best(), vec![[true; 4], [false; 4]]);
         assert_eq!(s.players["A"].cells(), ["2", "2/3", "2340", "1253"].map(String::from));
     }
+    #[test]
+    fn a_fleet_shows_its_lobby_name_and_the_map_name_only_without_one() {
+        let typed = Some("Jim".to_string());
+        assert_eq!(summary_name(Some(&typed), 0, Some("Player 1"), "Computer").as_deref(), Some("Jim"));
+        assert_eq!(summary_name(Some(&None), 1, Some("Player 2"), "Computer").as_deref(), Some("Computer 1"));
+        assert_eq!(summary_name(Some(&Some("  ".into())), 0, Some("Player 1"), "Computer").as_deref(), Some("Player 1"), "an empty typed name");
+        assert_eq!(summary_name(None, 3, Some("Pirates"), "Computer").as_deref(), Some("Pirates"), "no lobby slot");
+        assert_eq!(summary_name(None, 3, Some(""), "Computer"), None);
+    }
+
     /// #792 round 5: a two-player skirmish without a script showed four rows (`player0`, `Enemy fleet`, `Your fleet`, `player1`) with
     /// the ships left swapped (0/2 and 2/0), because the console gave every ship a `MissionShip` mid-battle and the statistics took
     /// the new owner for a capture. Rows are keyed by fleet owner from the start and named after the map's players.
@@ -179,7 +201,7 @@ mod tests {
         for (side, owner, name) in [(crate::Side::Player, "player0", "Player 1"), (crate::Side::Enemy, "player1", "Player 2")] {
             for i in 0..2 {
                 let member = crate::ship::FleetMember(owner.into(), i);
-                ships.push((app.world_mut().spawn((Ship::new(0, side), Health::new(&class), member, MapPlayerName(name.into()))).id(), owner));
+                ships.push((app.world_mut().spawn((Ship::new(0, side), Health::new(&class), member, SummaryName(name.into()))).id(), owner));
             }
         }
         app.update();
