@@ -83,9 +83,12 @@ sudo useradd --system --no-create-home --shell /usr/sbin/nologin relay
 sudo install -d -o root -g root -m 755 /etc/openprocyon-relay
 sudo install -m 644 relay/relay.conf.example /etc/openprocyon-relay/relay.conf
 sudo install -d -o relay -g relay -m 750 /var/log/openprocyon-relay
+sudo install -d -o relay -g relay -m 750 /var/lib/openprocyon-relay/reports
 ```
 
-In `/etc/openprocyon-relay/relay.conf`, set at least `log_dir = /var/log/openprocyon-relay`. The other keys keep their
+In `/etc/openprocyon-relay/relay.conf`, set at least `log_dir = /var/log/openprocyon-relay`, and
+`report_dir = /var/lib/openprocyon-relay/reports` to take players' reports of failed matches (left empty, the relay refuses
+them and the game says so). The other keys keep their
 defaults unless real matches show they need to change.
 
 ## 5. systemd unit and the relay's port
@@ -104,7 +107,7 @@ Group=relay
 ExecStart=/usr/local/bin/openprocyon-relay --config /etc/openprocyon-relay/relay.conf
 Restart=on-failure
 RestartSec=2
-# The relay needs only its port and its log folder.
+# The relay needs only its port, its log folder and its reports folder.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -114,7 +117,7 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6
-ReadWritePaths=/var/log/openprocyon-relay
+ReadWritePaths=/var/log/openprocyon-relay /var/lib/openprocyon-relay/reports
 LimitNOFILE=4096
 # One thread per connection, two per splice: room for conns_total.
 TasksMax=4096
@@ -156,8 +159,9 @@ The relay opens `relay.log` again for each line, so logrotate can move the file 
 unsafe) working as root in a folder an unprivileged user can write to. `sudo logrotate -d /etc/logrotate.d/openprocyon-relay`
 does a dry run and must report no error.
 
-The log holds players' IP addresses. It is kept 30 days (PROVISIONAL, #833 phase C) and then deleted. Phase C adds a document
-on what is kept, and a timer that deletes reports.
+The log holds players' IP addresses. It is kept 30 days (PROVISIONAL, #833 phase C) and then deleted. The relay itself
+deletes reports older than `report_days` (30) once an hour, so reports need no timer. What is kept, and why, is in
+`docs/relay-data.md`; keep `rotate`/`maxage` and `report_days` in line with it.
 
 ## 7. Check it
 

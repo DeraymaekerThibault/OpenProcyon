@@ -7,6 +7,7 @@
 pub mod config;
 pub mod json;
 mod log;
+mod report;
 
 pub use config::Config;
 
@@ -50,6 +51,8 @@ impl Relay {
         shared.log.event("-", format_args!("started listen={addr} version={VERSION}"));
         let s = shared.clone();
         spawn(move || janitor(s));
+        let s = shared.clone();
+        spawn(move || report::janitor(s));
         spawn(move || {
             for conn in listener.incoming() {
                 match conn {
@@ -92,6 +95,8 @@ struct State {
     conns: usize,
     conns_by_ip: HashMap<IpAddr, usize>,
     joins_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+    /// When each IP address sent its reports in the last hour.
+    reports_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
     splices: usize,
     next_id: u64,
 }
@@ -297,6 +302,7 @@ fn serve(shared: Arc<Shared>, stream: TcpStream, slot: Slot) {
         "accept" => accept(&shared, lines, slot, &msg),
         "list" => list(&shared, &lines.stream, ip),
         "status" => status(&shared, &lines.stream, ip),
+        "report" => report::report(&shared, lines, slot, &msg),
         _ => {
             shared.log.event("-", format_args!("refused ip={ip} op={} reason=bad_request", short(&op)));
             refuse(&lines.stream, "bad_request");
@@ -575,6 +581,7 @@ fn janitor(shared: Arc<Shared>) {
                 }
             }
             st.joins_by_ip.retain(|_, tries| tries.back().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60)));
+            st.reports_by_ip.retain(|_, sent| sent.back().is_some_and(|t| now.duration_since(*t) < Duration::from_secs(60 * 60)));
         }
         for (code, n, w) in expired {
             shared.log.event(&code, format_args!("join_refused n={n} ip={} reason=no_answer", w.ip));

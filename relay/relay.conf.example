@@ -33,3 +33,16 @@ control_idle_secs = 60
 lobby_unused_secs = 7200
 # Characters in a game code (4 to 6).
 code_len = 5
+
+# Reports of failed matches that players choose to send (relay/README.md, docs/relay-data.md). Empty: reports are refused.
+report_dir =
+# Largest report, in bytes.
+report_max = 2097152
+# Reports per IP address per hour.
+reports_per_hour = 10
+# Bytes all stored reports may take; past it new reports are refused.
+report_space = 1073741824
+# Days a report is kept before the relay deletes it.
+report_days = 30
+# Seconds a report has to arrive whole.
+report_secs = 120
