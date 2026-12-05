@@ -363,7 +363,7 @@ fn relaunch(setup: Res<Setup>, mut exit: MessageWriter<AppExit>, mut done: Local
         return;
     }
     *done = true;
-    let args = game_args(std::env::args().skip(1));
+    let args = game_args(crate::cli::args().iter().skip(1).cloned());
     match std::env::current_exe().and_then(|binary| Command::new(binary).args(args).spawn()) {
         Ok(_) => info!("assets imported into {}; starting the game", setup.out.display()),
         Err(err) => error!("assets imported into {}, but the game did not start again ({err}): start it again by hand", setup.out.display()),
@@ -389,7 +389,7 @@ fn game_args(mut args: impl Iterator<Item = String>) -> Vec<String> {
 /// `--setup-shot path` (`--shot-frame N`, default 60) saves one screenshot of the setup screen and quits; for smoke runs. Not
 /// `--shot`: that one is passed on to the game started after the import.
 fn shot(mut commands: Commands, mut frame: Local<u32>, mut exit: MessageWriter<AppExit>) {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = crate::cli::args().to_vec();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let Some(path) = arg("--setup-shot") else { return };
     let at = arg("--shot-frame").and_then(|v| v.parse().ok()).unwrap_or(60u32);
@@ -407,7 +407,7 @@ fn shot(mut commands: Commands, mut frame: Local<u32>, mut exit: MessageWriter<A
 /// `--game DIR` fills the folder field (else the install the old import came from, else a detected one); `--import` also starts
 /// importing it; `--crashed LOG` opens the crash screen for the game's report.
 pub fn run(out: PathBuf, fonts: PathBuf, view: fn(&mut App), status: Imported, staged: bool) {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = crate::cli::args().to_vec();
     let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let previous = match &status {
         Imported::Outdated { game: Some(game), .. } if is_install(game) => Some(game.display().to_string()),

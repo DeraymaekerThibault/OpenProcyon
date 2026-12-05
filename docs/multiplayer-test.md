@@ -145,6 +145,12 @@ as M2's game list opens or its window comes back to the front. If the relay cann
 unavailable* and still shows LAN games; hosting an internet game then falls back to the local network and the lobby says so.
 `python3 -m tools.battle_check net_menu_relay` plays all of this from the menus on one computer.
 
+**Invite links (#833 phase B):** `openprocyon://join/K7QXM` opens the game on the game list, joining that game (the relay comes
+from `settings.json`; a link takes no other argument). On Windows a plain start of the game registers the link scheme for the
+current user (`HKEY_CURRENT_USER\Software\Classes\openprocyon`, no administrator rights; the log says so) unless another
+existing install of the game holds it; a release build takes it over from a development build. Try it from a Run box
+(Win+R) or a browser's address bar: `openprocyon://join/K7QXM`. Elsewhere links are not registered yet: paste the code.
+
 **Failures, and what they say:**
 
 | On screen / in the log | Meaning | What to do |

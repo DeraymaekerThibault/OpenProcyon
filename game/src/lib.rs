@@ -33,6 +33,7 @@ mod gametime;
 pub mod geom;
 pub mod hud_layout;
 pub mod interpolate;
+pub mod invite;
 pub mod lamps;
 pub mod lifeboats;
 pub mod line_of_fire;
@@ -138,6 +139,10 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     // `--version` and `--dump-schemas <dir>` need neither a window nor assets.
     if let Some(code) = cli::quick(args) {
         exit::quit(code);
+    }
+    // A player's start (no flags, or an invite link's): links to internet games open this program (Windows; `invite.rs`).
+    if args.len() == 1 || args.get(1).is_some_and(|a| a == "--invite") {
+        invite::register_in_background();
     }
     let script = args.iter().position(|a| a == "--script").map(|i| {
         args.get(i + 1).ok_or_else(|| "--script requires a name".to_owned()).and_then(|name| smoke::Script::parse(name)).unwrap_or_else(|err| {
@@ -267,6 +272,8 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("missions") => menu::Screen::Missions,
             Some("games") => menu::Screen::GameList,
             Some("create-network") => menu::Screen::CreateNetwork,
+            // An invite link (`cli::from_link`): the game list, joining the game.
+            _ if arg("--invite").is_some() => menu::Screen::GameList,
             // A network lobby's host (`commands::net::lobby`): Create Network Game picks the map, unless --map did.
             _ if arg("--host").is_some() => {
                 if arg("--map").is_some() {
