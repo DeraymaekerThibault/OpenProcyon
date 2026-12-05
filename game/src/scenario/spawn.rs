@@ -604,7 +604,12 @@ pub fn scenery_transform(object: &serde_json::Value, rotation: Quat, scenery: &s
 
 /// Scene origins by world object type (`data/scenery.json`, `tools/export_scenery.py`); empty when the import has none.
 pub fn load_scenery() -> serde_json::Value {
-    data::try_json(&crate::assets_dir().join("data/scenery.json")).unwrap_or_default()
+    load_scenery_in(crate::assets_dir())
+}
+
+/// `load_scenery` of the asset root `root`.
+pub fn load_scenery_in(root: &std::path::Path) -> serde_json::Value {
+    data::try_json(&root.join("data/scenery.json")).unwrap_or_default()
 }
 
 /// TWT stores native matrix columns without reordering; B = C M Cᵀ, C(x,y,z) = (x,z,-y).

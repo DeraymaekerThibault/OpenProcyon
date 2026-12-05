@@ -83,6 +83,7 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         }
         Err(e) => c.error("", "", e),
     }
+    modding::forget_overlay(&scratch.join("overlay"));
     let _ = std::fs::remove_dir_all(&scratch);
     if !c.have_base {
         let files = if c.unchecked > 0 { format!(", and {} file(s) that extend a retail file", c.unchecked) } else { String::new() };
@@ -180,33 +181,39 @@ impl Checker<'_> {
                 self.warn(file, "missions", format!("'{id}' has no maps/{id}/mission.json in this mod"));
             }
         }
-        // `requires`, and what those require, laid under this mod when installed (dependencies first).
+        // `requires`, and what those require, laid under this mod when installed: every mod after all the mods it requires (a
+        // post-order walk), whatever order the ids are listed in.
         let own_id = meta.get("id").and_then(Value::as_str).map(String::from).or_else(|| self.dir.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-        let mut deps: Vec<PathBuf> = vec![];
-        let mut seen: HashSet<String> = HashSet::from([own_id]);
-        let mut wanted: Vec<String> = list("requires").unwrap_or_default();
-        wanted.reverse();
-        let mut order: Vec<&Installed> = vec![];
-        while let Some(id) = wanted.pop() {
-            if !seen.insert(id.clone()) {
-                continue;
+        fn visit<'m>(id: &str, installed: &'m [Installed], seen: &mut HashSet<String>, order: &mut Vec<&'m Installed>, missing: &mut Vec<String>) {
+            if !seen.insert(id.to_string()) {
+                return;
             }
             match installed.iter().find(|m| m.id == id) {
                 Some(m) => {
+                    for need in &m.requires {
+                        visit(need, installed, seen, order, missing);
+                    }
                     order.push(m);
-                    wanted.extend(m.requires.iter().rev().cloned());
                 }
-                None => self.warn(file, "requires", format!("requires mod {id:?}, which is not installed; its files are not part of this check")),
+                None => missing.push(id.to_string()),
             }
         }
-        // Whatever was reached last is the deepest dependency: lay those first.
-        deps.extend(order.iter().rev().map(|m| m.dir.clone()).filter(|d| std::fs::canonicalize(d).ok() != std::fs::canonicalize(self.dir).ok()));
+        let (mut seen, mut order, mut missing) = (HashSet::from([own_id]), vec![], vec![]);
+        for id in list("requires").unwrap_or_default() {
+            visit(&id, installed, &mut seen, &mut order, &mut missing);
+        }
+        for id in missing {
+            self.warn(file, "requires", format!("requires mod {id:?}, which is not installed; its files are not part of this check"));
+        }
+        let own = std::fs::canonicalize(self.dir).ok();
+        let deps: Vec<PathBuf> = order.iter().map(|m| m.dir.clone()).filter(|d| std::fs::canonicalize(d).ok() != own).collect();
         deps
     }
 
     fn run(&mut self) {
         let mut files = vec![];
-        modding::walk(self.dir, Path::new(""), &mut files);
+        // Links are not mod files: the overlay reports them as skipped.
+        modding::walk_mod(self.dir, Path::new(""), &mut files, &mut vec![]);
         files.sort();
         let rel = |p: &PathBuf| p.to_string_lossy().replace('\\', "/");
         let schemas = crate::authoring::schemas();
@@ -214,6 +221,14 @@ impl Checker<'_> {
             let name = rel(f);
             let Some(schema) = schema_of(&name).and_then(|s| schemas.iter().find(|(n, _)| *n == s)).map(|(_, s)| s) else { continue };
             let Some(mut doc) = crate::data::try_json(&self.dir.join(f)).filter(Value::is_object) else { continue };
+            if doc.get("extends").is_some() {
+                // The overlay takes the `$remove` markers out of the lists it merges by key: not unknown keys there.
+                for ptr in modding::keyed_pointers(&doc, &name) {
+                    for entry in doc.pointer_mut(&ptr).and_then(Value::as_array_mut).into_iter().flatten() {
+                        entry.as_object_mut().map(|o| o.remove("$remove"));
+                    }
+                }
+            }
             if !name.starts_with("ships/")
                 && let Some(o) = doc.as_object_mut()
             {
@@ -1546,5 +1561,37 @@ mod tests {
             let errors: Vec<_> = lines(&found).into_iter().zip(&found).filter(|(_, f)| f.level == Level::Error).map(|(l, _)| l).collect();
             assert!(errors.is_empty(), "{}: {errors:#?}", entry.path().display());
         }
+    }
+
+    /// A mod that lists a dependency before the mod that requires it: every mod is still laid over all the mods it requires.
+    #[test]
+    fn required_mods_are_laid_in_dependency_order_whatever_order_they_are_listed_in() {
+        let (a, b, mod_dir) = (scratch("req-a"), scratch("req-b"), scratch("req-mod"));
+        put_json(&b, "ships/Ship_B/ship.json", json!({"core_hp": 10, "points": 5}));
+        put_json(&a, "ships/Ship_A/ship.json", json!({"extends": "Ship_B", "points": 7}));
+        put_json(&mod_dir, "mod.json", json!({"id": "m", "requires": ["B", "A"]}));
+        put_json(&mod_dir, "ships/Ship_M/ship.json", json!({"extends": "Ship_A"}));
+        let installed = [
+            Installed { id: "A".into(), dir: a.clone(), requires: vec!["B".into()], ..Installed::default() },
+            Installed { id: "B".into(), dir: b.clone(), ..Installed::default() },
+        ];
+        let found = check_mod_with(&mod_dir, None, &installed);
+        assert!(!found.iter().any(|f| f.level == Level::Error || f.message.contains("extend a retail file")), "{:?}", lines(&found));
+        for d in [a, b, mod_dir] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    /// `$remove` in a list an `extends` file merges by key is the overlay's, not an unknown key; anywhere else it is.
+    #[test]
+    fn remove_markers_of_keyed_lists_are_not_unknown_keys() {
+        let mod_dir = scratch("remove-marker");
+        put_json(&mod_dir, "maps/m/map.json", json!({"extends": "m", "objects": [{"id": 3, "$remove": true}]}));
+        put_json(&mod_dir, "maps/n/map.json", json!({"objects": [{"id": 3, "$remove": true}]}));
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let unknown = |file: &str| found.iter().any(|f| f.file == file && f.message.contains("unknown key '$remove'"));
+        assert!(!unknown("maps/m/map.json"), "{:?}", lines(&found));
+        assert!(unknown("maps/n/map.json"), "without extends nothing reads it: {:?}", lines(&found));
+        std::fs::remove_dir_all(mod_dir).unwrap();
     }
 }

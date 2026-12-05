@@ -402,31 +402,41 @@ pub fn panel_sprite(layers: &[Layer]) -> Option<Sprite> {
 /// The model of ship `id` (`ship` is its merged `ship.json`; its `model` key names another ship's model): the layers the art is made from.
 pub fn model_facts(root: &Path, ship: &serde_json::Value, id: &str) -> Option<crate::data::derive::Facts> {
     let model = ship["model"].as_str().unwrap_or(id);
+    if !crate::modding::is_name(model) {
+        return None;
+    }
     std::fs::read(root.join(format!("ships/{model}/model.glb"))).ok().and_then(|b| crate::data::derive::read(&b))
 }
 
 /// Writes one sprite (`hud/sprites/<name>/<skin>.json` and `<skin>/NoCursor.png`, the same art for every skin as in retail).
-fn write_sprite(root: &Path, name: &str, sprite: &Sprite) {
+fn write_sprite(out: &mut crate::modding::Writer, root: &Path, name: &str, sprite: &Sprite) {
     let dir = root.join("hud/sprites").join(name);
     let sidecar = serde_json::json!({"states": {"NoCursor": {"size": sprite.size, "trim": sprite.trim}}});
     for skin in ["Navy", "Pirate", "Procyon"] {
-        let _ = std::fs::create_dir_all(dir.join(skin));
-        let _ = std::fs::write(dir.join(skin).join("NoCursor.png"), sprite.png());
-        let _ = std::fs::write(dir.join(format!("{skin}.json")), sidecar.to_string());
+        let png = out.write(&dir.join(skin).join("NoCursor.png"), &sprite.png());
+        if let Err(e) = png.and_then(|()| out.write(&dir.join(format!("{skin}.json")), sidecar.to_string().as_bytes())) {
+            eprintln!("warning: ship art {name}: {e}");
+            return;
+        }
     }
 }
 
-/// The art name a ship's sprites carry (`Class::icon`): its `icon` without the bar prefix, else its id without `Ship_`.
-fn art_name(ship: &serde_json::Value, id: &str) -> String {
-    ship["icon"].as_str().and_then(|i| i.strip_prefix("ShipBar_ShipIcon_")).unwrap_or_else(|| id.trim_start_matches("Ship_")).to_string()
+/// The art name a ship's sprites carry (`Class::icon`): its `icon` without the bar prefix, else its id without `Ship_`. `None` when
+/// that is not a single name (it names a folder of the overlay).
+fn art_name(ship: &serde_json::Value, id: &str) -> Option<String> {
+    let art = ship["icon"].as_str().and_then(|i| i.strip_prefix("ShipBar_ShipIcon_")).unwrap_or_else(|| id.trim_start_matches("Ship_"));
+    crate::modding::is_name(art).then(|| art.to_string())
 }
 
 /// For every ship of `ids` (a mod's) in `root` whose command-bar icon or weapon-panel outline has no art, makes it from the model. Called once when the
 /// overlay is built, so every loader sees the sprites as ordinary files; a ship that has art of its own is left alone.
-pub fn generate(root: &Path, ids: &[String]) {
+pub(crate) fn generate(out: &mut crate::modding::Writer, root: &Path, ids: &[String]) {
     for id in ids {
         let Some(ship) = crate::data::try_json(&root.join(format!("ships/{id}/ship.json"))) else { continue };
-        let art = art_name(&ship, id);
+        let Some(art) = art_name(&ship, id) else {
+            eprintln!("warning: ship {id}: icon {} is not a name; no art is made for it", ship["icon"]);
+            continue;
+        };
         let (icon, panel) = (format!("ShipBar_ShipIcon_{art}"), format!("WeaponBar_ShipIcon_{art}"));
         let sprites = root.join("hud/sprites");
         if sprites.join(&icon).is_dir() && sprites.join(&panel).is_dir() {
@@ -436,12 +446,12 @@ pub fn generate(root: &Path, ids: &[String]) {
         if !sprites.join(&icon).is_dir()
             && let Some(sprite) = icon_sprite(&facts.layers)
         {
-            write_sprite(root, &icon, &sprite);
+            write_sprite(out, root, &icon, &sprite);
         }
         if !sprites.join(&panel).is_dir()
             && let Some(sprite) = panel_sprite(&facts.layers)
         {
-            write_sprite(root, &panel, &sprite);
+            write_sprite(out, root, &panel, &sprite);
         }
     }
 }
@@ -526,7 +536,7 @@ mod tests {
         }
         std::fs::create_dir_all(root.join("hud/sprites/ShipBar_ShipIcon_Has_Art")).unwrap();
         std::fs::create_dir_all(root.join("hud/sprites/WeaponBar_ShipIcon_Has_Art")).unwrap();
-        generate(&root, &["Mod_Ship".into(), "Has_Art".into()]);
+        generate(&mut crate::modding::Writer::new(&root).unwrap(), &root, &["Mod_Ship".into(), "Has_Art".into()]);
         for bar in ["ShipBar", "WeaponBar"] {
             for skin in ["Navy", "Pirate", "Procyon"] {
                 let dir = root.join(format!("hud/sprites/{bar}_ShipIcon_Mod_Ship"));
@@ -558,5 +568,15 @@ mod tests {
         assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
         assert_eq!(crc32(b"IEND"), 0xae42_6082);
         assert_eq!(&bytes[bytes.len() - 4..], &0xae42_6082u32.to_be_bytes());
+    }
+
+    #[test]
+    fn an_icon_that_is_not_a_single_name_makes_no_art_name() {
+        let icon = |i: &str| art_name(&serde_json::json!({ "icon": i }), "Ship_X");
+        assert_eq!(icon("ShipBar_ShipIcon_Cutter").as_deref(), Some("Cutter"));
+        assert_eq!(art_name(&serde_json::json!({}), "Ship_X").as_deref(), Some("X"), "no icon: the id");
+        for bad in ["ShipBar_ShipIcon_../../x", "ShipBar_ShipIcon_..\\x", "ShipBar_ShipIcon_C:x", "ShipBar_ShipIcon_"] {
+            assert_eq!(icon(bad), None, "{bad}");
+        }
     }
 }

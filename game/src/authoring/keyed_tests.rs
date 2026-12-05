@@ -114,19 +114,8 @@ fn a_removal_of_an_absent_entry_is_a_warning_naming_the_pointer_and_the_file_sti
 fn misuse_skips_the_file_with_a_message_naming_the_pointer() {
     let merge = json!({"/objects": "id"});
     let cases = [
-        (
-            "dup",
-            {
-                let mut b = base();
-                b["objects"][2]["id"] = json!(1);
-                b
-            },
-            json!({"extends": "m", "merge": merge, "objects": [{"id": 1}]}),
-            "the same 'id'",
-        ),
-        ("nokey-base", json!({"objects": [{"id": 1}, {"type": "x"}]}), json!({"extends": "m", "merge": merge, "objects": []}), "entry 1 of the list being extended has no 'id'"),
         ("nokey-diff", base(), json!({"extends": "m", "merge": merge, "objects": [{"type": "x"}]}), "entry 0 has no 'id'"),
-        ("field", base(), json!({"extends": "m", "merge": {"/objects": "ident"}, "objects": [{"ident": 1}]}), "unknown key field"),
+        ("field", base(), json!({"extends": "m", "merge": {"/objects": "ident"}, "objects": [{"ident": 1}]}), "no entry of the list being extended has 'ident'"),
         ("field-type", base(), json!({"extends": "m", "merge": {"/objects": 3}, "objects": []}), "must be a field name"),
         ("not-list", json!({"objects": {"a": 1}}), json!({"extends": "m", "merge": merge, "objects": []}), "no list there"),
         ("diff-not-list", base(), json!({"extends": "m", "merge": merge, "objects": {"id": 1}}), "not a list"),
@@ -189,7 +178,7 @@ fn a_mission_merges_its_rules_by_name_and_ships_by_id_without_saying_so() {
 }
 
 #[test]
-fn an_extending_mission_changes_one_task_by_name_and_repeated_names_are_refused() {
+fn an_extending_mission_changes_one_task_by_name_and_repeated_names_are_left_alone() {
     let tasks = json!([{"Name": "Reach", "text": "Reach the gate", "Active": true}, {"Name": "Clear", "text": "Clear it", "Active": false}]);
     let diff = json!({"extends": "m", "tasks": [{"Name": "Clear", "required": true, "complete_when": [{"Type": "Group Destroyed", "Group Name": "Raiders"}]}, {"Name": "Reach", "$remove": true}, {"Name": "Escape", "text": "Leave"}]});
     let (merged, warnings) = crate::authoring::extend("maps/m/mission.json", json!({"tasks": tasks}), &diff).unwrap();
@@ -200,10 +189,13 @@ fn an_extending_mission_changes_one_task_by_name_and_repeated_names_are_refused(
     assert_eq!(merged["tasks"][1]["Name"], "Escape", "a new name is appended");
     assert!(crate::authoring::keyed_lists("maps/m/mission.json").contains(&("/tasks", "Name")));
     assert!(crate::authoring::keyed_lists("maps/m/script.json").iter().all(|(p, _)| *p != "/tasks"), "a skirmish script keeps its tasks whole");
-    // a parent that repeats a task name cannot be keyed: the error says which entries, and `merge: false` is the way out
-    let twice = json!({"tasks": [{"Name": "A"}, {"Name": "B"}, {"Name": "A"}]});
-    let err = crate::authoring::extend("maps/m/mission.json", twice.clone(), &diff).unwrap_err();
-    assert!(err.contains("merges '/tasks'") && err.contains("same 'Name'"), "{err}");
+    // a parent that repeats a task name keeps both: a diff entry with that name is left out with a warning, `merge: false` replaces the list
+    let twice = json!({"tasks": [{"Name": "A"}, {"Name": "B", "n": 1}, {"Name": "A"}]});
+    let change = json!({"extends": "m", "tasks": [{"Name": "A", "x": 1}, {"Name": "B", "n": 2}]});
+    let (merged, warnings) = crate::authoring::extend("maps/m/mission.json", twice.clone(), &change).unwrap();
+    assert_eq!(merged["tasks"], json!([{"Name": "A"}, {"Name": "B", "n": 2}, {"Name": "A"}]));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("merges '/tasks'") && warnings[0].contains("more than one entry"), "{warnings:?}");
     let whole = json!({"extends": "m", "merge": {"/tasks": false}, "tasks": [{"Name": "Only"}]});
     assert_eq!(crate::authoring::extend("maps/m/mission.json", twice, &whole).unwrap().0["tasks"], json!([{"Name": "Only"}]));
 }
@@ -270,4 +262,29 @@ fn keyed_diff_over_a_retail_map_moves_one_object_and_leaves_the_rest() {
     expected["objects"][objects.len() / 2]["pos"] = moved;
     assert_eq!(merged, expected, "map {id}: only the one object's pos differs");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Base entries no diff entry can name (no key, a shared key) stay where they are; the file still applies (retail mission01 repeats a
+/// rule name, and objects without an id are valid).
+#[test]
+fn base_entries_without_a_usable_key_stay_and_the_file_applies() {
+    let b = json!({"objects": [{"id": 1, "pos": [0, 0, 0]}, {"type": "NoId"}, {"id": 2, "a": 1}, {"id": 2, "b": 1}]});
+    let diff = json!({"extends": "m", "objects": [{"id": 1, "pos": [1, 1, 0]}, {"id": 2, "c": 1}, {"id": 5}]});
+    let (report, merged, dir) = run("unkeyed", b, diff);
+    assert!(report.mods[0].skipped.is_empty(), "{report:?}");
+    let warnings = &report.mods[0].warnings;
+    assert!(warnings.len() == 1 && warnings[0].1.contains("id 2 is on more than one entry"), "{warnings:?}");
+    assert_eq!(merged.unwrap()["objects"], json!([{"id": 1, "pos": [1, 1, 0]}, {"type": "NoId"}, {"id": 2, "a": 1}, {"id": 2, "b": 1}, {"id": 5}]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A keyed merge that fails leaves the caller's document as it was (an editor previews on the document it keeps).
+#[test]
+fn a_failed_keyed_merge_leaves_the_document_alone() {
+    let mut doc = json!({"rules": [{"name": "a"}, {"name": "b"}], "deep": {"x": 1}});
+    let before = doc.clone();
+    for (ptr, entries) in [("/rules", vec![json!({"x": 1})]), ("/rules", vec![json!(3)]), ("/deep/x/list", vec![]), ("/deep/missing/list", vec![])] {
+        assert!(merge_keyed(&mut doc, ptr, "name", &entries).is_err(), "{ptr} {entries:?}");
+        assert_eq!(doc, before, "{ptr} {entries:?}");
+    }
 }

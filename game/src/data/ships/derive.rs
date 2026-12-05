@@ -509,7 +509,7 @@ pub(crate) mod tests {
         assert!(c.engines[0].3.is_some(), "the engine hangs on a section");
         // The menus' ship picture (`Class::icon`) names the art shipart.rs generates for a ship with no `icon`.
         assert!(c.icon.is_none());
-        crate::shipart::generate(&root, &["Model_Only".into()]);
+        crate::shipart::generate(&mut crate::modding::Writer::new(&root).unwrap(), &root, &["Model_Only".into()]);
         for bar in ["ShipBar", "WeaponBar"] {
             assert!(root.join("hud/sprites").join(c.icon(bar)).join("Navy/NoCursor.png").is_file(), "{bar}: {}", c.icon(bar));
         }
