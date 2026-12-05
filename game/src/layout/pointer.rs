@@ -169,6 +169,42 @@ pub(super) fn menu(
     }
 }
 
+/// For the pointer tests across views (in `main.rs`): an app that runs the layout's pointer with a `default` and an `attack`
+/// cursor, the shared pointer systems, the menu states and a 1280x720 primary window.
+#[cfg(test)]
+pub(crate) fn test_app() -> (App, Entity) {
+    let mut layout = hl::Layout::default();
+    layout.pointer.cursors.insert(hl::DEFAULT_CURSOR.into(), hl::CursorPic { image: "cursor.png".into(), size: [8.0, 8.0], ..default() });
+    layout.pointer.cursors.insert("attack".into(), hl::CursorPic { image: "attack.png".into(), size: [8.0, 8.0], ..default() });
+    let mut app = App::new();
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default(), bevy::state::app::StatesPlugin))
+        .init_asset::<Image>()
+        .init_state::<crate::menu::Screen>()
+        .add_sub_state::<crate::menu::Overlay>()
+        .insert_resource(Loaded(std::sync::Arc::new(layout)))
+        .init_resource::<Snap>()
+        .init_resource::<crate::commands::net::NetDialog>()
+        .add_systems(PostUpdate, cursor);
+    crate::options_menu::pointer_plugin(&mut app);
+    let window = Window { resolution: (1280, 720).into(), ..default() };
+    let win = app.world_mut().spawn((window, CursorOptions::default(), PrimaryWindow)).id();
+    (app, win)
+}
+
+/// The pointer seen this frame: the system pointer, or the layout's drawn one (`None`: no pointer at all).
+#[cfg(test)]
+pub(crate) fn seen(app: &mut App) -> Option<&'static str> {
+    let world = app.world_mut();
+    let system = world.query_filtered::<&CursorOptions, With<PrimaryWindow>>().single(world).unwrap().visible;
+    let drawn = world.query_filtered::<&Visibility, With<LayoutCursor>>().iter(world).any(|v| *v != Visibility::Hidden);
+    match (system, drawn) {
+        (true, false) => Some("system"),
+        (false, true) => Some("drawn"),
+        (true, true) => panic!("two pointers at once"),
+        (false, false) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,92 +227,5 @@ mod tests {
         // At 720 px a reference px is 0.75 window px.
         let n = cursor_node(Vec2::new(32.0, 32.0), Some(at), Vec2::new(200.0, 100.0), 720.0 / hl::REF_H);
         assert_eq!((n.left, n.top), (Val::Px(188.0), Val::Px(94.0)));
-    }
-
-    /// The pointer seen this frame: the system pointer, or the layout's drawn one (`None`: no pointer at all).
-    fn seen(app: &mut App) -> Option<&'static str> {
-        let world = app.world_mut();
-        let system = world.query_filtered::<&CursorOptions, With<PrimaryWindow>>().single(world).unwrap().visible;
-        let drawn = world.query_filtered::<&Visibility, With<LayoutCursor>>().iter(world).any(|v| *v != Visibility::Hidden);
-        match (system, drawn) {
-            (true, false) => Some("system"),
-            (false, true) => Some("drawn"),
-            (true, true) => panic!("two pointers at once"),
-            (false, false) => None,
-        }
-    }
-
-    /// #849: over every button of the report panel the system pointer shows, both the match's offer (over a battle, with its
-    /// Connection Lost dialog) and the crash's (on the main menu), even when the battle's pointer was hidden for a ship just before.
-    #[test]
-    fn the_pointer_shows_over_every_button_of_the_report_panel() {
-        use crate::classic::report::{buttons, canvas_to_window};
-        use crate::commands::net::{DialogKind, NetDialog};
-        use crate::menu::Screen;
-        use crate::report::{Hide, Offer, Sending, Why, build};
-        let mut layout = hl::Layout::default();
-        layout.pointer.cursors.insert(hl::DEFAULT_CURSOR.into(), hl::CursorPic { image: "cursor.png".into(), size: [8.0, 8.0], ..default() });
-        layout.pointer.cursors.insert("attack".into(), hl::CursorPic { image: "attack.png".into(), size: [8.0, 8.0], ..default() });
-        let mut app = App::new();
-        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default(), bevy::state::app::StatesPlugin))
-            .init_asset::<Image>()
-            .init_state::<Screen>()
-            .add_sub_state::<crate::menu::Overlay>()
-            .insert_resource(Loaded(std::sync::Arc::new(layout)))
-            .init_resource::<Snap>()
-            .init_resource::<NetDialog>()
-            .add_systems(PostUpdate, cursor);
-        crate::options_menu::pointer_plugin(&mut app);
-        let window = Window { resolution: (1280, 720).into(), ..default() };
-        let win = app.world_mut().spawn((window, CursorOptions::default(), PrimaryWindow)).id();
-        let at = |app: &mut App, p: Vec2| app.world_mut().get_mut::<Window>(win).unwrap().set_cursor_position(Some(p));
-        let report = || build(None, None, "openprocyon.log", "INFO hello\n", &[], &Hide::default());
-
-        // In a battle the layout draws the pointer and the system one hides; over an enemy, its attack cursor.
-        app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Battle);
-        at(&mut app, Vec2::new(640.0, 360.0));
-        app.update();
-        assert_eq!(seen(&mut app), Some("drawn"), "the battle's own pointer");
-        let attack = (hl::cursor_sprite("attack").unwrap(), Vec2::new(640.0, 100.0));
-
-        // The match ends badly: Connection Lost and the match's offer above it, over the battle.
-        let states = || [("ready", Sending::Ready), ("failed", Sending::Failed("no relay answered".into())), ("sent", Sending::Sent("x".into()))];
-        let offer = |why, sending| Offer { sending, ..Offer::new(why, report()) };
-        let mut checked = 0;
-        for (state, sending) in states() {
-            let match_offer = offer(Why::Match, sending);
-            let list = buttons(&match_offer);
-            app.world_mut().resource_mut::<NetDialog>().show(DialogKind::ConnectionLost, "player 2 left");
-            app.insert_resource(match_offer);
-            for (rect, label, _) in list {
-                // The frame before, the pointer hovered a ship under the panel.
-                app.insert_resource(crate::options_menu::HoverCursor(Some(attack)));
-                app.world_mut().query_filtered::<&mut CursorOptions, With<PrimaryWindow>>().single_mut(app.world_mut()).unwrap().visible = false;
-                let p = canvas_to_window(app.world().get::<Window>(win).unwrap(), Vec2::new(rect[0] + rect[2], rect[1] + rect[3]) / 2.0);
-                at(&mut app, p);
-                app.update();
-                assert_eq!(seen(&mut app), Some("system"), "over the match offer's {label} ({state})");
-                checked += 1;
-            }
-        }
-
-        // A crash's offer, on the main menu after a battle hid the system pointer.
-        app.world_mut().resource_mut::<NetDialog>().0 = None;
-        app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::Main);
-        for (state, sending) in states() {
-            let crash = offer(Why::Crash, sending);
-            let list = buttons(&crash);
-            app.insert_resource(crash);
-            for (rect, label, _) in list {
-                app.world_mut().query_filtered::<&mut CursorOptions, With<PrimaryWindow>>().single_mut(app.world_mut()).unwrap().visible = false;
-                let p = canvas_to_window(app.world().get::<Window>(win).unwrap(), Vec2::new(rect[0] + rect[2], rect[1] + rect[3]) / 2.0);
-                at(&mut app, p);
-                app.update();
-                assert_eq!(seen(&mut app), Some("system"), "over the crash offer's {label} ({state})");
-                checked += 1;
-            }
-        }
-        // Send Report/Try Again, View, What Is Kept while ready or failed, two once sent; the crash's adds No Thanks or Close.
-        assert_eq!(checked, 3 + 3 + 2 + 4 + 4 + 3);
     }
 }

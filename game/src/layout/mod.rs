@@ -9,6 +9,9 @@ mod labels;
 mod map;
 mod messages;
 mod pointer;
+/// The pointer's test helpers, for the tests across views in `main.rs`.
+#[cfg(test)]
+pub(crate) use pointer::{seen as pointer_seen, test_app as pointer_app};
 mod ring;
 mod target;
 
