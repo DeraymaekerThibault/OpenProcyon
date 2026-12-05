@@ -1,8 +1,8 @@
-# Running a relay server (DRAFT)
+# Running a relay server
 
 How to run `openprocyon-relay` (`relay/`, protocol in `relay/README.md`) on a rented Linux VPS, so players can join internet
-matches without opening ports (#833). This is a draft written before the first real server: check each step on the server
-and fix this page. Commands are for Debian or Ubuntu. `relay.example.org` stands for your server's name.
+matches without opening ports (#833). These steps were checked end to end once, on an Ubuntu 26.04 VPS (2026-12-05). Commands are
+for Debian or Ubuntu. `relay.example.org` stands for your server's name or address.
 
 ## What the server needs
 
@@ -12,29 +12,71 @@ and fix this page. Commands are for Debian or Ubuntu. `relay.example.org` stands
 
 ## 1. Base system
 
+Many providers log you in as a sudo user (`ubuntu` on Ubuntu images), not as root, so the commands use `sudo`. Some (OVH, for
+one) make you change the password at the first login: log in once interactively (`ssh ubuntu@relay.example.org`) before anything
+else. Until then, a command given to `ssh` fails with "Password change required but no TTY available". Copy your key next
+(`ssh-copy-id ubuntu@relay.example.org`).
+
 ```sh
-apt update && apt upgrade
-apt install unattended-upgrades ufw build-essential curl git
-dpkg-reconfigure -plow unattended-upgrades       # automatic security updates
+sudo apt update && sudo apt full-upgrade
+sudo apt install unattended-upgrades ufw build-essential curl git
+systemctl status unattended-upgrades             # automatic security updates: often on already
+sudo dpkg-reconfigure -plow unattended-upgrades  # only if it is not
 ```
 
-SSH: log in with keys only. In `/etc/ssh/sshd_config` set `PasswordAuthentication no` and `PermitRootLogin prohibit-password`
-(or `no` once you have a sudo user), then run `systemctl reload ssh`.
+Some images ship unattended-upgrades enabled and ufw installed already. Then these commands only check that. fail2ban is optional
+(`sudo apt install fail2ban`); its default `sshd` jail works without changes.
 
-## 2. Build the relay
+**SSH: keys only.** Put the settings in a drop-in file, `/etc/ssh/sshd_config.d/00-hardening.conf`:
+
+```
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+```
+
+Cloud images ship their own drop-ins (`50-cloud-init.conf`, `60-cloudimg-settings.conf`), and sshd keeps the first value it reads
+for each setting. So an edit to `/etc/ssh/sshd_config` itself may have no effect, while a `00-` file is read first. Then:
+
+```sh
+sudo sshd -t                                              # no output: the config is valid
+sudo sshd -T | grep -Ei 'passwordauth|permitroot'         # passwordauthentication no, permitrootlogin no
+sudo systemctl reload ssh
+```
+
+Keep the current session open and check from a second terminal: a normal login still works, and
+`ssh -o PubkeyAuthentication=no ubuntu@relay.example.org` must give "Permission denied (publickey)".
+
+## 2. Firewall
+
+Right after the base system, before anything listens. Allow SSH **before** `ufw enable`, or you lock yourself out:
+
+```sh
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow OpenSSH
+sudo ufw enable
+```
+
+The relay's port is opened in step 5, once the relay runs. Also check the hosting provider's own firewall, if it has one: it
+must allow the same ports (OVH's Edge Network Firewall, for one, is off by default on a VPS).
+
+## 3. Build the relay
 
 The relay is std-only Rust and builds in seconds without the game or Bevy. Build it as your own user, not as the relay's user:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh     # rustup, Rust >= 1.97.1
-git clone https://github.com/DeraymaekerThibault/OpenProcyon.git && cd OpenProcyon
-git checkout <release tag>
+git clone --depth 1 https://github.com/DeraymaekerThibault/OpenProcyon.git && cd OpenProcyon
 cargo test --manifest-path relay/Cargo.toml
 cargo build --release --manifest-path relay/Cargo.toml
 sudo install -m 755 relay/target/release/openprocyon-relay /usr/local/bin/
 ```
 
-## 3. An unprivileged user, its config and its log folder
+Build `main` for now: no release tag has `relay/` yet (the latest, v0.2.0, predates it). From the first release that has it, check
+out that release's tag instead (`git clone --depth 1 --branch <tag> ...`).
+
+## 4. An unprivileged user, its config and its log folder
 
 ```sh
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin relay
@@ -46,7 +88,7 @@ sudo install -d -o relay -g relay -m 750 /var/log/openprocyon-relay
 In `/etc/openprocyon-relay/relay.conf`, set at least `log_dir = /var/log/openprocyon-relay`. The other keys keep their
 defaults unless real matches show they need to change.
 
-## 4. systemd unit
+## 5. systemd unit and the relay's port
 
 `/etc/systemd/system/openprocyon-relay.service`:
 
@@ -84,22 +126,12 @@ WantedBy=multi-user.target
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now openprocyon-relay
-systemctl status openprocyon-relay
-```
-
-The default port is above 1024, so the relay needs no privilege to bind it.
-
-## 5. Firewall
-
-```sh
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw allow OpenSSH
+journalctl -u openprocyon-relay -n 5            # "openprocyon-relay: listening on 0.0.0.0:47625"
 sudo ufw allow 47625/tcp
-sudo ufw enable
 ```
 
-Also check the hosting provider's own firewall, if it has one: it must allow the same two ports.
+`systemctl status` may not show the "listening on" line among the few it prints; the journal has it. The default port is above
+1024, so the relay needs no privilege to bind it.
 
 ## 6. Log rotation
 
@@ -108,6 +140,7 @@ The relay opens `relay.log` again for each line, so logrotate can move the file 
 
 ```
 /var/log/openprocyon-relay/relay.log {
+    su relay relay
     daily
     rotate 30
     maxage 30
@@ -119,32 +152,49 @@ The relay opens `relay.log` again for each line, so logrotate can move the file 
 }
 ```
 
+`su relay relay` makes logrotate work as the relay's user: the folder belongs to `relay`, and logrotate refuses (or would be
+unsafe) working as root in a folder an unprivileged user can write to. `sudo logrotate -d /etc/logrotate.d/openprocyon-relay`
+does a dry run and must report no error.
+
 The log holds players' IP addresses. It is kept 30 days (PROVISIONAL, #833 phase C) and then deleted. Phase C adds a document
 on what is kept, and a timer that deletes reports.
 
 ## 7. Check it
 
-From your own machine (`nc` is netcat):
+On the server (Ubuntu's `nc` is netcat-openbsd; `-q 2` waits for the answer before closing):
+
+```sh
+echo '{"relay":1,"op":"status"}' | nc -q 2 127.0.0.1 47625
+```
+
+From your own machine, the same through the firewall. Linux or macOS:
 
 ```sh
 echo '{"relay":1,"op":"status"}' | nc relay.example.org 47625
 echo '{"relay":1,"op":"list"}'   | nc relay.example.org 47625
 ```
 
+Windows has no `nc`; in PowerShell:
+
+```powershell
+$c = New-Object Net.Sockets.TcpClient('relay.example.org', 47625); $s = $c.GetStream(); $w = New-Object IO.StreamWriter($s); $w.Write("{`"relay`":1,`"op`":`"status`"}`n"); $w.Flush(); (New-Object IO.StreamReader($s)).ReadLine(); $c.Close()
+```
+
+Each prints one line such as `{"relay":1,"games":0,"waiting":0,"splices":0,"connections":1,"uptime":42}`.
 On the server, `tail -f /var/log/openprocyon-relay/relay.log` shows each event.
 A monitor can poll `status` every minute and alert when it fails.
 
 ## 8. Updating
 
 ```sh
-git pull && git checkout <new tag>
+git pull        # or, once releases carry relay/: git fetch --depth 1 origin tag <new tag> && git checkout <new tag>
 cargo build --release --manifest-path relay/Cargo.toml
 sudo install -m 755 relay/target/release/openprocyon-relay /usr/local/bin/
 sudo systemctl restart openprocyon-relay
 ```
 
 **A restart drops every running match and every listed game.** This is accepted for now (#833). Restart rarely and at quiet
-times, preferably when `status` shows `"splices":0` and `"games":0`. The same goes for `apt upgrade` reboots: let
+times, preferably when `status` shows `"splices":0` and `"games":0`. The same goes for reboots after updates: let
 unattended-upgrades install security updates, and reboot by hand at a quiet time.
 
 Later, the relay could be updated without dropping matches: a systemd socket unit (`openprocyon-relay.socket`) would hold the
@@ -156,3 +206,4 @@ from systemd and to stop listing new games when told to. It is not built yet.
 - **IPv6.** `listen = [::]:47625` serves IPv6, and on Linux usually IPv4 too, but a host and its joiners can then appear under
   two addresses in the per-IP limits.
 - The limits in `relay.conf` are PROVISIONAL until real matches have been measured.
+- A DNS name for the relay (#842).
