@@ -63,7 +63,7 @@ pub fn report(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, msg: &Json) {
     let (dir, code, player, bytes) = match checked {
         Ok(c) => c,
         Err(why) => {
-            shared.log.event(&label, format_args!("report_refused ip={ip} reason={why}"));
+            shared.log.event(&label, format_args!("report_refused ip={ip} reason={why}", ip = crate::log::mask(ip)));
             refuse(&lines.stream, why);
             return;
         }
@@ -75,7 +75,7 @@ pub fn report(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, msg: &Json) {
         Ok(body) => body,
         Err(e) => {
             let why = if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) { "too_slow" } else { "cut_off" };
-            shared.log.event(&label, format_args!("report_refused ip={ip} reason={why}"));
+            shared.log.event(&label, format_args!("report_refused ip={ip} reason={why}", ip = crate::log::mask(ip)));
             let _ = send(&lines.stream, &error_line(why));
             let _ = lines.stream.shutdown(Shutdown::Both);
             return;
@@ -84,11 +84,11 @@ pub fn report(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, msg: &Json) {
     let stem = name(SystemTime::now(), code.as_deref(), player, shared.random.next() as u32);
     match store(&dir, &stem, &body) {
         Ok(()) => {
-            shared.log.event(&label, format_args!("report_stored ip={ip} player={} bytes={bytes} report={stem}", player.map_or("-".into(), |p| p.to_string())));
+            shared.log.event(&label, format_args!("report_stored player={} bytes={bytes} report={stem}", player.map_or("-".into(), |p| p.to_string())));
             let _ = send(&lines.stream, &format!(r#"{{"relay":{VERSION},"ok":true,"report":"{stem}"}}"#));
         }
         Err(e) => {
-            shared.log.event(&label, format_args!("report_refused ip={ip} reason=store_failed error={:?}", e.kind()));
+            shared.log.event(&label, format_args!("report_refused ip={ip} reason=store_failed error={:?}", e.kind(), ip = crate::log::mask(ip)));
             let _ = send(&lines.stream, &error_line("store_failed"));
         }
     }

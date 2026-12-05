@@ -164,9 +164,11 @@ fn two_peers_are_spliced_both_ways_and_the_log_holds_no_contents() {
     drop(j);
     eventually("the splice is logged", || log_has(&log, "splice_closed n=1"));
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains(&format!(" {} listed ip=127.0.0.1", h.code)), "{text}");
+    assert!(text.contains(&format!(" {} listed ip=127.0.0.0", h.code)), "{text}");
     assert!(text.contains("reason=host_closed"), "{text}");
     assert!(!text.contains("secret") && !text.contains("turn") && !text.contains("order"), "message contents in the log: {text}");
+    // Players' addresses are shortened (the relay's own listening address, on the `started` line, is not a player's).
+    assert!(!text.lines().filter(|l| !l.contains(" started ")).any(|l| l.contains("127.0.0.1")), "a whole address in the log: {text}");
 }
 
 #[test]
@@ -254,7 +256,7 @@ fn a_joiner_the_host_does_not_accept_is_dropped() {
     assert_eq!(j.error(), "no_answer");
     assert!(start.elapsed() >= Duration::from_millis(250));
     assert_eq!(Peer::connect(addr, &h.accept_line(1)).error(), "not_waiting");
-    assert!(log_has(&log, "join_refused n=1 ip=127.0.0.1 reason=no_answer"));
+    assert!(log_has(&log, "join_refused n=1 ip=127.0.0.0 reason=no_answer"));
 }
 
 #[test]
@@ -372,7 +374,7 @@ fn a_private_game_is_joined_by_code_but_not_listed() {
     ok(&mut j);
     let s = Peer::connect(addr, r#"{"relay":1,"op":"status"}"#).json();
     assert_eq!(s.get("games").and_then(Json::as_uint), Some(2));
-    assert!(log_has(&log, "listed ip=127.0.0.1 private"));
+    assert!(log_has(&log, "listed ip=127.0.0.0 private"));
 }
 
 #[test]
@@ -437,7 +439,7 @@ fn a_report_is_stored_as_sent_under_a_name_of_checked_values() {
     // Without a code or a player (a crash outside a match): stored as none / x.
     let j = send_report(addr, r#"{"relay":1,"op":"report","bytes":3}"#, b"abc");
     assert!(j.get("report").and_then(Json::as_str).unwrap().contains("-none-px-"), "{j:?}");
-    eventually("the log has the report, not its contents", || log_has(&log, &format!("K7QXM report_stored ip=127.0.0.1 player=1 bytes={}", body.len())));
+    eventually("the log has the report, not its contents", || log_has(&log, &format!("K7QXM report_stored player=1 bytes={}", body.len())));
     assert!(!std::fs::read_to_string(&log).unwrap().contains("line one"));
     let _ = std::fs::remove_dir_all(&reports);
 }
@@ -468,7 +470,7 @@ fn reports_are_refused_off_too_large_bad_too_many_or_full() {
     // Sent less than announced: dropped after report_secs, nothing stored.
     assert_eq!(error(send_report(addr, &report_line("K7QXM", 0, 5), b"ab")), "too_slow");
     assert!(stored(&reports).iter().all(|(n, _)| !n.ends_with(".report")));
-    assert!(log_has(&log, "report_refused ip=127.0.0.1 reason=too_large"));
+    assert!(log_has(&log, "report_refused ip=127.0.0.0 reason=too_large"));
     // The hour's three: the one too slow and two stored. Refusals before the rate check (too large, bad requests) do not count.
     assert!(send_report(addr, &report_line("K7QXM", 0, 8), b"12345678").get("ok").is_some());
     assert!(send_report(addr, &report_line("K7QXM", 0, 1), b"1").get("ok").is_some());

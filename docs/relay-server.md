@@ -159,7 +159,8 @@ The relay opens `relay.log` again for each line, so logrotate can move the file 
 unsafe) working as root in a folder an unprivileged user can write to. `sudo logrotate -d /etc/logrotate.d/openprocyon-relay`
 does a dry run and must report no error.
 
-The log holds players' IP addresses. It is kept 30 days (PROVISIONAL, #833 phase C) and then deleted. The relay itself
+The log holds players' IP addresses only shortened (relay/README.md), so it points to no one. It is kept 30 days (PROVISIONAL,
+#833 phase C) and then deleted. The relay itself
 deletes reports older than `report_days` (30) once an hour, so reports need no timer. What is kept, and why, is in
 `docs/relay-data.md`; keep `rotate`/`maxage` and `report_days` in line with it.
 

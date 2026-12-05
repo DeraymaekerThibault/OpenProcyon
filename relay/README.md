@@ -142,12 +142,15 @@ knows the code cannot take over the host's place.
 `<UTC time> <game code or -> <event> key=value ...`. It records games listed (`private` marks a private one) and closed (with the reason and how long the game
 was listed), joins, refusals (with the reason), splices opened and closed (with the reason, bytes each way, and duration), and
 `list`/`status` calls, and reports (`report_stored` with the player, size and id, `report_refused` with the reason, and
-`reports_deleted` with how many old ones went). It holds IP addresses and never what the machines send each other. A test checks this.
+`reports_deleted` with how many old ones went). It never holds what the machines send each other, and addresses only shortened:
+an IPv4 address with its last number 0, an IPv6 address to its first 48 bits. That is enough to see one network's trouble, but no
+line points to one machine. The limits use the full addresses, in memory only. Tests check both. A `report_stored` line has no
+address at all, so nothing links a report to where it came from.
 
 ```
-2026-12-05T20:14:02Z K7QXM listed ip=203.0.113.7
-2026-12-05T20:14:31Z K7QXM join n=1 ip=198.51.100.4
-2026-12-05T20:14:31Z K7QXM splice_opened n=1 host=203.0.113.7 joiner=198.51.100.4
+2026-12-05T20:14:02Z K7QXM listed ip=203.0.113.0
+2026-12-05T20:14:31Z K7QXM join n=1 ip=198.51.100.0
+2026-12-05T20:14:31Z K7QXM splice_opened n=1 host=203.0.113.0 joiner=198.51.100.0
 2026-12-05T20:16:10Z K7QXM closed reason=host_closed secs=128
 2026-12-05T20:41:55Z K7QXM splice_closed n=1 reason=joiner_closed up=210345 down=1630877 secs=1644
 ```
