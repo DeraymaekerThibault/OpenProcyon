@@ -97,6 +97,9 @@ struct State {
     joins_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
     /// When each IP address sent its reports in the last hour.
     reports_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+    /// Reports arriving now, and the bytes they announced (`report::Upload`).
+    uploads: usize,
+    upload_bytes: u64,
     splices: usize,
     next_id: u64,
 }

@@ -51,8 +51,8 @@ opens a connection with the `report` op. `code` (the match's game code) and `pla
 a report of a crash outside a match has neither. `bytes` is the report's size, 1 to `report_max` (2 MiB).
 
 The relay checks the first line before any byte of the report is sent, answers `ready`, then reads exactly `bytes` bytes within
-`report_secs` (120 s). It stores them as they came in `report_dir`, as `<UTC time>-<code or none>-p<player or x>-<8 hex
-digits>.report` (the id in the answer is the name without `.report`). The name is built from those checked values only, never
+`report_secs` (120 s). It takes at most 4 reports at once, from all addresses together, and writes each to disk as it arrives.
+It stores them as they came in `report_dir`, as `<UTC time>-<code or none>-p<player or x>-<8 hex digits>.report` (the id in the answer is the name without `.report`). The name is built from those checked values only, never
 from other text the client sent. The relay never opens a report. It deletes reports older than `report_days` (30) once an hour,
 and only its own `.report` files (and `.part` files left by a crash) in that folder.
 
@@ -113,7 +113,7 @@ may send up to `burst` (128 KiB) at once. Over the cap, the relay slows the spli
 |---|---|
 | `version` | The first line's `relay` is not 1. |
 | `bad_request` | An unknown op, a `host` without an `info` object, or a bad control line. |
-| `busy` | Too many connections from this IP address (`conns_per_ip`) or in all (`conns_total`). Sent before the first line is read. |
+| `busy` | Too many connections from this IP address (`conns_per_ip`) or in all (`conns_total`), sent before the first line is read; or, to a `report`, 4 reports are already arriving. |
 | `too_many_games` | This IP address already lists `games_per_ip` games, or the relay lists `games_total`. |
 | `too_many_joins` | More than `joins_per_minute` join attempts from this IP address in the last minute. Failed attempts count too, so guessing codes stays slow. |
 | `unknown_code` | No listed game has this code, for example because its host left or launched. |
@@ -125,7 +125,7 @@ may send up to `burst` (128 KiB) at once. Over the cap, the relay slows the spli
 | `reports_off` | A `report` to a relay without `report_dir`. |
 | `too_large` | A `report` over `report_max`. |
 | `too_many_reports` | More than `reports_per_hour` reports from this IP address in the last hour (refusals before this check do not count). |
-| `full` | Stored reports would take more than `report_space`. |
+| `full` | Stored reports, with the bytes announced by reports still arriving, would take more than `report_space`. |
 | `too_slow` / `cut_off` | The report's bytes did not all arrive within `report_secs`, or the connection closed first. Nothing is stored. |
 | `store_failed` | The relay could not write the report (disk full, permissions). |
 

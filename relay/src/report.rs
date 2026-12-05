@@ -26,6 +26,24 @@ const PART_AGE: Duration = Duration::from_secs(60 * 60);
 pub const EXPIRE_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Highest player number a report may carry (a match has at most 8 rows; room to spare).
 const MAX_PLAYER: u64 = 15;
+/// Reports the relay takes at once, from all addresses together; one more is refused (`busy`). A report is a player's choice after
+/// a failed match, so a few at once is plenty, and it bounds the disk and time arriving reports hold.
+pub const UPLOADS_AT_ONCE: usize = 4;
+
+/// A report being received: counted in `State::uploads`, and its announced bytes in `State::upload_bytes` (so reports arriving
+/// together cannot overshoot `report_space`), until dropped.
+struct Upload {
+    shared: Arc<Shared>,
+    bytes: u64,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        let mut st = self.shared.state();
+        st.uploads -= 1;
+        st.upload_bytes -= self.bytes;
+    }
+}
 
 pub fn report(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, msg: &Json) {
     let (cfg, ip) = (&shared.cfg, slot.ip);
@@ -45,22 +63,26 @@ pub fn report(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, msg: &Json) {
         if bytes > cfg.report_max {
             return Err("too_large");
         }
-        {
-            let mut st = shared.state();
-            let now = Instant::now();
-            let sent = st.reports_by_ip.entry(ip).or_default();
-            sent.retain(|t| now.duration_since(*t) < Duration::from_secs(60 * 60));
-            if sent.len() >= cfg.reports_per_hour {
-                return Err("too_many_reports");
-            }
-            sent.push_back(now);
+        let stored = stored_bytes(dir);
+        let mut st = shared.state();
+        if st.uploads >= UPLOADS_AT_ONCE {
+            return Err("busy");
         }
-        if stored_bytes(dir).saturating_add(bytes) > cfg.report_space {
+        let now = Instant::now();
+        let sent = st.reports_by_ip.entry(ip).or_default();
+        sent.retain(|t| now.duration_since(*t) < Duration::from_secs(60 * 60));
+        if sent.len() >= cfg.reports_per_hour {
+            return Err("too_many_reports");
+        }
+        sent.push_back(now);
+        if stored.saturating_add(st.upload_bytes).saturating_add(bytes) > cfg.report_space {
             return Err("full");
         }
-        Ok((dir.clone(), code, player, bytes))
+        st.uploads += 1;
+        st.upload_bytes += bytes;
+        Ok((dir.clone(), code, player, Upload { shared: shared.clone(), bytes }))
     })();
-    let (dir, code, player, bytes) = match checked {
+    let (dir, code, player, upload) = match checked {
         Ok(c) => c,
         Err(why) => {
             shared.log.event(&label, format_args!("report_refused ip={ip} reason={why}", ip = crate::log::mask(ip)));
@@ -68,53 +90,69 @@ pub fn report(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, msg: &Json) {
             return;
         }
     };
+    let bytes = upload.bytes;
     if send(&lines.stream, &format!(r#"{{"relay":{VERSION},"ready":true}}"#)).is_err() {
         return;
     }
-    let body = match read_body(&mut lines, bytes as usize, Instant::now() + cfg.report_time) {
-        Ok(body) => body,
-        Err(e) => {
+    let stem = name(SystemTime::now(), code.as_deref(), player, shared.random.next() as u32);
+    let part = dir.join(format!("{stem}.{PART}"));
+    let stored = receive(&mut lines, &dir, &part, bytes as usize, Instant::now() + cfg.report_time);
+    if stored.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    match stored.and_then(|()| fs::rename(&part, dir.join(format!("{stem}.{DONE}"))).map_err(Failed::Store)) {
+        Err(Failed::Read(e)) => {
             let why = if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) { "too_slow" } else { "cut_off" };
             shared.log.event(&label, format_args!("report_refused ip={ip} reason={why}", ip = crate::log::mask(ip)));
             let _ = send(&lines.stream, &error_line(why));
-            let _ = lines.stream.shutdown(Shutdown::Both);
-            return;
         }
-    };
-    let stem = name(SystemTime::now(), code.as_deref(), player, shared.random.next() as u32);
-    match store(&dir, &stem, &body) {
         Ok(()) => {
             shared.log.event(&label, format_args!("report_stored player={} bytes={bytes} report={stem}", player.map_or("-".into(), |p| p.to_string())));
             let _ = send(&lines.stream, &format!(r#"{{"relay":{VERSION},"ok":true,"report":"{stem}"}}"#));
         }
-        Err(e) => {
+        Err(Failed::Store(e)) => {
             shared.log.event(&label, format_args!("report_refused ip={ip} reason=store_failed error={:?}", e.kind(), ip = crate::log::mask(ip)));
             let _ = send(&lines.stream, &error_line("store_failed"));
         }
     }
     let _ = lines.stream.shutdown(Shutdown::Both);
+    drop(upload);
 }
 
-/// Exactly `n` bytes: what came with the first line, then the rest, by `deadline`.
-fn read_body(lines: &mut Lines, n: usize, deadline: Instant) -> io::Result<Vec<u8>> {
-    let mut body = std::mem::take(&mut lines.buf);
-    body.truncate(n);
+/// Why a report was not stored: its bytes did not all arrive, or they could not be written.
+enum Failed {
+    Read(io::Error),
+    Store(io::Error),
+}
+
+/// Writes exactly `n` bytes, what came with the first line and then the rest by `deadline`, to the new file `part`, as they arrive
+/// (never the whole report in memory), and syncs it. The caller renames it once whole, so a half-written report never looks stored.
+fn receive(lines: &mut Lines, dir: &Path, part: &Path, n: usize, deadline: Instant) -> Result<(), Failed> {
+    fs::create_dir_all(dir).map_err(Failed::Store)?;
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(part).map_err(Failed::Store)?;
+    let mut first = std::mem::take(&mut lines.buf);
+    first.truncate(n);
+    f.write_all(&first).map_err(Failed::Store)?;
+    let mut got = first.len();
     let mut chunk = [0; 16 * 1024];
-    while body.len() < n {
+    while got < n {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+            return Err(Failed::Read(io::ErrorKind::TimedOut.into()));
         }
-        lines.stream.set_read_timeout(Some(left))?;
-        let want = (n - body.len()).min(chunk.len());
+        lines.stream.set_read_timeout(Some(left)).map_err(Failed::Read)?;
+        let want = (n - got).min(chunk.len());
         match lines.stream.read(&mut chunk[..want]) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(k) => body.extend_from_slice(&chunk[..k]),
+            Ok(0) => return Err(Failed::Read(io::ErrorKind::UnexpectedEof.into())),
+            Ok(k) => {
+                f.write_all(&chunk[..k]).map_err(Failed::Store)?;
+                got += k;
+            }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
+            Err(e) => return Err(Failed::Read(e)),
         }
     }
-    Ok(body)
+    f.sync_all().map_err(Failed::Store)
 }
 
 /// A report's file name without its ending: `<UTC time>-<code or none>-p<player or x>-<8 hex digits>`.
@@ -123,17 +161,6 @@ pub fn name(at: SystemTime, code: Option<&str>, player: Option<u64>, random: u32
     let time: String = crate::log::utc(secs).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let player = player.map_or("x".into(), |p| p.to_string());
     format!("{time}-{}-p{player}-{random:08x}", code.unwrap_or("none"))
-}
-
-/// Writes `body` as `<stem>.part`, then renames it to `<stem>.report`, so a half-written report never looks stored.
-fn store(dir: &Path, stem: &str, body: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let part = dir.join(format!("{stem}.{PART}"));
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
-    f.write_all(body)?;
-    f.sync_all()?;
-    drop(f);
-    fs::rename(&part, dir.join(format!("{stem}.{DONE}")))
 }
 
 /// The files of `dir` the relay wrote, with their ending.
@@ -154,9 +181,10 @@ fn ours(dir: &Path) -> Vec<(PathBuf, fs::Metadata, bool)> {
         .collect()
 }
 
-/// Bytes the stored reports take.
+/// Bytes the stored reports take. Reports still arriving count by what they announced (`State::upload_bytes`), not by their
+/// `.part` file; a `.part` left by a crash is not counted until `expire` deletes it.
 fn stored_bytes(dir: &Path) -> u64 {
-    ours(dir).iter().map(|(_, m, _)| m.len()).sum()
+    ours(dir).iter().filter(|(_, _, done)| *done).map(|(_, m, _)| m.len()).sum()
 }
 
 /// Deletes reports older than `max_age` and `.part` files left over from a crash; returns how many went. Other files in the
