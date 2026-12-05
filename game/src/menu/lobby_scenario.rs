@@ -10,14 +10,7 @@
 //!   of Auto Assign's. Not checked against the budget here: the lobby's own launch check still applies.
 //! - `slots`: the lobby rows in order, `human`, `computer`, `open` or `closed`; `N*kind` repeats. The first row is always the
 //!   human's. Rows left out stay as the lobby opens them. Computers take the team and fleet type the lobby gives them.
-//!   A later `human` row is a second human player (#369 phase 2 E, replay tests): it takes the team, fleet type and flag a computer
-//!   row would, and its fleet is built at launch as a computer's (PROVISIONAL: until phase 4 a remote player has no lobby of its own).
-//!   Which human this machine plays is `--as-player <row>` (default the first).
-//!
-//! A spec starting with `{` is a whole [`SkirmishSetup`] in JSON instead (teams, fleet types, flags, gun swaps, ship names, named
-//! crew), the form a command log's header holds.
 use super::*;
-use crate::scenario::Race;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SlotSpec {
@@ -27,28 +20,7 @@ pub enum SlotSpec {
     Closed,
 }
 
-/// What a tool launch sets the lobby up with: `--lobby <spec>`, or the setup a replayed recording holds.
 #[derive(Resource, Clone, PartialEq, Debug)]
-pub enum LobbyLaunch {
-    Spec(LobbyScenario),
-    Setup(SkirmishSetup),
-}
-
-impl LobbyLaunch {
-    /// A `--lobby` argument: the JSON setup or the short spec.
-    pub fn parse(spec: &str) -> Result<Self, String> {
-        if spec.trim_start().starts_with('{') { SkirmishSetup::parse(spec).map(Self::Setup) } else { LobbyScenario::parse(spec).map(Self::Spec) }
-    }
-    /// Sets the lobby up, ready for Launch.
-    pub fn apply(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
-        match self {
-            Self::Spec(spec) => spec.apply(sk, lib),
-            Self::Setup(setup) => setup.apply(sk, lib),
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Debug)]
 pub struct LobbyScenario {
     pub map: String,
     pub points: u32,
@@ -89,8 +61,8 @@ impl LobbyScenario {
             }
         }
         let map = map.ok_or("lobby spec needs map=<id>")?;
-        if slots.first() != Some(&SlotSpec::Human) {
-            return Err("lobby spec slots: the first row is the human".into());
+        if slots.first() != Some(&SlotSpec::Human) || slots.iter().skip(1).any(|s| *s == SlotSpec::Human) {
+            return Err("lobby spec slots: the first row is the human and only that one".into());
         }
         if !(VICTORY_LIMIT.min..=VICTORY_LIMIT.max).contains(&points) || !(points - VICTORY_LIMIT.min).is_multiple_of(VICTORY_LIMIT.step) {
             return Err(format!("lobby spec points {points}: {}-{} in steps of {}", VICTORY_LIMIT.min, VICTORY_LIMIT.max, VICTORY_LIMIT.step));
@@ -116,13 +88,7 @@ impl LobbyScenario {
         }
         for (i, want) in self.slots.iter().enumerate() {
             let choice = match want {
-                SlotSpec::Human if sk.slots[i].kind == Kind::Human => continue,
-                // A second human: the row a computer would be, played by a person.
-                SlotSpec::Human => {
-                    sk.choose(Cell::Player(i), Choice::Computer);
-                    sk.slots[i].kind = Kind::Human;
-                    continue;
-                }
+                SlotSpec::Human => continue,
                 SlotSpec::Computer => Choice::Computer,
                 SlotSpec::Open => Choice::Open,
                 SlotSpec::Closed => Choice::Close,
@@ -131,9 +97,9 @@ impl LobbyScenario {
         }
         if sk.open() {
             // The human picks a fleet type when the map leaves it open, then presses Auto Assign.
-            if sk.human().is_some_and(|h| h.race == Race::Unchosen) {
+            if sk.human().is_some_and(|h| h.race == 4) {
                 let i = sk.slots.iter().position(|s| s.kind == Kind::Human).unwrap_or(0);
-                sk.choose(Cell::Fleet(i), Choice::Fleet(Race::Navy));
+                sk.choose(Cell::Fleet(i), Choice::Fleet(0));
             }
             if self.fleet.is_empty() {
                 crate::menu::auto_assign(sk, lib);
@@ -148,41 +114,15 @@ impl LobbyScenario {
         }
         sk.map = None;
         match sk.launch_error() {
-            Some(error) => Err(format!("lobby scenario cannot launch: {}", launch_error_text(error, super::strings()))),
+            Some(error) => Err(format!("lobby scenario cannot launch: {error}")),
             None => Ok(()),
         }
-    }
-}
-
-/// A launch error as plain text: a string id (`IDGS_...`) is looked up in the retail string table `strings` (empty or missing, as
-/// without an import) and otherwise gets a plain-English fallback; text that is not an id is returned as it is.
-pub fn launch_error_text(error: &str, strings: &serde_json::Value) -> String {
-    if !error.starts_with("IDGS_") {
-        return error.to_string();
-    }
-    match strings[error].as_str().filter(|t| !t.trim().is_empty()) {
-        Some(text) => text.trim().to_string(),
-        None => match error {
-            "IDGS_TPFRONTENDTEXT01_PLEASE_SELECT_A_RACE" => "a team or player has no race (pick a fleet type)".into(),
-            "IDGS_TPFRONTENDTEXT_SCREENS_ERROR_FLEET" => "the human player has no ships (assemble a fleet)".into(),
-            other => format!("launch refused ({other})"),
-        },
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_launch_error_id_becomes_text() {
-        let strings = serde_json::json!({"IDGS_X": " Pick a race. "});
-        assert_eq!(launch_error_text("IDGS_X", &strings), "Pick a race.");
-        let none = serde_json::Value::Null;
-        assert!(launch_error_text("IDGS_TPFRONTENDTEXT01_PLEASE_SELECT_A_RACE", &none).contains("has no race"));
-        assert_eq!(launch_error_text("IDGS_UNKNOWN", &none), "launch refused (IDGS_UNKNOWN)");
-        assert_eq!(launch_error_text("No opponent: open another slot.", &none), "No opponent: open another slot.");
-    }
 
     #[test]
     fn the_owners_game_parses() {
@@ -199,18 +139,11 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_starting_with_a_brace_is_a_whole_setup() {
-        assert!(matches!(LobbyLaunch::parse("map=a;slots=human"), Ok(LobbyLaunch::Spec(_))));
-        let json = r#" {"map":"a","points":300,"limit":5,"slots":[{"kind":"human","team":0,"flag":0}]}"#;
-        assert!(matches!(LobbyLaunch::parse(json), Ok(LobbyLaunch::Setup(s)) if s.map == "a"));
-        assert!(LobbyLaunch::parse("{not json}").unwrap_err().contains("lobby setup"));
-    }
-
-    #[test]
     fn bad_specs_say_what_is_wrong() {
         for (spec, needle) in [
             ("points=300;slots=human", "needs map"),
             ("map=a;slots=computer", "first row is the human"),
+            ("map=a;slots=human,human", "first row is the human"),
             ("map=a;slots=human,2*pirate", "expected human, computer"),
             ("map=a;points=1005;slots=human", "steps of 10"),
             ("map=a;points=5000;slots=human", "points 5000"),
@@ -222,25 +155,6 @@ mod tests {
             let err = LobbyScenario::parse(spec).unwrap_err();
             assert!(err.contains(needle), "{spec:?}: {err}");
         }
-    }
-
-    /// #369 phase 2 E: a later `human` row is a second human player, on its own side (the first human's is the player's), with a
-    /// fleet; the setup it leaves is what a command log's header keeps, and it sets the lobby up again the same.
-    #[test]
-    #[ignore = "needs imported assets"]
-    fn a_second_human_row_plays_its_own_side_and_survives_the_log_header() {
-        let lib = Library::load(crate::assets_dir());
-        let mut sk = crate::menu::tests::skirmish("border_dispute");
-        LobbyScenario::parse("map=border_dispute;slots=human,human,computer").unwrap().apply(&mut sk, &lib).unwrap();
-        let groups = sk.plan(&lib);
-        let humans: Vec<_> = groups.iter().filter(|g| g.human).collect();
-        assert_eq!(humans.iter().map(|g| g.slot).collect::<Vec<_>>(), [Some(0), Some(1)]);
-        assert_eq!(humans[0].side, crate::Side::Player);
-        assert!(humans[1].side != crate::Side::Player && !humans[1].ships.is_empty(), "the second human: its own side and a fleet");
-        let setup = crate::menu::SkirmishSetup::capture(&sk, &lib).unwrap();
-        let mut again = crate::menu::tests::skirmish("border_dispute");
-        setup.apply(&mut again, &lib).unwrap();
-        assert_eq!(crate::menu::SkirmishSetup::capture(&again, &lib), Some(setup), "the header's setup sets the lobby up again");
     }
 
     #[test]
@@ -267,9 +181,8 @@ mod tests {
         let plan = sk.plan(&lib);
         assert_eq!(plan.len(), 8, "every row plays");
         assert_eq!(plan.iter().filter(|g| g.human).count(), 1);
-        let table = crate::scenario::battle_alliances(&plan, &[], None);
-        let allies = plan.iter().filter(|g| !g.human && table.with_human(g.side)).count();
-        let foes = plan.iter().filter(|g| !table.with_human(g.side)).count();
+        let allies = plan.iter().filter(|g| !g.human && g.side == crate::Side::Player).count();
+        let foes = plan.iter().filter(|g| g.side != crate::Side::Player).count();
         assert!(allies >= 1 && foes >= 1, "Border Dispute is teams: {allies} allied computers, {foes} hostile");
         for g in plan.iter().filter(|g| !g.human) {
             assert!(!g.ships.is_empty(), "computer row {} has a fleet", g.player);
