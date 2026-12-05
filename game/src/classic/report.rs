@@ -87,25 +87,44 @@ fn draw(
                 for (k, line) in text.iter().take(6).enumerate() {
                     ctx.text(c, "Univers10", line, PANEL[0] + 14.0, TEXT_W, PANEL[1] + 18.0 + k as f32 * 15.0, false, Color::WHITE);
                 }
-                let (top, bottom) = (PANEL[3] - 32.0, PANEL[3] - 10.0);
-                let mut x = PANEL[0] + 14.0;
-                let mut button = |c: &mut ChildSpawnerCommands, label: &str, w: f32, action: Action| {
-                    ctx.text_button(c, [x, top, x + w, bottom], label, "Univers12", action);
-                    x += w + 10.0;
-                };
-                if !matches!(offer.sending, Sending::Busy(_) | Sending::Sent(_)) {
-                    let send = if matches!(offer.sending, Sending::Failed(_)) { "Try Again" } else { "Send Report" };
-                    button(c, send, 110.0, Action::SendReport);
-                }
-                button(c, "View", 60.0, Action::ViewReport);
-                button(c, "What Is Kept", 110.0, Action::ReportInfo);
-                if crash {
-                    let done = matches!(offer.sending, Sending::Sent(_));
-                    button(c, if done { "Close" } else { "No Thanks" }, 90.0, Action::DropReport);
+                for (rect, label, action) in buttons(&offer) {
+                    ctx.text_button(c, rect, label, "Univers12", action);
                 }
             });
         });
     });
+}
+
+/// The panel's buttons, left to right: their box in the 800x600 canvas, label and action.
+pub(crate) fn buttons(offer: &Offer) -> Vec<([f32; 4], &'static str, Action)> {
+    let mut list = vec![];
+    if !matches!(offer.sending, Sending::Busy(_) | Sending::Sent(_)) {
+        let send = if matches!(offer.sending, Sending::Failed(_)) { "Try Again" } else { "Send Report" };
+        list.push((send, 110.0, Action::SendReport));
+    }
+    list.push(("View", 60.0, Action::ViewReport));
+    list.push(("What Is Kept", 110.0, Action::ReportInfo));
+    if offer.why == Why::Crash {
+        let done = matches!(offer.sending, Sending::Sent(_));
+        list.push((if done { "Close" } else { "No Thanks" }, 90.0, Action::DropReport));
+    }
+    let (top, bottom) = (PANEL[3] - 32.0, PANEL[3] - 10.0);
+    let mut x = PANEL[0] + 14.0;
+    list.into_iter()
+        .map(|(label, w, action)| {
+            let rect = [x, top, x + w, bottom];
+            x += w + 10.0;
+            (rect, label, action)
+        })
+        .collect()
+}
+
+/// Where a point of the 800x600 canvas falls in the window (the canvas is centred and scaled to fit, `widgets::canvas`).
+#[cfg(test)]
+pub(crate) fn canvas_to_window(window: &Window, at: Vec2) -> Vec2 {
+    let (node, scale) = canvas(window);
+    let px = |v: Val| if let Val::Px(p) = v { p } else { 0.0 };
+    Vec2::new(px(node.left), px(node.top)) + at * scale
 }
 
 #[cfg(test)]

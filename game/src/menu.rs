@@ -343,6 +343,17 @@ pub fn overlay_closed(ig: InGame) -> bool {
 pub fn menu_active(state: Res<State<Screen>>, ig: InGame) -> bool {
     *state.get() != Screen::Battle || ig.page().is_some()
 }
+/// Run condition: the battle's own pointer is in charge (the layout's drawn pointer and the context cursors over ships, with the
+/// system pointer hidden): a battle with no in-game menu page and no network dialog over it. Otherwise the system pointer shows. A
+/// network dialog over a battle (Connection Lost, with a match's report offer above it) is drawn above the battle's pointer, so the
+/// battle's pointer would be hidden under it (#849).
+pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>) -> bool {
+    battle_owns_pointer(*state.get(), ig.page(), dialog.is_some_and(|d| d.0.is_some()))
+}
+/// [`battle_pointer`] from its inputs.
+pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, dialog: bool) -> bool {
+    screen == Screen::Battle && page.is_none() && !dialog
+}
 
 /// Control Options screen: first visible row and the row waiting for a key press.
 #[derive(Resource, Default)]

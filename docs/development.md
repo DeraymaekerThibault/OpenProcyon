@@ -92,7 +92,7 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    notices; Waiting For Players is `net::WaitingForPlayers`; the dialogs are `net::NetDialog`, and a match from the menus
    (`net::MenuMatch`) shows Connection Lost where the command line exits; with a relay set it also offers a report of the match, and
 after a crash the main menu offers one of that run: `report.rs`, drawn by `classic/report.rs`, #833 phase C, `docs/relay-data.md`;
-`--script report-offer --relay 127.0.0.1:9` is the panel's smoke and `battle_check net_report_desync` forces a desync with
+`--script report-offer --relay 127.0.0.1:9` is the crash panel's smoke, `--map red_rover --script net-dialog-battle` the match panel's over a battle (it fails unless the system pointer shows over the dialog: the battle's own pointer, `menu::battle_pointer`, gives way to it, #849), and `battle_check net_report_desync` forces a desync with
 `PROCYON_DESYNC_AT=<tick>` on one machine and sends both reports with `PROCYON_SEND_REPORT=1`, dev hooks only). The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the
    sender's newest state hash; on a difference every machine writes its state at that tick (`desync-<N>-p<player>.csv`, or beside

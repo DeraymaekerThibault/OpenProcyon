@@ -6,7 +6,7 @@ mod console;
 pub mod crew_arms;
 pub mod menu;
 mod net_dialog;
-mod report;
+pub(crate) mod report;
 mod ropes;
 pub mod setup;
 mod ship_preview;

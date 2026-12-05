@@ -29,12 +29,14 @@ pub(super) fn cursor(
     state: Res<State<crate::menu::Screen>>,
     ig: crate::menu::InGame,
     loading: Option<Res<crate::loading::Loading>>,
+    dialog: Option<Res<crate::commands::net::NetDialog>>,
     mut shown: Query<(&mut Node, &mut ImageNode, &mut Visibility), With<LayoutCursor>>,
     mut current: Local<String>,
 ) {
     let cursors = &loaded.0.pointer.cursors;
-    // No pointer over a loading battle's cover (input is dropped until it lifts).
-    let in_battle = *state.get() == crate::menu::Screen::Battle && ig.page().is_none() && loading.is_none();
+    // No pointer over a loading battle's cover (input is dropped until it lifts); none under a network dialog either, which is drawn
+    // above it: the system pointer shows there (#849).
+    let in_battle = crate::menu::battle_owns_pointer(*state.get(), ig.page(), dialog.is_some_and(|d| d.0.is_some())) && loading.is_none();
     let pick = match hover.0 {
         Some((sprite, at)) => hl::cursor_key(sprite).and_then(|k| cursors.get(k).map(|c| (k, c, at))),
         None if in_battle => window.cursor_position().and_then(|at| cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, at))),
@@ -164,6 +166,42 @@ pub(super) fn menu(
                 super::spawn(&mut commands, &ctx, slot, w, Some(Item::Slot(i)), false);
             }
         }
+    }
+}
+
+/// For the pointer tests across views (in `main.rs`): an app that runs the layout's pointer with a `default` and an `attack`
+/// cursor, the shared pointer systems, the menu states and a 1280x720 primary window.
+#[cfg(test)]
+pub(crate) fn test_app() -> (App, Entity) {
+    let mut layout = hl::Layout::default();
+    layout.pointer.cursors.insert(hl::DEFAULT_CURSOR.into(), hl::CursorPic { image: "cursor.png".into(), size: [8.0, 8.0], ..default() });
+    layout.pointer.cursors.insert("attack".into(), hl::CursorPic { image: "attack.png".into(), size: [8.0, 8.0], ..default() });
+    let mut app = App::new();
+    app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default(), bevy::state::app::StatesPlugin))
+        .init_asset::<Image>()
+        .init_state::<crate::menu::Screen>()
+        .add_sub_state::<crate::menu::Overlay>()
+        .insert_resource(Loaded(std::sync::Arc::new(layout)))
+        .init_resource::<Snap>()
+        .init_resource::<crate::commands::net::NetDialog>()
+        .add_systems(PostUpdate, cursor);
+    crate::options_menu::pointer_plugin(&mut app);
+    let window = Window { resolution: (1280, 720).into(), ..default() };
+    let win = app.world_mut().spawn((window, CursorOptions::default(), PrimaryWindow)).id();
+    (app, win)
+}
+
+/// The pointer seen this frame: the system pointer, or the layout's drawn one (`None`: no pointer at all).
+#[cfg(test)]
+pub(crate) fn seen(app: &mut App) -> Option<&'static str> {
+    let world = app.world_mut();
+    let system = world.query_filtered::<&CursorOptions, With<PrimaryWindow>>().single(world).unwrap().visible;
+    let drawn = world.query_filtered::<&Visibility, With<LayoutCursor>>().iter(world).any(|v| *v != Visibility::Hidden);
+    match (system, drawn) {
+        (true, false) => Some("system"),
+        (false, true) => Some("drawn"),
+        (true, true) => panic!("two pointers at once"),
+        (false, false) => None,
     }
 }
 
