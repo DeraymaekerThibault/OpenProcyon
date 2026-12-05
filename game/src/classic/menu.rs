@@ -797,7 +797,9 @@ fn map_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, strings: &Va
 const GAME_ROWS: usize = 7;
 
 /// The game list (`menu::net_menu`): the original's Game Name / Map / Type / Players columns in its list area, plus our Status column
-/// (#750 section 3). A game whose map is not installed is greyed and cannot be picked. PROVISIONAL: column positions (not measured).
+/// (#750 section 3). A game that cannot be joined (map not installed, full, another version) is greyed: it can be picked to read why,
+/// not joined. Not retail: "Show all" shows the games of other versions the list hides (#833 phase D). PROVISIONAL: column positions
+/// (not measured).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], net: &crate::menu::NetMenu, strings: &Value) {
     stretched_window(ctx, c, [l, t, r, b]);
@@ -820,9 +822,7 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         let y = t + 32.0 + i as f32 * 19.0;
         let tint = if row.greyed() { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE };
         let mut cell = c.spawn((ctx.node(l + 4.0, y, r - l - 8.0, 19.0), BackgroundColor(if row.selected { picked() } else { Color::NONE })));
-        if !row.greyed() {
-            cell.insert((Interaction::None, Action::PickGame(row.id)));
-        }
+        cell.insert((Interaction::None, Action::PickGame(row.id)));
         let kind = text_of(strings, if row.historical { "IDGS_TPFRONTENDTEXT01_HISTORICAL" } else { "IDGS_TPFRONTENDTEXT01_OPEN" });
         let place = if row.code.is_some() { "Internet" } else { "LAN" };
         let texts = [row.name.clone(), row.map.clone(), kind, format!("{}/{}", row.players, row.max), place.into(), row.status.short()];
@@ -834,12 +834,18 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         });
     }
     if net.rows.is_empty() {
-        ctx.text(c, BODY_FONT, "No games found yet.", l + 10.0, r - l - 20.0, t + 42.0, false, Color::srgb(0.75, 0.75, 0.75));
+        let none = if net.hidden > 0 { "No games of this version found yet." } else { "No games found yet." };
+        ctx.text(c, BODY_FONT, none, l + 10.0, r - l - 20.0, t + 42.0, false, Color::srgb(0.75, 0.75, 0.75));
+    }
+    // Games of other versions: hidden, with a button that shows them (greyed) and hides them again.
+    if net.hidden > 0 || net.show_all {
+        let label = if net.show_all { "This version only".to_string() } else { format!("Show all ({} hidden)", net.hidden) };
+        ctx.text_button(c, [r - 150.0, b - 26.0, r - 10.0, b - 6.0], &label, BODY_FONT, Action::ShowAllGames);
     }
     // The relay cannot be asked: the local network's games still show (#833).
     if let Some(why) = &net.internet_down {
-        let line = ctx.fit(BODY_FONT, &format!("Internet games unavailable: {why}"), r - l - 20.0);
-        ctx.text(c, BODY_FONT, &line, l + 10.0, r - l - 20.0, b - 14.0, false, Color::srgb(1.0, 0.6, 0.5));
+        let line = ctx.fit(BODY_FONT, &format!("Internet games unavailable: {why}"), r - l - 170.0);
+        ctx.text(c, BODY_FONT, &line, l + 10.0, r - l - 170.0, b - 14.0, false, Color::srgb(1.0, 0.6, 0.5));
     }
 }
 

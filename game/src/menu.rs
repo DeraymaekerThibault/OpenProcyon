@@ -144,6 +144,8 @@ pub enum Action {
     /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
     /// Picks the game with this id (`net_menu::GameRow::id`).
     PickGame(u64),
+    /// Not retail: the game list shows the games of other versions too, or hides them again (#833 phase D).
+    ShowAllGames,
     JoinGame,
     RefreshGames,
     Focus(Option<Field>),
@@ -1143,6 +1145,7 @@ fn buttons(
                     net_actions.write(net_menu::NetAction::Join(*id));
                 }
             }
+            Action::ShowAllGames => net_menu.show_all = !net_menu.show_all,
             Action::JoinGame => {
                 if let Some(n) = net_menu.joinable() {
                     net_actions.write(net_menu::NetAction::Join(n));
