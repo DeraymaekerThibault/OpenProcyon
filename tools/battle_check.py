@@ -91,7 +91,7 @@ def lobby(name, spec, seconds, expect):
 # "leave" (with "network"): a third machine (`--join`, row 2) plays the first third of the battle and quits; the host hands its
 # player to the computer (#750 phase 5 L) and the other two machines play on and must give the same report.
 # BATTLE_CHECK_TRACE=1: each machine of a network match also writes its trace, command log and hash dump beside its log
-# (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv), for finding where two machines first differ (tools/tracediff.py, diff).
+# (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv, .rng.txt: every battle-stream draw by its code line), for finding where two machines first differ (tools/tracediff.py, diff).
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
@@ -125,6 +125,14 @@ SCENARIOS = [
     lobby(
         "net_match",
         "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
+        90,
+        {"network"},
+    ),
+    # Two humans whose fleets meet: the_maw's first two rows start 360 apart on opposite teams, so the ships close and
+    # collide within the first minute (#792: the round 5 desync showed only once fleets met; border_dispute's never do).
+    lobby(
+        "net_contact",
+        "map=the_maw;points=1000;limit=10;slots=human,human,closed",
         90,
         {"network"},
     ),
@@ -538,6 +546,7 @@ def main():
                         "PROCYON_TRACE": str(out / f"{name}.{role}.trace.csv"),
                         "PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl"),
                         "PROCYON_SYNC_DUMP": str(out / f"{name}.{role}.sync.csv"),
+                        "PROCYON_RNG_TRACE": str(out / f"{name}.{role}.rng.txt"),
                     }
                     if os.environ.get("BATTLE_CHECK_TRACE")
                     else {},

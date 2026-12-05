@@ -946,6 +946,42 @@ fn crew_damage_control_follows_riggers_and_engineers() {
     assert_eq!(nearly, full);
 }
 
+/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. Its systems run on every
+/// pass of the fixed loop, menus and a network lobby included, so a clock kept across that time puts the repair rolls (battle
+/// stream draws) on other ticks on each machine of a match, by however long each sat in the lobby: a desync once a ship is damaged.
+/// Two battles alike but for the passes before their start must draw alike: the clock restarts at a battle start.
+#[test]
+#[ignore = "needs imported assets"]
+fn crew_repair_rolls_on_the_same_ticks_however_long_the_lobby_ran() {
+    let rolls = |lobby_passes: u32| {
+        let mut app = App::new();
+        app.insert_resource(crate::testutil::lib()).insert_resource(Time::<()>::default()).init_resource::<SimRng>().add_systems(Update, crew_repair);
+        let tick = |app: &mut App| {
+            app.world_mut().resource_mut::<Time>().advance_by(crate::BATTLE_TICK);
+            app.update();
+        };
+        for _ in 0..lobby_passes {
+            tick(&mut app);
+        }
+        crate::scenario::reset_sim(app.world_mut());
+        let lib = crate::testutil::lib();
+        let class = lib.index("Ship_Navy_ManOWar");
+        let mut hp = Health::new(&lib.classes[class]);
+        let sail = lib.classes[class].sections.iter().position(|s| s.material.contains("Cloth")).unwrap();
+        hp.sections[sail] *= 0.5;
+        app.world_mut().spawn((crate::scenario::SpawnIndex(0), Ship::new(class, crate::Side::Enemy), hp));
+        (0..800)
+            .map(|_| {
+                tick(&mut app);
+                app.world().resource::<SimRng>().states()[0]
+            })
+            .collect::<Vec<_>>()
+    };
+    let fresh = rolls(0);
+    assert_ne!(fresh.first(), fresh.last(), "the damaged sail is never repaired: the test sees nothing");
+    assert!(rolls(48) == fresh, "the repair rolls depend on the time before the battle");
+}
+
 /// Computer ships mended reinforced wood by 5 and iron by 2 per tick in the retail 1-vs-1 runs (their crew was not logged).
 /// The hull step is floor(10 x c x material factor) with c the mean engineering, leadership bonus included: that is 5 and 2
 /// for any c from 0.746 to 0.895, which a rating-7 engineer (the rating the computer fleets almost always hire) reaches with

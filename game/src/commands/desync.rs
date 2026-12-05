@@ -161,6 +161,7 @@ pub(super) fn check(
     let shell_list = || shells.iter().map(|(i, tf)| (*i, tf.translation)).collect::<Vec<_>>();
     let rng = rng.map_or([0; 4], |r| r.states());
     let hash = state_hash(state(), shell_list(), rng);
+    crate::combat::rng_trace::line(format_args!("tick {tick} battle {:016x}", rng[0]));
     if let Ok(path) = std::env::var("PROCYON_SYNC_DUMP") {
         use std::io::Write;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);

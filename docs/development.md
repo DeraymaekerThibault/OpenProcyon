@@ -79,7 +79,10 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    ships' poses, speeds, headings and hit points, shells, the random streams, in creation order), and every replay compares its
    own: at the first difference it stops with exit code 3 (`desync at tick N`, which `battle_check` reports) and writes this
    machine's state at that tick as `<log>.desync-<N>.csv` in the trace layout, for `tracediff`. To find the first differing tick
-   itself, replay twice with `PROCYON_TRACE` and compare the traces.
+   itself, replay twice with `PROCYON_TRACE` and compare the traces. When only the random streams differ (`PROCYON_SYNC_DUMP=<file>`
+   writes every hashed value with its bits; `diff` two machines' files), `PROCYON_RNG_TRACE=<file>` (`combat::rng_trace`) writes every
+   draw from the battle stream with the code line that drew it and a `tick N` line at each hash: `diff` names the draw one machine
+   added or skipped (#792). `BATTLE_CHECK_TRACE=1 python3 -m tools.battle_check net_contact` writes all of these for both machines.
    A network match (#369 phase 4, `commands/net.rs`): every machine starts with its own `--as-player`, the host with `--host <port>`
    and the `--lobby`, the others with `--join <addr:port>`: a joining machine asks the host what the match is (`net::start_join`),
    joins its lobby, and gets the setup and seed at the host's Launch (players do the same from Multiplayer: the game list and
