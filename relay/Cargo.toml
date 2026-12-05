@@ -1,0 +1,13 @@
+[package]
+name = "openprocyon-relay"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+rust-version = "1.97.1"
+description = "Relay server for OpenProcyon internet matches (#833): splices a joining machine's socket to the host's."
+
+# std only, no dependencies: the server builds in seconds on a small VPS and has nothing to update but itself.
+[dependencies]
+
+[lib]
+doctest = false
