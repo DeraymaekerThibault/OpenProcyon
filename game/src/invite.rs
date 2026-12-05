@@ -23,9 +23,10 @@ pub fn program_of(command: &str) -> Option<PathBuf> {
     command.trim().strip_prefix('"')?.split_once('"').map(|(program, _)| PathBuf::from(program))
 }
 
-/// A development build: a program inside a Cargo `target` folder.
+/// A development build: a program inside a Cargo `target` folder. The folder names are split on both separators, not by
+/// `Path::components`, so a registered Windows path reads the same on every system (and in the tests on Linux).
 fn development(program: &Path) -> bool {
-    program.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target"))
+    program.to_string_lossy().split(['/', '\\']).any(|c| c.eq_ignore_ascii_case("target"))
 }
 
 /// Whether this program (`program`) should register the scheme, given the command registered now (none: not registered).
