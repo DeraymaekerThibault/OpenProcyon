@@ -174,7 +174,7 @@ pub struct Screens {
     /// The selected ship's name plate, drawn while a ship other than the command ship is selected.
     pub plate: Option<Widget>,
     /// Drawn over the whole window on a root of its own, in list order, whatever the battle HUD shows (cinematics, the HUD hidden)
-    /// and before the player's ship exists: the battle notice, the end line. Each widget shows by its own `show`.
+    /// and before the player's ship exists: the mission overlay, the battle notice, the end line, the loading cover. Each widget shows by its own `show`.
     pub messages: Vec<Widget>,
 }
 
@@ -489,7 +489,7 @@ pub struct Widget {
     pub icons: HashMap<String, ChartIcon>,
     pub labels: Option<ChartText>,
     // image
-    /// How a picture fills its box: `stretch` (default), `contain`, `cover`.
+    /// How a picture fills its box: `stretch` (default), `contain`, `cover`, or `none` (its own size in px, centred).
     pub fit: Option<String>,
     // star map
     /// `[from, to]`: the widget fades in over this part (0..1) of the star map's open animation.
@@ -881,7 +881,7 @@ const WIDGET_KEYS: &[&str] = &[
 pub const WIDGET_TYPES: &[&str] = &["panel", "row", "column", "text", "image", "gauge", "button", "repeat", "chart", "chat", "radar"];
 /// A radar's icon kinds.
 const RADAR_KINDS: &[&str] = &["enemy", "friend"];
-pub const FITS: &[&str] = &["stretch", "contain", "cover"];
+pub const FITS: &[&str] = &["stretch", "contain", "cover", "none"];
 pub const ANCHORS: &[&str] = &["top-left", "top", "top-right", "left", "centre", "center", "right", "bottom-left", "bottom", "bottom-right"];
 const CHART_KINDS: &[&str] = &["player", "ally", "enemy", "whale", "objective"];
 
@@ -979,6 +979,10 @@ pub enum Flag {
     Notice,
     /// The battle is decided and its end line shows (`scenario::EndLine`).
     Ended,
+    /// The battle is loading (`loading::Loading`): what it shows is not ready yet.
+    Loading,
+    /// The mission rules show a full-screen picture (`Open HUD Texture Overlay`: the end credits, the tutorial pages).
+    Overlay,
     GunReady,
     GunRecharging,
     GunDestroyed,
@@ -1035,6 +1039,8 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("selected.other", Flag::SelectedOther, ANY),
     ("notice", Flag::Notice, ANY),
     ("ended", Flag::Ended, ANY),
+    ("loading", Flag::Loading, ANY),
+    ("overlay", Flag::Overlay, ANY),
     ("item.ready", Flag::GunReady, &[S::Gun]),
     ("item.recharging", Flag::GunRecharging, &[S::Gun]),
     ("item.destroyed", Flag::GunDestroyed, &[S::Gun]),
@@ -1125,6 +1131,8 @@ pub enum Text {
     Notice,
     /// The battle's end line ("Game Lost!  Exiting..."), from the string table.
     EndLine,
+    /// The name of the mission rules' full-screen picture (`credit01`: `hud/overlay/credit01.png`), empty without one.
+    Overlay,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1142,6 +1150,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("fleet.rows", Text::FleetRows, ANY),
     ("notice.text", Text::Notice, ANY),
     ("end.line", Text::EndLine, ANY),
+    ("overlay.name", Text::Overlay, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1462,8 +1471,9 @@ impl Tint {
     }
 }
 
-/// What a picture source names: a live picture binding (`"{ship.icon}"`), or an overlay path, filled once per item where it has
-/// braces (`"hud/my/formation_{item.key}.png"`).
+/// What a picture source names: a live picture binding (`"{ship.icon}"`), or an overlay path. An image's path with braces follows
+/// the game (`"hud/overlay/{overlay.name}.png"`), and draws nothing while a binding in it is empty; in a repeat it is filled once
+/// per item (`"hud/my/formation_{item.key}.png"`).
 #[derive(Clone, PartialEq, Debug)]
 pub enum Source {
     Bound(Picture),
@@ -1815,7 +1825,7 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     }
     if let Some(f) = &w.fit {
         if !FITS.contains(&f.as_str()) {
-            r.error(&key("fit"), format!("fit '{f}' (stretch, contain or cover)"));
+            r.error(&key("fit"), format!("fit '{f}' (stretch, contain, cover or none)"));
         } else if w.kind != "image" && !(w.kind == "button" && f == "stretch" && w.sprite.is_some()) {
             r.warn(&key("fit"), "only an image reads fit (a button with a sprite reads stretch)");
         }
@@ -2651,7 +2661,7 @@ mod tests {
             "screens.battle[1].type: the chat lines are drawn only in the chat panel (screens.chat)",
             "screens.battle[2].fit: only an image reads fit (a button with a sprite reads stretch)",
             "screens.battle[2].thumb: only a chat widget reads thumb",
-            "screens.battle[3].fit: fit 'zoom' (stretch, contain or cover)",
+            "screens.battle[3].fit: fit 'zoom' (stretch, contain, cover or none)",
             "screens.battle[4].text: no text 'selected.nam' (did you mean 'selected.name'?)",
             "screens.battle[6].fit: only an image reads fit (a button with a sprite reads stretch)",
             "screens.map[0].reveal: reveal [0.8, 0.2]: two shares of the open animation, 0 <= from <= to <= 1",
@@ -3463,9 +3473,12 @@ mod tests {
         "plate.centre",
         "plate.name",
         "plate.right",
+        "overlay",
         "notice",
         "notice.text",
         "end",
+        "loading",
+        "loading.text",
         "map.background",
         "map.lines.top_left",
         "map.lines.top_right",
@@ -3537,6 +3550,6 @@ mod tests {
         assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
         // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
-        assert!(rest.iter().all(|id| ["chat", "plate", "notice", "end", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
+        assert!(rest.iter().all(|id| ["chat", "plate", "overlay", "notice", "end", "loading", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
     }
 }

@@ -19,15 +19,6 @@ pub fn hud_scale(window: &Window) -> f32 {
     window.height().max(1.0) / REF_H
 }
 
-/// Size of full-screen message text (the end line, "Loading...") at `MESSAGE_TEXT_REF_H` window height.
-/// PROVISIONAL: one reference-footage frame measured about 16-17 px of 1080.
-pub const MESSAGE_TEXT_PX: f32 = 17.0;
-pub const MESSAGE_TEXT_REF_H: f32 = 1080.0;
-
-/// Message text size in pixels for this window.
-pub fn message_text_size(window: &Window) -> f32 {
-    MESSAGE_TEXT_PX * window.height().max(1.0) / MESSAGE_TEXT_REF_H
-}
 pub const MAX_CONTACTS: usize = 16;
 /// Radar range in world units mapped to the disk's radius: retail draws ships out to ~153 units (0.297 px per unit on a 45.6 px disk)
 /// and none beyond (docs/re/hud.md).
@@ -1002,7 +993,6 @@ pub mod tests {
         let s = hud_scale(&window);
         assert!(s > 0.0, "zero height still scales by a positive amount");
         assert!((window.width() / s).is_finite(), "window width in reference px stays finite");
-        assert!(message_text_size(&window) > 0.0, "message text keeps a positive font size");
         let gone = Window { resolution: bevy::window::WindowResolution::new(0, 0), ..default() };
         assert!((gone.width() / hud_scale(&gone)).is_finite());
     }

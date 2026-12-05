@@ -39,12 +39,29 @@ pub fn plugin(app: &mut App) {
         Update,
         (
             build.before(HudSet).after(crate::sprites::choose_skin),
-            (snapshot, labels::spawn, target::spawn, pointer::menu, map::open, chat::build, chat::lines, messages::build, apply, gauges, texts, images, tints, sprite_art, blips)
+            (
+                snapshot,
+                labels::spawn,
+                target::spawn,
+                pointer::menu,
+                map::open,
+                chat::build,
+                chat::lines,
+                messages::build,
+                apply,
+                gauges,
+                texts,
+                images,
+                paths,
+                tints,
+                sprite_art,
+                blips,
+            )
                 .chain()
                 .after(HudSet),
             (labels::place, target::place, map::chart).after(crate::camera).after(apply),
             map::reveal.after(map::chart).after(images),
-            fit.after(images),
+            fit.after(images).after(paths),
             scroll.after(apply),
             ring::update.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(resource_exists::<crate::panels::LayoutRing>),
         )
@@ -159,6 +176,10 @@ struct Snap {
     notice: Option<String>,
     /// The battle's end line: its string id and its text, once the battle is decided.
     end_line: Option<(String, String)>,
+    /// The battle is loading.
+    loading: bool,
+    /// The mission rules' full-screen picture.
+    overlay: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -268,6 +289,7 @@ struct Sources<'w, 's> {
     real: Res<'w, Time<Real>>,
     notice: Res<'w, crate::commands::net::BattleNotice>,
     end_line: Option<Res<'w, crate::scenario::EndLine>>,
+    loading: Option<Res<'w, crate::loading::Loading>>,
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -279,6 +301,11 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     if end != s.end_line.as_ref().map(|(id, _)| id.as_str()) {
         // The string table is read once, when the line appears.
         s.end_line = end.map(|id| (id.to_string(), crate::menu::text_of(crate::menu::strings(), id)));
+    }
+    s.loading = src.loading.is_some();
+    let overlay = src.mission.as_ref().and_then(|m| m.script.overlay.as_deref());
+    if s.overlay.as_deref() != overlay {
+        s.overlay = overlay.map(str::to_string);
     }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
@@ -403,6 +430,8 @@ impl Snap {
             Flag::SelectedOther => self.selected_other,
             Flag::Notice => self.notice.is_some(),
             Flag::Ended => self.end_line.is_some(),
+            Flag::Loading => self.loading,
+            Flag::Overlay => self.overlay.is_some(),
             Flag::GunReady => gun(&|g| g.state == Some(BankState::Ready)),
             Flag::GunRecharging => gun(&|g| g.state == Some(BankState::Recharging)),
             Flag::GunDestroyed => gun(&|g| g.state == Some(BankState::Destroyed)),
@@ -468,6 +497,7 @@ impl Snap {
             (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet.len()).to_string(),
             (hl::Text::Notice, _) => self.notice.clone().unwrap_or_default(),
             (hl::Text::EndLine, _) => self.end_line.as_ref().map(|l| l.1.clone()).unwrap_or_default(),
+            (hl::Text::Overlay, _) => self.overlay.clone().unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -1239,17 +1269,23 @@ fn spawn_image(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, bas
     let tint = c.snap.tint_of(base.tint.as_ref(), item);
     let bound_tint = base.tint.as_ref().and_then(hl::TintSpec::colour).is_some_and(|t| Tint::parse(t, sc) == Ok(Tint::ItemColour)).then_some(BoundTint { item });
     let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-    // `contain` and `cover` keep the picture's shape: `fit` sizes it once its size is known.
+    // `contain`, `cover` and `none` keep the picture's shape: `fit` sizes it once its size is known.
     let fit = match w.fit.as_deref() {
         Some("contain") => Some(Fit::Contain),
         Some("cover") => Some(Fit::Cover),
+        Some("none") => Some(Fit::None),
         _ => None,
     };
     let mut e = match Source::parse(w.src.as_deref().unwrap_or(""), sc).0 {
-        // A picture binding follows the game; a path is filled once per item (`formation_{item.key}.png`).
+        // A picture binding follows the game, and so does a path with bindings outside a repeat (`{overlay.name}.png`); in a repeat
+        // a path is filled once per item (`formation_{item.key}.png`).
         Source::Bound(picture) => {
             let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..default() };
             commands.spawn((img, full, BoundImage { picture, item, last: None }, ChildOf(parent), FocusPolicy::Pass))
+        }
+        Source::Path(path) if item.is_none() && path.is_live() && !path.per_faction() => {
+            let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..default() };
+            commands.spawn((img, full, BoundPath { path, last: None }, Visibility::Hidden, ChildOf(parent), FocusPolicy::Pass))
         }
         Source::Path(path) => {
             let img = ImageNode { color: tint, image_mode: NodeImageMode::Stretch, ..ImageNode::new(c.assets.load(c.fill(&path, item))) };
@@ -1532,6 +1568,8 @@ fn sprite_art(
 enum Fit {
     Contain,
     Cover,
+    /// The picture's own size in px, centred.
+    None,
 }
 
 /// Where a picture of `image` px stands in a box of `outer` px: its top-left and size.
@@ -1540,7 +1578,11 @@ fn fitted(fit: Fit, image: Vec2, outer: Vec2) -> (Vec2, Vec2) {
         return (Vec2::ZERO, outer);
     }
     let (kx, ky) = (outer.x / image.x, outer.y / image.y);
-    let k = if fit == Fit::Contain { kx.min(ky) } else { kx.max(ky) };
+    let k = match fit {
+        Fit::Contain => kx.min(ky),
+        Fit::Cover => kx.max(ky),
+        Fit::None => 1.0,
+    };
     let size = image * k;
     ((outer - size) / 2.0, size)
 }
@@ -1882,6 +1924,46 @@ fn texts(snap: Res<Snap>, mut q: Query<(&BoundText, &mut Text)>) {
         if t.0 != next {
             t.0 = next;
         }
+    }
+}
+
+/// An image's overlay path with live bindings (outside a repeat): the file it names now, `None` while a binding in it is empty.
+#[derive(Component)]
+struct BoundPath {
+    path: Template,
+    last: Option<String>,
+}
+
+impl Snap {
+    /// The path a live template names now, `None` while one of its bindings is empty.
+    fn path(&self, t: &Template) -> Option<String> {
+        let mut empty = false;
+        let path = t.fill(|b| {
+            let v = self.text(b, None);
+            empty |= v.is_empty();
+            v
+        });
+        (!empty).then_some(path)
+    }
+}
+
+fn paths(snap: Res<Snap>, assets: Res<AssetServer>, mut q: Query<(&mut BoundPath, &mut ImageNode, &mut Visibility)>) {
+    for (mut b, mut img, mut vis) in &mut q {
+        let path = snap.path(&b.path);
+        if path == b.last {
+            continue;
+        }
+        match &path {
+            Some(p) => {
+                img.image = assets.load(p.clone());
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                img.image = Handle::default();
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+        b.last = path;
     }
 }
 
@@ -2373,6 +2455,23 @@ mod tests {
         assert_eq!((s.text(hl::Text::Notice, None), s.text(hl::Text::EndLine, None)), ("Connection lost with Bob.".to_string(), "Game Lost!".to_string()));
         let quiet = Snap::default();
         assert!(!quiet.flag(Flag::Notice, None) && !quiet.flag(Flag::Ended, None) && quiet.text(hl::Text::EndLine, None).is_empty());
+    }
+
+    #[test]
+    fn the_message_layer_reads_the_loading_battle_and_the_overlay() {
+        let s = Snap { loading: true, overlay: Some("credit01".into()), ..default() };
+        assert!(s.flag(Flag::Loading, None) && s.flag(Flag::Overlay, None));
+        let (path, _) = Template::parse("hud/overlay/{overlay.name}.png", Scope::None);
+        assert_eq!(s.path(&path).as_deref(), Some("hud/overlay/credit01.png"));
+        let quiet = Snap::default();
+        assert!(!quiet.flag(Flag::Loading, None) && !quiet.flag(Flag::Overlay, None));
+        assert_eq!(quiet.path(&path), None, "no picture while the name is empty");
+    }
+
+    #[test]
+    fn a_picture_at_its_own_size_stands_centred_in_its_box() {
+        let outer = Vec2::new(1280.0, 720.0);
+        assert_eq!(fitted(Fit::None, Vec2::new(512.0, 256.0), outer), (Vec2::new(384.0, 232.0), Vec2::new(512.0, 256.0)));
     }
 
     #[test]

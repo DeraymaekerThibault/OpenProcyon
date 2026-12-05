@@ -28,11 +28,13 @@ pub(super) fn cursor(
     snap: Res<Snap>,
     state: Res<State<crate::menu::Screen>>,
     ig: crate::menu::InGame,
+    loading: Option<Res<crate::loading::Loading>>,
     mut shown: Query<(&mut Node, &mut ImageNode, &mut Visibility), With<LayoutCursor>>,
     mut current: Local<String>,
 ) {
     let cursors = &loaded.0.pointer.cursors;
-    let in_battle = *state.get() == crate::menu::Screen::Battle && ig.page().is_none();
+    // No pointer over a loading battle's cover (input is dropped until it lifts).
+    let in_battle = *state.get() == crate::menu::Screen::Battle && ig.page().is_none() && loading.is_none();
     let pick = match hover.0 {
         Some((sprite, at)) => hl::cursor_key(sprite).and_then(|k| cursors.get(k).map(|c| (k, c, at))),
         None if in_battle => window.cursor_position().and_then(|at| cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, at))),
@@ -41,6 +43,9 @@ pub(super) fn cursor(
     let Some((key, pic, at)) = pick else {
         for (.., mut vis) in &mut shown {
             vis.set_if_neq(Visibility::Hidden);
+        }
+        if loading.is_some() && system.visible {
+            system.visible = false;
         }
         return;
     };

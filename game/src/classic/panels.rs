@@ -1,13 +1,12 @@
-//! Classic (retail) in-game HUD: what no layout draws, as Bevy UI nodes: the mission overlay, and the sprite helpers the classic
-//! player-names window uses. The battle screen's panels, the Chat History panel and the selected ship's name plate are `content/`'s
-//! retail layout, `data/hud/retail.json`, drawn by `layout/`; the `game-speed` mod's speed plate is an edit of it. Behaviour
-//! (clicks, gauge values, contacts, talking-head state, the chat log) is in the shared `panels.rs`.
+//! Classic (retail) in-game HUD: the sprite helpers the classic player-names window uses. The battle screen's panels, the Chat
+//! History panel, the selected ship's name plate and the mission overlay are `content/`'s retail layout, `data/hud/retail.json`,
+//! drawn by `layout/`; the `game-speed` mod's speed plate is an edit of it. Behaviour (clicks, gauge values, contacts,
+//! talking-head state, the chat log) is in the shared `panels.rs`.
 //!
 //! Sprites come from the retail `hud.hdt` (`hud/hud.json`) in the art set of the player's faction (`HudData::skin`). Sizes are in the
 //! 640x480 reference pixels of that data, multiplied by `window height / REF_H`. Every node edge is rounded to whole physical pixels
 //! (`panels::snap`).
 use bevy::prelude::*;
-use bevy::ui::FocusPolicy;
 
 use crate::panels::{HudSet, px};
 use crate::pointer::Pointer;
@@ -20,42 +19,7 @@ pub(super) struct States {
     s: f32,
 }
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (overlay, button_states).after(HudSet));
-}
-
-#[derive(Component)]
-struct Overlay;
-
-/// The mission rules' full-screen texture (end credits, tutorial pages), centred at native size. PROVISIONAL: retail placement unknown.
-fn overlay(mut commands: Commands, assets: Res<AssetServer>, mission: Option<Res<crate::campaign::Mission>>, old: Query<(Entity, &Name), With<Overlay>>) {
-    let want = mission.as_ref().and_then(|m| m.script.overlay.as_deref());
-    if old.iter().next().map(|(_, n)| n.as_str()) == want {
-        return;
-    }
-    for (e, _) in &old {
-        commands.entity(e).despawn();
-    }
-    if let Some(n) = want {
-        commands
-            .spawn((
-                Overlay,
-                Name::new(n.to_string()),
-                crate::Scenario,
-                GlobalZIndex(40),
-                FocusPolicy::Pass,
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..default()
-                },
-            ))
-            .with_children(|p| {
-                p.spawn(ImageNode::new(assets.load(format!("hud/overlay/{n}.png"))));
-            });
-    }
+    app.add_systems(Update, button_states.after(HudSet));
 }
 
 /// What the build needs to turn a sprite name into a node.
