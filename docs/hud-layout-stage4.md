@@ -269,3 +269,21 @@ and, with its last user, `classic/panels.rs` (its asset test moved to `sprites.r
 The six icon widgets are the three cases (plain while alliances are fixed, a button while they may change and the player is in, the
 change art without a button once the player is out) for allied and not allied. The row height is the flag's height plus the gap
 between flags (21 + 2: the classic code's 23), and the name's box ends an `ALLIED` icon's width before the edge (the classic 29).
+
+### Slice 5 as built: the boarding bar
+
+`retail.json`'s `world.boarding` draws the boarding status bar, drawn by `layout/boarding.rs` (a tree per live fight, on its target's
+point, hidden in a cinematic and beyond `near`). Gone: `classic/boarding_bar.rs`. The format gained the part `world.boarding`
+(`near`, `widgets`; a mod can replace it like the other parts), the scope of a fight, `item.share` and `item.attacking`. The
+strength bar is one bar gauge with a track (the classic two fills), its box `RelativeStrengthBar_*` from hud.hdt (the classic code's
+fixed 40, 13 to 130, 29 are those numbers). PROVISIONAL, kept from the classic code: the place (the classic 171 x 40 bar half its
+width left and 1.6 times its height above the target's point; the sprite is 172 x 41), the 250 and the two colours.
+
+Checked in game against main, fixed step at 1280x720: `--map red_rover --script board --dist 100`, frames 1280, 1300 and 1330, both
+builds with a local patch that lets the crews meet at once (see below): both bars (the player boarding, and the enemy boarding
+back) on main's pixels, the discs, the sword and shield on the right sides; main drew a 1 px dark seam between the blue and the red
+that the gauge does not. Out of range (`--dist` left out): no bar, as on main.
+
+Found on the way: in a plain `--script board` run (red_rover, mousetrap, ambush) the fight never goes live on main either: the grapple
+is lost while the hulls close ("loses ... centres 11.4 apart, bit at 88.6"), and the fight breaks off before the crews meet.
+
