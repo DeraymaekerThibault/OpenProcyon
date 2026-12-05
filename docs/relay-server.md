@@ -143,15 +143,16 @@ sudo install -m 755 relay/target/release/openprocyon-relay /usr/local/bin/
 sudo systemctl restart openprocyon-relay
 ```
 
-A restart drops the running matches and the listed games. Until the relay can drain (open question below), update when no match
-is running: `status` shows `splices: 0`.
+**A restart drops every running match and every listed game.** This is accepted for now (#833). Restart rarely and at quiet
+times, preferably when `status` shows `"splices":0` and `"games":0`. The same goes for `apt upgrade` reboots: let
+unattended-upgrades install security updates, and reboot by hand at a quiet time.
+
+Later, the relay could be updated without dropping matches: a systemd socket unit (`openprocyon-relay.socket`) would hold the
+port and hand it to the new process, while the old one finishes its running splices. That needs the relay to accept a socket
+from systemd and to stop listing new games when told to. It is not built yet.
 
 ## Open questions
 
-- **Updating without dropping matches.** #833 asks for the old process to drain while a new one takes new connections. With
-  std only, the relay cannot share its port with a second process (`SO_REUSEPORT`) or catch a signal. Options: a systemd socket
-  unit that hands the listening socket over, a second port during the switch, or one small dependency. Decide before the first
-  release.
 - **IPv6.** `listen = [::]:47625` serves IPv6, and on Linux usually IPv4 too, but a host and its joiners can then appear under
   two addresses in the per-IP limits.
 - The limits in `relay.conf` are PROVISIONAL until real matches have been measured.

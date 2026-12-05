@@ -1,8 +1,10 @@
 #!/bin/sh
 # The validation gate, in tiers. usage: tools/check.sh [--quick | --full [--allow-partial]]
 #   --quick  while iterating (seconds): ruff and the hygiene rules always; rustfmt + clippy when Rust changed, the Python tests
-#            when Python changed ("changed" = against the merge base with origin/main, plus uncommitted and untracked files).
-#   default  before a commit: ruff, hygiene, Python tests, rustfmt, clippy, Rust tests (asset tests too when an import exists).
+#            when Python changed, the relay's rustfmt + clippy when relay/ changed ("changed" = against the merge base with
+#            origin/main, plus uncommitted and untracked files).
+#   default  before a commit: ruff, hygiene, Python tests, rustfmt, clippy, Rust tests (asset tests too when an import exists),
+#            and the relay server's rustfmt, clippy and tests (relay/, its own std-only crate; seconds).
 #   --full   before a push or PR: default + the `fast` game build, the startup smoke, the battle check and the replay check. Fails without imported
 #            assets unless --allow-partial.
 # Cheap checks run first (the Python tests run beside the Rust steps). Each step prints one line; its full log is local/check/<step>.log. The last line is GATE OK, GATE FAIL
@@ -76,10 +78,12 @@ bg_finish() {
   [ -z "$bg_failed" ] || { echo "GATE FAIL $bgname ($logs/$bgname.log)"; exit 1; }
 }
 
-rust=1 python=1
+rust=1 python=1 relay=1
 if [ "$tier" = quick ] && base=$(git merge-base HEAD origin/main 2>/dev/null || git rev-parse HEAD 2>/dev/null); then
   changed=$( { git diff --name-only "$base"; git ls-files -o --exclude-standard; } 2>/dev/null)
-  printf '%s\n' "$changed" | grep -q -E '^game/|\.rs$' || rust=
+  # The relay (relay/) is its own crate: a change there checks the relay, not the game.
+  printf '%s\n' "$changed" | grep -v '^relay/' | grep -q -E '^game/|\.rs$' || rust=
+  printf '%s\n' "$changed" | grep -q '^relay/' || relay=
   printf '%s\n' "$changed" | grep -q -E '\.py$' || python=
 fi
 
@@ -101,10 +105,15 @@ if [ -n "$rust" ]; then
   step rustfmt cargo fmt --manifest-path game/Cargo.toml --check
   step clippy cargo clippy --manifest-path game/Cargo.toml --all-targets -- -D warnings
 fi
+# The relay server: a small std-only crate with its own target folder (relay/README.md); its tests run on the default tier.
+if [ -n "$relay" ]; then
+  step relay-fmt cargo fmt --manifest-path relay/Cargo.toml --check
+  step relay-clippy cargo clippy --manifest-path relay/Cargo.toml --all-targets -- -D warnings
+fi
 if [ "$tier" = quick ]; then
   skipped=${rust:+x}${python:+y}  # x: Rust checked, y: Python tests ran
-  case $skipped in x) note=" (no Python change: Python tests skipped)" ;; y) note=" (no Rust change: rustfmt, clippy skipped)" ;;
-    "") note=" (no Rust or Python change: rustfmt, clippy, Python tests skipped)" ;; *) note= ;; esac
+  case $skipped in x) note=" (no Python change: Python tests skipped)" ;; y) note=" (no game Rust change: its rustfmt, clippy skipped)" ;;
+    "") note=" (no game Rust or Python change: its rustfmt, clippy and the Python tests skipped)" ;; *) note= ;; esac
   bg_finish
   echo "GATE OK quick $(($(date +%s) - start))s$note"
   exit 0
@@ -115,6 +124,7 @@ if [ "$imported" = 1 ]; then
 else
   step rust-tests cargo test --manifest-path game/Cargo.toml
 fi
+step relay-tests cargo test --manifest-path relay/Cargo.toml
 skipped=
 if [ "$tier" = full ]; then
   if [ "$imported" = 1 ]; then

@@ -36,6 +36,28 @@ with another `relay` version gets `{"relay":1,"error":"version"}`: the game says
 A client may send its first game bytes right after its `join` or `accept` line, without waiting. The relay keeps whatever
 arrives before the splice and passes it on after the `ok` line.
 
+### A join, step by step
+
+```
+host    -> relay   {"relay":1,"op":"host","info":{...}}            (control connection, stays open)
+relay   -> host    {"relay":1,"code":"K7QXM","key":"9f2c..."}
+joiner  -> relay   {"relay":1,"op":"join","code":"k7qxm"}           (may be followed at once by the game's ask)
+relay   -> host    {"relay":1,"waiting":1}                          (on the control connection)
+host    -> relay   {"relay":1,"op":"accept","code":"K7QXM","n":1,"key":"9f2c..."}   (a new connection)
+relay   -> host    {"relay":1,"ok":true}                            (on the accept connection)
+relay   -> joiner  {"relay":1,"ok":true}
+                   ... then the game's own protocol, both ways, untouched
+```
+
+- **The accept key.** The answer to `host` carries a secret `key` (32 hex digits) with the code. Every `accept` must repeat it,
+  or the relay answers `wrong_key`. The code is not secret (`list` shows it and players share it), so without the key anyone
+  could accept a waiting joiner in the host's place. The key never leaves the host's control connection: the game keeps it in
+  memory only and never shows it.
+- **The ok line, or a refusal.** Before the splice, both ends get exactly one line from the relay: `{"relay":1,"ok":true}`
+  when it starts, or `{"relay":1,"error":"<reason>"}` (below) followed by the close. The client reads this line first, and only
+  then treats the stream as a game connection. So "the host did not answer" (`no_answer`) or "the game is gone"
+  (`unknown_code`, `host_left`) reach the player as such, not as a broken game message.
+
 ### The host's control connection
 
 Lines from the host, each a JSON object:
