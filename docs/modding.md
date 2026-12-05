@@ -352,7 +352,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Debris smoke that stops after a few seconds | always | presentation | `game/src/combat/damage.rs` |
 | Damage decals cleared by a full dock repair | always | presentation | `game/src/decals.rs` |
 | Flags hung on the nearest staff | always | presentation | `game/src/flag.rs` |
-| Loading cover over a battle that is still loading | always | presentation | `game/src/loading.rs`, `game/src/classic/world_hud.rs` |
+| Loading cover over a battle that is still loading | always (the retail layout's `loading` message) | presentation | `game/src/loading.rs`, `game/src/layout/messages.rs` |
 
 `game/src/render/` stands for its modules: each one that is part of the render profile starts `Not retail:` (shared helpers such
 as `batch.rs`, which the retail effects use too, do not). The mission rule extensions are described in "Mission rule extensions"

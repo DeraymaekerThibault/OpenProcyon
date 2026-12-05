@@ -1,16 +1,14 @@
-//! World-anchored HUD: the objective navigation indicator under the player's ship, the lob marker and the loading cover. The
-//! ship-name banners, the target chevrons and the end line are `content/`'s retail layout (`world.labels`, `world.target`,
+//! World-anchored HUD: the objective navigation indicator under the player's ship and the lob marker. The ship-name banners, the
+//! target chevrons, the end line and the loading cover are `content/`'s retail layout (`world.labels`, `world.target`,
 //! `screens.messages`), drawn by `layout/`.
 use bevy::prelude::*;
 
-use crate::panels::{LayoutRing, cinematic, message_text_size};
-use crate::sprites::Fonts;
+use crate::panels::{LayoutRing, cinematic};
 use crate::{Library, PlayerShip, Ship};
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Update, navigation.after(crate::camera).before(crate::sky).in_set(crate::battle::BattleActive).run_if(not(resource_exists::<LayoutRing>)))
-        .add_systems(Update, lob_marker.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<crate::combat::LobAim>))
-        .add_systems(Update, loading_cover);
+        .add_systems(Update, lob_marker.run_if(in_state(crate::menu::Screen::Battle)).run_if(resource_exists::<crate::combat::LobAim>));
 }
 
 #[derive(Component)]
@@ -42,38 +40,6 @@ fn lob_marker(mut commands: Commands, assets: Res<AssetServer>, aim: Res<crate::
         Visibility::default(),
         crate::data::scene(&assets, &format!("LOBTARGET_{weapon}{twin}.glb")),
     ));
-}
-
-#[derive(Component)]
-struct LoadingCover;
-
-/// Not retail: the cover over a loading battle (`loading.rs`), black with one word, above the HUD. PROVISIONAL: it stands in for
-/// retail's loading screen, whose layout is not specified yet.
-fn loading_cover(
-    mut commands: Commands,
-    loading: Option<Res<openprocyon::loading::Loading>>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    fonts: Option<Res<Fonts>>,
-    shown: Query<Entity, With<LoadingCover>>,
-) {
-    match (loading.is_some(), shown.iter().next()) {
-        (false, Some(cover)) => commands.entity(cover).despawn(),
-        (true, None) => {
-            let node = Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            };
-            let mut cover = commands.spawn((LoadingCover, node, BackgroundColor(Color::BLACK), GlobalZIndex(1000)));
-            if let Some(font) = fonts.as_ref().and_then(|f| f.0.get("Immi14")) {
-                cover.with_child(font.text("Loading...", message_text_size(&window) / font.size, Color::WHITE));
-            }
-        }
-        _ => {}
-    }
 }
 
 #[derive(Component)]

@@ -7,7 +7,7 @@ time, each checked against main's pixels in all three factions and played by the
 replaces it. When it ends, `classic/` draws no part of the battle screen but world rendering (the objective indicator's meshes and
 the lob marker, A2), the console and the front end.
 
-Status: the owner answered the open questions (§4, 2026-12-05). Nothing here is built yet.
+Status: the owner answered the open questions (§4, 2026-12-05). Slices 1 and 2 are built (below).
 
 ## Contents
 
@@ -205,3 +205,21 @@ Checked in game (main's build, with the same `hud-parts` line, against this one;
 - PROVISIONAL, copied: the notice's place, font, gold and 6 s; the end line's size and height.
 
 Not seen: a real lost connection in a network match, and another window height.
+
+### Slice 2 as built: the loading cover and the mission overlay
+
+Both are widgets of `screens.messages` in `retail.json`: `overlay` first (under the other messages), `loading` (with
+`loading.text`, its word written in the file, A2) last, so it covers the rest. New in the format: the conditions `loading` and
+`overlay`, the text `overlay.name`, `fit: "none"` (a picture at its own size in px, centred in its box), and image paths with
+bindings outside a repeat follow the game (`"hud/overlay/{overlay.name}.png"`; nothing drawn while a binding in it is empty), where
+before they were filled once. The pointer is hidden while a battle loads, as the classic cover (z 1000) hid it; the message layer is
+below the pointer. Gone: `loading_cover` in `classic/world_hud.rs`, `overlay` in `classic/panels.rs` and `panels::message_text_size`.
+
+Checked in game (main's build against this one, 1280x720):
+- **The loading cover** (a `red_rover` battle while it loads, with the shot's frame count let run during the load for the check
+  only): pixel-identical to main.
+- **The mission overlay** (`--map basic_tutorial`, frame 750: the first tutorial page, `tutshort1`, over the opening): the whole
+  frame is pixel-identical to main.
+- PROVISIONAL, copied: the overlay's place and size; the cover's word, size and place.
+
+Not seen: the end credits (mission 13), and another window height (the overlay keeps its pixel size there, as the classic view's).
