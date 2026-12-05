@@ -2,7 +2,6 @@
 //! (`menu.rs`, `panels.rs`, `options_menu.rs`, ...). Other views live in other crates; see docs/development.md "Layers".
 use bevy::prelude::*;
 
-mod boarding_bar;
 mod console;
 pub mod crew_arms;
 pub mod menu;
@@ -15,6 +14,6 @@ mod widgets;
 mod world_hud;
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins((menu::plugin, widgets::plugin, crew_arms::plugin, ship_preview::plugin, boarding_bar::plugin, console::plugin, world_hud::plugin, ropes::plugin))
+    app.add_plugins((menu::plugin, widgets::plugin, crew_arms::plugin, ship_preview::plugin, console::plugin, world_hud::plugin, ropes::plugin))
         .add_plugins((waiting::plugin, net_dialog::plugin));
 }

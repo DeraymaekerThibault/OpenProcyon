@@ -188,6 +188,22 @@ pub struct World {
     pub course: Option<Json>,
     /// The mark on the target, in place of the classic chevrons.
     pub target: Option<Target>,
+    /// Drawn over the target of every live boarding fight.
+    pub boarding: Option<BoardingBar>,
+}
+
+/// `world.boarding`: widgets on the point of every live boarding fight's target ship, `item` the fight.
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct BoardingBar {
+    /// The farthest the camera may be from the target for the widgets to show, world units.
+    pub near: f32,
+    pub widgets: Vec<Widget>,
+}
+impl Default for BoardingBar {
+    fn default() -> Self {
+        Self { near: 250.0, widgets: vec![] }
+    }
 }
 
 /// `world.ring`: the picture under the selected ship, the objective mark and the contact pips.
@@ -967,6 +983,8 @@ pub enum Scope {
     Row,
     /// A row of the player list (`players`).
     Player,
+    /// A live boarding fight (`world.boarding`).
+    Fight,
 }
 impl Scope {
     fn name(self) -> &'static str {
@@ -980,6 +998,7 @@ impl Scope {
             Scope::Slot => "in a menu slot",
             Scope::Row => "in a repeat over fleet_rows",
             Scope::Player => "in a repeat over players",
+            Scope::Fight => "in world.boarding",
         }
     }
 }
@@ -1072,6 +1091,8 @@ pub enum Flag {
     RowLast,
     /// The fleet's formation is this one (`formation.<key>`; the formation buttons' active art).
     Formation(Formation),
+    /// A boarding fight's target is not the player's side: the player's side boards.
+    FightAttacking,
 }
 
 use Scope as S;
@@ -1135,6 +1156,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("item.enabled", Flag::SlotEnabled, &[S::Slot]),
     ("item.hover", Flag::ItemHover, &[S::Slot, S::Gun]),
     ("item.last", Flag::RowLast, &[S::Row]),
+    ("item.attacking", Flag::FightAttacking, &[S::Fight]),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -1166,6 +1188,8 @@ pub enum Value {
     EngineLevel,
     /// Not retail: how black `OP Fade` makes the picture, 0..1.
     MissionFade,
+    /// A boarding fight's share of strength on the player's side (`boarding::friendly_share`).
+    FightShare,
 }
 const VALUES: &[(&str, Value, &[Scope])] = &[
     ("ship.hull", Value::Hull, ANY),
@@ -1177,6 +1201,7 @@ const VALUES: &[(&str, Value, &[Scope])] = &[
     ("pulse", Value::Pulse, ANY),
     ("engine.level", Value::EngineLevel, ANY),
     ("mission.fade", Value::MissionFade, ANY),
+    ("item.share", Value::FightShare, &[S::Fight]),
 ];
 
 /// A text binding.
@@ -1697,7 +1722,7 @@ pub fn check(doc: &Json) -> Report {
     }
     duplicate_ids(&mut r, doc);
     r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map", "chat", "plate", "messages"]);
-    r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course", "target"]);
+    r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course", "target", "boarding"]);
     r.keys(&root.clone().key("pointer"), &doc["pointer"], &["cursors", "menu"]);
     let pointer = root.clone().key("pointer");
     for (k, c) in &layout.pointer.cursors {
@@ -1768,6 +1793,17 @@ pub fn check(doc: &Json) -> Report {
     let world = root.clone().key("world");
     for (i, w) in doc["world"]["labels"].as_array().into_iter().flatten().enumerate() {
         widget(&mut r, &layout, &world.clone().key("labels").index(i), w, Scope::Ship, Place::Hud);
+    }
+    if layout.world.boarding.is_some() {
+        let at = world.clone().key("boarding");
+        let b = &doc["world"]["boarding"];
+        r.keys(&at, b, &["near", "widgets"]);
+        if b["near"].as_f64().is_some_and(|n| n <= 0.0) {
+            r.error(&at.clone().key("near"), "near is a distance from the camera, above 0");
+        }
+        for (i, w) in b["widgets"].as_array().into_iter().flatten().enumerate() {
+            widget(&mut r, &layout, &at.clone().key("widgets").index(i), w, Scope::Fight, Place::Hud);
+        }
     }
     if layout.world.target.is_some() {
         let at = world.clone().key("target");
@@ -2311,6 +2347,7 @@ pub const PARTS: &[&str] = &[
     "/world/labels",
     "/world/course",
     "/world/target",
+    "/world/boarding",
     "/pointer/cursors",
     "/pointer/menu",
 ];
@@ -2357,7 +2394,8 @@ pub fn fill_parts(doc: &mut Json, retail: &Json) {
 // ---- extends and edits ----------------------------------------------------------------------------------------------------
 
 /// The lists of widgets in a layout, and the single widgets, as JSON pointers.
-const WIDGET_LISTS: &[&str] = &["/screens/battle", "/screens/map", "/screens/messages", "/world/labels", "/world/target/widgets", "/pointer/menu/backdrop", "/pointer/menu/slots"];
+const WIDGET_LISTS: &[&str] =
+    &["/screens/battle", "/screens/map", "/screens/messages", "/world/labels", "/world/target/widgets", "/world/boarding/widgets", "/pointer/menu/backdrop", "/pointer/menu/slots"];
 const WIDGET_ONES: &[&str] = &["/screens/chat", "/screens/plate"];
 /// The keys of one edit.
 pub const EDIT_KEYS: &[&str] = &["id", "set", "remove", "replace", "add", "insert", "before", "after"];
@@ -3670,6 +3708,15 @@ mod tests {
         "menu.own.bottom_right",
         "menu.own.bottom_left",
         "menu.icon",
+        "boarding",
+        "boarding.share",
+        "boarding.bar",
+        "boarding.ours",
+        "boarding.theirs",
+        "boarding.sword.ours",
+        "boarding.sword.theirs",
+        "boarding.shield.ours",
+        "boarding.shield.theirs",
     ];
 
     /// Not retail: the fade cover lies over the cutscene bars and under every mission text, so a fade can be spoken over (the
@@ -3684,6 +3731,26 @@ mod tests {
         assert!(["mission.bar_top", "mission.bar_bottom"].iter().all(|b| at(b) < cover));
         assert!(["mission.banner", "briefing", "mission.speech", "mission.hint", "mission.end"].iter().all(|t| at(t) > cover));
         assert_eq!(retail["screens"]["messages"][cover]["opacity"], "mission.fade");
+    }
+
+    #[test]
+    fn the_boarding_bar_is_checked() {
+        let found = messages(serde_json::json!({
+            "world": {"boarding": {"near": 0, "range": 3, "widgets": [
+                {"type": "gauge", "shape": "bar", "value": "item.share", "show": "item.attacking"},
+                {"type": "gauge", "shape": "bar", "value": "item.health"}
+            ]}},
+            "screens": {"battle": [{"type": "panel", "show": "item.attacking"}]}
+        }));
+        assert_eq!(
+            found,
+            [
+                "screens.battle[0].show: condition 'item.attacking' cannot be used outside a repeat",
+                "world.boarding.range: unknown key 'range'; nothing reads it",
+                "world.boarding.near: near is a distance from the camera, above 0",
+                "world.boarding.widgets[1].value: value 'item.health' cannot be used in world.boarding",
+            ]
+        );
     }
 
     #[test]
@@ -3743,6 +3810,7 @@ mod tests {
             l.screens.plate.is_some(),
             l.world.labels.is_some(),
             l.world.target.is_some(),
+            l.world.boarding.is_some(),
             !l.pointer.cursors.is_empty(),
             l.pointer.menu.is_some(),
         ];
@@ -3756,11 +3824,12 @@ mod tests {
         // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
         assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships", "players"]);
         assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
-        // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`.
+        // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`, `boarding.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
         assert!(
-            rest.iter()
-                .all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "loading", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))),
+            rest.iter().all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "loading", "menu.", "map", "label", "target", "boarding"]
+                .iter()
+                .any(|p| id.starts_with(p))),
             "{rest:?}"
         );
     }

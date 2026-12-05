@@ -3,6 +3,7 @@
 //! (`data/hud/retail.json`). The file's format and binding names are shared code (`hud_layout.rs`); every binding is resolved once, when a widget is built, so nothing here looks a name up per frame.
 //! Views only draw: every button is tagged with the shared marker of its action (`PauseButton`, `FleetButton`, `GunButton`,
 //! `EngineTab`, ...), so clicks go through the same shared systems as the classic HUD, and every value is read from shared state.
+mod boarding;
 mod chat;
 mod labels;
 mod map;
@@ -42,6 +43,7 @@ pub fn plugin(app: &mut App) {
             (
                 snapshot,
                 labels::spawn,
+                boarding::spawn,
                 target::spawn,
                 pointer::menu,
                 map::open,
@@ -59,7 +61,7 @@ pub fn plugin(app: &mut App) {
             )
                 .chain()
                 .after(HudSet),
-            (labels::place, target::place, map::chart).after(crate::camera).after(apply),
+            (labels::place, boarding::place, target::place, map::chart).after(crate::camera).after(apply),
             map::reveal.after(map::chart).after(images),
             fit.after(images).after(paths),
             scroll.after(apply),
@@ -185,6 +187,8 @@ struct Snap {
     /// The player list's rows (`alliance::Roster`), and whether alliances can change.
     players: Vec<PlayerRow>,
     players_changeable: bool,
+    /// Every live boarding fight, by its boarder: the player's side's share of strength, and whether the player's side boards.
+    fights: std::collections::HashMap<Entity, (f32, bool)>,
 }
 
 /// A row of the player list as the layout shows it.
@@ -235,6 +239,8 @@ enum Item {
     Row(usize),
     /// A row of the player list (`players`).
     Player(usize),
+    /// A live boarding fight under `world.boarding`, by its boarder.
+    Fight(Entity),
 }
 
 /// What `item.` names in a binding read under `item`.
@@ -249,6 +255,7 @@ fn scope(item: Option<Item>) -> Scope {
         Some(Item::Slot(_)) => Scope::Slot,
         Some(Item::Row(_)) => Scope::Row,
         Some(Item::Player(_)) => Scope::Player,
+        Some(Item::Fight(_)) => Scope::Fight,
     }
 }
 
@@ -284,7 +291,8 @@ struct Sources<'w, 's> {
         ),
         With<PlayerShip>,
     >,
-    fights: Query<'w, 's, &'static crate::boarding::Boarding>,
+    fights: Query<'w, 's, (Entity, &'static crate::boarding::Boarding)>,
+    crews: Query<'w, 's, (&'static crate::boarding::Boardable, Option<&'static Ship>)>,
     #[allow(clippy::type_complexity)]
     ships: Query<
         'w,
@@ -352,6 +360,16 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
         Some(_) => {}
         None => (s.players, s.players_changeable) = (vec![], false),
     }
+    // Only a layout with a boarding bar reads the fights.
+    s.fights.clear();
+    if src.loaded.0.world.boarding.is_some() {
+        let friendly = |e: Entity| src.crews.get(e).ok().and_then(|c| c.1).is_some_and(|ship| src.table.friendly(ship.side));
+        for (boarder, fight) in src.fights.iter().filter(|f| f.1.live()) {
+            let Ok([(b, _), (t, _)]) = src.crews.get_many([boarder, fight.target()]) else { continue };
+            let attacking = !friendly(fight.target());
+            s.fights.insert(boarder, (crate::boarding::friendly_share(&b.strength, &t.strength, !attacking), attacking));
+        }
+    }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
     let mission = src.mission.as_deref();
@@ -371,7 +389,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.real_clock = src.real.elapsed_secs();
     s.portrait = src.head.speaker.clone();
     s.docking = dock.is_some_and(|d| d.shows_status());
-    s.boarding = board.is_some_and(|f| f.live()) || src.fights.iter().any(|f| f.live() && f.target() == e);
+    s.boarding = board.is_some_and(|f| f.live()) || src.fights.iter().any(|(_, f)| f.live() && f.target() == e);
     s.auto_fire = fire.is_some_and(|f| f.auto);
     s.radar = mission.is_none_or(|m| m.script.radar);
     s.pulse = crate::panels::volley_pulse(src.real.elapsed_secs());
@@ -510,6 +528,7 @@ impl Snap {
                 Some(Item::Gun(i)) => i < self.guns.len(),
                 Some(Item::Row(i)) => i < hl::ship_bar_rows(self.fleet.len()),
                 Some(Item::Player(i)) => i < self.players.len(),
+                Some(Item::Fight(e)) => self.fights.contains_key(&e),
                 _ => true,
             },
             Flag::ShipFriendly => ship(&|s| s.friendly),
@@ -522,6 +541,7 @@ impl Snap {
             Flag::ItemHover => slot(&|i, m| m.hover == Some(i)) || gun(&|g| g.hover),
             Flag::RowLast => matches!(item, Some(Item::Row(i)) if i + 1 == hl::ship_bar_rows(self.fleet.len())),
             Flag::Formation(f) => self.formation == Some(f),
+            Flag::FightAttacking => matches!(item, Some(Item::Fight(e)) if self.fights.get(&e).is_some_and(|f| f.1)),
         }
     }
 
@@ -538,6 +558,7 @@ impl Snap {
             (hl::Value::Pulse, _) => self.pulse,
             (hl::Value::EngineLevel, _) => self.engine.index() as f32 / 3.0,
             (hl::Value::MissionFade, _) => self.mission.fade,
+            (hl::Value::FightShare, Some(Item::Fight(e))) => self.fights.get(&e).map_or(0.0, |f| f.0),
             (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
             (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
             (hl::Value::ItemHealth, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map_or(0.0, |s| s.health),
@@ -2630,6 +2651,17 @@ mod tests {
         assert_eq!(s.opacity(Some(&hl::Opacity::By("mission.fade".into())), None), 0.25);
         assert_eq!(s.opacity(Some(&hl::Opacity::Fixed(0.5)), None), 0.5);
         assert_eq!(s.opacity(None, None), 1.0);
+    }
+
+    #[test]
+    fn a_boarding_bar_reads_its_fight() {
+        let (ours, theirs) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
+        let s = Snap { fights: [(ours, (0.75, true)), (theirs, (0.4, false))].into_iter().collect(), ..default() };
+        assert!(s.flag(Flag::FightAttacking, Some(Item::Fight(ours))) && !s.flag(Flag::FightAttacking, Some(Item::Fight(theirs))));
+        assert_eq!(s.value(hl::Value::FightShare, Some(Item::Fight(ours))), 0.75);
+        assert_eq!(s.value(hl::Value::FightShare, Some(Item::Fight(theirs))), 0.4);
+        let over = Entity::from_raw_u32(3).unwrap();
+        assert!(s.flag(Flag::ItemExists, Some(Item::Fight(ours))) && !s.flag(Flag::ItemExists, Some(Item::Fight(over))), "a fight that ended");
     }
 
     #[test]

@@ -349,6 +349,24 @@
       "_comment": "The four target chevrons: ShipTargeted_Icon_Enemy (its own picture the bottom-left one) turned a quarter each, on the diagonals round the target: each clamp(0.3 r, 16, 40) px square, its centre 0.8 max(r, 20) + 0.2 side out along both axes, r the target's radius on screen. PROVISIONAL: the source of 0.3, 0.8 and 0.2 is not confirmed.",
       "units": "ref", "min": 0, "widgets": [],
       "corners": {"sprite": "ShipTargeted_Icon_Enemy", "size": [0.3, 16, 40], "from": [0.8, 20, 0.2]}
+    },
+    "boarding": {
+      "_comment": "The boarding status bar over each live fight's target (hud.hdt BOARDINGSTATUS_*), shown within 250 units of the camera ('Max Boarding Info Visible World Distance') and not in a cinematic: the relative strength bar between RelativeStrengthBar_*'s corners, the player's side's share (boarding::friendly_share) filling from the left in blue and the rest red, under the gold barbell; the player's side's disc on the left, tinted blue, the other's red; the sword on the boarder's disc and the shield on the target's. PROVISIONAL (as the classic bar had them): the 250 (eyeballed against footage), the place (a 171 x 40 bar half its width left of the target's point and 1.6 times its height above it: the sprite is 172 x 41) and the two colours.",
+      "near": 250,
+      "widgets": [
+        {"type": "panel", "id": "boarding", "units": "ref", "at": [-85.5, -64], "size": "@BOARDINGSTATUS_HEALTHBAR.size", "fill": "#00000000",
+         "children": [
+           {"type": "gauge", "id": "boarding.share", "shape": "bar", "from": "left", "value": "item.share", "fill": "#408cff", "track": "#e64033",
+            "at": "@RelativeStrengthBar_TopLeft_Offset_From_BoardingHealthBar_TopLeft", "size": "@RelativeStrengthBar_BottomRight_Offset_From_BoardingHealthBar_TopLeft - @RelativeStrengthBar_TopLeft_Offset_From_BoardingHealthBar_TopLeft"},
+           {"type": "image", "id": "boarding.bar", "sprite": "BOARDINGSTATUS_HEALTHBAR"},
+           {"type": "image", "id": "boarding.ours", "sprite": "BOARDINGSTATUS_PLAYERCOLORICON", "at": "@Player_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "tint": "#408cff"},
+           {"type": "image", "id": "boarding.theirs", "sprite": "BOARDINGSTATUS_PLAYERCOLORICON", "at": "@Enemy_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "tint": "#e64033"},
+           {"type": "image", "id": "boarding.sword.ours", "sprite": "BOARDINGSTATUS_ATTACKERICON", "at": "@Player_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "item.attacking"},
+           {"type": "image", "id": "boarding.sword.theirs", "sprite": "BOARDINGSTATUS_ATTACKERICON", "at": "@Enemy_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "!item.attacking"},
+           {"type": "image", "id": "boarding.shield.ours", "sprite": "BOARDINGSTATUS_DEFENDERICON", "at": "@Player_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "!item.attacking"},
+           {"type": "image", "id": "boarding.shield.theirs", "sprite": "BOARDINGSTATUS_DEFENDERICON", "at": "@Enemy_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "item.attacking"}
+         ]}
+      ]
     }
   },
   "pointer": {

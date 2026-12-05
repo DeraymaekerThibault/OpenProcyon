@@ -382,6 +382,20 @@ painted label lets it through to the ship, as the retail banner does. A label fa
 retail banner (`banner_alpha`). The retail file's banner is a `row` with the `ribbon` slice as its backdrop, tinted `{item.colour}`,
 fitting the name between its caps (`min`, `padding`).
 
+## Boarding fights
+
+`world.boarding` hangs widgets on every live boarding fight (the crews are fighting), on the projected point of the boarded ship:
+
+```json
+"world": {"boarding": {"near": 250, "widgets": [{"type": "gauge", "units": "ref", "at": [-45, -40], "size": [90, 16], "shape": "bar", "from": "left", "value": "item.share", "fill": "#408cff", "track": "#e64033"}]}}
+```
+
+They show while the camera is within `near` world units of that ship (default 250, the retail bar's PROVISIONAL distance) and not
+in a cinematic. Inside, `item` is the fight: `item.share` (the strength left on the player's side, 0..1: `boarding::friendly_share`)
+and `item.attacking` (the player's side boards: its disc carries the sword). The retail file's bar is hud.hdt's
+`BOARDINGSTATUS_*` art: the strength bar between the `RelativeStrengthBar_*` corners as one bar gauge (blue the player's share, the
+red track the rest), the barbell over it, and the two discs at their hud.hdt offsets.
+
 ## The target
 
 `world.target` replaces the classic chevrons on the target. It marks what they mark (the target the player aimed at while flying
