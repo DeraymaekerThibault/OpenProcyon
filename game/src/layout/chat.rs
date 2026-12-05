@@ -1,5 +1,5 @@
 //! Not retail: `screens.chat` and `screens.plate` (docs/hud-layout.md): the Chat History panel and the selected ship's name plate,
-//! drawn from the layout under the HUD root (the layout's battle screen, or the classic one when the layout leaves it out).
+//! drawn from the layout under the HUD root.
 //! What the log holds, opening it (the `chat` action), the wheel over the panel, scrolling to the newest line and the thumb's place
 //! are shared (`panels::ChatLog`, `chat_capture_wheel`, `chat_scroll`, `chat_follow`); the layout only says how they look.
 use bevy::prelude::*;

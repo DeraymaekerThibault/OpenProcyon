@@ -920,18 +920,48 @@ impl NetDialog {
 }
 
 /// A line about the network match for the battle screen (#750 phase 5 L): "Connection lost with <name>." when a player's machine
-/// leaves and the computer takes its fleet (the original's message). The view shows the newest for a few seconds.
+/// leaves and the computer takes its fleet (the original's message). The newest shows for `NOTICE_SECS` of real time (`notice_clock`).
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
 pub struct BattleNotice {
     pub text: Option<String>,
     /// Counts the lines shown, so the same line twice shows twice.
     pub count: u32,
+    /// Real seconds when the newest line began to show; `None` once it has gone.
+    since: Option<f64>,
 }
+
+/// How long a battle notice shows. PROVISIONAL: not measured against the original.
+pub const NOTICE_SECS: f64 = 6.0;
 
 impl BattleNotice {
     pub fn show(&mut self, text: &str) {
         self.text = Some(text.to_string());
         self.count += 1;
+        self.since = None;
+    }
+    /// The line while it shows.
+    pub fn shown(&self) -> Option<&str> {
+        self.since.and(self.text.as_deref())
+    }
+    /// Starts the newest line's time and ends it `NOTICE_SECS` later (`now` in real seconds).
+    fn tick(&mut self, now: f64) {
+        match self.since {
+            None => self.since = Some(now),
+            Some(t) if now - t >= NOTICE_SECS => *self = BattleNotice { count: self.count, ..default() },
+            Some(_) => {}
+        }
+    }
+}
+
+/// Runs the battle notice's clock in the battle screen; a line set elsewhere is dropped.
+fn notice_clock(time: Res<Time<Real>>, state: Res<State<crate::menu::Screen>>, mut notice: ResMut<BattleNotice>) {
+    if notice.text.is_none() {
+        return;
+    }
+    if *state.get() == crate::menu::Screen::Battle {
+        notice.tick(time.elapsed_secs_f64());
+    } else {
+        *notice = BattleNotice { count: notice.count, ..default() };
     }
 }
 
@@ -985,6 +1015,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, follow_waiting)
         .init_resource::<NetDialog>()
         .init_resource::<BattleNotice>()
+        .add_systems(Update, notice_clock)
         .add_systems(OnExit(crate::menu::Screen::Battle), end_match)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
         .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));

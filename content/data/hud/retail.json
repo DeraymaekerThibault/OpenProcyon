@@ -233,6 +233,14 @@
         {"type": "image", "id": "plate.right", "sprite": "ShipName_HUDComponent_Backdrop_Right_{faction}", "fit": "stretch"}
       ]
     },
+    "messages": [
+      {"_comment": "Not retail, the network match's battle notice (shared: commands::net::BattleNotice, 6 s of real time): a 55 % black box near the top, the line in the UniversBold14 stand-in (SansBold at 14 x 0.95) gold, centred. PROVISIONAL, as the classic notice had them: the place (the front-end canvas's (200, 92) 400x28), the font and its colour.",
+       "type": "panel", "id": "notice", "show": "notice", "anchor": "top", "at": [0, 165.6], "size": [720, 50.4], "fill": "#0000008c", "children": [
+         {"type": "text", "id": "notice.text", "anchor": "centre", "text": "{notice.text}", "font": "fonts/SansBold.otf", "font_size": 23.94, "colour": "#ffd966"}
+       ]},
+      {"_comment": "The retail game-over line (shared: scenario::EndLine) while a decided battle winds down: white, centred across the window just below its middle, in the Immi14 stand-in (Sans). PROVISIONAL, as the classic line had them: its size (one reference-footage frame: about 17 px of 1080) and its height (the line's top at 49 % of the window).",
+       "type": "text", "id": "end", "show": "ended", "anchor": "top", "at": [0, 539.4], "text": "{end.line}", "font": "fonts/Sans.otf", "font_size": 17, "colour": "#ffffff"}
+    ],
     "map": [
       {"_comment": "The star map, opened and closed by the shared starmap.rs (which also says what it shows). It opens over the original's 1 s (Animation Speed MapBackdrop): the blue background, the world lines and the mission's backdrop fade in over the whole second, the alien text over its last fifth; the icons, place names and objectives show at once. PROVISIONAL, as the classic map had them: the background's blue (0, 0.1, 0.3) at 95%, the world-line corner fitted to each quarter of the window and mirrored into the other three, the playable square 0.92 of the window's height, centred.",
        "type": "panel", "id": "map.background", "units": "ref", "size": "@screen.size", "fill": "#001a4df2", "reveal": [0, 1]},

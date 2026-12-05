@@ -173,6 +173,9 @@ pub struct Screens {
     pub chat: Option<Widget>,
     /// The selected ship's name plate, drawn while a ship other than the command ship is selected.
     pub plate: Option<Widget>,
+    /// Drawn over the whole window on a root of its own, in list order, whatever the battle HUD shows (cinematics, the HUD hidden)
+    /// and before the player's ship exists: the battle notice, the end line. Each widget shows by its own `show`.
+    pub messages: Vec<Widget>,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -972,6 +975,10 @@ pub enum Flag {
     MapHasObjectives,
     /// A ship other than the command ship is selected (its name plate shows).
     SelectedOther,
+    /// The network match's battle notice is showing (`commands::net::BattleNotice`).
+    Notice,
+    /// The battle is decided and its end line shows (`scenario::EndLine`).
+    Ended,
     GunReady,
     GunRecharging,
     GunDestroyed,
@@ -1026,6 +1033,8 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("cease_fire", Flag::CeaseFire, ANY),
     ("map.has_objectives", Flag::MapHasObjectives, ANY),
     ("selected.other", Flag::SelectedOther, ANY),
+    ("notice", Flag::Notice, ANY),
+    ("ended", Flag::Ended, ANY),
     ("item.ready", Flag::GunReady, &[S::Gun]),
     ("item.recharging", Flag::GunRecharging, &[S::Gun]),
     ("item.destroyed", Flag::GunDestroyed, &[S::Gun]),
@@ -1112,6 +1121,10 @@ pub enum Text {
     ItemBank,
     /// The ship bar's rows: two fleet ships a row, at least one ([`ship_bar_rows`]); a number for lengths (`{fleet.rows} * @Name.h`).
     FleetRows,
+    /// The network match's battle notice ("Connection lost with Bob.").
+    Notice,
+    /// The battle's end line ("Game Lost!  Exiting..."), from the string table.
+    EndLine,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1127,6 +1140,8 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("item.sprite", Text::ItemSprite, &[S::Slot]),
     ("item.bank", Text::ItemBank, &[S::Gun]),
     ("fleet.rows", Text::FleetRows, ANY),
+    ("notice.text", Text::Notice, ANY),
+    ("end.line", Text::EndLine, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1556,7 +1571,7 @@ pub fn check(doc: &Json) -> Report {
         r.error(&root.clone().key("edits"), "edits change the layout named by `extends`, and this file has none");
     }
     duplicate_ids(&mut r, doc);
-    r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map", "chat", "plate"]);
+    r.keys(&root.clone().key("screens"), &doc["screens"], &["battle", "map", "chat", "plate", "messages"]);
     r.keys(&root.clone().key("world"), &doc["world"], &["ring", "labels", "course", "target"]);
     r.keys(&root.clone().key("pointer"), &doc["pointer"], &["cursors", "menu"]);
     let pointer = root.clone().key("pointer");
@@ -1609,7 +1624,7 @@ pub fn check(doc: &Json) -> Report {
         // A named style may be used under a label, where `{item.colour}` is known.
         style_colours(&mut r, &at, s, Scope::Ship);
     }
-    for (screen, place) in [("battle", Place::Hud), ("map", Place::Map)] {
+    for (screen, place) in [("battle", Place::Hud), ("map", Place::Map), ("messages", Place::Hud)] {
         let at = root.clone().key("screens").key(screen);
         for (i, w) in doc["screens"][screen].as_array().into_iter().flatten().enumerate() {
             widget(&mut r, &layout, &at.clone().index(i), w, Scope::None, place);
@@ -2141,8 +2156,19 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
 
 /// The parts of a layout, as JSON pointers: each one a layout has replaces the retail one, and the ones it leaves out are drawn from
 /// the retail file (docs/hud-layout.md).
-pub const PARTS: &[&str] =
-    &["/screens/battle", "/screens/map", "/screens/chat", "/screens/plate", "/world/ring", "/world/labels", "/world/course", "/world/target", "/pointer/cursors", "/pointer/menu"];
+pub const PARTS: &[&str] = &[
+    "/screens/battle",
+    "/screens/map",
+    "/screens/chat",
+    "/screens/plate",
+    "/screens/messages",
+    "/world/ring",
+    "/world/labels",
+    "/world/course",
+    "/world/target",
+    "/pointer/cursors",
+    "/pointer/menu",
+];
 
 /// Puts in `doc` every part of `retail` that `doc` does not have (a part it has, even empty, stays its own), with the retail styles
 /// and fonts those parts may name (a name `doc` has keeps `doc`'s).
@@ -2186,7 +2212,7 @@ pub fn fill_parts(doc: &mut Json, retail: &Json) {
 // ---- extends and edits ----------------------------------------------------------------------------------------------------
 
 /// The lists of widgets in a layout, and the single widgets, as JSON pointers.
-const WIDGET_LISTS: &[&str] = &["/screens/battle", "/screens/map", "/world/labels", "/world/target/widgets", "/pointer/menu/backdrop", "/pointer/menu/slots"];
+const WIDGET_LISTS: &[&str] = &["/screens/battle", "/screens/map", "/screens/messages", "/world/labels", "/world/target/widgets", "/pointer/menu/backdrop", "/pointer/menu/slots"];
 const WIDGET_ONES: &[&str] = &["/screens/chat", "/screens/plate"];
 /// The keys of one edit.
 pub const EDIT_KEYS: &[&str] = &["id", "set", "remove", "replace", "add", "insert", "before", "after"];
@@ -3344,7 +3370,8 @@ mod tests {
         assert_eq!(kids.iter().filter(|w| w["skin"] == "menu").map(|w| w["action"].as_str().unwrap()).collect::<Vec<_>>(), ["speed.slower", "speed.faster"]);
     }
 
-    /// The retail layout's ids, frozen when stage 3 ended (docs/hud-layout-stage3.md A5): mods' `extends` edits name them.
+    /// The retail layout's ids, frozen when stage 3 ended (docs/hud-layout-stage3.md A5) and as stage 4 adds them: mods' `extends`
+    /// edits name them.
     const FROZEN_RETAIL_IDS: &[&str] = &[
         "weapons",
         "weapons.back",
@@ -3436,6 +3463,9 @@ mod tests {
         "plate.centre",
         "plate.name",
         "plate.right",
+        "notice",
+        "notice.text",
+        "end",
         "map.background",
         "map.lines.top_left",
         "map.lines.top_right",
@@ -3507,6 +3537,6 @@ mod tests {
         assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
         // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
-        assert!(rest.iter().all(|id| ["chat", "plate", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
+        assert!(rest.iter().all(|id| ["chat", "plate", "notice", "end", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
     }
 }

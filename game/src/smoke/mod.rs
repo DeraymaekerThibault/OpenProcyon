@@ -129,8 +129,15 @@ fn console(
 }
 
 /// `--script hud-parts --allies Ship_Navy_Cutter`: from frame 20 the second ship of the fleet is selected (its name plate shows) and
-/// the Chat History is open with a dozen lines, for a screenshot of the plate and the chat panel (classic or a layout's).
-fn hud_parts(cfg: Res<Config>, mut fleets: ResMut<crate::ship::Fleets>, mut log: ResMut<crate::panels::ChatLog>, mut done: Local<bool>) {
+/// the Chat History is open with a dozen lines and the network match's battle notice shows, for a screenshot of the plate, the chat
+/// panel and the notice.
+fn hud_parts(
+    cfg: Res<Config>,
+    mut fleets: ResMut<crate::ship::Fleets>,
+    mut log: ResMut<crate::panels::ChatLog>,
+    mut notice: ResMut<crate::commands::net::BattleNotice>,
+    mut done: Local<bool>,
+) {
     if cfg.script != Some(Script::HudParts) || *done || cfg.frame < 20 {
         return;
     }
@@ -142,6 +149,7 @@ fn hud_parts(cfg: Res<Config>, mut fleets: ResMut<crate::ship::Fleets>, mut log:
         log.push(format!("Line {i} of the battle's speech, long enough to show how a line wraps in the panel."), colour);
     }
     log.open = true;
+    notice.show("Connection lost with Bob.");
 }
 
 /// `--script hud-parts`: at frame 150 the star map's key is pressed, so pictures just after it catch the map's open animation
