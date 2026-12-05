@@ -140,7 +140,7 @@ Mod authoring (no window, no assets needed unless said):
   --check-mod <folder> [--json] [--verbose]  check a mod folder (the imported assets, when found, are used); exit 1 on errors;
                                  warnings the base game's own files have too are counted apart (--verbose lists them)
   --check-mission <map id|all>   check the mission rules of a map (needs assets; takes --mod)
-  --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, mod, map, mission, script and media files
+  --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, lights, mod, map, mission, script, media, collision and docks files
   --dump-rule-schema [file]      write the mission rule schema (stdout without a file)
   --scenery-collision <model.glb> [file]  write the data/collision.json entry a scenery model collides with (stdout
                                  without a file), to store under the scenery's type in a mod's data/collision.json
@@ -261,7 +261,7 @@ fn scenery_collision(model: Option<&String>, out: Option<&String>) -> i32 {
 
 /// `--check-mod <dir> [--json]`: prints the findings of `authoring::check_mod` and returns 1 when there are errors, else 0 (2: no folder
 /// given). Plain output is one line per finding, `<file>: <level>: <path>: <message>`, then `<mod>: N errors, M warnings`; `--json` prints one
-/// object `{"mod", "engine", "errors", "warnings", "findings": [...]}` (a finding's fields are those of `authoring::Finding`).
+/// object `{"version", "mod", "engine", "errors", "warnings", "inherited", "findings": [...]}` (a finding's fields are those of `authoring::Finding`).
 fn check_mod(dir: Option<&String>, json: bool) -> i32 {
     let Some(dir) = dir else {
         eprintln!("--check-mod takes the mod's folder");
@@ -277,8 +277,7 @@ fn check_mod(dir: Option<&String>, json: bool) -> i32 {
     // A closed pipe (`| head`) is not an error.
     let out = &mut std::io::stdout();
     if json {
-        let doc = serde_json::json!({"mod": dir, "engine": crate::authoring::ENGINE_VERSION, "errors": errors, "warnings": warnings, "inherited": inherited, "findings": findings});
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&doc).expect("findings are JSON"));
+        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&check_mod_json(dir, &findings)).expect("findings are JSON"));
     } else {
         for f in findings.iter().filter(|f| !f.inherited) {
             let _ = if f.file.is_empty() { writeln!(out, "{f}") } else { writeln!(out, "{}: {f}", f.file) };
@@ -293,6 +292,14 @@ fn check_mod(dir: Option<&String>, json: bool) -> i32 {
         let _ = writeln!(out, "{name}: {errors} errors, {warnings} warnings");
     }
     i32::from(errors > 0)
+}
+
+/// The `--check-mod --json` document of `findings` for the mod folder `dir`; `version` is its layout (`authoring::CHECK_MOD_VERSION`).
+fn check_mod_json(dir: &str, findings: &[crate::authoring::Finding]) -> serde_json::Value {
+    let errors = findings.iter().filter(|f| f.level == crate::authoring::Level::Error).count();
+    let inherited = findings.iter().filter(|f| f.inherited).count();
+    let warnings = findings.len() - errors - inherited;
+    serde_json::json!({"version": crate::authoring::CHECK_MOD_VERSION, "mod": dir, "engine": crate::authoring::ENGINE_VERSION, "errors": errors, "warnings": warnings, "inherited": inherited, "findings": findings})
 }
 
 /// Writes every schema of `authoring::schemas` as `<dir>/<name>` (the folder is created) and returns the file names.
@@ -432,6 +439,15 @@ mod tests {
     }
 
     #[test]
+    fn check_mod_json_carries_its_layout_version_and_the_counts() {
+        let warn = crate::authoring::Finding::in_file(crate::authoring::Level::Warning, "mod.json", "x", "w");
+        let doc = check_mod_json("m", &[warn]);
+        assert_eq!(doc["version"], crate::authoring::CHECK_MOD_VERSION);
+        assert_eq!((doc["engine"].as_str(), doc["warnings"].as_u64(), doc["errors"].as_u64()), (Some(crate::authoring::ENGINE_VERSION), Some(1), Some(0)));
+        assert_eq!(doc["findings"][0]["file"], "mod.json");
+    }
+
+    #[test]
     fn dump_schemas_writes_one_file_per_type() {
         let dir = std::env::temp_dir().join(format!("procyon-schemas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -443,7 +459,9 @@ mod tests {
             files,
             [
                 "bullets.schema.json",
+                "collision.schema.json",
                 "crew_nodes.schema.json",
+                "docks.schema.json",
                 "guns.schema.json",
                 "lights.schema.json",
                 "map.schema.json",
