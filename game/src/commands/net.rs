@@ -1081,7 +1081,7 @@ pub fn plugin(app: &mut App) {
             return;
         }
         // The lobby's map: `--map`, or `--lobby`'s setup (which also launches by itself, `lobby::NetLobby`).
-        let lobby = host_lobby(port, name, None, relay_address()).unwrap_or_else(|e| fail(&e)).from_command_line().on_map(crate::cli::value("--map"));
+        let lobby = host_lobby(port, name, None, Listing::from_command_line()).unwrap_or_else(|e| fail(&e)).from_command_line().on_map(crate::cli::value("--map"));
         app.insert_resource(lobby);
     } else {
         if crate::cli::has("--lobby") {
@@ -1133,28 +1133,49 @@ impl Route {
     }
 }
 
-/// Hosts a network lobby for the player `name`, the game named `game` (none: the player's name's game, `discovery::default_name`):
-/// listed on the relay `relay` when one is given and answers (#833), else on TCP port `port` of the local network. Its map is the
-/// one Create Network Game picked (`menu::Skirmish`) when the lobby opens.
-pub fn host_lobby(port: u16, name: String, game: Option<String>, relay: Option<String>) -> Result<lobby::NetLobby, String> {
-    if let Some(relay) = relay {
+/// Where a hosted game is found (#833 phase B): on the local network (the game list's broadcast, or its address), or on a relay
+/// (by its code, and in the relay's list unless `private`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listing {
+    Local,
+    Relay { relay: String, private: bool },
+}
+
+impl Listing {
+    /// `--host`'s: listed on the relay when one is set (`relay_address`), else on the local network.
+    pub fn from_command_line() -> Self {
+        relay_address().map_or(Listing::Local, |relay| Listing::Relay { relay, private: false })
+    }
+}
+
+/// Hosts a network lobby for the player `name`, the game named `game` (none: the player's name's game, `discovery::default_name`),
+/// found as `listing` says. A relay that cannot be reached or refuses hosts the game on TCP port `port` of the local network instead,
+/// and the lobby says why. Its map is the one Create Network Game picked (`menu::Skirmish`) when the lobby opens.
+pub fn host_lobby(port: u16, name: String, game: Option<String>, listing: Listing) -> Result<lobby::NetLobby, String> {
+    let mut why_local = None;
+    if let Listing::Relay { relay, private } = listing {
         // What the relay lists until the lobby opens and sends its own (`NetLobby::advertise`).
         let shown = game.clone().unwrap_or_else(|| discovery::default_name(&name));
         let info = discovery::GameInfo { name: shown, protocol: PROTOCOL, build: hello::build(), os: hello::platform(), ..Default::default() };
-        match relay::host(&relay, info).and_then(|hosted| {
-            let code = hosted.code.clone();
-            NetPeer::host_relay(hosted).map(|peer| (peer, code)).ok_or_else(|| "cannot start a thread for the relay".to_string())
+        match relay::host(&relay, info, private).and_then(|hosted| {
+            let (code, honoured) = (hosted.code.clone(), hosted.private);
+            NetPeer::host_relay(hosted).map(|peer| (peer, code, honoured)).ok_or_else(|| "cannot start a thread for the relay".to_string())
         }) {
-            Ok((peer, code)) => {
-                info!("network: hosting through the relay at {relay}: game code {code}");
-                return Ok(lobby::NetLobby::new(peer, name, None).named(game));
+            Ok((peer, code, honoured)) => {
+                info!("network: hosting through the relay at {relay}: game code {code}{}", if honoured { " (private)" } else { "" });
+                let public =
+                    (private && !honoured).then(|| "This relay lists every game: the game shows in the internet game list (update the relay for private games).".to_string());
+                return Ok(lobby::NetLobby::new(peer, name, None).named(game).noted(public));
             }
-            Err(why) => warn!("network: the relay at {relay}: {why}; hosting a game on the local network instead (port {port})"),
+            Err(why) => {
+                warn!("network: the relay at {relay}: {why}; hosting a game on the local network instead (port {port})");
+                why_local = Some(format!("Internet games are unavailable ({why}): this game is on the local network only."));
+            }
         }
     }
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("cannot host on TCP port {port}: {e}"))?;
     info!("network: hosting on port {port}");
-    let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, None).named(game);
+    let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, None).named(game).noted(why_local);
     // The game list's answers (`discovery`); without them the game is still joined by its address.
     Ok(match discovery::Advert::start(discovery::PORT) {
         Ok(advert) => lobby.advertised(advert, port),
@@ -1190,11 +1211,19 @@ pub fn start_join(route: Route, name: String, command_line: bool) -> Joining {
 }
 
 impl Joining {
-    /// What is being joined (the host's address, or the game code and relay).
+    /// What is being joined, as the game list says it ("the game at <address>", "game <code>").
     pub fn address(&self) -> String {
         match &self.route {
-            Route::Direct(addr) => addr.clone(),
-            Route::Relay { code, .. } => code.clone(),
+            Route::Direct(addr) => format!("the game at {addr}"),
+            Route::Relay { code, .. } => format!("game {code}"),
+        }
+    }
+
+    /// The game's code when it is joined through the relay.
+    fn code(&self) -> Option<String> {
+        match &self.route {
+            Route::Direct(_) => None,
+            Route::Relay { code, .. } => Some(code.clone()),
         }
     }
 }
@@ -1218,7 +1247,8 @@ fn poll_join(world: &mut World) {
     match answer {
         Ok((stream, map)) => {
             info!("network: the host's lobby is open on {map}");
-            let lobby = lobby::NetLobby::new(NetPeer::joined(stream), joining.name, Some(map));
+            let code = joining.code();
+            let lobby = lobby::NetLobby::new(NetPeer::joined(stream), joining.name, Some(map)).with_code(code);
             world.insert_resource(if joining.command_line { lobby.from_command_line() } else { lobby });
             world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Lobby);
         }

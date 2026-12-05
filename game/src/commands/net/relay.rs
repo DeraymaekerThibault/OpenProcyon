@@ -160,20 +160,135 @@ pub struct Hosted {
     relay: String,
     pub code: String,
     key: String,
+    /// Asked to be private (phase B) and the relay said it keeps the game out of its list. A relay older than private games
+    /// ignores the ask and lists the game: then this is false (relay/README.md).
+    pub private: bool,
 }
 
-/// Lists a game on the relay at `relay` with the lobby's `info` so far: its code and key, or why not (the relay is down, refused,
-/// or answered something else). One try, `DIAL_FOR` each for the dial and the answer.
-pub fn host(relay: &str, info: GameInfo) -> Result<Hosted, String> {
+/// Lists a game on the relay at `relay` with the lobby's `info` so far, `private`ly (out of the relay's list, joined by code only)
+/// or not: its code and key, or why not (the relay is down, refused, or answered something else). One try, `DIAL_FOR` each for
+/// the dial and the answer.
+pub fn host(relay: &str, info: GameInfo, private: bool) -> Result<Hosted, String> {
     let stream = dial(relay)?;
-    let line = with_info(json!({"relay": VERSION, "op": "host"}), "info", info).ok_or("the game's info does not fit a relay line")?;
+    let mut first = json!({"relay": VERSION, "op": "host"});
+    if private {
+        first["private"] = Value::Bool(true);
+    }
+    let line = with_info(first, "info", info).ok_or("the game's info does not fit a relay line")?;
     send(&stream, &line)?;
     let map = answer(&read_line(&stream, Instant::now() + DIAL_FOR)?, None)?;
     let code = map.get("code").and_then(Value::as_str).and_then(clean_code);
     // The key is echoed in every accept: hex only, and short, so a lying relay cannot make the host send something else.
     let key = map.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_hexdigit()));
     let (Some(code), Some(key)) = (code, key) else { return Err("the relay sent a line that is not its answer".into()) };
-    Ok(Hosted { stream, relay: relay.to_string(), code, key: key.to_string() })
+    let private = private && map.get("private") == Some(&Value::Bool(true));
+    Ok(Hosted { stream, relay: relay.to_string(), code, key: key.to_string(), private })
+}
+
+// ---- Finding -------------------------------------------------------------------------------------------------------------------
+
+/// Longest answer to `list` read: a full relay (`games_total` 200 by default) of games with long mod lists fits. Past it the
+/// answer is refused whole (a lying relay cannot make the game read without end). PROVISIONAL.
+const MAX_LIST: u64 = 1 << 20;
+
+/// The games the relay at `relay` lists (`list`): each one's code and `GameInfo`, at most `discovery::MAX_ROWS`; rows that are
+/// not a code and a `GameInfo` are left out. Or why the relay cannot be asked, in words for the player.
+pub fn list(relay: &str) -> Result<Vec<(String, GameInfo)>, String> {
+    let stream = dial(relay)?;
+    send(&stream, &json!({"relay": VERSION, "op": "list"}))?;
+    let deadline = Instant::now() + DIAL_FOR;
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("the relay did not answer in time".into());
+        }
+        stream.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+        match (&stream).read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Err("the relay did not answer in time".into()),
+            Err(e) => return Err(format!("the connection to the relay broke ({e})")),
+        }
+        if bytes.len() as u64 > MAX_LIST {
+            return Err("the relay's list is too long".into());
+        }
+    }
+    games_of(bytes.strip_suffix(b"\n").unwrap_or(&bytes))
+}
+
+/// The rows of a `list` answer (`list`).
+fn games_of(line: &[u8]) -> Result<Vec<(String, GameInfo)>, String> {
+    let map = answer(line, None)?;
+    let Some(Value::Array(games)) = map.get("games") else { return Err("the relay sent a line that is not its answer".into()) };
+    Ok(games
+        .iter()
+        .filter_map(|g| {
+            let code = g.get("code").and_then(Value::as_str).and_then(clean_code)?;
+            let info = serde_json::from_value::<GameInfo>(g.get("info")?.clone()).ok()?;
+            Some((code, info))
+        })
+        .take(super::discovery::MAX_ROWS)
+        .collect())
+}
+
+/// The game list's internet half: asks the relay for its games every `discovery::QUERY_EVERY` (and at once on Refresh), one
+/// `list` at a time on a thread, and keeps the last answer.
+pub struct Finder {
+    relay: String,
+    answers: Option<Mutex<std::sync::mpsc::Receiver<Result<Vec<(String, GameInfo)>, String>>>>,
+    next: Option<Instant>,
+    games: Vec<(String, GameInfo)>,
+    down: Option<String>,
+}
+
+impl Finder {
+    pub fn new(relay: String) -> Self {
+        Finder { relay, answers: None, next: None, games: vec![], down: None }
+    }
+
+    /// Refresh: the next `update` asks at once (unless a question is on its way).
+    pub fn refresh(&mut self) {
+        self.next = None;
+    }
+
+    /// Asks when it is time and takes in the answer that came. Call it every frame.
+    pub fn update(&mut self, now: Instant) {
+        if let Some(rx) = &self.answers {
+            let Ok(rx) = rx.lock() else { return };
+            match rx.try_recv() {
+                Ok(Ok(games)) => (self.games, self.down) = (games, None),
+                Ok(Err(why)) => (self.games, self.down) = (vec![], Some(why)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => (self.games, self.down) = (vec![], Some("the relay could not be asked".into())),
+            }
+            drop(rx);
+            self.answers = None;
+        }
+        if self.next.is_some_and(|t| now < t) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let relay = self.relay.clone();
+        if spawn("net-relay-list", move || {
+            let _ = tx.send(list(&relay));
+        }) {
+            self.answers = Some(Mutex::new(rx));
+        }
+        self.next = Some(now + super::discovery::QUERY_EVERY);
+    }
+
+    /// The games the relay listed last time it answered (none while it is unreachable).
+    pub fn games(&self) -> &[(String, GameInfo)] {
+        &self.games
+    }
+
+    /// Why the relay could not be asked the last time (none while it answers).
+    pub fn down(&self) -> Option<&str> {
+        self.down.as_deref()
+    }
 }
 
 /// What the game asks of the control thread.
@@ -235,7 +350,7 @@ impl Drop for Control {
 /// The control thread (module doc). Ends when the game asks (`close`), the relay closes, or the relay sends a line that is not one
 /// of its control answers.
 fn control(hosted: Hosted, asks: Arc<Asks>, tx: Sender<Event>) {
-    let Hosted { stream, relay, code, key } = hosted;
+    let Hosted { stream, relay, code, key, .. } = hosted;
     let accepting = Arc::new(AtomicUsize::new(0));
     let mut buf: Vec<u8> = Vec::new();
     let mut last_sent = Instant::now();
@@ -348,6 +463,16 @@ mod tests {
         assert!(answer(br#"{"relay":1,"error":"no_answer"}"#, None).unwrap_err().contains("did not answer"));
         assert!(answer(b"[1,2]", None).is_err());
         assert!(answer(b"\xff\xfe", None).is_err());
+    }
+
+    #[test]
+    fn a_list_answer_keeps_codes_with_game_infos_and_drops_the_rest() {
+        let line = br#"{"relay":1,"games":[{"code":"K7QXM","info":{"id":7,"name":"A"}},{"code":"../x","info":{}},{"code":"ABCDE","info":3},{"code":"ABCDF"}]}"#;
+        let games = games_of(line).unwrap();
+        assert_eq!(games.len(), 1);
+        assert_eq!((games[0].0.as_str(), games[0].1.id, games[0].1.name.as_str()), ("K7QXM", 7, "A"));
+        assert!(games_of(br#"{"relay":1,"games":{}}"#).is_err());
+        assert!(games_of(br#"{"relay":2,"games":[]}"#).unwrap_err().contains("update the game"));
     }
 
     #[test]

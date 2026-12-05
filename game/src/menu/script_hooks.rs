@@ -20,6 +20,7 @@ pub(super) fn plugin(app: &mut App) {
 /// network menus as a player clicks them, one press of a drawn button at a time. The host goes Multiplayer > Create > Next (hosting
 /// the first open map listed); the joining machine goes Multiplayer, waits for a game it can join, picks it and presses Join. Each
 /// logs when it is in the lobby.
+/// With a relay set (`--relay`), the host hosts on it and the joining machine picks an internet row of the list (#833 phase B).
 /// - `net-menu-join` then leaves the lobby (Quit) and quits once back on the game list, so the host's log shows the join and the leave.
 /// - `net-play-host` / `net-play-join` pick a fleet type when their row has none, Assemble Fleet > Auto Assign > back, then I'm
 ///   Ready; the host then presses Launch once it lights. Both log when the match starts (after Waiting For Players) and quit a little later, the joining
@@ -59,7 +60,9 @@ fn net_menu_hook(
     if *frame < 30 || *frame < *last + 20 {
         return;
     }
-    let pick = net.rows.iter().find(|r| !r.greyed()).map(|r| r.id);
+    // With a relay set, an internet game (the host's Create Network Game hosts there by default, #833 phase B), else a LAN game: a
+    // game of another kind on the same network is not the one this run's host made.
+    let pick = net.rows.iter().find(|r| !r.greyed() && r.code.is_some() == net.relay).map(|r| r.id);
     let want: Option<Box<dyn Fn(&Action) -> bool>> = match (*state.get(), host) {
         (Screen::Main, _) => Some(Box::new(|a| matches!(a, Action::Goto(Screen::GameList)))),
         (Screen::GameList, true) => Some(Box::new(|a| matches!(a, Action::Goto(Screen::CreateNetwork)))),

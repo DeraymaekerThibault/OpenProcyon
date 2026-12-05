@@ -103,6 +103,8 @@ struct Game {
     key: String,
     ip: IpAddr,
     info: String,
+    /// Left out of `list`: joined by its code only (the host's `"private":true`).
+    private: bool,
     control: Arc<Mutex<TcpStream>>,
     next_joiner: u64,
     waiting: HashMap<u64, Waiting>,
@@ -327,6 +329,7 @@ fn host(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, line: &str, msg: &Js
         refuse(&lines.stream, "bad_request");
         return;
     };
+    let private = msg.get("private") == Some(&Json::Bool(true));
     let Ok(control) = lines.stream.try_clone() else { return };
     let control = Arc::new(Mutex::new(control));
     // Held until the code is sent, so a joiner who found the game in `list` cannot reach the host before its code does. Lock
@@ -345,7 +348,7 @@ fn host(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, line: &str, msg: &Js
             }
             st.next_id += 1;
             let (id, key) = (st.next_id, shared.random.key());
-            let game = Game { id, key: key.clone(), ip, info, control: control.clone(), next_joiner: 1, waiting: HashMap::new(), listed: now, used: now };
+            let game = Game { id, key: key.clone(), ip, info, private, control: control.clone(), next_joiner: 1, waiting: HashMap::new(), listed: now, used: now };
             st.games.insert(code.clone(), game);
             Ok((code, id, key))
         }
@@ -359,8 +362,10 @@ fn host(shared: &Arc<Shared>, mut lines: Lines, slot: Slot, line: &str, msg: &Js
             return;
         }
     };
-    shared.log.event(&code, format_args!("listed ip={ip}"));
-    let answer = format!(r#"{{"relay":{VERSION},"code":{},"key":{}}}"#, quote(&code), quote(&key));
+    shared.log.event(&code, format_args!("listed ip={ip}{}", if private { " private" } else { "" }));
+    // `"private":true` is echoed only when asked: a host that asked for it learns that this relay keeps its game out of `list`.
+    let private = if private { r#","private":true"# } else { "" };
+    let answer = format!(r#"{{"relay":{VERSION},"code":{},"key":{}{private}}}"#, quote(&code), quote(&key));
     let sent = send(&first, &answer);
     drop(first);
     let reason = if sent.is_err() { "host_left" } else { control_loop(shared, &mut lines, &control, &code, id) };
@@ -521,7 +526,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 fn list(shared: &Arc<Shared>, stream: &TcpStream, ip: IpAddr) {
     let (games, n) = {
         let st = shared.state();
-        let mut rows: Vec<_> = st.games.iter().collect();
+        let mut rows: Vec<_> = st.games.iter().filter(|(_, g)| !g.private).collect();
         rows.sort_by(|a, b| a.0.cmp(b.0));
         let games: Vec<String> = rows.iter().map(|(code, g)| format!(r#"{{"code":{},"info":{}}}"#, quote(code), g.info)).collect();
         (games.join(","), rows.len())

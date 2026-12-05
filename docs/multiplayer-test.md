@@ -136,6 +136,15 @@ The lobby's notices also show the code. If M1 cannot reach the relay it hosts a 
 `... update the game` (another relay protocol version). On one computer: `python3 -m tools.battle_check net_relay` starts a local relay
 and plays a match through it.
 
+**From the menus, through a relay (#833 phase B):** with a relay set, Create Network Game has a toggle where the original had Friends
+Only: *Internet game* (the default; the game shows in every player's game list), *Private internet game* (joined by its code only)
+or *Local network game* (as without a relay). The lobby shows the game code under Launch with a **Copy** button. On M2 the game list
+shows local and internet games together (the **Where** column says LAN or Internet); pick the game and Join, or type (or paste with
+Ctrl+V) the code into the **Code** box under the player name and press Join. The box fills itself when the clipboard holds a code
+as M2's game list opens or its window comes back to the front. If the relay cannot be reached, the list says *Internet games
+unavailable* and still shows LAN games; hosting an internet game then falls back to the local network and the lobby says so.
+`python3 -m tools.battle_check net_menu_relay` plays all of this from the menus on one computer.
+
 **Failures, and what they say:**
 
 | On screen / in the log | Meaning | What to do |

@@ -18,7 +18,7 @@ mod skirmish_setup;
 pub use lobby_scenario::*;
 pub use missions::*;
 pub use mods::*;
-pub use net_menu::{Field, GameRow, NetMenu};
+pub use net_menu::{Field, GameRow, HostMode, NetMenu};
 pub use net_rules::*;
 pub use preview::*;
 pub use saves::*;
@@ -155,6 +155,12 @@ pub enum Action {
     Ready,
     /// A network dialog's OK (`commands::net::NetDialog`): it closes and the game list opens, leaving the battle if one is loaded.
     NetDialogOk,
+    /// Create Network Game's where-to-host toggle (`net_menu::HostMode`, #833 phase B).
+    HostMode,
+    /// The game list's code box's Join (#833 phase B).
+    JoinCode,
+    /// A network lobby's Copy: its game code onto the clipboard (#833 phase B).
+    CopyCode,
 }
 
 impl Action {
@@ -1130,6 +1136,15 @@ fn buttons(
                 games.refresh();
             }
             Action::Focus(f) => net_menu.field = *f,
+            Action::HostMode => net_menu.host_mode = net_menu.host_mode.next(),
+            Action::JoinCode => {
+                if let Some(code) = net_menu.code_to_join() {
+                    net_actions.write(net_menu::NetAction::JoinCode(code));
+                }
+            }
+            Action::CopyCode => {
+                net_actions.write(net_menu::NetAction::CopyCode);
+            }
             Action::HostGame => {
                 net_actions.write(net_menu::NetAction::Host);
             }

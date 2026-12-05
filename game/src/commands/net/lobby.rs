@@ -201,6 +201,8 @@ pub struct NetLobby {
     local: Option<(String, super::discovery::Local)>,
     /// The host: the game's name (Create Network Game; none: `discovery::default_name`).
     game: Option<String>,
+    /// A joined machine that came through the relay: the game's code (the host's is its relay's, `NetPeer::relay_code`).
+    code: Option<String>,
     /// Started from the command line (`--host`, `--join`): a refusal or the host leaving ends the program with an exit code (the
     /// tests read it) instead of going back to the game list.
     command_line: bool,
@@ -228,6 +230,7 @@ impl NetLobby {
             id: super::discovery::new_id(),
             local: None,
             game: None,
+            code: None,
             command_line: false,
             ended: false,
             seen: vec![],
@@ -238,6 +241,21 @@ impl NetLobby {
     /// The host's game is named `game` (none: the player's name's game).
     pub fn named(mut self, game: Option<String>) -> Self {
         self.game = game;
+        self
+    }
+
+    /// A joined machine reached this game through the relay by its code `code`.
+    pub fn with_code(mut self, code: Option<String>) -> Self {
+        self.view.code = code.clone();
+        self.code = code;
+        self
+    }
+
+    /// Opens with `line` among the lobby's notices (why an internet game is hosted on the local network instead, #833).
+    pub fn noted(mut self, line: Option<String>) -> Self {
+        if let Some(line) = line {
+            self.note(line);
+        }
         self
     }
 
@@ -267,6 +285,11 @@ impl NetLobby {
             let hello = Hello::lobby(world, &self.name, &map);
             self.local = Some((map, super::discovery::Local::of(&hello)));
             self.peer.set_hello(hello);
+        }
+        // The code shows while the relay lists the game: once it unlisted it (the relay went down), nobody joins with it.
+        let code = self.peer.relay_code().map(str::to_string).or_else(|| self.code.clone());
+        if self.view.code != code {
+            self.view.code = code;
         }
         if self.advert.is_none() && !self.peer.relayed() {
             return;
@@ -491,7 +514,7 @@ impl NetLobby {
             crate::combat::set_match_seed(Some(crate::combat::SimRng::new_match_seed()));
             self.peer.open_lobby(hello, lobby);
             if let Some(code) = self.peer.relay_code().map(str::to_string) {
-                // The players join with it (`--join-code`); phase B shows it on the lobby screen with a Copy button (#833).
+                // The players join with it (the game list's code box, `--join-code`); the lobby screen shows it with a Copy button.
                 self.note(format!("Internet game code: {code}"));
             }
             if self.autolaunch {
@@ -603,6 +626,20 @@ impl NetLobby {
             }
         });
     }
+}
+
+/// The lobby's Copy button: the game's code onto the system clipboard, and a notice that it is there (or why not).
+pub fn copy_code(world: &mut bevy::prelude::World) {
+    let Some(code) = world.get_resource::<NetLobby>().and_then(|n| n.view.code.clone()) else { return };
+    let copied = match world.get_resource_mut::<bevy::clipboard::Clipboard>() {
+        Some(mut clipboard) => clipboard.set_text(code.clone()).map_err(|e| format!("{e:?}")),
+        None => Err("no clipboard".into()),
+    };
+    let line = match copied {
+        Ok(()) => format!("Code {code} copied: send it to the players who join."),
+        Err(why) => format!("The code could not be copied ({why}): give the players {code}."),
+    };
+    world.resource_mut::<NetLobby>().note(line);
 }
 
 /// The battle of a network lobby starts (`OnEnter(Screen::Battle)`): the host sends its Launch (the rows its battle loads and the

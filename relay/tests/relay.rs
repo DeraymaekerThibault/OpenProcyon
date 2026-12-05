@@ -79,6 +79,8 @@ struct Host {
 fn host(addr: SocketAddr, info: &str) -> Host {
     let mut control = Peer::connect(addr, &format!(r#"{{"relay":1,"op":"host","info":{info}}}"#));
     let j = control.json();
+    // A public host's answer does not carry the private flag (hosts of phase A read only the code and key).
+    assert_eq!(j.get("private"), None);
     let s = |k: &str| j.get(k).and_then(Json::as_str).unwrap_or_else(|| panic!("no {k} in {j:?}")).to_string();
     Host { code: s("code"), key: s("key"), control }
 }
@@ -350,6 +352,27 @@ fn bandwidth_is_capped_per_direction() {
     assert!(start.elapsed() >= Duration::from_millis(400), "{:?}", start.elapsed());
     assert!(got.iter().all(|&b| b == b'x'));
     drop(writer.join());
+}
+
+#[test]
+fn a_private_game_is_joined_by_code_but_not_listed() {
+    let (addr, log) = relay(|_| {});
+    let mut control = Peer::connect(addr, r#"{"relay":1,"op":"host","private":true,"info":{"name":"Secret"}}"#);
+    let j = control.json();
+    assert_eq!(j.get("private"), Some(&Json::Bool(true)));
+    let mut h = Host { code: j.get("code").and_then(Json::as_str).unwrap().into(), key: j.get("key").and_then(Json::as_str).unwrap().into(), control };
+    let public = host(addr, r#"{"name":"Open"}"#);
+    let games = list(addr);
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].get("code").and_then(Json::as_str), Some(public.code.as_str()));
+    let mut j = Peer::connect(addr, &join_line(&h.code));
+    let n = h.waiting();
+    let mut a = Peer::connect(addr, &h.accept_line(n));
+    ok(&mut a);
+    ok(&mut j);
+    let s = Peer::connect(addr, r#"{"relay":1,"op":"status"}"#).json();
+    assert_eq!(s.get("games").and_then(Json::as_uint), Some(2));
+    assert!(log_has(&log, "listed ip=127.0.0.1 private"));
 }
 
 #[test]
