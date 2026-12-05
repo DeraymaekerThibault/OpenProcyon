@@ -14,41 +14,41 @@ use std::path::{Path, PathBuf};
 const KEY: &str = r"HKCU\Software\Classes\openprocyon";
 
 /// The command a registered link runs: this program, given the link as its one argument.
-pub fn command(exe: &Path) -> String {
-    format!("\"{}\" \"%1\"", exe.display())
+pub fn command(program: &Path) -> String {
+    format!("\"{}\" \"%1\"", program.display())
 }
 
 /// The program a registered command (`command`) starts.
 pub fn program_of(command: &str) -> Option<PathBuf> {
-    command.trim().strip_prefix('"')?.split_once('"').map(|(exe, _)| PathBuf::from(exe))
+    command.trim().strip_prefix('"')?.split_once('"').map(|(program, _)| PathBuf::from(program))
 }
 
 /// A development build: a program inside a Cargo `target` folder.
-fn development(exe: &Path) -> bool {
-    exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target"))
+fn development(program: &Path) -> bool {
+    program.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target"))
 }
 
-/// Whether this program (`exe`) should register the scheme, given the command registered now (none: not registered).
-pub fn should_register(exe: &Path, registered: Option<&str>, exists: impl Fn(&Path) -> bool) -> bool {
+/// Whether this program (`program`) should register the scheme, given the command registered now (none: not registered).
+pub fn should_register(program: &Path, registered: Option<&str>, exists: impl Fn(&Path) -> bool) -> bool {
     let Some(theirs) = registered.and_then(program_of) else { return true };
-    if theirs == exe {
+    if theirs == program {
         return false;
     }
-    !exists(&theirs) || (development(&theirs) && !development(exe))
+    !exists(&theirs) || (development(&theirs) && !development(program))
 }
 
 /// Registers the scheme for this program when `should_register` says so, on a thread (the `reg` tool takes a moment). Windows only.
 pub fn register_in_background() {
     #[cfg(windows)]
     {
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(program) = std::env::current_exe() else { return };
         let _ = std::thread::Builder::new().name("invite-links".into()).spawn(move || {
             let registered = query();
-            if !should_register(&exe, registered.as_deref(), Path::exists) {
+            if !should_register(&program, registered.as_deref(), Path::exists) {
                 return;
             }
-            match register(&exe) {
-                Ok(()) => bevy::log::info!("invite links: openprocyon:// links now open {}", exe.display()),
+            match register(&program) {
+                Ok(()) => bevy::log::info!("invite links: openprocyon:// links now open {}", program.display()),
                 Err(why) => bevy::log::warn!("invite links: could not register openprocyon:// links ({why}); players paste the game code instead"),
             }
         });
@@ -64,11 +64,11 @@ fn query() -> Option<String> {
 }
 
 #[cfg(windows)]
-fn register(exe: &Path) -> Result<(), String> {
+fn register(program: &Path) -> Result<(), String> {
     let open = format!(r"{KEY}\shell\open\command");
     reg(&["add", KEY, "/ve", "/d", "URL:OpenProcyon invite link", "/f"])?;
     reg(&["add", KEY, "/v", "URL Protocol", "/d", "", "/f"])?;
-    reg(&["add", &open, "/ve", "/d", &command(exe), "/f"])?;
+    reg(&["add", &open, "/ve", "/d", &command(program), "/f"])?;
     Ok(())
 }
 
@@ -87,10 +87,10 @@ mod tests {
 
     #[test]
     fn a_registered_command_names_its_program() {
-        let exe = Path::new(r"C:\Games\OpenProcyon\openprocyon.exe");
-        assert_eq!(command(exe), r#""C:\Games\OpenProcyon\openprocyon.exe" "%1""#);
-        assert_eq!(program_of(&command(exe)).as_deref(), Some(exe));
-        assert_eq!(program_of("openprocyon.exe %1"), None);
+        let program = Path::new(r"C:\Games\OpenProcyon\openprocyon.exe");
+        assert_eq!(command(program), r#""C:\Games\OpenProcyon\openprocyon.exe" "%1""#);
+        assert_eq!(program_of(&command(program)).as_deref(), Some(program));
+        assert_eq!(program_of(r"C:\Games\openprocyon %1"), None);
     }
 
     #[test]
