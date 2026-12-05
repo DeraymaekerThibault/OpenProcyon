@@ -63,7 +63,7 @@ scripts! {
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
@@ -99,6 +99,7 @@ pub fn plugin(app: &mut App) {
                 end_to_menu,
                 report_offer,
                 game_list_versions,
+                relay_option,
             ),
         );
 }
@@ -667,6 +668,87 @@ fn game_list_versions(
     };
     if let Some(why) = failed {
         error!("game-list-versions: {why}");
+        exit.write(crate::exit::app_exit(1));
+        *step = 9;
+    }
+}
+
+/// `--script relay-option --menu display` (#833 phase D): clicks the Display Options page's Relay row, types `127.0.0.1:9` into it as
+/// key presses, checks the option is saved and is the relay the game uses, then empties the box and checks the game uses no relay.
+/// The run ends with code 0 when each step held, 1 at the first that did not or after 20 s. Run it with a scratch user folder
+/// (`tools/shot.sh` makes one): it saves `settings.json`. `--shot-frame` pictures: e.g. 70 (the address typed).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn relay_option(
+    cfg: Res<Config>,
+    settings: Option<Res<crate::menu::Settings>>,
+    mut boxes: Query<(&mut Interaction, &crate::menu::Action)>,
+    mut keys: MessageWriter<bevy::input::keyboard::KeyboardInput>,
+    time: Res<Time<Real>>,
+    mut step: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
+    if cfg.script != Some(Script::RelayOption) {
+        return;
+    }
+    let Some(settings) = settings else { return };
+    let mut press = |key: Key| {
+        let code = KeyCode::Unidentified(NativeKeyCode::Unidentified);
+        keys.write(KeyboardInput { key_code: code, logical_key: key, state: bevy::input::ButtonState::Pressed, text: None, repeat: false, window: Entity::PLACEHOLDER });
+    };
+    const TYPED: &str = "127.0.0.1:9";
+    let failed: Option<String> = match *step {
+        0 if cfg.frame >= 30 => match boxes.iter_mut().find(|(_, a)| matches!(a, crate::menu::Action::Focus(Some(crate::menu::Field::Relay)))) {
+            Some((mut i, _)) => {
+                *i = Interaction::Pressed;
+                *step = 1;
+                None
+            }
+            None => Some("no Relay row on the Display Options page".into()),
+        },
+        1 if cfg.frame >= 40 => {
+            // Clear what the box shows (a release's default), then type the address.
+            for _ in 0..crate::menu::MAX_RELAY {
+                press(Key::Backspace);
+            }
+            for c in TYPED.chars() {
+                press(Key::Character(c.to_string().into()));
+            }
+            *step = 2;
+            None
+        }
+        2 if cfg.frame >= 60 => {
+            let used = crate::commands::net::relay_address();
+            if settings.relay.as_deref() != Some(TYPED) || used.as_deref() != Some(TYPED) {
+                Some(format!("typed {TYPED}, the option is {:?} and the game uses {used:?}", settings.relay))
+            } else {
+                *step = 3;
+                None
+            }
+        }
+        3 if cfg.frame >= 80 => {
+            for _ in TYPED.chars() {
+                press(Key::Backspace);
+            }
+            *step = 4;
+            None
+        }
+        4 if cfg.frame >= 100 => {
+            let used = crate::commands::net::relay_address();
+            if settings.relay.as_deref() != Some("") || used.is_some() {
+                Some(format!("emptied, the option is {:?} and the game uses {used:?}", settings.relay))
+            } else {
+                info!("relay-option: PASS, the typed relay is saved and used, and the emptied box turns internet games off");
+                exit.write(AppExit::Success);
+                *step = 9;
+                None
+            }
+        }
+        s if s < 9 && time.elapsed_secs() > 20.0 => Some(format!("did not finish in 20 s (step {s})")),
+        _ => None,
+    };
+    if let Some(why) = failed {
+        error!("relay-option: {why}");
         exit.write(crate::exit::app_exit(1));
         *step = 9;
     }

@@ -149,6 +149,8 @@ pub enum Action {
     JoinGame,
     RefreshGames,
     Focus(Option<Field>),
+    /// Not retail: the Relay option back to the release's default (#833 phase D).
+    ResetRelay,
     /// Create Network Game's Next: host the game and open its lobby.
     HostGame,
     /// A network lobby's Abort (host) / Quit (joined): leave it for the game list.
@@ -1156,6 +1158,13 @@ fn buttons(
                 games.refresh();
             }
             Action::Focus(f) => net_menu.field = *f,
+            Action::ResetRelay => {
+                net_menu.field = None;
+                if settings.relay.is_some() {
+                    settings.relay = None;
+                    settings.save();
+                }
+            }
             Action::HostMode => net_menu.host_mode = net_menu.host_mode.next(),
             Action::JoinCode => {
                 if let Some(code) = net_menu.code_to_join() {
