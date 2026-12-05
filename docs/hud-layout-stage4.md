@@ -7,7 +7,7 @@ time, each checked against main's pixels in all three factions and played by the
 replaces it. When it ends, `classic/` draws no part of the battle screen but world rendering (the objective indicator's meshes and
 the lob marker, A2), the console and the front end.
 
-Status: the owner answered the open questions (§4, 2026-12-05). Slices 1 and 2 are built (below).
+Status: the owner answered the open questions (§4, 2026-12-05). Slices 1 to 3 are built (below).
 
 ## Contents
 
@@ -223,3 +223,33 @@ Checked in game (main's build against this one, 1280x720):
 - PROVISIONAL, copied: the overlay's place and size; the cover's word, size and place.
 
 Not seen: the end credits (mission 13), and another window height (the overlay keeps its pixel size there, as the classic view's).
+
+### Slice 3 as built: the mission texts
+
+Shared state in place of node writes: `rules::MissionScreen` (`rules/systems/presentation.rs`), kept every frame by `rules::screen`
+from the mission's script (or a skirmish map's) and mission one's opening, whose line `briefing::update` now keeps in
+`Opening::line`. `rules::screen` also hands gameplay speech's face to the talking head (`panels::Talk`), as `rules::ui` did. Gone:
+`classic/mission_ui.rs`, the `Ui` markers and `rules::ui`, and `BriefingUi`, `Subtitle`, `Portrait`. The briefing's "Space: next line"
+is gone (A5); its black strip at the bottom stays.
+
+`retail.json` draws them as `screens.messages` widgets, in the classic z order: the cutscene bars, the `OP Fade` cover, the cutscene
+banner (frame, portrait, line), the opening's strips, the gameplay subtitle (a skirmish map script's too), the hint and the end
+text, then slice 1's notice and end line. The sizes are the classic pixels in a 720-line window (layout units of 1/1080: 1.5 times
+the pixels), and scale with the window (A3); the strips and margins are shares of the window as before (`0.14 * @screen.h`). New in
+the format: the bindings in docs/hud-layout.md "Messages", the colour binding `{mission.speech_colour}` (a text's colour binding now
+follows the game), `wrap` on a text, and `opacity` bound to a value. The message layer is built again when the player's art set
+changes (its sprites are the set's). The fade order test is now `the_retail_fade_cover_is_above_the_bars_and_below_the_mission_texts`.
+
+Found on the way: nothing sets `Script::hint` (the rules only clear it), so `mission.hint` never shows; the widget is kept, as the
+classic one was.
+
+Checked in game (main's build against this one, fixed step at 1280x720):
+- **The opening** (`--mission 1`, frame 420): the strip, Amelia's frame and portrait on main's pixels; the line's gold up to 2 levels
+  off (`#ffa61a` for (1, 0.65, 0.1)); the bottom strip without "Space: next line".
+- **Gameplay speech** (`--mission 1 --script briefing-skip`, frame 180): on main's pixels.
+- **A cutscene** (`--mission 2`, frames 250 and 550): the banner, the portrait, the white line and both bars pixel-identical to main.
+- **The end text** (`--mission 3 --fire-rule "Go To Next level"`, frame 60): pixel-identical to main.
+- PROVISIONAL, copied: every place, size and colour (measured from the reference video), the speech gold, the font.
+
+Not seen: the fade cover (no retail mission fades: `OP Fade` is an engine extension; the cover's alpha is tested), a skirmish map
+script's speech (none ships here), another window height, and the hint (never set).

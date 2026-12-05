@@ -236,6 +236,30 @@
     "messages": [
       {"_comment": "The mission rules' full-screen picture (Open HUD Texture Overlay: the end credits, the tutorial pages), hud/overlay/<name>.png at its own size in the middle of the window, under the other messages. PROVISIONAL, as the classic view had it: retail's placement is not known.",
        "type": "image", "id": "overlay", "show": "overlay", "size": "@screen.size", "src": "hud/overlay/{overlay.name}.png", "fit": "none"},
+      {"_comment": "The mission texts (shared: rules::MissionScreen), measured from the reference video and drawn at those pixel sizes in a 720-line window, scaling with the window (stage 4 A3). PROVISIONAL, as the classic view had them: every place, size and colour here, and the Sans stand-in for the original's font. The cutscene bars first: black, 12 % of the window at the top and the bottom, under everything else.",
+       "type": "panel", "id": "mission.bar_top", "show": "mission.bars", "size": ["@screen.w", "0.12 * @screen.h"], "fill": "#000000"},
+      {"type": "panel", "id": "mission.bar_bottom", "show": "mission.bars", "anchor": "bottom-left", "size": ["@screen.w", "0.12 * @screen.h"], "fill": "#000000"},
+      {"_comment": "Not retail: OP Fade's cover, black over the whole window as dark as the fade has got; above the bars, below every text, so a fade can be spoken over.",
+       "type": "panel", "id": "mission.fade", "show": "mission.fade", "size": "@screen.size", "fill": "#000000", "opacity": "mission.fade"},
+      {"_comment": "A cutscene's line: a black strip over the top 14 % of the window, the talking-head frame with the speaker's portrait in it, and the line in the speech event's own colour (gold without one).",
+       "type": "panel", "id": "mission.banner", "show": "mission.cutscene", "size": ["@screen.w", "0.14 * @screen.h"], "fill": "#000000", "children": [
+         {"type": "image", "id": "mission.banner.frame", "show": "mission.portrait", "at": [9, 1.5], "size": [156, 156], "sprite": "TalkingHead_FloatingPortal_Open"},
+         {"type": "image", "id": "mission.banner.portrait", "show": "mission.portrait", "at": [39, 31.5], "size": [96, 96], "sprite": "{mission.portrait}"},
+         {"type": "text", "id": "mission.banner.line", "at": [180, 18], "size": ["@screen.w - 225", 0], "wrap": true, "align": "left", "text": "{mission.cutscene}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "{mission.speech_colour}"}
+       ]},
+      {"_comment": "Mission one's opening: the same strip at the top with Amelia in the frame while a line plays, and a black strip over the bottom 14 %.",
+       "type": "panel", "id": "briefing", "show": "briefing", "size": ["@screen.w", "0.14 * @screen.h"], "fill": "#000000", "children": [
+         {"type": "image", "id": "briefing.portrait", "show": "briefing.line", "at": [39, 31.5], "size": [96, 96], "sprite": "TalkingHead_Character_Amelia_Happy"},
+         {"type": "image", "id": "briefing.frame", "show": "briefing.line", "at": [9, 1.5], "size": [156, 156], "sprite": "TalkingHead_FloatingPortal_Open"},
+         {"type": "text", "id": "briefing.line", "at": [180, 18], "size": ["@screen.w - 225", 0], "wrap": true, "align": "left", "text": "{briefing.line}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "#ffa61a"}
+       ]},
+      {"type": "panel", "id": "briefing.bottom", "show": "briefing", "anchor": "bottom-left", "size": ["@screen.w", "0.14 * @screen.h"], "fill": "#000000"},
+      {"_comment": "Gameplay speech: the line over the middle 60 % of the window, its last line 9.5 % above the bottom (just over the main bar), in the speech event's colour. A skirmish map script's speech (not retail) shows here too.",
+       "type": "text", "id": "mission.speech", "show": "mission.speech", "anchor": "bottom", "at": [0, "-0.095 * @screen.h"], "size": ["0.6 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.speech}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "{mission.speech_colour}"},
+      {"_comment": "The mission's hint, light blue, 30 % down the middle 40 % of the window, while the battle HUD shows.",
+       "type": "text", "id": "mission.hint", "show": "mission.hint", "anchor": "top", "at": [0, "0.3 * @screen.h"], "size": ["0.4 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.hint}", "font": "fonts/Sans.otf", "font_size": 27, "colour": "#b3e6ff"},
+      {"_comment": "The mission's end text (the result, the tallies, the keys), white, 35 % down the middle 70 % of the window.",
+       "type": "text", "id": "mission.end", "show": "mission.end", "anchor": "top", "at": [0, "0.35 * @screen.h"], "size": ["0.7 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.end}", "font": "fonts/Sans.otf", "font_size": 51, "colour": "#ffffff"},
       {"_comment": "Not retail, the network match's battle notice (shared: commands::net::BattleNotice, 6 s of real time): a 55 % black box near the top, the line in the UniversBold14 stand-in (SansBold at 14 x 0.95) gold, centred. PROVISIONAL, as the classic notice had them: the place (the front-end canvas's (200, 92) 400x28), the font and its colour.",
        "type": "panel", "id": "notice", "show": "notice", "anchor": "top", "at": [0, 165.6], "size": [720, 50.4], "fill": "#0000008c", "children": [
          {"type": "text", "id": "notice.text", "anchor": "centre", "text": "{notice.text}", "font": "fonts/SansBold.otf", "font_size": 23.94, "colour": "#ffd966"}

@@ -22,9 +22,9 @@ use apply::each_ship;
 pub use dev_console::enabled as console_enabled;
 pub use mission_ai::leash;
 use mission_ai::{follow_path, leash_player, mission_ai, path_points};
-pub use presentation::Ui;
 pub(super) use presentation::{EventFx, event_effect};
-use presentation::{music, nis_camera, presentation, ui};
+pub use presentation::{MissionScreen, screen};
+use presentation::{music, nis_camera, presentation};
 pub use report::{path_arg as report_path_arg, set_path as set_report_path, write as write_report, write_world as write_report_world};
 
 use crate::campaign::{Mission, MissionBase, MissionShip};
@@ -111,11 +111,13 @@ pub fn plugin(app: &mut App) {
                 crate::smoke::autopilot::drive.after(update).in_set(crate::FrameRules).run_if(crate::menu::overlay_closed),
                 crate::smoke::screenshot_hooks,
                 presentation.after(nis_camera),
-                (ui, music, nis_camera.after(crate::camera)),
+                (music, nis_camera.after(crate::camera)),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<Mission>),
         )
+        .init_resource::<MissionScreen>()
+        .add_systems(Update, screen.after(crate::briefing::update).before(crate::panels::HudSet).run_if(in_state(Screen::Battle)))
         .add_plugins(rules_on);
 }
 

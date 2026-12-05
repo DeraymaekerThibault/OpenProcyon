@@ -70,7 +70,7 @@ A **style** is a set of drawing keys, written inline on a widget or named once u
 | `edge` | `[paint, width]`: the border, drawn inside the box |
 | `radius` | corner radius, or `[tl, tr, br, bl]`; `"round"` for a circle or pill |
 | `shadow` | `[colour, x, y, blur]`, or a list of them |
-| `opacity` | 0..1, the widget's own fill, edge and shadow |
+| `opacity` | 0..1, the widget's own fill, edge and shadow; or a value binding they follow (`"opacity": "mission.fade"`) |
 | `tint` | colour multiplied into a picture or a text; or `{"by": <value>, "stops": [colours]}`: the colour that far along the stops (the retail file's waiting volley: `{"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}`) |
 
 `hover`, `pressed` and `on` (while the widget's `active` condition holds) are styles merged over the widget's own while that state
@@ -90,7 +90,7 @@ people, anywhere in the file.
 | `panel` | a box | `children` |
 | `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
 | `image` | a picture from the overlay (`hud/...png`, any size), or a retail sprite (see "Retail art") | `src` (path or a picture binding), `sprite`, `fit`: `stretch` (default: the picture fills the box, whatever its shape), `contain` (the whole picture, as large as fits, centred) `cover` (fills the box, centred, the overflow cut off) or `none` (the picture at its own size in px, centred, whatever the window's size); a retail sprite keeps its shape in its box unless it says `stretch` (see "Retail art") |
-| `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point) |
+| `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point), `wrap` (`true`: the lines break at the box's width, and stand at the box's edge on its anchor's side, so a bottom-anchored text grows upwards; give it a `size` such as `["0.6 * @screen.w", 0]`) |
 | `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints; or `crop`: a retail `sprite` in its untrimmed box, of which only the part `value` of the way from `from` shows, in whole reference px (the weapon panel's recharge bars; a trough is an image of its own) |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
 | `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (see "Placing a repeat's items") | `over`, `children`, `max`, `place`, `grid` |
@@ -108,12 +108,12 @@ the `item.` names of that list can be used there (each list below says which).
 **Values (0..1)**: `ship.hull`, `ship.crew` (the retail "combat strength" gauge), `ship.sail`, `head.open`; per gun bank
 `item.recharge`; per fleet ship `item.health`; `pulse`: 0..1 and back twice a second of real time, the beat a clicked bank's
 volley pulses to while it waits for its guns (PROVISIONAL, not the original's); `engine.level`: the ordered engine order as 0, 1/3,
-2/3, 1 (Stop, Slow, Full, Emergency), for a frame `by` it.
+2/3, 1 (Stop, Slow, Full, Emergency), for a frame `by` it; `mission.fade` (not retail: how black `OP Fade` makes the picture).
 
 **Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
 `menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
 `direct` (the command ship is the one flown), `selected.other` (a ship other than the command ship is selected: the name plate shows), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
-(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `loading` (the battle is loading), `overlay` (the mission rules show a full-screen picture), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
+(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `loading` (the battle is loading), `overlay` (the mission rules show a full-screen picture), the mission texts' `mission.speech`, `mission.cutscene`, `mission.portrait` (the cutscene line has a speaker's face), `mission.bars`, `mission.fade`, `mission.hint`, `mission.end`, `briefing` (mission one's opening runs), `briefing.line` (a line of it plays), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
 fully open: `head.open` is 0, or 1), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
@@ -124,7 +124,7 @@ per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_ran
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `faction` (the same as retail names
 write it, `Navy`, `Pirate` or `Procyon`: `"sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}"`; such a name is fixed for the
-art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `overlay.name` (the mission overlay's name, `credit01`: empty without one), `head.name` (the speaker's
+art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `overlay.name` (the mission overlay's name, `credit01`: empty without one), `mission.speech` (gameplay speech's line), `mission.cutscene` (a cutscene's line), `mission.hint`, `mission.end` (the mission's end text: the result, the tallies, the keys), `briefing.line` (the opening's line), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (in a repeat, braces inside a path are filled once per item; outside one the path follows
@@ -134,7 +134,7 @@ the game, `"hud/overlay/{overlay.name}.png"`, and draws nothing while a binding 
 `{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
-(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon).
+(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon), `mission.portrait` (the cutscene line's speaker).
 
 **Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's ships), `engine_orders` (the four orders),
 `formations` (the six formation buttons), `fleet_rows` (the ship bar's rows: two ships a row, at least one).
@@ -329,7 +329,12 @@ and the star map and below the options menu and the cursor. The shared HUD syste
 the HUD hidden, and before the player's ship exists. Each widget shows by its own `show`; the list's order is the drawing order (a
 later widget draws over an earlier one). A painted message never takes a click.
 
-Its bindings: `overlay` and `{overlay.name}`, the mission rules' full-screen picture (`Open HUD Texture Overlay`: the end credits, the
+Its bindings: the mission texts (shared: `rules::MissionScreen`, kept from the mission's script or a skirmish map's): `mission.bars`,
+`mission.fade` (with the value `mission.fade` for the cover's `opacity`), `mission.cutscene` and `{mission.cutscene}` with
+`mission.portrait` / `{mission.portrait}` (the banner at the top), `briefing`, `briefing.line` and `{briefing.line}` (mission one's
+opening), `mission.speech` and `{mission.speech}` (gameplay speech, a skirmish map script's included), `mission.hint` and
+`{mission.hint}`, `mission.end` and `{mission.end}`, and the colour binding `{mission.speech_colour}` (the speech event's own text
+colour; gold without one, PROVISIONAL); `overlay` and `{overlay.name}`, the mission rules' full-screen picture (`Open HUD Texture Overlay`: the end credits, the
 tutorial pages; the retail file draws `hud/overlay/{overlay.name}.png` at its own size, `fit: "none"`); `notice` and `{notice.text}`,
 the network match's line ("Connection lost with Bob.") while it shows (6 s of real time, PROVISIONAL); `ended` and `{end.line}`, the
 battle's game-over line ("Game Lost!  Exiting...") from the decision until the Game Summary; `loading`, while the battle loads

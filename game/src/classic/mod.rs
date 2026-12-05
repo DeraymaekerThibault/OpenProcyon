@@ -6,7 +6,6 @@ mod boarding_bar;
 mod console;
 pub mod crew_arms;
 pub mod menu;
-mod mission_ui;
 mod net_dialog;
 pub mod panels;
 mod player_names;
@@ -28,7 +27,6 @@ pub fn plugin(app: &mut App) {
         boarding_bar::plugin,
         console::plugin,
         world_hud::plugin,
-        mission_ui::plugin,
         ropes::plugin,
     ))
     .add_plugins((waiting::plugin, net_dialog::plugin));

@@ -333,8 +333,16 @@ pub struct Style {
     pub edge: Option<(Paint, f32)>,
     pub radius: Option<Radius>,
     pub shadow: Option<Shadows>,
-    pub opacity: Option<f32>,
+    pub opacity: Option<Opacity>,
     pub tint: Option<TintSpec>,
+}
+
+/// An `opacity`: a fixed share (0..1), or a value binding the paints follow (`"mission.fade"`).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Opacity {
+    Fixed(f32),
+    By(String),
 }
 
 /// A `tint`: a colour (or `{item.colour}`), or a colour between `stops` by a value binding (`{"by": "pulse", "stops": [...]}`).
@@ -388,7 +396,7 @@ impl Style {
             edge: other.edge.clone().or_else(|| self.edge.clone()),
             radius: other.radius.clone().or_else(|| self.radius.clone()),
             shadow: other.shadow.clone().or_else(|| self.shadow.clone()),
-            opacity: other.opacity.or(self.opacity),
+            opacity: other.opacity.clone().or_else(|| self.opacity.clone()),
             tint: other.tint.clone().or_else(|| self.tint.clone()),
         }
     }
@@ -457,6 +465,8 @@ pub struct Widget {
     pub font_size: Option<f32>,
     pub colour: Option<String>,
     pub align: Option<String>,
+    /// A text's lines break at its box's width, and stand at the box's edge on its anchor's side (top, middle or bottom).
+    pub wrap: Option<bool>,
     // image
     pub src: Option<String>,
     // gauge
@@ -835,6 +845,7 @@ const WIDGET_KEYS: &[&str] = &[
     "font_size",
     "colour",
     "align",
+    "wrap",
     "src",
     "value",
     "shape",
@@ -983,6 +994,22 @@ pub enum Flag {
     Loading,
     /// The mission rules show a full-screen picture (`Open HUD Texture Overlay`: the end credits, the tutorial pages).
     Overlay,
+    /// Gameplay speech shows (the subtitle over the battle).
+    MissionSpeech,
+    /// A cutscene line shows (the banner at the top).
+    MissionCutscene,
+    /// The cutscene banner has a speaker's portrait.
+    MissionPortrait,
+    /// The cutscene bars show.
+    MissionBars,
+    /// Not retail: `OP Fade` darkens the picture.
+    MissionFade,
+    MissionHint,
+    MissionEnd,
+    /// Mission one's opening runs.
+    Briefing,
+    /// A line of the opening plays.
+    BriefingLine,
     GunReady,
     GunRecharging,
     GunDestroyed,
@@ -1041,6 +1068,15 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("ended", Flag::Ended, ANY),
     ("loading", Flag::Loading, ANY),
     ("overlay", Flag::Overlay, ANY),
+    ("mission.speech", Flag::MissionSpeech, ANY),
+    ("mission.cutscene", Flag::MissionCutscene, ANY),
+    ("mission.portrait", Flag::MissionPortrait, ANY),
+    ("mission.bars", Flag::MissionBars, ANY),
+    ("mission.fade", Flag::MissionFade, ANY),
+    ("mission.hint", Flag::MissionHint, ANY),
+    ("mission.end", Flag::MissionEnd, ANY),
+    ("briefing", Flag::Briefing, ANY),
+    ("briefing.line", Flag::BriefingLine, ANY),
     ("item.ready", Flag::GunReady, &[S::Gun]),
     ("item.recharging", Flag::GunRecharging, &[S::Gun]),
     ("item.destroyed", Flag::GunDestroyed, &[S::Gun]),
@@ -1089,6 +1125,8 @@ pub enum Value {
     Pulse,
     /// The ordered engine order as 0, 1/3, 2/3, 1 (Stop, Slow, Full, Emergency): `by` picks its frame of four.
     EngineLevel,
+    /// Not retail: how black `OP Fade` makes the picture, 0..1.
+    MissionFade,
 }
 const VALUES: &[(&str, Value, &[Scope])] = &[
     ("ship.hull", Value::Hull, ANY),
@@ -1099,6 +1137,7 @@ const VALUES: &[(&str, Value, &[Scope])] = &[
     ("item.health", Value::ItemHealth, &[S::Fleet, S::Ship]),
     ("pulse", Value::Pulse, ANY),
     ("engine.level", Value::EngineLevel, ANY),
+    ("mission.fade", Value::MissionFade, ANY),
 ];
 
 /// A text binding.
@@ -1133,6 +1172,15 @@ pub enum Text {
     EndLine,
     /// The name of the mission rules' full-screen picture (`credit01`: `hud/overlay/credit01.png`), empty without one.
     Overlay,
+    /// Gameplay speech's line.
+    MissionSpeech,
+    /// A cutscene's line.
+    MissionCutscene,
+    MissionHint,
+    /// The mission's end text (the result, the tallies, the keys).
+    MissionEnd,
+    /// The opening's line.
+    BriefingLine,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1151,6 +1199,11 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("notice.text", Text::Notice, ANY),
     ("end.line", Text::EndLine, ANY),
     ("overlay.name", Text::Overlay, ANY),
+    ("mission.speech", Text::MissionSpeech, ANY),
+    ("mission.cutscene", Text::MissionCutscene, ANY),
+    ("mission.hint", Text::MissionHint, ANY),
+    ("mission.end", Text::MissionEnd, ANY),
+    ("briefing.line", Text::BriefingLine, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1192,19 +1245,24 @@ pub enum Picture {
     ShipOutline,
     HeadPortrait,
     ItemIcon,
+    /// The cutscene banner's speaker.
+    MissionPortrait,
 }
 const PICTURES: &[(&str, Picture, &[Scope])] = &[
     ("ship.icon", Picture::ShipIcon, ANY),
     ("ship.outline", Picture::ShipOutline, ANY),
     ("head.portrait", Picture::HeadPortrait, ANY),
     ("item.icon", Picture::ItemIcon, &[S::Gun, S::Fleet]),
+    ("mission.portrait", Picture::MissionPortrait, ANY),
 ];
 
-/// A colour, or the colour binding `{item.colour}` (a labelled ship's banner colour).
+/// A colour, or a colour binding: `{item.colour}` (a labelled ship's banner colour), `{mission.speech_colour}` (the speech event's
+/// text colour).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tint {
     Fixed(Color),
     ItemColour,
+    SpeechColour,
 }
 
 /// What a button does (the shared input code acts on the marker the view tags it with).
@@ -1466,6 +1524,7 @@ impl Tint {
         match s {
             "{item.colour}" if scope == Scope::Ship => Ok(Tint::ItemColour),
             "{item.colour}" => Err(format!("colour '{{item.colour}}' cannot be used {}", scope.name())),
+            "{mission.speech_colour}" => Ok(Tint::SpeechColour),
             c => crate::theme::hex(c).map(Tint::Fixed).ok_or_else(|| format!("'{c}' is not a #RRGGBB or #RRGGBBAA colour")),
         }
     }
@@ -1890,6 +1949,14 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
         && let Err(e) = Value::parse(v, scope)
     {
         r.error(&key("value"), e);
+    }
+    if let Some(o) = v["opacity"].as_str()
+        && let Err(e) = Value::parse(o, scope)
+    {
+        r.error(&key("opacity"), e);
+    }
+    if w.wrap.is_some() && w.kind != "text" {
+        r.warn(&key("wrap"), "only a text reads wrap");
     }
     if let Some(Paint::Colour(c)) = &w.track
         && let Err(e) = Tint::parse(c, scope)
@@ -3474,6 +3541,21 @@ mod tests {
         "plate.name",
         "plate.right",
         "overlay",
+        "mission.bar_top",
+        "mission.bar_bottom",
+        "mission.fade",
+        "mission.banner",
+        "mission.banner.frame",
+        "mission.banner.portrait",
+        "mission.banner.line",
+        "briefing",
+        "briefing.portrait",
+        "briefing.frame",
+        "briefing.line",
+        "briefing.bottom",
+        "mission.speech",
+        "mission.hint",
+        "mission.end",
         "notice",
         "notice.text",
         "end",
@@ -3506,6 +3588,33 @@ mod tests {
         "menu.own.bottom_left",
         "menu.icon",
     ];
+
+    /// Not retail: the fade cover lies over the cutscene bars and under every mission text, so a fade can be spoken over (the
+    /// message list's order is its drawing order).
+    #[test]
+    fn the_retail_fade_cover_is_above_the_bars_and_below_the_mission_texts() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
+        let retail: Json = serde_json::from_str(&std::fs::read_to_string(dir.join(RETAIL)).unwrap()).unwrap();
+        let ids: Vec<&str> = retail["screens"]["messages"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap()).collect();
+        let at = |id: &str| ids.iter().position(|i| *i == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
+        let cover = at("mission.fade");
+        assert!(["mission.bar_top", "mission.bar_bottom"].iter().all(|b| at(b) < cover));
+        assert!(["mission.banner", "briefing", "mission.speech", "mission.hint", "mission.end"].iter().all(|t| at(t) > cover));
+        assert_eq!(retail["screens"]["messages"][cover]["opacity"], "mission.fade");
+    }
+
+    #[test]
+    fn stage_four_keys_are_checked() {
+        let found = messages(serde_json::json!({
+            "screens": {"messages": [
+                {"type": "panel", "opacity": "mission.fad", "fill": "#000000"},
+                {"type": "panel", "opacity": 0.5, "wrap": true},
+                {"type": "text", "wrap": true, "text": "{mission.speech}", "colour": "{mission.speech_colour}"},
+                {"type": "image", "sprite": "{mission.portrait}", "size": [1, 1], "show": "mission.portrait & briefing.line", "fit": "none"}
+            ]}
+        }));
+        assert_eq!(found, ["screens.messages[0].opacity: no value 'mission.fad' (did you mean 'mission.fade'?)", "screens.messages[1].wrap: only a text reads wrap",]);
+    }
 
     #[test]
     fn the_retail_layout_ids_are_frozen() {
@@ -3550,6 +3659,10 @@ mod tests {
         assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
         // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
-        assert!(rest.iter().all(|id| ["chat", "plate", "overlay", "notice", "end", "loading", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))), "{rest:?}");
+        assert!(
+            rest.iter()
+                .all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "loading", "menu.", "map", "label", "target"].iter().any(|p| id.starts_with(p))),
+            "{rest:?}"
+        );
     }
 }
