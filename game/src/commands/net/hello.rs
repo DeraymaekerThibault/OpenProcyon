@@ -103,7 +103,8 @@ pub fn setup_of(world: &bevy::prelude::World) -> Option<Value> {
 }
 
 /// The game's version and the commit it was built from (`build.rs`), which every machine of a match must share: two development builds
-/// of one version can simulate differently (#750 N). PROVISIONAL: a build from a source without git carries the version alone.
+/// of one version can simulate differently (#750 N). A release build (`PROCYON_RELEASE`) carries its version alone, so every player
+/// of one release matches (#833 phase D). PROVISIONAL: a build from a source without git carries the version alone too.
 pub fn build() -> String {
     match env!("PROCYON_COMMIT") {
         "" => env!("CARGO_PKG_VERSION").to_string(),
