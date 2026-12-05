@@ -237,7 +237,9 @@ fn light_budget(
         light.intensity = p.lumens * share * flicker;
         vis.set_if_neq(Visibility::Inherited);
     }
-    if placed.clusters == 0 {
+    // No placed light (the menus, once a battle has gone): no stand-ins either, or this system, which runs on every screen, would make
+    // a new pool on the menu each time the battle's (Scenario) went with it (#833).
+    if placed.clusters == 0 || lights.is_empty() {
         return;
     }
     // the pool of stand-ins: made once a battle (they go with it), one per cell the budget lets light

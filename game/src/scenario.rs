@@ -368,7 +368,17 @@ pub fn plugin(app: &mut App) {
         .init_resource::<MapLighting>()
         .add_systems(Update, apply_lighting.run_if(resource_changed::<MapLighting>))
         .add_systems(OnEnter(menu::Screen::Battle), enter_battle)
-        .add_systems(OnExit(menu::Screen::Battle), reset_fleets);
+        .add_systems(OnExit(menu::Screen::Battle), (reset_fleets, despawn_battle).chain());
+}
+
+/// Leaving the battle screen ends the battle: whatever of it is still there goes. The ways out (Quit to Menu, a network dialog's OK,
+/// F10) despawn the battle's entities during the frame, and the HUD's build systems, which run while the screen is still the battle,
+/// could spawn their roots again in that same frame; those then stayed on the menus, the message layer's "Game Lost!  Exiting..."
+/// among them (#833: seen after the first internet match).
+pub fn despawn_battle(mut commands: Commands, old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>) {
+    for e in &old {
+        commands.entity(e).try_despawn();
+    }
 }
 
 #[cfg(test)]
