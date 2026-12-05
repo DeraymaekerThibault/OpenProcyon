@@ -342,6 +342,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Game list additions: the player's name box, the address box for virtual LANs, the status column, why a game ended | always | control | `game/src/menu/net_menu.rs`, `game/src/classic/menu.rs` |
 | Network lobby notices where the original's chat was, and the gameplay mods line of its information panel | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
 | Why under a network dialog (each item that differs, why the connection was lost) | always | control | `game/src/classic/net_dialog.rs` |
+| Reports of failed matches and crashes, sent to the relay only when the player says so (#833 phase C, `docs/relay-data.md`) | a relay set | control | `game/src/report.rs`, `game/src/classic/report.rs` |
 | Free camera | `data/camera.json` (the bundled `free-camera` mod, on by default) | presentation | `game/src/view.rs` |
 | Cube-map skies | `models/sky/<sky>_cube.png` | presentation | `game/src/view.rs` |
 | Wake tint per fleet type | `data/fx/wake_tint.json` | presentation | `game/src/wake.rs` |

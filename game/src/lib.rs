@@ -50,6 +50,7 @@ pub mod pointer;
 mod profile;
 pub mod profiles;
 pub mod render;
+pub mod report;
 pub mod retail_tex;
 pub mod rules;
 pub mod sail_fade;
@@ -242,7 +243,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             options_menu::plugin,
             starmap::plugin,
         ))
-        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
+        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin, report::plugin))
         .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)

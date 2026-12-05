@@ -1006,6 +1006,7 @@ pub struct MenuMatch;
 pub(crate) fn end_match(world: &mut World) {
     world.remove_resource::<MenuMatch>();
     world.remove_resource::<WaitingForPlayers>();
+    world.remove_resource::<crate::report::MatchLabel>();
     lobby::forget_match(world);
 }
 
