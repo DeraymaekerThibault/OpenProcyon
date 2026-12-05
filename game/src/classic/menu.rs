@@ -460,7 +460,7 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
         let cy = 210.0 + row as f32 * 60.0;
         let race = Race::from_class(&line.race).unwrap_or(Race::Navy);
         piece(ctx, c, &format!("FrontEnd_Flag_Small_Icon_{:02}", race.flag_base() + row % 10), [37.0, cy - 12.5, 65.0, cy + 12.5]);
-        ctx.text(c, BODY_FONT, name, 77.0, 110.0, cy, false, Color::WHITE);
+        ctx.text(c, BODY_FONT, line.shown(name), 77.0, 110.0, cy, false, Color::WHITE);
         for (i, (cell, green)) in line.cells().iter().zip(best).enumerate() {
             let x = 197.0 + i as f32 * 140.0;
             // The gold-rimmed pill of the retail text buttons, with the retail bar colour (hud.hdt 0.207, 0.566, 0.265) inside.

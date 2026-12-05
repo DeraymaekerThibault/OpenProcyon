@@ -385,6 +385,9 @@ fn spawn_skirmish(
             let e = spawn_ship(commands, assets, lib, fxl, name, g.side, pos, heading, label.clone().or_else(|| namer.pick(lib, name)));
             let id = g.ids.get(i).copied().flatten();
             commands.entity(e).insert((ship::FleetMember(owner.clone(), i), MapObject { id, start: g.side }));
+            if let Some(n) = p["name"].as_str().filter(|n| !n.is_empty()) {
+                commands.entity(e).insert(crate::stats::MapPlayerName(n.to_string()));
+            }
             if let Some(c) = p["color"].as_array().filter(|c| c.len() >= 3) {
                 let k = |i: usize| c[i].as_f64().unwrap_or(0.0) as f32;
                 commands.entity(e).insert(PlayerColor(Color::srgb(k(0), k(1), k(2))));
