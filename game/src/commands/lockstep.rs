@@ -463,7 +463,10 @@ pub fn hand_to_computer(world: &mut World, tick: u32, player: PlayerId, name: &s
         world.entity_mut(e).remove::<super::Commander>();
     }
     info!("lock-step: {name} left; the computer plays player {} from now on", player.0);
-    world.get_resource_or_init::<super::net::BattleNotice>().show(&format!("Connection lost with {name}."));
+    // Once the battle is decided a player leaving is no news: the others are on the end line or the Game Summary, and leave too.
+    if world.get_resource::<crate::scenario::Outcome>().is_none_or(|o| *o == crate::scenario::Outcome::Playing) {
+        world.get_resource_or_init::<super::net::BattleNotice>().show(&format!("Connection lost with {name}."));
+    }
 }
 
 /// When the app stops (the battle report's exit, a closed window, a desync): the other machines of a match are told.

@@ -54,7 +54,7 @@ macro_rules! scripts {
 
 scripts! {
     Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
-    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat",
+    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
     Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
@@ -82,7 +82,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
         .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
-        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs, hud_parts));
+        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs, hud_parts, end_to_menu));
 }
 
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
@@ -434,6 +434,59 @@ table crew differs"
             _ => {}
         },
         _ => {}
+    }
+}
+
+/// `--script end-to-menu` (a `--map` battle, not a screenshot run, which ends when the battle is decided): the dev key J sinks the
+/// player's fleet 300 frames in, the Game Summary's continue arrow is pressed once it shows, and 60 frames into the main menu the run ends, with code
+/// 1 if anything of the battle a player would see or hear is still there: its UI (such as the message layer with the end line
+/// "Game Lost!  Exiting..."), lights or sounds, or a battle notice. (The render blocks' empty batch meshes are left out: each block
+/// makes its one on any screen.)
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn end_to_menu(
+    cfg: Res<Config>,
+    state: Res<State<crate::menu::Screen>>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    left: Query<(), (Or<(With<crate::Scenario>, With<crate::Transient>)>, Or<(With<Node>, With<PointLight>, With<bevy::audio::AudioPlayer>)>)>,
+    notice: Res<crate::commands::net::BattleNotice>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    (mut in_battle, mut on_menu): (Local<u32>, Local<u32>),
+    mut exit: MessageWriter<AppExit>,
+) {
+    if cfg.script != Some(Script::EndToMenu) {
+        return;
+    }
+    if *state.get() == crate::menu::Screen::Battle {
+        *in_battle += 1;
+        // The dev key J sinks the player's fleet (`scenario::debug_kill`), once the battle has loaded.
+        match *in_battle {
+            300 => keys.press(KeyCode::KeyJ),
+            301 => keys.release(KeyCode::KeyJ),
+            _ => {}
+        }
+        for (mut i, a) in &mut buttons {
+            if matches!(a, crate::menu::Action::QuitToMenu) && *in_battle > 301 {
+                *i = Interaction::Pressed;
+            }
+        }
+        return;
+    }
+    *on_menu += 1;
+    if *on_menu == 60 {
+        let mut stale = vec![];
+        if !left.is_empty() {
+            stale.push(format!("{} battle entities", left.iter().count()));
+        }
+        if let Some(text) = notice.shown() {
+            stale.push(format!("the notice {text:?}"));
+        }
+        if stale.is_empty() {
+            info!("end-to-menu: PASS, nothing of the battle is left on the main menu");
+            exit.write(AppExit::Success);
+        } else {
+            error!("end-to-menu: the main menu still has {}", stale.join(", "));
+            exit.write(crate::exit::app_exit(1));
+        }
     }
 }
 

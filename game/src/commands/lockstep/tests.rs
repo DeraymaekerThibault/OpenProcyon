@@ -424,3 +424,21 @@ fn an_order_with_a_point_no_machine_takes_is_neither_sent_nor_scheduled() {
     assert_eq!(scheduled, 1, "and only it runs here");
     assert!(serde_json::to_string(&peer.sent.lock().unwrap()[0].orders).is_ok());
 }
+
+/// #833: a machine that leaves once the battle is decided is handed to the computer without a "Connection lost" line: the others are on
+/// the end line or the Game Summary (the first internet match showed it there, and it then seemed to stay on the menus).
+#[test]
+fn a_player_who_leaves_a_decided_battle_brings_no_notice() {
+    let mut world = World::new();
+    let human = |owner| crate::commands::Player { owner, side: crate::Side::Player, human: true };
+    let list = [(PlayerId(0), human(crate::names::Owner::default())), (PlayerId(1), human(crate::names::Owner::default()))].into();
+    world.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
+    world.insert_resource(crate::scenario::Outcome::Defeat);
+    hand_to_computer(&mut world, 10, PlayerId(1), "Bob");
+    assert!(!world.resource::<Players>().list[&PlayerId(1)].human, "the computer plays it all the same");
+    assert_eq!(world.get_resource::<crate::commands::net::BattleNotice>().and_then(|n| n.text.clone()), None);
+    world.insert_resource(crate::scenario::Outcome::Playing);
+    world.resource_mut::<Players>().list.get_mut(&PlayerId(1)).unwrap().human = true;
+    hand_to_computer(&mut world, 11, PlayerId(1), "Bob");
+    assert_eq!(world.resource::<crate::commands::net::BattleNotice>().text.as_deref(), Some("Connection lost with Bob."), "while it is played");
+}
