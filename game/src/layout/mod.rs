@@ -182,6 +182,21 @@ struct Snap {
     overlay: Option<String>,
     /// What the mission's (or the skirmish map's) script shows over the battle.
     mission: crate::rules::MissionScreen,
+    /// The player list's rows (`alliance::Roster`), and whether alliances can change.
+    players: Vec<PlayerRow>,
+    players_changeable: bool,
+}
+
+/// A row of the player list as the layout shows it.
+#[derive(Clone, Default, PartialEq, Debug)]
+struct PlayerRow {
+    /// The lobby name, or the string table's "Computer".
+    name: String,
+    flag: usize,
+    colour: Color,
+    alive: bool,
+    local: bool,
+    allied: bool,
 }
 
 #[derive(Clone, Default)]
@@ -218,6 +233,8 @@ enum Item {
     Slot(usize),
     /// A row of the ship bar (`fleet_rows`).
     Row(usize),
+    /// A row of the player list (`players`).
+    Player(usize),
 }
 
 /// What `item.` names in a binding read under `item`.
@@ -231,6 +248,7 @@ fn scope(item: Option<Item>) -> Scope {
         Some(Item::Ship(_) | Item::Target) => Scope::Ship,
         Some(Item::Slot(_)) => Scope::Slot,
         Some(Item::Row(_)) => Scope::Row,
+        Some(Item::Player(_)) => Scope::Player,
     }
 }
 
@@ -293,6 +311,7 @@ struct Sources<'w, 's> {
     end_line: Option<Res<'w, crate::scenario::EndLine>>,
     loading: Option<Res<'w, crate::loading::Loading>>,
     screen: Res<'w, crate::rules::MissionScreen>,
+    roster: Option<Res<'w, crate::alliance::Roster>>,
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -312,6 +331,26 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     }
     if s.mission != *src.screen {
         s.mission = src.screen.clone();
+    }
+    match &src.roster {
+        Some(r) if r.is_changed() || s.players.len() != r.rows.len() => {
+            let computer = || crate::menu::strings()["IDGS_TPFRONTENDTEXT01_COMPUTER"].as_str().unwrap_or("Computer").to_string();
+            s.players = r
+                .rows
+                .iter()
+                .map(|row| PlayerRow {
+                    name: row.name.clone().unwrap_or_else(computer),
+                    flag: row.flag,
+                    colour: row.colour,
+                    alive: row.alive,
+                    local: row.local,
+                    allied: row.allied,
+                })
+                .collect();
+            s.players_changeable = r.changeable;
+        }
+        Some(_) => {}
+        None => (s.players, s.players_changeable) = (vec![], false),
     }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
@@ -447,6 +486,11 @@ impl Snap {
             Flag::MissionEnd => self.mission.end.is_some(),
             Flag::Briefing => self.mission.briefing.is_some(),
             Flag::BriefingLine => self.mission.briefing.as_ref().is_some_and(|l| !l.is_empty()),
+            Flag::Players => !self.players.is_empty(),
+            Flag::PlayersChangeable => self.players_changeable,
+            Flag::PlayerAlive => self.player_row(item).is_some_and(|p| p.alive),
+            Flag::PlayerLocal => self.player_row(item).is_some_and(|p| p.local),
+            Flag::PlayerAllied => self.player_row(item).is_some_and(|p| p.allied),
             Flag::GunReady => gun(&|g| g.state == Some(BankState::Ready)),
             Flag::GunRecharging => gun(&|g| g.state == Some(BankState::Recharging)),
             Flag::GunDestroyed => gun(&|g| g.state == Some(BankState::Destroyed)),
@@ -465,6 +509,7 @@ impl Snap {
                 Some(Item::Fleet(i)) => i < self.fleet.len(),
                 Some(Item::Gun(i)) => i < self.guns.len(),
                 Some(Item::Row(i)) => i < hl::ship_bar_rows(self.fleet.len()),
+                Some(Item::Player(i)) => i < self.players.len(),
                 _ => true,
             },
             Flag::ShipFriendly => ship(&|s| s.friendly),
@@ -519,6 +564,9 @@ impl Snap {
             (hl::Text::MissionHint, _) => self.mission.hint.clone().unwrap_or_default(),
             (hl::Text::MissionEnd, _) => self.mission.end.clone().unwrap_or_default(),
             (hl::Text::BriefingLine, _) => self.mission.briefing.clone().unwrap_or_default(),
+            (hl::Text::PlayersCount, _) => self.players.len().to_string(),
+            (hl::Text::ItemFlag, _) => self.player_row(item).map(|p| p.flag.to_string()).unwrap_or_default(),
+            (hl::Text::ItemName, Some(Item::Player(_))) => self.player_row(item).map(|p| p.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Ship(_) | Item::Target)) => self.ship_of(item).map(|s| s.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Engine(o))) => hl::engine_name(o).to_string(),
@@ -551,9 +599,18 @@ impl Snap {
     fn tint(&self, t: Tint, item: Option<Item>) -> Color {
         match (t, item) {
             (Tint::Fixed(c), _) => c,
+            (Tint::ItemColour, Some(Item::Player(_))) => self.player_row(item).map_or(Color::WHITE, |p| p.colour),
             (Tint::ItemColour, _) => self.ship_of(item).map_or(Color::WHITE, |s| s.colour),
             // PROVISIONAL, as the classic view had it: gold when the speech event names no colour.
             (Tint::SpeechColour, _) => self.mission.speech_colour.map_or(SPEECH_GOLD, |[r, g, b, a]| Color::srgba(r, g, b, a)),
+        }
+    }
+
+    /// The player list's row an item stands for.
+    fn player_row(&self, item: Option<Item>) -> Option<&PlayerRow> {
+        match item {
+            Some(Item::Player(i)) => self.players.get(i),
+            _ => None,
         }
     }
 
@@ -698,6 +755,8 @@ struct Ctx<'a> {
     /// The fleet ships when the tree was built (the battle screen: the ship bar's rows and slots follow it; the tree is rebuilt when
     /// it changes).
     fleet: usize,
+    /// The player list's rows when the tree was built (the battle screen: the window's height follows them).
+    players: usize,
     /// The height of the screen the widgets being built stand on, in their units (a screen's own widgets: `floor` reads it).
     parent_h: Option<f32>,
     /// The window's size in px (`@screen`).
@@ -723,6 +782,7 @@ impl Ctx<'_> {
             (hl::Text::Faction, _) => self.skin.to_string(),
             (hl::Text::ItemBank, Some(Item::Gun(i))) => self.banks().get(i).map(usize::to_string).unwrap_or_default(),
             (hl::Text::FleetRows, _) => hl::ship_bar_rows(self.fleet).to_string(),
+            (hl::Text::PlayersCount, _) => self.players.to_string(),
             _ => self.snap.text(b, item),
         })
     }
@@ -750,12 +810,13 @@ fn retail(skin: &str, r: Retail) -> Option<Vec2> {
         Retail::Size(n) => crate::sprites::meta_in(skin, n, crate::sprites::IDLE).map(|m| m.size),
         Retail::BarPart(n) => crate::sprites::bar_box_in(skin, n).map(|b| b.0),
         Retail::BarSize(n) => crate::sprites::bar_box_in(skin, n).map(|b| b.1),
+        Retail::Value(g, k) => crate::sprites::value_in(skin, g, k).map(Vec2::splat),
         // The window is read where it is known (`Ctx::resolve`).
         Retail::Screen => None,
     }
 }
 
-type Key = (u32, usize, Vec<usize>, &'static str, usize);
+type Key = (u32, usize, Vec<usize>, &'static str, usize, usize);
 
 fn build(
     mut commands: Commands,
@@ -768,13 +829,15 @@ fn build(
     snap: Res<Snap>,
     hud: Option<Res<crate::sprites::HudData>>,
     fleet: Res<crate::panels::FleetHud>,
+    roster: Option<Res<crate::alliance::Roster>>,
     mut last: Local<Option<Key>>,
 ) {
     let class = &lib.classes[player.class];
     let banks: Vec<usize> = combat::banks(&lib, class).iter().map(|b| b.0).collect();
     let skin = hud.as_ref().map_or(crate::sprites::MENU_SKIN, |h| h.skin);
     // The ship bar's size and slots follow the fleet (as the classic bar was rebuilt when a ship joined or left).
-    let key = (window.height() as u32, player.class, banks.clone(), skin, fleet.rows.len());
+    let players = roster.as_ref().map_or(0, |r| r.rows.len());
+    let key = (window.height() as u32, player.class, banks.clone(), skin, fleet.rows.len(), players);
     if last.as_ref() == Some(&key) && !old.is_empty() {
         return;
     }
@@ -794,6 +857,7 @@ fn build(
         map: None,
         solid: true,
         fleet: fleet.rows.len(),
+        players,
         parent_h: Some(screen_h()),
         screen: window.size(),
     };
@@ -1113,6 +1177,7 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
         List::EngineOrders => EngineOrder::ALL.iter().copied().map(Item::Engine).collect(),
         List::Formations => Formation::BUTTONS.iter().copied().map(Item::Formation).collect(),
         List::FleetRows => (0..hl::ship_bar_rows(c.fleet)).map(Item::Row).collect(),
+        List::Players => (0..c.players).map(Item::Player).collect(),
     };
     let items: Vec<Item> = items.into_iter().take(w.max.unwrap_or(usize::MAX)).collect();
     let skin = hl::skin_of(w.skin.as_deref(), c.skin);
@@ -1241,6 +1306,10 @@ fn tag_action(e: &mut EntityCommands, action: Action, item: Option<Item>, banks:
         },
         (Action::Item, Some(Item::Fleet(i))) => e.insert(FleetButton::Slot(i)),
         (Action::Item, Some(Item::Formation(f))) => e.insert(FleetButton::Formation(f)),
+        (Action::Item, Some(Item::Player(i))) => e.insert(crate::alliance::RosterName(i)),
+        (Action::Alliance, Some(Item::Player(i))) => e.insert(crate::alliance::AllianceIcon(i)),
+        // Refused by the file check: a player's action outside a repeat over players.
+        (Action::Alliance, _) => e,
         // Refused by the file check: an item action outside a repeat.
         (Action::Item, _) => e,
     };
@@ -1264,12 +1333,26 @@ fn spawn_text(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, base
     };
     let size = w.font_size.unwrap_or(16.0) * c.u;
     let wrap = w.wrap == Some(true);
+    let width = if wrap { Val::Percent(100.0) } else { Val::Auto };
+    // A struck text stands in a box as wide as it, the line across that box's middle.
+    let parent = match &w.strike {
+        Some(st) => {
+            let skin = hl::skin_of(w.skin.as_deref(), c.skin);
+            let thick = c.resolve(&st.width.as_pair(), skin, item)[1];
+            let line = Node { position_type: PositionType::Absolute, left: Val::ZERO, right: Val::ZERO, top: Val::Percent(50.0), height: px(thick, c.u), ..default() };
+            let colour = c.snap.colour(&st.colour, item);
+            let boxed = commands.spawn((Node { flex_shrink: 0.0, width, ..default() }, ChildOf(parent), FocusPolicy::Pass)).id();
+            commands.spawn((line, BackgroundColor(colour), ChildOf(boxed), FocusPolicy::Pass, ZIndex(1)));
+            boxed
+        }
+        None => parent,
+    };
     let mut e = commands.spawn((
         Text::new(c.snap.fill(&template, item)),
         TextFont { font: c.assets.load(font_path(c.layout, w.font.as_deref())).into(), font_size: FontSize::Px(size), ..default() },
         TextColor(colour),
         TextLayout::new(justify, if wrap { LineBreak::WordBoundary } else { LineBreak::NoWrap }),
-        Node { flex_shrink: 0.0, width: if wrap { Val::Percent(100.0) } else { Val::Auto }, ..default() },
+        Node { flex_shrink: 0.0, width, ..default() },
         ChildOf(parent),
         FocusPolicy::Pass,
     ));
@@ -2187,6 +2270,7 @@ mod tests {
                 map: None,
                 solid: true,
                 fleet: 0,
+                players: 0,
                 parent_h: None,
                 screen: Vec2::ZERO,
             };
@@ -2254,6 +2338,7 @@ mod tests {
                 map: None,
                 solid: true,
                 fleet: 0,
+                players: 0,
                 parent_h: None,
                 screen: Vec2::ZERO,
             };
@@ -2421,6 +2506,7 @@ mod tests {
                 map: None,
                 solid: true,
                 fleet: 0,
+                players: 0,
                 parent_h: None,
                 screen: Vec2::new(1280.0, 720.0),
             };
@@ -2479,6 +2565,7 @@ mod tests {
             map: None,
             solid: true,
             fleet: 3,
+            players: 0,
             parent_h: Some(screen_h()),
             screen: Vec2::new(1280.0, 720.0),
         };

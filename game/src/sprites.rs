@@ -312,6 +312,11 @@ pub fn sliced(assets: &AssetServer, group: &str, skin: &str, state: &str, left: 
     img
 }
 /// A hud.hdt component's `TopLeft X, Y` in an art set (reference px), or `None` when the set lacks it.
+/// A plain hud.hdt number (`group`, `key`) in an art set: the set's own, else the one every set shares (`_` in `hud/hud.json`).
+pub fn value_in(skin: &str, group: &str, key: &str) -> Option<f32> {
+    let g = crate::data::hud_json()?.get(group)?.clone();
+    [skin, "_"].iter().find_map(|s| g.get(*s)?.get(key)?.as_f64()).map(|v| v as f32)
+}
 pub fn offset_in(skin: &str, name: &str) -> Option<Vec2> {
     let d = crate::data::hud_json()?.get(name)?.get(skin)?.clone();
     Some(Vec2::new(d.get("TopLeft X")?.as_f64()? as f32, d.get("TopLeft Y")?.as_f64()? as f32))
@@ -581,5 +586,19 @@ mod tests {
         assert_eq!(vector_slot("Univers12").0, "Sans");
         assert_eq!(vector_slot("Immi14").0, "Sans");
         assert_eq!(vector_slot("SomethingNew9").0, "Sans", "no slot: the sans");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn every_class_has_its_hud_icons() {
+        // Class names differ from the icon art (Ship_Navy_ManOWar -> Navy_Man_O_War); the WOT icon name resolves them all.
+        let comps: std::sync::Arc<serde_json::Value> = crate::data::hud_json().expect("hud/hud.json; run tools/build_assets.sh");
+        let lib = crate::Library::load(assets_dir());
+        for class in lib.classes.iter().filter(|c| c.name.starts_with("Ship_")) {
+            let data = HudData { comps: comps.clone(), skin: skin_of(&class.race) };
+            for bar in ["ShipBar", "WeaponBar"] {
+                assert!(size_of(&data, &class.icon(bar)).is_some(), "{} lacks {}", class.name, class.icon(bar));
+            }
+        }
     }
 }

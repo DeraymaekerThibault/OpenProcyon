@@ -467,6 +467,8 @@ pub struct Widget {
     pub align: Option<String>,
     /// A text's lines break at its box's width, and stand at the box's edge on its anchor's side (top, middle or bottom).
     pub wrap: Option<bool>,
+    /// A line through the middle of a text, as wide as the text: `{"colour": "#d91a1a", "width": 2}` (a player out of the battle).
+    pub strike: Option<Strike>,
     // image
     pub src: Option<String>,
     // gauge
@@ -582,6 +584,14 @@ pub enum Len {
     Expr(String),
 }
 
+/// A text's `strike`: the line's colour and its thickness (a length, so `@value(...)` reads it from hud.hdt).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Strike {
+    pub colour: String,
+    pub width: Len,
+}
+
 /// A retail number a `@` term reads, in reference px of the widget's art set.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Retail<'a> {
@@ -595,6 +605,9 @@ pub enum Retail<'a> {
     BarSize(&'a str),
     /// The window's size (`@screen.size`, `.w`, `.h`), in reference px: no art reads it.
     Screen,
+    /// A plain number of hud.hdt, by its group and key (`@value(Player Names Window, PlayerNamesWindow: Flag Pixel Width)`): the
+    /// art set's, or the one all sets share. Read as both axes.
+    Value(&'a str, &'a str),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -721,6 +734,13 @@ fn term(t: &str, pair: bool) -> Result<Term<'_>, String> {
     if let Ok(v) = t.parse::<f32>() {
         return Ok(Term::Num(v));
     }
+    // A plain hud.hdt number: `@value(GROUP, KEY)` (stage 4 A4), a length.
+    if let Some(inner) = t.strip_prefix("@value(") {
+        let bad = || format!("'{t}': a hud.hdt number is @value(GROUP, KEY), a length");
+        let (g, k) = inner.strip_suffix(')').and_then(|r| r.split_once(',')).ok_or_else(bad)?;
+        let (g, k) = (g.trim(), k.trim());
+        return if pair || g.is_empty() || k.is_empty() { Err(bad()) } else { Ok(Term::Axis(Retail::Value(g, k), 0)) };
+    }
     let axis = t.strip_prefix('@').and_then(|n| n.rsplit_once('.'));
     let Some((n, a)) = axis.filter(|(_, a)| matches!(*a, "x" | "y" | "w" | "h")) else {
         return Err(format!("'{t}': a length is a number, @Name.x or .y (an offset) or @Name.w or .h (a sprite's size)"));
@@ -846,6 +866,7 @@ const WIDGET_KEYS: &[&str] = &[
     "colour",
     "align",
     "wrap",
+    "strike",
     "src",
     "value",
     "shape",
@@ -944,6 +965,8 @@ pub enum Scope {
     Slot,
     /// A row of the ship bar's frame (`fleet_rows`).
     Row,
+    /// A row of the player list (`players`).
+    Player,
 }
 impl Scope {
     fn name(self) -> &'static str {
@@ -956,6 +979,7 @@ impl Scope {
             Scope::Ship => "in a ship label or the target mark",
             Scope::Slot => "in a menu slot",
             Scope::Row => "in a repeat over fleet_rows",
+            Scope::Player => "in a repeat over players",
         }
     }
 }
@@ -1010,6 +1034,16 @@ pub enum Flag {
     Briefing,
     /// A line of the opening plays.
     BriefingLine,
+    /// The battle has a player list (a skirmish's lobby slots).
+    Players,
+    /// The map lets the players change their alliances (the alliance icons are buttons).
+    PlayersChangeable,
+    /// The player still has a ship afloat.
+    PlayerAlive,
+    /// The row is the local player's.
+    PlayerLocal,
+    /// The player and the local player are allied (both ways).
+    PlayerAllied,
     GunReady,
     GunRecharging,
     GunDestroyed,
@@ -1077,6 +1111,11 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("mission.end", Flag::MissionEnd, ANY),
     ("briefing", Flag::Briefing, ANY),
     ("briefing.line", Flag::BriefingLine, ANY),
+    ("players", Flag::Players, ANY),
+    ("players.changeable", Flag::PlayersChangeable, ANY),
+    ("item.alive", Flag::PlayerAlive, &[S::Player]),
+    ("item.local", Flag::PlayerLocal, &[S::Player]),
+    ("item.allied", Flag::PlayerAllied, &[S::Player]),
     ("item.ready", Flag::GunReady, &[S::Gun]),
     ("item.recharging", Flag::GunRecharging, &[S::Gun]),
     ("item.destroyed", Flag::GunDestroyed, &[S::Gun]),
@@ -1181,6 +1220,10 @@ pub enum Text {
     MissionEnd,
     /// The opening's line.
     BriefingLine,
+    /// The player list's rows, a number for lengths (`"{players.count} * 23"`).
+    PlayersCount,
+    /// A player's flag number, for its picture's name (`FrontEnd_Flag_Small_Icon_{item.flag:02}`).
+    ItemFlag,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1191,7 +1234,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("selected.name", Text::SelectedName, ANY),
     ("skin", Text::Skin, ANY),
     ("faction", Text::Faction, ANY),
-    ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship]),
+    ("item.name", Text::ItemName, &[S::Fleet, S::Engine, S::Ship, S::Player]),
     ("item.key", Text::ItemKey, &[S::Engine, S::Formation, S::Slot]),
     ("item.sprite", Text::ItemSprite, &[S::Slot]),
     ("item.bank", Text::ItemBank, &[S::Gun]),
@@ -1204,6 +1247,8 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("mission.hint", Text::MissionHint, ANY),
     ("mission.end", Text::MissionEnd, ANY),
     ("briefing.line", Text::BriefingLine, ANY),
+    ("players.count", Text::PlayersCount, ANY),
+    ("item.flag", Text::ItemFlag, &[S::Player]),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1286,8 +1331,11 @@ pub enum Action {
     Formation(Formation),
     /// The retail speed dial: the order nearest the click in the widget's box (shared `panels::engine_input`).
     EngineDial,
-    /// The item's own action: fire or arm a gun bank, select a fleet row, order an engine order or a formation.
+    /// The item's own action: fire or arm a gun bank, select a fleet row, order an engine order or a formation, look at a player's
+    /// ships.
     Item,
+    /// A player's alliance icon: offer, accept, withdraw or break an alliance (shared `alliance::click`).
+    Alliance,
 }
 const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("pause", Action::Pause, ANY),
@@ -1304,7 +1352,8 @@ const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("speed.slower", Action::SpeedSlower, ANY),
     ("speed.faster", Action::SpeedFaster, ANY),
     ("engine_dial", Action::EngineDial, ANY),
-    ("item", Action::Item, &[S::Gun, S::Fleet, S::Engine, S::Formation]),
+    ("item", Action::Item, &[S::Gun, S::Fleet, S::Engine, S::Formation, S::Player]),
+    ("alliance", Action::Alliance, &[S::Player]),
 ];
 
 /// The list a `repeat` goes over.
@@ -1316,6 +1365,8 @@ pub enum List {
     Formations,
     /// The ship bar's rows ([`ship_bar_rows`]).
     FleetRows,
+    /// The player list's rows (`alliance::Roster`).
+    Players,
 }
 impl List {
     pub fn scope(self) -> Scope {
@@ -1325,6 +1376,7 @@ impl List {
             List::EngineOrders => Scope::Engine,
             List::Formations => Scope::Formation,
             List::FleetRows => Scope::Row,
+            List::Players => Scope::Player,
         }
     }
 }
@@ -1334,6 +1386,7 @@ const LISTS: &[(&str, List, &[Scope])] = &[
     ("engine_orders", List::EngineOrders, ANY),
     ("formations", List::Formations, ANY),
     ("fleet_rows", List::FleetRows, ANY),
+    ("players", List::Players, ANY),
 ];
 
 /// The rows of the ship bar for `n` fleet ships: two a row, at least one (the frame's top and bottom pieces).
@@ -1522,7 +1575,7 @@ impl Template {
 impl Tint {
     pub fn parse(s: &str, scope: Scope) -> Result<Tint, String> {
         match s {
-            "{item.colour}" if scope == Scope::Ship => Ok(Tint::ItemColour),
+            "{item.colour}" if matches!(scope, Scope::Ship | Scope::Player) => Ok(Tint::ItemColour),
             "{item.colour}" => Err(format!("colour '{{item.colour}}' cannot be used {}", scope.name())),
             "{mission.speech_colour}" => Ok(Tint::SpeechColour),
             c => crate::theme::hex(c).map(Tint::Fixed).ok_or_else(|| format!("'{c}' is not a #RRGGBB or #RRGGBBAA colour")),
@@ -1583,6 +1636,8 @@ pub enum ArtName {
     BarPart(String),
     /// A group of `data/hud/slices.json`, drawn from its strip `hud/tex/slice_<group>_<set>_nocursor.png`.
     Slice(String),
+    /// A plain hud.hdt number: its group and key (`hud/hud.json`).
+    Value(String, String),
 }
 impl ArtName {
     /// The art a retail term reads (`None`: the window, which is not art).
@@ -1591,6 +1646,7 @@ impl ArtName {
             Retail::Offset(n) => Some(ArtName::Offset(n.to_string())),
             Retail::Size(n) => Some(ArtName::Sprite(n.to_string())),
             Retail::BarPart(n) | Retail::BarSize(n) => Some(ArtName::BarPart(n.to_string())),
+            Retail::Value(g, k) => Some(ArtName::Value(g.to_string(), k.to_string())),
             Retail::Screen => None,
         }
     }
@@ -1958,6 +2014,14 @@ fn widget(r: &mut Report, layout: &Layout, at: &JsonPath, v: &Json, scope: Scope
     if w.wrap.is_some() && w.kind != "text" {
         r.warn(&key("wrap"), "only a text reads wrap");
     }
+    if let Some(st) = &w.strike {
+        if w.kind != "text" {
+            r.warn(&key("strike"), "only a text reads strike");
+        }
+        if let Err(e) = Tint::parse(&st.colour, scope) {
+            r.error(&key("strike"), e);
+        }
+    }
     if let Some(Paint::Colour(c)) = &w.track
         && let Err(e) = Tint::parse(c, scope)
     {
@@ -2071,12 +2135,16 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
         r.error(&key("units"), format!("units '{u}' (ref or layout)"));
     }
     let floor = w.floor.as_ref().map(Len::as_pair);
+    let strike = w.strike.as_ref().map(|s| s.width.as_pair());
     let padding: Vec<Pair> = match &w.padding {
         Padding::Sides(ls) => ls.iter().map(Len::as_pair).collect(),
         Padding::All(_) => vec![],
     };
     let pads = padding.iter().map(|p| ("padding", Some(p)));
-    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref()), ("min", w.min.as_ref())].into_iter().chain(pads) {
+    for (k, p) in [("at", Some(&w.at)), ("size", w.size.as_ref()), ("grid", w.grid.as_ref()), ("floor", floor.as_ref()), ("strike", strike.as_ref()), ("min", w.min.as_ref())]
+        .into_iter()
+        .chain(pads)
+    {
         match p.map(Pair::names) {
             // A name with bindings is looked up when the widget is built (a name the art set lacks reads 0).
             Some(Ok(names)) => r.art.extend(
@@ -3523,6 +3591,21 @@ mod tests {
         "ships.slot.health",
         "ships.slot.docking",
         "ships.slot.boarding",
+        "players",
+        "players.centre",
+        "players.top",
+        "players.bottom",
+        "players.row",
+        "players.row.flag",
+        "players.row.name",
+        "players.row.name.text",
+        "players.row.name.out",
+        "players.row.allied",
+        "players.row.allied.change",
+        "players.row.allied.out",
+        "players.row.enemy",
+        "players.row.enemy.change",
+        "players.row.enemy.out",
         "chat",
         "chat.top_left",
         "chat.top_centre",
@@ -3610,10 +3693,26 @@ mod tests {
                 {"type": "panel", "opacity": "mission.fad", "fill": "#000000"},
                 {"type": "panel", "opacity": 0.5, "wrap": true},
                 {"type": "text", "wrap": true, "text": "{mission.speech}", "colour": "{mission.speech_colour}"},
-                {"type": "image", "sprite": "{mission.portrait}", "size": [1, 1], "show": "mission.portrait & briefing.line", "fit": "none"}
+                {"type": "image", "sprite": "{mission.portrait}", "size": [1, 1], "show": "mission.portrait & briefing.line", "fit": "none"},
+                {"type": "panel", "strike": {"colour": "#ff0000", "width": 2}},
+                {"type": "text", "text": "x", "strike": {"colour": "{item.colur}", "width": "@value(Player Names Window, PlayerNamesWindow: Cross Out Line Height In Pixels)"}},
+                {"type": "repeat", "over": "players", "children": [
+                    {"type": "button", "action": "alliance", "show": "item.alive & !item.local & item.allied & players.changeable", "size": ["@value(Player Names Window, PlayerNamesWindow: Flag Pixel Width)", 1]},
+                    {"type": "text", "text": "{item.name} {item.flag} {players.count}", "colour": "{item.colour}"}
+                ]},
+                {"type": "button", "action": "alliance"}
             ]}
         }));
-        assert_eq!(found, ["screens.messages[0].opacity: no value 'mission.fad' (did you mean 'mission.fade'?)", "screens.messages[1].wrap: only a text reads wrap",]);
+        assert_eq!(
+            found,
+            [
+                "screens.messages[0].opacity: no value 'mission.fad' (did you mean 'mission.fade'?)",
+                "screens.messages[1].wrap: only a text reads wrap",
+                "screens.messages[4].strike: only a text reads strike",
+                "screens.messages[5].strike: '{item.colur}' is not a #RRGGBB or #RRGGBBAA colour",
+                "screens.messages[7].action: action 'alliance' cannot be used outside a repeat",
+            ]
+        );
     }
 
     #[test]
@@ -3655,7 +3754,7 @@ mod tests {
         let battle_ids = ids_of(&battle);
         let parts: Vec<&str> = battle_ids.iter().filter(|id| !id.contains('.')).map(String::as_str).collect();
         // The commands window before the main bar: the bar's rim draws over the window's bottom edge, as the classic HUD drew them.
-        assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships"]);
+        assert_eq!(parts, ["weapons", "head", "compass", "commands", "bar", "ships", "players"]);
         assert!(battle_ids.iter().all(|id| parts.iter().any(|p| id == p || id.starts_with(&format!("{p}.")))), "ids follow part.thing (A5): {battle_ids:?}");
         // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();

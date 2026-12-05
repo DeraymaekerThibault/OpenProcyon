@@ -253,3 +253,19 @@ Checked in game (main's build against this one, fixed step at 1280x720):
 
 Not seen: the fade cover (no retail mission fades: `OP Fade` is an engine extension; the cover's alpha is tested), a skirmish map
 script's speech (none ships here), another window height, and the hint (never set).
+
+### Slice 4 as built: the player list
+
+`retail.json` draws the player list as the battle screen's `players` panel: the three frame pieces, then a repeat over the new list
+`players` (`alliance::Roster`'s rows) with the flag (front-end art set), the name and the alliance icon. Gone: `classic/player_names.rs`
+and, with its last user, `classic/panels.rs` (its asset test moved to `sprites.rs`). The format gained:
+- `@value(GROUP, KEY)`: a plain hud.hdt number as a length (A4), so the three margins, the flag's size, the row gap and the
+  cross-out thickness are read from the data; `--check-mod` looks each one up (a warning when missing from some art set).
+- The player bindings: the list `players`, the conditions `players`, `players.changeable`, `item.alive`, `item.local`, `item.allied`,
+  the texts `players.count`, `item.name`, `item.flag`, the colour `{item.colour}`; the actions `item` (the name: `RosterName`) and
+  `alliance` (the icon: `AllianceIcon`), still read by the shared `alliance::click`.
+- `strike` on a text: a line of a colour and a thickness through its middle, as wide as the text.
+
+The six icon widgets are the three cases (plain while alliances are fixed, a button while they may change and the player is in, the
+change art without a button once the player is out) for allied and not allied. The row height is the flag's height plus the gap
+between flags (21 + 2: the classic code's 23), and the name's box ends an `ALLIED` icon's width before the edge (the classic 29).

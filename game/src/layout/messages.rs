@@ -45,6 +45,7 @@ pub(super) fn build(
         map: None,
         solid: false,
         fleet: 0,
+        players: 0,
         parent_h: Some(super::screen_h()),
         screen: window.size(),
     };

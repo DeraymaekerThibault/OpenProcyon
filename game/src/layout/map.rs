@@ -82,6 +82,7 @@ pub(super) fn open(
         map: Some((map.backdrop.clone(), map.half)),
         solid: true,
         fleet: 0,
+        players: 0,
         parent_h: None,
         screen: window.size(),
     };
@@ -535,6 +536,7 @@ mod tests {
                     ArtName::Sprite(n) => crate::sprites::meta_in(skin, n, crate::sprites::IDLE).is_some(),
                     ArtName::Offset(n) => crate::sprites::offset_in(skin, n).is_some(),
                     ArtName::Slice(g) => crate::sprites::slice_caps(g, skin).is_some(),
+                    ArtName::Value(g, k) => crate::sprites::value_in(skin, g, k).is_some(),
                     ArtName::BarPart(_) => true,
                 };
                 assert!(found, "{skin}: {at}: {n:?}");

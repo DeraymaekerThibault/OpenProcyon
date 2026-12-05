@@ -131,6 +131,7 @@ pub(super) fn menu(
         map: None,
         solid: false,
         fleet: 0,
+        players: 0,
         parent_h: None,
         screen: window.size(),
     };
