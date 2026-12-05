@@ -9,6 +9,9 @@ for Debian or Ubuntu. `relay.example.org` stands for your server's name or addre
 - Any small VPS: one core, 512 MB of memory and a few GB of disk are plenty. A match moves a few KB/s per player.
 - Pick a region close to most players: every turn crosses the VPS.
 - One TCP port for the relay (default 47625) and SSH. Nothing else is open.
+- A DNS name (`relay.` under a domain you own), so players and the game's settings do not depend on the IP and a server move
+  is a DNS change: an `A` record to the VPS's IPv4 address. Add an `AAAA` record only if the relay listens on IPv6 (see Open
+  questions): with the default `listen = 0.0.0.0:47625` nothing answers there. The project's relay is `relay.openprocyon.com` (#842).
 
 ## 1. Base system
 
@@ -129,7 +132,7 @@ WantedBy=multi-user.target
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now openprocyon-relay
-journalctl -u openprocyon-relay -n 5            # "openprocyon-relay: listening on 0.0.0.0:47625"
+sudo journalctl -u openprocyon-relay -n 5       # "openprocyon-relay: listening on 0.0.0.0:47625"
 sudo ufw allow 47625/tcp
 ```
 
@@ -186,8 +189,16 @@ $c = New-Object Net.Sockets.TcpClient('relay.example.org', 47625); $s = $c.GetSt
 ```
 
 Each prints one line such as `{"relay":1,"games":0,"waiting":0,"splices":0,"connections":1,"uptime":42}`.
-On the server, `tail -f /var/log/openprocyon-relay/relay.log` shows each event.
+On the server, `sudo tail -f /var/log/openprocyon-relay/relay.log` shows each event.
 A monitor can poll `status` every minute and alert when it fails.
+
+With `report_dir` set, check that a report is taken, on the server: this sends a 5-byte report and expects `{"relay":1,"ready":true}`,
+then `{"relay":1,"ok":true,"report":"<id>"}`, a file `<id>.report` in the reports folder and a `report_stored` line without an
+address in the log. Delete the file afterwards.
+
+```sh
+{ echo '{"relay":1,"op":"report","bytes":5}'; sleep 1; printf hello; } | nc -q 3 127.0.0.1 47625
+```
 
 ## 8. Updating
 
@@ -196,6 +207,18 @@ git pull        # or, once releases carry relay/: git fetch --depth 1 origin tag
 cargo build --release --manifest-path relay/Cargo.toml
 sudo install -m 755 relay/target/release/openprocyon-relay /usr/local/bin/
 sudo systemctl restart openprocyon-relay
+```
+
+Compare `relay/relay.conf.example` and the unit in step 5 with what the server has: an update can add keys or folders. A relay
+set up before reports (#833 phase C) needs, before the restart, the reports folder (step 4), `report_dir` in `relay.conf`, the
+folder in the unit's `ReadWritePaths` (with `ProtectSystem=strict` the relay cannot write anywhere else, and every report fails
+with `store_failed`) and `sudo systemctl daemon-reload`. Then check it (step 7).
+
+A relay that ran before addresses were shortened in the log has lines with whole addresses. To shorten them now rather than let
+log rotation delete them (`docs/relay-data.md`), once per uncompressed log file:
+
+```sh
+sudo sed -i -E 's/\b(ip|host|joiner)=([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+/\1=\2.0/g' /var/log/openprocyon-relay/relay.log
 ```
 
 **A restart drops every running match and every listed game.** This is accepted for now (#833). Restart rarely and at quiet
@@ -211,4 +234,3 @@ from systemd and to stop listing new games when told to. It is not built yet.
 - **IPv6.** `listen = [::]:47625` serves IPv6, and on Linux usually IPv4 too, but a host and its joiners can then appear under
   two addresses in the per-IP limits.
 - The limits in `relay.conf` are PROVISIONAL until real matches have been measured.
-- A DNS name for the relay (#842).
