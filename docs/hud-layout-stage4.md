@@ -7,7 +7,8 @@ time, each checked against main's pixels in all three factions and played by the
 replaces it. When it ends, `classic/` draws no part of the battle screen but world rendering (the objective indicator's meshes and
 the lob marker, A2), the console and the front end.
 
-Status: the owner answered the open questions (§4, 2026-12-05). Slices 1 to 3 are built (below).
+Status: done (2026-12-05). The owner answered the open questions (§4); slices 1 to 5 are built (below), and slice 6 closed the
+stage in the docs. The checks against main were made in the Navy art set only (the parts read the player's set as stage 3's do).
 
 ## Contents
 

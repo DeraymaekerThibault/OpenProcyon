@@ -8,8 +8,9 @@ effect are the same as in the classic HUD, so a layout cannot give the player in
 
 The retail HUD is a layout as well: `content/` ships `data/hud/retail.json`, and `data/hud/layout.json`, the file the game
 draws, extends it. It holds the whole retail screen HUD: the weapon panel, the talking head, the compass corner, the main bar, the
-ship bar and the commands window, the cursors, the right-click menu, the banners, the chevrons, the star map, the Chat History
-panel and the name plate (the `game-speed` mod adds its speed plate to the main bar with an edit,
+ship bar and the commands window, the player list, the cursors, the right-click menu, the banners, the chevrons, the boarding bar,
+the star map, the Chat History panel, the name plate, and what shows over the whole window (the mission texts and the cutscene
+bars, the mission overlay, the battle notice, the end line, the loading cover) (the `game-speed` mod adds its speed plate to the main bar with an edit,
 `mods/game-speed/data/hud/layout.json`). Nothing else draws these parts. The classic objective indicator is world rendering, not
 part of the file: its retail meshes show unless a layout has `world.ring`, which hides them.
 
@@ -19,23 +20,23 @@ file:
 
 | key | replaces |
 |---|---|
-| `screens.battle` | the battle HUD: main bar, compass and speed dial, weapon panel, talking head, ship bar, commands window (a file with a battle screen of its own gets none of them but what it draws) |
+| `screens.battle` | the battle HUD: main bar, compass and speed dial, weapon panel, talking head, ship bar, commands window, player list (a file with a battle screen of its own gets none of them but what it draws) |
 | `screens.map` | the star map's art |
 | `screens.chat` | the Chat History panel |
 | `screens.plate` | the selected ship's name plate |
-| `screens.messages` | what shows over the whole window: the mission overlay, the network match's battle notice, the end line, the loading cover |
+| `screens.messages` | what shows over the whole window: the mission overlay, the mission texts and the cutscene bars, the network match's battle notice, the end line, the loading cover |
 | `world.ring` | the compass disc and objective arrow under the ship |
 | `world.labels` | the ship-name banners |
 | `world.course` | the look of the course line and the waypoint marks |
 | `world.target` | the chevrons on the target |
+| `world.boarding` | the boarding status bar over a fight |
 | `pointer.cursors` | the context cursors (each one the file names; the others keep the retail file's), and a plain pointer in battle |
 | `pointer.menu` | the right-click options menu |
 
-Speech banners, mission texts and the boarding bar stay classic (see "Stages").
+Nothing of the battle screen is drawn in Rust but world rendering (the objective indicator's meshes, the lob marker, the ropes) and
+the console (see "Stages").
 
-Status: **stage 2**, plus stage 3's format groundwork (retail units, sprites and offsets: "Retail art"), `extends` ("Changing
-another layout") and the first retail parts, the weapon panel, the talking head, the compass corner, the main bar, the ship bar
-and the commands window. Format version 1; every key
+Status: **stage 4** done: the whole battle screen is the retail layout. Format version 1; every key
 below is PROVISIONAL until the first mod has been played.
 
 The file is checked when the game reads it and by `--check-mod`: keys nothing reads, unknown widget types, anchors, style names,
@@ -500,3 +501,6 @@ original's whatever the layout says: `reveal` only chooses what shows when. Clos
 3. Stage 3 (design: `docs/hud-layout-stage3.md`): retail units, sprites and offsets (done, "Retail art"); `extends` with edits by
    `id` (done, "Changing another layout"); the classic HUD written as a layout in `content/` (the weapon panel, the talking head, the compass corner, the main bar, the ship bar and the commands window, the cursors, the options menu, the ship banners, the target chevrons, the star map, the Chat History panel and the name plate: `retail.json`, done), and the Rust classic HUD removed (done), so there is one
    HUD and the retail one is its default file. Stage 3 is done; the retail layout's ids are frozen ("Changing another layout").
+4. Stage 4 (design: `docs/hud-layout-stage4.md`): the rest of the battle screen: `screens.messages` (the battle notice, the end line,
+   the loading cover, the mission overlay, the mission texts), the player list and `world.boarding`, with the bindings and keys they
+   needed (`@value`, `strike`, `wrap`, a bound `opacity`, `fit: none`). Done; their ids joined the frozen list.
