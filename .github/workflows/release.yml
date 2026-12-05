@@ -41,6 +41,10 @@ jobs:
       - run: pip install -r requirements-release.txt
       - run: cargo build --release --locked
         working-directory: game
+        env:
+          # A pushed v* tag builds a release: its version alone in the network handshake, so every player of it matches (#833
+          # phase D; build.rs checks the tag against game/Cargo.toml). A run by hand keeps version and commit.
+          PROCYON_RELEASE: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
       # The project's relay is the release's default (#833 phase D): the package's release.json, never the game's code.
       - run: python -m tools.package_release openprocyon-${{ matrix.platform }} --relay relay.openprocyon.com:47625
       - uses: actions/upload-artifact@v4

@@ -11,9 +11,10 @@
 //! Not retail: in the places the original gives its online chat and friends list, the player's name (stored in the user settings,
 //! #750 decision 6), an address box for virtual LANs where the list's broadcast does not reach, and why the last game ended or
 //! could not start (`commands::net::Notice`, until the dialogs of phase 4 K). A game whose map is not installed is shown greyed
-//! (#750 decision 2; the original hides it).
+//! (#750 decision 2; the original hides it). A game of another version or network protocol is hidden unless the player asks to
+//! see every game ("Show all", #833 phase D); shown, it is greyed. A greyed game can be picked to read why, never joined.
 use super::{Screen, Skirmish};
-use crate::commands::net::discovery::{GameInfo, GameList, Local, MAX_GAME_NAME, Status, status};
+use crate::commands::net::discovery::{GameInfo, GameList, Local, MAX_GAME_NAME, Status, other_version, status};
 use crate::commands::net::relay::Finder;
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -96,12 +97,14 @@ pub struct GameRow {
     pub selected: bool,
     /// An internet game (#833 phase B): its code on the relay. None: a game of the local network.
     pub code: Option<String>,
+    /// The game runs another release or network protocol (`discovery::other_version`): hidden unless every game is shown.
+    pub other_version: bool,
 }
 
 impl GameRow {
-    /// Greyed: the game cannot be joined (its map is not installed here, or it is full).
+    /// Greyed: the game cannot be joined (its map is not installed here, it is full, or it runs another version).
     pub fn greyed(&self) -> bool {
-        matches!(self.status, Status::MapMissing | Status::Full)
+        self.other_version || matches!(self.status, Status::MapMissing | Status::Full)
     }
 }
 
@@ -125,6 +128,10 @@ pub struct NetMenu {
     pub host_mode: HostMode,
     /// The game list's code box.
     pub code: String,
+    /// The game list shows the games of other versions too ("Show all"); off when the list opens.
+    pub show_all: bool,
+    /// How many games of other versions the list hides now.
+    pub hidden: usize,
 }
 
 impl NetMenu {
@@ -160,13 +167,21 @@ pub struct Games {
     /// the answer is the same).
     selected: Option<(u64, GameInfo)>,
     local: HashMap<String, Option<Local>>,
+    /// Games a smoke script lists as if the local network had answered (`--script game-list-versions`); none otherwise.
+    smoke: Vec<GameInfo>,
 }
 
 impl Games {
+    /// Smoke hook: lists `info` as a game of the local network (nothing answers at its address).
+    pub fn list_for_smoke(&mut self, info: GameInfo) {
+        self.smoke.push(info);
+    }
+
     /// The games of both lists, merged: the local network's, then the relay's with their codes (a relay row whose id a LAN row
     /// already has is left out: the same game, or a relay that lies, #833 Security).
     fn found(&self) -> Vec<(GameInfo, Where)> {
         let mut found: Vec<(GameInfo, Where)> = self.list.iter().flat_map(|l| l.rows()).map(|r| (r.info.clone(), Where::Lan(r.addr))).collect();
+        found.extend(self.smoke.iter().map(|i| (i.clone(), Where::Lan(SocketAddr::from(([127, 0, 0, 1], 9))))));
         for (code, info) in self.internet.iter().flat_map(|(f, _)| f.games()) {
             if found.len() < crate::commands::net::discovery::MAX_ROWS && !found.iter().any(|(i, _)| i.id == info.id) {
                 found.push((info.clone(), Where::Relay(code.clone())));
@@ -212,6 +227,14 @@ enum Where {
     Relay(String),
 }
 
+/// The rows the list shows and how many it hides: games of another version are left out unless `show_all`.
+pub fn filter(rows: Vec<GameRow>, show_all: bool) -> (Vec<GameRow>, usize) {
+    let all = rows.len();
+    let shown: Vec<GameRow> = rows.into_iter().filter(|r| show_all || !r.other_version).collect();
+    let hidden = all - shown.len();
+    (shown, hidden)
+}
+
 /// The rows of `games` (each with its code when it is an internet game) for the screen: each game's map by its display name in
 /// `maps` (id, name, ...), its status for this machine (`local`: this machine's data for each map, none when the map is not
 /// installed), the picked one marked.
@@ -228,6 +251,7 @@ pub fn rows(games: &[(GameInfo, Option<String>)], selected: Option<u64>, maps: &
             status: status(info, local.get(&info.map).and_then(Option::as_ref)),
             selected: selected == Some(info.id),
             code: code.clone(),
+            other_version: other_version(info),
         })
         .collect()
 }
@@ -251,6 +275,7 @@ pub(super) fn update_games(world: &mut World) {
     if !matches!(screen, Screen::GameList | Screen::CreateNetwork) {
         if world.resource::<Games>().list.is_some() {
             *world.resource_mut::<Games>() = Games::default();
+            world.resource_mut::<NetMenu>().show_all = false;
         }
         return;
     }
@@ -292,12 +317,22 @@ pub(super) fn update_games(world: &mut World) {
     {
         games.selected = None;
     }
-    let shown = rows(&found, games.selected.as_ref().map(|s| s.0), &world.resource::<Skirmish>().maps, &games.local);
+    let all = rows(&found, games.selected.as_ref().map(|s| s.0), &world.resource::<Skirmish>().maps, &games.local);
+    let (shown, hidden) = filter(all, world.resource::<NetMenu>().show_all);
+    // A picked game that is hidden now is not picked any more.
+    if let Some((id, _)) = &games.selected
+        && !shown.iter().any(|r| r.id == *id)
+    {
+        games.selected = None;
+    }
     *world.resource_mut::<Games>() = games;
     let joining = world.get_resource::<crate::commands::net::Joining>().map(|j| j.address().to_string());
     let mut menu = world.resource_mut::<NetMenu>();
     if menu.rows != shown {
         menu.rows = shown;
+    }
+    if menu.hidden != hidden {
+        menu.hidden = hidden;
     }
     if menu.internet_down != internet_down {
         menu.internet_down = internet_down;

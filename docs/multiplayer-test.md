@@ -13,7 +13,10 @@ Windows and Linux machines play each other (the simulation's maths is portable s
 - **The same build.** Both on the same commit (`git rev-parse HEAD` prints the same hash), built with
   `cargo build --profile fast --manifest-path game/Cargo.toml`. Between two machines with the same OS, copying the built program
   (`game\target\fast\openprocyon`) is fine too: it is our own program, not game data. `game\target\fast\openprocyon --version` must print the same.
-  The handshake checks it: a build of another commit is refused as Different Versions (#750 N).
+  The handshake checks it: a build of another commit is refused as Different Versions (#750 N). A release download (built for a
+  pushed `v*` tag, `PROCYON_RELEASE` in `game/build.rs`) carries its version alone, so two players of one release always match
+  (#833 phase D); a development build never matches a release. The game list hides games of another version or protocol; its
+  "Show all" button shows them greyed, with what differs when one is picked.
 - **Each machine its own import** of its own copy of the game (`make assets ...`, or `python -m tools.import_assets --game <install>`).
   Never copy `assets\` from one machine to the other.
 - **The same gameplay data.** Mods that change only looks (`remaster`, `faction-colors`, a sky, sounds) may differ between the

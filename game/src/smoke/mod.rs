@@ -63,7 +63,7 @@ scripts! {
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", RelayOption => "relay-option",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
@@ -84,7 +84,23 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
         .add_systems(
             Update,
-            (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs, hud_parts, end_to_menu, report_offer, relay_option),
+            (
+                shells::shells,
+                animals,
+                stormflash,
+                allstop,
+                fire,
+                impacts,
+                console,
+                orders::orders,
+                waiting_screen,
+                net_dialogs,
+                hud_parts,
+                end_to_menu,
+                report_offer,
+                game_list_versions,
+                relay_option,
+            ),
         );
 }
 
@@ -578,6 +594,82 @@ fn report_offer(
         error!("report-offer: the offer did not reach a failed send with its panel in 20 s (step {})", *step);
         exit.write(crate::exit::app_exit(1));
         *step = 3;
+    }
+}
+
+/// `--script game-list-versions --menu games` (#833 phase D): the game list is given a game of this version and one of another
+/// release (as if the local network had answered); the other is hidden, "Show all" shows it greyed and pickable, with its reason.
+/// The run ends with code 0 when each step held, 1 at the first that did not or after 20 s. `--shot-frame` pictures: e.g. 60 (one
+/// game, the button), 120 (both).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn game_list_versions(
+    cfg: Res<Config>,
+    mut games: Option<ResMut<crate::menu::net_menu::Games>>,
+    menu: Option<Res<crate::menu::NetMenu>>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    time: Res<Time<Real>>,
+    mut step: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if cfg.script != Some(Script::GameListVersions) {
+        return;
+    }
+    use crate::commands::net::discovery::{GameInfo, Status};
+    let (Some(games), Some(menu)) = (games.as_mut(), menu) else { return };
+    let game = |id: u64, name: &str, build: String| GameInfo {
+        id,
+        name: name.into(),
+        map: "red_rover".into(),
+        players: 1,
+        max: 4,
+        protocol: crate::commands::net::PROTOCOL,
+        build,
+        os: crate::commands::net::hello::platform(),
+        port: 9,
+        ..GameInfo::default()
+    };
+    let ids = |rows: &[crate::menu::GameRow]| rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let failed: Option<String> = match *step {
+        0 if time.elapsed_secs() > 1.0 => {
+            games.list_for_smoke(game(1, "This version", crate::commands::net::hello::build()));
+            games.list_for_smoke(game(2, "A newer release", "99.0.0".into()));
+            *step = 1;
+            None
+        }
+        1 if cfg.frame >= 60 => {
+            if ids(&menu.rows) != [1] || menu.hidden != 1 {
+                Some(format!("expected game 1 shown and one hidden, got {:?} and {} hidden", ids(&menu.rows), menu.hidden))
+            } else if let Some((mut i, _)) = buttons.iter_mut().find(|(_, a)| matches!(a, crate::menu::Action::ShowAllGames)) {
+                *i = Interaction::Pressed;
+                *step = 2;
+                None
+            } else {
+                Some("no Show all button".into())
+            }
+        }
+        2 if cfg.frame >= 90 => match menu.rows.iter().find(|r| r.id == 2) {
+            None => Some("Show all did not show the other version's game".into()),
+            Some(other) if !other.greyed() || !matches!(&other.status, Status::Version(why) if why.iter().any(|l| l.contains("99.0.0"))) => {
+                Some(format!("the other version's game is not greyed with its reason: {:?}", other.status))
+            }
+            Some(other) => {
+                info!("game-list-versions: PASS, the other version is hidden, then shown greyed: {}", other.status.details().join("; "));
+                *step = 3;
+                None
+            }
+        },
+        3 if cfg.frame >= 130 => {
+            exit.write(AppExit::Success);
+            *step = 9;
+            None
+        }
+        s if s < 9 && time.elapsed_secs() > 20.0 => Some(format!("did not finish in 20 s (step {s})")),
+        _ => None,
+    };
+    if let Some(why) = failed {
+        error!("game-list-versions: {why}");
+        exit.write(crate::exit::app_exit(1));
+        *step = 9;
     }
 }
 
