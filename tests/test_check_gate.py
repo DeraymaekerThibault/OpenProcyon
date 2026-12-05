@@ -87,7 +87,8 @@ esac
                 self.assertEqual(
                     tests,
                     ["cargo test --manifest-path game/Cargo.toml"
-                     + (" -- --include-ignored" if imported else "")],
+                     + (" -- --include-ignored" if imported else ""),
+                     "cargo test --manifest-path relay/Cargo.toml"],
                 )  # fmt: skip
                 self.assertFalse(
                     [line for line in calls if line.startswith("timeout ")]
@@ -128,7 +129,10 @@ esac
                 "hygiene",
                 "rustfmt",
                 "clippy",
+                "relay-fmt",
+                "relay-clippy",
                 "rust-tests",
+                "relay-tests",
                 "python-tests",
             ],
         )
@@ -195,18 +199,27 @@ esac
 
     def test_quick_tier_picks_steps_from_the_changed_paths(self):
         hygiene = "python3 -m unittest discover -s tests -p test_repo_hygiene.py"
-        for changed, cargo, python_tests in (
-            (["docs/notes.md"], False, False),
-            (["tools/x.py"], False, True),
-            (["game/src/x.rs"], True, False),
+        relay_clippy = (
+            "cargo clippy --manifest-path relay/Cargo.toml --all-targets -- -D warnings"
+        )
+        for changed, cargo, relay, python_tests in (
+            (["docs/notes.md"], False, False, False),
+            (["tools/x.py"], False, False, True),
+            (["game/src/x.rs"], True, False, False),
+            (["relay/src/lib.rs"], False, True, False),
         ):
             with self.subTest(changed=changed):
                 result, calls = self.run_gate(True, args=["--quick"], changed=changed)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(hygiene, calls)
                 self.assertIn("ruff check .", calls)
-                clippy = [line for line in calls if line.startswith("cargo clippy")]
+                clippy = [
+                    line
+                    for line in calls
+                    if line.startswith("cargo clippy") and line != relay_clippy
+                ]
                 self.assertEqual(bool(clippy), cargo)
+                self.assertEqual(relay_clippy in calls, relay)
                 self.assertFalse(
                     [line for line in calls if line.startswith("cargo test")]
                 )
