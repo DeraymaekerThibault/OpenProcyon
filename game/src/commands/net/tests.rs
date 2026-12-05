@@ -233,6 +233,10 @@ struct LocalRelay {
 
 impl LocalRelay {
     fn start() -> LocalRelay {
+        LocalRelay::start_with("")
+    }
+    /// A relay whose config also has `more` (`key = value` lines).
+    fn start_with(more: &str) -> LocalRelay {
         use std::io::BufRead as _;
         static BUILT: std::sync::OnceLock<Result<std::path::PathBuf, String>> = std::sync::OnceLock::new();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay");
@@ -253,7 +257,7 @@ impl LocalRelay {
         let server = server.as_ref().unwrap_or_else(|e| panic!("cannot build the relay: {e}"));
         static N: AtomicUsize = AtomicUsize::new(0);
         let conf = std::env::temp_dir().join(format!("openprocyon-relay-{}-{}.conf", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::write(&conf, "listen = 127.0.0.1:0\n").unwrap();
+        std::fs::write(&conf, format!("listen = 127.0.0.1:0\n{more}")).unwrap();
         let mut child = std::process::Command::new(server)
             .arg(concat!("--", "config"))
             .arg(&conf)
@@ -824,4 +828,23 @@ fn a_battle_notice_shows_for_its_seconds_and_a_newer_line_starts_them_again() {
     app.world_mut().resource_mut::<BattleNotice>().show("Connection lost with Bob.");
     app.update();
     assert_eq!(app.world().resource::<BattleNotice>().text, None, "outside the battle screen the line is dropped");
+}
+
+/// #833 phase C: a report reaches the relay as built, labelled with the match; a relay without reports says so in words.
+#[test]
+fn a_report_is_stored_by_the_relay_and_refusals_are_worded() {
+    let off = LocalRelay::start();
+    let why = relay::report(&off.addr, Some("K7QXM"), Some(1), b"text").expect_err("reports are off");
+    assert_eq!(why, "this relay does not take reports");
+    let dir = std::env::temp_dir().join(format!("openprocyon-game-reports-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let on = LocalRelay::start_with(&format!("report_dir = {}\nreport_max = 1000\n", dir.display()));
+    let body = crate::report::build(Some("K7QXM"), Some(1), "openprocyon.log", "INFO hello\n", &[], &crate::report::Hide::default()).text;
+    let rx = relay::send_report(on.addr.clone(), Some("K7QXM".into()), Some(1), body.clone().into_bytes());
+    let id = rx.recv_timeout(Duration::from_secs(20)).expect("an answer").expect("stored");
+    assert!(id.contains("-K7QXM-p1-"), "{id}");
+    assert_eq!(std::fs::read_to_string(dir.join(format!("{id}.report"))).unwrap(), body);
+    let why = relay::report(&on.addr, None, None, &[b'x'; 1001]).expect_err("over report_max");
+    assert_eq!(why, "the report is larger than the relay takes");
+    let _ = std::fs::remove_dir_all(&dir);
 }

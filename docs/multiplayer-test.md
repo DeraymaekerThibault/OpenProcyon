@@ -145,6 +145,13 @@ as M2's game list opens or its window comes back to the front. If the relay cann
 unavailable* and still shows LAN games; hosting an internet game then falls back to the local network and the lobby says so.
 `python3 -m tools.battle_check net_menu_relay` plays all of this from the menus on one computer.
 
+**Reports (#833 phase C):** when a match from the menus ends badly (a desync, a lost connection) and a relay is set, a panel above
+Connection Lost offers to send a report of the match to the relay: **Send Report**, **View** (the report in a text viewer, as it
+would be sent), **What Is Kept** (`docs/relay-data.md`). After a crash, the main menu offers one of that run the same way, with
+**No Thanks**. Nothing is sent without a click. The relay must have `report_dir` set (`docs/relay-server.md`); without it the panel
+says the relay does not take reports. `python3 -m tools.battle_check net_report_desync` forces a desync between two machines and
+checks that the relay keeps one report of each.
+
 **Invite links (#833 phase B):** `openprocyon://join/K7QXM` opens the game on the game list, joining that game (the relay comes
 from `settings.json`; a link takes no other argument). On Windows a plain start of the game registers the link scheme for the
 current user (`HKEY_CURRENT_USER\Software\Classes\openprocyon`, no administrator rights; the log says so) unless another

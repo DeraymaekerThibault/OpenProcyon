@@ -54,7 +54,7 @@ macro_rules! scripts {
 
 scripts! {
     Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
-    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu",
+    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
     Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
@@ -82,7 +82,10 @@ pub fn plugin(app: &mut App) {
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
         .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
-        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs, hud_parts, end_to_menu));
+        .add_systems(
+            Update,
+            (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders, waiting_screen, net_dialogs, hud_parts, end_to_menu, report_offer),
+        );
 }
 
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
@@ -487,6 +490,58 @@ fn end_to_menu(
             error!("end-to-menu: the main menu still has {}", stale.join(", "));
             exit.write(crate::exit::app_exit(1));
         }
+    }
+}
+
+/// `--script report-offer --relay 127.0.0.1:9` (an address where no relay answers): on the main menu a crash's report is offered (#833
+/// phase C), Send Report is pressed, and the run ends with code 0 once the offer says why it was not sent and the panel shows its
+/// Try Again button, or with code 1 after 20 s.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn report_offer(
+    mut commands: Commands,
+    cfg: Res<Config>,
+    offer: Option<Res<crate::report::Offer>>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    time: Res<Time<Real>>,
+    mut step: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if cfg.script != Some(Script::ReportOffer) {
+        return;
+    }
+    use crate::menu::Action;
+    use crate::report::{Hide, Offer, Sending, Why, build};
+    match *step {
+        0 if time.elapsed_secs() > 2.0 => {
+            let report = build(None, None, "openprocyon.previous.log", "ERROR openprocyon: panic: smoke\n", &[], &Hide::default());
+            commands.insert_resource(Offer::new(Why::Crash, report));
+            *step = 1;
+        }
+        1 => {
+            for (mut i, a) in &mut buttons {
+                if matches!(a, Action::SendReport) {
+                    *i = Interaction::Pressed;
+                    *step = 2;
+                }
+            }
+        }
+        2 => {
+            let failed = offer.as_ref().is_some_and(|o| matches!(o.sending, Sending::Failed(_)));
+            // The panel is drawn again with the failure: Send Report becomes Try Again (the same action).
+            if failed && buttons.iter().any(|(_, a)| matches!(a, Action::SendReport)) {
+                if let Some(Sending::Failed(why)) = offer.as_ref().map(|o| &o.sending) {
+                    info!("report-offer: PASS, the offer shows and says why it was not sent: {why}");
+                }
+                exit.write(AppExit::Success);
+                *step = 3;
+            }
+        }
+        _ => {}
+    }
+    if *step < 3 && time.elapsed_secs() > 20.0 {
+        error!("report-offer: the offer did not reach a failed send with its panel in 20 s (step {})", *step);
+        exit.write(crate::exit::app_exit(1));
+        *step = 3;
     }
 }
 

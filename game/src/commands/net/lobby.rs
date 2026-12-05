@@ -653,6 +653,14 @@ pub fn launch(world: &mut bevy::prelude::World) {
             None => bevy::log::error!("network: the lobby has no setup to launch"),
         }
     }
+    // What a report of this match is labelled with and hides (#833 phase C): the game code the lobby showed, this machine's row,
+    // the names players typed.
+    let code = world.get_resource::<crate::menu::LobbyView>().and_then(|v| v.code.clone()).or_else(|| net.code.clone());
+    let mut names: Vec<String> = net.peer.lobby().map(|l| l.seats.iter().map(|s| s.name.clone()).chain([l.game.clone()]).collect()).unwrap_or_default();
+    names.push(net.name.clone());
+    names.retain(|n| !n.trim().is_empty());
+    let player = net.peer.seat().and_then(|(row, _)| u8::try_from(row).ok());
+    world.insert_resource(crate::report::MatchLabel { code, player, desync: vec![], names });
     world.remove_resource::<crate::menu::NetSeats>();
     world.remove_resource::<crate::menu::LobbyView>();
     if !net.command_line {

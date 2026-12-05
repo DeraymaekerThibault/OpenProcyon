@@ -196,6 +196,65 @@ pub fn host(relay: &str, info: GameInfo, private: bool) -> Result<Hosted, String
     Ok(Hosted { stream, relay: relay.to_string(), code, key: key.to_string(), private })
 }
 
+// ---- Reports -------------------------------------------------------------------------------------------------------------------
+
+/// How long the relay may take to store a report once its bytes are sent (its own `report_secs` is 120 s). PROVISIONAL.
+const REPORT_FOR: Duration = Duration::from_secs(150);
+
+/// Sends a report (`crate::report`) to the relay at `relay`, labelled with the match's `code` and this machine's `player`: the id
+/// the relay stored it under, or why not, in words for the player. Blocks: run it on a thread (`send_report`).
+pub fn report(relay: &str, code: Option<&str>, player: Option<u8>, body: &[u8]) -> Result<String, String> {
+    let stream = dial(relay)?;
+    let mut first = json!({"relay": VERSION, "op": "report", "bytes": body.len()});
+    if let Some(code) = code.and_then(clean_code) {
+        first["code"] = Value::String(code);
+    }
+    if let Some(player) = player {
+        first["player"] = Value::from(player);
+    }
+    send(&stream, &first)?;
+    let ready = answer(&read_line(&stream, Instant::now() + DIAL_FOR)?, None).map_err(|e| report_refusal(&e))?;
+    if ready.get("ready") != Some(&Value::Bool(true)) {
+        return Err("the relay sent a line that is not its answer".into());
+    }
+    let _ = stream.set_write_timeout(Some(REPORT_FOR));
+    (&stream).write_all(body).map_err(|e| format!("the connection to the relay broke ({e})"))?;
+    let done = answer(&read_line(&stream, Instant::now() + REPORT_FOR)?, None).map_err(|e| report_refusal(&e))?;
+    // The id is shown to the player: the relay's file name, letters, digits and dashes only.
+    let id = done.get("report").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    match (done.get("ok"), id) {
+        (Some(Value::Bool(true)), Some(id)) => Ok(id.to_string()),
+        _ => Err("the relay sent a line that is not its answer".into()),
+    }
+}
+
+/// A refusal of a report in the player's words (`refusal_text` words the match ones).
+fn report_refusal(text: &str) -> String {
+    let reason = text.strip_prefix("the relay refused (").and_then(|r| r.strip_suffix(')')).unwrap_or("");
+    match reason {
+        "reports_off" => "this relay does not take reports".into(),
+        "too_large" => "the report is larger than the relay takes".into(),
+        "too_many_reports" => "too many reports from this address: try again in an hour".into(),
+        "full" => "the relay has no room for reports now: try again later".into(),
+        "too_slow" | "cut_off" => "the report did not reach the relay whole: try again".into(),
+        "store_failed" => "the relay could not store the report: try again later".into(),
+        _ if text == refusal_text("bad_request", None) => "this relay does not take reports (it is older than reports)".into(),
+        _ => text.to_string(),
+    }
+}
+
+/// Sends `body` on a thread: the answer comes on the receiver.
+pub fn send_report(relay: String, code: Option<String>, player: Option<u8>, body: Vec<u8>) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let failed = tx.clone();
+    if !spawn("report", move || {
+        let _ = tx.send(report(&relay, code.as_deref(), player, &body));
+    }) {
+        let _ = failed.send(Err("the game could not start sending the report".into()));
+    }
+    rx
+}
+
 // ---- Finding -------------------------------------------------------------------------------------------------------------------
 
 /// Longest answer to `list` read: a full relay (`games_total` 200 by default) of games with long mod lists fits. Past it the

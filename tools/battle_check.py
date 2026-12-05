@@ -157,9 +157,13 @@ SCENARIOS = [
         {"network", "relay"},
     ),
     Scenario("net_menu_relay", [], 30, {"network", "relay", "menus"}),
+    # "report" (with "menus"): the joining machine's state hash is made to differ (`PROCYON_DESYNC_AT`), the match stops on a desync,
+    # and each machine sends the report it is offered (`PROCYON_SEND_REPORT`) to the relay, which keeps reports here (#833 phase C).
+    Scenario("net_report_desync", [], 30, {"network", "relay", "menus", "report"}),
 ]
 MENU_STARTED = re.compile(r"net-play-(?:host|join): the match started")
 RELAY_JOINED = re.compile(r"the relay joined this machine to game [A-Z0-9]{4,6}")
+REPORT_STORED = re.compile(r"report: the relay stored it as (\S+)")
 RELAY_CODE = re.compile(r"hosting through the relay at \S+: game code ([A-Z0-9]{4,6})")
 HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
@@ -176,6 +180,9 @@ def free_port():
 
 class LocalRelay:
     """The relay server (relay/, its own std-only crate) on a free localhost port while the `with` block runs."""
+
+    def __init__(self, reports=False):
+        self.reports = reports
 
     def __enter__(self):
         subprocess.run(
@@ -197,7 +204,12 @@ class LocalRelay:
         )
         self.dir = tempfile.TemporaryDirectory()
         conf = Path(self.dir.name) / "relay.conf"
-        conf.write_text("listen = 127.0.0.1:0\n", encoding="utf-8")
+        self.report_dir = Path(self.dir.name) / "reports"
+        conf.write_text(
+            "listen = 127.0.0.1:0\n"
+            + (f"report_dir = {self.report_dir}\n" if self.reports else ""),
+            encoding="utf-8",
+        )
         self.log = Path(self.dir.name) / "relay.out"
         self.out = self.log.open("w", encoding="utf-8")
         self.proc = subprocess.Popen(
@@ -444,6 +456,34 @@ def menus_outcome(texts):
     return True, "hosted on the relay, found in the game list, joined and launched"
 
 
+def reports_outcome(texts, stored):
+    """(passed, summary) for a match from the menus that a forced desync stopped: both machines found the desync and sent their
+    reports, which the relay keeps as two files of one game code, one per player, each with that machine's desync snapshot
+    (`stored`: each report file's name and text)."""
+    for role, text in zip(("host", "joining machine"), texts, strict=True):
+        if "panicked at" in text:
+            return False, f"PANIC on the {role}"
+        if not MENU_STARTED.search(text):
+            return False, f"the {role} never started the match from the menus"
+        if not re.search(r"desync at tick \d+", text):
+            return False, f"the {role} did not stop on the desync"
+        if not REPORT_STORED.search(text):
+            return False, f"the {role} did not send its report"
+    # <time>-<code>-p<player>-<8 hex>.report
+    labels = sorted(n.split("-", 1)[1].rsplit("-", 1)[0] for n in stored)
+    for n, text in stored.items():
+        if not re.search(r"^===== desync-\d+-p\d\.csv =====$", text, re.MULTILINE):
+            return False, f"the report {n} holds no desync snapshot"
+    codes = {label.split("-p")[0] for label in labels}
+    players = [label.split("-p")[1] for label in labels]
+    if len(stored) != 2 or len(codes) != 1 or players != ["0", "1"]:
+        return (
+            False,
+            f"the relay keeps {sorted(stored)}, not one report of each player of one game",
+        )
+    return True, f"desync found on both, two reports of game {codes.pop()} kept"
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -508,9 +548,16 @@ def main():
                     f"skip {name:<16} (a network match; not with --twice or --replay)",
                 )
             if "menus" in expect:
-                with LocalRelay() as relay:
-                    texts = play_menus(name, seconds, relay.addr)
-                passed, summary = menus_outcome(texts)
+                report = "report" in expect
+                with LocalRelay(reports=report) as relay:
+                    texts = play_menus(name, seconds, relay.addr, report)
+                    stored = {
+                        p.name: p.read_text(encoding="utf-8", errors="replace")
+                        for p in relay.report_dir.glob("*.report")
+                    }
+                passed, summary = (
+                    reports_outcome(texts, stored) if report else menus_outcome(texts)
+                )
                 line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
                 if not passed:
                     line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
@@ -678,8 +725,17 @@ def main():
             )
             return [hosting.result(), joining.result()]
 
-    def play_menus(name, seconds, relay):
-        """Plays the network menus on two machines at once through the relay at `relay` (the "menus" expectation); returns both logs."""
+    def play_menus(name, seconds, relay, report=False):
+        """Plays the network menus on two machines at once through the relay at `relay` (the "menus" expectation); returns both logs.
+        `report`: the joining machine's hash differs from tick 60 on, and both send the report they are offered."""
+
+        def env(role):
+            if not report:
+                return {}
+            return {"PROCYON_SEND_REPORT": "1"} | (
+                {"PROCYON_DESYNC_AT": "60"} if role == "join" else {}
+            )
+
         with ThreadPoolExecutor(2) as pool:
             futures = [
                 pool.submit(
@@ -689,7 +745,7 @@ def main():
                     seconds,
                     out / f"{name}.{role}.log",
                     ["--script", f"net-play-{role}", "--relay", relay],
-                    {},
+                    env(role),
                 )
                 for role in ("host", "join")
             ]
@@ -722,7 +778,8 @@ def main():
         return gamelog.read(
             log,
             r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)"
-            r"|net-play-\w+: the match started|hosting through the relay|the relay joined this machine",
+            r"|net-play-\w+: the match started|hosting through the relay|the relay joined this machine"
+            r"|report: ",
         )
 
     start = time.monotonic()

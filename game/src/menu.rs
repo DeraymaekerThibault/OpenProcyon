@@ -161,6 +161,12 @@ pub enum Action {
     JoinCode,
     /// A network lobby's Copy: its game code onto the clipboard (#833 phase B).
     CopyCode,
+    /// The report offer (`report::Offer`, #833 phase C): send it to the relay, open it in a text viewer, say no, or open the page
+    /// on what the relay keeps.
+    SendReport,
+    ViewReport,
+    DropReport,
+    ReportInfo,
 }
 
 impl Action {

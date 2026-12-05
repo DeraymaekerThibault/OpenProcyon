@@ -314,7 +314,10 @@ pub(super) fn gate(world: &mut World) {
                     }
                     Stop::Left(why, Some((at, snapshot))) => {
                         error!("desync at tick {at}, found by another machine; the match ends: {why}");
-                        super::desync::write_snapshot(*at, snapshot, super::local_player(world));
+                        let me = super::local_player(world);
+                        if let (Some(path), Some(mut label)) = (super::desync::write_snapshot(*at, snapshot, me), world.get_resource_mut::<crate::report::MatchLabel>()) {
+                            label.desync.push(path);
+                        }
                         3
                     }
                 };
