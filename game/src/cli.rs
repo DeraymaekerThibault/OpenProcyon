@@ -144,6 +144,9 @@ Developer and smoke-test flags (docs/development.md):
   --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Network Game);
                               with --lobby, the lobby filled in from it, launching once every human row is held and ready
   --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --relay <host:port>         the relay of internet games (also `relay` in settings.json): --host lists its game there (the log
+                              prints the game code; a relay that does not answer hosts on the local network instead)
+  --join-code <code>          join the internet game with that code through the relay (exit codes as --join)
   --find-games                list the network games on the local network (and this machine) with whether this machine can
                               join each, then quit
   --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)

@@ -285,14 +285,14 @@ pub(super) fn run_actions(world: &mut World) {
             NetAction::Join(id) => {
                 let Some(addr) = world.resource::<Games>().address(id).filter(|_| !world.contains_resource::<crate::commands::net::Joining>()) else { continue };
                 world.resource_mut::<crate::commands::net::Notice>().0 = None;
-                world.insert_resource(crate::commands::net::start_join(addr.to_string(), name, false));
+                world.insert_resource(crate::commands::net::start_join(crate::commands::net::Route::Direct(addr.to_string()), name, false));
             }
             // A second Next of the same frame (key repeat, Enter and a click): the game is already hosted.
             NetAction::Host if world.contains_resource::<crate::commands::net::lobby::NetLobby>() => {}
             NetAction::Host => {
                 let port = crate::cli::value("--host").and_then(|p| p.trim().parse().ok()).unwrap_or(crate::commands::net::DEFAULT_PORT);
                 let game = world.resource::<NetMenu>().game_name.trim().to_string();
-                match crate::commands::net::host_lobby(port, name, Some(game)) {
+                match crate::commands::net::host_lobby(port, name, Some(game), crate::commands::net::relay_address()) {
                     Ok(lobby) => {
                         world.resource_mut::<crate::commands::net::Notice>().0 = None;
                         world.insert_resource(lobby);

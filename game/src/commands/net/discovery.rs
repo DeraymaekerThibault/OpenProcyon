@@ -268,9 +268,13 @@ impl Local {
 
     /// This machine's for map `map`; none when the map is not installed (or `map` is not a map id).
     pub fn for_map(world: &bevy::prelude::World, map: &str) -> Option<Self> {
-        let id = !map.is_empty() && map.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        (id && crate::assets_dir().join("maps").join(map).join("map.json").is_file()).then(|| Local::of(&Hello::lobby(world, "", map)))
+        (is_map_id(map) && crate::assets_dir().join("maps").join(map).join("map.json").is_file()).then(|| Local::of(&Hello::lobby(world, "", map)))
     }
+}
+
+/// Whether `map` (a map id another machine sent) is an id: letters, digits, `_` and `-`, so it is never a path (#833 Security).
+pub fn is_map_id(map: &str) -> bool {
+    !map.is_empty() && map.len() <= 128 && map.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// Whether this machine can join a game of the list (#750 section 3), the first that applies.

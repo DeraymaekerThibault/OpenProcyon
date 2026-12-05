@@ -119,6 +119,23 @@ it, and the address to give `--join`) and quits. The status says `Ready`, `Diffe
 port 47624: if M1's game is missing from the list, allow that port inbound on M1 as well (or use the address directly; a virtual LAN
 often does not carry broadcasts). Only one host per machine answers the list (the others log that the port is taken).
 
+**Through a relay, over the internet (#833 phase A):** nobody opens a port; both machines connect out to a relay server
+(`relay/`, `relay/README.md`). Give both the relay's address with `--relay` (or set `"relay": "<host:port>"` in `settings.json` in the
+user folder). M1 hosts as usual and its log prints the game code:
+```powershell
+& $game --host 7777 --relay relay.example.org:47625 --map border_dispute --name Alice *> local\relay_m1.log
+Select-String "game code" local\relay_m1.log
+```
+M2 joins by that code instead of an address:
+```powershell
+& $game --join-code K7QXM --relay relay.example.org:47625 --name Bob *> local\relay_m2.log
+```
+The lobby's notices also show the code. If M1 cannot reach the relay it hosts a LAN game on its port instead and says so in its log
+(`hosting a game on the local network instead`). M2's refusals: `no game with code ...` (mistyped, or the host left or launched),
+`the host did not answer`, `the host left before letting this machine in`, `too many join attempts from this address` (wait a minute),
+`... update the game` (another relay protocol version). On one computer: `python3 -m tools.battle_check net_relay` starts a local relay
+and plays a match through it.
+
 **Failures, and what they say:**
 
 | On screen / in the log | Meaning | What to do |

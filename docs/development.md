@@ -84,7 +84,8 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    draw from the battle stream with the code line that drew it and a `tick N` line at each hash: `diff` names the draw one machine
    added or skipped (#792). `BATTLE_CHECK_TRACE=1 python3 -m tools.battle_check net_contact` writes all of these for both machines.
    A network match (#369 phase 4, `commands/net.rs`): every machine starts with its own `--as-player`, the host with `--host <port>`
-   and the `--lobby`, the others with `--join <addr:port>`: a joining machine asks the host what the match is (`net::start_join`),
+   and the `--lobby`, the others with `--join <addr:port>` (or, through a relay, the host with `--relay <host:port>` and the others with `--join-code <code> --relay
+   <host:port>`: `commands/net/relay.rs`, #833 phase A; `battle_check net_relay`): a joining machine asks the host what the match is (`net::start_join`),
    joins its lobby, and gets the setup and seed at the host's Launch (players do the same from Multiplayer: the game list and
    Create Network Game, `menu::net_menu`; the lobby screens draw by the rules of `menu::NetSeats`, with `menu::LobbyView` for the
    notices; Waiting For Players is `net::WaitingForPlayers`; the dialogs are `net::NetDialog`, and a match from the menus

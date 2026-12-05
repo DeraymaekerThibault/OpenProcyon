@@ -3,6 +3,7 @@ use super::*;
 use crate::commands::{NetId, NetKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use transport::{MAX_LINKS, MAX_PENDING, MAX_QUEUED};
 
 fn hello(player: u8) -> Hello {
@@ -183,9 +184,98 @@ fn host(expected: &[u8]) -> (NetPeer, String) {
 
 /// A machine joining `addr` as `hello`'s player, its battle loaded.
 fn joiner(addr: &str, hello: Hello) -> NetPeer {
-    let mut peer = NetPeer::join(addr.into());
+    joiner_by(&Route::Direct(addr.into()), hello)
+}
+
+/// A machine joining by `route` as `hello`'s player, its battle loaded.
+fn joiner_by(route: &Route, hello: Hello) -> NetPeer {
+    let mut peer = NetPeer::join(route.clone());
     peer.mine = Some(hello);
     peer
+}
+
+/// Where the match tests below run: on the local network, or through a relay on localhost (#833 phase A).
+enum Net {
+    Lan,
+    Relay(LocalRelay),
+}
+
+impl Net {
+    fn relay() -> Net {
+        Net::Relay(LocalRelay::start())
+    }
+
+    /// A host for the players `expected`, and the way to join it.
+    fn host(&self, expected: &[u8]) -> (NetPeer, Route) {
+        match self {
+            Net::Lan => {
+                let (peer, addr) = host(expected);
+                (peer, Route::Direct(addr))
+            }
+            Net::Relay(relay) => {
+                let hosted = relay::host(&relay.addr, discovery::GameInfo::default()).expect("the relay lists the game");
+                let code = hosted.code.clone();
+                let mut peer = NetPeer::host_relay(hosted).expect("the control thread starts");
+                peer.mine = Some(hello(0));
+                peer.expected = expected.iter().map(|&p| PlayerId(p)).collect();
+                (peer, Route::Relay { relay: relay.addr.clone(), code })
+            }
+        }
+    }
+}
+
+/// The relay server (`relay/`, its own crate) on a free localhost port, for as long as this lives. Started from its binary, built once
+/// per test run with the cargo that runs the tests (seconds: it has no dependencies), so the game crate does not depend on it.
+struct LocalRelay {
+    child: std::process::Child,
+    addr: String,
+}
+
+impl LocalRelay {
+    fn start() -> LocalRelay {
+        use std::io::BufRead as _;
+        static BUILT: std::sync::OnceLock<Result<std::path::PathBuf, String>> = std::sync::OnceLock::new();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../relay");
+        let server = BUILT.get_or_init(|| {
+            let target = root.join("target");
+            // Flags of cargo and the relay are kept out of quoted `--words`: the help check (`cli::tests`) would take them for the game's.
+            let out = std::process::Command::new(env!("CARGO"))
+                .args("build --quiet --manifest-path".split(' '))
+                .arg(root.join("Cargo.toml"))
+                .env("CARGO_TARGET_DIR", &target)
+                .output()
+                .map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+            Ok(target.join("debug").join(format!("openprocyon-relay{}", std::env::consts::EXE_SUFFIX)))
+        });
+        let server = server.as_ref().unwrap_or_else(|e| panic!("cannot build the relay: {e}"));
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let conf = std::env::temp_dir().join(format!("openprocyon-relay-{}-{}.conf", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&conf, "listen = 127.0.0.1:0\n").unwrap();
+        let mut child = std::process::Command::new(server)
+            .arg(concat!("--", "config"))
+            .arg(&conf)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("the relay starts");
+        // Its log goes to stderr: read until it says where it listens, then keep draining it on a thread so it never blocks.
+        let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines();
+        let addr = lines.by_ref().map_while(Result::ok).find_map(|l| l.split("listening on ").nth(1).map(str::to_string)).expect("the relay says where it listens");
+        std::thread::spawn(move || lines.for_each(drop));
+        let _ = std::fs::remove_file(conf);
+        LocalRelay { child, addr }
+    }
+}
+
+impl Drop for LocalRelay {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 /// Pumps every peer until `done` holds (or fails after 10 s).
@@ -206,8 +296,17 @@ fn turn(player: u8, tick: u32, sync: Option<(u32, u64, u64)>) -> Turn {
 
 #[test]
 fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_hash() {
-    let (mut h, addr) = host(&[1, 2]);
-    let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
+    two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_hash_on(Net::Lan);
+}
+
+#[test]
+fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_hash_through_a_relay() {
+    two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_hash_on(Net::relay());
+}
+
+fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_hash_on(net: Net) {
+    let (mut h, to) = net.host(&[1, 2]);
+    let (mut a, mut b) = (joiner_by(&to, hello(1)), joiner_by(&to, hello(2)));
     until(&mut [&mut h, &mut a], "player 1's hello", |p| p[0].net.links.iter().any(|l| l.player == Some(PlayerId(1))));
     assert!(!h.started() && !a.started(), "player 2 is not in yet: no start");
     until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started()));
@@ -228,25 +327,43 @@ fn two_joining_machines_start_together_and_the_host_relays_every_turn_with_its_h
 
 #[test]
 fn the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting() {
-    let (mut h, addr) = host(&[1]);
+    the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting_on(Net::Lan);
+}
+
+#[test]
+fn the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting_through_a_relay() {
+    the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting_on(Net::relay());
+}
+
+fn the_host_refuses_a_machine_on_other_data_or_a_taken_slot_and_keeps_waiting_on(net: Net) {
+    let (mut h, to) = net.host(&[1]);
     let mut wrong = hello(1);
     wrong.data.insert("ship Ship_A".into(), "9".into());
-    let mut w = joiner(&addr, wrong);
+    let mut w = joiner_by(&to, wrong);
     until(&mut [&mut h, &mut w], "the refusal", |p| p[1].refused.is_some());
     let why = w.refused.clone().unwrap();
     assert!(why.contains("refused") && why.contains("ship Ship_A differs"), "{why}");
     assert_eq!(h.gone, None, "a refused machine does not end the match");
-    let mut host_slot = joiner(&addr, hello(0));
+    let mut host_slot = joiner_by(&to, hello(0));
     until(&mut [&mut h, &mut host_slot], "the slot refusal", |p| p[1].refused.is_some());
     assert!(host_slot.refused.as_ref().unwrap().contains("slot 0"), "{:?}", host_slot.refused);
-    let mut ok = joiner(&addr, hello(1));
+    let mut ok = joiner_by(&to, hello(1));
     until(&mut [&mut h, &mut ok], "the start", |p| p[0].started() && p[1].started());
 }
 
 #[test]
 fn a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason() {
-    let (mut h, addr) = host(&[1, 2]);
-    let (mut a, mut b) = (joiner(&addr, hello(1)), joiner(&addr, hello(2)));
+    a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason_on(Net::Lan);
+}
+
+#[test]
+fn a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason_through_a_relay() {
+    a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason_on(Net::relay());
+}
+
+fn a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason_on(net: Net) {
+    let (mut h, to) = net.host(&[1, 2]);
+    let (mut a, mut b) = (joiner_by(&to, hello(1)), joiner_by(&to, hello(2)));
     until(&mut [&mut h, &mut a, &mut b], "the start", |p| p.iter().all(|p| p.started()));
     a.leave("desync at tick 30", Some(30));
     drop(a);
@@ -258,8 +375,17 @@ fn a_machine_that_leaves_ends_the_match_for_everyone_with_its_reason() {
 
 #[test]
 fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left() {
-    let (mut h, addr) = host(&[1]);
-    let mut a = joiner(&addr, hello(1));
+    a_joining_machine_whose_host_vanishes_hears_that_the_host_left_on(Net::Lan);
+}
+
+#[test]
+fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left_through_a_relay() {
+    a_joining_machine_whose_host_vanishes_hears_that_the_host_left_on(Net::relay());
+}
+
+fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left_on(net: Net) {
+    let (mut h, to) = net.host(&[1]);
+    let mut a = joiner_by(&to, hello(1));
     until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started()));
     drop(h);
     until(&mut [&mut a], "the news", |p| p[0].gone.is_some());
@@ -268,8 +394,17 @@ fn a_joining_machine_whose_host_vanishes_hears_that_the_host_left() {
 
 #[test]
 fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player() {
-    let (mut h, addr) = host(&[1]);
-    let mut a = joiner(&addr, hello(1));
+    a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player_on(Net::Lan);
+}
+
+#[test]
+fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player_through_a_relay() {
+    a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player_on(Net::relay());
+}
+
+fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_player_on(net: Net) {
+    let (mut h, to) = net.host(&[1]);
+    let mut a = joiner_by(&to, hello(1));
     until(&mut [&mut h, &mut a], "the start", |p| p.iter().all(|p| p.started()));
     a.send(turn(0, 4, None));
     until(&mut [&mut h], "the drop", |p| !p[0].handovers.is_empty());
@@ -278,6 +413,53 @@ fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_
     assert_eq!(h.handovers().iter().map(|(p, t, _)| (*p, *t)).collect::<Vec<_>>(), [(PlayerId(1), from)], "no turn of it came: from the first tick with turns");
     assert_eq!(h.gone(), None, "the match goes on (#750 phase 5 L)");
     assert!(h.receive(0).is_empty(), "the forged turn is not taken in");
+}
+
+#[test]
+fn a_host_whose_relay_is_down_hosts_on_the_local_network_instead() {
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let start = Instant::now();
+    let Err(why) = relay::host(&dead, discovery::GameInfo::default()) else { panic!("no relay there") };
+    assert!(why.contains("cannot reach the relay"), "{why}");
+    assert!(start.elapsed() < Duration::from_secs(10), "one try, no long wait");
+    let lobby = host_lobby(0, "Host".into(), None, Some(dead)).expect("hosted on the local network");
+    assert!(!lobby.peer().relayed(), "a LAN game");
+}
+
+#[test]
+fn a_join_through_the_relay_tells_why_it_is_refused() {
+    let relay = LocalRelay::start();
+    let why = relay::join(&relay.addr, "ZZZZZ", Duration::ZERO).expect_err("no such game");
+    assert!(why.starts_with("no game with code ZZZZZ"), "{why}");
+    // The host leaves while the joiner waits for it to accept: the relay turns the joiner away.
+    let hosted = relay::host(&relay.addr, discovery::GameInfo::default()).unwrap();
+    let code = hosted.code.clone();
+    let addr = relay.addr.clone();
+    let waiting = std::thread::spawn(move || relay::join(&addr, &code, Duration::ZERO));
+    std::thread::sleep(Duration::from_millis(300));
+    drop(hosted);
+    let why = waiting.join().unwrap().expect_err("the host left");
+    assert!(why.contains("host left") || why.starts_with("no game with code"), "{why}");
+}
+
+#[test]
+fn a_map_id_from_the_network_is_never_a_path() {
+    assert!(discovery::is_map_id("border_dispute") && discovery::is_map_id("diablo-straight2"));
+    for bad in ["", "..", "../x", "a/b", "a\\b", "C:", "maps/x", "x y", &"a".repeat(200)] {
+        assert!(!discovery::is_map_id(bad), "{bad:?}");
+    }
+    // A host (or a relay in the middle) that answers `ask` with a path is refused before anything reads it.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let fake = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let _ = read_message(&mut std::io::BufReader::new(s.try_clone().unwrap()));
+        s.write_all(&encode(&Msg::LobbyOpen { map: "../../secrets".into() })).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+    });
+    let stream = reach(&addr, JOIN_FOR).unwrap();
+    assert_eq!(ask(&stream, SETUP_FOR), Err("the host sent a map id this game cannot use".into()));
+    fake.join().unwrap();
 }
 
 #[test]
