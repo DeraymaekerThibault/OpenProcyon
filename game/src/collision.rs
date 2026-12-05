@@ -86,6 +86,7 @@ impl Shapes {
             doc.as_object()
                 .expect("Collision type map")
                 .iter()
+                .filter(|(name, _)| *name != "$schema") // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
                 .map(|(name, s)| {
                     let shape = Shape {
                         layers: s["layers"].as_array().map_or_else(Vec::new, |l| l.iter().map(|l| layer(l, name)).collect()),

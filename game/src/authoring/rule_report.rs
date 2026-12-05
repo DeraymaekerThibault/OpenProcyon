@@ -5,6 +5,14 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// The layout version of the `--rule-report` file, its `version` field. Raised when a field is renamed or removed or changes meaning;
+/// a new optional field keeps it. A tool refuses a version it does not know (OpenProcyon-editor#28: tool outputs are versioned, not frozen).
+pub const RULE_REPORT_VERSION: u32 = 1;
+
+fn first_version() -> u32 {
+    1
+}
+
 /// How the play the report describes ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -40,6 +48,9 @@ pub struct RuleReportEntry {
 /// The `--rule-report` file: the mission's rules and what each did.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RuleReport {
+    /// The layout version of this file ([`RULE_REPORT_VERSION`]); a report written before the field existed has the layout of 1.
+    #[serde(default = "first_version")]
+    pub version: u32,
     /// The map folder id of the mission or skirmish map (`mission01`, a custom mission's id, `red_rover`).
     pub mission: String,
     pub outcome: RuleReportOutcome,

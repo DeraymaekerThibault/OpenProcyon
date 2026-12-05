@@ -456,7 +456,7 @@ impl Script {
                 active: self.ext.is_active(i),
             })
             .collect();
-        crate::authoring::RuleReport { mission: mission.into(), outcome, play_time: centis(self.time), rules }
+        crate::authoring::RuleReport { version: crate::authoring::RULE_REPORT_VERSION, mission: mission.into(), outcome, play_time: centis(self.time), rules }
     }
     /// What a rule that has not fired yet waits for the player's ship to dock with ("Group/Unit Docked" with the player among the dockers),
     /// minus the pairs already docked: the dev autopilot's dock targets (missions 5, 7, 8 dock with bases their tasks only name loosely).

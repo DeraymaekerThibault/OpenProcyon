@@ -10,6 +10,7 @@ pub mod crew_nodes;
 pub mod lamps;
 pub mod maps;
 pub mod mission_doc;
+pub mod scenery_docs;
 mod ships;
 mod weapons;
 pub use crew::{CrewMember, roster};

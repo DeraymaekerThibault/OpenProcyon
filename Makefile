@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help run check fmt test-python shot smokes smoke autoplay battles assets
+.PHONY: help run check fmt test-python shot smokes smoke autoplay battles assets schemas
 
 # The checkout's virtualenv when there is one (bin/ on Linux and macOS, Scripts/ on Windows, where python3 may be the Store stub).
 PY := $(or $(wildcard .venv/bin/python),$(if $(wildcard .venv/Scripts/python*),.venv/Scripts/python),python3)
@@ -19,6 +19,7 @@ help:
 	$(info make battles [ARGS=ambush]        Play short fixed-fleet skirmishes and check they behave like battles (~1-2 min))
 	$(info make autoplay [ARGS=1]            Play campaign missions unattended and summarise what broke (long: ~mission length each))
 	$(info make assets ARGS="--game <install dir>"  Import your copy of the game (once; again after exporter changes))
+	$(info make schemas [OUT=schemas/format1]  Write the mod-format schemas (committed only when the v0.3 tag is cut))
 
 run:
 	cargo run --profile fast --manifest-path game/Cargo.toml -- $(ARGS)
@@ -53,3 +54,6 @@ autoplay:
 
 assets:
 	$(PY) -m tools.import_assets $(ARGS)
+
+schemas:
+	$(SH) tools/schemas.sh $(OUT)

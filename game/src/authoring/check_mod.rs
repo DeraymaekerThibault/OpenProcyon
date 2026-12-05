@@ -16,6 +16,11 @@ use crate::data::derive;
 use crate::modding::{self, Installed};
 use crate::rules::check::{Finding, JsonPath, Level, did_you_mean, duplicate_ids, missing_scenery, nearest, nebula_agreement, outside_world, unused_definitions};
 
+/// The layout version of `--check-mod --json` (its `version` field): the top-level keys and the fields of [`Finding`]. Raised when a
+/// field is renamed or removed or changes meaning; a new field keeps it. A tool refuses a version it does not know
+/// (OpenProcyon-editor#28: tool outputs are versioned, not frozen).
+pub const CHECK_MOD_VERSION: u32 = 1;
+
 /// Checks the mod in `dir` against the imported assets in `base` (`None`: nothing imported, so only the mod's own files are looked
 /// at and one warning says what was skipped). The mods `dir` lists in `requires` are laid under it when they are installed. Writes
 /// nothing but a scratch folder under the system's temp folder, which it removes; starts no window. Findings come in the order the
@@ -218,6 +223,13 @@ impl Checker<'_> {
                 if o.get("merge").is_some_and(Value::is_object) {
                     o.remove("merge");
                 }
+            }
+            if name.starts_with("maps/")
+                && let Some(v) = doc.as_object_mut().and_then(|o| o.remove("format"))
+            {
+                // Format 1: one version per mod (OpenProcyon-editor#28). The file still loads; the key means nothing.
+                let message = format!("`format` {v} here is not read: a mod has one version, `format` in mod.json; remove this key");
+                self.warn(&name, "format", message);
             }
             self.out.extend(unknown_key_findings(schema, &doc, &name));
             if schema_of(&name) == Some("map.schema.json") {
@@ -836,12 +848,17 @@ fn schema_of(rel: &str) -> Option<&'static str> {
         "data/weapons/guns.json" => Some("guns.schema.json"),
         "data/weapons/bullets.json" => Some("bullets.schema.json"),
         "data/crew_nodes.json" => Some("crew_nodes.schema.json"),
+        "data/collision.json" => Some("collision.schema.json"),
+        "data/docks.json" => Some("docks.schema.json"),
         crate::data::lamps::SCENERY_LIGHTS => Some("lights.schema.json"),
         _ => {
             let parts: Vec<&str> = rel.split('/').collect();
             match parts[..] {
                 ["ships", _, "ship.json"] => Some("ship.schema.json"),
                 ["maps", _, "map.json"] => Some("map.schema.json"),
+                ["maps", _, "mission.json"] => Some("mission.schema.json"),
+                ["maps", _, "script.json"] => Some("script.schema.json"),
+                ["maps", _, "media.json"] => Some("media.schema.json"),
                 _ => None,
             }
         }
@@ -1118,6 +1135,50 @@ mod tests {
         let parent = root.join("ships/Ship_Nowhere/ship.json");
         assert_eq!(c.tidy(&format!("extends unknown 'Ship_Nowhere' (no {})", parent.display())), "extends unknown 'Ship_Nowhere' (no ships/Ship_Nowhere/ship.json)");
         assert_eq!(c.tidy(&format!("{}: bad", dir.join("ships/A/ship.json").display())), "ships/A/ship.json: bad");
+    }
+
+    /// Format 1 (OpenProcyon-editor#28): a misspelt key of `mission.json`, `script.json`, `media.json`, `data/collision.json` or
+    /// `data/docks.json` is a warning with the nearest known key, and a per-file `format` is a warning of its own (the mod's
+    /// `mod.json` `format` is the only version); the file still loads.
+    #[test]
+    fn map_files_and_scenery_tables_warn_about_unknown_keys_and_a_per_file_format() {
+        let mod_dir = scratch("format1");
+        let rule = json!({"name": "R", "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [{"Type": "OP Wait", "Seconds": 1}]});
+        put_json(&mod_dir, "maps/m1/map.json", json!({"world_half": 100}));
+        put_json(&mod_dir, "maps/m1/mission.json", json!({"format": 1, "players": ["P"], "rulez": [], "rules": [rule], "source": "x"}));
+        put_json(&mod_dir, "maps/m1/media.json", json!({"format": 1, "mesages": {}}));
+        put_json(&mod_dir, "maps/s1/map.json", json!({"world_half": 100}));
+        put_json(&mod_dir, "maps/s1/script.json", json!({"rules": [], "victroy": "script"}));
+        put_json(&mod_dir, "data/collision.json", json!({"$schema": "x", "Isle": {"min": [0, 0, 0], "max": [1, 1, 1], "vertex": []}}));
+        put_json(&mod_dir, "data/docks.json", json!({"Isle": {"points": [{"label": "Dock_Point", "pos": [0, 0, 0], "yaw": 0, "lyer": "L"}], "tender": false}}));
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let all = lines(&found).join(
+            "
+",
+        );
+        for (file, path, needle) in [
+            ("maps/m1/mission.json", "format", "here is not read: a mod has one version, `format` in mod.json"),
+            ("maps/m1/mission.json", "rulez", "unknown key 'rulez'"),
+            ("maps/m1/mission.json", "source", "unknown key 'source'"),
+            ("maps/m1/media.json", "format", "here is not read"),
+            ("maps/m1/media.json", "mesages", "did you mean 'messages'"),
+            ("maps/s1/script.json", "victroy", "did you mean 'victory'"),
+            ("data/collision.json", "Isle.vertex", "unknown key 'vertex'"),
+            ("data/docks.json", "Isle.points[0].lyer", "did you mean 'layer'"),
+        ] {
+            assert!(
+                has(&found, Level::Warning, file, path, needle),
+                "{file} {path} {needle}:
+{all}"
+            );
+        }
+        assert!(!all.contains("unknown key 'format'") && !all.contains("'$schema'"), "{all}");
+        assert!(
+            !found.iter().any(|f| f.level == Level::Error && f.file.ends_with("mission.json")),
+            "a per-file format does not stop the mission:
+{all}"
+        );
+        std::fs::remove_dir_all(mod_dir).unwrap();
     }
 
     /// #677: a map.json the loader reads silently (an unknown key; a string where a list is expected) is told to the modder.
