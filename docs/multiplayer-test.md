@@ -120,8 +120,10 @@ port 47624: if M1's game is missing from the list, allow that port inbound on M1
 often does not carry broadcasts). Only one host per machine answers the list (the others log that the port is taken).
 
 **Through a relay, over the internet (#833 phase A):** nobody opens a port; both machines connect out to a relay server
-(`relay/`, `relay/README.md`). Give both the relay's address with `--relay` (or set `"relay": "<host:port>"` in `settings.json` in the
-user folder). M1 hosts as usual and its log prints the game code:
+(`relay/`, `relay/README.md`). Give both the relay's address with `--relay`, or type it in the Relay row of Options > Display Options (saved as `"relay"` in `settings.json` in
+the user folder). A release download uses the project's relay unless the player sets another: its `release.json` beside the program
+names it (#833 phase D); an empty Relay keeps the game on the local network, contacting no relay. A development build has no
+`release.json`, so it contacts no relay unless one is given. M1 hosts as usual and its log prints the game code:
 ```powershell
 & $game --host 7777 --relay relay.example.org:47625 --map border_dispute --name Alice *> local\relay_m1.log
 Select-String "game code" local\relay_m1.log

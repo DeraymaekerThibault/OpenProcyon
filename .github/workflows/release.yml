@@ -41,7 +41,8 @@ jobs:
       - run: pip install -r requirements-release.txt
       - run: cargo build --release --locked
         working-directory: game
-      - run: python -m tools.package_release openprocyon-${{ matrix.platform }}
+      # The project's relay is the release's default (#833 phase D): the package's release.json, never the game's code.
+      - run: python -m tools.package_release openprocyon-${{ matrix.platform }} --relay relay.openprocyon.com:47625
       - uses: actions/upload-artifact@v4
         with:
           name: openprocyon-${{ matrix.platform }}
