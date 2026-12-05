@@ -143,11 +143,6 @@ SCENARIOS = [
         {"network", "leave"},
     ),
 ]
-# Scenarios that fail today for a known reason: played only when named, so the gate stays green until the fix. Remove the entry
-# with the fix.
-KNOWN_FAILING = {
-    "net_contact": "#792, crew damage control's clock keeps the lobby's time, so the machines roll repairs on other ticks",
-}
 HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
     r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
@@ -387,14 +382,7 @@ def main():
         "rules are not judged in this mode)",
     )
     args = ap.parse_args()
-    chosen = [
-        s
-        for s in SCENARIOS
-        if s.name in args.names or (not args.names and s.name not in KNOWN_FAILING)
-    ]
-    for name, why in KNOWN_FAILING.items():
-        if not args.names:
-            print(f"skip {name:<16} (known to fail: {why}; run it by name)")
+    chosen = [s for s in SCENARIOS if not args.names or s.name in args.names]
     if not chosen:
         sys.exit(
             f"no scenario named {args.names}; known: {[s.name for s in SCENARIOS]}"

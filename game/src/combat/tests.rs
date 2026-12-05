@@ -949,11 +949,9 @@ fn crew_damage_control_follows_riggers_and_engineers() {
 /// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. Its systems run on every
 /// pass of the fixed loop, menus and a network lobby included, so a clock kept across that time puts the repair rolls (battle
 /// stream draws) on other ticks on each machine of a match, by however long each sat in the lobby: a desync once a ship is damaged.
-/// Two battles alike but for the passes before their start must draw alike. EXPECTED TO FAIL until the fix: the clock restarts at a
-/// battle start (`should_panic` keeps the gate green; remove it with the fix).
+/// Two battles alike but for the passes before their start must draw alike: the clock restarts at a battle start.
 #[test]
 #[ignore = "needs imported assets"]
-#[should_panic(expected = "the repair rolls depend on the time before the battle")]
 fn crew_repair_rolls_on_the_same_ticks_however_long_the_lobby_ran() {
     let rolls = |lobby_passes: u32| {
         let mut app = App::new();

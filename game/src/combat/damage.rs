@@ -547,8 +547,13 @@ pub fn crew_repair(
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
     )>,
-    (mut acc, players): (Local<f32>, Option<Res<crate::commands::Players>>),
+    (mut acc, players, mut start): (Local<f32>, Option<Res<crate::commands::Players>>, crate::scenario::BattleStart),
 ) {
+    // The period counts from the battle's start: these systems also run in the menus and a network lobby, and time banked there
+    // differs per machine, which put the rolls on other ticks on each machine of a match (#792).
+    if start.is_new() {
+        *acc = 0.0;
+    }
     *acc += time.delta_secs();
     if *acc < CREW_REPAIR_TICK {
         return;
