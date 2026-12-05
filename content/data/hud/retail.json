@@ -200,6 +200,39 @@
               "at": "@Offset_ShipBar_ShipIcon + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"}
            ]}
         ]
+      },
+      {
+        "_comment": "The player list (top right of a battle with more than one player; docs/re/player-names.md): the state is alliance::Roster. The frame is its top, a stretched centre and its bottom; a row per player: the flag, the name in the player's colour (struck through once the player is out; a click on it takes the camera to the player's first ship) and the alliance icon (none on the local player's row; while alliances may change, a click on a live player's asks to change it). Univers10 is drawn in its Sans stand-in at its size (sprites::vector_slot). PROVISIONAL: the window height is +-1 px, and the strike-through colour is the footage's red.",
+        "type": "panel", "id": "players", "units": "ref", "anchor": "top-right", "at": "@PLAYER_NAMES_WINDOW_OFFSET_FROM_TOPLEFT", "show": "players", "fill": "#00000000",
+        "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w", "@PLAYER_NAMES_WINDOW_TOP_DETAIL.h + @PLAYER_NAMES_WINDOW_BOTTOM_DETAIL.h + {players.count} * @value(Player Names Window, PlayerNamesWindow: Flag Pixel Height) + {players.count} * @value(Player Names Window, PlayerNamesWindow: Pixels Between Player Flags) - @PLAYER_NAMES_WINDOW_VERTICALCOMPRESSION_OFFSET_Y.y"],
+        "children": [
+          {"type": "image", "id": "players.centre", "sprite": "PLAYER_NAMES_WINDOW_STRETCHED_CENTER", "fit": "stretch", "at": [0, "@PLAYER_NAMES_WINDOW_TOP_DETAIL.h"],
+           "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w", "{players.count} * @value(Player Names Window, PlayerNamesWindow: Flag Pixel Height) + {players.count} * @value(Player Names Window, PlayerNamesWindow: Pixels Between Player Flags) - @PLAYER_NAMES_WINDOW_VERTICALCOMPRESSION_OFFSET_Y.y"]},
+          {"type": "image", "id": "players.top", "sprite": "PLAYER_NAMES_WINDOW_TOP_DETAIL", "fit": "stretch"},
+          {"type": "image", "id": "players.bottom", "sprite": "PLAYER_NAMES_WINDOW_BOTTOM_DETAIL", "fit": "stretch", "anchor": "bottom-left"},
+          {"type": "repeat", "id": "players.row", "over": "players", "place": "stack", "max": 8, "at": [0, "@PLAYER_NAMES_WINDOW_PLAYERLISTING_OFFSET_Y_FROM_WINDOWTOPEDGE.y"],
+           "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w", "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height)"], "grid": [0, "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height) + @value(Player Names Window, PlayerNamesWindow: Pixels Between Player Flags)"],
+           "children": [
+             {"type": "image", "id": "players.row.flag", "sprite": "FrontEnd_Flag_Small_Icon_{item.flag:02}", "skin": "menu", "fit": "stretch", "at": ["@value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Window Left Edge)", 0], "size": ["@value(Player Names Window, PlayerNamesWindow: Flag Pixel Width)", "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height)"]},
+             {"type": "button", "id": "players.row.name", "action": "item", "clip": true, "at": ["@value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Window Left Edge) + @value(Player Names Window, PlayerNamesWindow: Flag Pixel Width) + @value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Player Name)", 0],
+              "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w - @value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Window Left Edge) + @value(Player Names Window, PlayerNamesWindow: Flag Pixel Width) + @value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Player Name) - @value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge) - @PLAYER_ALLIANCE_STATUS_ALLIED.w", "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height)"],
+              "children": [
+                {"type": "text", "id": "players.row.name.text", "show": "item.alive", "anchor": "left", "align": "left", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 9.5, "colour": "{item.colour}"},
+                {"type": "text", "id": "players.row.name.out", "show": "!item.alive", "anchor": "left", "align": "left", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 9.5, "colour": "{item.colour}",
+                 "strike": {"colour": "#d91a1a", "width": "@value(Player Names Window, PlayerNamesWindow: Cross Out Line Height In Pixels)"}}
+              ]},
+             {"type": "image", "id": "players.row.allied", "sprite": "PLAYER_ALLIANCE_STATUS_ALLIED", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0], "show": "!item.local & !players.changeable & item.allied"},
+             {"type": "button", "id": "players.row.allied.change", "action": "alliance", "sprite": "PLAYER_ALLIANCE_STATUS_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & item.alive & item.allied"},
+             {"type": "image", "id": "players.row.allied.out", "sprite": "PLAYER_ALLIANCE_STATUS_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & !item.alive & item.allied"},
+             {"type": "image", "id": "players.row.enemy", "sprite": "PLAYER_ALLIANCE_STATUS_NOT_ALLIED", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0], "show": "!item.local & !players.changeable & !item.allied"},
+             {"type": "button", "id": "players.row.enemy.change", "action": "alliance", "sprite": "PLAYER_ALLIANCE_STATUS_NOT_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & item.alive & !item.allied"},
+             {"type": "image", "id": "players.row.enemy.out", "sprite": "PLAYER_ALLIANCE_STATUS_NOT_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & !item.alive & !item.allied"}
+           ]}
+        ]
       }
     ],
     "chat": {

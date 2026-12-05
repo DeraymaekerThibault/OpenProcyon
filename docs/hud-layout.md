@@ -90,7 +90,7 @@ people, anywhere in the file.
 | `panel` | a box | `children` |
 | `row`, `column` | a box that lines its children up | `children`, `gap`, `align`, `padding` |
 | `image` | a picture from the overlay (`hud/...png`, any size), or a retail sprite (see "Retail art") | `src` (path or a picture binding), `sprite`, `fit`: `stretch` (default: the picture fills the box, whatever its shape), `contain` (the whole picture, as large as fits, centred) `cover` (fills the box, centred, the overflow cut off) or `none` (the picture at its own size in px, centred, whatever the window's size); a retail sprite keeps its shape in its box unless it says `stretch` (see "Retail art") |
-| `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point), `wrap` (`true`: the lines break at the box's width, and stand at the box's edge on its anchor's side, so a bottom-anchored text grows upwards; give it a `size` such as `["0.6 * @screen.w", 0]`) |
+| `text` | text | `text` (a string with text bindings in braces: `"{ship.name}"`), `font` (a name under `fonts`, or an overlay path), `font_size`, `colour`, `align` (`left`, `centre`, `right`: of the text in the widget's box; a box of no width centres the text on its point), `wrap` (`true`: the lines break at the box's width, and stand at the box's edge on its anchor's side, so a bottom-anchored text grows upwards; give it a `size` such as `["0.6 * @screen.w", 0]`), `strike` (`{"colour": "#d91a1a", "width": 2}`: a line of that colour and thickness, a length, through the middle of the text and as wide as it: a player out of the battle) |
 | `gauge` | a value 0..1 as a bar or an arc | `value` (binding), `shape`: `bar` (fills from `from`: `left`, `right`, `bottom`, `top`) or `arc` (`from`, `to` in degrees clockwise from up, `width`), `fill` and `track` paints; or `crop`: a retail `sprite` in its untrimmed box, of which only the part `value` of the way from `from` shows, in whole reference px (the weapon panel's recharge bars; a trough is an image of its own) |
 | `button` | a box that does `action` when clicked | `action` (binding), `active` (condition), `children` (its icon and label) |
 | `repeat` | its `children` once per item of a list binding (gun banks, fleet ships, engine orders, formations), placed by the parent `row`/`column`, or at each item's own place (see "Placing a repeat's items") | `over`, `children`, `max`, `place`, `grid` |
@@ -119,7 +119,9 @@ off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
 (the mouse is on the bank's button, hovered or pressed: what else of the bank shows it, such as its frame); per fleet ship
 `item.selected`, `item.docking`, `item.boarding`; per formation `item.active`; `formation.<key>` (the fleet holds that formation:
-`formation.line_abreast`, the keys of `item.key`); per row of the ship bar (`fleet_rows`) `item.last` (the bottom row).
+`formation.line_abreast`, the keys of `item.key`); per row of the ship bar (`fleet_rows`) `item.last` (the bottom row); `players` (the battle
+has a player list: `alliance::Roster`), `players.changeable` (alliances may change in this battle); per player `item.alive`, `item.local` (the
+player at this machine), `item.allied` (allied with the local player).
 
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `faction` (the same as retail names
@@ -130,19 +132,23 @@ of a fleet ship or an engine order; `item.key` of an engine order or formation (
 `"src": "hud/my/formation_{item.key}.png"` (in a repeat, braces inside a path are filled once per item; outside one the path follows
 the game, `"hud/overlay/{overlay.name}.png"`, and draws nothing while a binding in it is empty; `{binding}` alone is a live picture);
 `item.bank`, a gun bank's number on its class, for retail names (`@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02}`).
-`fleet.rows`, the ship bar's rows (two fleet ships a row, at least one), a number for lengths: `"{fleet.rows} * @ShipBar_StretchedCenter.h"`.
+`players.count`, the player list's rows, a number for lengths too; per player `item.name` (a computer player's is the retail
+"Computer"), `item.flag` (the flag's number: `"FrontEnd_Flag_Small_Icon_{item.flag:02}"`), and `{item.colour}` as a colour (the
+player's). `fleet.rows`, the ship bar's rows (two fleet ships a row, at least one), a number for lengths: `"{fleet.rows} * @ShipBar_StretchedCenter.h"`.
 `{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
 (the speaker's face), `item.icon` (a gun bank's or fleet ship's icon), `mission.portrait` (the cutscene line's speaker).
 
 **Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's ships), `engine_orders` (the four orders),
-`formations` (the six formation buttons), `fleet_rows` (the ship bar's rows: two ships a row, at least one).
+`formations` (the six formation buttons), `fleet_rows` (the ship bar's rows: two ships a row, at least one), `players` (the player
+list's players, in the roster's order).
 
 **Actions**: `pause`, `panic_fire`, `toggle_weapons`, `ships`, `commands`, `chat`, `movement`, `ship` (back to the command
 ship), `map`, `engine.<order>`, `formation.<key>` (the fleet takes that formation), `engine_dial` (the retail speed dial: the order whose segment is nearest the click in the
 widget's box, PROVISIONAL segment centres from the Navy art in every set), `speed.slower`, `speed.faster`, `attack`, `cease_fire`; `item` on a gun bank (fire or arm it),
-a fleet row (select it), an engine order or a formation.
+a fleet row (select it), an engine order, a formation or a player (the camera goes to the player's first ship, when the local player
+has none left or is allied with it); `alliance` on a player (ask to change the alliance with it: shared `alliance::click`).
 
 ## Retail art
 
@@ -214,6 +220,7 @@ sprite's `tint` colours it.
 | `"@bar.size"`, `"@bar.w"`, `"@bar.h"` | the art set's composed main bar (`hud/bar/<set>.png`, made at import; its boxes are in the `.json` beside it) |
 | `"@bar.NAME"`, `"@bar.NAME.size"`; `"@bar.NAME.x"`, `.y`, `.w`, `.h` | the box of the bar's part `NAME` (its sprite's name): its top-left `(x, 0)` and its size |
 | `"@screen.size"`, `"@screen.w"`, `"@screen.h"` | the window, in reference px (`"0.5 * @screen.size"`: a quarter of it) |
+| `"@value(GROUP, KEY)"` | a plain number of hud.hdt (`hud/hud.json`), by its group and key, as both axes: `"@value(Player Names Window, PlayerNamesWindow: Flag Pixel Width)"`; the art set's own number, else the one all sets share. `--check-mod` looks it up: in no art set is an error, missing from some a warning |
 | `N * term` | any term times numbers, or times a number binding filled when the widget is built: `"{fleet.rows} * @ShipBar_StretchedCenter.h"` |
 
 A name the art set lacks reads 0. `--check-mod` checks the forms and, with imported assets, looks up every fixed sprite and offset

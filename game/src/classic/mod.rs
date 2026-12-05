@@ -7,8 +7,6 @@ mod console;
 pub mod crew_arms;
 pub mod menu;
 mod net_dialog;
-pub mod panels;
-mod player_names;
 mod ropes;
 pub mod setup;
 mod ship_preview;
@@ -17,17 +15,6 @@ mod widgets;
 mod world_hud;
 
 pub fn plugin(app: &mut App) {
-    app.add_plugins((
-        menu::plugin,
-        widgets::plugin,
-        panels::plugin,
-        player_names::plugin,
-        crew_arms::plugin,
-        ship_preview::plugin,
-        boarding_bar::plugin,
-        console::plugin,
-        world_hud::plugin,
-        ropes::plugin,
-    ))
-    .add_plugins((waiting::plugin, net_dialog::plugin));
+    app.add_plugins((menu::plugin, widgets::plugin, crew_arms::plugin, ship_preview::plugin, boarding_bar::plugin, console::plugin, world_hud::plugin, ropes::plugin))
+        .add_plugins((waiting::plugin, net_dialog::plugin));
 }

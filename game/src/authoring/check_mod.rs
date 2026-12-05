@@ -286,6 +286,10 @@ impl Checker<'_> {
                     crate::hud_layout::ArtName::Offset(n) => {
                         ("hud.hdt offset", n, sets.iter().filter(|s| !hud[n.replace("{faction}", s).as_str()][**s]["TopLeft X"].is_number()).copied().collect(), "it reads 0 there")
                     }
+                    crate::hud_layout::ArtName::Value(g, k) => {
+                        let has = |set: &&str| [*set, "_"].iter().any(|s| hud[g.as_str()][*s][k.as_str()].is_number());
+                        ("hud.hdt number", k.as_str(), sets.iter().filter(|s| !has(s)).copied().collect(), "it reads 0 there")
+                    }
                     crate::hud_layout::ArtName::BarPart(n) => {
                         let has = |set: &&str| {
                             let bar = crate::data::try_json(&self.root.join(format!("hud/bar/{}.json", set.to_lowercase()))).unwrap_or_default();
