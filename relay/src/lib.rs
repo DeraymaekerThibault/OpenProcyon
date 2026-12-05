@@ -97,6 +97,9 @@ struct State {
     joins_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
     /// When each IP address sent its reports in the last hour.
     reports_by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+    /// Reports arriving now, and the bytes they announced (`report::Upload`).
+    uploads: usize,
+    upload_bytes: u64,
     splices: usize,
     next_id: u64,
 }
@@ -129,6 +132,20 @@ struct Waiting {
 struct Slot {
     shared: Arc<Shared>,
     ip: IpAddr,
+}
+
+/// Counts a join attempt from `ip` (a join, or an accept without a known code and its key): false, and not counted, when `ip`
+/// already made `limit` in the last minute.
+fn try_join(joins_by_ip: &mut HashMap<IpAddr, VecDeque<Instant>>, ip: IpAddr, now: Instant, limit: usize) -> bool {
+    let tries = joins_by_ip.entry(ip).or_default();
+    while tries.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+        tries.pop_front();
+    }
+    let room = tries.len() < limit;
+    if room {
+        tries.push_back(now);
+    }
+    room
 }
 
 impl Drop for Slot {
@@ -451,14 +468,9 @@ fn join(shared: &Arc<Shared>, lines: Lines, slot: Slot, msg: &Json) {
     let (mut lines, mut slot) = (Some(lines), Some(slot));
     let held = {
         let mut st = shared.state();
-        let tries = st.joins_by_ip.entry(ip).or_default();
-        while tries.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
-            tries.pop_front();
-        }
-        if tries.len() >= cfg.joins_per_minute {
+        if !try_join(&mut st.joins_by_ip, ip, now, cfg.joins_per_minute) {
             Err("too_many_joins")
         } else {
-            tries.push_back(now);
             match code_of(msg).and_then(|c| st.games.get_mut(&c).map(|g| (c, g))) {
                 None => Err("unknown_code"),
                 Some((code, g)) => {
@@ -496,10 +508,13 @@ fn accept(shared: &Arc<Shared>, lines: Lines, slot: Slot, msg: &Json) {
     let key = msg.get("key").and_then(Json::as_str).unwrap_or("");
     let code = code_of(msg);
     let taken = {
-        let mut st = shared.state();
-        match code.as_ref().and_then(|c| st.games.get_mut(c)) {
-            None => Err("unknown_code"),
-            Some(g) if !same(g.key.as_bytes(), key.as_bytes()) => Err("wrong_key"),
+        let mut guard = shared.state();
+        let st = &mut *guard;
+        match code.as_ref().and_then(|c| st.games.get_mut(c)).filter(|g| same(g.key.as_bytes(), key.as_bytes())) {
+            // An unknown code and a wrong key get the same answer, and count as join attempts: otherwise `accept` would tell
+            // anyone, as fast as they can ask, which codes are in use, private ones included.
+            None if !try_join(&mut st.joins_by_ip, ip, Instant::now(), shared.cfg.joins_per_minute) => Err("too_many_joins"),
+            None => Err("wrong_key"),
             Some(g) => match n.and_then(|n| g.waiting.remove(&n)) {
                 None => Err("not_waiting"),
                 Some(w) => {
@@ -614,18 +629,30 @@ fn splice(shared: &Arc<Shared>, code: &str, n: u64, host: Lines, joiner: Waiting
     };
     // Joiner to host on a second thread, host to joiner on this one. Bytes read past each first line go first.
     let (link2, cfg2, up_first) = (link.clone(), cfg.clone(), joiner.lines.buf);
-    let up = thread::Builder::new().stack_size(STACK).spawn(move || pump(&j2, &h2, up_first, &link2, &cfg2, "joiner_closed"));
-    let down = pump(&h, &j, host.buf, &link, &cfg, "host_closed");
-    let up = match up {
-        Ok(t) => t.join().unwrap_or(0),
+    let up = spawn_up(move || pump(&j2, &h2, up_first, &link2, &cfg2, "joiner_closed"));
+    // Without the joiner-to-host thread the splice cannot work: end it now, not after the host's direction ran dry.
+    let (up, down) = match up {
+        Ok(t) => {
+            let down = pump(&h, &j, host.buf, &link, &cfg, "host_closed");
+            (t.join().unwrap_or(0), down)
+        }
         Err(_) => {
             link.end("error", &h, &j);
-            0
+            (0, 0)
         }
     };
     let reason = link.reason.get().copied().unwrap_or("closed");
     shared.log.event(code, format_args!("splice_closed n={n} reason={reason} up={up} down={down} secs={}", started.elapsed().as_secs()));
     drop(joiner._slot);
+}
+
+/// Starts a splice's joiner-to-host thread. Tests make it fail, as it does when the machine is out of threads.
+fn spawn_up(f: impl FnOnce() -> u64 + Send + 'static) -> io::Result<thread::JoinHandle<u64>> {
+    #[cfg(test)]
+    if tests::FAIL_UP.load(Ordering::SeqCst) {
+        return Err(io::Error::other("no thread (test)"));
+    }
+    thread::Builder::new().stack_size(STACK).spawn(f)
 }
 
 /// What the two directions of a splice share.
@@ -736,6 +763,47 @@ impl Bucket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
+
+    /// Makes `spawn_up` fail. Only `a_splice_without_its_second_thread_ends_at_once` splices in this binary.
+    pub(super) static FAIL_UP: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn a_splice_without_its_second_thread_ends_at_once() {
+        FAIL_UP.store(true, Ordering::SeqCst);
+        let relay = Relay::start(Config { listen: "127.0.0.1:0".into(), splice_idle: Duration::from_secs(30), ..Config::default() }).unwrap();
+        let open = |first: &str| {
+            let mut s = TcpStream::connect(relay.local_addr()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s.write_all(
+                format!(
+                    "{first}
+"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            BufReader::new(s)
+        };
+        let line = |r: &mut BufReader<TcpStream>| {
+            let mut l = String::new();
+            r.read_line(&mut l).unwrap_or(0);
+            json::parse(&l)
+        };
+        let mut control = open(r#"{"relay":1,"op":"host","info":{}}"#);
+        let answer = line(&mut control).unwrap();
+        let (code, key) = (answer.get("code").and_then(Json::as_str).unwrap().to_string(), answer.get("key").and_then(Json::as_str).unwrap().to_string());
+        let mut joiner = open(&format!(r#"{{"relay":1,"op":"join","code":"{code}"}}"#));
+        assert!(line(&mut control).unwrap().get("waiting").is_some());
+        let mut host = open(&format!(r#"{{"relay":1,"op":"accept","code":"{code}","n":1,"key":"{key}"}}"#));
+        assert_eq!(line(&mut host).unwrap().get("ok"), Some(&Json::Bool(true)));
+        assert_eq!(line(&mut joiner).unwrap().get("ok"), Some(&Json::Bool(true)));
+        // Neither side sends: before the fix the host's direction waited for the 30 s idle limit while no joiner byte could pass.
+        let start = Instant::now();
+        assert_eq!(line(&mut joiner), None, "the joiner's end is closed");
+        assert_eq!(line(&mut host), None, "the host's end is closed");
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    }
 
     #[test]
     fn codes_use_the_alphabet() {

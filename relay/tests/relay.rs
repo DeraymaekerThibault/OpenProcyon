@@ -246,6 +246,29 @@ fn only_the_host_accepts_and_only_a_waiting_joiner() {
     assert_eq!(Peer::connect(addr, &h.accept_line(1)).error(), "not_waiting", "a joiner is spliced once");
 }
 
+/// `accept` gives one answer for an unknown code and a wrong key, and counts both as join attempts, so it cannot be used to find
+/// which codes (private ones included) are in use, nor faster than `join`.
+#[test]
+fn a_failed_accept_does_not_tell_which_codes_exist() {
+    let (addr, _) = relay(|c| c.joins_per_minute = 2);
+    let h = host(addr, "{}");
+    let other = if h.code == "ZZZZ" { "YYYY" } else { "ZZZZ" };
+    let accept = |code: &str| format!(r#"{{"relay":1,"op":"accept","code":"{code}","n":1,"key":"guess"}}"#);
+    assert_eq!(Peer::connect(addr, &accept(other)).error(), "wrong_key");
+    assert_eq!(Peer::connect(addr, &accept(&h.code)).error(), "wrong_key");
+    assert_eq!(Peer::connect(addr, &accept(&h.code)).error(), "too_many_joins");
+    assert_eq!(Peer::connect(addr, &join_line(&h.code)).error(), "too_many_joins", "accepts and joins share the limit");
+    // The host's own accepts are not counted or refused: its key proves it.
+    let (addr, _) = relay(|c| c.joins_per_minute = 1);
+    let mut h2 = host(addr, "{}");
+    let _j = Peer::connect(addr, &join_line(&h2.code));
+    assert_eq!(h2.waiting(), 1);
+    for _ in 0..3 {
+        assert_eq!(Peer::connect(addr, &h2.accept_line(9)).error(), "not_waiting");
+    }
+    ok(&mut Peer::connect(addr, &h2.accept_line(1)));
+}
+
 #[test]
 fn a_joiner_the_host_does_not_accept_is_dropped() {
     let (addr, log) = relay(|c| c.join_wait = Duration::from_millis(300));
@@ -417,10 +440,11 @@ fn report_line(code: &str, player: u64, bytes: usize) -> String {
     format!(r#"{{"relay":1,"op":"report","code":"{code}","player":{player},"bytes":{bytes}}}"#)
 }
 
-/// The stored reports of `dir`: (file name, contents).
+/// The stored reports of `dir`: (file name, contents). A file renamed or deleted while it is listed is left out.
 fn stored(dir: &PathBuf) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> =
-        std::fs::read_dir(dir).map(|d| d.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect()).unwrap_or_default();
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).ok()?))).collect())
+        .unwrap_or_default();
     files.sort();
     files
 }
@@ -481,5 +505,48 @@ fn reports_are_refused_off_too_large_bad_too_many_or_full() {
     });
     assert_eq!(error(send_report(addr, &report_line("K7QXM", 0, 5), b"12345")), "full", "9 stored + 5 > 12");
     assert!(send_report(addr, &report_line("K7QXM", 0, 3), b"123").get("ok").is_some(), "9 + 3 fits");
+    let _ = std::fs::remove_dir_all(&reports);
+}
+
+/// Reports arriving at once are capped across the whole relay, each is written to disk as it arrives, and the bytes they announced
+/// count against `report_space` before they are stored.
+#[test]
+fn report_uploads_in_progress_are_capped_and_go_straight_to_disk() {
+    let reports = std::env::temp_dir().join(format!("openprocyon-relay-reports-{}-c", std::process::id()));
+    let _ = std::fs::remove_dir_all(&reports);
+    let (addr, _) = relay(|c| {
+        c.report_dir = Some(reports.clone());
+        c.report_space = 40;
+        c.reports_per_hour = 20;
+        c.report_time = Duration::from_secs(10);
+    });
+    let error = |j: Json| j.get("error").and_then(Json::as_str).unwrap_or_else(|| panic!("no error in {j:?}")).to_string();
+    let start = |bytes: usize| {
+        let mut p = Peer::connect(addr, &report_line("K7QXM", 0, bytes));
+        assert_eq!(p.json().get("ready"), Some(&Json::Bool(true)));
+        p
+    };
+    // Four uploads under way, each with part of its bytes sent: those bytes are already on disk, not held by the relay.
+    let mut arriving: Vec<Peer> = (0..4).map(|_| start(8)).collect();
+    for p in &mut arriving {
+        p.stream.write_all(b"1234").unwrap();
+    }
+    eventually("each upload writes as it arrives", || {
+        let parts = stored(&reports).into_iter().filter(|(n, _)| n.ends_with(".part")).collect::<Vec<_>>();
+        parts.len() == 4 && parts.iter().all(|(_, b)| b == b"1234")
+    });
+    // A fifth is refused, whatever its address; 4 * 8 announced + 9 would also pass report_space.
+    assert_eq!(error(send_report(addr, &report_line("K7QXM", 0, 1), b"1")), "busy");
+    // One finishes: room for one more, but the 24 bytes still announced count against the space.
+    let mut done = arriving.pop().unwrap();
+    done.stream.write_all(b"5678").unwrap();
+    assert!(done.json().get("ok").is_some());
+    assert_eq!(error(send_report(addr, &report_line("K7QXM", 0, 9), b"123456789")), "full", "8 stored + 24 arriving + 9 > 40");
+    assert!(send_report(addr, &report_line("K7QXM", 0, 8), b"abcdefgh").get("ok").is_some(), "8 + 24 + 8 fits");
+    // A cut-off upload leaves nothing behind and gives its place back.
+    drop(arriving);
+    eventually("cut-off uploads are deleted", || stored(&reports).iter().all(|(n, _)| n.ends_with(".report")));
+    assert!(send_report(addr, &report_line("K7QXM", 0, 3), b"xyz").get("ok").is_some());
+    assert_eq!(stored(&reports).len(), 3);
     let _ = std::fs::remove_dir_all(&reports);
 }
