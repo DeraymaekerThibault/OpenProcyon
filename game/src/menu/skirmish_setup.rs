@@ -153,7 +153,16 @@ impl SkirmishSetup {
     }
 
     /// `apply` without the launch check: a lobby still being set up (a network lobby's rows as the host sends them, `net::lobby`).
+    /// All or nothing: a refused setup leaves the lobby as it was (its callers in `net::lobby` go on with the lobby they have).
     pub fn set(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
+        let mut next = sk.clone();
+        self.set_on(&mut next, lib)?;
+        *sk = next;
+        Ok(())
+    }
+
+    /// [`Self::set`] on a lobby that may be left half set when the setup is refused.
+    fn set_on(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
         let at = sk.maps.iter().position(|m| m.0 == self.map).ok_or_else(|| format!("lobby setup: no skirmish map {:?}", self.map))?;
         if !(VICTORY_LIMIT.min..=VICTORY_LIMIT.max).contains(&self.points) || !(self.points - VICTORY_LIMIT.min).is_multiple_of(VICTORY_LIMIT.step) {
             return Err(format!("lobby setup points {}: {}-{} in steps of {}", self.points, VICTORY_LIMIT.min, VICTORY_LIMIT.max, VICTORY_LIMIT.step));
@@ -261,6 +270,18 @@ mod tests {
         assert_eq!(s.slots[0].fleet[0].name, Some(2));
         assert_eq!(s.slots[2].race, Race::Unchosen);
         assert_eq!(serde_json::to_string(&s).unwrap(), text);
+    }
+
+    /// A setup refused after its map loads (here: the wrong number of rows) leaves the lobby as it was, sliders included.
+    #[test]
+    fn a_refused_setup_leaves_the_lobby_as_it_was() {
+        let lib = Library { classes: vec![], guns: Default::default(), bullets: Default::default(), names: Default::default(), clips: Default::default() };
+        let mut sk = crate::menu::tests::skirmish("no_such_map_on_disk");
+        let before = (sk.victory_limit, sk.fleet_size, sk.draw, sk.slots.clone());
+        let setup = SkirmishSetup::parse(r#"{"map":"no_such_map_on_disk","points":500,"limit":3,"draw":7,"slots":[{"kind":"human","team":0,"flag":0}]}"#).unwrap();
+        let err = setup.set(&mut sk, &lib).unwrap_err();
+        assert!(err.contains("rows"), "{err}");
+        assert_eq!((sk.victory_limit, sk.fleet_size, sk.draw, sk.slots.clone()), before);
     }
 
     #[test]

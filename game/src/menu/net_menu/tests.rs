@@ -145,3 +145,29 @@ fn create_network_game_hosts_on_the_internet_by_default_only_with_a_relay() {
     menu.joining = Some("game K7QXM".into());
     assert_eq!(menu.code_to_join(), None);
 }
+
+/// Leaving the game list resets it, also when its socket could not open (the relay's list ran without it): the next visit reads
+/// the Relay option again and opens with "Show all" off.
+#[test]
+fn leaving_the_list_resets_it_without_a_socket_too() {
+    let mut world = World::new();
+    world.insert_resource(State::new(Screen::Main));
+    world.insert_resource(Games { opened: true, internet: Some((Finder::new("relay.example.org:1".into()), "relay.example.org:1".into())), ..Games::default() });
+    world.insert_resource(NetMenu { show_all: true, ..NetMenu::default() });
+    update_games(&mut world);
+    let games = world.resource::<Games>();
+    assert!(!games.opened && games.internet.is_none() && games.list.is_none());
+    assert!(!world.resource::<NetMenu>().show_all);
+}
+
+/// Hidden games of other versions do not take the places of the relay's games; shown, they count.
+#[test]
+fn hidden_games_leave_their_places_to_the_relays() {
+    let max = crate::commands::net::discovery::MAX_ROWS;
+    let lan: Vec<(GameInfo, Where)> =
+        (0..max as u64).map(|id| (GameInfo { build: "9.9.9".into(), ..info(id, "red_rover", "aa") }, Where::Lan(SocketAddr::from(([10, 0, 0, 1], 7777))))).collect();
+    let relay = [("K7QXM".to_string(), info(1000, "red_rover", "aa"))];
+    let hidden = merge(lan.clone(), relay.iter(), false);
+    assert_eq!(hidden.last().map(|(i, w)| (i.id, w.clone())), Some((1000, Where::Relay("K7QXM".into()))));
+    assert_eq!(merge(lan, relay.iter(), true).len(), max, "every game shown: the list is full");
+}

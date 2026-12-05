@@ -169,6 +169,8 @@ pub struct Games {
     local: HashMap<String, Option<Local>>,
     /// Games a smoke script lists as if the local network had answered (`--script game-list-versions`); none otherwise.
     smoke: Vec<GameInfo>,
+    /// The list shows the games of other versions too (`NetMenu::show_all`, copied each frame): which rows count toward its length.
+    show_all: bool,
 }
 
 impl Games {
@@ -177,17 +179,11 @@ impl Games {
         self.smoke.push(info);
     }
 
-    /// The games of both lists, merged: the local network's, then the relay's with their codes (a relay row whose id a LAN row
-    /// already has is left out: the same game, or a relay that lies, #833 Security).
+    /// The games of both lists, merged (`merge`).
     fn found(&self) -> Vec<(GameInfo, Where)> {
-        let mut found: Vec<(GameInfo, Where)> = self.list.iter().flat_map(|l| l.rows()).map(|r| (r.info.clone(), Where::Lan(r.addr))).collect();
-        found.extend(self.smoke.iter().map(|i| (i.clone(), Where::Lan(SocketAddr::from(([127, 0, 0, 1], 9))))));
-        for (code, info) in self.internet.iter().flat_map(|(f, _)| f.games()) {
-            if found.len() < crate::commands::net::discovery::MAX_ROWS && !found.iter().any(|(i, _)| i.id == info.id) {
-                found.push((info.clone(), Where::Relay(code.clone())));
-            }
-        }
-        found
+        let mut lan: Vec<(GameInfo, Where)> = self.list.iter().flat_map(|l| l.rows()).map(|r| (r.info.clone(), Where::Lan(r.addr))).collect();
+        lan.extend(self.smoke.iter().map(|i| (i.clone(), Where::Lan(SocketAddr::from(([127, 0, 0, 1], 9))))));
+        merge(lan, self.internet.iter().flat_map(|(f, _)| f.games()), self.show_all)
     }
 
     /// Picks the game `id`.
@@ -225,6 +221,21 @@ enum Where {
     Lan(SocketAddr),
     /// Through the relay, by this code.
     Relay(String),
+}
+
+/// The local network's games, then the relay's with their codes, while the list shows fewer than `MAX_ROWS` (a game of another
+/// version counts only when `show_all`: hidden, it leaves its place to another). A relay row whose id a LAN row already has is left
+/// out: the same game, or a relay that lies (#833 Security).
+fn merge<'a>(mut found: Vec<(GameInfo, Where)>, relay: impl Iterator<Item = &'a (String, GameInfo)>, show_all: bool) -> Vec<(GameInfo, Where)> {
+    let shows = |i: &GameInfo| show_all || !other_version(i);
+    let mut shown = found.iter().filter(|(i, _)| shows(i)).count();
+    for (code, info) in relay {
+        if shown < crate::commands::net::discovery::MAX_ROWS && !found.iter().any(|(i, _)| i.id == info.id) {
+            shown += usize::from(shows(info));
+            found.push((info.clone(), Where::Relay(code.clone())));
+        }
+    }
+    found
 }
 
 /// The rows the list shows and how many it hides: games of another version are left out unless `show_all`.
@@ -273,13 +284,15 @@ pub fn clean_name(text: &str, max: usize) -> String {
 pub(super) fn update_games(world: &mut World) {
     let screen = *world.resource::<State<Screen>>().get();
     if !matches!(screen, Screen::GameList | Screen::CreateNetwork) {
-        if world.resource::<Games>().list.is_some() {
+        // Opened, whether or not its socket could be had (the relay's list runs without it).
+        if world.resource::<Games>().opened {
             *world.resource_mut::<Games>() = Games::default();
             world.resource_mut::<NetMenu>().show_all = false;
         }
         return;
     }
     let mut games = std::mem::take(&mut *world.resource_mut::<Games>());
+    games.show_all = world.resource::<NetMenu>().show_all;
     let mut no_network = None;
     if !games.opened {
         games.opened = true;
@@ -433,7 +446,7 @@ pub(super) fn type_text(
             Field::GameName => menu.game_name = clean_name(&text, MAX_GAME_NAME),
             Field::Code => menu.code = text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).take(6).collect(),
             Field::Relay => {
-                let relay = Some(super::settings::clean_relay(&text));
+                let relay = super::settings::typed_relay(&text, crate::commands::net::default_relay().as_deref());
                 if settings.relay != relay {
                     settings.relay = relay;
                     settings.save();

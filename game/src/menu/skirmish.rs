@@ -217,7 +217,7 @@ pub struct ProfileDialog {
 }
 
 /// What the front end has chosen; read by the battle setup.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Skirmish {
     pub map: Option<String>,
     pub slots: Vec<Slot>,

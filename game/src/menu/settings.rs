@@ -130,6 +130,13 @@ pub fn clean_relay(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).take(MAX_RELAY).collect()
 }
 
+/// The Relay option after the box was typed into: `text` cleaned (`clean_relay`), or None when that is the release's `default`, so
+/// the default is not written and a later release's default still reaches the player.
+pub fn typed_relay(text: &str, default: Option<&str>) -> Option<String> {
+    let relay = clean_relay(text);
+    (Some(relay.as_str()) != default).then_some(relay)
+}
+
 impl Settings {
     pub(super) fn path() -> Option<std::path::PathBuf> {
         Some(crate::campaign::user_dir()?.join("settings.json"))
@@ -292,5 +299,16 @@ mod tests {
             assert_eq!(Settings::from_json(&s.to_json()).relay, relay, "saved and read back");
         }
         assert!(Settings::default().to_json().get("relay").is_none(), "the default is not written");
+    }
+
+    /// Typing that leaves the box on the release's default (a space, a letter typed and taken back) keeps the option unset.
+    #[test]
+    fn typing_the_default_relay_keeps_it_unset() {
+        let default = Some("relay.example.org:47625");
+        assert_eq!(typed_relay("relay.example.org:47625 ", default), None);
+        assert_eq!(typed_relay("relay.example.org:4762", default).as_deref(), Some("relay.example.org:4762"));
+        assert_eq!(typed_relay("", default).as_deref(), Some(""), "emptied: off");
+        assert_eq!(typed_relay("", None).as_deref(), Some(""), "no default: emptied is still off");
+        assert_eq!(typed_relay("mine:1", None).as_deref(), Some("mine:1"));
     }
 }
