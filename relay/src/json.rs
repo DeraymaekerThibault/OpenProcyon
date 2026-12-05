@@ -197,11 +197,15 @@ impl Parser<'_> {
             (self.digits() > 0).then_some(())?;
         }
         let text = std::str::from_utf8(&self.s[start..self.i]).ok()?;
-        text.parse().ok().map(Json::Num)
+        // Rust reads a number past f64's range as infinity; the game's reader refuses it, so the relay must too, or a host's
+        // `info` holding `1e400` would make every `list` answer unreadable.
+        text.parse::<f64>().ok().filter(|n| n.is_finite()).map(Json::Num)
     }
 
     fn hex4(&mut self) -> Option<u32> {
         let h = self.s.get(self.i..self.i + 4)?;
+        // Exactly four hex digits: `from_str_radix` alone also takes a leading `+` (`\u+041`), which JSON does not.
+        h.iter().all(u8::is_ascii_hexdigit).then_some(())?;
         let v = u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?;
         self.i += 4;
         Some(v)
@@ -271,6 +275,18 @@ mod tests {
         }
         assert_eq!(parse(&format!("{}1{}", "[".repeat(40), "]".repeat(40))), None, "too deep");
         assert!(parse(&format!("{}1{}", "[".repeat(10), "]".repeat(10))).is_some());
+    }
+
+    /// What the game's reader (serde_json) refuses, the relay refuses too, so no host's `info` can spoil a `list` answer.
+    #[test]
+    fn refuses_what_the_game_reader_refuses() {
+        let long = format!("1{}", "0".repeat(400));
+        for bad in [r#""\u+041""#, r#""\u-041""#, r#""\u 041""#, r#""\ud83d\u+e00""#, "1e400", "-1e999", long.as_str()] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse(r#""A""#), Some(Json::Str("A".into())));
+        assert_eq!(parse("1e308"), Some(Json::Num(1e308)));
+        assert_eq!(parse("1e-400"), Some(Json::Num(0.0)));
     }
 
     #[test]

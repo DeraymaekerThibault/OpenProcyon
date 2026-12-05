@@ -246,6 +246,29 @@ fn only_the_host_accepts_and_only_a_waiting_joiner() {
     assert_eq!(Peer::connect(addr, &h.accept_line(1)).error(), "not_waiting", "a joiner is spliced once");
 }
 
+/// `accept` gives one answer for an unknown code and a wrong key, and counts both as join attempts, so it cannot be used to find
+/// which codes (private ones included) are in use, nor faster than `join`.
+#[test]
+fn a_failed_accept_does_not_tell_which_codes_exist() {
+    let (addr, _) = relay(|c| c.joins_per_minute = 2);
+    let h = host(addr, "{}");
+    let other = if h.code == "ZZZZ" { "YYYY" } else { "ZZZZ" };
+    let accept = |code: &str| format!(r#"{{"relay":1,"op":"accept","code":"{code}","n":1,"key":"guess"}}"#);
+    assert_eq!(Peer::connect(addr, &accept(other)).error(), "wrong_key");
+    assert_eq!(Peer::connect(addr, &accept(&h.code)).error(), "wrong_key");
+    assert_eq!(Peer::connect(addr, &accept(&h.code)).error(), "too_many_joins");
+    assert_eq!(Peer::connect(addr, &join_line(&h.code)).error(), "too_many_joins", "accepts and joins share the limit");
+    // The host's own accepts are not counted or refused: its key proves it.
+    let (addr, _) = relay(|c| c.joins_per_minute = 1);
+    let mut h2 = host(addr, "{}");
+    let _j = Peer::connect(addr, &join_line(&h2.code));
+    assert_eq!(h2.waiting(), 1);
+    for _ in 0..3 {
+        assert_eq!(Peer::connect(addr, &h2.accept_line(9)).error(), "not_waiting");
+    }
+    ok(&mut Peer::connect(addr, &h2.accept_line(1)));
+}
+
 #[test]
 fn a_joiner_the_host_does_not_accept_is_dropped() {
     let (addr, log) = relay(|c| c.join_wait = Duration::from_millis(300));

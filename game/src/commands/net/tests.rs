@@ -1,4 +1,4 @@
-use super::hello::{capped, differences, digest_value};
+use super::hello::{build_of, capped, differences, digest_value};
 use super::*;
 use crate::commands::{NetId, NetKind};
 use serde_json::{Value, json};
@@ -863,4 +863,14 @@ fn the_relay_comes_from_the_command_line_the_option_or_the_release() {
     for bad in [serde_json::json!({}), serde_json::json!({"relay": ""}), serde_json::json!({"relay": "a b"}), serde_json::json!({"relay": 5})] {
         assert_eq!(release_relay(&bad), None, "{bad}");
     }
+}
+
+/// Only a release build carries its version alone: a build without git (a source archive) is marked, so it never joins a release
+/// player of the same version with code that may simulate differently (#860 review).
+#[test]
+fn only_a_release_build_carries_its_version_alone() {
+    assert_eq!(build_of("0.3.0", ""), "0.3.0");
+    assert_eq!(build_of("0.3.0", "source"), "0.3.0-source");
+    assert_eq!(build_of("0.3.0", "0a35ae3d1234"), "0.3.0 (0a35ae3d1234)");
+    assert_ne!(build_of("0.3.0", "source"), build_of("0.3.0", ""));
 }

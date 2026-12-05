@@ -119,7 +119,7 @@ may send up to `burst` (128 KiB) at once. Over the cap, the relay slows the spli
 | `unknown_code` | No listed game has this code, for example because its host left or launched. |
 | `host_left` | To a waiting joiner: the host left or launched first. |
 | `no_answer` | To a waiting joiner: the host did not accept within `join_wait_secs`. |
-| `wrong_key` | An `accept` without the key the host got with its code. |
+| `wrong_key` | An `accept` whose code is not listed, or without the key the host got with that code: the two get the same answer, so `accept` cannot tell which codes are in use. Such an `accept` counts against `joins_per_minute` like a join. |
 | `not_waiting` | An `accept` for a joiner that is not waiting (never joined, timed out, or already accepted). |
 | `unused` | To the host: its game was dropped as unused. |
 | `reports_off` | A `report` to a relay without `report_dir`. |

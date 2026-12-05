@@ -1,7 +1,8 @@
 //! Records which commit the game was built from (`PROCYON_COMMIT`), for a network match's handshake: two builds of different commits
-//! may simulate differently, so they must not play together (#750 N). Empty when the source is not a git checkout, and for a release
-//! build: `PROCYON_RELEASE=v<version>` (set by `.github/workflows/release.yml` for a pushed tag) builds a release, which carries its
-//! version alone so every player of one release matches (#833 phase D). The tag must name this crate's version.
+//! may simulate differently, so they must not play together (#750 N). Empty for a release build: `PROCYON_RELEASE=v<version>` (set by
+//! `.github/workflows/release.yml` for a pushed tag) builds a release, which carries its version alone so every player of one release
+//! matches (#833 phase D). The tag must name this crate's version. `source` when the source is not a git checkout (a source archive):
+//! such a build cannot tell which commit it is, so it must never pass for a release (`hello::build_of`).
 use std::process::Command;
 
 fn git(args: &[&str]) -> Option<String> {
@@ -18,7 +19,7 @@ fn main() {
         println!("cargo:rustc-env=PROCYON_COMMIT=");
         return;
     }
-    let commit = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_default();
+    let commit = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "source".into());
     println!("cargo:rustc-env=PROCYON_COMMIT={commit}");
     // Rebuilt when the checkout moves to another commit (a commit, checkout, reset or rebase writes the HEAD log); the log, not HEAD
     // itself, since HEAD names a branch and stays the same while the branch moves.
