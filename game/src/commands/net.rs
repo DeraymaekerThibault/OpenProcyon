@@ -1060,6 +1060,21 @@ pub fn plugin(app: &mut App) {
             }
         };
     }
+    if let Some(code) = crate::cli::value("--invite") {
+        // An invite link (`cli::from_link`): the game list opens and joins the game as a player's click would, so a failure shows
+        // there (with the code in the code box to try again), not as an exit.
+        let name = crate::menu::Settings::load().player_name;
+        match (relay_address(), relay::clean_code(&code)) {
+            (Some(relay), Some(code)) => {
+                app.insert_resource(start_join(Route::Relay { relay, code }, name, false));
+            }
+            (None, _) => {
+                app.insert_resource(Notice(Some("An invite link joins an internet game through a relay: set `relay` in settings.json.".into())));
+            }
+            (_, None) => {}
+        }
+        return;
+    }
     if host.is_none() && join.is_none() && code.is_none() {
         return;
     }

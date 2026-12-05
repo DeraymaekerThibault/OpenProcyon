@@ -20,13 +20,14 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 32] = [
+pub const FLAGS: [Flag; 33] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
     flag("--lockstep", true, false, false),
     flag("--host", true, false, false),
     flag("--join", true, false, false),
+    flag("--invite", true, false, false),
     flag("--find-games", false, true, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
@@ -83,9 +84,27 @@ pub const ENV_VARS: [(&str, &str); 16] = [
 
 static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
-/// The process's arguments, read once. The readers of single flags below use it instead of scanning `std::env::args()` each.
+/// The process's arguments, read once (`from_link` applied). The readers of single flags below use it instead of scanning
+/// `std::env::args()` each; so do the first-run import screen and the restarts after it, so every part of the game sees the same.
 pub fn args() -> &'static [String] {
-    ARGS.get_or_init(|| std::env::args().collect())
+    ARGS.get_or_init(|| from_link(std::env::args().collect()))
+}
+
+/// The scheme of invite links (#833 phase B): `openprocyon://join/<code>`.
+pub const LINK_SCHEME: &str = "openprocyon:";
+
+/// The arguments a run takes from the process's `args`: as given, unless one of them is a link (`LINK_SCHEME`), which a browser or
+/// a chat program starts the game with once the scheme is registered (`invite.rs`). A link only ever joins a game (#833 Security):
+/// the run then takes no other argument at all, whatever else the command line holds (a link quoted badly by the program that
+/// opened it cannot pass flags), and is `--invite <code>`, or no flag when the link is not a join link.
+pub fn from_link(args: Vec<String>) -> Vec<String> {
+    let is_link = |a: &&String| a.get(..LINK_SCHEME.len()).is_some_and(|head| head.eq_ignore_ascii_case(LINK_SCHEME));
+    let Some(link) = args.iter().skip(1).find(is_link) else { return args };
+    let program = args.first().cloned().unwrap_or_default();
+    match crate::commands::net::relay::link_code(link) {
+        Some(code) => vec![program, "--invite".into(), code],
+        None => vec![program],
+    }
 }
 /// The argument after the first `flag`, if any (the lookup `--seed N`, `--look x,y`, `--lobby spec` use).
 pub fn value_of(args: &[String], flag: &str) -> Option<String> {
@@ -147,6 +166,8 @@ Developer and smoke-test flags (docs/development.md):
   --relay <host:port>         the relay of internet games (also `relay` in settings.json): --host lists its game there (the log
                               prints the game code; a relay that does not answer hosts on the local network instead)
   --join-code <code>          join the internet game with that code through the relay (exit codes as --join)
+  --invite <code>             open the game list and join the internet game with that code, as a player would (what an invite
+                              link openprocyon://join/<code> starts; a link's run takes no other flag)
   --find-games                list the network games on the local network (and this machine) with whether this machine can
                               join each, then quit
   --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)
@@ -292,6 +313,17 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_invite_link_only_ever_joins_a_game() {
+        assert_eq!(from_link(args(&["game", "openprocyon://join/K7QXM"])), args(&["game", "--invite", "K7QXM"]));
+        assert_eq!(from_link(args(&["game", "--map", "x"])), args(&["game", "--map", "x"]), "no link: as given");
+        // Whatever else a badly quoted link (or anything) put beside it is dropped: a link passes no flag.
+        assert_eq!(from_link(args(&["game", "OpenProcyon://join/K7QXM\"", "--mod", "evil"])), args(&["game"]));
+        assert_eq!(from_link(args(&["game", "openprocyon://join/K7QXM", "--relay", "evil:1", "--mod", "x"])), args(&["game", "--invite", "K7QXM"]));
+        assert_eq!(from_link(args(&["game", "--relay", "evil:1", "openprocyon://join/K7QXM"])), args(&["game", "--invite", "K7QXM"]));
+        assert_eq!(from_link(args(&["game", "openprocyon://host/7777"])), args(&["game"]), "not a join link: a plain start");
     }
 
     #[test]

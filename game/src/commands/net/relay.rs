@@ -48,6 +48,17 @@ pub fn clean_code(code: &str) -> Option<String> {
     ((4..=6).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(code)
 }
 
+/// The code of an invite link `openprocyon://join/<code>` (#833 phase B; the scheme in any case, one `/` after the code allowed), its
+/// letters from the relay's alphabet. None for any other text: a link only ever joins a game.
+pub fn link_code(link: &str) -> Option<String> {
+    let prefix = "openprocyon://join/";
+    let head = link.get(..prefix.len()).filter(|h| h.eq_ignore_ascii_case(prefix))?;
+    let rest = &link[head.len()..];
+    let code = rest.strip_suffix('/').unwrap_or(rest);
+    let code = clean_code(code).filter(|c| c.len() == code.len())?;
+    code.bytes().all(|b| !b"01OI".contains(&b)).then_some(code)
+}
+
 /// What a relay's refusal (`{"error":<reason>}`) means to the player. The reason is matched against the known ones; anything else is
 /// shown cut and stripped to letters, digits and underscores (a hostile relay's text never reaches the screen as it is).
 pub fn refusal_text(reason: &str, code: Option<&str>) -> String {
@@ -445,6 +456,24 @@ mod tests {
         assert_eq!(clean_code("ABCD"), Some("ABCD".into()));
         for bad in ["", "ABC", "ABCDEFG", "K7\"QX", "K7 QX", "../..", "ÄBCDE"] {
             assert_eq!(clean_code(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_invite_link_gives_its_code_and_nothing_else() {
+        assert_eq!(link_code("openprocyon://join/K7QXM"), Some("K7QXM".into()));
+        assert_eq!(link_code("OPENPROCYON://JOIN/k7qxm/"), Some("K7QXM".into()));
+        for bad in [
+            "openprocyon://join/",
+            "openprocyon://join/K7QXM?x=1",
+            "openprocyon://join/K7QXM//",
+            "openprocyon://join/ K7QXM",
+            "openprocyon://host/K7QXM",
+            "openprocyon://join/K7Q0M",
+            "openprocyon:join/K7QXM",
+            "openprocyon://join/K7QXM\" --mod x",
+        ] {
+            assert_eq!(link_code(bad), None, "{bad:?}");
         }
     }
 

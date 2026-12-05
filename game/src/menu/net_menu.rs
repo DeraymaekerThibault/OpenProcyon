@@ -223,13 +223,7 @@ pub fn rows(games: &[(GameInfo, Option<String>)], selected: Option<u64>, maps: &
 /// relay's alphabet (no 0/O, 1/I, so most words are not taken for one). None for anything else.
 pub fn code_in(text: &str) -> Option<String> {
     let text = text.trim();
-    let scheme = "openprocyon://join/";
-    let code = match text.get(..scheme.len()) {
-        Some(head) if head.eq_ignore_ascii_case(scheme) => text[scheme.len()..].trim_end_matches('/'),
-        _ => text,
-    };
-    let code = crate::commands::net::relay::clean_code(code)?;
-    code.bytes().all(|b| !b"01OI".contains(&b)).then_some(code)
+    crate::commands::net::relay::link_code(text).or_else(|| crate::commands::net::relay::link_code(&format!("openprocyon://join/{text}")))
 }
 
 /// A typed name as the lobby takes it: no leading spaces, at most `max` characters.
@@ -475,6 +469,12 @@ pub(super) fn run_actions(world: &mut World) {
 /// The game list opens with no text box in focus (Create Network Game's Prev leaves the game name's).
 pub(super) fn open_list(mut menu: ResMut<NetMenu>) {
     menu.field = None;
+    // An invite link's code (`--invite`), shown in the code box while its join is on its way, and to try again should it fail.
+    if menu.code.is_empty()
+        && let Some(code) = crate::cli::value("--invite").as_deref().and_then(crate::commands::net::relay::clean_code)
+    {
+        menu.code = code;
+    }
 }
 
 /// The code box fills itself from the clipboard when the clipboard holds a game code (`code_in`) and the box is empty: when the game

@@ -15,7 +15,7 @@ pub fn report_crashes(dir: PathBuf) {
         if std::fs::write(&log, crash_report(info, &std::backtrace::Backtrace::force_capture().to_string())).is_err() {
             return;
         }
-        let args = game_args(std::env::args().skip(1));
+        let args = game_args(crate::cli::args().iter().skip(1).cloned());
         if let Ok(binary) = std::env::current_exe() {
             let _ = Command::new(binary).args(args).arg("--crashed").arg(&log).spawn();
         }
