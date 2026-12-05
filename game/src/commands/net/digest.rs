@@ -83,7 +83,8 @@ pub fn sim_digests(root: &Path, lib: &Library, shapes: Option<&crate::collision:
             out.insert((*t).into(), d);
         }
     }
-    if !map.is_empty() {
+    // The map id may come from the network (a host's `lobby_open`): only an id, never a path (#833 Security).
+    if super::discovery::is_map_id(map) {
         if let Some(mut v) = crate::data::try_json(&root.join(format!("maps/{map}/map.json"))) {
             MAP_LOOKS.iter().for_each(|p| drop_path(&mut v, &p.split('/').collect::<Vec<_>>()));
             out.insert(format!("map {map}"), digest_value(&v));

@@ -48,6 +48,9 @@ pub struct Settings {
     /// The player's name in network games (#750 decision 6: at most `lobby::MAX_NAME` characters, no leading space). Empty: the
     /// lobby shows "Player N".
     pub player_name: String,
+    /// The relay internet games go through (`host:port`, #833; `--relay` overrides it). Empty: none, network games stay on the local
+    /// network. No address is built into the game; a packaged release may ship one in its settings.
+    pub relay: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -66,6 +69,7 @@ impl Default for Settings {
             console: false,
             fps: false,
             player_name: String::new(),
+            relay: String::new(),
         }
     }
 }
@@ -145,12 +149,13 @@ impl Settings {
             fps: b("fps", d.fps),
             // A hand-edited name is cleaned as a typed one would be.
             player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
+            relay: v["relay"].as_str().unwrap_or_default().trim().chars().take(256).collect(),
         }
     }
     pub(crate) fn save(&self) {
         let Some(p) = Self::path() else { return };
         let v = serde_json::json!({"master": self.master, "music": self.music, "effects": self.effects, "dialogue": self.dialogue,
-            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps, "player_name": self.player_name});
+            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps, "player_name": self.player_name, "relay": self.relay});
         if let Err(e) = crate::data::write_atomic(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()) {
             warn!("could not save settings: {e}");
         }

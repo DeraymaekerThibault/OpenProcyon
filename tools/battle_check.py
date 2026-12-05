@@ -15,6 +15,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -90,6 +91,9 @@ def lobby(name, spec, seconds, expect):
 # that differ. The battle's rules are not judged (the other scenarios do that); skipped with --twice and --replay.
 # "leave" (with "network"): a third machine (`--join`, row 2) plays the first third of the battle and quits; the host hands its
 # player to the computer (#750 phase 5 L) and the other two machines play on and must give the same report.
+# "relay" (with "network"): the match goes through a relay server on localhost (#833 phase A; relay/, built and started here):
+# the host lists its game there (`--host --relay`), and the joining machine joins by the game code the host's log prints
+# (`--join-code --relay`).
 # BATTLE_CHECK_TRACE=1: each machine of a network match also writes its trace, command log and hash dump beside its log
 # (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv, .rng.txt: every battle-stream draw by its code line), for finding where two machines first differ (tools/tracediff.py, diff).
 # PROVISIONAL.
@@ -142,7 +146,14 @@ SCENARIOS = [
         90,
         {"network", "leave"},
     ),
+    lobby(
+        "net_relay",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
+        60,
+        {"network", "relay"},
+    ),
 ]
+RELAY_CODE = re.compile(r"hosting through the relay at \S+: game code ([A-Z0-9]{4,6})")
 HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
     r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
@@ -154,6 +165,66 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+class LocalRelay:
+    """The relay server (relay/, its own std-only crate) on a free localhost port while the `with` block runs."""
+
+    def __enter__(self):
+        subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--quiet",
+                "--manifest-path",
+                str(REPO / "relay" / "Cargo.toml"),
+            ],
+            check=True,
+        )
+        server = (
+            REPO
+            / "relay"
+            / "target"
+            / "debug"
+            / ("openprocyon-relay" + (".exe" if os.name == "nt" else ""))
+        )
+        self.dir = tempfile.TemporaryDirectory()
+        conf = Path(self.dir.name) / "relay.conf"
+        conf.write_text("listen = 127.0.0.1:0\n", encoding="utf-8")
+        self.log = Path(self.dir.name) / "relay.out"
+        self.out = self.log.open("w", encoding="utf-8")
+        self.proc = subprocess.Popen(
+            [str(server), "--config", str(conf)],
+            stdout=self.out,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            m = re.search(r"listening on (\S+)", self.log.read_text(encoding="utf-8"))
+            if m:
+                self.addr = m.group(1)
+                return self
+            time.sleep(0.1)
+        self.__exit__()
+        raise RuntimeError("the relay did not start")
+
+    def __exit__(self, *exc):
+        self.proc.kill()
+        self.proc.wait()
+        self.out.close()
+        self.dir.cleanup()
+
+
+def wait_for_code(log, host, seconds=120):
+    """The game code the host's log prints once the relay listed its game (none if the host ended or took too long)."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not host.done():
+        if log.exists():
+            m = RELAY_CODE.search(log.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                return m.group(1)
+        time.sleep(0.2)
+    return None
 
 
 def match_outcome(texts, leaver=None):
@@ -415,7 +486,11 @@ def main():
                     True,
                     f"skip {name:<16} (a network match; not with --twice or --replay)",
                 )
-            texts = play_match(name, game_args, seconds, "leave" in expect)
+            if "relay" in expect:
+                with LocalRelay() as relay:
+                    texts = play_match(name, game_args, seconds, relay=relay.addr)
+            else:
+                texts = play_match(name, game_args, seconds, "leave" in expect)
             passed, summary = match_outcome(
                 texts[:2], texts[2] if "leave" in expect else None
             )
@@ -502,9 +577,10 @@ def main():
             f"{what} gave a different report",
         )
 
-    def play_match(name, game_args, seconds, leave=False):
+    def play_match(name, game_args, seconds, leave=False, relay=None):
         """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs
-        (`leave`: and a third machine's, which quits after a third of the battle)."""
+        (`leave`: and a third machine's, which quits after a third of the battle; `relay`: through the relay at that address, the
+        joining machine started once the host's log names the game code)."""
         port = free_port()
         base = [*deterministic(True)[0], "--script", "commands"]
         # The joining machine starts without --lobby and --seed: the host's lobby launches with them (#750 phase 2 F).
@@ -533,27 +609,45 @@ def main():
                     [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "2"],
                 )
             )
+        if relay:
+            roles[0][2].extend(["--relay", relay])
+
+        def submit(pool, role, args, extra):
+            return pool.submit(
+                play,
+                name,
+                args,
+                seconds // 3 if role == "leave" else seconds,
+                out / f"{name}.{role}.log",
+                extra,
+                {
+                    "PROCYON_TRACE": str(out / f"{name}.{role}.trace.csv"),
+                    "PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl"),
+                    "PROCYON_SYNC_DUMP": str(out / f"{name}.{role}.sync.csv"),
+                    "PROCYON_RNG_TRACE": str(out / f"{name}.{role}.rng.txt"),
+                }
+                if os.environ.get("BATTLE_CHECK_TRACE")
+                else {},
+            )
+
         with ThreadPoolExecutor(len(roles)) as pool:
-            futures = [
-                pool.submit(
-                    play,
-                    name,
-                    args,
-                    seconds // 3 if role == "leave" else seconds,
-                    out / f"{name}.{role}.log",
-                    extra,
-                    {
-                        "PROCYON_TRACE": str(out / f"{name}.{role}.trace.csv"),
-                        "PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl"),
-                        "PROCYON_SYNC_DUMP": str(out / f"{name}.{role}.sync.csv"),
-                        "PROCYON_RNG_TRACE": str(out / f"{name}.{role}.rng.txt"),
-                    }
-                    if os.environ.get("BATTLE_CHECK_TRACE")
-                    else {},
-                )
-                for role, args, extra in roles
+            if not relay:
+                futures = [submit(pool, *role) for role in roles]
+                return [f.result() for f in futures]
+            host_log = out / f"{name}.host.log"
+            host_log.unlink(missing_ok=True)
+            hosting = submit(pool, *roles[0])
+            code = wait_for_code(host_log, hosting)
+            if code is None:
+                return [hosting.result(), "the host's log names no relay game code"]
+            role, args, extra = roles[1]
+            extra = [
+                a for a in extra if not a.startswith("127.0.0.1:") and a != "--join"
             ]
-            return [f.result() for f in futures]
+            joining = submit(
+                pool, role, args, [*extra, "--join-code", code, "--relay", relay]
+            )
+            return [hosting.result(), joining.result()]
 
     def play(name, game_args, seconds, log, extra, env_extra):
         """Plays one scenario in its own display and scratch XDG_DATA_HOME; returns the log text."""

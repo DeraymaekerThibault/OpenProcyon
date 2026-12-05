@@ -194,8 +194,10 @@ pub struct NetLobby {
     /// A joined machine started with `--as-player`: it pressed Auto Assign; it asked to be ready.
     assembled: bool,
     readied: bool,
-    /// The host: its answers to the game list (`discovery`), its TCP port, the game's id, and its data for the lobby's map.
-    advert: Option<(super::discovery::Advert, u16, u64)>,
+    /// The host: its answers to the game list (`discovery`) and its TCP port; the game's id (the relay's list shows it too); and its
+    /// data for the lobby's map.
+    advert: Option<(super::discovery::Advert, u16)>,
+    id: u64,
     local: Option<(String, super::discovery::Local)>,
     /// The host: the game's name (Create Network Game; none: `discovery::default_name`).
     game: Option<String>,
@@ -223,6 +225,7 @@ impl NetLobby {
             assembled: false,
             readied: false,
             advert: None,
+            id: super::discovery::new_id(),
             local: None,
             game: None,
             command_line: false,
@@ -252,7 +255,7 @@ impl NetLobby {
 
     /// The host answers the game list with its lobby (`discovery`); joining machines connect on TCP port `port`.
     pub fn advertised(mut self, advert: super::discovery::Advert, port: u16) -> Self {
-        self.advert = Some((advert, port, super::discovery::new_id()));
+        self.advert = Some((advert, port));
         self
     }
 
@@ -265,8 +268,17 @@ impl NetLobby {
             self.local = Some((map, super::discovery::Local::of(&hello)));
             self.peer.set_hello(hello);
         }
-        let (Some((advert, port, id)), Some(lobby), Some((_, local))) = (&self.advert, self.peer.lobby(), &self.local) else { return };
-        advert.set(Some(super::discovery::game_info(*id, &lobby.game, lobby, sk.historical, local, *port)));
+        if self.advert.is_none() && !self.peer.relayed() {
+            return;
+        }
+        let (Some(lobby), Some((_, local))) = (self.peer.lobby(), &self.local) else { return };
+        // A game listed on the relay has no port: it is joined by its code.
+        let port = self.advert.as_ref().map_or(0, |(_, port)| *port);
+        let info = super::discovery::game_info(self.id, &lobby.game, lobby, sk.historical, local, port);
+        if let Some((advert, _)) = &self.advert {
+            advert.set(Some(info.clone()));
+        }
+        self.peer.set_relay_info(info);
     }
 
     pub fn peer(&self) -> &super::NetPeer {
@@ -478,6 +490,10 @@ impl NetLobby {
             // match unless the run was given one (#750).
             crate::combat::set_match_seed(Some(crate::combat::SimRng::new_match_seed()));
             self.peer.open_lobby(hello, lobby);
+            if let Some(code) = self.peer.relay_code().map(str::to_string) {
+                // The players join with it (`--join-code`); phase B shows it on the lobby screen with a Copy button (#833).
+                self.note(format!("Internet game code: {code}"));
+            }
             if self.autolaunch {
                 self.peer.set_ready(HOST);
             }

@@ -156,7 +156,7 @@ fn host(setup: SkirmishSetup) -> (NetPeer, String) {
 }
 
 fn joiner(addr: &str, hello: Hello) -> NetPeer {
-    let mut peer = NetPeer::join(addr.into());
+    let mut peer = NetPeer::join(super::super::Route::Direct(addr.into()));
     peer.join_lobby(hello);
     peer
 }
@@ -318,7 +318,7 @@ fn a_battle_hello_from_a_machine_without_a_row_is_refused_without_ending_the_mat
     h.launch(h.lobby().unwrap().setup.clone(), 42);
     until(&mut [&mut h, &mut bob], "the launch at Bob's", |p| p[1].launch_order().is_some());
     (h.mine, h.expected) = (Some(loaded(0)), vec![PlayerId(1)]);
-    let mut stray = NetPeer::join(addr.clone());
+    let mut stray = NetPeer::join(super::super::Route::Direct(addr.clone()));
     stray.mine = Some(Hello { seed: 7, ..loaded(1) });
     until(&mut [&mut h, &mut bob, &mut stray], "the stray refused", |p| p[2].refused().is_some());
     assert_eq!(h.left_why(), None, "the match goes on");

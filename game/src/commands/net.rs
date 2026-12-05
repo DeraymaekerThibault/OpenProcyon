@@ -35,6 +35,7 @@ pub mod digest;
 pub mod discovery;
 pub mod hello;
 pub mod lobby;
+pub mod relay;
 pub mod transport;
 pub use hello::Hello;
 use lobby::{Lobby, Refusal, Request};
@@ -204,6 +205,8 @@ pub struct NetPeer {
     handovers: Vec<(PlayerId, u32, String)>,
     /// The host in a battle: the tick its lock-step last asked for and since when (`TURN_FOR`).
     stall: Option<(u32, Instant)>,
+    /// The host of an internet game: its control connection to the relay (`relay.rs`), until the Launch.
+    relay: Option<relay::Control>,
 }
 
 impl NetPeer {
@@ -233,6 +236,7 @@ impl NetPeer {
             refusal: None,
             requests: vec![],
             launch_order: None,
+            relay: None,
         };
         (peer, tx)
     }
@@ -244,13 +248,38 @@ impl NetPeer {
         peer
     }
 
-    /// A machine joining the match hosted at `addr` (`host:port`), trying for up to a minute, its battle loaded (the tests of the
-    /// match itself; a real one joins through a lobby, `joined`).
+    /// The host of an internet game listed on the relay (`relay::host`): the machines the relay joins to it come through its control
+    /// connection's thread instead of a listener (#833 phase A). None when that thread cannot start.
+    pub fn host_relay(hosted: relay::Hosted) -> Option<Self> {
+        let (mut peer, tx) = Self::new(true);
+        peer.relay = Some(relay::Control::start(hosted, tx)?);
+        Some(peer)
+    }
+
+    /// The host of an internet game: its game code, while the relay lists it.
+    pub fn relay_code(&self) -> Option<&str> {
+        self.relay.as_ref().filter(|c| !c.ended()).map(relay::Control::code)
+    }
+
+    /// The host of an internet game: the lobby as the relay's game list shows it.
+    pub fn set_relay_info(&mut self, info: discovery::GameInfo) {
+        if let Some(control) = &mut self.relay {
+            control.set_info(info);
+        }
+    }
+
+    /// Whether this host's game is listed on a relay (it was, at least: `relay_code` says whether it still is).
+    pub fn relayed(&self) -> bool {
+        self.relay.is_some()
+    }
+
+    /// A machine joining the match by `route`, trying for up to a minute, its battle loaded (the tests of the match itself; a real one
+    /// joins through a lobby, `joined`).
     #[cfg(test)]
-    pub fn join(addr: String) -> Self {
+    pub fn join(route: Route) -> Self {
         let (peer, tx) = Self::new(false);
         spawn("net-join", move || {
-            let event = reach(&addr, JOIN_FOR).map_or_else(Event::Unreachable, Event::Connected);
+            let event = route.reach(JOIN_FOR).map_or_else(Event::Unreachable, Event::Connected);
             let _ = tx.send(event);
         });
         peer
@@ -357,6 +386,8 @@ impl NetPeer {
         }
         info!("network: the host launches the match (seed {seed})");
         self.phase = self.phase.max(Phase::Launched);
+        // The relay unlists the game; the machines it joined keep their streams.
+        self.relay = None;
         self.mine = None;
         self.write_to(self.seated(None), &Msg::Setup { setup, seed });
     }
@@ -1019,7 +1050,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(OnExit(crate::menu::Screen::Battle), end_match)
         // The Launch: the peer goes on to the battle's lock-step (`lobby::launch`).
         .add_systems(OnEnter(crate::menu::Screen::Battle), lobby::launch.run_if(resource_exists::<lobby::NetLobby>));
-    let (host, join) = (crate::cli::value("--host"), crate::cli::value("--join"));
+    let (host, join, code) = (crate::cli::value("--host"), crate::cli::value("--join"), crate::cli::value("--join-code"));
     if crate::cli::has("--find-games") {
         match discovery::FindGames::new() {
             Ok(find) => app.insert_resource(find).add_systems(Update, discovery::find_games),
@@ -1029,15 +1060,15 @@ pub fn plugin(app: &mut App) {
             }
         };
     }
-    if host.is_none() && join.is_none() {
+    if host.is_none() && join.is_none() && code.is_none() {
         return;
     }
     let fail = |why: &str| -> ! {
         eprintln!("error: {why}");
         crate::exit::quit(2)
     };
-    if host.is_some() && join.is_some() {
-        fail("--host and --join: a machine either hosts the match or joins one");
+    if [host.is_some(), join.is_some(), code.is_some()].iter().filter(|&&b| b).count() > 1 {
+        fail("--host, --join and --join-code: a machine either hosts the match or joins one");
     }
     if crate::cli::has("--replay") {
         fail("--host and --join play a match; --replay plays a recording (a recorded match replays without the network)");
@@ -1050,19 +1081,77 @@ pub fn plugin(app: &mut App) {
             return;
         }
         // The lobby's map: `--map`, or `--lobby`'s setup (which also launches by itself, `lobby::NetLobby`).
-        let lobby = host_lobby(port, name, None).unwrap_or_else(|e| fail(&e)).from_command_line().on_map(crate::cli::value("--map"));
+        let lobby = host_lobby(port, name, None, relay_address()).unwrap_or_else(|e| fail(&e)).from_command_line().on_map(crate::cli::value("--map"));
         app.insert_resource(lobby);
-    } else if let Some(addr) = join {
+    } else {
         if crate::cli::has("--lobby") {
-            fail(&format!("--join {addr} --lobby: a joining machine takes the setup from the host's lobby; leave it out"));
+            fail("--join --lobby: a joining machine takes the setup from the host's lobby; leave it out");
         }
-        app.insert_resource(start_join(addr, name, true));
+        let route = match (join, code) {
+            (Some(addr), _) => Route::Direct(addr),
+            (None, Some(code)) => {
+                let Some(relay) = relay_address() else { fail("--join-code joins through a relay: give --relay <host:port> or set `relay` in settings.json") };
+                let Some(code) = relay::clean_code(&code) else { fail(&format!("--join-code {code}: not a game code (4 to 6 letters and digits)")) };
+                Route::Relay { relay, code }
+            }
+            (None, None) => unreachable!("checked above"),
+        };
+        app.insert_resource(start_join(route, name, true));
     }
 }
 
-/// Hosts a network lobby on TCP port `port` for the player `name`, the game named `game` (none: the player's name's game,
-/// `discovery::default_name`). Its map is the one Create Network Game picked (`menu::Skirmish`) when the lobby opens.
-pub fn host_lobby(port: u16, name: String, game: Option<String>) -> Result<lobby::NetLobby, String> {
+/// The relay internet games go through (#833): `--relay <host:port>`, else the `relay` setting (`settings.json`); none when neither
+/// is given. No relay address is built into the game.
+pub fn relay_address() -> Option<String> {
+    let from_settings = || crate::menu::Settings::load().relay;
+    Some(crate::cli::value("--relay").unwrap_or_else(from_settings).trim().to_string()).filter(|r| !r.is_empty())
+}
+
+/// How a joining machine reaches the host: at its address (a LAN game, `--join`), or through a relay by the game's code
+/// (`--join-code`, #833).
+#[derive(Clone, Debug)]
+pub enum Route {
+    Direct(String),
+    Relay { relay: String, code: String },
+}
+
+impl Route {
+    /// The stream to the host, trying to reach the host (or the relay) for up to `patience`.
+    fn reach(&self, patience: Duration) -> Result<TcpStream, String> {
+        match self {
+            Route::Direct(addr) => reach(addr, patience),
+            Route::Relay { relay, code } => relay::join(relay, code, patience),
+        }
+    }
+
+    /// What the log and the screens call it.
+    fn describe(&self) -> String {
+        match self {
+            Route::Direct(addr) => format!("the host at {addr}"),
+            Route::Relay { relay, code } => format!("game {code} through the relay at {relay}"),
+        }
+    }
+}
+
+/// Hosts a network lobby for the player `name`, the game named `game` (none: the player's name's game, `discovery::default_name`):
+/// listed on the relay `relay` when one is given and answers (#833), else on TCP port `port` of the local network. Its map is the
+/// one Create Network Game picked (`menu::Skirmish`) when the lobby opens.
+pub fn host_lobby(port: u16, name: String, game: Option<String>, relay: Option<String>) -> Result<lobby::NetLobby, String> {
+    if let Some(relay) = relay {
+        // What the relay lists until the lobby opens and sends its own (`NetLobby::advertise`).
+        let shown = game.clone().unwrap_or_else(|| discovery::default_name(&name));
+        let info = discovery::GameInfo { name: shown, protocol: PROTOCOL, build: hello::build(), os: hello::platform(), ..Default::default() };
+        match relay::host(&relay, info).and_then(|hosted| {
+            let code = hosted.code.clone();
+            NetPeer::host_relay(hosted).map(|peer| (peer, code)).ok_or_else(|| "cannot start a thread for the relay".to_string())
+        }) {
+            Ok((peer, code)) => {
+                info!("network: hosting through the relay at {relay}: game code {code}");
+                return Ok(lobby::NetLobby::new(peer, name, None).named(game));
+            }
+            Err(why) => warn!("network: the relay at {relay}: {why}; hosting a game on the local network instead (port {port})"),
+        }
+    }
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("cannot host on TCP port {port}: {e}"))?;
     info!("network: hosting on port {port}");
     let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, None).named(game);
@@ -1079,31 +1168,34 @@ pub fn host_lobby(port: u16, name: String, game: Option<String>) -> Result<lobby
 /// A machine on its way into a host's lobby: reaching the host and asking what the match is, on a thread (`start_join`).
 #[derive(Resource)]
 pub struct Joining {
-    addr: String,
+    route: Route,
     answer: Mutex<Receiver<Result<(TcpStream, String), String>>>,
     name: String,
     /// Started by `--join`: a failure ends the program (exit code 2) instead of going back to the game list.
     command_line: bool,
 }
 
-/// Starts joining the lobby hosted at `addr` (`host:port`) as the player `name`: reaches the host and asks (from the command line
-/// for up to `JOIN_FOR` and `SETUP_FOR`, from the game list `MENU_JOIN_FOR` each).
-pub fn start_join(addr: String, name: String, command_line: bool) -> Joining {
+/// Starts joining the lobby `route` leads to as the player `name`: reaches the host and asks (from the command line for up to
+/// `JOIN_FOR` and `SETUP_FOR`, from the game list `MENU_JOIN_FOR` each).
+pub fn start_join(route: Route, name: String, command_line: bool) -> Joining {
     let (tx, rx) = channel();
-    let addr_shown = addr.clone();
     let (reach_for, answer_for) = if command_line { (JOIN_FOR, SETUP_FOR) } else { (MENU_JOIN_FOR, MENU_JOIN_FOR) };
+    let theirs = route.clone();
     // A thread that cannot start drops `tx`: `poll_join` then ends the join.
     spawn("net-join", move || {
-        info!("network: reaching the host at {addr}");
-        let _ = tx.send(reach(&addr, reach_for).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
+        info!("network: reaching {}", theirs.describe());
+        let _ = tx.send(theirs.reach(reach_for).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
     });
-    Joining { addr: addr_shown, answer: Mutex::new(rx), name, command_line }
+    Joining { route, answer: Mutex::new(rx), name, command_line }
 }
 
 impl Joining {
-    /// The address being joined.
-    pub fn address(&self) -> &str {
-        &self.addr
+    /// What is being joined (the host's address, or the game code and relay).
+    pub fn address(&self) -> String {
+        match &self.route {
+            Route::Direct(addr) => addr.clone(),
+            Route::Relay { code, .. } => code.clone(),
+        }
     }
 }
 
@@ -1188,7 +1280,9 @@ fn ask(stream: &TcpStream, patience: Duration) -> Result<String, String> {
     };
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     match answer {
-        Ok(Some(Msg::LobbyOpen { map })) => Ok(map),
+        // The map is matched against this machine's skirmish list and names a folder of its data: only an id (#833 Security).
+        Ok(Some(Msg::LobbyOpen { map })) if discovery::is_map_id(&map) => Ok(map),
+        Ok(Some(Msg::LobbyOpen { .. })) => Err("the host sent a map id this game cannot use".into()),
         Ok(Some(Msg::Refuse { reasons, .. })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
         Ok(other) => Err(format!("the host answered with something else ({other:?})")),
         Err(e) => Err(format!("the host sent {e}")),
