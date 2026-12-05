@@ -1070,7 +1070,7 @@ pub fn plugin(app: &mut App) {
                 app.insert_resource(start_join(Route::Relay { relay, code }, name, false));
             }
             (None, _) => {
-                app.insert_resource(Notice(Some("An invite link joins an internet game through a relay: set a relay in Options.".into())));
+                app.insert_resource(Notice(Some("An invite link joins an internet game through a relay: set a relay in Options > Display Options.".into())));
             }
             (_, None) => {}
         }
@@ -1106,7 +1106,7 @@ pub fn plugin(app: &mut App) {
         let route = match (join, code) {
             (Some(addr), _) => Route::Direct(addr),
             (None, Some(code)) => {
-                let Some(relay) = relay_address() else { fail("--join-code joins through a relay: give --relay <host:port> or set a relay in Options") };
+                let Some(relay) = relay_address() else { fail("--join-code joins through a relay: give --relay <host:port> or set a relay in Options > Display Options") };
                 let Some(code) = relay::clean_code(&code) else { fail(&format!("--join-code {code}: not a game code (4 to 6 letters and digits)")) };
                 Route::Relay { relay, code }
             }

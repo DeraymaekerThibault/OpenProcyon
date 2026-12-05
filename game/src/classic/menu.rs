@@ -106,9 +106,6 @@ fn build(
                 if let Some(controls) = page {
                     options_page(&ctx, c, controls, ingame, strings, binds, cui);
                 }
-                if page == Some(false) && !ingame {
-                    relay_option(&ctx, c, settings, &model.net);
-                }
                 if mods_page {
                     mods_page_view(&ctx, c, &model.mods);
                 }
@@ -116,7 +113,7 @@ fn build(
                     missions_page_view(&ctx, c, &model.missions);
                 }
                 if let Some(display) = settings_page {
-                    sound_display_page(&ctx, c, display, ingame, strings, settings);
+                    sound_display_page(&ctx, c, display, ingame, strings, settings, model.net.field == Some(crate::menu::Field::Relay));
                 }
                 for e in &els {
                     element(&ctx, c, &model, e, strings, preview.as_deref());
@@ -488,27 +485,6 @@ fn save_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ui
     }
 }
 
-/// Not retail: the Relay option under the Options buttons (#833 phase D): one box holding the relay internet games go through, the
-/// release's default while none is set; emptied, the game offers local network games only and contacts no relay. Reset brings the
-/// default back. PROVISIONAL: its place and words.
-fn relay_option(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Settings, net: &crate::menu::NetMenu) {
-    let default = crate::commands::net::default_relay();
-    let shown = settings.relay.clone().or_else(|| default.clone()).unwrap_or_default();
-    let typing = net.field == Some(crate::menu::Field::Relay);
-    text_box(ctx, c, [200.0, 392.0, 520.0, 420.0], "Relay:", &shown, typing, crate::menu::Field::Relay);
-    if settings.relay.is_some() && default.is_some() {
-        ctx.text_button(c, [530.0, 394.0, 600.0, 418.0], "Reset", BODY_FONT, Action::ResetRelay);
-    }
-    let note = match (settings.relay.as_deref(), &default) {
-        (Some(""), _) | (None, None) => "No relay: local network games only; the game contacts no relay.",
-        (None, Some(_)) => "The project's relay: the game list and internet games contact it. Empty: local network only.",
-        (Some(_), _) => "Internet games go through this relay. Empty: local network only.",
-    };
-    for (i, line) in ctx.lines(BODY_FONT, note, 480.0).iter().take(2).enumerate() {
-        ctx.text(c, BODY_FONT, line, 200.0, 480.0, 434.0 + 16.0 * i as f32, false, Color::srgb(0.85, 0.85, 0.85));
-    }
-}
-
 /// Options and Control Options (front end: green-banner screen; in game: gold dialog). Rectangles are 800x600 canvas
 /// coordinates measured from the retail screenshots (PROVISIONAL: no .tst exported).
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -579,28 +555,65 @@ fn options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, controls: bool, ingame:
 /// Sound Options / Display Options (`Audio_Options.tst`, `Display Options Screen.tst`): one row per option, label on the left and a
 /// button with its value on the right at the retail rows' x; a click steps the option. PROVISIONAL: the retail scrollbars are
 /// stepping buttons, and only the options with a remake equivalent are listed.
-fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, ingame: bool, strings: &Value, settings: &crate::menu::Settings) {
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, ingame: bool, strings: &Value, settings: &crate::menu::Settings, typing: bool) {
     let s = |id: &str| text_of(strings, id);
     settings_frame(ctx, c, ingame, (Page::Options, Screen::Options));
     let title = if display { "IDGS_TPFRONTENDTEXT_SCREENS_DISPLAY_OPTIONS" } else { "IDGS_TPFRONTENDTEXT_SCREENS_SOUND_OPTIONS" };
     ctx.text(c, "BlackChancery22", &s(title), 250.0, 300.0, if ingame { 190.0 } else { 160.0 }, true, SETTINGS_GOLD);
-    // Display has seven rows (three more than retail), so they sit closer; in game the last must clear the back arrow.
+    // Display has seven rows (three more than retail), eight on the front end with Relay, so they sit closer; in game the last must
+    // clear the back arrow.
+    let relay = display && !ingame;
     let (top, step, l, r) = match (ingame, display) {
         (true, false) => (215.0, 38.0_f32, 170.0, 630.0),
         (true, true) => (190.0, 29.0, 170.0, 630.0),
         (false, false) => (205.0, 50.0, 60.0, 700.0),
-        (false, true) => (200.0, 39.0, 60.0, 700.0),
+        (false, true) => (195.0, 35.0, 60.0, 700.0),
     };
     let h = step.min(36.0) - 4.0;
-    for (i, (setting, label, value)) in settings.rows(display).into_iter().enumerate() {
+    let font = if display { "UniversLightBold14" } else { "UniversBold14" };
+    let rows = settings.rows(display);
+    for (i, (setting, label, value)) in rows.iter().enumerate() {
         let y = top + step * i as f32;
-        ctx.text(c, if display { "UniversLightBold14" } else { "UniversBold14" }, label, l, 220.0, y + h * 0.5, false, Color::WHITE);
-        ctx.text_button(c, [l + (r - l) * 0.5, y, r, y + h], &value, "BlackChancery16", Action::Setting(setting));
+        ctx.text(c, font, label, l, 220.0, y + h * 0.5, false, Color::WHITE);
+        ctx.text_button(c, [l + (r - l) * 0.5, y, r, y + h], value, "BlackChancery16", Action::Setting(*setting));
+    }
+    if relay {
+        relay_row(ctx, c, settings, typing, [l, top + step * rows.len() as f32, r, h], font);
     }
     if display {
         // In game: on the back arrow's row, left of it.
-        let rect = if ingame { [l, 426.0, l + 170.0, 458.0] } else { [l, top + step * 7.0, l + 200.0, top + step * 7.0 + 32.0] };
+        let below = top + step * (rows.len() + usize::from(relay)) as f32;
+        let rect = if ingame { [l, 426.0, l + 170.0, 458.0] } else { [l, below, l + 200.0, below + 32.0] };
         ctx.text_button(c, rect, &s("IDGS_TPFRONTENDTEXT_SCREENS_RESTORE_DEFAULTS"), "BlackChancery16", Action::Setting(crate::menu::Setting::RestoreDisplay));
+    }
+}
+
+/// Not retail: the Display page's Relay row (front end, #833 phase D), drawn as the rows above it: its label, then a value pill that
+/// is a text box (a click types in it) holding the relay internet games go through, the release's default while none is set, "Off"
+/// when emptied (local network only: the game contacts no relay); Reset brings the default back. PROVISIONAL: its words.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Settings, typing: bool, [l, y, r, h]: [f32; 4], font: &str) {
+    let default = crate::commands::net::default_relay();
+    let address = settings.relay.clone().or_else(|| default.clone()).unwrap_or_default();
+    ctx.text(c, font, "Relay", l, 220.0, y + h * 0.5, false, Color::WHITE);
+    let reset = settings.relay.is_some() && default.is_some();
+    let right = if reset { r - 90.0 } else { r };
+    let rect = [l + (r - l) * 0.5, y, right, y + h];
+    let shown = match (typing, address.is_empty()) {
+        (true, _) => {
+            let room = rect[2] - rect[0] - 24.0;
+            match ctx.fonts.0.get("BlackChancery16") {
+                Some(f) => super::widgets::fit_start(&format!("{address}_"), room, |s| f.width(s)),
+                None => format!("{address}_"),
+            }
+        }
+        (false, true) => "Off (local network only)".to_string(),
+        (false, false) => ctx.fit("BlackChancery16", &address, rect[2] - rect[0] - 24.0),
+    };
+    ctx.text_button(c, rect, &shown, "BlackChancery16", Action::Focus(Some(crate::menu::Field::Relay)));
+    if reset {
+        ctx.text_button(c, [r - 84.0, y, r, y + h], "Reset", "BlackChancery16", Action::ResetRelay);
     }
 }
 

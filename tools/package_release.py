@@ -52,7 +52,7 @@ Not affiliated with or endorsed by Disney or the original developers.
 INTERNET = """
 Internet games: the game list and internet games contact the project's relay, {relay}. What it keeps and for how long:
 {repo}/blob/main/docs/relay-data.md
-To stay on the local network, empty the Relay box in Options; the game then contacts no relay.
+To stay on the local network, empty Relay in Options > Display Options; the game then contacts no relay.
 """
 # Where the game reads the default relay, beside its program (`commands::net::RELEASE_FILE`).
 RELEASE_FILE = "release.json"

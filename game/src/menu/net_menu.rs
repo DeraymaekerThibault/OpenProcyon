@@ -34,7 +34,7 @@ pub enum Field {
     GameName,
     /// A game's code to join through the relay (game list, #833 phase B).
     Code,
-    /// The Relay option (Options, #833 phase D): saved in the user settings as it is typed.
+    /// The Relay option (Display Options, #833 phase D): saved in the user settings as it is typed.
     Relay,
 }
 
@@ -44,7 +44,7 @@ impl Field {
         match self {
             Field::Name | Field::Address | Field::Code => Screen::GameList,
             Field::GameName => Screen::CreateNetwork,
-            Field::Relay => Screen::Options,
+            Field::Relay => Screen::Display,
         }
     }
 }
@@ -444,7 +444,7 @@ pub(super) fn run_actions(world: &mut World) {
             NetAction::JoinCode(_) if world.contains_resource::<crate::commands::net::Joining>() => {}
             NetAction::JoinCode(code) => {
                 let Some(relay) = world.resource::<Games>().internet.as_ref().map(|(_, r)| r.clone()) else {
-                    world.resource_mut::<crate::commands::net::Notice>().0 = Some("Joining by code needs a relay: set one in Options.".into());
+                    world.resource_mut::<crate::commands::net::Notice>().0 = Some("Joining by code needs a relay: set one in Options > Display Options.".into());
                     continue;
                 };
                 world.resource_mut::<crate::commands::net::Notice>().0 = None;

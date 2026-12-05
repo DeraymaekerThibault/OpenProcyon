@@ -581,7 +581,7 @@ fn report_offer(
     }
 }
 
-/// `--script relay-option --menu options` (#833 phase D): clicks the Options screen's Relay box, types `127.0.0.1:9` into it as
+/// `--script relay-option --menu display` (#833 phase D): clicks the Display Options page's Relay row, types `127.0.0.1:9` into it as
 /// key presses, checks the option is saved and is the relay the game uses, then empties the box and checks the game uses no relay.
 /// The run ends with code 0 when each step held, 1 at the first that did not or after 20 s. Run it with a scratch user folder
 /// (`tools/shot.sh` makes one): it saves `settings.json`. `--shot-frame` pictures: e.g. 70 (the address typed).
@@ -612,7 +612,7 @@ fn relay_option(
                 *step = 1;
                 None
             }
-            None => Some("no Relay box on the Options screen".into()),
+            None => Some("no Relay row on the Display Options page".into()),
         },
         1 if cfg.frame >= 40 => {
             // Clear what the box shows (a release's default), then type the address.

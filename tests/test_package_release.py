@@ -37,7 +37,7 @@ class DefaultRelay(unittest.TestCase):
         )
         self.assertIn("relay.example.org:47625", text)
         self.assertIn("docs/relay-data.md", text)
-        self.assertIn("Options", text)
+        self.assertIn("Display Options", text)
 
     def test_the_release_workflow_gives_the_projects_relay(self):
         workflow = (REPO / ".github/workflows/release.yml").read_text(encoding="utf-8")
