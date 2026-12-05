@@ -150,13 +150,22 @@ struct MenuUi;
 pub struct HoverCursor(pub Option<(&'static str, Vec2)>);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<OptionsMenu>().init_resource::<BarMenuRequest>().init_resource::<HoverCursor>().init_resource::<crate::combat::LobAim>().add_systems(
-        Update,
-        ((dev_click, menu, context_cursor, dev_menu).chain().before(crate::input).in_set(crate::battle::BattleActive), restore_pointer.run_if(crate::menu::menu_active)),
-    );
+    app.init_resource::<OptionsMenu>()
+        .init_resource::<BarMenuRequest>()
+        .init_resource::<HoverCursor>()
+        .init_resource::<crate::combat::LobAim>()
+        .add_systems(Update, (dev_click, menu, context_cursor.run_if(crate::menu::battle_pointer), dev_menu).chain().before(crate::input).in_set(crate::battle::BattleActive));
+    pointer_plugin(app);
 }
 
-/// `context_cursor` hides the system pointer over ships; it stops running once a menu opens, so show the pointer again here.
+/// The system pointer comes back whenever the battle's pointer is not in charge (`menu::battle_pointer`): a menu, or a network
+/// dialog over the battle.
+pub fn pointer_plugin(app: &mut App) {
+    app.init_resource::<HoverCursor>().add_systems(Update, restore_pointer.run_if(not(crate::menu::battle_pointer)));
+}
+
+/// `context_cursor` hides the system pointer over ships; it stops running once a menu or a network dialog opens, so show the
+/// pointer again here.
 fn restore_pointer(mut pointer: Single<&mut CursorOptions, With<PrimaryWindow>>, mut hover: ResMut<HoverCursor>) {
     if !pointer.visible {
         pointer.visible = true;

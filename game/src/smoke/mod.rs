@@ -387,8 +387,10 @@ fn waiting_screen(cfg: Res<Config>, mut commands: Commands, shown: Option<Res<cr
 
 /// `--script net-dialogs`: shows each network dialog in turn, 60 frames each (Different Versions from frame 0, then Game Started, Game
 /// Full, Bad Game Data, Kicked, Connection Lost, No LAN Connection), with example reasons, for screenshots of the view.
-/// `--script net-dialog-battle`: in a battle, Connection Lost at frame 40; its OK is pressed at frame 80; at frame 130 the run ends,
-/// with code 1 unless the game list is then open and the battle's ships are gone (take pictures before then, e.g. 60,120).
+/// `--script net-dialog-battle`: in a battle, Connection Lost at frame 40 with a match's report offer above it; its OK is pressed at
+/// frame 80; at frame 130 the run ends, with code 1 unless the game list is then open and the battle's ships are gone, or unless the
+/// system pointer showed over the dialog at frame 70 (#849: the battle's drawn pointer is under it). The mouse is put on the
+/// window's centre at frames 30 and 70 (take pictures before then, e.g. 60,120).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn net_dialogs(
     cfg: Res<Config>,
@@ -397,6 +399,12 @@ fn net_dialogs(
     state: Res<State<crate::menu::Screen>>,
     ships: Query<(), With<crate::Ship>>,
     mut exit: MessageWriter<AppExit>,
+    (mut commands, mut window, pointer, mut shown): (
+        Commands,
+        Single<&mut Window, With<bevy::window::PrimaryWindow>>,
+        Single<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+        Local<Option<bool>>,
+    ),
 ) {
     use crate::commands::net::DialogKind as K;
     match cfg.script {
@@ -421,7 +429,32 @@ table crew differs"
             }
         }
         Some(Script::NetDialogBattle) => match cfg.frame {
-            40 if dialog.0.is_none() => dialog.show(K::ConnectionLost, "player 1 left (it closed the connection)"),
+            30 => {
+                let centre = window.size() / 2.0;
+                window.set_cursor_position(Some(centre));
+            }
+            36 => info!("net-dialog-battle: before the dialog the system pointer is {}", if pointer.visible { "shown" } else { "hidden (the battle draws its own)" }),
+            40 if dialog.0.is_none() => {
+                dialog.show(K::ConnectionLost, "player 1 left (it closed the connection)");
+                let report = crate::report::build(
+                    Some("SMOKE"),
+                    Some(1),
+                    "openprocyon.log",
+                    "INFO smoke
+",
+                    &[],
+                    &crate::report::Hide::default(),
+                );
+                commands.insert_resource(crate::report::Offer::new(crate::report::Why::Match, report));
+            }
+            70 => {
+                let centre = window.size() / 2.0;
+                window.set_cursor_position(Some(centre));
+            }
+            72 => {
+                *shown = Some(pointer.visible);
+                info!("net-dialog-battle: over the dialog the system pointer is {}", if pointer.visible { "shown" } else { "hidden" });
+            }
             80 => {
                 for (mut i, a) in &mut buttons {
                     if matches!(a, crate::menu::Action::NetDialogOk) {
@@ -430,7 +463,10 @@ table crew differs"
                 }
             }
             130 => {
-                let ok = *state.get() == crate::menu::Screen::GameList && dialog.0.is_none() && ships.is_empty();
+                if *shown != Some(true) {
+                    error!("net-dialog-battle: no pointer over the Connection Lost dialog (#849)");
+                }
+                let ok = *state.get() == crate::menu::Screen::GameList && dialog.0.is_none() && ships.is_empty() && *shown == Some(true);
                 info!("net-dialog-battle: {}", if ok { "OK left the battle for the game list" } else { "OK did not leave the battle for the game list" });
                 exit.write(if ok { AppExit::Success } else { crate::exit::app_exit(1) });
             }
