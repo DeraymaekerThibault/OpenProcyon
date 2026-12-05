@@ -1,8 +1,12 @@
 //! The game list and Create Network Game (#750 phase 4 I, `docs/re/multiplayer-lobby.md`): the state and input the classic view
-//! draws from. Main menu > Multiplayer opens the game list (LAN only, #750 decision 1: there is no LAN / Internet choice). The list
-//! asks the local network (`commands::net::discovery`) and shows each game with whether this machine can join it; Join enters the
-//! selected game's lobby (`commands::net::start_join`), Create opens Create Network Game, whose Next hosts the game
-//! (`commands::net::host_lobby`) and opens the host's lobby.
+//! draws from. Main menu > Multiplayer opens the game list. The list asks the local network (`commands::net::discovery`) and, when a
+//! relay is set (#833 phase B), the relay's list (`commands::net::relay::Finder`), and shows each game with whether this machine can
+//! join it; Join enters the selected game's lobby (`commands::net::start_join`), Create opens Create Network Game, whose Next hosts
+//! the game (`commands::net::host_lobby`) and opens the host's lobby.
+//!
+//! Not retail: with a relay set (#833 phase B), Create Network Game chooses where the game is found (`HostMode`: on the internet,
+//! privately, or on the local network), the list's internet games are marked as such, and a code box joins a game by its code
+//! (it fills itself from the clipboard when that holds a code).
 //!
 //! Not retail: in the places the original gives its online chat and friends list, the player's name (stored in the user settings,
 //! #750 decision 6), an address box for virtual LANs where the list's broadcast does not reach, and why the last game ended or
@@ -10,6 +14,7 @@
 //! (#750 decision 2; the original hides it).
 use super::{Screen, Skirmish};
 use crate::commands::net::discovery::{GameInfo, GameList, Local, MAX_GAME_NAME, Status, status};
+use crate::commands::net::relay::Finder;
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -27,6 +32,40 @@ pub enum Field {
     Address,
     /// The game's name (Create Network Game).
     GameName,
+    /// A game's code to join through the relay (game list, #833 phase B).
+    Code,
+}
+
+/// Not retail: where Create Network Game's game is found (#833 phase B; the original's Friends Only toggle's place). Without a
+/// relay every game is on the local network.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostMode {
+    /// On the relay and in its list.
+    #[default]
+    Internet,
+    /// On the relay, joined by its code only.
+    Private,
+    /// On the local network (broadcast, or its address), as before relays.
+    Local,
+}
+
+impl HostMode {
+    /// The toggle's next choice.
+    pub fn next(self) -> Self {
+        match self {
+            HostMode::Internet => HostMode::Private,
+            HostMode::Private => HostMode::Local,
+            HostMode::Local => HostMode::Internet,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HostMode::Internet => "Internet game",
+            HostMode::Private => "Private internet game",
+            HostMode::Local => "Local network game",
+        }
+    }
 }
 
 /// One row of the game list as the screen shows it.
@@ -42,6 +81,8 @@ pub struct GameRow {
     pub max: usize,
     pub status: Status,
     pub selected: bool,
+    /// An internet game (#833 phase B): its code on the relay. None: a game of the local network.
+    pub code: Option<String>,
 }
 
 impl GameRow {
@@ -61,14 +102,32 @@ pub struct NetMenu {
     pub game_name: String,
     /// The game list could not open its socket (the original's No LAN Connection).
     pub no_network: Option<String>,
-    /// A join on its way (`commands::net::Joining`): the address.
+    /// A join on its way (`commands::net::Joining`): what is joined ("the game at <address>", "game <code>").
     pub joining: Option<String>,
+    /// A relay is set (`commands::net::relay_address`): internet games are listed, hosted and joined by code.
+    pub relay: bool,
+    /// Why the relay's list could not be had (shown as "internet games unavailable"; the LAN games still show).
+    pub internet_down: Option<String>,
+    /// Create Network Game's choice of where the game is found (`mode` reads it with the relay).
+    pub host_mode: HostMode,
+    /// The game list's code box.
+    pub code: String,
 }
 
 impl NetMenu {
     /// The selected game's id, if it can be joined.
     pub fn joinable(&self) -> Option<u64> {
         self.rows.iter().find(|r| r.selected && !r.greyed()).filter(|_| self.joining.is_none()).map(|r| r.id)
+    }
+
+    /// Where Create Network Game's game will be found: its choice, or the local network when no relay is set.
+    pub fn mode(&self) -> HostMode {
+        if self.relay { self.host_mode } else { HostMode::Local }
+    }
+
+    /// The code box holds a game code.
+    pub fn code_to_join(&self) -> Option<String> {
+        crate::commands::net::relay::clean_code(&self.code).filter(|_| self.relay && self.joining.is_none())
     }
 
     /// Create Network Game's Next: a map is chosen and the game has a name.
@@ -81,6 +140,9 @@ impl NetMenu {
 #[derive(Resource, Default)]
 pub struct Games {
     list: Option<GameList>,
+    /// The relay's list (none: no relay set) and the relay's address, read when the list opens.
+    internet: Option<(Finder, String)>,
+    opened: bool,
     /// The selected game's id and its answer when picked: a changed answer drops the selection (the original keeps it only while
     /// the answer is the same).
     selected: Option<(u64, GameInfo)>,
@@ -88,19 +150,38 @@ pub struct Games {
 }
 
 impl Games {
-    /// Picks the game `id`.
-    pub fn pick(&mut self, id: u64) {
-        self.selected = self.list.as_ref().and_then(|l| l.rows().iter().find(|r| r.info.id == id)).map(|r| (id, r.info.clone()));
+    /// The games of both lists, merged: the local network's, then the relay's with their codes (a relay row whose id a LAN row
+    /// already has is left out: the same game, or a relay that lies, #833 Security).
+    fn found(&self) -> Vec<(GameInfo, Where)> {
+        let mut found: Vec<(GameInfo, Where)> = self.list.iter().flat_map(|l| l.rows()).map(|r| (r.info.clone(), Where::Lan(r.addr))).collect();
+        for (code, info) in self.internet.iter().flat_map(|(f, _)| f.games()) {
+            if found.len() < crate::commands::net::discovery::MAX_ROWS && !found.iter().any(|(i, _)| i.id == info.id) {
+                found.push((info.clone(), Where::Relay(code.clone())));
+            }
+        }
+        found
     }
 
-    /// The address to join the game `id` on.
-    pub fn address(&self, id: u64) -> Option<SocketAddr> {
-        self.list.as_ref().and_then(|l| l.rows().iter().find(|r| r.info.id == id)).map(|r| r.addr)
+    /// Picks the game `id`.
+    pub fn pick(&mut self, id: u64) {
+        self.selected = self.found().into_iter().find(|(i, _)| i.id == id).map(|(i, _)| (id, i));
+    }
+
+    /// How to join the game `id`: at its address, or through the relay by its code.
+    pub fn route(&self, id: u64) -> Option<crate::commands::net::Route> {
+        use crate::commands::net::Route;
+        match self.found().into_iter().find(|(i, _)| i.id == id)?.1 {
+            Where::Lan(addr) => Some(Route::Direct(addr.to_string())),
+            Where::Relay(code) => self.internet.as_ref().map(|(_, relay)| Route::Relay { relay: relay.clone(), code }),
+        }
     }
 
     pub fn refresh(&mut self) {
         if let Some(l) = self.list.as_mut() {
             l.refresh();
+        }
+        if let Some((f, _)) = self.internet.as_mut() {
+            f.refresh();
         }
     }
 
@@ -110,12 +191,21 @@ impl Games {
     }
 }
 
-/// The rows of `games` for the screen: each game's map by its display name in `maps` (id, name, ...), its status for this machine
-/// (`local`: this machine's data for each map, none when the map is not installed), the picked one marked.
-pub fn rows(games: &[(GameInfo, SocketAddr)], selected: Option<u64>, maps: &[(String, String, bool, usize)], local: &HashMap<String, Option<Local>>) -> Vec<GameRow> {
+/// Where a listed game is joined.
+#[derive(Clone, Debug, PartialEq)]
+enum Where {
+    Lan(SocketAddr),
+    /// Through the relay, by this code.
+    Relay(String),
+}
+
+/// The rows of `games` (each with its code when it is an internet game) for the screen: each game's map by its display name in
+/// `maps` (id, name, ...), its status for this machine (`local`: this machine's data for each map, none when the map is not
+/// installed), the picked one marked.
+pub fn rows(games: &[(GameInfo, Option<String>)], selected: Option<u64>, maps: &[(String, String, bool, usize)], local: &HashMap<String, Option<Local>>) -> Vec<GameRow> {
     games
         .iter()
-        .map(|(info, _)| GameRow {
+        .map(|(info, code)| GameRow {
             id: info.id,
             name: info.name.chars().take(MAX_GAME_NAME).collect(),
             map: maps.iter().find(|m| m.0 == info.map).map_or_else(|| info.map.clone(), |m| m.1.clone()),
@@ -124,8 +214,22 @@ pub fn rows(games: &[(GameInfo, SocketAddr)], selected: Option<u64>, maps: &[(St
             max: info.max,
             status: status(info, local.get(&info.map).and_then(Option::as_ref)),
             selected: selected == Some(info.id),
+            code: code.clone(),
         })
         .collect()
+}
+
+/// The game code in `text` (the clipboard's): a code alone, or an invite link `openprocyon://join/<code>`, its letters from the
+/// relay's alphabet (no 0/O, 1/I, so most words are not taken for one). None for anything else.
+pub fn code_in(text: &str) -> Option<String> {
+    let text = text.trim();
+    let scheme = "openprocyon://join/";
+    let code = match text.get(..scheme.len()) {
+        Some(head) if head.eq_ignore_ascii_case(scheme) => text[scheme.len()..].trim_end_matches('/'),
+        _ => text,
+    };
+    let code = crate::commands::net::relay::clean_code(code)?;
+    code.bytes().all(|b| !b"01OI".contains(&b)).then_some(code)
 }
 
 /// A typed name as the lobby takes it: no leading spaces, at most `max` characters.
@@ -145,6 +249,10 @@ pub(super) fn update_games(world: &mut World) {
     }
     let mut games = std::mem::take(&mut *world.resource_mut::<Games>());
     let mut no_network = None;
+    if !games.opened {
+        games.opened = true;
+        games.internet = crate::commands::net::relay_address().map(|relay| (Finder::new(relay.clone()), relay));
+    }
     // ponytail: retried every frame while there is no network (one failed bind); throttle it if that ever shows in a profile.
     if games.list.is_none() {
         match GameList::new() {
@@ -152,11 +260,16 @@ pub(super) fn update_games(world: &mut World) {
             Err(e) => no_network = Some(format!("No LAN connection: {e}")),
         }
     }
-    let mut found = vec![];
+    let now = Instant::now();
     if let Some(list) = games.list.as_mut() {
-        list.update(Instant::now());
-        found = list.rows().iter().map(|r| (r.info.clone(), r.addr)).collect::<Vec<_>>();
+        list.update(now);
     }
+    if let Some((finder, _)) = games.internet.as_mut() {
+        finder.update(now);
+    }
+    let found: Vec<(GameInfo, Option<String>)> = games.found().into_iter().map(|(i, w)| (i, if let Where::Relay(code) = w { Some(code) } else { None })).collect();
+    let internet_down = games.internet.as_ref().and_then(|(f, _)| f.down()).map(str::to_string);
+    let relay = games.internet.is_some();
     // One entry per map a listed game plays (a full list's worth at most: #750 O), each digested once.
     if games.local.len() > 2 * crate::commands::net::discovery::MAX_ROWS {
         games.local.clear();
@@ -179,6 +292,12 @@ pub(super) fn update_games(world: &mut World) {
     if menu.rows != shown {
         menu.rows = shown;
     }
+    if menu.internet_down != internet_down {
+        menu.internet_down = internet_down;
+    }
+    if menu.relay != relay {
+        menu.relay = relay;
+    }
     // Some exactly while the socket cannot open: cleared once the network comes up. The dialog shows when it is lost.
     let lost = (menu.no_network != no_network).then(|| no_network.clone()).flatten();
     if menu.no_network != no_network {
@@ -193,10 +312,12 @@ pub(super) fn update_games(world: &mut World) {
 }
 
 /// Typing into the text box in focus: characters, Backspace, Enter (the address box asks that address; the game name box acts as
-/// Next, as in the original). The name is saved in the user settings as it is typed.
+/// Next, as in the original; the code box joins that game). The name is saved in the user settings as it is typed. Ctrl+V pastes
+/// the clipboard into the code box (a code, or an invite link's code).
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub(super) fn type_text(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    (held, mut clipboard): (Res<ButtonInput<KeyCode>>, Option<ResMut<bevy::clipboard::Clipboard>>),
     state: Res<State<Screen>>,
     mut menu: ResMut<NetMenu>,
     mut settings: ResMut<super::Settings>,
@@ -219,8 +340,17 @@ pub(super) fn type_text(
             Field::Name => settings.player_name.clone(),
             Field::Address => menu.address.clone(),
             Field::GameName => menu.game_name.clone(),
+            Field::Code => menu.code.clone(),
         };
+        let ctrl = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
         match &k.logical_key {
+            Key::Character(c) if field == Field::Code && ctrl && c.eq_ignore_ascii_case("v") => {
+                if let Some(code) = clipboard.as_mut().and_then(|c| c.fetch_text().poll_result()).and_then(Result::ok).and_then(|t| code_in(&t)) {
+                    menu.code = code;
+                }
+                continue;
+            }
+            Key::Character(_) if ctrl => continue,
             Key::Character(c) => text.extend(c.chars().filter(|c| !c.is_control())),
             Key::Space => text.push(' '),
             Key::Backspace => {
@@ -236,6 +366,12 @@ pub(super) fn type_text(
             }
             Key::Enter if field == Field::GameName && menu.may_host(&sk) => {
                 actions.write(NetAction::Host);
+                continue;
+            }
+            Key::Enter if field == Field::Code => {
+                if let Some(code) = menu.code_to_join() {
+                    actions.write(NetAction::JoinCode(code));
+                }
                 continue;
             }
             Key::Escape => {
@@ -254,6 +390,7 @@ pub(super) fn type_text(
             }
             Field::Address => menu.address = text.chars().filter(|c| !c.is_whitespace()).take(MAX_ADDRESS).collect(),
             Field::GameName => menu.game_name = clean_name(&text, MAX_GAME_NAME),
+            Field::Code => menu.code = text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).take(6).collect(),
         }
     }
 }
@@ -263,6 +400,10 @@ pub(super) fn type_text(
 pub enum NetAction {
     /// Join the game whose id is `.0`.
     Join(u64),
+    /// Join the internet game whose code is `.0` (the code box).
+    JoinCode(String),
+    /// The lobby's Copy button: its game code onto the clipboard.
+    CopyCode,
     /// Create Network Game's Next.
     Host,
     /// The lobby's Abort / Quit.
@@ -283,16 +424,34 @@ pub(super) fn run_actions(world: &mut World) {
         let name = crate::cli::value("--name").unwrap_or(name);
         match action {
             NetAction::Join(id) => {
-                let Some(addr) = world.resource::<Games>().address(id).filter(|_| !world.contains_resource::<crate::commands::net::Joining>()) else { continue };
+                let Some(route) = world.resource::<Games>().route(id).filter(|_| !world.contains_resource::<crate::commands::net::Joining>()) else { continue };
                 world.resource_mut::<crate::commands::net::Notice>().0 = None;
-                world.insert_resource(crate::commands::net::start_join(crate::commands::net::Route::Direct(addr.to_string()), name, false));
+                world.insert_resource(crate::commands::net::start_join(route, name, false));
             }
+            NetAction::JoinCode(_) if world.contains_resource::<crate::commands::net::Joining>() => {}
+            NetAction::JoinCode(code) => {
+                let Some(relay) = world.resource::<Games>().internet.as_ref().map(|(_, r)| r.clone()) else {
+                    world.resource_mut::<crate::commands::net::Notice>().0 = Some("Joining by code needs a relay: set `relay` in settings.json.".into());
+                    continue;
+                };
+                world.resource_mut::<crate::commands::net::Notice>().0 = None;
+                world.resource_mut::<NetMenu>().field = None;
+                world.insert_resource(crate::commands::net::start_join(crate::commands::net::Route::Relay { relay, code }, name, false));
+            }
+            NetAction::CopyCode => crate::commands::net::lobby::copy_code(world),
             // A second Next of the same frame (key repeat, Enter and a click): the game is already hosted.
             NetAction::Host if world.contains_resource::<crate::commands::net::lobby::NetLobby>() => {}
             NetAction::Host => {
                 let port = crate::cli::value("--host").and_then(|p| p.trim().parse().ok()).unwrap_or(crate::commands::net::DEFAULT_PORT);
                 let game = world.resource::<NetMenu>().game_name.trim().to_string();
-                match crate::commands::net::host_lobby(port, name, Some(game), crate::commands::net::relay_address()) {
+                use crate::commands::net::Listing;
+                let relay = world.resource::<Games>().internet.as_ref().map(|(_, r)| r.clone()).or_else(crate::commands::net::relay_address);
+                let listing = match (world.resource::<NetMenu>().mode(), relay) {
+                    (HostMode::Internet, Some(relay)) => Listing::Relay { relay, private: false },
+                    (HostMode::Private, Some(relay)) => Listing::Relay { relay, private: true },
+                    _ => Listing::Local,
+                };
+                match crate::commands::net::host_lobby(port, name, Some(game), listing) {
                     Ok(lobby) => {
                         world.resource_mut::<crate::commands::net::Notice>().0 = None;
                         world.insert_resource(lobby);
@@ -318,6 +477,27 @@ pub(super) fn open_list(mut menu: ResMut<NetMenu>) {
     menu.field = None;
 }
 
+/// The code box fills itself from the clipboard when the clipboard holds a game code (`code_in`) and the box is empty: when the game
+/// list opens, and when the window comes back to the front on it (the player copied a code from a chat).
+pub(super) fn code_from_clipboard(
+    state: Res<State<Screen>>,
+    mut focus: MessageReader<bevy::window::WindowFocused>,
+    mut menu: ResMut<NetMenu>,
+    mut clipboard: Option<ResMut<bevy::clipboard::Clipboard>>,
+    mut was: bevy::prelude::Local<bool>,
+) {
+    let on = *state.get() == Screen::GameList;
+    let refocused = focus.read().any(|f| f.focused);
+    let opened = on && !*was;
+    *was = on;
+    if !on || !(opened || refocused) || !menu.relay || !menu.code.is_empty() || menu.field == Some(Field::Code) {
+        return;
+    }
+    if let Some(code) = clipboard.as_mut().and_then(|c| c.fetch_text().poll_result()).and_then(Result::ok).and_then(|t| code_in(&t)) {
+        menu.code = code;
+    }
+}
+
 /// Create Network Game opens with the game's name as the player's name's game, until the player types one.
 pub(super) fn open_create(mut menu: ResMut<NetMenu>, settings: Res<super::Settings>) {
     if menu.game_name.is_empty() {
@@ -333,7 +513,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<NetAction>()
         .add_systems(OnEnter(Screen::CreateNetwork), open_create)
         .add_systems(OnEnter(Screen::GameList), open_list)
-        .add_systems(Update, (update_games, type_text, run_actions).chain());
+        .add_systems(Update, (update_games, code_from_clipboard, type_text, run_actions).chain());
 }
 
 #[cfg(test)]

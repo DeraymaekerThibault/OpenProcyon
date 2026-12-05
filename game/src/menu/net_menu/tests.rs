@@ -19,10 +19,6 @@ fn info(id: u64, map: &str, data: &str) -> GameInfo {
     }
 }
 
-fn at(port: u16) -> SocketAddr {
-    SocketAddr::from(([10, 0, 0, 5], port))
-}
-
 fn maps() -> Vec<(String, String, bool, usize)> {
     vec![("red_rover".into(), "Red Rover".into(), true, 4)]
 }
@@ -30,19 +26,20 @@ fn maps() -> Vec<(String, String, bool, usize)> {
 #[test]
 fn each_row_shows_the_maps_name_its_status_and_the_pick() {
     let local = HashMap::from([("red_rover".to_string(), Some(Local { data: "aa".into(), mods: vec![] })), ("elsewhere".to_string(), None)]);
-    let games = [(info(1, "red_rover", "aa"), at(7777)), (info(2, "red_rover", "bb"), at(7778)), (info(3, "elsewhere", "aa"), at(7779))];
+    let games = [(info(1, "red_rover", "aa"), None), (info(2, "red_rover", "bb"), Some("K7QXM".to_string())), (info(3, "elsewhere", "aa"), None)];
     let shown = rows(&games, Some(2), &maps(), &local);
     assert_eq!(shown.iter().map(|r| r.map.as_str()).collect::<Vec<_>>(), ["Red Rover", "Red Rover", "elsewhere"], "a map not installed here shows its id");
     assert_eq!(shown.iter().map(|r| r.status.clone()).collect::<Vec<_>>(), [Status::Ready, Status::DataDiffers, Status::MapMissing]);
     assert_eq!(shown.iter().map(|r| r.selected).collect::<Vec<_>>(), [false, true, false]);
     assert_eq!(shown.iter().map(GameRow::greyed).collect::<Vec<_>>(), [false, false, true], "a missing map is greyed, other data is not");
-    let full = rows(&[(GameInfo { players: 4, ..info(4, "red_rover", "aa") }, at(7780))], None, &maps(), &local);
+    assert_eq!(shown.iter().map(|r| r.code.as_deref()).collect::<Vec<_>>(), [None, Some("K7QXM"), None], "an internet game is marked by its code");
+    let full = rows(&[(GameInfo { players: 4, ..info(4, "red_rover", "aa") }, None)], None, &maps(), &local);
     assert!(full[0].greyed(), "a full game is greyed");
 }
 
 #[test]
 fn join_needs_a_picked_game_whose_map_is_here_and_no_join_on_its_way() {
-    let row = |selected, status| GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status, selected };
+    let row = |selected, status| GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status, selected, code: None };
     let mut menu = NetMenu { rows: vec![row(false, Status::Ready), row(false, Status::MapMissing)], ..NetMenu::default() };
     assert_eq!(menu.joinable(), None, "nothing picked");
     menu.rows[1].selected = true;
@@ -70,7 +67,7 @@ fn the_network_screens_buttons() {
     assert!(matches!(press(Screen::GameList, "Refresh List Of Available Games", &menu, &sk, false), Some(RetailButton::Run(Action::RefreshGames))));
     assert!(matches!(press(Screen::GameList, "Open Prev Arrow Button", &menu, &sk, false), Some(RetailButton::Run(Action::Goto(Screen::Main)))));
     assert!(matches!(press(Screen::GameList, "Open Next Screen Button", &menu, &sk, false), Some(RetailButton::Disabled)), "Join without a pick");
-    menu.rows = vec![GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status: Status::Ready, selected: true }];
+    menu.rows = vec![GameRow { id: 7, name: "g".into(), map: "m".into(), historical: false, players: 1, max: 2, status: Status::Ready, selected: true, code: None }];
     assert!(matches!(press(Screen::GameList, "Open Next Screen Button", &menu, &sk, false), Some(RetailButton::Run(Action::JoinGame))));
     // Create Network Game: Next once the game has a name (and a map is chosen).
     assert!(press(Screen::CreateNetwork, "Open Next Arrow Button", &menu, &sk, false).is_none());
@@ -89,4 +86,40 @@ fn typed_names_lose_leading_spaces_and_are_cut() {
     assert_eq!(clean_name("  Bartholomew", 10), "Bartholome");
     assert_eq!(clean_name("Ann ", 10), "Ann ");
     assert_eq!(clean_name("   ", 10), "");
+}
+
+#[test]
+fn a_code_is_taken_from_the_clipboard_only_when_it_looks_like_one() {
+    assert_eq!(
+        code_in(
+            " k7qxm
+"
+        ),
+        Some("K7QXM".into())
+    );
+    assert_eq!(code_in("openprocyon://join/K7QXM/"), Some("K7QXM".into()));
+    assert_eq!(code_in("OpenProcyon://JOIN/k7qxm"), Some("K7QXM".into()));
+    // Not a code: sentences, a word with an O or an I (outside the relay's alphabet), paths, other links.
+    for text in ["", "hello there", "HELLO", "MISSION", "ABC", "ABCDEFG", "../x", "https://join/K7QXM", "openprocyon://join/../K7QX"] {
+        assert_eq!(code_in(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn create_network_game_hosts_on_the_internet_by_default_only_with_a_relay() {
+    let mut menu = NetMenu::default();
+    assert_eq!(menu.mode(), HostMode::Local, "no relay: the local network, as before relays");
+    menu.relay = true;
+    assert_eq!(menu.mode(), HostMode::Internet, "a relay: the internet is the default");
+    menu.host_mode = menu.host_mode.next();
+    assert_eq!(menu.mode(), HostMode::Private);
+    menu.host_mode = menu.host_mode.next();
+    assert_eq!(menu.mode(), HostMode::Local, "a relay set does not force the relay");
+    assert_eq!(menu.host_mode.next(), HostMode::Internet);
+    // The code box joins once it holds a code, and not while a join is on its way.
+    assert_eq!(menu.code_to_join(), None);
+    menu.code = "K7QXM".into();
+    assert_eq!(menu.code_to_join(), Some("K7QXM".into()));
+    menu.joining = Some("game K7QXM".into());
+    assert_eq!(menu.code_to_join(), None);
 }

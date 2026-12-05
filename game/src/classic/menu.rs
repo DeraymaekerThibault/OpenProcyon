@@ -126,6 +126,11 @@ fn build(
                     // Not retail: a small corner button, like Mods on the main menu; the retail Single Player menu has no Custom Missions entry.
                     ctx.text_button(c, [620.0, 553.0, 780.0, 581.0], "Custom Missions", "BlackChancery16", Action::Goto(Screen::Missions));
                 }
+                if *state.get() == Screen::Lobby
+                    && let Some(code) = model.lobby.as_deref().and_then(|v| v.code.as_deref())
+                {
+                    game_code(&ctx, c, code);
+                }
                 if *state.get() == Screen::Lobby && sk.map_info {
                     map_info_dialog(&ctx, c, sk, strings);
                 }
@@ -227,10 +232,17 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 // Why the last game ended, else the picked game's status in full, else how the list works.
                 let picked = m.net.rows.iter().find(|r| r.selected);
                 let lines: Vec<String> = match (&m.net.joining, &m.notice.0, &m.net.no_network, picked) {
-                    (Some(addr), ..) => vec![format!("Joining the game at {addr} ...")],
+                    (Some(what), ..) => vec![format!("Joining {what} ...")],
                     (None, Some(why), ..) => why.lines().map(|l| l.trim().to_string()).collect(),
                     (None, None, Some(why), _) => vec![why.clone()],
-                    (None, None, None, Some(row)) => std::iter::once(format!("{}: {}", row.name, row.status.short())).chain(row.status.details()).collect(),
+                    (None, None, None, Some(row)) => std::iter::once(format!("{}: {}", row.name, row.status.short()))
+                        .chain(row.code.as_ref().map(|code| format!("An internet game, code {code}.")))
+                        .chain(row.status.details())
+                        .collect(),
+                    (None, None, None, None) if m.net.relay => vec![
+                        "Games on your local network and on the internet are listed above. A private game is joined by its code (left).".into(),
+                        "On a virtual LAN, type the host's address below.".into(),
+                    ],
                     (None, None, None, None) => vec!["Games on your local network are listed above. On a virtual LAN, type the host's address below.".into()],
                 };
                 // Each line wrapped to the area (#750 M), five in all; the first line of the text in white.
@@ -250,6 +262,17 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 let field = [r[0], r[1] + 26.0, r[2], r[1] + 56.0];
                 ctx.text(c, BODY_FONT, &text_of(strings, "IDGS_TPFRONTENDTEXT_SCREENS_TYPE_IN_YOUR_NAME"), r[0], r[2] - r[0], r[1] + 12.0, false, GOLD);
                 text_box(ctx, c, field, "", &settings.player_name, m.net.field == Some(crate::menu::Field::Name), crate::menu::Field::Name);
+                // Not retail: join an internet game by its code, under the name (#833 phase B).
+                if m.net.relay {
+                    let typing = m.net.field == Some(crate::menu::Field::Code);
+                    text_box(ctx, c, [r[0], r[1] + 66.0, r[2] - 62.0, r[1] + 96.0], "Code:", &m.net.code, typing, crate::menu::Field::Code);
+                    let join = [r[2] - 58.0, r[1] + 70.0, r[2], r[1] + 92.0];
+                    if m.net.code_to_join().is_some() {
+                        ctx.text_button(c, join, "Join", "Univers12", Action::JoinCode);
+                    } else {
+                        ctx.text(c, "Univers12", "Join", join[0], join[2] - join[0], (join[1] + join[3]) / 2.0, true, Color::srgb(0.5, 0.5, 0.5));
+                    }
+                }
                 None
             }
             (Screen::CreateNetwork, "Multiplayer Game Name Text Entry") => {
@@ -262,8 +285,17 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 }
                 None
             }
-            // The original's Friends Only toggle belongs to its online service (left out).
-            (Screen::CreateNetwork, "Toggle Friends Only Button") => None,
+            // The original's Friends Only toggle belongs to its online service. Not retail: in its place, where the game is found, a toggle
+            // through Internet / Private internet / Local network when a relay is set (#833 phase B).
+            (Screen::CreateNetwork, "Toggle Friends Only Button") => {
+                let mode = m.net.mode();
+                if m.net.relay {
+                    ctx.text_button(c, [r[0] - 30.0, r[1], r[2] + 30.0, r[3]], mode.label(), "Univers12", Action::HostMode);
+                } else {
+                    ctx.text(c, "Univers12", mode.label(), r[0] - 30.0, r[2] - r[0] + 60.0, (r[1] + r[3]) / 2.0, true, Color::srgb(0.75, 0.75, 0.75));
+                }
+                None
+            }
             (Screen::SinglePlayer, "Toggle Difficulty Button") => {
                 let level = ["IDGS_TPFRONTENDTEXT03_EASY", "IDGS_TPFRONTENDTEXT03_NORMAL", "IDGS_TPFRONTENDTEXT03_HARD"][settings.difficulty.min(2) as usize];
                 ctx.text_button(c, rect, &text_of(strings, level), font, Action::Setting(crate::menu::Setting::Difficulty));
@@ -770,16 +802,17 @@ const GAME_ROWS: usize = 7;
 fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], net: &crate::menu::NetMenu, strings: &Value) {
     stretched_window(ctx, c, [l, t, r, b]);
     c.spawn((ctx.node(l + 4.0, t + 2.0, r - l - 8.0, 26.0), BackgroundColor(heading())));
-    // Column left edges, from the list's left.
-    let cols = [10.0, 160.0, 300.0, 380.0, 450.0];
+    // Column left edges, from the list's left. Not retail: the Where column (local network or internet, #833 phase B) and Status.
+    let cols = [10.0, 140.0, 260.0, 330.0, 390.0, 455.0];
     let heads = [
         text_of(strings, "IDGS_TPFRONTENDTEXT02_GAME_NAME"),
         text_of(strings, "IDGS_TPFRONTENDTEXT01_SERVER_MAPNAME"),
         text_of(strings, "IDGS_TPFRONTENDTEXT01_SERVER_GAME_TYPE"),
         text_of(strings, "IDGS_TPFRONTENDTEXT01_PLAYERS"),
+        "Where".into(),
         "Status".into(),
     ];
-    let widths = [145.0, 135.0, 75.0, 65.0, r - l - 460.0];
+    let widths = [130.0, 120.0, 70.0, 60.0, 65.0, r - l - 465.0];
     for ((x, h), w) in cols.iter().zip(&heads).zip(widths) {
         ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", h, w - 4.0), l + x, w, t + 15.0, false, Color::WHITE);
     }
@@ -791,7 +824,8 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
             cell.insert((Interaction::None, Action::PickGame(row.id)));
         }
         let kind = text_of(strings, if row.historical { "IDGS_TPFRONTENDTEXT01_HISTORICAL" } else { "IDGS_TPFRONTENDTEXT01_OPEN" });
-        let texts = [row.name.clone(), row.map.clone(), kind, format!("{}/{}", row.players, row.max), row.status.short()];
+        let place = if row.code.is_some() { "Internet" } else { "LAN" };
+        let texts = [row.name.clone(), row.map.clone(), kind, format!("{}/{}", row.players, row.max), place.into(), row.status.short()];
         cell.with_children(|c| {
             // Cut to the column (#750 M): a game's name and status can be longer than its column; the status area below shows it whole.
             for ((x, w), t) in cols.iter().zip(widths).zip(&texts) {
@@ -802,6 +836,19 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
     if net.rows.is_empty() {
         ctx.text(c, BODY_FONT, "No games found yet.", l + 10.0, r - l - 20.0, t + 42.0, false, Color::srgb(0.75, 0.75, 0.75));
     }
+    // The relay cannot be asked: the local network's games still show (#833).
+    if let Some(why) = &net.internet_down {
+        let line = ctx.fit(BODY_FONT, &format!("Internet games unavailable: {why}"), r - l - 20.0);
+        ctx.text(c, BODY_FONT, &line, l + 10.0, r - l - 20.0, b - 14.0, false, Color::srgb(1.0, 0.6, 0.5));
+    }
+}
+
+/// Not retail: an internet lobby's game code with a Copy button (#833 phase B), in the left column, under the host's Launch and the
+/// joined machine's I'm Ready (both lobbies have room there above Abort / Quit).
+fn game_code(ctx: &Ctx, c: &mut ChildSpawnerCommands, code: &str) {
+    ctx.text(c, "Univers12", "Game code:", 20.0, 90.0, 476.0, false, GOLD);
+    ctx.text(c, "UniversBold14", code, 98.0, 70.0, 476.0, false, Color::WHITE);
+    ctx.text_button(c, [150.0, 464.0, 204.0, 488.0], "Copy", "Univers12", Action::CopyCode);
 }
 
 /// A one-line text box (Not retail: a list cell, no retail art), with `caption` before it; a click types in it (`field`), the caret shows while

@@ -42,6 +42,9 @@ pub const READY_NO_FLEET: &str = "You must select a fleet to continue.";
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]
 pub struct LobbyView {
     pub game: String,
+    /// Not retail: an internet game's code (#833 phase B): what other players join with, shown with a Copy button. The host's while
+    /// the relay lists its game; a joined machine's when it came through the relay.
+    pub code: Option<String>,
     pub mods: Vec<String>,
     pub notices: Vec<String>,
 }

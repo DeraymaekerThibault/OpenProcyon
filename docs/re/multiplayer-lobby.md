@@ -155,7 +155,7 @@ The joining machine sends its version, a count of its loaded game definitions, a
 The original's Internet mode depended on a matching server and an online friends service that no longer run, and this project
 runs no such service (#369 section 1). These parts are left out:
 - Internet mode as a whole: the matching server and its *Error Matching Server* / *No Internet Connection* checks. Internet play
-  is a virtual LAN (#369 section 8).
+  goes through our own relay instead (#833; not retail, below), or a virtual LAN (#369 section 8).
 - Friends: friend codes, the Friends and Create Friend dialogs, Edit Friends on the Player Profiles screen, Friends Only, the
   friends-first ordering, the private-game refusal.
 - The online chat and online friends lists on the game list screens.
@@ -179,6 +179,13 @@ runs no such service (#369 section 1). These parts are left out:
 | Game Full | no free human slot |
 | Connection Lost | host unreachable; the host leaving mid-battle |
 | Kicked | the host's slot menu Kick (`NetPeer::kick`); the machine is refused with the kicked kind |
+
+Ours for internet play (#833 phase B, not retail; the original's Internet screens served its matching server): there is no
+LAN / Internet choice screen. With a relay set, the one game list holds the local network's games and the relay's (a **Where**
+column, LAN or Internet), and a **Code** box under the player name joins a game by its code. Create Network Game's Friends Only
+place holds a toggle of where the game is found: Internet (the default with a relay), Private internet (joined by code only), Local
+network. An internet lobby shows its game code with a **Copy** button under Launch / I'm Ready. Without a relay these screens are as
+before. Positions are ours and PROVISIONAL.
 
 Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready player's name is drawn in gold; Waiting For Players
 shows on every machine (ours loads first and waits after, so it appears once this machine has loaded, and its bar counts the

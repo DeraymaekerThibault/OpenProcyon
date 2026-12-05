@@ -213,7 +213,7 @@ impl Net {
                 (peer, Route::Direct(addr))
             }
             Net::Relay(relay) => {
-                let hosted = relay::host(&relay.addr, discovery::GameInfo::default()).expect("the relay lists the game");
+                let hosted = relay::host(&relay.addr, discovery::GameInfo::default(), false).expect("the relay lists the game");
                 let code = hosted.code.clone();
                 let mut peer = NetPeer::host_relay(hosted).expect("the control thread starts");
                 peer.mine = Some(hello(0));
@@ -419,11 +419,59 @@ fn a_turn_for_another_player_ends_that_machines_link_and_the_computer_takes_its_
 fn a_host_whose_relay_is_down_hosts_on_the_local_network_instead() {
     let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
     let start = Instant::now();
-    let Err(why) = relay::host(&dead, discovery::GameInfo::default()) else { panic!("no relay there") };
+    let Err(why) = relay::host(&dead, discovery::GameInfo::default(), false) else { panic!("no relay there") };
     assert!(why.contains("cannot reach the relay"), "{why}");
     assert!(start.elapsed() < Duration::from_secs(10), "one try, no long wait");
-    let lobby = host_lobby(0, "Host".into(), None, Some(dead)).expect("hosted on the local network");
+    let lobby = host_lobby(0, "Host".into(), None, Listing::Relay { relay: dead, private: false }).expect("hosted on the local network");
     assert!(!lobby.peer().relayed(), "a LAN game");
+}
+
+#[test]
+fn a_local_network_game_stays_off_the_relay_even_with_one_set() {
+    let relay = LocalRelay::start();
+    let lobby = host_lobby(0, "Host".into(), None, Listing::Local).expect("hosted on the local network");
+    assert!(!lobby.peer().relayed(), "Create Network Game's Local network: no relay (#833 phase B)");
+    assert!(relay::list(&relay.addr).unwrap().is_empty());
+}
+
+#[test]
+fn the_relay_lists_a_public_game_and_not_a_private_one() {
+    let relay = LocalRelay::start();
+    let info = |id| discovery::GameInfo { id, name: format!("game {id}"), ..Default::default() };
+    let public = relay::host(&relay.addr, info(1), false).unwrap();
+    let private = relay::host(&relay.addr, info(2), true).unwrap();
+    assert!(!public.private && private.private, "the relay honoured the ask");
+    let listed = relay::list(&relay.addr).unwrap();
+    assert_eq!(listed.iter().map(|(code, i)| (code.as_str(), i.id)).collect::<Vec<_>>(), [(public.code.as_str(), 1)]);
+    // The game list's internet half: the same rows, asked on a thread.
+    let mut finder = relay::Finder::new(relay.addr.clone());
+    let start = Instant::now();
+    while finder.games().is_empty() && start.elapsed() < Duration::from_secs(10) {
+        finder.update(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(finder.games().len(), 1);
+    assert_eq!(finder.down(), None);
+    // The private game is joined by its code all the same.
+    let code = private.code.clone();
+    let addr = relay.addr.clone();
+    let joining = std::thread::spawn(move || relay::join(&addr, &code, Duration::ZERO));
+    let mut peer = NetPeer::host_relay(private).unwrap();
+    until(&mut [&mut peer], "the private game's joiner", |p| !p[0].net.links.is_empty());
+    assert!(joining.join().unwrap().is_ok(), "joined by code");
+}
+
+#[test]
+fn an_unreachable_relay_leaves_the_internet_list_empty_with_why() {
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let mut finder = relay::Finder::new(dead);
+    let start = Instant::now();
+    while finder.down().is_none() && start.elapsed() < Duration::from_secs(10) {
+        finder.update(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(finder.down().is_some_and(|w| w.contains("cannot reach the relay")), "{:?}", finder.down());
+    assert!(finder.games().is_empty());
 }
 
 #[test]
@@ -432,7 +480,7 @@ fn a_join_through_the_relay_tells_why_it_is_refused() {
     let why = relay::join(&relay.addr, "ZZZZZ", Duration::ZERO).expect_err("no such game");
     assert!(why.starts_with("no game with code ZZZZZ"), "{why}");
     // The host leaves while the joiner waits for it to accept: the relay turns the joiner away.
-    let hosted = relay::host(&relay.addr, discovery::GameInfo::default()).unwrap();
+    let hosted = relay::host(&relay.addr, discovery::GameInfo::default(), false).unwrap();
     let code = hosted.code.clone();
     let addr = relay.addr.clone();
     let waiting = std::thread::spawn(move || relay::join(&addr, &code, Duration::ZERO));

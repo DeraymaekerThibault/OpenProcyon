@@ -87,7 +87,8 @@ Git Bash (`GIT_BASH=<path>` if it is not in the default place), and the screensh
    and the `--lobby`, the others with `--join <addr:port>` (or, through a relay, the host with `--relay <host:port>` and the others with `--join-code <code> --relay
    <host:port>`: `commands/net/relay.rs`, #833 phase A; `battle_check net_relay`): a joining machine asks the host what the match is (`net::start_join`),
    joins its lobby, and gets the setup and seed at the host's Launch (players do the same from Multiplayer: the game list and
-   Create Network Game, `menu::net_menu`; the lobby screens draw by the rules of `menu::NetSeats`, with `menu::LobbyView` for the
+   Create Network Game, `menu::net_menu`, which also list the relay's games and host or join on it, #833 phase B, `battle_check
+   net_menu_relay`; the lobby screens draw by the rules of `menu::NetSeats`, with `menu::LobbyView` for the
    notices; Waiting For Players is `net::WaitingForPlayers`; the dialogs are `net::NetDialog`, and a match from the menus
    (`net::MenuMatch`) shows Connection Lost where the command line exits). The handshake (`commands/net/hello.rs`) refuses a machine whose version, CPU architecture (any OS plays any other),
    seed, mods, lobby setup or gameplay data digests differ, with the list; tick 0 waits for every machine. Each turn carries the

@@ -28,10 +28,15 @@ with another `relay` version gets `{"relay":1,"error":"version"}`: the game says
 | First line | Answer and what follows |
 |---|---|
 | `{"relay":1,"op":"host","info":{...}}` | `{"relay":1,"code":"K7QXM","key":"<32 hex>"}`. The connection stays open as the host's **control connection** (below). `info` is the lobby's `GameInfo`, any JSON object. The relay keeps it as sent and never reads it. |
+| `{"relay":1,"op":"host","private":true,"info":{...}}` | A **private** game: as above, and the answer also carries `"private":true`. `list` leaves the game out, so it is joined by its code only. |
 | `{"relay":1,"op":"join","code":"K7QXM"}` | No answer yet. The relay tells the host `{"relay":1,"waiting":n}` and holds this socket up to `join_wait_secs` (10 s). When the host accepts: `{"relay":1,"ok":true}`, then the host's bytes. The code's case does not matter. |
 | `{"relay":1,"op":"accept","code":"K7QXM","n":3,"key":"..."}` | From the host, a new connection for joiner `n`: `{"relay":1,"ok":true}`, then the joiner's bytes. |
 | `{"relay":1,"op":"list"}` | `{"relay":1,"games":[{"code":"K7QXM","info":{...}},...]}`, then the relay closes. |
 | `{"relay":1,"op":"status"}` | `{"relay":1,"games":1,"waiting":0,"splices":2,"connections":5,"uptime":3600}`, then the relay closes. |
+
+**Private games** were added after the first relay release without a version bump: an older relay ignores the `private` key
+and lists the game. The answer's `"private":true` tells the host that this relay honoured it; the game says so when it is
+missing. A host that does not ask gets the same answer as before.
 
 A client may send its first game bytes right after its `join` or `accept` line, without waiting. The relay keeps whatever
 arrives before the splice and passes it on after the `ok` line.
@@ -106,7 +111,7 @@ knows the code cannot take over the host's place.
 ## The relay log
 
 `relay.log` in `log_dir` (stderr when unset) has one line per event:
-`<UTC time> <game code or -> <event> key=value ...`. It records games listed and closed (with the reason and how long the game
+`<UTC time> <game code or -> <event> key=value ...`. It records games listed (`private` marks a private one) and closed (with the reason and how long the game
 was listed), joins, refusals (with the reason), splices opened and closed (with the reason, bytes each way, and duration), and
 `list`/`status` calls. It holds IP addresses and never what the machines send each other. A test checks this.
 

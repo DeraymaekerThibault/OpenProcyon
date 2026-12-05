@@ -94,6 +94,10 @@ def lobby(name, spec, seconds, expect):
 # "relay" (with "network"): the match goes through a relay server on localhost (#833 phase A; relay/, built and started here):
 # the host lists its game there (`--host --relay`), and the joining machine joins by the game code the host's log prints
 # (`--join-code --relay`).
+# "menus" (with "relay"): no lobby setup; both machines play the network menus as a player clicks them (`--script net-play-host`
+# / `net-play-join`, menu/script_hooks.rs) with a relay set (#833 phase B): the host's Create Network Game hosts on the relay (its
+# default with a relay), the joining machine finds that game as an internet row of the game list (from the relay's `list`), joins
+# it and readies, and the host launches. Passes once both machines log that the match started.
 # BATTLE_CHECK_TRACE=1: each machine of a network match also writes its trace, command log and hash dump beside its log
 # (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv, .rng.txt: every battle-stream draw by its code line), for finding where two machines first differ (tools/tracediff.py, diff).
 # PROVISIONAL.
@@ -152,7 +156,10 @@ SCENARIOS = [
         60,
         {"network", "relay"},
     ),
+    Scenario("net_menu_relay", [], 30, {"network", "relay", "menus"}),
 ]
+MENU_STARTED = re.compile(r"net-play-(?:host|join): the match started")
+RELAY_JOINED = re.compile(r"the relay joined this machine to game [A-Z0-9]{4,6}")
 RELAY_CODE = re.compile(r"hosting through the relay at \S+: game code ([A-Z0-9]{4,6})")
 HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
@@ -423,6 +430,20 @@ def deterministic(on):
     return (["--fixed-step", "--seed", "1"], {}) if on else ([], {})
 
 
+def menus_outcome(texts):
+    """(passed, summary) for the host's and the joining machine's logs of a match played from the menus through a relay."""
+    for role, text in zip(("host", "joining machine"), texts, strict=True):
+        if "panicked at" in text:
+            return False, f"PANIC on the {role}"
+        if not MENU_STARTED.search(text):
+            return False, f"the {role} never started the match from the menus"
+    if not RELAY_CODE.search(texts[0]):
+        return False, "the host did not host on the relay"
+    if not RELAY_JOINED.search(texts[1]):
+        return False, "the joining machine did not join through the relay"
+    return True, "hosted on the relay, found in the game list, joined and launched"
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -486,6 +507,14 @@ def main():
                     True,
                     f"skip {name:<16} (a network match; not with --twice or --replay)",
                 )
+            if "menus" in expect:
+                with LocalRelay() as relay:
+                    texts = play_menus(name, seconds, relay.addr)
+                passed, summary = menus_outcome(texts)
+                line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
+                if not passed:
+                    line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
+                return passed, line
             if "relay" in expect:
                 with LocalRelay() as relay:
                     texts = play_match(name, game_args, seconds, relay=relay.addr)
@@ -649,6 +678,23 @@ def main():
             )
             return [hosting.result(), joining.result()]
 
+    def play_menus(name, seconds, relay):
+        """Plays the network menus on two machines at once through the relay at `relay` (the "menus" expectation); returns both logs."""
+        with ThreadPoolExecutor(2) as pool:
+            futures = [
+                pool.submit(
+                    play,
+                    name,
+                    [],
+                    seconds,
+                    out / f"{name}.{role}.log",
+                    ["--script", f"net-play-{role}", "--relay", relay],
+                    {},
+                )
+                for role in ("host", "join")
+            ]
+            return [f.result() for f in futures]
+
     def play(name, game_args, seconds, log, extra, env_extra):
         """Plays one scenario in its own display and scratch XDG_DATA_HOME; returns the log text."""
         with tempfile.TemporaryDirectory() as xdg:
@@ -675,7 +721,8 @@ def main():
             run_logged(cmd, log, env, seconds * (4 if extra else 1) + 120, launch.mode)
         return gamelog.read(
             log,
-            r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)",
+            r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)"
+            r"|net-play-\w+: the match started|hosting through the relay|the relay joined this machine",
         )
 
     start = time.monotonic()
