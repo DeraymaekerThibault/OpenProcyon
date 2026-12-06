@@ -2,8 +2,8 @@
 //! original screenshots: the fleet-assembly backdrop, Ships / Crew / Arms tabs, the slot bar, crew posts around the ship outline or
 //! the weapon mounts on it, stat bars, and the crew or weapon list. Falls back to a plain list when the model has no `fit`.
 use super::widgets::{
-    Ctx, GOLD, PanelKind, canvas, canvas_scale, dropdown, fleet_bar, full_screen, info_panel, list_row, list_row_cost, pad, panel, piece, pulldown_cell, scrollbar, selected_tab,
-    size_of, stretched_window, victory_points, wrapped,
+    Ctx, GOLD, PanelKind, arrow, canvas, canvas_scale, dropdown, fleet_bar, full_screen, info_panel, list_row, list_row_cost, pad, panel, piece, pulldown_cell, scrollbar,
+    selected_tab, size_of, stretched_window, victory_points, wrapped,
 };
 use crate::combat::Library;
 use crate::crew_arms::{Action, CrewSet, FitView, SORTS, ScreenModel};
@@ -103,8 +103,7 @@ fn build(
             ctx.text_button(c, [168.0, 427.0, 320.0, 465.0], &s("IDGS_TPFRONTENDTEXT_SCREENS_AUTO_ASSIGN"), "BlackChancery16", Action::AutoAssign);
             list(&ctx, c, fit, strings);
             // Next arrow: back to the ships.
-            let mut next = c.spawn((Interaction::None, Action::Close, ctx.node(590.0, 510.0, 80.0, 80.0)));
-            next.with_children(|c| _ = piece(&ctx, c, "FrontEnd_Next_Button", [0.0, 0.0, 80.0, 80.0]));
+            arrow(&ctx, c, [590.0, 510.0, 670.0, 590.0], true, Action::Close);
             super::menu::profile_dialog(&ctx, c, &sk, &lib, strings);
         });
         if let Some(icon) = &fit.carrying
@@ -125,14 +124,82 @@ fn slot_bar(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Librar
 
 /// A crew portrait: the named crew member's portrait, else the race's generic crew face; clicking selects the post's role.
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn face(ctx: &Ctx, c: &mut ChildSpawnerCommands, centre: Vec2, slot: &Option<(String, String)>, race: &str, (role, idx): (usize, usize)) {
+fn face(ctx: &Ctx, c: &mut ChildSpawnerCommands, centre: Vec2, size: f32, slot: &Option<(String, String)>, race: &str, (role, idx): (usize, usize)) {
     let action = if slot.is_some() { Action::PostFace(role, idx) } else { Action::SelectPost(role) };
-    let mut b = c.spawn((Interaction::None, action, ctx.node(centre.x - FACE / 2.0, centre.y - FACE / 2.0, FACE, FACE)));
+    let mut b = c.spawn((Interaction::None, action, ctx.node(centre.x - size / 2.0, centre.y - size / 2.0, size, size)));
     b.with_children(|c| {
         let generic = format!("CrewFace_{race}_0");
         let name = slot.as_ref().map(|(_, p)| p.as_str()).filter(|p| size_of(p).is_some()).unwrap_or(&generic);
-        piece(ctx, c, name, [0.0, 0.0, FACE, FACE]);
+        piece(ctx, c, name, [0.0, 0.0, size, size]);
     });
+}
+
+/// The left edge of the crew rows (a portrait's left side) and their width: the measured seven 31-unit seats from x 46, short of
+/// the ship outline.
+const ROW_LEFT: f32 = 46.0;
+const ROW_WIDTH: f32 = 7.0 * PITCH;
+/// The first row label's y, and the lowest a portrait may reach: above the stat-bar labels at y 387.
+const ROWS_TOP: f32 = 167.0;
+const ROWS_BOTTOM: f32 = 383.0;
+/// The measured seat pitch, a label's y to the top of its first portrait row, and the space under a group before the next label.
+const PITCH: f32 = 31.0;
+const LABEL_TO_FACE: f32 = 14.5;
+const GAP: f32 = 15.5;
+
+/// One labelled group of portraits in the crew rows: the post `role`, seats `first..first + centres.len()`, and the portraits' size.
+#[derive(Debug, Clone, PartialEq)]
+struct Group {
+    role: usize,
+    first: usize,
+    label_y: f32,
+    centres: Vec<Vec2>,
+    size: f32,
+}
+
+/// Lays out the crew rows for `groups` of (role, first seat, seats). Engineers, Riggers and Fighters of at most seven seats each
+/// keep the measured retail rows (labels at y 167, 228, 288, whether or not the ship has the post). Not retail: any other mix
+/// (a post with more than seven seats, a single-seat post with several seats, gunners beyond the ship's banks) stacks the groups
+/// from y 167, wrapping each onto as many rows as it needs; when that runs past the stat bars the gaps close first, then the
+/// portraits shrink (more fit on a row) until everything fits. Past 0.4 of the full size (only a mod with absurd crews gets there)
+/// the smallest layout is used even if it runs into the stat bars.
+fn crew_rows(groups: &[(usize, usize, usize)]) -> Vec<Group> {
+    let place = |role, first, label_y: f32, n: usize, size: f32, pitch: f32, cols: usize| Group {
+        role,
+        first,
+        label_y,
+        centres: (0..n).map(|i| Vec2::new(ROW_LEFT + pitch * ((i % cols) as f32 + 0.5), label_y + LABEL_TO_FACE + pitch * ((i / cols) as f32 + 0.5))).collect(),
+        size,
+    };
+    let retail = |role| match role {
+        4 => Some(167.0),
+        5 => Some(228.0),
+        6 => Some(288.0),
+        _ => None,
+    };
+    if groups.iter().all(|&(role, first, n)| first == 0 && n <= 7 && retail(role).is_some()) {
+        return groups.iter().map(|&(role, first, n)| place(role, first, retail(role).unwrap_or(ROWS_TOP), n, FACE, PITCH, 7)).collect();
+    }
+    let mut out = vec![];
+    for scale in [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4] {
+        for gap in [GAP, 4.0] {
+            let pitch = PITCH * scale;
+            let cols = ((ROW_WIDTH / pitch + 1e-3).floor() as usize).max(1);
+            let (mut y, mut bottom) = (ROWS_TOP, ROWS_TOP);
+            out = groups
+                .iter()
+                .map(|&(role, first, n)| {
+                    let g = place(role, first, y, n, FACE * scale, pitch, cols);
+                    bottom = y + LABEL_TO_FACE + pitch * n.div_ceil(cols) as f32;
+                    y = bottom + gap;
+                    g
+                })
+                .collect();
+            if bottom <= ROWS_BOTTOM {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 /// Crew Select as measured: Captain / First Mate and Spotter / Helmsman pairs with their labels, rows of Engineers, Riggers and
@@ -142,33 +209,49 @@ fn crew(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Library, s
     let tint = |role: usize| if fit.post == role { GOLD } else { Color::WHITE };
     let post = |role: usize| fit.posts.get(role).and_then(|p| p.first()).cloned().flatten();
     let has = |role: usize| fit.posts.get(role).is_some_and(|p| !p.is_empty());
-    // (role, label, label x, portrait x, row y)
+    // Single-seat posts in their measured pairs: (role, label, label x, portrait x, row y). A post with more seats goes to the rows.
+    let seats = |role: usize| fit.posts.get(role).map_or(0, Vec::len);
+    let mut groups = vec![];
     for (role, id, lx, px, y) in [
         (1, "IDGS_TPFRONTENDTEXT02_CREW_POSITION_CAPTAIN", 45.0, 113.0, 105.0),
         (2, "IDGS_TPFRONTENDTEXT02_CREW_POSITION_FIRSTMATE", 165.0, 145.0, 105.0),
         (7, "IDGS_TPFRONTENDTEXT02_CREW_POSITION_SPOTTER", 45.0, 113.0, 138.0),
         (3, "IDGS_TPFRONTENDTEXT02_CREW_POSITION_NAVIGATOR", 165.0, 145.0, 138.0),
     ] {
-        if has(role) {
+        if seats(role) > 1 {
+            groups.push((role, 0, seats(role)));
+        } else if has(role) {
             ctx.text(c, "Univers10", &s(id), lx, 90.0, y - 3.0, false, tint(role));
-            face(ctx, c, Vec2::new(px, y), &post(role), &fit.race, (role, 0));
+            face(ctx, c, Vec2::new(px, y), FACE, &post(role), &fit.race, (role, 0));
         }
     }
-    for (role, id, label_y) in [(4, "IDGS_TPFRONTENDTEXT03_ENGINEERS", 167.0), (5, "IDGS_TPFRONTENDTEXT03_RIGGERS", 228.0), (6, "IDGS_TPFRONTENDTEXT03_FIGHTERS", 288.0)] {
-        if !has(role) {
-            continue;
-        }
-        ctx.text(c, "Univers10", &s(id), 45.0, 120.0, label_y, false, tint(role));
-        for (i, slot) in fit.posts[role].iter().enumerate() {
-            face(ctx, c, Vec2::new(61.0 + i as f32 * 31.0, label_y + 29.5), slot, &fit.race, (role, i));
-        }
-    }
-    // Gunners: the ship outline with a portrait at each gun bank's slot.
+    // Gunners: the ship outline with a portrait at each gun bank's slot; seats beyond the banks go to the rows.
     ctx.text(c, "Univers10", &s("IDGS_TPFRONTENDTEXT03_GUNNERS"), 320.0, 80.0, 112.0, true, tint(0));
     outline(ctx, c, fit, lib);
     let gunners = fit.posts.first().map(Vec::as_slice).unwrap_or_default();
     for (k, ((bank, _), slot)) in fit.banks.iter().zip(gunners).enumerate() {
-        face(ctx, c, slot_centre(ctx, *bank), slot, &fit.race, (0, k));
+        face(ctx, c, slot_centre(ctx, *bank), FACE, slot, &fit.race, (0, k));
+    }
+    // Rows of Engineers, Riggers and Fighters, then any post that did not fit its place above.
+    groups.extend([4, 5, 6].into_iter().filter(|&r| has(r)).map(|r| (r, 0, seats(r))));
+    if gunners.len() > fit.banks.len() {
+        groups.push((0, fit.banks.len(), gunners.len() - fit.banks.len()));
+    }
+    let label = |role: usize| match role {
+        0 => "IDGS_TPFRONTENDTEXT03_GUNNERS",
+        1 => "IDGS_TPFRONTENDTEXT02_CREW_POSITION_CAPTAIN",
+        2 => "IDGS_TPFRONTENDTEXT02_CREW_POSITION_FIRSTMATE",
+        3 => "IDGS_TPFRONTENDTEXT02_CREW_POSITION_NAVIGATOR",
+        4 => "IDGS_TPFRONTENDTEXT03_ENGINEERS",
+        5 => "IDGS_TPFRONTENDTEXT03_RIGGERS",
+        6 => "IDGS_TPFRONTENDTEXT03_FIGHTERS",
+        _ => "IDGS_TPFRONTENDTEXT02_CREW_POSITION_SPOTTER",
+    };
+    for g in crew_rows(&groups) {
+        ctx.text(c, "Univers10", &s(label(g.role)), 45.0, 120.0, g.label_y, false, tint(g.role));
+        for (i, centre) in g.centres.iter().enumerate() {
+            face(ctx, c, *centre, g.size, &fit.posts[g.role][g.first + i], &fit.race, (g.role, g.first + i));
+        }
     }
     // Stat bars: label at y 387, the retail bar below, filled red to green with the value.
     for (k, id) in ["MANEUVERABILITY", "SPEED", "REPAIR_RATE", "STRENGTH"].iter().enumerate() {
@@ -299,4 +382,60 @@ fn plain(commands: &mut Commands, model: &ScreenModel) {
                 card.spawn((Text::new(&model.message), TextFont { font_size: FontSize::Px(14.0), ..default() }, TextColor(Color::srgb(1.0, 0.8, 0.35))));
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every portrait inside the rows' box, and no two portraits or a portrait and another group's label overlapping.
+    fn check(groups: &[(usize, usize, usize)]) -> Vec<Group> {
+        let out = crew_rows(groups);
+        assert_eq!(out.iter().map(|g| (g.role, g.first, g.centres.len())).collect::<Vec<_>>(), groups.to_vec(), "every seat is placed");
+        let boxes: Vec<_> = out.iter().flat_map(|g| g.centres.iter().map(move |c| (*c, g.size))).collect();
+        for &(c, size) in &boxes {
+            assert!(c.x - size / 2.0 >= ROW_LEFT - 0.01 && c.x + size / 2.0 <= ROW_LEFT + ROW_WIDTH + 0.01, "x {c} in the rows");
+            assert!(c.y + size / 2.0 <= ROWS_BOTTOM + 0.01, "y {c} above the stat bars ({groups:?})");
+        }
+        for (i, a) in boxes.iter().enumerate() {
+            for b in &boxes[i + 1..] {
+                assert!((a.0.x - b.0.x).abs() >= a.1 - 0.01 || (a.0.y - b.0.y).abs() >= a.1 - 0.01, "{a:?} and {b:?} overlap");
+            }
+        }
+        for g in &out {
+            for other in out.iter().filter(|o| o.label_y > g.label_y) {
+                assert!(g.centres.iter().all(|c| c.y + g.size / 2.0 <= other.label_y + 0.01), "{g:?} runs into the next label");
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn retail_rows_keep_their_measured_places() {
+        let out = check(&[(4, 0, 3), (5, 0, 2), (6, 0, 7)]);
+        assert_eq!(out.iter().map(|g| g.label_y).collect::<Vec<_>>(), [167.0, 228.0, 288.0]);
+        assert_eq!(out[2].centres[0], Vec2::new(61.0, 317.5));
+        assert_eq!(out[2].centres[6], Vec2::new(61.0 + 6.0 * 31.0, 317.5));
+        // A ship without engineers keeps riggers and fighters where they were.
+        assert_eq!(check(&[(5, 0, 2), (6, 0, 4)]).iter().map(|g| g.label_y).collect::<Vec<_>>(), [228.0, 288.0]);
+    }
+
+    #[test]
+    fn a_post_past_seven_seats_wraps_at_full_size() {
+        for n in 8..=14 {
+            let out = check(&[(4, 0, 4), (5, 0, 3), (6, 0, n)]);
+            assert!(out.iter().all(|g| g.size == FACE), "{n} fighters fit without shrinking");
+            assert_eq!(out[2].centres[7].x, 61.0, "the eighth fighter starts a second row");
+        }
+        // Several large posts at once: still at full size.
+        assert!(check(&[(4, 0, 9), (5, 0, 12), (6, 0, 12)]).iter().all(|g| g.size == FACE));
+    }
+
+    #[test]
+    fn every_post_with_extra_seats_fits_by_shrinking() {
+        // Two navigators, a second captain, gunners beyond the banks and large rows: everything placed, nothing overlaps.
+        check(&[(1, 0, 2), (3, 0, 2), (4, 0, 10), (5, 0, 12), (6, 0, 12), (0, 6, 4)]);
+        let out = check(&[(1, 0, 2), (2, 0, 2), (4, 0, 8), (5, 0, 8), (6, 0, 12)]);
+        assert!(out[0].size < FACE);
+    }
 }

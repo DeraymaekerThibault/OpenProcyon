@@ -1,6 +1,6 @@
 //! Classic (retail) front-end screens: the retail Screens/*.tst element rectangles (800x600 reference, scaled to the window), texts
-//! from the retail string table, button/list/arrow art from the hud.hdt FrontEnd_* sprites with their NoCursor/CursorOver/CursorDown
-//! states, the backdrop BD_GUITextures FrontEndScreen0. State and actions live in `menu.rs`; this only draws and scrolls.
+//! from the retail string table, list art from the hud.hdt FrontEnd_* sprites, buttons and the Prev / Next arrows drawn from
+//! theme.json (`widgets.rs`), the backdrop BD_GUITextures FrontEndScreen0. State and actions live in `menu.rs`; this only draws and scrolls.
 //! PROVISIONAL: which element shows the map picture (Lobby Information area), the description font, the fleet editor
 //! no transitions.
 
@@ -163,7 +163,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
     let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome, net: Some(&m.net), net_lobby: m.net_lobby.is_some(), seats: m.seats.as_deref() };
     let action = match crate::menu::retail_button(*state.get(), impl_, &cx) {
         Some(RetailButton::Run(a)) if impl_.contains("Arrow") => {
-            arrow(ctx, c, rect, if impl_.contains("Prev") { "FrontEnd_Prev_Button" } else { "FrontEnd_Next_Button" }, a);
+            arrow(ctx, c, rect, !impl_.contains("Prev"), a);
             None
         }
         Some(RetailButton::Run(a)) => Some(a),
@@ -769,7 +769,7 @@ fn settings_frame(ctx: &Ctx, c: &mut ChildSpawnerCommands, ingame: bool, (page, 
     }
     let back = Action::Goto(if ingame { Screen::Battle } else { screen }).with_page(ingame.then_some(page));
     let ([cx, cy], r) = if ingame { ([402.0, 442.0], 45.0) } else { ([402.0, 551.0], 51.0) };
-    arrow(ctx, c, [cx - r, cy - r, cx + r, cy + r], "FrontEnd_Prev_Button", back);
+    arrow(ctx, c, [cx - r, cy - r, cx + r, cy + r], false, back);
 }
 
 /// The in-game window frame (top-left 672x446 of the 768x512 `fe_ingame_window` sheet) stretched over `[l, t, r, b]`.

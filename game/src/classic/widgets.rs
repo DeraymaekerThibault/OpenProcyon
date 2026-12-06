@@ -27,10 +27,6 @@ const CELL: Color = Color::srgba(0.0, 0.05, 0.2, 0.7);
 const CELL_ON: Color = Color::srgba(0.35, 0.28, 0.05, 0.75);
 const CELL_HOVER: Color = Color::srgba(0.1, 0.25, 0.55, 0.85);
 
-/// Hover/press art: a widget's sprites (by name), swapped between NoCursor / CursorOver / CursorDown by `hover`.
-#[derive(Component)]
-struct Art(Vec<(Entity, String)>);
-
 /// Which drawn control family a node belongs to (`hover_drawn` restyles it with the cursor).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Family {
@@ -127,30 +123,12 @@ fn cover_size(shown: Vec2, frame: Vec2) -> Vec2 {
     shown * (frame.x / shown.x).max(frame.y / shown.y)
 }
 
-/// Hover/press art of the retail buttons and list cells.
+/// Hover fill of the list cells.
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn hover(
-    q: Query<(Entity, &Interaction, Option<&Art>, Option<&Rest>), Changed<Interaction>>,
-    mut fills: Query<&mut BackgroundColor>,
-    assets: Res<AssetServer>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    mut imgs: Query<(&mut ImageNode, &mut Node)>,
-) {
-    let scale = canvas(&window).1;
-    for (e, i, art, rest) in &q {
-        if let (Some(rest), Ok(mut bg)) = (rest, fills.get_mut(e)) {
+fn hover(q: Query<(Entity, &Interaction, &Rest), Changed<Interaction>>, mut fills: Query<&mut BackgroundColor>) {
+    for (e, i, rest) in &q {
+        if let Ok(mut bg) = fills.get_mut(e) {
             bg.0 = if !crate::pointer::over(i) { rest.0 } else { CELL_HOVER };
-        }
-        let state = match crate::pointer::of(i) {
-            Pointer::Down => "CursorDown",
-            Pointer::Over => "CursorOver",
-            Pointer::Off => IDLE,
-        };
-        for (e, name) in art.map(|a| a.0.as_slice()).unwrap_or(&[]) {
-            let Ok((mut img, mut node)) = imgs.get_mut(*e) else { continue };
-            if let Some(art) = sprite_in(&assets, MENU_SKIN, name, state) {
-                art.show(&mut img, &mut node, scale);
-            }
         }
     }
 }
@@ -542,14 +520,22 @@ pub(super) fn selected_tab(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]
     ctx.text(c, font, label, l, r - l, (t + b) / 2.0, true, Color::WHITE);
 }
 
-/// A round retail arrow button (`FrontEnd_Prev_Button`, `FrontEnd_Next_Button`, ...).
+/// The sphere of a Prev / Next arrow, as a share of the smaller side of its retail area.
+const ARROW_SPHERE: f32 = 0.6;
+
+/// A Prev / Next arrow over its retail area `[l, t, r, b]`. Not retail: drawn like the slider's step buttons (a sphere in a gold ring
+/// with a chevron, `ARROW_SPHERE` of the area, centred) instead of the original's `FrontEnd_Prev_Button` / `FrontEnd_Next_Button`
+/// sprites; the whole area stays the hit box.
 #[allow(deprecated)] // Interaction, see pointer.rs
-pub(super) fn arrow(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], name: &str, action: impl Bundle) {
-    let forward = name.contains("Next") || name.contains("Right");
-    let mut root = c.spawn((Interaction::None, action, ArrowButton { forward }, ctx.node(l, t, r - l, b - t)));
-    let mut parts = vec![];
-    root.with_children(|c| parts.extend(piece(ctx, c, name, [0.0, 0.0, r - l, b - t]).map(|e| (e, name.to_string()))));
-    root.insert(Art(parts));
+pub(super) fn arrow(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], forward: bool, action: impl Bundle) {
+    let (w, h) = (r - l, b - t);
+    let d = ARROW_SPHERE * w.min(h);
+    let mut root = c.spawn((Interaction::None, action, ArrowButton { forward }, ctx.node(l, t, w, h)));
+    let mut fill = None;
+    root.with_children(|c| fill = Some(sphere(ctx, c, !forward, [(w - d) / 2.0, (h - d) / 2.0, d, d], State::Idle).1));
+    if let Some(fill) = fill {
+        root.insert(Drawn { family: Family::Button, selected: false, fill, round: true });
+    }
 }
 
 /// A framed window (the map list, the Game Summary table, the Arms help box, the lobby player list): a drawn translucent panel with a
@@ -620,17 +606,22 @@ pub(super) fn slider(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn step_button(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, rect: [f32; 4], action: Option<impl Bundle>) {
     let state = if action.is_some() { State::Idle } else { State::Disabled };
+    let (root, fill) = sphere(ctx, c, left, rect, state);
+    if let Some(a) = action {
+        c.commands().entity(root).insert((Interaction::None, Drawn { family: Family::Button, selected: false, fill, round: true }, a));
+    }
+}
+
+/// The art of a round button over `[x, y, w, h]` in `state`: a sphere in a gold ring with a chevron pointing left or right.
+/// Returns (root, fill node).
+fn sphere(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, rect: [f32; 4], state: State) -> (Entity, Entity) {
     let (root, fill) = ctx.pill(c, Family::Button, state, rect, true);
     let [_, _, w, h, ..] = panel_geometry([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]], PanelKind::Band, ctx.theme, ctx.scale);
     let outline = tube_layers(ctx.theme, ctx.theme.button.rim_width, ctx.scale, None)[0].w;
     let (cx, cy) = ((w - 2.0 * outline) / 2.0, (h - 2.0 * outline) / 2.0);
     let tint = if state == State::Disabled { Color::srgb(0.55, 0.55, 0.55) } else { Color::WHITE };
-    let mut cmds = c.commands();
-    let mut e = cmds.entity(root);
-    if let Some(a) = action {
-        e.insert((Interaction::None, Drawn { family: Family::Button, selected: false, fill, round: true }, a));
-    }
-    e.with_children(|c| chevron(ctx, c, left, rect[2].min(rect[3]), (cx, cy), tint));
+    c.commands().entity(root).with_children(|c| chevron(ctx, c, left, rect[2].min(rect[3]), (cx, cy), tint));
+    (root, fill)
 }
 
 /// A chevron of two rotated bars centred on `(cx, cy)` physical px; `size` (reference px) is the button it sits on.
