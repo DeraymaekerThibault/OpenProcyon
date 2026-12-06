@@ -899,3 +899,33 @@ fn dialogs_say_what_happened_in_the_players_words() {
     dialog.show(DialogKind::ConnectionLost, "player 0 left (it closed the connection)");
     assert_eq!(dialog.0, Some((DialogKind::ConnectionLost, vec!["Player 1 left the game.".into()])));
 }
+
+/// #853: Create Network Game asks the relay on a thread. A relay that takes the call and never answers leaves every frame free (the
+/// menu keeps drawing); once it is gone the game is hosted on the local network; a relay that answers hosts through it.
+#[test]
+fn hosting_from_the_menu_never_waits_on_the_relay() {
+    let wait_for = |hosting: &Hosting| {
+        let start = Instant::now();
+        loop {
+            if let Some(lobby) = hosting.poll() {
+                return lobby;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "the relay's answer never came");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let start = Instant::now();
+    let hosting = start_hosting(silent.local_addr().unwrap().to_string(), false, 0, "Host".into(), Some("game".into()));
+    for _ in 0..20 {
+        assert!(hosting.poll().is_none(), "no answer yet");
+    }
+    assert!(start.elapsed() < Duration::from_millis(500), "a frame never waits on the relay: {:?}", start.elapsed());
+    drop(silent);
+    let lobby = wait_for(&hosting).expect("hosted on the local network");
+    assert!(!lobby.peer().relayed(), "the relay went away: a LAN game");
+
+    let relay = LocalRelay::start();
+    let lobby = wait_for(&start_hosting(relay.addr.clone(), false, 0, "Host".into(), Some("game".into()))).expect("hosted");
+    assert!(lobby.peer().relayed(), "through the relay");
+}

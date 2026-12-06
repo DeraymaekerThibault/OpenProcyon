@@ -405,7 +405,8 @@ fn waiting_screen(cfg: Res<Config>, mut commands: Commands, shown: Option<Res<cr
 /// Full, Bad Game Data, Kicked, Connection Lost, No LAN Connection), with example reasons, for screenshots of the view.
 /// `--script net-dialog-battle`: in a battle, Connection Lost at frame 40 with a match's report offer above it; its OK is pressed at
 /// frame 80; at frame 130 the run ends, with code 1 unless the game list is then open and the battle's ships are gone, or unless the
-/// system pointer showed over the dialog at frame 70 (#849: the battle's drawn pointer is under it). The mouse is put on the
+/// system pointer showed over the dialog at frame 70 (#849: the battle's drawn pointer is under it) and a click there stays off the
+/// battle (`panels::UiClick`, #857). The mouse is put on the
 /// window's centre at frames 30 and 70 (take pictures before then, e.g. 60,120).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn net_dialogs(
@@ -415,10 +416,12 @@ fn net_dialogs(
     state: Res<State<crate::menu::Screen>>,
     ships: Query<(), With<crate::Ship>>,
     mut exit: MessageWriter<AppExit>,
-    (mut commands, mut window, pointer, mut shown): (
+    (mut commands, mut window, pointer, mut shown, ui, mut blocked): (
         Commands,
         Single<&mut Window, With<bevy::window::PrimaryWindow>>,
         Single<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+        Local<Option<bool>>,
+        Option<Res<crate::panels::UiClick>>,
         Local<Option<bool>>,
     ),
 ) {
@@ -469,6 +472,8 @@ table crew differs"
             }
             72 => {
                 *shown = Some(pointer.visible);
+                *blocked = ui.map(|u| u.0);
+                info!("net-dialog-battle: a click over the dialog {}", if *blocked == Some(true) { "stays off the battle" } else { "reaches the battle" });
                 info!("net-dialog-battle: over the dialog the system pointer is {}", if pointer.visible { "shown" } else { "hidden" });
             }
             80 => {
@@ -482,7 +487,10 @@ table crew differs"
                 if *shown != Some(true) {
                     error!("net-dialog-battle: no pointer over the Connection Lost dialog (#849)");
                 }
-                let ok = *state.get() == crate::menu::Screen::GameList && dialog.0.is_none() && ships.is_empty() && *shown == Some(true);
+                if *blocked != Some(true) {
+                    error!("net-dialog-battle: a click on the Connection Lost dialog reaches the battle (#857)");
+                }
+                let ok = *state.get() == crate::menu::Screen::GameList && dialog.0.is_none() && ships.is_empty() && *shown == Some(true) && *blocked == Some(true);
                 info!("net-dialog-battle: {}", if ok { "OK left the battle for the game list" } else { "OK did not leave the battle for the game list" });
                 exit.write(if ok { AppExit::Success } else { crate::exit::app_exit(1) });
             }

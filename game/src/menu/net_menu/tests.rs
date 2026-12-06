@@ -179,3 +179,19 @@ fn the_down_line_names_the_server() {
     assert_eq!(down_text("the relay did not answer in 5 s", "r:1"), "the server at r:1 did not answer.");
     assert_eq!(down_text("the relay sent no list", "r:1"), "the server sent no list");
 }
+
+/// #853: leaving Create Network Game while the relay is asked drops the ask (its answer closes unread) and its "Creating" line.
+#[test]
+fn leaving_create_network_game_drops_a_hosting_on_its_way() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut world = World::new();
+    world.insert_resource(State::new(Screen::CreateNetwork));
+    world.insert_resource(crate::commands::net::Notice(Some(CREATING.into())));
+    world.insert_resource(crate::commands::net::start_hosting(silent.local_addr().unwrap().to_string(), false, 0, "Host".into(), None));
+    poll_hosting(&mut world);
+    assert!(world.contains_resource::<crate::commands::net::Hosting>(), "still asking on Create Network Game");
+    world.insert_resource(State::new(Screen::GameList));
+    poll_hosting(&mut world);
+    assert!(!world.contains_resource::<crate::commands::net::Hosting>());
+    assert_eq!(world.resource::<crate::commands::net::Notice>().0, None);
+}

@@ -83,12 +83,17 @@ pub fn refusal_text(reason: &str, code: Option<&str>) -> String {
 
 /// One line from the relay as JSON: its version checked, or why not. `Err` carries a sentence for the log or the player.
 fn answer(line: &[u8], code: Option<&str>) -> Result<serde_json::Map<String, Value>, String> {
+    answer_with(line, |reason| refusal_text(reason, code))
+}
+
+/// `answer`, with a refusal's reason (its `error`) put in words by `words`.
+fn answer_with(line: &[u8], words: impl Fn(&str) -> String) -> Result<serde_json::Map<String, Value>, String> {
     let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(line) else { return Err("the relay sent a line that is not its answer".into()) };
     if map.get("relay").and_then(Value::as_u64) != Some(VERSION) {
         return Err("the relay speaks another version of the relay protocol: update the game".into());
     }
     if let Some(reason) = map.get("error") {
-        return Err(refusal_text(reason.as_str().unwrap_or("?"), code));
+        return Err(words(reason.as_str().unwrap_or("?")));
     }
     Ok(map)
 }
@@ -213,13 +218,13 @@ pub fn report(relay: &str, code: Option<&str>, player: Option<u8>, body: &[u8]) 
         first["player"] = Value::from(player);
     }
     send(&stream, &first)?;
-    let ready = answer(&read_line(&stream, Instant::now() + DIAL_FOR)?, None).map_err(|e| report_refusal(&e))?;
+    let ready = answer_with(&read_line(&stream, Instant::now() + DIAL_FOR)?, report_refusal)?;
     if ready.get("ready") != Some(&Value::Bool(true)) {
         return Err("the relay sent a line that is not its answer".into());
     }
     let _ = stream.set_write_timeout(Some(REPORT_FOR));
     (&stream).write_all(body).map_err(|e| format!("the connection to the relay broke ({e})"))?;
-    let done = answer(&read_line(&stream, Instant::now() + REPORT_FOR)?, None).map_err(|e| report_refusal(&e))?;
+    let done = answer_with(&read_line(&stream, Instant::now() + REPORT_FOR)?, report_refusal)?;
     // The id is shown to the player: the relay's file name, letters, digits and dashes only.
     let id = done.get("report").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     match (done.get("ok"), id) {
@@ -228,9 +233,8 @@ pub fn report(relay: &str, code: Option<&str>, player: Option<u8>, body: &[u8]) 
     }
 }
 
-/// A refusal of a report in the player's words (`refusal_text` words the match ones).
-fn report_refusal(text: &str) -> String {
-    let reason = text.strip_prefix("the relay refused (").and_then(|r| r.strip_suffix(')')).unwrap_or("");
+/// A refusal of a report (the relay's `error` reason) in the player's words (`refusal_text` words the match ones).
+fn report_refusal(reason: &str) -> String {
     match reason {
         "reports_off" => "this relay does not take reports".into(),
         "too_large" => "the report is larger than the relay takes".into(),
@@ -238,8 +242,8 @@ fn report_refusal(text: &str) -> String {
         "full" => "the relay has no room for reports now: try again later".into(),
         "too_slow" | "cut_off" => "the report did not reach the relay whole: try again".into(),
         "store_failed" => "the relay could not store the report: try again later".into(),
-        _ if text == refusal_text("bad_request", None) => "this relay does not take reports (it is older than reports)".into(),
-        _ => text.to_string(),
+        "bad_request" => "this relay does not take reports (it is older than reports)".into(),
+        _ => refusal_text(reason, None),
     }
 }
 

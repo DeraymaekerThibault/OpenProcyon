@@ -513,6 +513,8 @@ pub(super) fn run_actions(world: &mut World) {
             NetAction::CopyCode => crate::commands::net::lobby::copy_code(world),
             // A second Next of the same frame (key repeat, Enter and a click): the game is already hosted.
             NetAction::Host if world.contains_resource::<crate::commands::net::lobby::NetLobby>() => {}
+            // The relay has not answered the first Next yet (#853).
+            NetAction::Host if world.contains_resource::<crate::commands::net::Hosting>() => {}
             NetAction::Host => {
                 let port = crate::cli::value("--host").and_then(|p| p.trim().parse().ok()).unwrap_or(crate::commands::net::DEFAULT_PORT);
                 let game = world.resource::<NetMenu>().game_name.trim().to_string();
@@ -523,18 +525,14 @@ pub(super) fn run_actions(world: &mut World) {
                     (HostMode::Private, Some(relay)) => Listing::Relay { relay, private: true },
                     _ => Listing::Local,
                 };
-                match crate::commands::net::host_lobby(port, name, Some(game), listing) {
-                    Ok(lobby) => {
-                        world.resource_mut::<crate::commands::net::Notice>().0 = None;
-                        world.insert_resource(lobby);
+                match listing {
+                    // The relay may take seconds to answer: asked on a thread, the screen keeps drawing (#853).
+                    Listing::Relay { relay, private } => {
+                        world.insert_resource(crate::commands::net::start_hosting(relay, private, port, name, Some(game)));
                         world.resource_mut::<NetMenu>().field = None;
-                        world.resource_mut::<NextState<Screen>>().set(Screen::Lobby);
+                        world.resource_mut::<crate::commands::net::Notice>().0 = Some(CREATING.into());
                     }
-                    Err(why) => {
-                        warn!("network: {why}");
-                        world.resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::NoLan, &why);
-                        world.resource_mut::<crate::commands::net::Notice>().0 = Some(why);
-                    }
+                    Listing::Local => hosted(world, crate::commands::net::host_lobby(port, name, Some(game), listing)),
                 }
             }
             NetAction::Leave => crate::commands::net::lobby::leave(world),
@@ -542,6 +540,42 @@ pub(super) fn run_actions(world: &mut World) {
             NetAction::Kick(row) => crate::commands::net::lobby::kick(world, row),
         }
     }
+}
+
+/// What Create Network Game says while the relay is asked to list the game (#853).
+pub const CREATING: &str = "Creating the game on the internet...";
+
+/// Opens the host's lobby, or says why the game could not be hosted.
+fn hosted(world: &mut World, lobby: Result<crate::commands::net::lobby::NetLobby, String>) {
+    match lobby {
+        Ok(lobby) => {
+            world.resource_mut::<crate::commands::net::Notice>().0 = None;
+            world.insert_resource(lobby);
+            world.resource_mut::<NetMenu>().field = None;
+            world.resource_mut::<NextState<Screen>>().set(Screen::Lobby);
+        }
+        Err(why) => {
+            warn!("network: {why}");
+            world.resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::NoLan, &why);
+            world.resource_mut::<crate::commands::net::Notice>().0 = Some(why);
+        }
+    }
+}
+
+/// Each frame while the relay is asked to list the game (`commands::net::Hosting`): opens the lobby once it answered (on the local
+/// network when it failed). Leaving Create Network Game first drops it: the relay's answer, if any, closes unread.
+pub(super) fn poll_hosting(world: &mut World) {
+    let Some(hosting) = world.get_resource::<crate::commands::net::Hosting>() else { return };
+    if world.get_resource::<State<Screen>>().is_some_and(|s| *s.get() != Screen::CreateNetwork) {
+        world.remove_resource::<crate::commands::net::Hosting>();
+        if world.resource::<crate::commands::net::Notice>().0.as_deref() == Some(CREATING) {
+            world.resource_mut::<crate::commands::net::Notice>().0 = None;
+        }
+        return;
+    }
+    let Some(lobby) = hosting.poll() else { return };
+    world.remove_resource::<crate::commands::net::Hosting>();
+    hosted(world, lobby);
 }
 
 /// The game list opens with no text box in focus (Create Network Game's Prev leaves the game name's).
@@ -591,7 +625,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<NetAction>()
         .add_systems(OnEnter(Screen::CreateNetwork), open_create)
         .add_systems(OnEnter(Screen::GameList), open_list)
-        .add_systems(Update, (update_games, code_from_clipboard, type_text, run_actions).chain());
+        .add_systems(Update, (update_games, code_from_clipboard, type_text, run_actions, poll_hosting).chain());
 }
 
 #[cfg(test)]
