@@ -365,6 +365,8 @@ pub struct CtrlUi {
     /// First row of the classic fixed-height list.
     pub scroll: usize,
     pub capture: Option<usize>,
+    /// Not retail: the row whose key the last rebinding took, which got that row's old key instead (the view says so).
+    pub swapped: Option<usize>,
 }
 
 /// A back/forward arrow button (views mark them; the `Action` alone does not say which way it points).
@@ -903,7 +905,7 @@ pub fn capture_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut cui: ResMut<CtrlU
         cui.capture = None;
     } else if let Some(k) = pressed {
         keys.clear_just_pressed(k);
-        binds.rebind(row, k);
+        cui.swapped = binds.rebind(row, k);
         binds.save();
         cui.capture = None;
     }
@@ -1090,7 +1092,7 @@ fn buttons(
         }
         match action {
             Action::Goto(s) => next.set(*s),
-            Action::Rebind(n) => cui.capture = Some(*n),
+            Action::Rebind(n) => (cui.capture, cui.swapped) = (Some(*n), None),
             Action::ToggleMod(n) => mods.toggle(*n),
             Action::SortMods(c) => mods.sort_by(*c),
             Action::PickMod(n) => {
@@ -1109,7 +1111,7 @@ fn buttons(
             Action::RestoreKeys => {
                 *binds = Bindings::default();
                 binds.save();
-                cui.capture = None;
+                (cui.capture, cui.swapped) = (None, None);
             }
             Action::Quit => {
                 exit.write(AppExit::Success);

@@ -119,8 +119,13 @@ fn build(
                     element(&ctx, c, &model, e, strings, preview.as_deref());
                 }
                 if *state.get() == Screen::Main {
-                    // Not retail: a small corner button; the retail main menu has no Mods entry.
-                    ctx.text_button(c, [670.0, 553.0, 780.0, 581.0], "Mods", "BlackChancery16", Action::Goto(Screen::Mods));
+                    // Not retail: a small corner button with how many mods are on; the retail main menu has no Mods entry.
+                    let on = model.mods.mods.iter().filter(|m| m.enabled).count();
+                    let label = if on == 0 { "Mods".to_string() } else { format!("Mods ({on} on)") };
+                    ctx.text_button(c, [640.0, 553.0, 780.0, 581.0], &label, "BlackChancery16", Action::Goto(Screen::Mods));
+                    // Not retail: the engine's version in the bottom-left corner.
+                    let version = format!("OpenProcyon {}", env!("CARGO_PKG_VERSION"));
+                    ctx.text(c, "Univers10", &version, 19.0, 212.0, 572.0, false, Color::srgb(0.6, 0.64, 0.7));
                 }
                 if *state.get() == Screen::SinglePlayer {
                     // Not retail: a small corner button, like Mods on the main menu; the retail Single Player menu has no Custom Missions entry.
@@ -543,8 +548,14 @@ fn options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, controls: bool, ingame:
         row.with_children(|c| {
             // Measured on the original: rows in Univers10, the header in UniversBold14 (the widget declares Univers12).
             ctx.text(c, "Univers10", label, 12.0, 200.0, row_h / 2.0, false, Color::WHITE);
-            ctx.text(c, "Univers10", &key, (r - l) * 0.6, 100.0, row_h / 2.0, false, if cui.capture == Some(n) { gold } else { Color::WHITE });
+            let lit = cui.capture == Some(n) || cui.swapped == Some(n);
+            ctx.text(c, "Univers10", &key, (r - l) * 0.6, 100.0, row_h / 2.0, false, if lit { gold } else { Color::WHITE });
         });
+    }
+    // Not retail: a key taken from another control swaps that control onto the old key; say so, as the row may be out of view.
+    if let Some((_, label, key)) = cui.swapped.and_then(|n| binds.rows.get(n)) {
+        let note = format!("{label} moved to {}", crate::bindings::key_name(*key));
+        ctx.text(c, "Univers10", &note, l, r - l, b + 12.0, true, gold);
     }
     // Scroll thumb (the mouse wheel scrolls).
     let (sx, st, sh) = if ingame { (592.0, 239.0, 132.0) } else { (683.0, 189.0, 271.0) };

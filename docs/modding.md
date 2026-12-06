@@ -348,9 +348,11 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Crew places in JSON (deck crews and townsfolk without editing a model) | a `crew_nodes` key in `ship.json`, or `data/crew_nodes.json` | presentation | `game/src/data/crew_nodes.rs`, `game/src/render/deckhands.rs` |
 | Number keys: primary ship on 1, secondaries on 2..9, 0, `\` | always | control | `game/src/bindings.rs` |
 | Auto fire *on* (#703): the command ship's direct-fire guns also fire at the clicked target on every reload (the original fires one volley per click or bank click); the weapon panel says so | always (A, rebindable as "Auto Fire On / Off"; off by default) | control | `game/src/combat/mod.rs`, `game/src/commands.rs`, `game/src/bindings.rs`, `game/src/panels.rs`, `content/data/hud/retail.json` |
-| Mods page and its main-menu button, the HD skies bake | always | control | `game/src/menu/mods.rs`, `game/src/classic/menu.rs` |
+| Mods page and its main-menu button (with how many mods are on), the HD skies bake | always | control | `game/src/menu/mods.rs`, `game/src/classic/menu.rs` |
 | Game list additions: the player's name box, the address box for virtual LANs, the status column, why a game ended | always | control | `game/src/menu/net_menu.rs`, `game/src/classic/menu.rs` |
 | Network lobby notices where the original's chat was, and the gameplay mods line of its information panel | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
+| The engine's version in the main menu's bottom-left corner | always | presentation | `game/src/classic/menu.rs` |
+| Control Options: a line saying which control a rebinding moved to the old key | always | control | `game/src/menu.rs`, `game/src/classic/menu.rs` |
 | Crew screen rows for any crew size: a post past seven seats wraps, extra single-post seats and gunners beyond the banks join the rows, portraits shrink to fit | always (ships whose posts fit the retail rows keep them) | presentation | `game/src/classic/crew_arms.rs` |
 | Drawn Prev / Next arrows and drop-down arrows in the menus, in place of the retail sprites | always | presentation | `game/src/classic/widgets.rs` |
 | Why under a network dialog (each item that differs, why the connection was lost) | always | control | `game/src/classic/net_dialog.rs` |
