@@ -517,8 +517,9 @@ pub fn banner_alpha(alpha: f32, distance: f32, dt: f32) -> f32 {
     (alpha + if distance <= BANNER_NEAR { BANNER_FADE * dt } else { -BANNER_FADE * dt }).clamp(0.0, 1.0)
 }
 
-/// Name-banner colour: the mission's banner type if set, else the colour of the map player that owns the ship (retail: the roster
-/// colour, e.g. slot 1 green), else red for our side and blue for the others.
+/// Name-banner colour: the mission's banner type if set, else the colour of the map player that owns the ship now (retail: the roster
+/// colour, e.g. slot 1 green; a capture moves it to the capturing team's colour, `sync_banner_colour`), else red for our side and blue
+/// for the others.
 pub fn banner_tint(ours: bool, ms: Option<&crate::campaign::MissionShip>, owner: Option<&crate::scenario::PlayerColor>) -> Color {
     match ms.map_or("", |m| m.banner.as_str()) {
         b if b.contains("Black") => Color::srgb(0.12, 0.12, 0.12),
@@ -576,8 +577,28 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::menu::overlay_closed),
         )
         .add_systems(PreUpdate, name_toggle)
-        .add_systems(Update, (fleet_model, update_visibility, find_contacts, talking_head, pause_button, speed_button).chain().in_set(HudSet))
+        .add_systems(Update, (sync_banner_colour, fleet_model, update_visibility, find_contacts, talking_head, pause_button, speed_button).chain().in_set(HudSet))
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
+}
+
+/// The roster colour of the fleet a ship fights for now: the row of its `FleetMember` when that row is on its side, else the first
+/// row of the side. None when the battle has no such row.
+fn owner_colour(side: crate::Side, member: Option<&crate::ship::FleetMember>, roster: &crate::alliance::Roster) -> Option<Color> {
+    let row = member.and_then(|m| roster.rows.iter().find(|r| r.owner == m.0 && r.side == side)).or_else(|| roster.rows.iter().find(|r| r.side == side))?;
+    Some(row.colour)
+}
+
+/// A captured ship's name ribbon takes the capturing team's colour. `PlayerColor` is written at spawn from the map player and read
+/// only by the banner (`banner_tint`); this is the one place it changes, and it writes nothing the simulation reads.
+fn sync_banner_colour(roster: Option<Res<crate::alliance::Roster>>, mut ships: Query<(&Ship, Option<&crate::ship::FleetMember>, &mut crate::scenario::PlayerColor)>) {
+    let Some(roster) = roster else { return };
+    for (ship, member, mut colour) in &mut ships {
+        if let Some(next) = owner_colour(ship.side, member, &roster)
+            && colour.0 != next
+        {
+            colour.0 = next;
+        }
+    }
 }
 
 /// `N` toggles the ship-name banners.
@@ -1607,5 +1628,34 @@ pub mod tests {
         t.pause();
         fresh.release(&mut t);
         assert!(t.is_paused(), "the afresh claim saw it paused already and let it stay paused");
+    }
+
+    /// A pirate's teal ribbon becomes the capturing Procyon fleet's blue. The hull, the speed and the mission flag string stay.
+    #[test]
+    fn capture_retints_the_name_banner_to_the_captors_team() {
+        use crate::Side;
+        use crate::alliance::{Roster, Row};
+        use crate::scenario::PlayerColor;
+        use crate::ship::FleetMember;
+
+        let mut app = App::new();
+        app.add_systems(Update, sync_banner_colour);
+        let (blue, teal) = (Color::srgb(0.15, 0.35, 0.95), Color::srgb(0.0, 0.55, 0.6));
+        let mut roster = Roster::default();
+        roster.rows.push(Row::new("player0".into(), Some("PSR Flare Panther".into()), 20, blue, Side::Player));
+        roster.rows.push(Row::new("player1".into(), Some("The Callico Jack".into()), 12, teal, Side::Enemy));
+        app.insert_resource(roster);
+        let mission = crate::campaign::MissionShip { flag: "Flag_Pirate00.tga".into(), ..default() };
+        let ship = app.world_mut().spawn((Ship { speed: 3.0, ..Ship::new(1, Side::Enemy) }, FleetMember("player1".into(), 0), PlayerColor(teal), mission)).id();
+        app.update();
+        assert_eq!(app.world().get::<PlayerColor>(ship).unwrap().0, teal, "its own team keeps the colour it spawned with");
+
+        app.world_mut().get_mut::<Ship>(ship).unwrap().side = Side::Player;
+        app.world_mut().entity_mut(ship).insert(FleetMember("player0".into(), 1 << 32));
+        app.update();
+        assert_eq!(app.world().get::<PlayerColor>(ship).unwrap().0, blue, "the ribbon wears the capturing team's colour");
+        let kept = app.world().get::<Ship>(ship).unwrap();
+        assert_eq!((kept.class, kept.speed, kept.heading), (1, 3.0, 0.0));
+        assert_eq!(app.world().get::<crate::campaign::MissionShip>(ship).unwrap().flag, "Flag_Pirate00.tga");
     }
 }
