@@ -85,7 +85,7 @@ fn a_hello_of_another_protocol_still_reads_and_is_refused_for_its_version_alone(
     let Ok(Some(Msg::Hello(theirs))) = read_all(wire).remove(0) else { panic!("reads") };
     let reasons = differences(&hello(0), &theirs);
     assert_eq!(reasons.len(), 1);
-    assert!(reasons[0].contains("protocol") && reasons[0].contains(&format!("version {PROTOCOL}")) && reasons[0].contains("99"), "{reasons:?}");
+    assert!(reasons[0].contains(&format!("network version is {PROTOCOL}")) && reasons[0].contains("99"), "{reasons:?}");
 }
 
 #[test]
@@ -103,13 +103,13 @@ fn the_refusal_lists_each_difference_readably() {
     other.data.insert("ship Ship_B".into(), "3".into());
     let reasons = differences(&host, &other);
     let expect = [
-        "CPU: the host is windows x86_64, the joining machine linux aarch64",
-        "seed: the host has 1, the joining machine 2",
+        "The host's computer is windows x86_64, yours linux aarch64",
+        "seed: the host has 1, you 2",
         "lobby setup",
-        "only the host has gun Cannon (from the base import)",
-        "ship Ship_A differs, on both machines from the base import",
-        "only the joining machine has ship Ship_B (from the base import)",
-        "3 of these come from the base import itself, so the imports differ: re-import on both machines from the same game version",
+        "only the host has gun Cannon (from the original game)",
+        "ship Ship_A differs, though the host and you both have it from the original game",
+        "only you have ship Ship_B (from the original game)",
+        "3 of these come from the original game files themselves, so the two imports differ: re-import on both computers from the same game version",
     ];
     assert_eq!(reasons.len(), expect.len(), "{reasons:#?}");
     for (r, e) in reasons.iter().zip(expect) {
@@ -130,9 +130,9 @@ fn a_refusal_names_the_mod_behind_each_sides_value() {
     assert_eq!(
         differences(&host, &joiner),
         [
-            "gun Cannon differs: the host's from mod \"Big Guns\" 1.2, the joining machine's from the base import",
-            "ship Ship_A differs: the host's from the base import, the joining machine's from mod \"Hulls\" 1.0, then mod \"More Hulls\" 2.0",
-            "only the joining machine has ship Ship_Silver (from mod \"Silver\" 1.0)",
+            "gun Cannon differs: the host has it from mod \"Big Guns\" 1.2, you from the original game",
+            "ship Ship_A differs: the host has it from the original game, you from mod \"Hulls\" 1.0, then mod \"More Hulls\" 2.0",
+            "only you have ship Ship_Silver (from mod \"Silver\" 1.0)",
         ],
         "a mod difference gives no re-import advice"
     );
@@ -141,7 +141,7 @@ fn a_refusal_names_the_mod_behind_each_sides_value() {
     assert!(differences(&hello(0), &same).is_empty(), "a mod that supplies the same values is no difference");
     let mut older = joiner.clone();
     older.set_origins(&origins(&[("gun Cannon", "mod \"Big Guns\" 1.1")]));
-    assert!(differences(&host, &older)[0].ends_with("the joining machine's from mod \"Big Guns\" 1.1"), "another version of the same mod reads as such");
+    assert!(differences(&host, &older)[0].ends_with("you from mod \"Big Guns\" 1.1"), "another version of the same mod reads as such");
 }
 
 #[test]
@@ -482,7 +482,7 @@ fn an_unreachable_relay_leaves_the_internet_list_empty_with_why() {
 fn a_join_through_the_relay_tells_why_it_is_refused() {
     let relay = LocalRelay::start();
     let why = relay::join(&relay.addr, "ZZZZZ", Duration::ZERO).expect_err("no such game");
-    assert!(why.starts_with("no game with code ZZZZZ"), "{why}");
+    assert!(why.starts_with("No game has the code ZZZZZ."), "{why}");
     // The host leaves while the joiner waits for it to accept: the relay turns the joiner away.
     let hosted = relay::host(&relay.addr, discovery::GameInfo::default(), false).unwrap();
     let code = hosted.code.clone();
@@ -491,7 +491,7 @@ fn a_join_through_the_relay_tells_why_it_is_refused() {
     std::thread::sleep(Duration::from_millis(300));
     drop(hosted);
     let why = waiting.join().unwrap().expect_err("the host left");
-    assert!(why.contains("host left") || why.starts_with("no game with code"), "{why}");
+    assert!(why.contains("host left") || why.starts_with("No game has the code"), "{why}");
 }
 
 #[test]
@@ -663,8 +663,8 @@ fn each_refusal_has_its_dialog_and_the_reason_comes_line_by_line() {
     assert_eq!(kinds, [DialogKind::DifferentVersions, DialogKind::GameStarted, DialogKind::GameFull, DialogKind::BadGameData, DialogKind::Kicked]);
     assert_eq!(DialogKind::of(None), DialogKind::ConnectionLost);
     let mut dialog = NetDialog::default();
-    dialog.show(DialogKind::BadGameData, "the host refused this machine:\n  ship A differs\n\n  ship B differs\n");
-    assert_eq!(dialog.0, Some((DialogKind::BadGameData, vec!["the host refused this machine:".into(), "ship A differs".into(), "ship B differs".into()])));
+    dialog.show(DialogKind::BadGameData, "The host refused to let you in:\n  ship A differs\n\n  ship B differs\n");
+    assert_eq!(dialog.0, Some((DialogKind::BadGameData, vec!["The host refused to let you in:".into(), "ship A differs".into(), "ship B differs".into()])));
 }
 
 /// #750 N: a machine that connected and then fell silent (no message, not even a ping: its network or power gone without closing the
@@ -885,4 +885,17 @@ fn host_on_the_command_line_stays_local_unless_relay_is_given() {
     assert_eq!(Listing::for_host(None), Listing::Local);
     assert_eq!(Listing::for_host(Some(" ".into())), Listing::Local);
     assert_eq!(Listing::for_host(Some("relay.example:7780".into())), Listing::Relay { relay: "relay.example:7780".into(), private: false });
+}
+
+/// Menu coherence pass: a dialog says what happened in the player's words; the log keeps the internal sentence.
+#[test]
+fn dialogs_say_what_happened_in_the_players_words() {
+    assert_eq!(player_words("player 1 left (it closed the connection)"), "Player 2 left the game.", "rows count from 1 on screen");
+    assert_eq!(player_words("the host left (it stopped answering)"), "The host left the game.");
+    assert_eq!(player_words("the match stopped: desync at tick 40 (p0 1, p1 2)"), DESYNC_WORDS);
+    assert_eq!(player_words("desync at tick 40"), "desync at tick 40", "a bare detail line stays as it is");
+    assert_eq!(player_words("ship A differs"), "ship A differs");
+    let mut dialog = NetDialog::default();
+    dialog.show(DialogKind::ConnectionLost, "player 0 left (it closed the connection)");
+    assert_eq!(dialog.0, Some((DialogKind::ConnectionLost, vec!["Player 1 left the game.".into()])));
 }

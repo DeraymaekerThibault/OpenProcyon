@@ -75,9 +75,9 @@ impl HostMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            HostMode::Internet => "Internet game",
-            HostMode::Private => "Private internet game",
-            HostMode::Local => "Local network game",
+            HostMode::Internet => "On the internet",
+            HostMode::Private => "By game code only",
+            HostMode::Local => "On the local network",
         }
     }
 }
@@ -313,7 +313,7 @@ pub(super) fn update_games(world: &mut World) {
         finder.update(now);
     }
     let found: Vec<(GameInfo, Option<String>)> = games.found().into_iter().map(|(i, w)| (i, if let Where::Relay(code) = w { Some(code) } else { None })).collect();
-    let internet_down = games.internet.as_ref().and_then(|(f, _)| f.down()).map(str::to_string);
+    let internet_down = games.internet.as_ref().and_then(|(f, relay)| f.down().map(|why| down_text(why, relay)));
     let relay = games.internet.is_some();
     // One entry per map a listed game plays (a full list's worth at most: #750 O), each digested once.
     if games.local.len() > 2 * crate::commands::net::discovery::MAX_ROWS {
@@ -364,6 +364,12 @@ pub(super) fn update_games(world: &mut World) {
     if let Some(why) = lost {
         world.resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::NoLan, &why);
     }
+}
+
+/// Why internet games are unavailable, in a player's words: a relay that cannot be reached "did not answer"; any other reason
+/// (another protocol version, a broken answer) is kept, calling the relay the server as the menus do.
+pub fn down_text(why: &str, relay: &str) -> String {
+    if why.starts_with("cannot reach") || why.contains("did not answer") { format!("the server at {relay} did not answer.") } else { why.replace("the relay", "the server") }
 }
 
 /// Typing into the text box in focus: characters, Backspace, Enter (the address box asks that address; the game name box acts as
@@ -487,7 +493,12 @@ pub(super) fn run_actions(world: &mut World) {
             NetAction::Join(id) => {
                 let Some(route) = world.resource::<Games>().route(id).filter(|_| !world.contains_resource::<crate::commands::net::Joining>()) else { continue };
                 world.resource_mut::<crate::commands::net::Notice>().0 = None;
-                world.insert_resource(crate::commands::net::start_join(route, name, false));
+                let game = world.resource::<NetMenu>().rows.iter().find(|r| r.id == id).map(|r| r.name.clone());
+                let joining = crate::commands::net::start_join(route, name, false);
+                world.insert_resource(match game {
+                    Some(game) => joining.with_game(&game),
+                    None => joining,
+                });
             }
             NetAction::JoinCode(_) if world.contains_resource::<crate::commands::net::Joining>() => {}
             NetAction::JoinCode(code) => {

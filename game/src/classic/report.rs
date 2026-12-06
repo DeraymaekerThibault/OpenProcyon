@@ -18,15 +18,21 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Update, draw);
 }
 
-/// The panel, in the 800x600 canvas: above the dialog frame (which starts at y 185).
-const PANEL: [f32; 4] = [110.0, 40.0, 690.0, 176.0];
-const TEXT_W: f32 = PANEL[2] - PANEL[0] - 28.0;
+/// The panel, in the 800x600 canvas: a match's above the dialog frame (which starts at y 185); a crash's in the middle of the main
+/// menu, clear of the logo and Single Player.
+fn panel(why: Why) -> [f32; 4] {
+    match why {
+        Why::Match => [110.0, 40.0, 690.0, 176.0],
+        Why::Crash => [110.0, 230.0, 690.0, 366.0],
+    }
+}
+const TEXT_W: f32 = 690.0 - 110.0 - 28.0;
 
 /// The panel's lines: what is offered, what the report holds, and where it is.
 fn lines(offer: &Offer) -> Vec<String> {
     let ask = match offer.why {
-        Why::Match => "Send a report of this match to the relay? It helps find what went wrong.",
-        Why::Crash => "The game stopped with an error last time. Send a report of that run to the relay?",
+        Why::Match => "Send a report of this game to the OpenProcyon developers? It helps find what went wrong.",
+        Why::Crash => "The game stopped with an error last time. Send a report of that run to the developers?",
     };
     let parts: Vec<String> = offer.report.parts.iter().map(|(name, bytes)| format!("{name} ({} KB)", bytes.div_ceil(1024).max(1))).collect();
     let holds = format!("It holds {}. Your home folder, user name, the players' names and IP addresses are left out.", parts.join(" and "));
@@ -83,9 +89,10 @@ fn draw(
                 modal_blocker(&ctx, c, ());
             }
             c.spawn((ctx.node(0.0, 0.0, 800.0, 600.0), ZIndex(2))).with_children(|c| {
-                stretched_window(&ctx, c, PANEL);
+                let at = panel(offer.why);
+                stretched_window(&ctx, c, at);
                 for (k, line) in text.iter().take(6).enumerate() {
-                    ctx.text(c, "Univers10", line, PANEL[0] + 14.0, TEXT_W, PANEL[1] + 18.0 + k as f32 * 15.0, false, Color::WHITE);
+                    ctx.text(c, "Univers10", line, at[0] + 14.0, TEXT_W, at[1] + 18.0 + k as f32 * 15.0, false, Color::WHITE);
                 }
                 for (rect, label, action) in buttons(&offer) {
                     ctx.text_button(c, rect, label, "Univers12", action);
@@ -108,8 +115,9 @@ pub(crate) fn buttons(offer: &Offer) -> Vec<([f32; 4], &'static str, Action)> {
         let done = matches!(offer.sending, Sending::Sent(_));
         list.push((if done { "Close" } else { "No Thanks" }, 90.0, Action::DropReport));
     }
-    let (top, bottom) = (PANEL[3] - 32.0, PANEL[3] - 10.0);
-    let mut x = PANEL[0] + 14.0;
+    let at = panel(offer.why);
+    let (top, bottom) = (at[3] - 32.0, at[3] - 10.0);
+    let mut x = at[0] + 14.0;
     list.into_iter()
         .map(|(label, w, action)| {
             let rect = [x, top, x + w, bottom];

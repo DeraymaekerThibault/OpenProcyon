@@ -65,7 +65,7 @@ pub fn refusal_text(reason: &str, code: Option<&str>) -> String {
     let code = code.map_or(String::new(), |c| format!(" {c}"));
     match reason {
         "version" => "the relay speaks another version of the relay protocol: update the game".into(),
-        "unknown_code" => format!("no game with code{code} (the host left, launched or mistyped it)"),
+        "unknown_code" => format!("No game has the code{code}. It may have started or closed, or the code is mistyped."),
         "host_left" => "the host left before letting this machine in".into(),
         "no_answer" => "the host did not answer: it may have lost its connection to the relay".into(),
         "busy" => "the relay is busy (too many connections): try again later".into(),
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn each_refusal_reads_as_a_sentence_and_an_unknown_one_is_stripped() {
-        assert!(refusal_text("unknown_code", Some("K7QXM")).starts_with("no game with code K7QXM"));
+        assert!(refusal_text("unknown_code", Some("K7QXM")).starts_with("No game has the code K7QXM."));
         assert!(refusal_text("host_left", None).contains("host left"));
         assert!(refusal_text("version", None).contains("update the game"));
         assert_eq!(refusal_text("<b>evil</b>\n\u{1b}[2J", None), "the relay refused (bevilb2J)");

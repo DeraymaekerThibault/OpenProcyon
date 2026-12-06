@@ -291,7 +291,7 @@ fn a_menu_match_that_stops_shows_connection_lost_and_leaving_the_battle_ends_the
         app
     };
     let mut app = lost(crate::scenario::Outcome::Playing);
-    assert_eq!(app.world().resource::<NetDialog>().0, Some((DialogKind::ConnectionLost, vec!["player 1 left (it closed the connection)".to_string()])));
+    assert_eq!(app.world().resource::<NetDialog>().0, Some((DialogKind::ConnectionLost, vec!["Player 2 left the game.".to_string()])));
     let app2 = lost(crate::scenario::Outcome::Victory);
     assert_eq!(app2.world().resource::<NetDialog>().0, None, "ignored during the end of the battle");
     // Leaving the battle: no lock-step, no menu match, the gate open again.
@@ -323,7 +323,7 @@ fn a_menu_match_after_another_battle_still_finds_a_desync_and_says_so() {
     let _ = std::fs::remove_file("desync-0-p0.csv");
     assert!(app.world().resource::<Turns>().desynced, "this machine hashed tick 0 and compared it");
     let shown = app.world().resource::<NetDialog>().0.clone();
-    assert!(shown.as_ref().is_some_and(|(kind, why)| *kind == DialogKind::ConnectionLost && why.iter().any(|l| l.contains("desync at tick 0"))), "{shown:?}");
+    assert!(shown.as_ref().is_some_and(|(kind, why)| *kind == DialogKind::ConnectionLost && why.iter().any(|l| l.contains("out of step"))), "{shown:?}");
     assert!(exits(&app).is_empty(), "a menu match does not end the program");
     assert!(app.world().resource::<Gate>().stopped, "the battle stops");
 }

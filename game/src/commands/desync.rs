@@ -256,13 +256,7 @@ pub(super) fn peers(
             gate.stop();
         }
         if let Some(mut dialog) = dialog.filter(|_| outcome.is_none_or(|o| *o == crate::scenario::Outcome::Playing)) {
-            dialog.show(
-                super::net::DialogKind::ConnectionLost,
-                &format!(
-                    "the match stopped
-{why}"
-                ),
-            );
+            dialog.show(super::net::DialogKind::ConnectionLost, super::net::DESYNC_WORDS);
         }
     } else {
         exit.write(crate::exit::app_exit(3));

@@ -117,7 +117,7 @@ From the command line the program still exits with codes 2 and 4 instead.
 & $game --find-games
 ```
 It listens for 3 seconds, prints each game (name, map, type, players, victory points and fleet size, whether this machine can join
-it, and the address to give `--join`) and quits. The status says `Ready`, `Different version`, `Map not installed`,
+it, and the address to give `--join`) and quits. The status says `Open to join`, `Different version`, `Map not installed`,
 `Needs mod "<name>" <version>` (the host plays with a gameplay mod this machine lacks) or `Game data differs`. Hosts answer on UDP
 port 47624: if M1's game is missing from the list, allow that port inbound on M1 as well (or use the address directly; a virtual LAN
 often does not carry broadcasts). Only one host per machine answers the list (the others log that the port is taken).
@@ -142,10 +142,10 @@ The lobby's notices also show the code. If M1 cannot reach the relay it hosts a 
 and plays a match through it.
 
 **From the menus, through a relay (#833 phase B):** with a relay set, Create Network Game has a toggle where the original had Friends
-Only: *Internet game* (the default; the game shows in every player's game list), *Private internet game* (joined by its code only)
-or *Local network game* (as without a relay). The lobby shows the game code under Launch with a **Copy** button. On M2 the game list
-shows local and internet games together (the **Where** column says LAN or Internet); pick the game and Join, or type (or paste with
-Ctrl+V) the code into the **Code** box under the player name and press Join. The box fills itself when the clipboard holds a code
+Only, captioned *Players find it*: *On the internet* (the default; the game shows in every player's game list), *By game code only*
+(a private game) or *On the local network* (as without a relay). The lobby shows the game code under Launch with a **Copy** button. On M2 the game list
+shows local and internet games together (the **Net** column says Local or Internet); pick the game and Join, or type (or paste with
+Ctrl+V) the code into the **Game code** box under the player name and press Join. The box fills itself when the clipboard holds a code
 as M2's game list opens or its window comes back to the front. If the relay cannot be reached, the list says *Internet games
 unavailable* and still shows LAN games; hosting an internet game then falls back to the local network and the lobby says so.
 `python3 -m tools.battle_check net_menu_relay` plays all of this from the menus on one computer.

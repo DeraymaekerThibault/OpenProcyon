@@ -171,3 +171,11 @@ fn hidden_games_leave_their_places_to_the_relays() {
     assert_eq!(hidden.last().map(|(i, w)| (i.id, w.clone())), Some((1000, Where::Relay("K7QXM".into()))));
     assert_eq!(merge(lan, relay.iter(), true).len(), max, "every game shown: the list is full");
 }
+
+/// Menu coherence pass: the game list's down line names the server and drops transport detail.
+#[test]
+fn the_down_line_names_the_server() {
+    assert_eq!(down_text("cannot reach 1.2.3.4:5 (refused)", "relay.example:47600"), "the server at relay.example:47600 did not answer.");
+    assert_eq!(down_text("the relay did not answer in 5 s", "r:1"), "the server at r:1 did not answer.");
+    assert_eq!(down_text("the relay sent no list", "r:1"), "the server sent no list");
+}

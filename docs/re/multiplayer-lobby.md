@@ -181,11 +181,12 @@ runs no such service (#369 section 1). These parts are left out:
 | Kicked | the host's slot menu Kick (`NetPeer::kick`); the machine is refused with the kicked kind |
 
 Ours for internet play (#833 phase B, not retail; the original's Internet screens served its matching server): there is no
-LAN / Internet choice screen. With a relay set, the one game list holds the local network's games and the relay's (a **Where**
-column, LAN or Internet), and a **Code** box under the player name joins a game by its code. Create Network Game's Friends Only
-place holds a toggle of where the game is found: Internet (the default with a relay), Private internet (joined by code only), Local
-network. An internet lobby shows its game code with a **Copy** button under Launch / I'm Ready. Without a relay these screens are as
-before. Positions are ours and PROVISIONAL.
+LAN / Internet choice screen. With a relay set, the one game list holds the local network's games and the relay's (a **Net**
+column, Local or Internet), and a **Game code** box under the player name joins a game by its code. Create Network Game's Friends
+Only place holds a toggle of where the game is found, captioned *Players find it*: On the internet (the default with a relay), By
+game code only (private), On the local network. An internet lobby shows its game code with a **Copy** button under Launch / I'm Ready. A join that never reaches a lobby
+(an unknown game code, a host that cannot be reached) shows the Game Started dialog's frame with its first line only, *Unable To
+Join Game.*, and why: nothing was connected, so not Connection Lost. Without a relay these screens are as before. Positions are ours and PROVISIONAL.
 
 Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready player's name is drawn in gold; Waiting For Players
 shows on every machine (ours loads first and waits after, so it appears once this machine has loaded, and its bar counts the
