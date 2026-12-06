@@ -65,6 +65,11 @@ const MENU_JOIN_FOR: Duration = Duration::from_secs(10);
 /// hangs while its connection still pings would otherwise stall the match for ever (the original has no such limit). Only the players
 /// whose turn the host's own next tick waits for are handed over, not a machine that is itself waiting on them. PROVISIONAL: 30 s.
 const TURN_FOR: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(30) };
+/// After the Launch, how long the host waits, once its own battle has loaded, for every seated machine's battle to load (#861 review):
+/// a machine whose game hangs while loading, its connection still pinging, would otherwise keep every machine on Waiting For Players for
+/// ever. The machines not loaded by then are dropped and the match ends (the others cannot play without their rows). PROVISIONAL:
+/// 120 s, ours (the original has no such limit).
+const LOAD_FOR: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(120) };
 /// How long a connection may stay without a row (it has not joined the lobby, or its hello was not accepted) before the host closes
 /// it (#750 O: a connection that only pings would otherwise hold a place for ever). PROVISIONAL.
 const UNSEATED_FOR: Duration = if cfg!(test) { Duration::from_secs(5) } else { Duration::from_secs(30) };
@@ -205,6 +210,8 @@ pub struct NetPeer {
     handovers: Vec<(PlayerId, u32, String)>,
     /// The host in a battle: the tick its lock-step last asked for and since when (`TURN_FOR`).
     stall: Option<(u32, Instant)>,
+    /// The host, after the Launch: since when its own battle has loaded (`LOAD_FOR`).
+    loaded_at: Option<Instant>,
     /// The host of an internet game: its control connection to the relay (`relay.rs`), until the Launch.
     relay: Option<relay::Control>,
 }
@@ -226,6 +233,7 @@ impl NetPeer {
             next_turn: Default::default(),
             handovers: vec![],
             stall: None,
+            loaded_at: None,
             desync: None,
             left: false,
             inbox: vec![],
@@ -296,6 +304,7 @@ impl NetPeer {
     /// meanwhile are told the map.
     pub fn open_lobby(&mut self, mine: Hello, lobby: Lobby) {
         info!("network: lobby open on {}", lobby.setup.map);
+        lobby.see_names();
         self.mine = Some(mine);
         self.lobby = Some(lobby);
         self.admit();
@@ -453,8 +462,26 @@ impl NetPeer {
                 info!("network: closed a connection that joined nothing within {} s", UNSEATED_FOR.as_secs());
                 self.drop_link(id);
             }
+            self.drop_unloaded();
             self.admit();
         }
+    }
+
+    /// The host on Waiting For Players: once `LOAD_FOR` has passed since its own battle loaded, the seated machines whose battle has
+    /// not loaded are dropped and the match ends.
+    fn drop_unloaded(&mut self) {
+        if self.started() || self.gone.is_some() || !self.launched() || self.loaded_at.is_none_or(|t| t.elapsed() < LOAD_FOR) {
+            return;
+        }
+        let late: Vec<(usize, PlayerId)> = self.net.links.iter().filter(|l| !l.loaded).filter_map(|l| Some((l.id, l.player?))).collect();
+        if late.is_empty() {
+            return;
+        }
+        for &(id, _) in &late {
+            self.drop_link(id);
+        }
+        let players: Vec<String> = late.iter().map(|(_, p)| p.0.to_string()).collect();
+        self.announce(format!("player {} did not load the battle within {} s", players.join(", "), LOAD_FOR.as_secs()));
     }
 
     fn connected(&mut self, stream: TcpStream) {
@@ -521,9 +548,15 @@ impl NetPeer {
             (true, Msg::Change(want)) if from.is_some() && !self.launched() => self.request(machine_of(id), Request::Change(want)),
             (true, Msg::Ready) if from.is_some() && !self.launched() => self.request(machine_of(id), Request::Ready),
             (true, Msg::Change(_) | Msg::Ready) if from.is_some() => {}
+            // A seated machine's second hello after the start is out of turn: its player goes to the computer (`closed`).
+            (true, Msg::Hello(_)) if self.started() && from.is_some() && self.net.link(id).is_some_and(|l| l.loaded) => {
+                self.closed(id, "it sent its handshake again after the start")
+            }
             (true, Msg::Hello(hello)) if self.started() && !hello_waiting => self.refuse(id, &hello, vec!["the match has already started".into()]),
             (true, Msg::Hello(hello)) if !hello_waiting => self.waiting.push((id, hello)),
-            (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) => {
+            // Turns come only once the match has started, from a machine whose battle has loaded: one sent in the lobby or while the
+            // battle loads is out of turn (below), so nothing is queued for a row another machine may take.
+            (true, Msg::Turn { player, tick, orders, sync }) if from == Some(player) && self.started() && self.net.link(id).is_some_and(|l| l.loaded) => {
                 // Each player's turns come one per tick, in order, from `INPUT_DELAY` (#750 O): a turn for any other tick would stop every
                 // machine's lock-step at the gap, so that machine is dropped (and, in a battle, handed to the computer) instead.
                 let due = self.next_turn.get(&player).copied().unwrap_or(super::lockstep::INPUT_DELAY);
@@ -537,8 +570,9 @@ impl NetPeer {
                 self.inbox.push(Turn { player, tick, orders, sync });
             }
             // A seated machine leaving the lobby frees its row (`closed`), whatever it says.
-            (true, Msg::Bye { why, .. }) if from.is_some() && self.lobby.is_some() && !self.launched() => self.closed(id, &why),
+            (true, Msg::Bye { why, .. }) if from.is_some() && self.lobby.is_some() && !self.launched() => self.closed(id, &peer_text(&why)),
             (true, Msg::Bye { why, desync }) if from.is_some() => {
+                let why = peer_text(&why);
                 self.drop_link(id);
                 match from {
                     Some(player) if self.started() && desync.is_none() => self.hand_over(player, &why),
@@ -561,24 +595,34 @@ impl NetPeer {
             }
             (false, Msg::Refuse { reasons, kind }) => {
                 self.refusal = kind;
-                self.refused = Some(format!("the host refused this machine:\n  {}", reasons.join("\n  ")));
+                self.refused = Some(format!("the host refused this machine:\n  {}", peer_lines(&reasons).join("\n  ")));
             }
             (false, Msg::Welcome { row, machine }) if self.joins_lobby => {
                 info!("network: joined the host's lobby on row {row}");
                 self.seat = Some((row, machine));
             }
-            (false, Msg::Lobby(lobby)) if self.joins_lobby => self.lobby = Some(lobby),
+            (false, Msg::Lobby(mut lobby)) if self.joins_lobby => {
+                // The host's names are shown and logged here (#865).
+                for seat in &mut lobby.seats {
+                    seat.name = peer_text(&seat.name);
+                }
+                lobby.game = peer_text(&lobby.game);
+                lobby.see_names();
+                self.lobby = Some(lobby);
+            }
             (false, Msg::Turn { player, tick, orders, sync }) => self.inbox.push(Turn { player, tick, orders, sync }),
             (false, Msg::Handover { player, from, name }) => {
+                let name = peer_text(&name);
+                crate::report::seen(&name);
                 info!("network: {name} left; the computer captains player {} from tick {from}", player.0);
                 self.handovers.push((player, from, name));
             }
             (false, Msg::Bye { why, desync }) => {
                 self.desync = self.desync.or(desync);
-                self.gone.get_or_insert(why);
+                self.gone.get_or_insert(peer_text(&why));
             }
             // In a lobby that frees the machine's row; in a battle it hands its player over; from the host it ends the match (`closed`).
-            (_, msg) => self.closed(id, &format!("it sent a message out of turn ({msg:?})")),
+            (_, msg) => self.closed(id, &peer_text(&format!("it sent a message out of turn ({msg:?})"))),
         }
     }
 
@@ -689,6 +733,7 @@ impl NetPeer {
         match lobby::check_join(mine, hello, started, lobby) {
             Ok(row) => {
                 lobby.seat(row, machine_of(id), &hello.name);
+                crate::report::seen(&lobby.seats[row].name);
                 info!("network: {} joined the lobby on row {row}", lobby.seats[row].name);
                 if let Some(l) = self.net.link_mut(id) {
                     l.player = Some(PlayerId(row as u8));
@@ -857,6 +902,7 @@ impl Peer for NetPeer {
             let player = hello.player;
             self.mine = Some(hello);
             if self.host {
+                self.loaded_at = Some(Instant::now());
                 self.mark_loaded(lobby::HOST, player);
             }
             self.greet();
@@ -1192,9 +1238,15 @@ pub enum Listing {
 }
 
 impl Listing {
-    /// `--host`'s: listed on the relay when one is set (`relay_address`), else on the local network.
+    /// `--host <port>`'s: on the local network, on that port, unless the command line also gives `--relay` (the Relay option and a
+    /// release's default relay are the menus': Create Network Game's Internet / Local choice).
     pub fn from_command_line() -> Self {
-        relay_address().map_or(Listing::Local, |relay| Listing::Relay { relay, private: false })
+        Self::for_host(crate::cli::value("--relay"))
+    }
+
+    /// [`Self::from_command_line`] for the command line's `--relay` value.
+    pub fn for_host(relay: Option<String>) -> Self {
+        pick_relay(relay, None, None).map_or(Listing::Local, |relay| Listing::Relay { relay, private: false })
     }
 }
 
@@ -1230,7 +1282,7 @@ pub fn host_lobby(port: u16, name: String, game: Option<String>, listing: Listin
     Ok(match discovery::Advert::start(discovery::PORT) {
         Ok(advert) => lobby.advertised(advert, port),
         Err(e) => {
-            warn!("network: the game will not show in game lists: UDP port {} is taken ({e}); join it by its address", discovery::PORT);
+            warn!("network: the game will not show in game lists (UDP port {}: {e}); join it by its address", discovery::PORT);
             lobby
         }
     })
@@ -1240,7 +1292,7 @@ pub fn host_lobby(port: u16, name: String, game: Option<String>, listing: Listin
 #[derive(Resource)]
 pub struct Joining {
     route: Route,
-    answer: Mutex<Receiver<Result<(TcpStream, String), String>>>,
+    answer: Mutex<Receiver<Result<(TcpStream, String), (String, Option<Refusal>)>>>,
     name: String,
     /// Started by `--join`: a failure ends the program (exit code 2) instead of going back to the game list.
     command_line: bool,
@@ -1255,7 +1307,7 @@ pub fn start_join(route: Route, name: String, command_line: bool) -> Joining {
     // A thread that cannot start drops `tx`: `poll_join` then ends the join.
     spawn("net-join", move || {
         info!("network: reaching {}", theirs.describe());
-        let _ = tx.send(theirs.reach(reach_for).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
+        let _ = tx.send(theirs.reach(reach_for).map_err(|e| (e, None)).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
     });
     Joining { route, answer: Mutex::new(rx), name, command_line }
 }
@@ -1291,7 +1343,7 @@ fn poll_join(world: &mut World) {
     let answer = match answer {
         Some(Ok(answer)) => answer,
         Some(Err(std::sync::mpsc::TryRecvError::Empty)) => return,
-        _ => Err("the join stopped".to_string()),
+        _ => Err(("the join stopped".to_string(), None)),
     };
     let joining = world.remove_resource::<Joining>().expect("checked");
     match answer {
@@ -1302,13 +1354,14 @@ fn poll_join(world: &mut World) {
             world.insert_resource(if joining.command_line { lobby.from_command_line() } else { lobby });
             world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Lobby);
         }
-        Err(why) if joining.command_line => {
+        Err((why, _)) if joining.command_line => {
             error!("--join: {why}");
             world.write_message(crate::exit::app_exit(2));
         }
-        Err(why) => {
+        Err((why, refusal)) => {
             warn!("network: {why}");
-            world.resource_mut::<NetDialog>().show(DialogKind::ConnectionLost, &why);
+            // The host's refusal shows as its own dialog (Different Versions, Game Started), as a later one does (`NetLobby::pump`).
+            world.resource_mut::<NetDialog>().show(DialogKind::of(refusal), &why);
             world.resource_mut::<Notice>().0 = Some(why);
         }
     }
@@ -1330,8 +1383,19 @@ fn reach(addr: &str, patience: Duration) -> Result<TcpStream, String> {
     }
 }
 
-/// Sends `ask` on `stream` and reads the host's answer: the map of its lobby, or why not.
-fn ask(stream: &TcpStream, patience: Duration) -> Result<String, String> {
+/// Sends `ask` on `stream` and reads the host's answer: the map of its lobby, or why not (and which refusal, when the host said).
+fn ask(stream: &TcpStream, patience: Duration) -> Result<String, (String, Option<Refusal>)> {
+    match answer_to_ask(stream, patience).map_err(|e| (e, None))? {
+        // The map is matched against this machine's skirmish list and names a folder of its data: only an id (#833 Security).
+        Msg::LobbyOpen { map } if discovery::is_map_id(&map) => Ok(map),
+        Msg::LobbyOpen { .. } => Err(("the host sent a map id this game cannot use".into(), None)),
+        Msg::Refuse { reasons, kind } => Err((format!("the host refused this machine:\n  {}", peer_lines(&reasons).join("\n  ")), kind)),
+        other => Err((peer_text(&format!("the host answered with something else ({other:?})")), None)),
+    }
+}
+
+/// Sends `ask` on `stream` and reads the host's first message that is not a ping.
+fn answer_to_ask(stream: &TcpStream, patience: Duration) -> Result<Msg, String> {
     let _ = stream.set_nodelay(true);
     (&*stream).write_all(&encode(&Msg::Ask { protocol: PROTOCOL })).map_err(|e| format!("the connection broke ({e})"))?;
     // One byte at a time: the stream goes on to the match, so nothing after the answer may be read here. The host's pings are skipped,
@@ -1360,13 +1424,37 @@ fn ask(stream: &TcpStream, patience: Duration) -> Result<String, String> {
     };
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     match answer {
-        // The map is matched against this machine's skirmish list and names a folder of its data: only an id (#833 Security).
-        Ok(Some(Msg::LobbyOpen { map })) if discovery::is_map_id(&map) => Ok(map),
-        Ok(Some(Msg::LobbyOpen { .. })) => Err("the host sent a map id this game cannot use".into()),
-        Ok(Some(Msg::Refuse { reasons, .. })) => Err(format!("the host refused this machine:\n  {}", reasons.join("\n  "))),
-        Ok(other) => Err(format!("the host answered with something else ({other:?})")),
-        Err(e) => Err(format!("the host sent {e}")),
+        Ok(Some(msg)) => Ok(msg),
+        Ok(None) => Err("the host closed the connection before it answered".into()),
+        Err(e) => Err(peer_text(&format!("the host sent {e}"))),
     }
+}
+
+/// Longest text from another machine shown or logged here (#865), in characters.
+pub const PEER_TEXT_MAX: usize = 300;
+/// Most lines of another machine's refusal shown or logged.
+const PEER_LINES_MAX: usize = 20;
+
+/// Text another machine sent (a `bye`'s why, a refusal's reason, a player's name in a handover) as this machine shows and logs it
+/// (#865): control characters and line breaks become spaces, and it is cut to `PEER_TEXT_MAX` characters, so it can neither write
+/// lines of its own into the log nor fill a dialog.
+pub fn peer_text(text: &str) -> String {
+    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let flat = flat.trim();
+    if flat.chars().count() <= PEER_TEXT_MAX {
+        return flat.to_string();
+    }
+    let cut: String = flat.chars().take(PEER_TEXT_MAX).collect();
+    format!("{}...", cut.trim_end())
+}
+
+/// A refusal's reasons from another machine, each as `peer_text`, at most `PEER_LINES_MAX` of them (and a line saying how many more).
+pub fn peer_lines(reasons: &[String]) -> Vec<String> {
+    let mut lines: Vec<String> = reasons.iter().take(PEER_LINES_MAX).map(|r| peer_text(r)).collect();
+    if reasons.len() > PEER_LINES_MAX {
+        lines.push(format!("and {} more", reasons.len() - PEER_LINES_MAX));
+    }
+    lines
 }
 
 #[cfg(test)]

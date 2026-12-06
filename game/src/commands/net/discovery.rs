@@ -116,7 +116,8 @@ impl Advert {
         let port = socket.local_addr()?.port();
         let info = Arc::new(Mutex::new(None::<GameInfo>));
         let weak = Arc::downgrade(&info);
-        std::thread::spawn(move || {
+        // A thread the system refuses is an error, as a port in use is: the game is still joined by its address (#750 O).
+        let started = super::transport::spawn("net-advert", move || {
             let mut buf = vec![0u8; MIN_QUERY * 2];
             loop {
                 let got = socket.recv_from(&mut buf);
@@ -132,6 +133,9 @@ impl Advert {
                 }
             }
         });
+        if !started {
+            return Err(std::io::Error::other("cannot start a thread to answer the game list"));
+        }
         Ok(Advert { info, port })
     }
 
@@ -272,9 +276,12 @@ impl Local {
     }
 }
 
-/// Whether `map` (a map id another machine sent) is an id: letters, digits, `_` and `-`, so it is never a path (#833 Security).
+/// Whether `map` (a map id another machine sent) is one folder name, so it is never a path (#833 Security): at most 128 bytes, not
+/// `.` or `..`, no slash, backslash, colon or other character a folder name cannot hold on Windows, no control character, no space
+/// at either end. Any skirmish map folder a mod can add passes (#861 review: the game list offers every one).
 pub fn is_map_id(map: &str) -> bool {
-    !map.is_empty() && map.len() <= 128 && map.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    let forbidden = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+    !map.is_empty() && map.len() <= 128 && map != "." && map != ".." && map.trim() == map && !map.chars().any(forbidden)
 }
 
 /// Whether this machine can join a game of the list (#750 section 3), the first that applies.

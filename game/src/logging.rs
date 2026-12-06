@@ -126,6 +126,10 @@ fn redact_arg(arg: &str) -> String {
 fn file_layer(_: &mut App) -> Option<BoxedLayer> {
     let path = log_path()?;
     fs::create_dir_all(path.parent()?).ok()?;
+    // The names the run before saw go with its log (`report::seen`); an older list never stands for it.
+    let previous_names = path.with_file_name(crate::report::PREVIOUS_NAMES);
+    let _ = fs::remove_file(&previous_names);
+    let _ = fs::rename(path.with_file_name(crate::report::NAMES), previous_names);
     let mut file = Rotating::open(path).ok()?;
     let args = redacted_args();
     use std::io::Write;

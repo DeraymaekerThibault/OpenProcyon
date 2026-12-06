@@ -5,8 +5,8 @@
 //!
 //! A report is one text: a short header (version, game code, player), then the run's `openprocyon.log` and, for a desync, the
 //! match's `desync-*.csv` snapshots, each under a `===== <name> =====` line. Nothing else goes in (a test checks this). Before it
-//! leaves the machine the user's home folder, user name, the match's player names and game name, and every IP address are replaced
-//! (`redact`), so nothing in it points to a person (`docs/relay-data.md`), and it is cut to fit the relay's `report_max` (`BUDGET`):
+//! leaves the machine the user's home folder, user name, every player name and game name the run saw (`seen`), and every IP address
+//! are replaced (`redact`), so nothing in it points to a person (`docs/relay-data.md`), and it is cut to fit the relay's `report_max` (`BUDGET`):
 //! a long log keeps its start and its end.
 //!
 //! The game code and player number label the report, so the relay operator can read the reports of every machine of one match
@@ -44,6 +44,48 @@ impl Hide {
         let var = |keys: &[&str]| keys.iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
         Hide { home: var(&["USERPROFILE", "HOME"]), user: var(&["USERNAME", "USER"]), names }
     }
+}
+
+/// Every name players typed that this run has seen (`seen`): its own player name, each lobby seat's, game names, players handed to
+/// the computer. Both reports hide them all, so a player who joined and left before the Launch, or the names of a match before a
+/// crash, stay hidden.
+static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The file beside the log that keeps `SEEN` for the next run's crash report; `logging` moves it to `PREVIOUS_NAMES` at start, as it
+/// moves the log.
+pub const NAMES: &str = "openprocyon.names";
+pub const PREVIOUS_NAMES: &str = "openprocyon.previous.names";
+
+/// This run has seen `name` (a name a player typed, this machine's or another's): reports hide it from now on. Shorter than two
+/// characters it is not hidden (`redact`).
+pub fn seen(name: &str) {
+    let name = name.trim();
+    if name.chars().count() < 2 {
+        return;
+    }
+    let Ok(mut seen) = SEEN.lock() else { return };
+    if seen.iter().any(|n| n == name) {
+        return;
+    }
+    seen.push(name.to_string());
+    #[cfg(not(test))]
+    if let Some(path) = crate::logging::log_path().map(|p| p.with_file_name(NAMES)) {
+        use std::io::Write;
+        // One name per line: a line break inside a name would make two.
+        let line = format!("{}\n", name.replace(|c: char| c.is_control(), " "));
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+    }
+}
+
+/// The names this run has seen (`seen`).
+pub fn seen_names() -> Vec<String> {
+    SEEN.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// The names the run before this one saw (`PREVIOUS_NAMES`).
+fn previous_names() -> Vec<String> {
+    let Some(path) = crate::logging::log_path().map(|p| p.with_file_name(PREVIOUS_NAMES)) else { return vec![] };
+    std::fs::read_to_string(path).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// A report ready to be shown or sent.
@@ -199,17 +241,18 @@ pub fn for_match(label: &MatchLabel) -> Option<Report> {
     let log = std::fs::read(crate::logging::log_path()?).ok()?;
     let csvs: Vec<(String, String)> =
         label.desync.iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), String::from_utf8_lossy(&std::fs::read(p).ok()?).into_owned()))).collect();
-    let hide = Hide::of_this_user(label.names.clone());
+    let hide = Hide::of_this_user(seen_names());
     Some(build(label.code.as_deref(), label.player, "openprocyon.log", &String::from_utf8_lossy(&log), &csvs, &hide))
 }
 
-/// The report of the run before this one, if it ended in a panic (`names`: the player names this machine knows).
-pub fn for_crash(names: Vec<String>) -> Option<Report> {
+/// The report of the run before this one, if it ended in a panic: it hides every name that run saw and every name this one has.
+pub fn for_crash() -> Option<Report> {
     let path = crate::logging::log_path()?.with_file_name("openprocyon.previous.log");
     let log = String::from_utf8_lossy(&std::fs::read(path).ok()?).into_owned();
     if !crashed(&log) {
         return None;
     }
+    let names = previous_names().into_iter().chain(seen_names()).collect();
     Some(build(None, None, "openprocyon.previous.log", &log, &[], &Hide::of_this_user(names)))
 }
 
@@ -281,8 +324,6 @@ pub struct MatchLabel {
     pub player: Option<u8>,
     /// Desync snapshots this machine wrote in the match.
     pub desync: Vec<PathBuf>,
-    /// The names players typed for the match (player names, the game's name), hidden in its report.
-    pub names: Vec<String>,
 }
 
 #[cfg(test)]
@@ -295,10 +336,17 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Startup, offer_crash).add_systems(Update, (offer_on_bad_end, drop_with_dialog, actions, poll, send_unasked).chain());
 }
 
-/// Dev hook (tools/battle_check.py `net_report_desync`): with `PROCYON_SEND_REPORT=1` an offered report is sent at once, and once the
-/// relay answered the run ends, with code 0 when it stored the report and 1 when not.
-fn send_unasked(offer: Option<ResMut<Offer>>, mut exit: MessageWriter<AppExit>, mut done: Local<bool>) {
-    let Some(mut offer) = offer.filter(|_| !*done && std::env::var("PROCYON_SEND_REPORT").is_ok_and(|v| v == "1")) else { return };
+/// Whether an offered report is sent without asking: only in a scripted run (`--script`, the battle check) with
+/// `PROCYON_SEND_REPORT=1` (#865: a player's game, which runs no script, always asks, whatever its environment).
+pub fn sends_unasked(script: bool, env: Option<&str>) -> bool {
+    script && env == Some("1")
+}
+
+/// Dev hook (tools/battle_check.py `net_report_desync`, scripted runs only, `sends_unasked`): an offered report is sent at once, and
+/// once the relay answered the run ends, with code 0 when it stored the report and 1 when not.
+fn send_unasked(offer: Option<ResMut<Offer>>, cfg: Res<crate::Config>, mut exit: MessageWriter<AppExit>, mut done: Local<bool>) {
+    let unasked = || sends_unasked(cfg.script.is_some(), std::env::var("PROCYON_SEND_REPORT").ok().as_deref());
+    let Some(mut offer) = offer.filter(|_| !*done && unasked()) else { return };
     match &offer.sending {
         Sending::Ready => send(&mut offer),
         Sending::Busy(_) => {}
@@ -315,10 +363,11 @@ fn send_unasked(offer: Option<ResMut<Offer>>, mut exit: MessageWriter<AppExit>, 
 
 /// At start: the run before ended in a panic and a relay is set: offer its report (on the main menu).
 fn offer_crash(mut commands: Commands, settings: Res<crate::menu::Settings>, cfg: Res<crate::Config>) {
+    seen(&settings.player_name);
     if cfg.script.is_some() || crate::commands::net::relay_address().is_none() {
         return;
     }
-    if let Some(report) = for_crash(vec![settings.player_name.clone()]) {
+    if let Some(report) = for_crash() {
         info!(
             "report: the run before ended in a panic; its report is offered ({} bytes: {})",
             report.text.len(),
