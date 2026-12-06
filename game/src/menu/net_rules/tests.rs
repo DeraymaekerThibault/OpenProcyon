@@ -223,3 +223,30 @@ fn the_network_lobbys_buttons_follow_the_rules() {
     assert!(!enabled(press("Open Map Description Dialog Button", &sk, Some(&joined_ready))));
     assert!(!enabled(press("Open Next Screen Button", &sk, Some(&joined_ready))), "Launch is the host's");
 }
+
+/// Playtest (v0.3): on a free-for-all map with a team list, the Open row a machine joins keeps the map file's team, here the host's.
+/// Once both pressed I'm Ready nothing could move either of them (ready rows are fixed) and the launch waited for an opponent.
+#[test]
+fn a_machine_joining_a_free_for_all_map_gets_a_team_of_its_own() {
+    let mut sk = lobby();
+    sk.map_doc = crate::data::MapDoc::from_value(&serde_json::json!({"assemble": true, "alliance_change": true, "teams": [{"race": 0}, {"race": 1}]}));
+    assert!(sk.free_teams());
+    (sk.slots[1].kind, sk.slots[1].team) = (Kind::Open, 0);
+    (sk.slots[2].kind, sk.slots[3].kind, sk.slots[3].team) = (Kind::Closed, Kind::Open, 0);
+    // The machine takes row 1 (the lobby's rows come to the host's screen as a human row).
+    sk.slots[1].kind = Kind::Human;
+    sk.own_team(1);
+    assert_ne!(sk.slots[1].team, sk.slots[0].team, "not on the host's team");
+    sk.slots[1].fleet = vec!["Ship_Pirate_Sloop".into()];
+    assert_eq!(seats(true, 0, [true, true, false, false]).launch_error(&sk), None);
+    // A new computer on such a map takes a team of its own the same way; picking Computer again keeps it.
+    sk.choose(Cell::Player(3), Choice::Computer);
+    let team = sk.slots[3].team;
+    assert!(![sk.slots[0].team, sk.slots[1].team].contains(&team), "computer on team {team}");
+    sk.choose(Cell::Player(3), Choice::Computer);
+    assert_eq!(sk.slots[3].team, team);
+    // A row whose map team nobody else is on keeps it.
+    sk.slots[1].team = 5;
+    sk.own_team(1);
+    assert_eq!(sk.slots[1].team, 5);
+}

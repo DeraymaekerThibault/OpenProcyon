@@ -744,6 +744,19 @@ impl Skirmish {
         // The map's 'Is Alliance Change Allowed' (true on exactly the free-for-all maps); older imports fall back to 'no team list'.
         self.open() && self.map_doc.alliance_change.unwrap_or(self.map_doc.teams.is_empty())
     }
+    /// On a free-for-all map, row `i` takes the first team no other live row is on when it has no team or shares one: a new computer,
+    /// and a machine that joins the network lobby (its Open row keeps the map file's team, which can be the host's).
+    /// PROVISIONAL: the original gave the first computer on a free-for-all map Pirate, Team 2 beside a Navy, Team 1 player; the spec
+    /// does not say which team a joining machine starts on.
+    pub fn own_team(&mut self, i: usize) {
+        let taken = |t: i32| self.slots.iter().enumerate().any(|(j, s)| j != i && s.kind.live() && s.team == t);
+        if self.free_teams()
+            && let Some(team) = self.slots.get(i).map(|s| s.team)
+            && (team < 0 || taken(team))
+        {
+            self.slots[i].team = (0..TEAMS).find(|&t| !taken(t)).unwrap_or(0);
+        }
+    }
     /// The entries of a pull-down, the current value first (as the original lists them). Empty = the cell is not editable.
     pub fn choices(&self, cell: Cell) -> Vec<Choice> {
         let open = self.open();
@@ -792,18 +805,17 @@ impl Skirmish {
         let free = self.free_teams();
         match (cell, choice) {
             (Cell::Player(i), Choice::Computer | Choice::Open | Choice::Close) => {
-                let used: Vec<i32> = self.slots.iter().filter(|s| s.kind.live()).map(|s| s.team).collect();
                 let Some(s) = self.slots.get_mut(i).filter(|s| s.kind != Kind::Human) else { return };
                 match choice {
-                    Choice::Computer => {
+                    Choice::Computer if s.kind != Kind::Computer => {
                         s.kind = Kind::Computer;
                         if free && s.team < 0 {
-                            // PROVISIONAL: the original gave the first computer on a free-for-all map Pirate, Team 2 beside a Navy, Team 1 player.
-                            s.team = (0..TEAMS).find(|t| !used.contains(t)).unwrap_or(0);
                             // Navy, Pirate, Procyon by slot, round again (the player is slot 0, Navy).
                             s.race = Race::PLAYABLE[i % 3];
                         }
+                        self.own_team(i);
                     }
+                    Choice::Computer => {}
                     _ => {
                         s.kind = if choice == Choice::Open { Kind::Open } else { Kind::Closed };
                         s.clear_fleet();

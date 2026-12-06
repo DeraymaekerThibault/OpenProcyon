@@ -190,7 +190,9 @@ Join Game.*, and why: nothing was connected, so not Connection Lost. Without a r
 
 Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready player's name is drawn in gold; Waiting For Players
 shows on every machine (ours loads first and waits after, so it appears once this machine has loaded, and its bar counts the
-machines that have); the chat area shows only the lobby's notices (no chat, #750 decision 7). All PROVISIONAL.
+machines that have); the chat area shows only the lobby's notices (no chat, #750 decision 7); on a free-for-all map a machine that
+joins takes the first team no other live row is on when its Open row's team (from the map file) is another row's, as a new
+computer does, so two ready players can never be stuck on one team with nothing left to change. All PROVISIONAL.
 
 Two places where ours differs from the original:
 - The host leaving ends our match (ours relays every turn through the host); in the original another machine takes over as host.

@@ -585,6 +585,11 @@ impl NetLobby {
                         bevy::log::warn!("network: the host's edits do not fit the lobby's new rows ({e}); they are dropped");
                         let _ = now.set(&mut sk, lib);
                     }
+                    // A machine that took an Open row gets a team of its own on a free-for-all map (`Skirmish::own_team`); the change
+                    // goes to every machine below as a host edit.
+                    for (i, _) in last.slots.iter().zip(&now.slots).enumerate().filter(|(_, (was, is))| was.kind != SlotKind::Human && is.kind == SlotKind::Human) {
+                        sk.own_team(i);
+                    }
                     self.last = Some(now.clone());
                 }
                 // What joined machines asked, by the rules (`menu::NetSeats`); a request let through changes the rows below.
