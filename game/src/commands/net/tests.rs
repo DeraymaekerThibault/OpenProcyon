@@ -496,8 +496,11 @@ fn a_join_through_the_relay_tells_why_it_is_refused() {
 
 #[test]
 fn a_map_id_from_the_network_is_never_a_path() {
-    assert!(discovery::is_map_id("border_dispute") && discovery::is_map_id("diablo-straight2"));
-    for bad in ["", "..", "../x", "a/b", "a\\b", "C:", "maps/x", "x y", &"a".repeat(200)] {
+    // Every folder name a mod's skirmish map can have (the game list offers them all, #861 review).
+    for good in ["border_dispute", "diablo-straight2", "harbour.v2", "île_noire", "x y"] {
+        assert!(discovery::is_map_id(good), "{good:?}");
+    }
+    for bad in ["", ".", "..", "../x", "a/b", "a\\b", "C:", "maps/x", " x", "x ", "a\nb", "a|b", &"a".repeat(200)] {
         assert!(!discovery::is_map_id(bad), "{bad:?}");
     }
     // A host (or a relay in the middle) that answers `ask` with a path is refused before anything reads it.
@@ -510,7 +513,7 @@ fn a_map_id_from_the_network_is_never_a_path() {
         std::thread::sleep(Duration::from_millis(200));
     });
     let stream = reach(&addr, JOIN_FOR).unwrap();
-    assert_eq!(ask(&stream, SETUP_FOR), Err("the host sent a map id this game cannot use".into()));
+    assert_eq!(ask(&stream, SETUP_FOR), Err(("the host sent a map id this game cannot use".into(), None)));
     fake.join().unwrap();
 }
 
@@ -777,7 +780,7 @@ fn a_host_that_pings_but_never_answers_does_not_hold_the_join() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let answer = asking.join().unwrap();
-    assert!(answer.as_ref().is_err_and(|e| e.contains("no answer")), "{answer:?}");
+    assert!(answer.as_ref().is_err_and(|e| e.0.contains("no answer")), "{answer:?}");
 }
 
 /// #750 O (owner 2026-12-01): a player whose turn the host's next tick waits for, for `TURN_FOR`, is handed to the computer (its
@@ -873,4 +876,13 @@ fn only_a_release_build_carries_its_version_alone() {
     assert_eq!(build_of("0.3.0", "source"), "0.3.0-source");
     assert_eq!(build_of("0.3.0", "0a35ae3d1234"), "0.3.0 (0a35ae3d1234)");
     assert_ne!(build_of("0.3.0", "source"), build_of("0.3.0", ""));
+}
+
+/// #861 review, bug 3: `--host <port>` hosts on the local network unless the command line gives `--relay`; the Relay option and a
+/// release's default relay are for the menus.
+#[test]
+fn host_on_the_command_line_stays_local_unless_relay_is_given() {
+    assert_eq!(Listing::for_host(None), Listing::Local);
+    assert_eq!(Listing::for_host(Some(" ".into())), Listing::Local);
+    assert_eq!(Listing::for_host(Some("relay.example:7780".into())), Listing::Relay { relay: "relay.example:7780".into(), private: false });
 }

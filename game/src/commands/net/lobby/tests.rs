@@ -399,7 +399,9 @@ fn an_ask_after_the_launch_is_refused_as_game_started() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let answer = asking.join().unwrap();
-    assert!(answer.as_ref().is_err_and(|e| e.contains("already started")), "{answer:?}");
+    assert!(answer.as_ref().is_err_and(|(e, kind)| e.contains("already started") && *kind == Some(Refusal::Started)), "{answer:?}");
+    // #861 review: the joining machine shows Game Started, not Connection Lost.
+    assert_eq!(super::super::DialogKind::of(answer.unwrap_err().1), super::super::DialogKind::GameStarted);
 }
 
 /// #750 O: the session runs without sockets (`Transport::test_link`, `inject`): one connection through each phase, and what each
@@ -425,8 +427,132 @@ fn the_session_runs_without_sockets_and_each_phase_takes_only_its_messages() {
     h.net.inject(id, Msg::Change(mine(Race::Navy, 1, &[])));
     h.update();
     assert!(h.take_requests().is_empty() && h.left_why().is_none(), "after the Launch a request is dropped, quietly");
-    h.net.inject(id, Msg::Turn { player: PlayerId(1), tick: 9, orders: vec![], sync: None });
+    h.net.inject(id, Msg::Turn { player: PlayerId(1), tick: 4, orders: vec![], sync: None });
     h.update();
-    assert!(h.net.link(id).is_none(), "a turn for the wrong tick drops the machine");
-    assert_eq!(h.left_why(), Some("player 1 left (it sent a turn for tick 9 when tick 4 was due)"), "before the start the others cannot play without it");
+    assert!(h.net.link(id).is_none(), "a turn before the start drops the machine");
+    assert!(h.inbox.is_empty() && h.next_turn.is_empty(), "nothing of it is kept");
+    assert!(h.left_why().is_some_and(|w| w.starts_with("player 1 left (it sent a message out of turn")), "before the start the others cannot play without it: {:?}", h.left_why());
+}
+
+// ---- #861 review and #865 ------------------------------------------------------------------------------------------------------
+
+/// A host's lobby without sockets with one machine seated on row 1 (`Transport::test_link`): the peer, that machine's link id and
+/// what it was sent.
+fn seated_host() -> (NetPeer, usize, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let (mut h, _) = NetPeer::new(true);
+    h.open_lobby(hello("Host"), Lobby::new(setup(2), "Host"));
+    let (id, out) = h.net.test_link();
+    h.net.inject(id, Msg::Ask { protocol: PROTOCOL });
+    h.net.inject(id, Msg::Join(hello("Zebedee")));
+    h.update();
+    assert_eq!(h.lobby().unwrap().seats[1].name, "Zebedee");
+    (h, id, out)
+}
+
+/// The host past the Launch with its own battle loaded as row 0 and machine `id` expected on row 1.
+fn launched(h: &mut NetPeer) {
+    h.launch(h.lobby().unwrap().setup.clone(), 42);
+    (h.mine, h.expected, h.loaded_at) = (Some(loaded(0)), vec![PlayerId(1)], Some(Instant::now()));
+}
+
+/// #861 review, bug 1: a name the run saw stays hidden in its reports after that player left, and before any Launch.
+#[test]
+fn a_name_seen_in_the_lobby_is_hidden_in_reports_after_its_machine_left() {
+    let (mut h, id, _) = seated_host();
+    h.net.inject(id, Msg::Bye { why: "it left the match".into(), desync: None });
+    h.update();
+    assert_eq!(h.lobby().unwrap().seats[1], Seat::default(), "Zebedee left before the Launch");
+    let hide = crate::report::Hide { names: crate::report::seen_names(), ..Default::default() };
+    let out = crate::report::redact("network: Zebedee joined the lobby on row 1\nnetwork: Host's game", &hide);
+    assert!(!out.contains("Zebedee") && !out.contains("Host"), "{out}");
+}
+
+/// #861 review, bug 2: rows the lobby changed itself (a join, a leave) win over the lobby screen's stale copy of them; the host's own
+/// edits on other rows stay.
+#[test]
+fn rows_a_machine_joined_or_left_win_over_the_screens_stale_rows() {
+    let last = setup(2);
+    let mut now = last.clone();
+    now.slots[1].kind = SlotKind::Human; // a machine joined row 1
+    let mut mine = last.clone();
+    mine.points = 500; // the host's edit
+    mine.slots[2].kind = SlotKind::Closed; // the host's edit of another row
+    let merged = lobby_rows_over(&mine, &last, &now).expect("the lobby changed a row");
+    assert_eq!(merged.slots[1].kind, SlotKind::Human, "the joined row stays the joiner's");
+    assert_eq!((merged.points, merged.slots[2].kind), (500, SlotKind::Closed), "the host's edits stay");
+    assert_eq!(lobby_rows_over(&mine, &last, &last), None, "nothing to take when the lobby changed no row");
+    let mut other = now.clone();
+    other.map = "n".into();
+    assert_eq!(lobby_rows_over(&other, &last, &now), None, "another map: the host's rows stand");
+}
+
+/// #861 review, bug 4: after the Launch a seated machine that never loads its battle does not hold every machine on Waiting For
+/// Players for ever.
+#[test]
+fn a_seated_machine_that_never_loads_ends_the_match_after_the_load_deadline() {
+    let (mut h, id, _) = seated_host();
+    launched(&mut h);
+    h.update();
+    assert!(h.net.link(id).is_some() && h.left_why().is_none(), "within the deadline it is waited for");
+    h.loaded_at = Instant::now().checked_sub(super::super::LOAD_FOR + Duration::from_secs(1));
+    h.update();
+    assert!(h.net.link(id).is_none(), "dropped");
+    assert!(h.left_why().is_some_and(|w| w.contains("did not load the battle")), "{:?}", h.left_why());
+    assert!(!h.started());
+}
+
+/// #861 review, bug 5: a seated machine that sends its hello again after the start hands its player to the computer, so the others'
+/// lock-step does not wait for it.
+#[test]
+fn a_second_hello_after_the_start_hands_that_player_to_the_computer() {
+    let (mut h, id, _) = seated_host();
+    launched(&mut h);
+    h.net.inject(id, Msg::Hello(loaded(1)));
+    h.update();
+    assert!(h.started(), "row 1 loaded");
+    h.net.inject(id, Msg::Hello(loaded(1)));
+    h.update();
+    assert!(h.net.link(id).is_none());
+    assert_eq!(h.handovers.iter().map(|h| h.0).collect::<Vec<_>>(), [PlayerId(1)], "the computer takes player 1");
+}
+
+/// #861 review, bug 6: a turn in the lobby is out of turn: it frees the row and nothing of it stays for the next machine on that row.
+#[test]
+fn a_turn_in_the_lobby_frees_the_row_and_leaves_nothing_for_the_next_machine() {
+    let (mut h, id, _) = seated_host();
+    h.net.inject(id, Msg::Turn { player: PlayerId(1), tick: 4, orders: vec![], sync: None });
+    h.update();
+    assert!(h.net.link(id).is_none());
+    assert!(h.inbox.is_empty() && h.next_turn.is_empty(), "no turn queued, no tick due");
+    assert_eq!(h.lobby().unwrap().setup.slots[1].kind, SlotKind::Open);
+    assert_eq!(h.left_why(), None, "the lobby goes on");
+}
+
+/// #865: text from another machine reaches dialogs and the log on one line, cut, so it cannot forge log lines (a fake panic would
+/// offer a crash report) or fill a dialog.
+#[test]
+fn text_from_other_machines_is_one_cut_line() {
+    use super::super::{PEER_TEXT_MAX, peer_text};
+    let forged = format!("bye\nt0 ERROR openprocyon: panic: forged\r\n{}", "x".repeat(10_000));
+    let (mut j, _) = NetPeer::new(false);
+    let (id, _out) = j.net.test_link();
+    j.net.inject(id, Msg::Handover { player: PlayerId(2), from: 9, name: "Eve\nERROR panic: x".into() });
+    j.net.inject(id, Msg::Bye { why: forged.clone(), desync: None });
+    j.update();
+    let why = j.left_why().unwrap();
+    assert!(!why.contains(['\n', '\r']) && why.chars().count() <= PEER_TEXT_MAX + 3, "{why:?}");
+    assert!(why.starts_with("bye t0 ERROR"), "the text stays readable: {why:?}");
+    assert!(!j.handovers[0].2.contains('\n'), "{:?}", j.handovers[0].2);
+    assert_eq!(peer_text(" plain "), "plain");
+
+    let (mut k, _) = NetPeer::new(false);
+    let (id, _out) = k.net.test_link();
+    let reasons: Vec<String> = (0..100).map(|i| format!("reason {i}\nERROR panic: x")).collect();
+    k.net.inject(id, Msg::Refuse { reasons, kind: Some(Refusal::Data) });
+    k.update();
+    let (why, kind) = k.refused().unwrap();
+    assert_eq!(kind, Some(Refusal::Data));
+    assert!(why.lines().count() <= 22 && why.lines().all(|l| !l.contains("ERROR panic") || l.starts_with("  reason")), "{why}");
+    assert!(why.ends_with("and 80 more"), "{why}");
+    assert_eq!(name_for("Bob\nERROR", 1), "BobERROR", "a lobby name has no line break");
 }

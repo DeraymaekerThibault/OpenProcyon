@@ -77,9 +77,11 @@ pub enum Request {
     Ready,
 }
 
-/// A name as the lobby shows it: no leading spaces, at most `MAX_NAME` characters; `Player N` (N = row + 1) when that leaves nothing.
+/// A name as the lobby shows it: no control characters (#865: a name is logged), no leading spaces, at most `MAX_NAME` characters;
+/// `Player N` (N = row + 1) when that leaves nothing.
 pub fn name_for(name: &str, row: usize) -> String {
-    let name = crate::menu::net_menu::clean_name(name, MAX_NAME);
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let name = crate::menu::net_menu::clean_name(&name, MAX_NAME);
     if name.is_empty() { format!("Player {}", row + 1) } else { name }
 }
 
@@ -92,6 +94,13 @@ impl Lobby {
         }
         let game = seats.iter().find(|s| s.machine == Some(HOST)).map(|s| super::discovery::default_name(&s.name)).unwrap_or_default();
         Lobby { setup, seats, game }
+    }
+
+    /// Every player name and the game's name in this lobby are names reports hide (`report::seen`).
+    pub fn see_names(&self) {
+        for name in self.seats.iter().map(|s| &s.name).chain([&self.game]) {
+            crate::report::seen(name);
+        }
     }
 
     /// The row machine `machine` holds.
@@ -216,6 +225,7 @@ pub struct NetLobby {
 
 impl NetLobby {
     pub fn new(peer: super::NetPeer, name: String, map: Option<String>) -> Self {
+        crate::report::seen(&name);
         NetLobby {
             peer,
             name,
@@ -240,6 +250,9 @@ impl NetLobby {
 
     /// The host's game is named `game` (none: the player's name's game).
     pub fn named(mut self, game: Option<String>) -> Self {
+        if let Some(game) = &game {
+            crate::report::seen(game);
+        }
         self.game = game;
         self
     }
@@ -392,6 +405,22 @@ pub fn kick(world: &mut bevy::prelude::World, row: usize) {
     net.peer.kick(machine);
 }
 
+/// The host's lobby screen rows `mine` with each row the lobby itself changed between `last` (what the screen last took from it)
+/// and `now` (a machine joined or left) taken from `now`; the other rows keep the host's edits. None when the lobby changed no row,
+/// or the map or row count differ (the host picked another map: its rows stand).
+pub fn lobby_rows_over(mine: &SkirmishSetup, last: &SkirmishSetup, now: &SkirmishSetup) -> Option<SkirmishSetup> {
+    if last.map != now.map || mine.map != now.map || mine.slots.len() != now.slots.len() || last.slots == now.slots {
+        return None;
+    }
+    let mut merged = mine.clone();
+    for ((row, was), is) in merged.slots.iter_mut().zip(&last.slots).zip(&now.slots) {
+        if was != is {
+            *row = is.clone();
+        }
+    }
+    Some(merged)
+}
+
 /// The lobby's notices between two lobbies a machine read (`was`, `now`): who joined or left a row, not this machine (`me`). A row
 /// that changed machine between the two (one left, another took it) gives both lines.
 pub fn seat_notices(was: &[Seat], now: &[Seat], me: Option<u32>) -> Vec<String> {
@@ -537,6 +566,18 @@ impl NetLobby {
         world.resource_scope::<Skirmish, ()>(|world, mut sk| {
             let lib = world.resource::<crate::combat::Library>();
             if host {
+                // Rows the lobby changed itself since the last frame (a machine joined or left in `pump`) come to the lobby screen first,
+                // so the host's own edits and the requests below are made on them, not on rows that no longer are.
+                if let (Some(last), Some(now)) = (self.last.as_ref(), self.peer.lobby().map(|l| &l.setup))
+                    && let Some(merged) = SkirmishSetup::capture(&sk, lib).and_then(|mine| lobby_rows_over(&mine, last, now))
+                {
+                    if let Err(e) = merged.set(&mut sk, lib) {
+                        // The host's edits do not fit the new rows: the lobby's rows stand, so no stale row goes back to it.
+                        bevy::log::warn!("network: the host's edits do not fit the lobby's new rows ({e}); they are dropped");
+                        let _ = now.set(&mut sk, lib);
+                    }
+                    self.last = Some(now.clone());
+                }
                 // What joined machines asked, by the rules (`menu::NetSeats`); a request let through changes the rows below.
                 for (machine, request) in self.peer.take_requests() {
                     let Some(seats) = self.peer.lobby().map(|l| l.seats_for(machine)) else { continue };
@@ -653,14 +694,11 @@ pub fn launch(world: &mut bevy::prelude::World) {
             None => bevy::log::error!("network: the lobby has no setup to launch"),
         }
     }
-    // What a report of this match is labelled with and hides (#833 phase C): the game code the lobby showed, this machine's row,
-    // the names players typed.
+    // What a report of this match is labelled with (#833 phase C): the game code the lobby showed, this machine's row. It hides
+    // every name the run saw (`report::seen`).
     let code = world.get_resource::<crate::menu::LobbyView>().and_then(|v| v.code.clone()).or_else(|| net.code.clone());
-    let mut names: Vec<String> = net.peer.lobby().map(|l| l.seats.iter().map(|s| s.name.clone()).chain([l.game.clone()]).collect()).unwrap_or_default();
-    names.push(net.name.clone());
-    names.retain(|n| !n.trim().is_empty());
     let player = net.peer.seat().and_then(|(row, _)| u8::try_from(row).ok());
-    world.insert_resource(crate::report::MatchLabel { code, player, desync: vec![], names });
+    world.insert_resource(crate::report::MatchLabel { code, player, desync: vec![] });
     world.remove_resource::<crate::menu::NetSeats>();
     world.remove_resource::<crate::menu::LobbyView>();
     if !net.command_line {

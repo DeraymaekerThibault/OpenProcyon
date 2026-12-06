@@ -83,3 +83,25 @@ fn a_crash_is_a_panic_logged_at_error_level() {
     assert!(!crashed("2026-12-05T16:05:13Z INFO openprocyon: no panic: here\n"));
     assert!(!crashed("WARN a panic: in a warning\n"));
 }
+
+/// #865: a player's game always asks before a report leaves it; only a scripted run (the battle check) sends unasked, and only when
+/// told to.
+#[test]
+fn only_a_scripted_run_sends_a_report_unasked() {
+    assert!(!sends_unasked(false, Some("1")), "PROCYON_SEND_REPORT alone does nothing in a player's game");
+    assert!(!sends_unasked(true, None) && !sends_unasked(true, Some("0")));
+    assert!(sends_unasked(true, Some("1")));
+}
+
+/// #861 review, bug 1: every name the run saw is in the one list both reports hide.
+#[test]
+fn every_name_the_run_saw_is_hidden() {
+    seen("Quillon");
+    seen(" Quillon ");
+    seen("Q");
+    let names = seen_names();
+    assert_eq!(names.iter().filter(|n| *n == "Quillon").count(), 1, "once, trimmed");
+    assert!(!names.iter().any(|n| n == "Q"), "a one-letter name is not hidden (it would hide letters everywhere)");
+    let out = redact("Quillon joined", &Hide { names, ..Default::default() });
+    assert_eq!(out, format!("{NAME} joined"));
+}
