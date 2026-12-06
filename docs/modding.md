@@ -351,6 +351,8 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Mods page and its main-menu button, the HD skies bake | always | control | `game/src/menu/mods.rs`, `game/src/classic/menu.rs` |
 | Game list additions: the player's name box, the address box for virtual LANs, the status column, why a game ended | always | control | `game/src/menu/net_menu.rs`, `game/src/classic/menu.rs` |
 | Network lobby notices where the original's chat was, and the gameplay mods line of its information panel | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
+| Crew screen rows for any crew size: a post past seven seats wraps, extra single-post seats and gunners beyond the banks join the rows, portraits shrink to fit | always (ships whose posts fit the retail rows keep them) | presentation | `game/src/classic/crew_arms.rs` |
+| Drawn Prev / Next arrows and drop-down arrows in the menus, in place of the retail sprites | always | presentation | `game/src/classic/widgets.rs` |
 | Why under a network dialog (each item that differs, why the connection was lost) | always | control | `game/src/classic/net_dialog.rs` |
 | Reports of failed matches and crashes, sent to the relay only when the player says so (#833 phase C, `docs/relay-data.md`) | a relay set | control | `game/src/report.rs`, `game/src/classic/report.rs` |
 | Free camera | `data/camera.json` (the bundled `free-camera` mod, on by default) | presentation | `game/src/view.rs` |

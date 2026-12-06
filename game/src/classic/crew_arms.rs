@@ -167,7 +167,7 @@ fn crew_rows(groups: &[(usize, usize, usize)]) -> Vec<Group> {
         role,
         first,
         label_y,
-        centres: (0..n).map(|i| Vec2::new(ROW_LEFT + pitch * ((i % cols) as f32 + 0.5), label_y + LABEL_TO_FACE + pitch * ((i / cols) as f32 + 0.5))).collect(),
+        centres: (0..n).map(|i| Vec2::new(ROW_LEFT + pitch * (i % cols) as f32, label_y + LABEL_TO_FACE + pitch * (i / cols) as f32) + size / 2.0).collect(),
         size,
     };
     let retail = |role| match role {
@@ -427,8 +427,11 @@ mod tests {
             assert!(out.iter().all(|g| g.size == FACE), "{n} fighters fit without shrinking");
             assert_eq!(out[2].centres[7].x, 61.0, "the eighth fighter starts a second row");
         }
-        // Several large posts at once: still at full size.
-        assert!(check(&[(4, 0, 9), (5, 0, 12), (6, 0, 12)]).iter().all(|g| g.size == FACE));
+        // Two large posts at once: the gaps close, still at full size.
+        assert!(check(&[(4, 0, 4), (5, 0, 12), (6, 0, 12)]).iter().all(|g| g.size == FACE));
+        // Three posts of two rows each need 238 px against 216: the portraits shrink to 0.8, eight to a row.
+        let out = check(&[(4, 0, 9), (5, 0, 12), (6, 0, 12)]);
+        assert!(out.iter().all(|g| (g.size - 0.8 * FACE).abs() < 1e-3));
     }
 
     #[test]
