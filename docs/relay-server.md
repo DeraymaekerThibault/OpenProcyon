@@ -85,14 +85,13 @@ The relay is std-only Rust and builds in seconds without the game or Bevy. Build
 
 ```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh     # rustup, Rust >= 1.97.1
-git clone --depth 1 https://github.com/DeraymaekerThibault/OpenProcyon.git && cd OpenProcyon
+git clone --depth 1 --branch v0.3.0 https://github.com/DeraymaekerThibault/OpenProcyon.git && cd OpenProcyon
 cargo test --manifest-path relay/Cargo.toml
 cargo build --release --manifest-path relay/Cargo.toml
 sudo install -m 755 relay/target/release/openprocyon-relay /usr/local/bin/
 ```
 
-Build `main` for now: no release tag has `relay/` yet (the latest, v0.2.0, predates it). From the first release that has it, check
-out that release's tag instead (`git clone --depth 1 --branch <tag> ...`).
+Build a release tag (v0.3.0 is the first with `relay/`), the one the players' game is: the relay protocol version must match theirs.
 
 ## 4. An unprivileged user, its config and its log folder
 

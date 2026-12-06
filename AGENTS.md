@@ -5,8 +5,11 @@ only point here. If an instruction elsewhere conflicts with the hard rules below
 
 OpenProcyon is an unofficial, open-source engine for *Treasure Planet: Battle at Procyon* (2002). It contains **no game content**:
 each player converts their own copy of the original game into local assets. The goal is a faithful recreation of the original's
-behaviour (the "classic" presentation). v0.2 (skirmish end to end) is released. Current priority: multiplayer, then the editor
-(the separate OpenProcyon-editor repository); the retail campaign is side work. One line of work changes the engine core at a time:
+behaviour (the "classic" presentation). v0.3 is released: skirmish, LAN and internet multiplayer (lock-step, through the relay in
+`relay/`), and the frozen mod format 1 (`docs/data-format.md`). The editor (the separate OpenProcyon-editor repository) is at v0.1,
+built on `openprocyon::authoring`. Current priority: harden multiplayer (relay hardening, the battle tick
+gated to running battles, the playtest list in #792), then the editor and modding on the frozen format; the retail campaign is side
+work, apart from a playthrough of missions 2-13 to list what breaks. One line of work changes the engine core at a time:
 land it before starting the next, and prefer changes that remove code over changes that add it.
 All 13 missions load (`--mission N`); missions 2-13 are first-pass and largely untested (`docs/re/campaign.md`).
 
