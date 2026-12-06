@@ -595,7 +595,7 @@ impl NetPeer {
             }
             (false, Msg::Refuse { reasons, kind }) => {
                 self.refusal = kind;
-                self.refused = Some(format!("the host refused this machine:\n  {}", peer_lines(&reasons).join("\n  ")));
+                self.refused = Some(format!("The host refused to let you in:\n  {}", peer_lines(&reasons).join("\n  ")));
             }
             (false, Msg::Welcome { row, machine }) if self.joins_lobby => {
                 info!("network: joined the host's lobby on row {row}");
@@ -967,6 +967,9 @@ pub enum DialogKind {
     ConnectionLost,
     /// No LAN Connection: this machine cannot host or list games.
     NoLan,
+    /// A join that never reached the host's lobby (an unknown code, a host that cannot be reached): the Game Started dialog's first
+    /// line alone, "Unable To Join Game.", not Connection Lost (nothing was connected).
+    JoinFailed,
 }
 
 impl DialogKind {
@@ -992,9 +995,30 @@ impl NetDialog {
     /// Shows `kind` for `why` (a message whose lines after the first are the details, as refusals come).
     pub fn show(&mut self, kind: DialogKind, why: &str) {
         info!("network: dialog {kind:?}");
-        self.0 = Some((kind, why.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()));
+        self.0 = Some((kind, why.lines().map(|l| player_words(l.trim())).filter(|l| !l.is_empty()).collect()));
     }
 }
+
+/// A line of why a network game ended, as a player reads it (dialogs and the game list): "player 1 left (...)" names the lobby row
+/// counted from 1, "the host left (...)" drops the connection's detail, and a desync found by another machine says what it means.
+/// The log and the messages between machines keep the full sentence.
+pub fn player_words(line: &str) -> String {
+    if line.contains("desync at tick") && !line.starts_with("desync at tick") {
+        return DESYNC_WORDS.into();
+    }
+    if line.starts_with("the host left") {
+        return "The host left the game.".into();
+    }
+    if let Some((n, _)) = line.strip_prefix("player ").and_then(|rest| rest.split_once(" left ("))
+        && let Ok(n) = n.parse::<u32>()
+    {
+        return format!("Player {} left the game.", n + 1);
+    }
+    line.to_string()
+}
+
+/// A desync, as the dialog says it (the tick and the state hashes stay in the log and the report).
+pub const DESYNC_WORDS: &str = "The game went out of step between the players' computers, so it stopped. Sending the report helps fix this.";
 
 /// A line about the network match for the battle screen (#750 phase 5 L): "Connection lost with <name>." when a player's machine
 /// leaves and the computer takes its fleet (the original's message). The newest shows for `NOTICE_SECS` of real time (`notice_clock`).
@@ -1267,7 +1291,7 @@ pub fn host_lobby(port: u16, name: String, game: Option<String>, listing: Listin
                 info!("network: hosting through the relay at {relay}: game code {code}{}", if honoured { " (private)" } else { "" });
                 let public =
                     (private && !honoured).then(|| "This relay lists every game: the game shows in the internet game list (update the relay for private games).".to_string());
-                return Ok(lobby::NetLobby::new(peer, name, None).named(game).noted(public));
+                return Ok(lobby::NetLobby::new(peer, name, None).named(game).private(honoured).noted(public));
             }
             Err(why) => {
                 warn!("network: the relay at {relay}: {why}; hosting a game on the local network instead (port {port})");
@@ -1296,6 +1320,8 @@ pub struct Joining {
     name: String,
     /// Started by `--join`: a failure ends the program (exit code 2) instead of going back to the game list.
     command_line: bool,
+    /// The game's name when it was picked from the game list (`with_game`): what the list says is being joined.
+    game: Option<String>,
 }
 
 /// Starts joining the lobby `route` leads to as the player `name`: reaches the host and asks (from the command line for up to
@@ -1309,15 +1335,23 @@ pub fn start_join(route: Route, name: String, command_line: bool) -> Joining {
         info!("network: reaching {}", theirs.describe());
         let _ = tx.send(theirs.reach(reach_for).map_err(|e| (e, None)).and_then(|stream| ask(&stream, answer_for).map(|map| (stream, map))));
     });
-    Joining { route, answer: Mutex::new(rx), name, command_line }
+    Joining { route, answer: Mutex::new(rx), name, command_line, game: None }
 }
 
 impl Joining {
-    /// What is being joined, as the game list says it ("the game at <address>", "game <code>").
+    /// The join of the game list's row named `game`.
+    pub fn with_game(mut self, game: &str) -> Self {
+        self.game = Some(game.to_string());
+        self
+    }
+
+    /// What is being joined, as the game list says it: the picked game's name, else "the game at <address>" or "the game with
+    /// code <code>".
     pub fn address(&self) -> String {
-        match &self.route {
-            Route::Direct(addr) => format!("the game at {addr}"),
-            Route::Relay { code, .. } => format!("game {code}"),
+        match (&self.game, &self.route) {
+            (Some(game), _) => game.clone(),
+            (None, Route::Direct(addr)) => format!("the game at {addr}"),
+            (None, Route::Relay { code, .. }) => format!("the game with code {code}"),
         }
     }
 
@@ -1360,8 +1394,9 @@ fn poll_join(world: &mut World) {
         }
         Err((why, refusal)) => {
             warn!("network: {why}");
-            // The host's refusal shows as its own dialog (Different Versions, Game Started), as a later one does (`NetLobby::pump`).
-            world.resource_mut::<NetDialog>().show(DialogKind::of(refusal), &why);
+            // The host's refusal shows as its own dialog (Different Versions, Game Started), as a later one does (`NetLobby::pump`);
+            // a join that got no answer at all is Unable To Join Game.
+            world.resource_mut::<NetDialog>().show(refusal.map_or(DialogKind::JoinFailed, |r| DialogKind::of(Some(r))), &why);
             world.resource_mut::<Notice>().0 = Some(why);
         }
     }
@@ -1389,7 +1424,7 @@ fn ask(stream: &TcpStream, patience: Duration) -> Result<String, (String, Option
         // The map is matched against this machine's skirmish list and names a folder of its data: only an id (#833 Security).
         Msg::LobbyOpen { map } if discovery::is_map_id(&map) => Ok(map),
         Msg::LobbyOpen { .. } => Err(("the host sent a map id this game cannot use".into(), None)),
-        Msg::Refuse { reasons, kind } => Err((format!("the host refused this machine:\n  {}", peer_lines(&reasons).join("\n  ")), kind)),
+        Msg::Refuse { reasons, kind } => Err((format!("The host refused to let you in:\n  {}", peer_lines(&reasons).join("\n  ")), kind)),
         other => Err((peer_text(&format!("the host answered with something else ({other:?})")), None)),
     }
 }

@@ -176,10 +176,10 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
         return out;
     }
     if host.seed != joiner.seed {
-        out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
+        out.push(format!("seed: the host has {}, you {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
     }
     if host.setup != joiner.setup {
-        out.push("lobby setup: it differs (the machines loaded different lobby rows)".into());
+        out.push("lobby setup: it differs (the host and you loaded different lobby rows)".into());
     }
     out.extend(data_differences(host, joiner));
     out
@@ -189,14 +189,14 @@ pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
 /// The original's Different Versions refusal (`lobby::check_join`).
 pub fn version_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     if host.protocol != joiner.protocol {
-        return vec![format!("network protocol: the host speaks version {}, the joining machine {} (run the same game version)", host.protocol, joiner.protocol)];
+        return vec![format!("The host's network version is {}, yours {} (run the same game version).", host.protocol, joiner.protocol)];
     }
     let mut out = vec![];
     if host.build != joiner.build {
-        out.push(format!("game version: the host runs {}, the joining machine {}", host.build, joiner.build));
+        out.push(format!("The host runs version {}, you run {}.", host.build, joiner.build));
     }
     if cpu(&host.os) != cpu(&joiner.os) {
-        out.push(format!("CPU: the host is {}, the joining machine {} (matches between CPU architectures are untested)", host.os, joiner.os));
+        out.push(format!("The host's computer is {}, yours {} (games between CPU types are untested).", host.os, joiner.os));
     }
     out
 }
@@ -205,30 +205,30 @@ pub fn version_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
 /// imports differ. The original's Bad Game Data refusal (`lobby::check_join`).
 pub fn data_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
     let mut out = vec![];
-    let from = |h: &Hello, key: &str| h.origin(key).unwrap_or("the base import").to_string();
+    let from = |h: &Hello, key: &str| h.origin(key).unwrap_or("the original game").to_string();
     let mut base = 0;
     for key in host.data.keys().chain(joiner.data.keys().filter(|k| !host.data.contains_key(*k))) {
         out.push(match (host.digest(key), joiner.digest(key)) {
             (Some(a), Some(b)) if a == b => continue,
             (Some(_), Some(_)) if host.origin(key).is_none() && joiner.origin(key).is_none() => {
                 base += 1;
-                format!("{key} differs, on both machines from the base import")
+                format!("{key} differs, though the host and you both have it from the original game")
             }
-            (Some(_), Some(_)) => format!("{key} differs: the host's from {}, the joining machine's from {}", from(host, key), from(joiner, key)),
+            (Some(_), Some(_)) => format!("{key} differs: the host has it from {}, you from {}", from(host, key), from(joiner, key)),
             (Some(_), None) => {
                 base += usize::from(host.origin(key).is_none());
                 format!("only the host has {key} (from {})", from(host, key))
             }
             (None, Some(_)) => {
                 base += usize::from(joiner.origin(key).is_none());
-                format!("only the joining machine has {key} (from {})", from(joiner, key))
+                format!("only you have {key} (from {})", from(joiner, key))
             }
             (None, None) => continue,
         });
     }
     if base > 0 {
         out.push(format!(
-            "{base} of these come from the base import itself, so the imports differ: re-import on both machines from the same game version (python3 -m tools.compare_assets compares two imports)"
+            "{base} of these come from the original game files themselves, so the two imports differ: re-import on both computers from the same game version (python3 -m tools.compare_assets compares two imports)"
         ));
     }
     out

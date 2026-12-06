@@ -144,7 +144,7 @@ fn each_row_says_whether_this_machine_can_join_it() {
     let mut old = info(1);
     old.protocol = PROTOCOL - 1;
     let Status::Version(why) = status(&old, None) else { panic!("a version difference") };
-    assert!(why[0].contains("network protocol"), "{why:?}");
+    assert!(why[0].contains("network version"), "{why:?}");
 }
 
 #[test]

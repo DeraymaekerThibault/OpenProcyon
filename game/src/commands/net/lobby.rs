@@ -212,6 +212,8 @@ pub struct NetLobby {
     game: Option<String>,
     /// A joined machine that came through the relay: the game's code (the host's is its relay's, `NetPeer::relay_code`).
     code: Option<String>,
+    /// The host: the relay keeps the game out of its list (a private game, joined by its code only).
+    private: bool,
     /// Started from the command line (`--host`, `--join`): a refusal or the host leaving ends the program with an exit code (the
     /// tests read it) instead of going back to the game list.
     command_line: bool,
@@ -241,6 +243,7 @@ impl NetLobby {
             local: None,
             game: None,
             code: None,
+            private: false,
             command_line: false,
             ended: false,
             seen: vec![],
@@ -254,6 +257,12 @@ impl NetLobby {
             crate::report::seen(game);
         }
         self.game = game;
+        self
+    }
+
+    /// The host's game is private on the relay (the relay honoured it): the notice says only the code finds it.
+    pub fn private(mut self, private: bool) -> Self {
+        self.private = private;
         self
     }
 
@@ -544,7 +553,7 @@ impl NetLobby {
             self.peer.open_lobby(hello, lobby);
             if let Some(code) = self.peer.relay_code().map(str::to_string) {
                 // The players join with it (the game list's code box, `--join-code`); the lobby screen shows it with a Copy button.
-                self.note(format!("Internet game code: {code}"));
+                self.note(if self.private { format!("Only players with the game code {code} can join.") } else { format!("Players join with the game code {code}.") });
             }
             if self.autolaunch {
                 self.peer.set_ready(HOST);
@@ -677,8 +686,8 @@ pub fn copy_code(world: &mut bevy::prelude::World) {
         None => Err("no clipboard".into()),
     };
     let line = match copied {
-        Ok(()) => format!("Code {code} copied: send it to the players who join."),
-        Err(why) => format!("The code could not be copied ({why}): give the players {code}."),
+        Ok(()) => format!("Game code {code} copied."),
+        Err(why) => format!("The game code could not be copied ({why}): give the players {code}."),
     };
     world.resource_mut::<NetLobby>().note(line);
 }

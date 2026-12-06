@@ -30,6 +30,7 @@ fn file(kind: DialogKind) -> &'static str {
         DialogKind::Kicked => "connection_lost_kicked_screen",
         DialogKind::ConnectionLost => "connection_lost_screen",
         DialogKind::NoLan => "error_no_lan_connection",
+        DialogKind::JoinFailed => "connection_failed_game_started",
     }
 }
 
@@ -69,15 +70,18 @@ fn draw(
                 if battle {
                     ctx.backdrop(c, "menu/gamelobby.png");
                 }
-                elements(&ctx, c, &els, strings);
+                // Unable To Join Game alone: Game Started's frame without its second line.
+                let only = (*kind == DialogKind::JoinFailed).then_some("IDGS_TPFRONTENDTEXT01_UNABLE_TO_JOIN_GAME");
+                elements(&ctx, c, &els, strings, only);
                 details(&ctx, c, why);
             });
         });
     });
 }
 
-/// The dialog's frame, labels and OK button from its screen file. A label whose text the string table lacks is left out.
-fn elements(ctx: &Ctx, c: &mut ChildSpawnerCommands, els: &[Value], strings: &Value) {
+/// The dialog's frame, labels and OK button from its screen file. A label whose text the string table lacks is left out, and with
+/// `only` every label of another string id.
+fn elements(ctx: &Ctx, c: &mut ChildSpawnerCommands, els: &[Value], strings: &Value, only: Option<&str>) {
     for e in els {
         let r: Vec<f32> = e["rect"].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_default();
         if r.len() != 4 || e["enabled"] == Value::Bool(false) {
@@ -95,7 +99,9 @@ fn elements(ctx: &Ctx, c: &mut ChildSpawnerCommands, els: &[Value], strings: &Va
                 ctx.image(c, "menu/frontenddialogscreen.png", None, x, y, w, h, Color::WHITE);
             }
             "Open Dialog Previous Button" => ctx.text_button(c, [r[0], r[1], r[2], r[3]], &label, font, Action::NetDialogOk),
-            "Center Justify Label" if !label.is_empty() => ctx.text(c, font, &label, r[0], r[2] - r[0], (r[1] + r[3]) / 2.0, true, tint),
+            "Center Justify Label" if !label.is_empty() && only.is_none_or(|id| e["text"].as_str() == Some(id)) => {
+                ctx.text(c, font, &label, r[0], r[2] - r[0], (r[1] + r[3]) / 2.0, true, tint)
+            }
             _ => {}
         }
     }

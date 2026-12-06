@@ -431,9 +431,9 @@ fn net_dialogs(
                 let why = match kind {
                     K::BadGameData => {
                         // Long enough to wrap and to be counted (#750 M).
-                        "the host refused this machine:
-ship Ship_Navy_Frigate differs: the host's from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, the joining machine's from the base import
-gun Gun_Long_Nine differs: the host's from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, the joining machine's from the base import
+                        "The host refused to let you in:
+ship Ship_Navy_Frigate differs: the host has it from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, you from the original game
+gun Gun_Long_Nine differs: the host has it from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, you from the original game
 map border_dispute differs
 table collision differs
 table crew differs"

@@ -6,7 +6,7 @@
 //!
 //! Each row of the list says whether this machine can join it (`Status`, #750 section 3): the answer carries the host's versions,
 //! one digest of all the simulation data its lobby's map plays with (`digest::summary`, the same items as the join check) and the
-//! mods that supplied some of it, so the list tells Ready, Different Versions, Map not installed, Needs <mod> or Game data differs
+//! mods that supplied some of it, so the list tells Open to join, Different Versions, Map not installed, Needs <mod> or Game data differs
 //! before anyone joins. Only identifiers, numbers and digests cross the wire, never game data (AGENTS.md hard rules 1 and 3).
 //!
 //! A query is padded to `MIN_QUERY` bytes and an answer cut to fit `MAX_ANSWER`, so an answer is never larger than the query that
@@ -293,7 +293,7 @@ pub enum Status {
     /// Every row that is not closed is held (the original's Game Full refusal comes after the version check, before the data).
     Full,
     MapMissing,
-    /// The host plays with these mods (or these versions of them) and this machine does not: switching them on may make it Ready.
+    /// The host plays with these mods (or these versions of them) and this machine does not: switching them on may make it open to join.
     Needs(Vec<String>),
     DataDiffers,
 }
@@ -310,7 +310,7 @@ impl Status {
     /// The game list's status column: one mod by name, several counted.
     pub fn short(&self) -> String {
         match self {
-            Status::Ready => "Ready".into(),
+            Status::Ready => "Open to join".into(),
             Status::Version(_) => "Different version".into(),
             Status::Full => "Game full".into(),
             Status::MapMissing => "Map not installed".into(),

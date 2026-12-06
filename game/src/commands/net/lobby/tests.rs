@@ -77,7 +77,7 @@ fn the_join_checks_go_in_the_originals_order_and_the_first_failure_decides() {
     everything_wrong.data.insert("ship Ship_A".into(), "9".into());
     let full = Lobby::new(setup(0), "Host");
     let cases = [
-        (everything_wrong.clone(), true, &full, Refusal::Version, "game version"),
+        (everything_wrong.clone(), true, &full, Refusal::Version, "runs version"),
         (Hello { build: host.build.clone(), ..everything_wrong.clone() }, true, &full, Refusal::Started, "already started"),
         (Hello { build: host.build.clone(), ..everything_wrong.clone() }, false, &full, Refusal::Full, "full"),
         (Hello { build: host.build.clone(), ..everything_wrong.clone() }, false, &lobby, Refusal::Data, "ship Ship_A differs"),
@@ -90,7 +90,7 @@ fn the_join_checks_go_in_the_originals_order_and_the_first_failure_decides() {
     let mut other_map = hello("Bob");
     other_map.data.remove("map m");
     let Err((kind, reasons)) = check_join(&host, &other_map, false, &lobby) else { panic!("let in without the map") };
-    assert_eq!((kind, reasons[0].as_str()), (Refusal::Data, "only the host has map m (from the base import)"));
+    assert_eq!((kind, reasons[0].as_str()), (Refusal::Data, "only the host has map m (from the original game)"));
 }
 
 #[test]
