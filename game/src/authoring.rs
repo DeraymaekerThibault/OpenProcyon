@@ -283,7 +283,7 @@ pub fn extend(rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<Stri
 
 /// The keyed merge on its own: `entries` merged into the list at the JSON pointer `ptr` of `base`, matched by the field `field`. A
 /// matching entry is deep-merged, a new one appended, `{"<field>": k, "$remove": true}` removes one. Returns the warnings; errors as
-/// for [`extend`] (`base` may be left half changed then).
+/// for [`extend`], and `base` is left as it was then.
 pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) -> Result<Vec<String>, String> {
     let mut warnings = vec![];
     crate::modding::merge_keyed(base, ptr, field, entries, &mut warnings)?;
@@ -292,8 +292,11 @@ pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) 
 
 /// A `rot` of a map object (the nine native matrix values) as the rotation the spawner uses (Bevy axes).
 pub use crate::scenario::game_rotation;
-/// The scene origins of the world object types (the parsed `data/scenery.json`), for [`scenery_transform`].
-pub use crate::scenario::load_scenery;
+/// The scene origins of the world object types (the parsed `data/scenery.json` of `root`: the overlay the tool built with
+/// [`overlay_into`], so mods' own types count, or the imported assets), for [`scenery_transform`]. Empty when there is none.
+pub fn load_scenery(root: &Path) -> Value {
+    crate::scenario::load_scenery_in(root)
+}
 /// A map object (`maps/<id>/map.json` `objects` entry: `pos`, `rot`, `type`, optional `scene_origin`) placed in the world: the
 /// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (see [`load_scenery`]: each
 /// type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).

@@ -98,7 +98,7 @@ pub fn expand_template(template: &Template, params: &BTreeMap<String, String>) -
         if value.trim().is_empty() {
             return Err(format!("template '{}': parameter '{}' ({}) needs a value", template.id, p.name, p.label));
         }
-        if p.kind == "number" && value.trim().parse::<f64>().is_err() {
+        if p.kind == "number" && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
             return Err(format!("template '{}': parameter '{}' ({}) is not a number: '{value}'", template.id, p.name, p.label));
         }
         values.insert(&p.name, (p, value));
@@ -304,5 +304,17 @@ mod tests {
         assert_eq!(x.rules[0], example["rules"][1]);
         assert_eq!(x.rules[1], example["rules"][2]);
         assert_eq!(x.tasks[0], example["tasks"][1]);
+    }
+
+    #[test]
+    fn a_number_parameter_must_be_a_finite_number() {
+        let t = templates().into_iter().find(|t| t.parameters.iter().any(|p| p.kind == "number")).expect("a template with a number");
+        let name = t.parameters.iter().find(|p| p.kind == "number").unwrap().name.clone();
+        for bad in ["inf", "-infinity", "NaN", "1e400", "ten"] {
+            let mut params = test_params(&t);
+            params.insert(name.clone(), bad.into());
+            let e = expand_template(&t, &params).unwrap_err();
+            assert!(e.contains("is not a number"), "{bad}: {e}");
+        }
     }
 }

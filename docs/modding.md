@@ -219,7 +219,9 @@ in a checkout `local/overlay/`, for a player `<user data dir>/local/overlay`). I
 Windows, copies when the overlay is on another volume, symlinks elsewhere) with the mod files on top, and is deleted and rebuilt on
 every launch. The game, Bevy's asset server included, reads only that tree, so open a file there to see exactly what the game got
 after merging (merged JSON is written compact). Mods are laid on in order, `content/` first, and for each mod the files that
-carry `"extends"` go last, so they see the mod's own other files.
+carry `"extends"` go last, so they see the mod's own other files. Mod files must be plain files: an entry of a mod folder that is a
+link (a symlink, or a junction on Windows) is skipped and reported (`a link; mod files must be plain files`); the mod folder
+itself may be a link.
 
 How a file combines with the one below it depends on its path:
 
@@ -231,7 +233,8 @@ How a file combines with the one below it depends on its path:
 | any other file (every other JSON such as `data/render/look.json`, `data/hud/theme.json`, `data/hud/slices.json`, `data/fx/wake_tint.json`, images, models, sounds, shaders) | **replaced** whole; with two mods the later one wins and the earlier one's file is gone |
 
 `extends` names the parent: for `ships/<Id>/ship.json` and `maps/<Id>/map.json` (and the other files at that depth) it is another
-ship or map id, for any other file such as `fx/<Name>.json` it is a sibling file `<parent>.json` in the same folder. The parent is read
+ship or map id, for any other file such as `fx/<Name>.json` it is a sibling file `<parent>.json` in the same folder. It is one name,
+never a path: a value with `/`, `\`, `:` or that is `..` skips the file (`extends takes the name of ...`). The parent is read
 from the overlay as built so far, so it may come from the imported assets or from an earlier mod or the same mod. An unknown parent
 stops the game at launch (`mod <folder>: extends unknown '<parent>'`).
 
@@ -274,7 +277,12 @@ move one island, add a ship or drop a rule without copying the whole list (retai
 `maps/<id>/map.json` `objects`, `ships` and `mines` by `id`, `nebulae` and `players` by `name`; `maps/<id>/mission.json` `ships` by
 `id`, `rules` by `name`, `points` and `tasks` by `Name`; a skirmish `script.json` `rules` by `name`. Every other list (a rule's `actions`, a ship's
 `engines`, any list of another file) replaces whole, as before. This is a change from earlier versions, where these lists were
-replaced whole; there is nothing to migrate. `tasks` joined the table later (PROVISIONAL): the interpreter already finds a task by its `Name`, so the name is the key; a mission whose task names repeat cannot be merged that way and the merge says so (`entries 1 and 4 ... have the same 'Name'`), then `"merge": {"/tasks": false}` replaces the list whole.
+replaced whole; there is nothing to migrate. `tasks` joined the table later (PROVISIONAL): the interpreter already finds a task by its `Name`, so the name is the key.
+
+Entries of the base list that no key can name stay where they are and are never matched: an entry without the key (objects and
+mines without an `id` are valid), and entries that share a key (retail `mission01` repeats a rule name). An entry of yours with such
+a shared key is left out with a warning (`... is on more than one entry of the list being extended`); `"merge": {"/rules": false}`
+replaces the list whole instead.
 
 - An entry whose key the base list has is deep-merged into that entry: objects combine key by key, anything else (lists inside it
   included) replaces. Entries you do not mention keep their place and order.
@@ -303,8 +311,8 @@ Worked example on a made-up map `maps/lagoon/map.json`, whose base has objects `
 ```
 
 Result: object 1 unchanged, object 2 moved (its `type` kept), object 3 gone, object 9 added at the end. Errors, which skip the file
-(`--check-mod` reports them with the file and the pointer, `merges '/objects': ...`): an entry without its key, two base entries with
-the same key (the list cannot be merged: use `"merge": {"/objects": false}`), a key field that no entry has, a value that is not a list.
+(`--check-mod` reports them with the file and the pointer, `merges '/objects': ...`): an entry of yours that is not an object or has
+no key, a key field that no entry of the base list has (a typo, as a rule), a value that is not a list.
 
 ## Engine extensions (not retail)
 

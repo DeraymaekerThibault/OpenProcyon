@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(art.banks, [GunBank { name: "Gun_A".into(), bank: 0 }, GunBank { name: "Named".into(), bank: 5 }]);
         assert_eq!(walk(&root), before, "no file written");
         // `generate` writes the same bytes
-        crate::shipart::generate(&root, &["Mod_Ship".into()]);
+        crate::shipart::generate(&mut crate::modding::Writer::new(&root).unwrap(), &root, &["Mod_Ship".into()]);
         let side = std::fs::read(root.join("hud/sprites/ShipBar_ShipIcon_Mod_Ship/Navy/NoCursor.png")).unwrap();
         let top = std::fs::read(root.join("hud/sprites/WeaponBar_ShipIcon_Mod_Ship/Navy/NoCursor.png")).unwrap();
         assert_eq!((Some(side), Some(top)), (art.icon_png, art.outline_png));

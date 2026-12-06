@@ -12,7 +12,8 @@ use outcome::end_line_id;
 pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{
-    HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, scenery_transform, spawn_scenario, spawn_ship,
+    HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, scenery_transform, spawn_scenario,
+    spawn_ship,
 };
 #[cfg(test)]
 use spawn::{ambient_effect, base_owner, setup_islands};
