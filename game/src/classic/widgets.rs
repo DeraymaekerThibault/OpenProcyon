@@ -732,8 +732,16 @@ pub(super) fn list_row_cost(
 ) {
     let fill = BackgroundColor(if picked { self::picked() } else { Color::NONE });
     let tint = if grey { Color::srgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE };
+    // The label is cut short of the first column right of it (#750 M: names can be any length).
+    let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.width(t));
+    let column = match (value, cost) {
+        (Some(v), _) => w - 52.0 - width(v),
+        (None, Some(c)) => w - 12.0 - width(c),
+        (None, None) => w,
+    };
+    let label = ctx.fit(BODY_FONT, label, column - 26.0);
     c.spawn((Interaction::None, action, fill, ctx.node(x, y, w, h))).with_children(|c| {
-        ctx.text(c, BODY_FONT, label, 20.0, w - 20.0, h / 2.0, false, tint);
+        ctx.text(c, BODY_FONT, &label, 20.0, w - 20.0, h / 2.0, false, tint);
         if let Some(value) = value {
             ctx.text_end(c, BODY_FONT, value, 0.0, w - 52.0, h / 2.0, tint);
         }

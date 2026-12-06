@@ -226,7 +226,12 @@ fn crew(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Library, s
         }
     }
     // Gunners: the ship outline with a portrait at each gun bank's slot; seats beyond the banks go to the rows.
-    ctx.text(c, "Univers10", &s("IDGS_TPFRONTENDTEXT03_GUNNERS"), 320.0, 80.0, 112.0, true, tint(0));
+    // Not retail: a post of several seats says how many hold named crew ("Gunners 4/11").
+    let counted = |role: usize, id: &str| match fit.posts.get(role).filter(|p| p.len() > 1) {
+        Some(p) => format!("{} {}/{}", s(id), p.iter().flatten().count(), p.len()),
+        None => s(id),
+    };
+    ctx.text(c, "Univers10", &counted(0, "IDGS_TPFRONTENDTEXT03_GUNNERS"), 300.0, 120.0, 112.0, true, tint(0));
     outline(ctx, c, fit, lib);
     let gunners = fit.posts.first().map(Vec::as_slice).unwrap_or_default();
     for (k, ((bank, _), slot)) in fit.banks.iter().zip(gunners).enumerate() {
@@ -248,7 +253,7 @@ fn crew(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Library, s
         _ => "IDGS_TPFRONTENDTEXT02_CREW_POSITION_SPOTTER",
     };
     for g in crew_rows(&groups) {
-        ctx.text(c, "Univers10", &s(label(g.role)), 45.0, 120.0, g.label_y, false, tint(g.role));
+        ctx.text(c, "Univers10", &counted(g.role, label(g.role)), 45.0, 160.0, g.label_y, false, tint(g.role));
         for (i, centre) in g.centres.iter().enumerate() {
             face(ctx, c, *centre, g.size, &fit.posts[g.role][g.first + i], &fit.race, (g.role, g.first + i));
         }
@@ -262,6 +267,8 @@ fn crew(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Library, s
         panel(ctx, c, [l, 401.0, r, 418.0], PanelKind::Stat);
         let fill = Node { border_radius: BorderRadius::all(Val::Px(4.0 * ctx.scale)), ..ctx.node(l + 4.0, 404.0, (r - l - 8.0) * v, 11.0) };
         c.spawn((fill, BackgroundColor(Color::srgb(1.0 - v, 0.3 + 0.6 * v, 0.1))));
+        // Not retail: the value on the bar, on the crew's 0-10 skill scale.
+        ctx.text(c, "Univers10", &format!("{:.1}", v * 10.0), l, r - l, 409.5, true, Color::WHITE);
     }
     // Drop sends the selected post's last named crew member back to the roster.
     ctx.button(c, [60.0, 427.0, 158.0, 465.0], &s("IDGS_TPFRONTENDTEXT_SCREENS_DROP"), "BlackChancery16", fit.can_drop.then_some(Action::Drop));

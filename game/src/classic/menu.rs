@@ -394,7 +394,14 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 None
             }
             (Screen::Fleet, "Ship Victory Points") => {
-                victory_points(ctx, c, rect, &format!("{} : ", text_of(strings, "IDGS_TPFRONTENDTEXT01_CURRENT_VICTORY_POINTS")), sk.points_left(lib));
+                let left = sk.points_left(lib);
+                victory_points(ctx, c, rect, &format!("{} : ", text_of(strings, "IDGS_TPFRONTENDTEXT01_CURRENT_VICTORY_POINTS")), left);
+                // Not retail: how much of the victory limit the fleet spends, as a bar under the points (red when over).
+                let limit = sk.victory_limit.max(1) as f32;
+                let spent = (limit - left as f32) / limit;
+                c.spawn((ctx.node(500.0, 110.0, 260.0, 5.0), BackgroundColor(Color::srgba(0.0, 0.05, 0.2, 0.8))));
+                let tint = if spent > 1.0 { Color::srgb(0.9, 0.25, 0.2) } else { GOLD };
+                c.spawn((ctx.node(500.0, 110.0, 260.0 * spent.clamp(0.0, 1.0), 5.0), BackgroundColor(tint)));
                 None
             }
             (Screen::Fleet, "Ship ViewPort Button") => {
@@ -1191,15 +1198,17 @@ fn ship_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &Skir
     let left = sk.points_left(lib);
     for (row, &ci) in list.iter().enumerate().skip(sk.scroll).take(SHIP_ROWS) {
         let y = 338.0 + (row - sk.scroll) as f32 * 19.0;
-        // Point cost right-aligned; hulls the points left cannot pay for are dimmed (retail shows neither: PROVISIONAL).
+        // Point cost right-aligned; hulls the points left cannot pay for are dimmed (retail shows neither: PROVISIONAL). Not retail:
+        // a dimmed hull says how many more points it needs.
         let cost = lib.classes[ci].points;
         let grey = i64::from(cost) > left;
+        let need = grey.then(|| format!("need {}", i64::from(cost) - left.max(0)));
         list_row_cost(
             ctx,
             c,
             [505.0, y, 215.0, 19.0],
             &class_name(lib, ci, strings),
-            (None, Some(&cost.to_string())),
+            (need.as_deref(), Some(&cost.to_string())),
             sk.ship_chosen && row == sk.ship_pick,
             grey,
             Action::PickShip(row),
@@ -1215,6 +1224,12 @@ fn fleet_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, lib: &Libr
     let icons: Vec<_> = fleet.iter().map(|n| lib.classes.iter().find(|cl| &cl.name == n).map(|cl| cl.icon("ShipBar"))).collect();
     let icons: Vec<_> = icons.iter().map(Option::as_deref).collect();
     fleet_bar(ctx, c, (sk.slot_scroll, sk.fleet_size), &icons, None, Action::SlotScroll, Action::PickFleet);
+    // Not retail: each ship's hull cost under its slot.
+    for (k, name) in fleet.iter().enumerate().skip(sk.slot_scroll).take(crate::menu::SLOT_BAR) {
+        if let Some(cl) = lib.classes.iter().find(|cl| &cl.name == name) {
+            ctx.text(c, "Univers10", &cl.points.to_string(), 75.0 + (k - sk.slot_scroll) as f32 * 65.0, 60.0, 556.0, true, GOLD);
+        }
+    }
 }
 
 /// A class's displayable name ('Displayable Shipname String ID'), else its WOT name tidied up.

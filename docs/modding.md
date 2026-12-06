@@ -353,7 +353,8 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Network lobby notices where the original's chat was, and the gameplay mods line of its information panel | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
 | The engine's version in the main menu's bottom-left corner | always | presentation | `game/src/classic/menu.rs` |
 | Control Options: a line saying which control a rebinding moved to the old key | always | control | `game/src/menu.rs`, `game/src/classic/menu.rs` |
-| Crew screen rows for any crew size: a post past seven seats wraps, extra single-post seats and gunners beyond the banks join the rows, portraits shrink to fit | always (ships whose posts fit the retail rows keep them) | presentation | `game/src/classic/crew_arms.rs` |
+| Ships screen: a bar of the victory limit the fleet spends, how many more points a dimmed hull needs, each fleet ship's cost under its slot | always | presentation | `game/src/classic/menu.rs` |
+| Crew screen rows for any crew size: a post past seven seats wraps, extra single-post seats and gunners beyond the banks join the rows, portraits shrink to fit; a post of several seats shows how many hold named crew; the stat bars show their value | always (ships whose posts fit the retail rows keep them) | presentation | `game/src/classic/crew_arms.rs` |
 | Drawn Prev / Next arrows and drop-down arrows in the menus, in place of the retail sprites | always | presentation | `game/src/classic/widgets.rs` |
 | Why under a network dialog (each item that differs, why the connection was lost) | always | control | `game/src/classic/net_dialog.rs` |
 | Reports of failed matches and crashes, sent to the relay only when the player says so (#833 phase C, `docs/relay-data.md`) | a relay set | control | `game/src/report.rs`, `game/src/classic/report.rs` |
