@@ -620,19 +620,34 @@ fn sphere(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, rect: [f32; 4], s
     let outline = tube_layers(ctx.theme, ctx.theme.button.rim_width, ctx.scale, None)[0].w;
     let (cx, cy) = ((w - 2.0 * outline) / 2.0, (h - 2.0 * outline) / 2.0);
     let tint = if state == State::Disabled { Color::srgb(0.55, 0.55, 0.55) } else { Color::WHITE };
-    c.commands().entity(root).with_children(|c| chevron(ctx, c, left, rect[2].min(rect[3]), (cx, cy), tint));
+    let point = if left { Point::Left } else { Point::Right };
+    c.commands().entity(root).with_children(|c| chevron(ctx, c, point, rect[2].min(rect[3]), (cx, cy), tint));
     (root, fill)
 }
 
+/// Which way a chevron points.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Point {
+    Left,
+    Right,
+    Down,
+}
+
 /// A chevron of two rotated bars centred on `(cx, cy)` physical px; `size` (reference px) is the button it sits on.
-fn chevron(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, size: f32, (cx, cy): (f32, f32), tint: Color) {
+fn chevron(ctx: &Ctx, c: &mut ChildSpawnerCommands, point: Point, size: f32, (cx, cy): (f32, f32), tint: Color) {
     let s = ctx.scale * size / 33.0;
-    let (len, thick, dx, dy) = (9.0 * s, 3.0 * s, if left { -1.0 } else { 1.0 } * 0.8 * s, 3.2 * s);
-    // "<": the upper bar runs up-right ("/", anticlockwise), the lower down-right ("\"); ">" is the mirror.
-    for (up, deg) in [(true, if left { -45.0 } else { 45.0 }), (false, if left { 45.0 } else { -45.0 })] {
-        let y = cy + if up { -dy } else { dy };
-        let n = Node { border_radius: BorderRadius::all(Val::Px(thick / 2.0)), ..bare(cx + dx - len / 2.0, y - thick / 2.0, len, thick) };
-        c.spawn((n, BackgroundColor(tint), UiTransform::from_rotation(Rot2::degrees(deg))));
+    let (len, thick) = (9.0 * s, 3.0 * s);
+    // ">" is two bars 0.8 right of the centre and 3.2 above and below it: the upper one turned 45 degrees clockwise (""), the lower
+    // one 45 anticlockwise ("/"). "<" and "v" are that turned about the centre by 180 and 90 degrees clockwise (screen y is down).
+    let turn = Rot2::degrees(match point {
+        Point::Right => 0.0,
+        Point::Down => 90.0,
+        Point::Left => 180.0,
+    });
+    for (dy, deg) in [(-3.2, 45.0), (3.2, -45.0)] {
+        let at = turn * Vec2::new(0.8 * s, dy * s);
+        let n = Node { border_radius: BorderRadius::all(Val::Px(thick / 2.0)), ..bare(cx + at.x - len / 2.0, cy + at.y - thick / 2.0, len, thick) };
+        c.spawn((n, BackgroundColor(tint), UiTransform::from_rotation(turn * Rot2::degrees(deg))));
     }
 }
 
@@ -870,7 +885,7 @@ pub(super) fn cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [x, y, w, h]: [f32; 
 }
 
 /// A drawn pull-down box (theme.json `pulldown`, its selected look for the local player) with centred Univers10 text and, for
-/// drop-downs, the retail `FrontEnd_PullDown_Arrow` at its right end.
+/// drop-downs, a downward chevron at its right end (Not retail: drawn in place of the original's `FrontEnd_PullDown_Arrow` sprite).
 #[allow(deprecated)] // Interaction, see pointer.rs
 pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], label: &str, selected: bool, action: Option<impl Bundle>, arrow: bool) {
     tinted_pulldown_cell(ctx, c, rect, label, Color::WHITE, selected, action, arrow);
@@ -901,7 +916,8 @@ pub(super) fn tinted_pulldown_cell(
         let text_w = if arrow { w - 24.0 } else { w };
         ctx.text(c, "Univers10", label, 0.0, text_w, h / 2.0, true, tint);
         if arrow {
-            piece(ctx, c, "FrontEnd_PullDown_Arrow", [w - 20.0, h / 2.0 - 8.5, w, h / 2.0 + 8.5]);
+            // In the retail arrow's 20 x 17 box at the right end, sized like the chevron of a 26 px step button.
+            chevron(ctx, c, Point::Down, 26.0, ((w - 10.0) * ctx.scale, h / 2.0 * ctx.scale), Color::WHITE);
         }
     });
 }
