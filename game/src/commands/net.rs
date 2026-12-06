@@ -1278,30 +1278,48 @@ impl Listing {
 /// found as `listing` says. A relay that cannot be reached or refuses hosts the game on TCP port `port` of the local network instead,
 /// and the lobby says why. Its map is the one Create Network Game picked (`menu::Skirmish`) when the lobby opens.
 pub fn host_lobby(port: u16, name: String, game: Option<String>, listing: Listing) -> Result<lobby::NetLobby, String> {
-    let mut why_local = None;
-    if let Listing::Relay { relay, private } = listing {
-        // What the relay lists until the lobby opens and sends its own (`NetLobby::advertise`).
-        let shown = game.clone().unwrap_or_else(|| discovery::default_name(&name));
-        let info = discovery::GameInfo { name: shown, protocol: PROTOCOL, build: hello::build(), os: hello::platform(), ..Default::default() };
-        match relay::host(&relay, info, private).and_then(|hosted| {
-            let (code, honoured) = (hosted.code.clone(), hosted.private);
-            NetPeer::host_relay(hosted).map(|peer| (peer, code, honoured)).ok_or_else(|| "cannot start a thread for the relay".to_string())
-        }) {
-            Ok((peer, code, honoured)) => {
-                info!("network: hosting through the relay at {relay}: game code {code}{}", if honoured { " (private)" } else { "" });
-                let public =
-                    (private && !honoured).then(|| "This relay lists every game: the game shows in the internet game list (update the relay for private games).".to_string());
-                return Ok(lobby::NetLobby::new(peer, name, None).named(game).private(honoured).noted(public));
-            }
-            Err(why) => {
-                warn!("network: the relay at {relay}: {why}; hosting a game on the local network instead (port {port})");
-                why_local = Some(format!("Internet games are unavailable ({why}): this game is on the local network only."));
-            }
+    match listing {
+        Listing::Relay { relay, private } => {
+            let hosted = list_on_relay(&relay, &name, game.as_deref(), private);
+            lobby_after_relay(hosted, &relay, private, port, name, game)
         }
+        Listing::Local => local_lobby(port, name, game, None),
     }
+}
+
+/// Lists the game on the relay (`relay::host`). Blocks for up to a dial and an answer (and the relay's name lookup): the menu runs
+/// it on a thread (`start_hosting`, #853).
+fn list_on_relay(relay: &str, name: &str, game: Option<&str>, private: bool) -> Result<relay::Hosted, String> {
+    // What the relay lists until the lobby opens and sends its own (`NetLobby::advertise`).
+    let shown = game.map_or_else(|| discovery::default_name(name), str::to_string);
+    let info = discovery::GameInfo { name: shown, protocol: PROTOCOL, build: hello::build(), os: hello::platform(), ..Default::default() };
+    relay::host(relay, info, private)
+}
+
+/// The host's lobby once the relay answered `hosted`: through the relay, or on the local network (port `port`) when it failed.
+fn lobby_after_relay(hosted: Result<relay::Hosted, String>, relay: &str, private: bool, port: u16, name: String, game: Option<String>) -> Result<lobby::NetLobby, String> {
+    let why_local = match hosted.and_then(|hosted| {
+        let (code, honoured) = (hosted.code.clone(), hosted.private);
+        NetPeer::host_relay(hosted).map(|peer| (peer, code, honoured)).ok_or_else(|| "cannot start a thread for the relay".to_string())
+    }) {
+        Ok((peer, code, honoured)) => {
+            info!("network: hosting through the relay at {relay}: game code {code}{}", if honoured { " (private)" } else { "" });
+            let public = (private && !honoured).then(|| "This relay lists every game: the game shows in the internet game list (update the relay for private games).".to_string());
+            return Ok(lobby::NetLobby::new(peer, name, None).named(game).private(honoured).noted(public));
+        }
+        Err(why) => {
+            warn!("network: the relay at {relay}: {why}; hosting a game on the local network instead (port {port})");
+            Some(format!("Internet games are unavailable ({why}): this game is on the local network only."))
+        }
+    };
+    local_lobby(port, name, game, why_local)
+}
+
+/// A lobby on the local network, on TCP port `port`, with `note` (why it is not on the internet) among its notices.
+fn local_lobby(port: u16, name: String, game: Option<String>, note: Option<String>) -> Result<lobby::NetLobby, String> {
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| format!("cannot host on TCP port {port}: {e}"))?;
     info!("network: hosting on port {port}");
-    let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, None).named(game).noted(why_local);
+    let lobby = lobby::NetLobby::new(NetPeer::host(listener), name, None).named(game).noted(note);
     // The game list's answers (`discovery`); without them the game is still joined by its address.
     Ok(match discovery::Advert::start(discovery::PORT) {
         Ok(advert) => lobby.advertised(advert, port),
@@ -1310,6 +1328,43 @@ pub fn host_lobby(port: u16, name: String, game: Option<String>, listing: Listin
             lobby
         }
     })
+}
+
+/// Create Network Game's internet game on its way: the relay is asked on a thread (`start_hosting`) and the menu keeps drawing;
+/// `Hosting::poll` opens the lobby once it answered (#853).
+#[derive(Resource)]
+pub struct Hosting {
+    answer: Mutex<Receiver<Result<relay::Hosted, String>>>,
+    relay: String,
+    private: bool,
+    port: u16,
+    name: String,
+    game: Option<String>,
+}
+
+/// Starts listing the game `game` of the player `name` on the relay `relay` (`private`ly or not); the local network fallback hosts
+/// on `port`.
+pub fn start_hosting(relay: String, private: bool, port: u16, name: String, game: Option<String>) -> Hosting {
+    let (tx, rx) = channel();
+    let (theirs, who, what) = (relay.clone(), name.clone(), game.clone());
+    // A thread that cannot start drops `tx`: `poll` then hosts on the local network.
+    spawn("net-host", move || {
+        let _ = tx.send(list_on_relay(&theirs, &who, what.as_deref(), private));
+    });
+    Hosting { answer: Mutex::new(rx), relay, private, port, name, game }
+}
+
+impl Hosting {
+    /// The host's lobby once the relay answered (or the local network one when it failed); None while it has not. Never blocks
+    /// on the relay.
+    pub fn poll(&self) -> Option<Result<lobby::NetLobby, String>> {
+        let hosted = match self.answer.lock().ok()?.try_recv() {
+            Ok(hosted) => hosted,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("cannot start a thread for the relay".into()),
+        };
+        Some(lobby_after_relay(hosted, &self.relay, self.private, self.port, self.name.clone(), self.game.clone()))
+    }
 }
 
 /// A machine on its way into a host's lobby: reaching the host and asking what the match is, on a thread (`start_join`).

@@ -569,7 +569,7 @@ pub fn plugin(app: &mut App) {
         .configure_sets(Update, HudSet.after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             PreUpdate,
-            (engine_input, hud_input, fleet_input, crate::starmap::block_world)
+            (engine_input, hud_input, fleet_input, crate::starmap::block_world, block_world_under_dialog)
                 .chain()
                 .after(bevy::ui::UiSystems::Focus)
                 .run_if(in_state(crate::menu::Screen::Battle))
@@ -838,6 +838,12 @@ pub fn engine_input(
     }
 }
 
+/// Run after `hud_input`: while a network dialog covers the battle (Connection Lost, with a report offer above it) every click
+/// belongs to it, none selects or orders in the world under it (#857).
+pub fn block_world_under_dialog(dialog: Option<Res<crate::commands::net::NetDialog>>, mut ui: ResMut<UiClick>) {
+    ui.0 |= dialog.is_some_and(|d| d.0.is_some());
+}
+
 /// The HUD exists and is not hidden (cinematics hide it).
 pub fn hud_shown(visible: &Query<&Visibility, With<HudRoot>>) -> bool {
     !visible.is_empty() && visible.iter().all(|v| *v != Visibility::Hidden)
@@ -942,6 +948,18 @@ pub fn input_app() -> (App, Entity) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    /// #857: with Connection Lost over the battle, a click on it is the dialog's, not the world's; without a dialog it is untouched.
+    #[test]
+    fn a_network_dialog_over_the_battle_keeps_clicks_off_the_world() {
+        let mut app = App::new();
+        app.init_resource::<UiClick>().init_resource::<crate::commands::net::NetDialog>().add_systems(Update, block_world_under_dialog);
+        app.update();
+        assert!(!app.world().resource::<UiClick>().0, "no dialog: the world takes the click");
+        app.world_mut().resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::ConnectionLost, "player 1 left (it closed the connection)");
+        app.update();
+        assert!(app.world().resource::<UiClick>().0, "the click is the dialog's");
+    }
 
     #[test]
     #[ignore = "needs imported assets"]
