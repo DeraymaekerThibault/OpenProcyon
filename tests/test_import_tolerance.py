@@ -1,5 +1,6 @@
 """Importer must not abort on incomplete installs or malformed mod files. All inputs are synthetic."""
 
+import json
 import struct
 import tempfile
 import unittest
@@ -7,14 +8,53 @@ from collections import defaultdict
 from pathlib import Path
 from unittest import mock
 
-from tools import export_bases, export_combat, export_saves, importlog
+from tools import (
+    export_asteroids,
+    export_bases,
+    export_collision,
+    export_combat,
+    export_saves,
+    importlog,
+)
 from tools.export_campaign import parse_mission
 from tools.gamefs import ci_files
 from tools.mdb import MdbError
 from tools.mdb import parse as parse_mdb
+from tools.mdb_to_glb import convert
 from tools.wot import parse_text
 
 RULES = "00000001 World Rules\n{\n}\n"
+
+
+def sized(b):
+    return struct.pack("<I", len(b)) + b
+
+
+def mdb_bytes():
+    """A one-triangle MDB with one texture."""
+    verts = b"".join(
+        sized(struct.pack("<7fI", *p, 0, 0, 0, 0, 0xFFFFFFFF))
+        for p in ((0, 0, 0), (1, 0, 0), (0, 1, 0))
+    )
+    model = struct.pack("<II", 0, 3) + verts
+    model += struct.pack("<I", 1) + sized(struct.pack("<4H", 0, 1, 2, 0))
+    model += struct.pack("<I", 0)
+    tex = struct.pack("<I", 5) + b"a.tga" + bytes(67)
+    return (
+        struct.pack("<4I", 0, 0, 0, 1)
+        + sized(model)
+        + struct.pack("<I", 1)
+        + sized(tex)
+    )
+
+
+# Mods ship placeholder layers of a few hundred bytes whose header claims far more.
+TRUNCATED = struct.pack("<5I", 0, 0, 0, 1, 100)
+
+
+def glb_mesh_names(glb):
+    (n,) = struct.unpack_from("<I", glb, 12)
+    return [m["name"] for m in json.loads(glb[20 : 20 + n])["meshes"]]
 
 
 class ImportTolerance(unittest.TestCase):
@@ -95,6 +135,59 @@ class ImportTolerance(unittest.TestCase):
                 export_bases.export_bases("root", d)
         self.assertEqual([c.args[1] for c in exported.call_args_list], ["Base_Gate"])
         self.assertEqual(importlog.count(importlog.SKIPPED), 0)
+
+    def layers(self, files):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        root = Path(d.name)
+        (root / "BD_Meshes").mkdir()
+        for name, data in files.items():
+            (root / "BD_Meshes" / name).write_bytes(data)
+        importlog.start()
+        return root
+
+    def test_truncated_layer_is_left_out_of_the_model(self):
+        root = self.layers({"S_Layer0.mdb": mdb_bytes(), "S_Layer1.mdb": TRUNCATED})
+        self.assertEqual(glb_mesh_names(convert(root, "S")), ["S_Layer0"])
+        self.assertEqual(importlog.count(importlog.DEGRADED), 1)
+
+    def test_model_without_a_readable_layer_fails(self):
+        root = self.layers({"S_Layer0.mdb": TRUNCATED})
+        with self.assertRaises(MdbError):
+            convert(root, "S")
+
+    def test_unreadable_box_tree_leaves_the_layer_out(self):
+        root = self.layers({"S_Layer0.mdb": TRUNCATED})
+        self.assertEqual(export_collision.layers(root, "S"), [])
+        self.assertEqual(importlog.count(importlog.DEGRADED), 1)
+
+    def test_unreadable_asteroid_is_skipped_and_unlinked(self):
+        defs = {
+            "Asteroid_Big": dict(scene="Big", children=["Asteroid_Gold"] + [""] * 9),
+            "Asteroid_Gold": dict(scene="Gold", children=[""] * 10),
+        }
+        with tempfile.TemporaryDirectory() as d:
+            root, out = Path(d) / "game", Path(d) / "out"
+            (root / "WorldObjects").mkdir(parents=True)
+            for name in defs:
+                (root / "WorldObjects" / f"{name}.wot").write_text(name)
+            importlog.start()
+
+            def scene(_, name):
+                if name == "Gold":
+                    raise ValueError("MSB: expected tag 'ID'")
+                return b"glb"
+
+            with mock.patch.multiple(
+                export_asteroids,
+                definition=lambda text: defs[text],
+                convert_scene=scene,
+            ):
+                export_asteroids.export(root, out)
+            got = json.loads((out / "data/asteroids.json").read_text())
+        self.assertEqual(list(got), ["Asteroid_Big"])
+        self.assertEqual(got["Asteroid_Big"]["children"][0], "")
+        self.assertEqual(importlog.count(importlog.SKIPPED), 1)
 
 
 if __name__ == "__main__":

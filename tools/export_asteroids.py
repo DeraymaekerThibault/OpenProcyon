@@ -3,9 +3,10 @@ usage: python3 -m tools.export_asteroids <game_root> <assets_dir>
 """
 
 import math
+import struct
 from pathlib import Path
 
-from tools import cli
+from tools import cli, importlog
 from tools.export_maps import convert_scene
 from tools.gamefs import ci_file, ci_files
 from tools.jsonio import write
@@ -71,7 +72,7 @@ def export(root, assets):
     if not defs:
         raise ValueError("No ordinary asteroid definitions found")
     validate(defs)
-    for d in defs.values():
+    for name, d in list(defs.items()):
         dst = model_path(assets, d["scene"], mkdir=True)
         if not dst.exists():
             scene = d["scene"]
@@ -81,15 +82,30 @@ def export(root, assets):
             }
             layers["AsteroidXlarge"] = "ASTEROIDS_XLarge"
             layer = layers.get(scene)
-            dst.write_bytes(
-                convert(
-                    root,
-                    scene,
-                    files=[ci_file(root / "BD_Meshes", f"{layer}_Layer1.mdb")],
+            try:
+                glb = (
+                    convert(
+                        root,
+                        scene,
+                        files=[ci_file(root / "BD_Meshes", f"{layer}_Layer1.mdb")],
+                    )
+                    if layer
+                    else convert_scene(root, scene)
                 )
-                if layer
-                else convert_scene(root, scene)
-            )
+            except (ValueError, OSError, struct.error) as e:
+                # A modded asteroid whose mesh we cannot read is left out, not the whole step.
+                importlog.skipped(f"WorldObjects/{name}.wot", f"mesh {scene}: {e}")
+                del defs[name]
+                continue
+            dst.write_bytes(glb)
+    for name, d in defs.items():
+        for i, child in enumerate(d["children"]):
+            if child and child not in defs:
+                importlog.degraded(
+                    f"WorldObjects/{name}.wot",
+                    f"breaks into {child}, which was skipped",
+                )
+                d["children"][i] = ""
     (assets / "data").mkdir(exist_ok=True)
     write(assets / "data/asteroids.json", defs)
     print(f"exported {len(defs)} ordinary asteroid definitions")
