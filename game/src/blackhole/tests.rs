@@ -210,6 +210,7 @@ fn the_centre_destroys_a_ship_and_credits_nobody() {
     use crate::{Side, collision::Drift};
     let mut app = App::new();
     app.add_message::<Hit>()
+        .add_message::<crate::lifeboats::PickedUp>()
         .init_resource::<Time>()
         .insert_resource(crate::testutil::lib())
         .init_resource::<crate::stats::GameStats>()

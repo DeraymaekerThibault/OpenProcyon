@@ -127,6 +127,8 @@ pub enum Action {
     QuitToMenu,
     QuickSave,
     QuickLoad,
+    /// Not retail: load the player's newest save (the main menu's Continue).
+    Continue,
     Rebind(usize),
     RestoreKeys,
     /// Step one Sound / Display option (`Settings`).
@@ -610,6 +612,8 @@ pub enum ScrollKind {
     Crew,
     /// The multiplayer game list.
     Games,
+    /// The campaign save lists (Load Campaign, in-game Load / Save).
+    Saves,
 }
 /// A scrollbar's track (views attach it, with a `RelativeCursorPosition`): the list's row counts and the thumb's share of the track.
 #[derive(Component, Clone, Copy, Debug)]
@@ -644,6 +648,7 @@ fn scroll_drag(
     mut to: ResMut<ScrollTo>,
     mut mods: ResMut<ModList>,
     mut net: ResMut<NetMenu>,
+    mut saves: ResMut<SaveUi>,
     mut dragging: Local<Option<ScrollKind>>,
 ) {
     let Some(kind) = held_track(&mouse, &mut dragging, tracks.iter().find(|(_, i, _)| crate::pointer::down(i)).map(|(t, ..)| t.kind)) else { return };
@@ -657,6 +662,7 @@ fn scroll_drag(
         ScrollKind::Mods => mods.scroll = row,
         ScrollKind::Crew => to.0 = Some((kind, row)),
         ScrollKind::Games => net.scroll = row,
+        ScrollKind::Saves => saves.scroll = row,
     }
 }
 

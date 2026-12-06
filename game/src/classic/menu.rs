@@ -123,6 +123,11 @@ fn build(
                     let on = model.mods.mods.iter().filter(|m| m.enabled).count();
                     let label = if on == 0 { "Mods".to_string() } else { format!("Mods ({on} on)") };
                     ctx.text_button(c, [640.0, 553.0, 780.0, 581.0], &label, "BlackChancery16", Action::Goto(Screen::Mods));
+                    // Not retail: Continue loads the player's newest campaign save (the retail menu goes through Load Campaign).
+                    if let Some((s, _)) = model.saves.newest().and_then(|n| model.saves.list.get(n)) {
+                        let label = format!("Continue: {}", crate::menu::mission_label(&s.mission));
+                        ctx.text_button(c, [410.0, 553.0, 620.0, 581.0], &label, "BlackChancery16", Action::Continue);
+                    }
                     // Not retail: the engine's version in the bottom-left corner.
                     let version = format!("OpenProcyon {}", env!("CARGO_PKG_VERSION"));
                     ctx.text(c, "Univers10", &version, 19.0, 212.0, 572.0, false, Color::srgb(0.6, 0.64, 0.7));
@@ -462,7 +467,9 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
         }
     }
     let rows = stats.players.len().max(1) as f32;
-    stretched_window(ctx, c, [35.0, 160.0, 767.0, 190.0 + rows * 60.0 - 20.0]);
+    // Not retail: 14 px more at the bottom for the last row's details line.
+    let extra = if stats.players.values().any(|l| !l.details(pretty).is_empty()) { 14.0 } else { 0.0 };
+    stretched_window(ctx, c, [35.0, 160.0, 767.0, 190.0 + rows * 60.0 - 20.0 + extra]);
     c.spawn((ctx.node(39.0, 162.0, 724.0, 28.0), BackgroundColor(heading())));
     let columns = ["SHIPSSUNK", "SHIPSLEFT", "DAMAGEINFLICTED", "DAMAGETAKEN"].map(|k| s(&format!("IDGS_TPFRONTENDTEXT02_STATS_SCREEN_{k}")));
     for (i, title) in columns.iter().enumerate() {
@@ -487,17 +494,42 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
             }
             ctx.text(c, "Univers10", cell, x, 128.0, cy, true, Color::WHITE);
         }
+        // Not retail: what the player sank by class, ships taken over, lifeboats picked up and dockings, on one line under the row.
+        let details = ctx.fit("Univers10", &line.details(pretty), 686.0);
+        ctx.text(c, "Univers10", &details, 77.0, 686.0, cy + 21.0, false, Color::srgb(0.75, 0.78, 0.85));
     }
 }
 
-/// Rows of a save list (19 px each, mouse wheel scrolls): "name - N pts".
+/// Rows of a save list (19 px each, mouse wheel scrolls).
+/// Not retail: the rows read in columns (save name, mission, victory points, how long ago it was saved) under a title line, and a
+/// scrollbar appears when the list is longer than the box. Retail rows show only the save name.
 fn save_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ui: &SaveUi, strings: &Value) {
     let rows = ((b - t) / 19.0) as usize;
+    let bar = ui.list.len() > rows;
+    let right = if bar { r - 18.0 } else { r };
+    // Columns, right to left: Saved (90), VP (44), Mission (86); the name takes the rest.
+    let cols = [(right - 94.0, 90.0), (right - 140.0, 44.0), (right - 228.0, 86.0)];
+    let dim = Color::srgb(0.75, 0.75, 0.75);
+    let now = std::time::SystemTime::now();
     for (i, (s, _)) in ui.list.iter().enumerate().skip(ui.scroll).take(rows) {
-        cell(ctx, c, [l, t + (i - ui.scroll) as f32 * 19.0, r - l, 18.0], &format!("{}  -  {} pts", s.name, s.points), ui.selected == Some(i), Some(Action::PickSave(i)));
+        let y = t + (i - ui.scroll) as f32 * 19.0;
+        let name = ctx.fit(BODY_FONT, &s.name, cols[2].0 - l - 14.0);
+        cell(ctx, c, [l, y, right - l, 18.0], &name, ui.selected == Some(i), Some(Action::PickSave(i)));
+        let tint = if ui.selected == Some(i) { Color::srgb(1.0, 0.9, 0.4) } else { dim };
+        let mission = ctx.fit(BODY_FONT, &crate::menu::mission_label(&s.mission), cols[2].1);
+        for (text, (x, w)) in [(mission, cols[2]), (s.points.to_string(), cols[1]), (crate::menu::save_age(s.saved, now), cols[0])] {
+            ctx.text(c, BODY_FONT, &text, x, w, y + 9.0, false, tint);
+        }
+    }
+    if bar {
+        scrollbar(ctx, c, [r - 14.0, t, r, b], ScrollKind::Saves, ui.list.len(), rows, ui.scroll);
     }
     if let Some(m) = ui.status {
         ctx.text(c, BODY_FONT, strings[m].as_str().unwrap_or(m), l, r - l, t - 10.0, false, Color::srgb(1.0, 0.9, 0.4));
+    } else if !ui.list.is_empty() {
+        for (text, x, w) in [("Save", l + 8.0, 120.0), ("Mission", cols[2].0, cols[2].1), ("VP", cols[1].0, cols[1].1), ("Saved", cols[0].0, cols[0].1)] {
+            ctx.text(c, BODY_FONT, text, x, w, t - 10.0, false, dim);
+        }
     }
 }
 

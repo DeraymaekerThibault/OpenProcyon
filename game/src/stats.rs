@@ -19,6 +19,14 @@ pub struct Line {
     pub race: String,
     /// The name the summary shows ([`SummaryName`] of the fleet's first ship); empty: the row's key (the owner) is shown.
     pub name: String,
+    /// Not retail: the summary's second line. Ships this player sank, by class name.
+    pub kills: BTreeMap<String, u32>,
+    /// Not retail: ships that came over to this player in battle (a capture by boarding, or a rule handing a ship over).
+    pub taken_over: u32,
+    /// Not retail: lifeboats this player's ships picked up (anyone's boats).
+    pub rescued: u32,
+    /// Not retail: times this player's ships docked.
+    pub docked: u32,
 }
 impl Line {
     /// The name the summary shows for the row keyed `key`.
@@ -29,13 +37,29 @@ impl Line {
     pub fn cells(&self) -> [String; 4] {
         [self.sunk.to_string(), format!("{}/{}", self.end, self.start), format!("{:.0}", self.inflicted), format!("{:.0}", self.taken)]
     }
+    /// Not retail: the line under a summary row: "Sank 2 Frigate, 1 Sloop · Took 1 · Lifeboats 3 · Docked 2", leaving out what is
+    /// zero; `pretty` turns a class name into what the player reads.
+    pub fn details(&self, pretty: impl Fn(&str) -> String) -> String {
+        let mut parts = vec![];
+        if !self.kills.is_empty() {
+            let mut kills: Vec<_> = self.kills.iter().collect();
+            kills.sort_by_key(|(name, n)| (std::cmp::Reverse(**n), *name));
+            parts.push(format!("Sank {}", kills.iter().map(|(name, n)| format!("{n} {}", pretty(name))).collect::<Vec<_>>().join(", ")));
+        }
+        for (n, what) in [(self.taken_over, "Took"), (self.rescued, "Lifeboats"), (self.docked, "Docked")] {
+            if n > 0 {
+                parts.push(format!("{what} {n}"));
+            }
+        }
+        parts.join("  ·  ")
+    }
 }
 
 #[derive(Resource, Default)]
 pub struct GameStats {
     pub players: BTreeMap<String, Line>,
-    /// Per hull: (owner, hit points last frame, destroyed, last shooter's owner).
-    hulls: HashMap<Entity, (String, f32, bool, Option<String>)>,
+    /// Per hull: (owner, hit points last frame, destroyed, last shooter's owner, docked last frame).
+    hulls: HashMap<Entity, (String, f32, bool, Option<String>, bool)>,
 }
 impl GameStats {
     /// The summary table as text.
@@ -57,6 +81,7 @@ impl GameStats {
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<GameStats>()
+        .add_message::<crate::lifeboats::PickedUp>()
         .add_systems(OnEnter(crate::menu::Screen::Battle), reset)
         .add_systems(FixedUpdate, collect.in_set(crate::battle::Step::Stats).run_if(in_state(crate::menu::Screen::Battle)));
 }
@@ -93,8 +118,18 @@ pub(crate) fn collect(
     mut stats: ResMut<GameStats>,
     lib: Res<crate::combat::Library>,
     mut hits: MessageReader<Hit>,
+    mut rescues: MessageReader<crate::lifeboats::PickedUp>,
     ships: Query<
-        (Entity, &Ship, &Health, Option<&crate::campaign::MissionShip>, Option<&crate::ship::FleetMember>, Option<&SummaryName>, Has<crate::blackhole::Swallowed>),
+        (
+            Entity,
+            &Ship,
+            &Health,
+            Option<&crate::campaign::MissionShip>,
+            Option<&crate::ship::FleetMember>,
+            Option<&SummaryName>,
+            Has<crate::blackhole::Swallowed>,
+            Option<&crate::docking::Docker>,
+        ),
         Without<crate::lifeboats::Lifeboat>,
     >,
     table: crate::alliance::Viewer,
@@ -105,8 +140,14 @@ pub(crate) fn collect(
             entry.3 = Some(by);
         }
     }
+    for crate::lifeboats::PickedUp(by) in rescues.read() {
+        if let Some(by) = owners.get(by) {
+            stats.players.entry(by.clone()).or_default().rescued += 1;
+        }
+    }
     let stats = &mut *stats;
-    for (e, s, h, _, _, map_name, swallowed) in &ships {
+    for (e, s, h, _, _, map_name, swallowed, docker) in &ships {
+        let docked = docker.is_some_and(|d| d.is_docked());
         let class = &lib.classes[s.class];
         if class.phys.max_speed <= 0.0 {
             continue; // bases and scenery hulls are not fleet ships
@@ -114,7 +155,7 @@ pub(crate) fn collect(
         let hp = h.sections.iter().sum::<f32>() + h.core.max(0.0);
         let me = owners[&e].clone();
         let Some(entry) = stats.hulls.get_mut(&e) else {
-            stats.hulls.insert(e, (me.clone(), hp, h.destroyed, None));
+            stats.hulls.insert(e, (me.clone(), hp, h.destroyed, None, docked));
             let l = stats.players.entry(me).or_default();
             if l.race.is_empty() {
                 l.race = class.race.clone();
@@ -130,7 +171,9 @@ pub(crate) fn collect(
             // Captured or transferred: it now counts for its new owner.
             let old = stats.players.entry(entry.0.clone()).or_default();
             old.end = old.end.saturating_sub(!entry.2 as u32);
-            stats.players.entry(me.clone()).or_default().end += !h.destroyed as u32;
+            let new = stats.players.entry(me.clone()).or_default();
+            new.end += !h.destroyed as u32;
+            new.taken_over += 1;
             entry.0 = me.clone();
         }
         // A black hole's kill zeroes the core but counts as nobody's damage or kill (retail summary).
@@ -145,11 +188,17 @@ pub(crate) fn collect(
             let l = stats.players.entry(me.clone()).or_default();
             l.end = l.end.saturating_sub(1);
             if let Some(by) = entry.3.clone().filter(|b| *b != me && !swallowed) {
-                stats.players.entry(by).or_default().sunk += 1;
+                let l = stats.players.entry(by).or_default();
+                l.sunk += 1;
+                *l.kills.entry(class.name.clone()).or_default() += 1;
             }
+        }
+        if docked && !entry.4 {
+            stats.players.entry(me.clone()).or_default().docked += 1;
         }
         entry.1 = hp;
         entry.2 = h.destroyed;
+        entry.4 = docked;
     }
 }
 
@@ -162,6 +211,15 @@ mod tests {
         s.players.insert("Navy".into(), Line { start: 3, end: 2, sunk: 4, inflicted: 512.0, taken: 300.0, ..default() });
         let t = s.table();
         assert!(t.contains("Navy") && t.contains("2/3") && t.contains("512"));
+    }
+    #[test]
+    fn the_details_line_lists_what_happened_and_skips_zeros() {
+        let mut l = Line { taken_over: 1, docked: 2, ..default() };
+        l.kills.insert("Ship_Sloop".into(), 1);
+        l.kills.insert("Ship_Frigate".into(), 2);
+        let pretty = |n: &str| n.trim_start_matches("Ship_").to_string();
+        assert_eq!(l.details(pretty), "Sank 2 Frigate, 1 Sloop  ·  Took 1  ·  Docked 2");
+        assert_eq!(Line::default().details(pretty), "");
     }
     #[test]
     fn best_cells_match_the_retail_summaries() {
@@ -193,6 +251,7 @@ mod tests {
         use crate::combat::Library;
         let mut app = App::new();
         app.add_message::<Hit>()
+            .add_message::<crate::lifeboats::PickedUp>()
             .insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() })
             .init_resource::<GameStats>()
             .add_systems(Update, collect);

@@ -113,6 +113,7 @@ impl CampaignPoints {
             arms: self.arms.clone(),
             outfit: self.outfit.clone(),
             replay_debt: earned.saturating_add(self.replay_debt).saturating_sub(self.total),
+            saved: None,
         }
     }
 
@@ -205,6 +206,9 @@ pub struct CampaignSave {
     pub arms: Vec<String>,
     pub outfit: crate::crew_arms::Outfit,
     pub replay_debt: u32,
+    /// Not retail: for the Load Campaign columns and Continue, when its file was last written (the file's modification time, not
+    /// stored in it); `None` for a save not read from a file.
+    pub saved: Option<std::time::SystemTime>,
 }
 
 pub fn string_list(v: &Value) -> Vec<String> {
@@ -226,6 +230,7 @@ impl CampaignSave {
             arms: list("arms"),
             outfit: crate::crew_arms::Outfit::from_json(&v["outfit"]),
             replay_debt: v["replay_debt"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+            saved: None,
         })
     }
     fn to_json(&self) -> Value {
@@ -233,13 +238,21 @@ impl CampaignSave {
     }
 }
 
-/// Saves the Load screen offers: the shipped mission-start saves (`assets/saves`, read-only) then the player's own
-/// (`<data dir>/openprocyon/saves`). The flag is true for shipped ones.
+/// Saves the Load screen offers: the shipped mission-start saves (`assets/saves`, read-only) by name, then the player's own
+/// (`<data dir>/openprocyon/saves`), newest first. The flag is true for shipped ones.
 pub fn list_saves() -> Vec<(CampaignSave, bool)> {
     let read = |dir: std::path::PathBuf, shipped| {
-        let mut v: Vec<_> =
-            std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((CampaignSave::from_json(&crate::data::try_json(&e.path())?)?, shipped))).collect();
-        v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let mut save = CampaignSave::from_json(&crate::data::try_json(&e.path())?)?;
+                save.saved = e.metadata().and_then(|m| m.modified()).ok();
+                Some((save, shipped))
+            })
+            .collect();
+        v.sort_by(|a, b| if shipped { a.0.name.cmp(&b.0.name) } else { b.0.saved.cmp(&a.0.saved).then_with(|| a.0.name.cmp(&b.0.name)) });
         v
     };
     let mut all = read(assets_dir().join("saves"), true);
