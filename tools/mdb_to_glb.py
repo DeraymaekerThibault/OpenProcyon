@@ -20,8 +20,9 @@ from pathlib import Path
 
 from PIL import Image
 
+from tools import importlog
 from tools.gamefs import ci_file, ci_files
-from tools.mdb import normal, parse
+from tools.mdb import MdbError, normal, parse
 from tools.msb import parse as parse_msb
 from tools.msb import parse_scene, parse_scene_file
 from tools.skin import build as build_skin
@@ -197,9 +198,21 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
         mat_index[name] = len(materials) - 1
         return mat_index[name]
 
+    read = 0
     for f in files:
         raw = f.read_bytes()
-        mdb = parse(raw)
+        try:
+            mdb = parse(raw)
+        except MdbError as e:
+            if explicit:
+                raise
+            # Mods ship truncated placeholder layers (a few hundred bytes, the header claiming far more): the model keeps its
+            # other layers.
+            importlog.degraded(
+                f"BD_Meshes/{f.name}", f"unreadable ({e}); layer left out"
+            )
+            continue
+        read += 1
         level = model(f.stem) if callable(model) else model
         m = mdb.models[min(level, len(mdb.models) - 1)]
         pos = b"".join(struct.pack("<3f", *to_gltf(v.pos)) for v in m.vertices)
@@ -285,6 +298,8 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
             animations += anims
             extra_roots.append(skeleton)
 
+    if not read:
+        raise MdbError(f"no readable layer of {scene}")
     first_hp = len(nodes)
     for n, pos in [] if explicit else hardpoints(root, scene):
         h = math.sin(n.rot[0] / 2), math.cos(n.rot[0] / 2)

@@ -7,7 +7,7 @@ Raw WOT literals are kept; interpretation is the game's job. Hit geometry is MDB
 import difflib
 from pathlib import Path
 
-from tools import cli
+from tools import cli, importlog
 from tools.export_mesh_detail import collision_lods
 from tools.export_ship import export as export_physics
 from tools.gamefs import ci_file, ci_files
@@ -419,7 +419,9 @@ def export(root, ship, outdir):
             ).models
         except MdbError as e:
             # Mods ship truncated placeholder meshes for some sections: the ship keeps its other sections.
-            print(f"warning: {ship} section {label}: {mesh}.mdb unreadable ({e})")
+            importlog.degraded(
+                f"BD_Meshes/{mesh}.mdb", f"{ship} section {label} unreadable ({e})"
+            )
             continue
         # The triangles are the detail level retail collides with; the box also covers the full-detail model (it feeds aim points,
         # ring and radius, which were measured on the visible hull).

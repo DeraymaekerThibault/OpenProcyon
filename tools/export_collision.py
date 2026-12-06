@@ -19,11 +19,11 @@ import json
 import struct
 from pathlib import Path
 
-from tools import cli
+from tools import cli, importlog
 from tools.export_mesh_detail import collision_lods
 from tools.gamefs import ci_file
 from tools.jsonio import write
-from tools.mdb import box_tree, parse
+from tools.mdb import MdbError, box_tree, parse
 from tools.mdb_to_glb import convert, layer_offsets, scene_files
 from tools.pack_data import rnd
 from tools.wot import fields, parse_text, properties, records
@@ -139,7 +139,15 @@ def layers(root, scene):
     shifts = layer_offsets(root, scene)
     out = []
     for f in scene_files(root, scene):
-        tree = box_tree(parse(f.read_bytes()).trailing)
+        try:
+            tree = box_tree(parse(f.read_bytes()).trailing)
+        except MdbError as e:
+            # A modded mesh whose box tree we cannot read: that layer gets no tree.
+            importlog.degraded(
+                f"BD_Meshes/{f.name}",
+                f"box tree unreadable ({e}); layer left out of the tree",
+            )
+            continue
         if tree:
             off = shifts.get(f.stem.lower(), (0.0, 0.0, 0.0))
             out.append({"offset": bevy(off), "nodes": flat_tree(tree)})
