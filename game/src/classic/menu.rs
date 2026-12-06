@@ -675,62 +675,98 @@ fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Se
 /// pull-down above it. PROVISIONAL: no retail screen, so the layout and the strings are ours.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::ModList) {
-    use crate::menu::{MOD_ROWS, ModCol};
+    use crate::menu::{MOD_ROWS, ModCol, ModKind, ModRow};
     settings_frame(ctx, c, false, (Page::Options, Screen::Main));
     ctx.text(c, "BlackChancery22", "Mods", 250.0, 300.0, 120.0, true, SETTINGS_GOLD);
     let rows = mods.rows();
+    let dim = Color::srgb(0.75, 0.78, 0.85);
+    // Not retail: the page is the engine's own. Mods grouped under a folding heading per category with how many are on, an Effect
+    // column coloured by the gameplay check, a search typed on the page, and on the right a one-line summary under the name, a
+    // Needs attention box and what a gameplay mod changes.
+    let effect = |i: usize| match mods.kind(i) {
+        Some(ModKind::Gameplay(_)) => ("gameplay", Color::srgb(1.0, 0.62, 0.3)),
+        Some(ModKind::Looks) => ("looks", Color::srgb(0.55, 0.85, 0.55)),
+        Some(ModKind::Unknown(_)) => ("not checked", dim),
+        None => ("checking...", dim),
+    };
     // Left: the list.
     stretched_window(ctx, c, [48.0, 128.0, 470.0, 478.0]);
     ctx.fill(c, [52.0, 132.0, 414.0, 20.0], heading());
     let arrow = |col| if mods.sort.0 == col { if mods.sort.1 { " ^" } else { " v" } } else { "" };
-    let cols = [(ModCol::Enabled, "On", 52.0, 36.0), (ModCol::Name, "Name", 88.0, 200.0), (ModCol::Category, "Category", 288.0, 100.0), (ModCol::Version, "Version", 388.0, 78.0)];
+    let cols = [(ModCol::Enabled, "On", 52.0, 36.0), (ModCol::Name, "Name", 88.0, 200.0), (ModCol::Effect, "Effect", 288.0, 100.0), (ModCol::Version, "Version", 388.0, 78.0)];
     for (col, label, x, w) in cols {
         c.spawn((ctx.node(x, 132.0, w, 20.0), Interaction::None, Action::SortMods(col), BackgroundColor(Color::NONE), Rest(Color::NONE))).with_children(|c| {
             ctx.text(c, BODY_FONT, &format!("{label}{}", arrow(col)), 6.0, w - 6.0, 10.0, false, Color::WHITE);
         });
     }
-    for (n, &i) in rows.iter().enumerate().skip(mods.scroll).take(MOD_ROWS) {
-        let m = &mods.mods[i];
+    for (n, row) in rows.iter().enumerate().skip(mods.scroll).take(MOD_ROWS) {
         let (y, h) = (154.0 + (n - mods.scroll) as f32 * 19.5, 19.5);
-        let fill = BackgroundColor(if mods.picked == Some(i) { picked() } else { Color::NONE });
-        c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::PickMod(i), fill)).with_children(|c| {
-            c.spawn((ctx.node(12.0, 2.5, 14.0, 14.0), Interaction::None, Action::ToggleMod(i))).with_children(|c| check_box(ctx, c, [0.0, 0.0, 14.0, 14.0], m.enabled));
-            ctx.text(c, BODY_FONT, &m.name, 42.0, 196.0, h / 2.0, false, Color::WHITE);
-            ctx.text(c, BODY_FONT, &m.category, 242.0, 100.0, h / 2.0, false, Color::WHITE);
-            ctx.text(c, BODY_FONT, &m.version, 342.0, 70.0, h / 2.0, false, Color::WHITE);
-        });
+        match *row {
+            ModRow::Category { name, on, total, open } => {
+                let fill = BackgroundColor(heading().with_alpha(0.45));
+                c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::ToggleModGroup(name.to_owned()), fill)).with_children(|c| {
+                    chevron(ctx, c, if open { Point::Down } else { Point::Right }, 20.0, (14.0 * ctx.scale, h / 2.0 * ctx.scale), GOLD);
+                    ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", name, 280.0), 30.0, 280.0, h / 2.0, false, GOLD);
+                    ctx.text_end(c, "Univers10", &format!("{on} of {total} on"), 306.0, 100.0, h / 2.0, dim);
+                });
+            }
+            ModRow::Mod(i) => {
+                let m = &mods.mods[i];
+                let fill = BackgroundColor(if mods.picked == Some(i) { picked() } else { Color::NONE });
+                c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::PickMod(i), fill)).with_children(|c| {
+                    c.spawn((ctx.node(12.0, 2.5, 14.0, 14.0), Interaction::None, Action::ToggleMod(i))).with_children(|c| check_box(ctx, c, [0.0, 0.0, 14.0, 14.0], m.enabled));
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.name, 192.0), 42.0, 196.0, h / 2.0, false, Color::WHITE);
+                    let (label, tint) = effect(i);
+                    ctx.text(c, BODY_FONT, label, 242.0, 100.0, h / 2.0, false, tint);
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.version, 66.0), 342.0, 70.0, h / 2.0, false, Color::WHITE);
+                });
+            }
+        }
     }
     scrollbar(ctx, c, [472.0, 128.0, 488.0, 478.0], ScrollKind::Mods, rows.len(), MOD_ROWS, mods.scroll);
-    let note = if mods.mods.is_empty() { String::new() } else { format!("{} of {} shown. Changes apply the next time the game starts.", rows.len(), mods.mods.len()) };
+    let note = if mods.mods.is_empty() { String::new() } else { "Changes apply the next time the game starts.".to_string() };
     ctx.text(c, "Univers10", &note, 48.0, 422.0, 490.0, false, Color::WHITE);
-    // Right: the category filter and the picked mod.
-    let filter = format!("Category: {}", mods.category.as_deref().unwrap_or("All"));
-    pulldown_cell(ctx, c, [490.0, 128.0, 752.0, 150.0], &filter, mods.filter_open, Some(Action::ModFilterOpen), true);
+    // Right: the search and the picked mod.
+    let shown = mods.shown().len();
+    let find = if mods.search.is_empty() { "Find: type a name".to_string() } else { format!("Find: {}_", mods.search) };
+    cell(ctx, c, [490.0, 128.0, 180.0, 22.0], &find, !mods.search.is_empty(), None::<Action>);
+    ctx.text_end(c, "Univers10", &format!("{shown} of {}", mods.mods.len()), 672.0, 80.0, 139.0, dim);
     stretched_window(ctx, c, [490.0, 158.0, 752.0, 478.0]);
     match mods.picked.and_then(|i| mods.mods.get(i).map(|m| (i, m))) {
         Some((i, m)) => {
-            ctx.text(c, "UniversBold14", &m.name, 506.0, 230.0, 178.0, false, Color::WHITE);
+            ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", &m.name, 230.0), 506.0, 230.0, 178.0, false, Color::WHITE);
             let bundled = crate::bundled_mods_dir().is_some_and(|d| m.dir.starts_with(d));
+            let subtitle = format!("{}  ·  version {}  ·  {}", m.category, m.version, if bundled { "bundled" } else { "installed" });
+            ctx.text(c, "Univers10", &ctx.fit("Univers10", &subtitle, 230.0), 506.0, 230.0, 195.0, false, dim);
             let folder = m.dir.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
-            let lines = [
-                ("Category", m.category.clone()),
-                ("Version", m.version.clone()),
-                ("Source", (if bundled { "bundled" } else { "installed" }).into()),
-                ("Default", (if m.default { "on" } else { "off" }).into()),
-                ("Folder", folder),
-                ("Effect", mods.kind_label(i)),
-            ];
+            let lines = [("Default", (if m.default { "on" } else { "off" }).to_string()), ("Folder", folder), ("Effect", mods.kind_label(i))];
             for (k, (label, value)) in lines.iter().enumerate() {
-                let cy = 202.0 + k as f32 * 16.0;
+                let cy = 214.0 + k as f32 * 16.0;
                 ctx.text(c, "Univers10", label, 506.0, 60.0, cy, false, Color::WHITE);
                 ctx.text(c, "Univers10", ":", 566.0, 8.0, cy, false, Color::WHITE);
-                ctx.text(c, "Univers10", value, 576.0, 170.0, cy, false, GOLD);
+                ctx.text(c, "Univers10", &ctx.fit("Univers10", value, 160.0), 576.0, 170.0, cy, false, GOLD);
+            }
+            let mut y = 256.0;
+            let warnings = mods.warnings(i);
+            if !warnings.is_empty() {
+                let h = 18.0 + 26.0 * warnings.len().min(3) as f32;
+                ctx.fill(c, [500.0, y, 242.0, h], Color::srgba(0.55, 0.12, 0.08, 0.55));
+                ctx.text(c, "Univers12", "Needs attention", 508.0, 220.0, y + 9.0, false, Color::srgb(1.0, 0.75, 0.55));
+                for (k, w) in warnings.iter().take(3).enumerate() {
+                    let top = y + 18.0 + k as f32 * 26.0;
+                    wrapped(ctx, c, "Univers10", w, [508.0, top, 736.0, top + 26.0]);
+                }
+                y += h + 6.0;
+            }
+            if let Some(ModKind::Gameplay(items)) = mods.kind(i) {
+                wrapped(ctx, c, "Univers10", &format!("Changes: {}", items.join(", ")), [506.0, y, 736.0, y + 28.0]);
+                y += 32.0;
             }
             let label = if m.enabled { "Switch off" } else { "Switch on" };
             if mods.offers_bake(i) {
                 // The HD skies are baked here from the player's own copy (`menu::SkyBake`): a status line and a second button.
                 use crate::menu::SkyBake;
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 380.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, y, 736.0, 380.0]);
                 let status = match &mods.bake {
                     SkyBake::Idle => "HD skies are made once on this computer from your own game files. It takes a few minutes.".to_string(),
                     SkyBake::Running { percent: Some(p), .. } => format!("Baking the HD skies: {p}%"),
@@ -743,7 +779,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
                 ctx.text_button(c, [498.0, 440.0, 618.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
                 ctx.text_button(c, [624.0, 440.0, 744.0, 468.0], bake, "BlackChancery16", Action::BakeSkies);
             } else {
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 430.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, y, 736.0, 430.0]);
                 ctx.text_button(c, [546.0, 440.0, 696.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
             }
         }
@@ -757,10 +793,6 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
             wrapped(ctx, c, "Univers10", help, [506.0, 172.0, 736.0, 250.0]);
             wrapped(ctx, c, "Univers10", &dir, [506.0, 256.0, 736.0, 330.0]);
         }
-    }
-    if mods.filter_open {
-        let entries = std::iter::once("All".to_string()).chain(mods.categories()).enumerate().map(|(k, f)| (f, Action::ModFilter(k))).collect();
-        dropdown(ctx, c, Action::ModFilterOpen, [490.0, 150.0, 262.0, 22.0], entries, None);
     }
 }
 

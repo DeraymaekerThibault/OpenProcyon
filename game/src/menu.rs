@@ -141,8 +141,8 @@ pub enum Action {
     /// Pick mod `n` for the Mods screen's right-hand panel.
     PickMod(usize),
     /// Open / close the Mods category pull-down; pick its entry `n` (0 = All).
-    ModFilterOpen,
-    ModFilter(usize),
+    /// Not retail: fold a category's mods away on the Mods page, or show them again.
+    ToggleModGroup(String),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
     BakeSkies,
     /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
@@ -395,17 +395,9 @@ pub fn button_sound(action: &Action, arrow: Option<&ArrowButton>, select: bool) 
             }
         }
         _ if list => "FE_List_Select",
-        (
-            Action::FleetSize(_)
-            | Action::VictoryLimit(_)
-            | Action::Setting(_)
-            | Action::ToggleMod(_)
-            | Action::SortMods(_)
-            | Action::PickMod(_)
-            | Action::ModFilterOpen
-            | Action::ModFilter(_),
-            _,
-        ) => "SpinButton",
+        (Action::FleetSize(_) | Action::VictoryLimit(_) | Action::Setting(_) | Action::ToggleMod(_) | Action::SortMods(_) | Action::PickMod(_) | Action::ToggleModGroup(_), _) => {
+            "SpinButton"
+        }
         (Action::Launch | Action::Campaign | Action::Tutorial(_), _) => "StartButton",
         (Action::AddShip, _) => "FE_Add",
         (Action::DropShip | Action::Remove, _) => "FE_Drop",
@@ -499,6 +491,7 @@ pub fn plugin(app: &mut App) {
                 button_sounds.before(RunButtons).run_if(menu_active),
                 save_actions,
                 save_text.run_if(menu_active),
+                mods::search_text.run_if(menu_active),
                 profile_keys.run_if(menu_active),
             ),
         )
@@ -1117,8 +1110,7 @@ fn buttons(
                     mods.toggle(*n);
                 }
             }
-            Action::ModFilterOpen => mods.filter_open = !mods.filter_open,
-            Action::ModFilter(n) => mods.set_filter(*n),
+            Action::ToggleModGroup(name) => mods.toggle_group(name),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
             Action::Setting(s) => {
                 settings.step(*s);
