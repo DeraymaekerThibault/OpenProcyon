@@ -797,12 +797,29 @@ pub(super) fn fit_end(s: &str, w: f32, width: impl Fn(&str) -> f32) -> String {
     if width(s) <= w {
         return s.to_string();
     }
+    cut_end(s, w, width)
+}
+
+/// The longest beginning of `s` that fits `w` with "..." after it, even when `s` itself fits.
+fn cut_end(s: &str, w: f32, width: impl Fn(&str) -> f32) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut n = chars.len();
     while n > 0 && width(&format!("{}{CUT}", chars[..n].iter().collect::<String>().trim_end())) > w {
         n -= 1;
     }
     format!("{}{CUT}", chars[..n].iter().collect::<String>().trim_end())
+}
+
+/// The first `room` of `lines` (at least one); when some are left out, the last one shown ends in "...".
+pub(super) fn cut_lines(mut lines: Vec<String>, room: usize, w: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+    let room = room.max(1);
+    if lines.len() > room {
+        lines.truncate(room);
+        if let Some(last) = lines.last_mut() {
+            *last = cut_end(last, w, width);
+        }
+    }
+    lines
 }
 
 /// `s` if it fits `w`, else "..." and its longest end that fits: a text box being typed in keeps its caret in sight.
@@ -853,25 +870,14 @@ pub(super) fn wrap_lines(s: &str, w: f32, width: impl Fn(&str) -> f32) -> Vec<St
     out
 }
 
-/// White text word-wrapped inside `[l, t, r, b]`, cut off at the bottom.
+/// White text word-wrapped inside `[l, t, r, b]`; what does not fit is cut, the last line shown ending in "...".
 pub(super) fn wrapped(ctx: &Ctx, c: &mut ChildSpawnerCommands, font: &str, s: &str, [l, t, r, b]: [f32; 4]) {
     let Some(f) = ctx.fonts.0.get(font) else { return };
-    let mut line = String::new();
-    let mut y = t + f.height / 2.0;
-    for word in s.split_whitespace() {
-        let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if f.width(&next) > r - l && !line.is_empty() {
-            ctx.text(c, font, &line, l, r - l, y, false, Color::WHITE);
-            y += f.height;
-            line = word.to_string();
-            if y > b {
-                return;
-            }
-        } else {
-            line = next;
-        }
+    // A line is drawn while its centre is inside the box; text that does not fit ends in "..." (#750 M) instead of stopping unseen.
+    let room = ((b - t - f.height / 2.0) / f.height).floor().max(0.0) as usize + 1;
+    for (i, line) in cut_lines(wrap_lines(s, r - l, |t| f.width(t)), room, r - l, |t| f.width(t)).iter().enumerate() {
+        ctx.text(c, font, line, l, r - l, t + f.height / 2.0 + i as f32 * f.height, false, Color::WHITE);
     }
-    ctx.text(c, font, &line, l, r - l, y, false, Color::WHITE);
 }
 
 /// A list cell with left-aligned text, highlighted when `on`; clickable when it has an action.
@@ -973,6 +979,15 @@ mod tests {
         assert!(chars(&super::fit_end("x".repeat(50).as_str(), 10.0, chars)) <= 10.0);
         assert_eq!(super::fit_start("192.168.100.200:7777_", 12.0, chars), "...200:7777_", "the caret end stays");
         assert_eq!(super::fit_start("ok", 12.0, chars), "ok");
+    }
+
+    #[test]
+    fn wrapped_text_that_runs_out_of_room_ends_in_dots() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::cut_lines(lines(&["one two", "three"]), 2, 10.0, chars), lines(&["one two", "three"]), "it fits: unchanged");
+        assert_eq!(super::cut_lines(lines(&["one two", "three", "four"]), 2, 10.0, chars), lines(&["one two", "three..."]));
+        assert_eq!(super::cut_lines(lines(&["abcdefghij", "k"]), 1, 10.0, chars), lines(&["abcdefg..."]), "a full line makes room for the dots");
+        assert_eq!(super::cut_lines(lines(&["a", "b"]), 0, 10.0, chars), lines(&["a..."]), "at least one line");
     }
 
     #[test]

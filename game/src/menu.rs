@@ -500,7 +500,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(PostUpdate, (summary_on_end, esc_menu).chain().run_if(in_state(Screen::Battle)))
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
-        .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions).before(BuildMenu).run_if(menu_active))
+        .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions, scroll_games).before(BuildMenu).run_if(menu_active))
         .add_systems(Update, scroll_skirmish.after(RunButtons).run_if(menu_active))
         .add_plugins((script_hooks::plugin, net_menu::plugin));
 }
@@ -608,6 +608,8 @@ pub enum ScrollKind {
     Mods,
     /// The crew / weapon list of the Crew and Arms screens (owned by `crew_arms`, which reads `ScrollTo`).
     Crew,
+    /// The multiplayer game list.
+    Games,
 }
 /// A scrollbar's track (views attach it, with a `RelativeCursorPosition`): the list's row counts and the thumb's share of the track.
 #[derive(Component, Clone, Copy, Debug)]
@@ -641,6 +643,7 @@ fn scroll_drag(
     mut sk: ResMut<Skirmish>,
     mut to: ResMut<ScrollTo>,
     mut mods: ResMut<ModList>,
+    mut net: ResMut<NetMenu>,
     mut dragging: Local<Option<ScrollKind>>,
 ) {
     let Some(kind) = held_track(&mouse, &mut dragging, tracks.iter().find(|(_, i, _)| crate::pointer::down(i)).map(|(t, ..)| t.kind)) else { return };
@@ -653,6 +656,7 @@ fn scroll_drag(
         ScrollKind::Ships => sk.scroll = row,
         ScrollKind::Mods => mods.scroll = row,
         ScrollKind::Crew => to.0 = Some((kind, row)),
+        ScrollKind::Games => net.scroll = row,
     }
 }
 

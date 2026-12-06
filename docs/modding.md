@@ -349,14 +349,14 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Number keys: primary ship on 1, secondaries on 2..9, 0, `\` | always | control | `game/src/bindings.rs` |
 | Auto fire *on* (#703): the command ship's direct-fire guns also fire at the clicked target on every reload (the original fires one volley per click or bank click); the weapon panel says so | always (A, rebindable as "Auto Fire On / Off"; off by default) | control | `game/src/combat/mod.rs`, `game/src/commands.rs`, `game/src/bindings.rs`, `game/src/panels.rs`, `content/data/hud/retail.json` |
 | Mods page and its main-menu button (with how many mods are on), the HD skies bake | always | control | `game/src/menu/mods.rs`, `game/src/classic/menu.rs` |
-| Game list additions: the player's name box, the address box for virtual LANs, the status column, why a game ended | always | control | `game/src/menu/net_menu.rs`, `game/src/classic/menu.rs` |
-| Network lobby notices where the original's chat was, and the gameplay mods line of its information panel | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
+| Game list additions: the player's name box, the address box for virtual LANs, the status column, why a game ended, a scrollbar past seven games, a line counting the games | always | control | `game/src/menu/net_menu.rs`, `game/src/classic/menu.rs` |
+| Network lobby notices where the original's chat was, the gameplay mods line of its information panel, and a Ready column | always | control | `game/src/menu/net_rules.rs`, `game/src/classic/menu.rs` |
 | The engine's version in the main menu's bottom-left corner | always | presentation | `game/src/classic/menu.rs` |
 | Control Options: a line saying which control a rebinding moved to the old key | always | control | `game/src/menu.rs`, `game/src/classic/menu.rs` |
 | Ships screen: a bar of the victory limit the fleet spends, how many more points a dimmed hull needs, each fleet ship's cost under its slot | always | presentation | `game/src/classic/menu.rs` |
 | Arms screen: range, damage and cost columns on the weapon list, the selected bank's number, mount size and gun under the help box, a Fit All button for what a shift-click does | always (Fit All: skirmish) | control | `game/src/crew_arms/view.rs`, `game/src/classic/crew_arms.rs`, `game/src/classic/widgets.rs` |
 | Crew screen rows for any crew size: a post past seven seats wraps, extra single-post seats and gunners beyond the banks join the rows, portraits shrink to fit; a post of several seats shows how many hold named crew; the stat bars show their value | always (ships whose posts fit the retail rows keep them) | presentation | `game/src/classic/crew_arms.rs` |
-| Drawn Prev / Next arrows and drop-down arrows in the menus, in place of the retail sprites | always | presentation | `game/src/classic/widgets.rs` |
+| Drawn Prev / Next arrows and drop-down arrows in the menus, in place of the retail sprites; wrapped text that does not fit its box ends in "..." | always | presentation | `game/src/classic/widgets.rs` |
 | Why under a network dialog (each item that differs, why the connection was lost) | always | control | `game/src/classic/net_dialog.rs` |
 | Reports of failed matches and crashes, sent to the relay only when the player says so (#833 phase C, `docs/relay-data.md`) | a relay set | control | `game/src/report.rs`, `game/src/classic/report.rs` |
 | Free camera | `data/camera.json` (the bundled `free-camera` mod, on by default) | presentation | `game/src/view.rs` |

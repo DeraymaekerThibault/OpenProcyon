@@ -12,8 +12,8 @@ use serde_json::Value;
 use crate::bindings::Bindings;
 use crate::combat::Library;
 use crate::menu::{
-    Action, BuildMenu, Cell, Choice, CtrlUi, FLEET_SIZE, Kind, MAP_ROWS, MenuKey, MenuModel, MenuRoot, Page, RetailButton, SHIP_ROWS, SaveUi, Screen, ScrollKind, Skirmish,
-    SliderTrack, VICTORY_LIMIT, menu_active, offered, pretty, strings, text_of,
+    Action, BuildMenu, Cell, Choice, CtrlUi, FLEET_SIZE, GAME_ROWS, Kind, MAP_ROWS, MenuKey, MenuModel, MenuRoot, Page, RetailButton, SHIP_ROWS, SaveUi, Screen, ScrollKind,
+    Skirmish, SliderTrack, VICTORY_LIMIT, menu_active, offered, pretty, strings, text_of,
 };
 use crate::sprites::{BODY_FONT, Fonts, HudData};
 
@@ -852,9 +852,6 @@ fn map_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, strings: &Va
     scrollbar(ctx, c, [727.0, 155.0, 752.0, 322.0], ScrollKind::Maps, rows.len(), MAP_ROWS, sk.map_scroll);
 }
 
-/// Rows of the game list that fit its area (the original's list scrolls; a LAN rarely has more). PROVISIONAL.
-const GAME_ROWS: usize = 7;
-
 /// The game list (`menu::net_menu`): the original's Game Name / Map / Type / Players columns in its list area, plus our Status column
 /// (#750 section 3). A game that cannot be joined (map not installed, full, another version) is greyed: it can be picked to read why,
 /// not joined. Not retail: "Show all" shows the games of other versions the list hides (#833 phase D). PROVISIONAL: column positions
@@ -874,11 +871,13 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         "Net".into(),
         "Status".into(),
     ];
-    let widths = [120.0, 105.0, 70.0, 70.0, 60.0, r - l - 445.0];
+    // Status leaves room for the scrollbar at the right.
+    let widths = [120.0, 105.0, 70.0, 70.0, 60.0, r - l - 470.0];
     for ((x, h), w) in cols.iter().zip(&heads).zip(widths) {
         ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", h, w - 4.0), l + x, w, t + 15.0, false, Color::WHITE);
     }
-    for (i, row) in net.rows.iter().enumerate().take(GAME_ROWS) {
+    let first = crate::menu::game_first(net);
+    for (i, row) in net.rows.iter().skip(first).take(GAME_ROWS).enumerate() {
         let y = t + 32.0 + i as f32 * 19.0;
         let tint = if row.greyed() { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE };
         let mut cell = c.spawn((ctx.node(l + 4.0, y, r - l - 8.0, 19.0), BackgroundColor(if row.selected { picked() } else { Color::NONE })));
@@ -893,6 +892,7 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
             }
         });
     }
+    scrollbar(ctx, c, [r - 26.0, t + 30.0, r - 6.0, t + 34.0 + GAME_ROWS as f32 * 19.0], ScrollKind::Games, net.rows.len(), GAME_ROWS, first);
     if net.rows.is_empty() {
         let none = if net.hidden > 0 { "No games of this version found yet." } else { "No games found yet." };
         ctx.text(c, BODY_FONT, none, l + 10.0, r - l - 20.0, t + 42.0, false, Color::srgb(0.75, 0.75, 0.75));
@@ -903,10 +903,16 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         ctx.text_button(c, [r - 150.0, b - 26.0, r - 10.0, b - 6.0], &label, BODY_FONT, Action::ShowAllGames);
     }
     // The relay cannot be asked: the local network's games still show (#833). The whole width unless Show all is there.
+    let w = if net.hidden > 0 || net.show_all { r - l - 170.0 } else { r - l - 20.0 };
     if let Some(why) = &net.internet_down {
-        let w = if net.hidden > 0 || net.show_all { r - l - 170.0 } else { r - l - 20.0 };
         let line = ctx.fit(BODY_FONT, &format!("Internet games unavailable: {why}"), w);
         ctx.text(c, BODY_FONT, &line, l + 10.0, w, b - 14.0, false, Color::srgb(1.0, 0.6, 0.5));
+    } else if !net.rows.is_empty() {
+        // Not retail: how many games the list holds and where they are.
+        let lan = net.rows.iter().filter(|r| r.code.is_none()).count();
+        let games = if net.rows.len() == 1 { "1 game".to_string() } else { format!("{} games", net.rows.len()) };
+        let line = format!("{games} · {lan} on your network{}", if net.relay { " · internet games listed" } else { "" });
+        ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &line, w), l + 10.0, w, b - 14.0, false, Color::srgb(0.75, 0.78, 0.85));
     }
 }
 
@@ -946,6 +952,9 @@ fn team_label(s: &dyn Fn(&str) -> String, team: i32) -> String {
     s(&format!("IDGS_TPTEAMNAMES_TEAM_{}", team + 1))
 }
 
+/// Not retail: the right end of the lobby's Team column in a network lobby, which leaves room for the Ready column.
+const TEAM_END_NET: f32 = 735.0;
+
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Skirmish, net: Option<&crate::menu::NetSeats>, strings: &Value) {
     let s = |id: &str| strings[id].as_str().unwrap_or(id).to_string();
@@ -954,13 +963,18 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
     let dy = rect[1] - 155.0;
     stretched_window(ctx, c, [222.0, 122.0 + dy, 782.0, 448.0 + dy]);
     c.spawn((ctx.node(226.0, 124.0 + dy, 552.0, 30.0), BackgroundColor(heading())));
+    // Not retail: a network lobby gives the Team column's right end to a Ready column (a tick per ready player).
+    let team_end = if net.is_some() { TEAM_END_NET } else { 779.0 };
     for (id, x0, x1) in [
         ("IDGS_TPFRONTENDTEXT03_FLAG", 236.0, 292.0),
         ("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER", 287.0, 460.0),
         ("IDGS_TPFRONTENDTEXT03_FLEET", 470.0, 561.0),
-        ("IDGS_TPFRONTENDTEXT02_TEAM", 571.0, 779.0),
+        ("IDGS_TPFRONTENDTEXT02_TEAM", 571.0, team_end),
     ] {
         ctx.text(c, "UniversBold14", &s(id), x0, x1 - x0, 138.0 + dy, true, Color::WHITE);
+    }
+    if net.is_some() {
+        ctx.text(c, "UniversBold14", "Ready", team_end, 779.0 - team_end, 138.0 + dy, true, Color::WHITE);
     }
     let teams = &sk.map_doc.teams;
     for (i, slot) in sk.slots.iter().enumerate() {
@@ -1009,7 +1023,10 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
             let arrows = |a: &Option<Action>| sk.free_teams() && (net.is_none() || a.is_some());
             let (fleet_arrow, team_arrow) = (arrows(&fleet_pull), arrows(&team_pull));
             cells.push((470.0, 561.0, race, fleet_pull, fleet_arrow));
-            cells.push((571.0, 772.0, team, team_pull, team_arrow));
+            cells.push((571.0, if net.is_some() { TEAM_END_NET } else { 772.0 }, team, team_pull, team_arrow));
+        }
+        if let Some(n) = net.filter(|_| slot.kind == Kind::Human) {
+            check_box(ctx, c, [(team_end + 779.0) / 2.0 - 9.0, cy - 9.0, 18.0, 18.0], n.ready(i));
         }
         // PROVISIONAL (the spec does not say how the original marks it): a ready player's name in gold.
         let ready = net.is_some_and(|n| n.ready(i));
@@ -1048,7 +1065,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
         let (x0, x1, row) = match cell {
             Cell::Player(i) => (287.0, 460.0, i),
             Cell::Fleet(i) => (470.0, 561.0, i),
-            Cell::Team(i) => (571.0, 779.0, i),
+            Cell::Team(i) => (571.0, if net.is_some() { TEAM_END_NET } else { 779.0 }, i),
         };
         let choices = net.map_or_else(|| sk.choices(cell), |n| n.choices(sk, cell));
         let entries = choices.into_iter().map(|choice| {
