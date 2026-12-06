@@ -60,7 +60,7 @@ pub fn scroll_mods(mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, sta
 pub fn scroll_missions(mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, state: Res<State<Screen>>, mut missions: ResMut<MissionList>) {
     let dy = wheel_dy(&mut wheel);
     if dy != 0.0 && *state.get() == Screen::Missions {
-        let max = max_first(missions.list.len(), MISSION_ROWS);
+        let max = max_first(missions.rows().len(), MISSION_ROWS);
         missions.scroll = wheel_step(missions.scroll, dy, max);
     }
 }

@@ -111,6 +111,8 @@ pub enum Action {
     /// Pick custom mission `n` (`MissionList`) for the Custom Missions panel; play it.
     PickMission(usize),
     PlayMission(usize),
+    /// Not retail: fold a campaign's missions away on the Custom Missions page, or show them again.
+    ToggleCampaign(String),
     OpenLoad,
     Ingame(Option<Page>),
     PickSave(usize),
@@ -614,6 +616,8 @@ pub enum ScrollKind {
     Games,
     /// The campaign save lists (Load Campaign, in-game Load / Save).
     Saves,
+    /// The Custom Missions list.
+    Missions,
 }
 /// A scrollbar's track (views attach it, with a `RelativeCursorPosition`): the list's row counts and the thumb's share of the track.
 #[derive(Component, Clone, Copy, Debug)]
@@ -649,6 +653,7 @@ fn scroll_drag(
     mut mods: ResMut<ModList>,
     mut net: ResMut<NetMenu>,
     mut saves: ResMut<SaveUi>,
+    mut missions: ResMut<MissionList>,
     mut dragging: Local<Option<ScrollKind>>,
 ) {
     let Some(kind) = held_track(&mouse, &mut dragging, tracks.iter().find(|(_, i, _)| crate::pointer::down(i)).map(|(t, ..)| t.kind)) else { return };
@@ -663,6 +668,7 @@ fn scroll_drag(
         ScrollKind::Crew => to.0 = Some((kind, row)),
         ScrollKind::Games => net.scroll = row,
         ScrollKind::Saves => saves.scroll = row,
+        ScrollKind::Missions => missions.scroll = row,
     }
 }
 
@@ -749,7 +755,7 @@ impl MenuModel<'_> {
                 ui.list.len(),
                 cui.scroll,
                 (cui.capture, &self.binds.rows),
-                (&self.settings, &self.mods, (self.missions.picked, self.missions.scroll)),
+                (&self.settings, &self.mods, (self.missions.picked, self.missions.scroll, &self.missions.collapsed)),
                 (sk.dropdown, sk.name_open, sk.map_info, sk.arms_open, sk.arms_tab),
                 sk.flag_picker,
                 sk.map_scroll,
@@ -1148,6 +1154,7 @@ fn buttons(
                     next.set(Screen::Battle);
                 }
             }
+            Action::ToggleCampaign(name) => missions.toggle(name),
             Action::Launch => launch(&mut sk, &mut next),
             Action::PickGame(id) => {
                 games.pick(*id);

@@ -18,8 +18,8 @@ use crate::menu::{
 use crate::sprites::{BODY_FONT, Fonts, HudData};
 
 use super::widgets::{
-    Ctx, GOLD, Rest, arrow, canvas, cell, check_box, disabled, dropdown, fleet_bar, full_screen, heading, info_panel, list_row_cost, modal_blocker, pad, picked, piece,
-    piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, tinted_pulldown_cell, victory_points, wrapped,
+    Ctx, GOLD, Point, Rest, arrow, canvas, cell, check_box, chevron, disabled, dropdown, fleet_bar, full_screen, heading, info_panel, list_row_cost, modal_blocker, pad, picked,
+    piece, piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, tinted_pulldown_cell, victory_points, wrapped,
 };
 
 pub fn plugin(app: &mut App) {
@@ -768,21 +768,53 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
 /// and the picked one's description with Play.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn missions_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, missions: &crate::menu::MissionList) {
-    use crate::menu::MISSION_ROWS;
+    use crate::menu::{MISSION_ROWS, MissionRow};
     settings_frame(ctx, c, false, (Page::Options, Screen::SinglePlayer));
     ctx.text(c, "BlackChancery22", "Custom Missions", 250.0, 300.0, 120.0, true, SETTINGS_GOLD);
     stretched_window(ctx, c, [48.0, 128.0, 470.0, 478.0]);
+    // Not retail: the page is the engine's own. Missions grouped under a heading per campaign that folds them away, a # and a Map
+    // column, a scrollbar past 16 rows and a count under the list.
+    let rows = missions.rows();
+    let bar = rows.len() > MISSION_ROWS;
+    let width = if bar { 396.0 } else { 414.0 };
     ctx.fill(c, [52.0, 132.0, 414.0, 20.0], heading());
-    for (label, x, w) in [("Mission", 64.0, 200.0), ("Campaign", 270.0, 190.0)] {
+    for (label, x, w) in [("#", 60.0, 20.0), ("Mission", 84.0, 190.0), ("Map", 290.0, 150.0)] {
         ctx.text(c, BODY_FONT, label, x, w, 142.0, false, Color::WHITE);
     }
-    for (n, m) in missions.list.iter().enumerate().skip(missions.scroll).take(MISSION_ROWS) {
-        let (y, h) = (154.0 + (n - missions.scroll) as f32 * 19.5, 19.5);
-        let fill = BackgroundColor(if missions.picked == Some(n) { picked() } else { Color::NONE });
-        c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::PickMission(n), fill)).with_children(|c| {
-            ctx.text(c, BODY_FONT, &m.name, 12.0, 200.0, h / 2.0, false, Color::WHITE);
-            ctx.text(c, BODY_FONT, &m.campaign, 218.0, 190.0, h / 2.0, false, Color::WHITE);
-        });
+    let dim = Color::srgb(0.75, 0.78, 0.85);
+    for (i, row) in rows.iter().enumerate().skip(missions.scroll).take(MISSION_ROWS) {
+        let (y, h) = (154.0 + (i - missions.scroll) as f32 * 19.5, 19.5);
+        match *row {
+            MissionRow::Campaign { name, count, open } => {
+                let fill = BackgroundColor(heading().with_alpha(0.45));
+                c.spawn((ctx.node(52.0, y, width, h), Interaction::None, Action::ToggleCampaign(name.to_owned()), fill)).with_children(|c| {
+                    let point = if open { Point::Down } else { Point::Right };
+                    chevron(ctx, c, point, 20.0, (14.0 * ctx.scale, h / 2.0 * ctx.scale), GOLD);
+                    let label = ctx.fit("UniversBold14", name, width - 110.0);
+                    ctx.text(c, "UniversBold14", &label, 30.0, width - 110.0, h / 2.0, false, GOLD);
+                    let n = if count == 1 { "1 mission".to_string() } else { format!("{count} missions") };
+                    ctx.text_end(c, "Univers10", &n, width - 108.0, 100.0, h / 2.0, dim);
+                });
+            }
+            MissionRow::Mission { n, place } => {
+                let m = &missions.list[n];
+                let fill = BackgroundColor(if missions.picked == Some(n) { picked() } else { Color::NONE });
+                c.spawn((ctx.node(52.0, y, width, h), Interaction::None, Action::PickMission(n), fill)).with_children(|c| {
+                    ctx.text(c, BODY_FONT, &place.to_string(), 8.0, 20.0, h / 2.0, false, dim);
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.name, 200.0), 32.0, 200.0, h / 2.0, false, Color::WHITE);
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.id, width - 246.0), 238.0, width - 246.0, h / 2.0, false, dim);
+                });
+            }
+        }
+    }
+    if bar {
+        scrollbar(ctx, c, [452.0, 154.0, 466.0, 466.0], ScrollKind::Missions, rows.len(), MISSION_ROWS, missions.scroll);
+    }
+    let campaigns = missions.campaigns().len();
+    if campaigns > 0 {
+        let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let count = format!("{} from {}", plural(missions.list.len(), "mission"), plural(campaigns, "mod"));
+        ctx.text(c, "Univers10", &count, 56.0, 300.0, 488.0, false, dim);
     }
     stretched_window(ctx, c, [490.0, 128.0, 752.0, 478.0]);
     match missions.picked.and_then(|n| missions.list.get(n).map(|m| (n, m))) {

@@ -627,14 +627,14 @@ fn sphere(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, rect: [f32; 4], s
 
 /// Which way a chevron points.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Point {
+pub(super) enum Point {
     Left,
     Right,
     Down,
 }
 
 /// A chevron of two rotated bars centred on `(cx, cy)` physical px; `size` (reference px) is the button it sits on.
-fn chevron(ctx: &Ctx, c: &mut ChildSpawnerCommands, point: Point, size: f32, (cx, cy): (f32, f32), tint: Color) {
+pub(super) fn chevron(ctx: &Ctx, c: &mut ChildSpawnerCommands, point: Point, size: f32, (cx, cy): (f32, f32), tint: Color) {
     let s = ctx.scale * size / 33.0;
     let (len, thick) = (9.0 * s, 3.0 * s);
     // ">" is two bars 0.8 right of the centre and 3.2 above and below it: the upper one turned 45 degrees clockwise (""), the lower
