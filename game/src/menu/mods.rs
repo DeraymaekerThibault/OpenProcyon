@@ -13,8 +13,10 @@ use crate::setup::ToolMsg;
 
 /// The mod folder the sky baker writes (`MOD["id"]` in `tools/bake_sky.py`).
 pub const HD_SKIES: &str = "hd-skies";
+/// The bundled Remaster look (`mods/remaster`). The Graphics page's switch is this mod.
+pub const REMASTER: &str = "remaster";
 /// Mods whose panel offers the bake: the skies themselves, and the remaster look that is "best with HD skies".
-const BAKE_FROM: [&str; 2] = [HD_SKIES, "remaster"];
+const BAKE_FROM: [&str; 2] = [HD_SKIES, REMASTER];
 
 /// Not retail: the HD skies bake, the importer's `--bake-skies` (`tools/bake_sky.py`) on the imported assets, written into the player's
 /// mods folder. The new skies show from the next start, like any mod change.
@@ -289,6 +291,21 @@ impl ModList {
                 self.bake = SkyBake::Done;
             }
             None => self.bake = SkyBake::Failed("The baker finished but no HD skies mod is installed.".into()),
+        }
+    }
+    /// Whether the mod `id` is installed and switched on.
+    pub fn enabled(&self, id: &str) -> bool {
+        self.mods.iter().any(|m| m.id == id && m.enabled)
+    }
+    /// Sets mod `id` and saves `mods.json` when that changes it. A mod that is not installed is left for the next launch.
+    pub fn set_enabled(&mut self, id: &str, on: bool) {
+        let Some(m) = self.mods.iter_mut().find(|m| m.id == id) else { return };
+        if m.enabled == on {
+            return;
+        }
+        m.enabled = on;
+        if let Some(dir) = crate::campaign::user_dir() {
+            crate::modding::save_enabled_in(&dir, &self.mods);
         }
     }
     /// Flips mod `i` (an index into `mods`) and saves `mods.json`.

@@ -26,7 +26,8 @@
 //! - `rules.rs`: the generic `materials` block, any shader of the mod on any matched retail material, one uniform for all;
 //! - `bursts.rs`: sparks, embers, fireballs, shockwaves and smoke thrown by retail effects, glowing hull scars, ether dust
 //!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`);
-//! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`).
+//! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`);
+//! - `graphics.rs`: the player's quality groups, merged over the profile when it is read (once, at launch).
 //!
 //! Flags are drawn by flag.rs; the profile only sets its `flag::Cloth`.
 
@@ -50,6 +51,7 @@ mod holes;
 mod kit;
 mod lights;
 pub(crate) use lights::flicker_noise;
+mod graphics;
 mod materials;
 mod nebulae;
 mod replace;
@@ -61,6 +63,7 @@ mod surfaces;
 mod tracers;
 mod trails;
 mod volnoise;
+pub use graphics::apply_note;
 
 /// The render profile's asset path.
 pub const PROFILE: &str = "data/render/look.json";
@@ -334,7 +337,9 @@ fn profile_json(root: &std::path::Path, base: &std::path::Path) -> Option<serde_
 
 pub fn plugin(app: &mut App) {
     let root = crate::assets_dir();
-    let Some(v) = profile_json(root, &crate::base_assets()) else { return };
+    let Some(mut v) = profile_json(root, &crate::base_assets()) else { return };
+    // The one read of the profile. `graphics::APPLY` is the switch for "after restart" versus a later next-battle merge.
+    graphics::merge_over(&mut v, &crate::menu::Settings::load().graphics_levels());
     let look = Look::parse(&v).with_shaders(root);
     frame::plugin(app);
     lights::plugin(app);
@@ -364,7 +369,14 @@ pub fn plugin(app: &mut App) {
     if look.shadows {
         app.insert_resource(bevy::light::DirectionalLightShadowMap { size: look.shadow_map });
     }
-    app.insert_resource(look.flags).insert_resource(look).add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
+    app.insert_resource(look.flags)
+        .insert_resource(graphics::Compare::new(look.clone()))
+        .insert_resource(look)
+        .add_systems(
+            Update,
+            (graphics::compare_key, graphics::compare_sun).chain().before(camera).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed),
+        )
+        .add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
 }
 
 /// The player's anti-aliasing option (off / SMAA / MSAA 4x) on every styled game camera, again whenever it changes. SSAO does
@@ -425,7 +437,7 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
 
 /// Distinguishes a sun we styled from a preview rig that opted out via `Styled`.
 #[derive(Component)]
-struct StyledSun;
+pub(crate) struct StyledSun;
 
 fn sun(
     mut commands: Commands,

@@ -117,6 +117,9 @@ pub enum Act {
     AttackOnly,
     /// Not retail: the command ship's auto fire on and off (#703; `combat::ManualFire::auto`, off by default).
     AutoFire,
+    /// Not retail: in a battle, while Graphics has Remaster on, swaps the Remaster look and the classic picture.
+    /// Does nothing while Remaster is off. Visual only (`render::graphics`).
+    CompareLook,
     /// Not retail: opens the developer console (`rules/console.rs`). F12 always opens it too.
     Console,
 }
@@ -150,6 +153,7 @@ fn table() -> Vec<(Act, String, KeyCode)> {
         (Act::ChangePrimary, "Change Primary Ship".into(), KeyP),
         (Act::AttackOnly, "Attack Only Mode".into(), AltLeft),
         (Act::AutoFire, "Auto Fire On / Off".into(), KeyA),
+        (Act::CompareLook, "Remaster / Classic".into(), KeyL),
         (Act::Console, "Open Developer Console".into(), Backquote),
     ]);
     t
@@ -229,7 +233,7 @@ mod tests {
     #[test]
     fn defaults_are_unique_and_named() {
         let b = Bindings::default();
-        assert_eq!(b.rows.len(), 31);
+        assert_eq!(b.rows.len(), 32);
         for r in &b.rows {
             assert!(bindable(r.2), "{}", r.1);
             assert_eq!(b.rows.iter().filter(|o| o.2 == r.2).count(), 1, "{}", r.1);

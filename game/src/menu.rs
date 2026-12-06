@@ -55,6 +55,8 @@ pub enum Screen {
     /// Options > Sound Options (`Audio_Options.tst`) and Display Options (`Display Options Screen.tst`).
     Audio,
     Display,
+    /// Not retail: Options > Graphics. The Remaster look and the five cost groups. Comfort is a later page, not this one.
+    Graphics,
     /// Main menu > Multiplayer: the LAN game list (`Multiplayer Lan Screen.tst`, `net_menu`).
     GameList,
     /// The game list's Create (`Create Network Game Screen.tst`).
@@ -193,6 +195,8 @@ pub enum Page {
     Controls,
     Audio,
     Display,
+    /// Not retail: Options > Graphics, the same page as [`Screen::Graphics`].
+    Graphics,
     /// Game Summary (`Multiplayer Stats Screen.tst`): opened by the in-game menu's Summary button and when a skirmish is decided.
     Summary,
 }
@@ -212,12 +216,12 @@ impl Overlay {
             Overlay::Open(p) => Some(p),
         }
     }
-    /// The page Esc leads to from `page` (None: closed): open -> Menu, Menu -> closed, Controls / Audio / Display -> Options, others -> Menu.
+    /// The page Esc leads to from `page` (None: closed): open -> Menu, Menu -> closed, Controls / Audio / Display / Graphics -> Options, others -> Menu.
     pub fn after_esc(page: Option<Page>) -> Overlay {
         match page {
             None => Overlay::Open(Page::Menu),
             Some(Page::Menu) => Overlay::Closed,
-            Some(Page::Controls | Page::Audio | Page::Display) => Overlay::Open(Page::Options),
+            Some(Page::Controls | Page::Audio | Page::Display | Page::Graphics) => Overlay::Open(Page::Options),
             Some(_) => Overlay::Open(Page::Menu),
         }
     }
@@ -1047,6 +1051,15 @@ impl ClickClock {
     }
 }
 
+/// The Graphics page and the Mods screen share the Remaster switch. Toggling that mod here records the same choice in
+/// `settings.json`, or the next launch would put the mod back (`settings::apply_saved_remaster`).
+fn remember_remaster(mods: &ModList, settings: &mut Settings, n: usize) {
+    if mods.mods.get(n).is_some_and(|m| m.id == mods::REMASTER) {
+        settings.remaster = Some(mods.mods[n].enabled);
+        settings.save();
+    }
+}
+
 /// Runs the `Action` of a pressed button (whichever view drew it).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn buttons(
@@ -1091,17 +1104,34 @@ fn buttons(
         match action {
             Action::Goto(s) => next.set(*s),
             Action::Rebind(n) => cui.capture = Some(*n),
-            Action::ToggleMod(n) => mods.toggle(*n),
+            Action::ToggleMod(n) => {
+                mods.toggle(*n);
+                remember_remaster(&mods, &mut settings, *n);
+            }
             Action::SortMods(c) => mods.sort_by(*c),
             Action::PickMod(n) => {
                 mods.picked = Some(*n);
                 if clicks.double(1, *n, time.elapsed_secs_f64()) {
                     mods.toggle(*n);
+                    remember_remaster(&mods, &mut settings, *n);
                 }
             }
             Action::ModFilterOpen => mods.filter_open = !mods.filter_open,
             Action::ModFilter(n) => mods.set_filter(*n),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
+            Action::Setting(Setting::Remaster) => {
+                let shown = settings.remaster_on();
+                settings.toggle_remaster(shown);
+                if let Some(on) = settings.remaster {
+                    mods.set_enabled(mods::REMASTER, on);
+                }
+                settings.save();
+            }
+            Action::Setting(Setting::RestoreGraphics) => {
+                settings.step(Setting::RestoreGraphics);
+                mods.set_enabled(mods::REMASTER, false);
+                settings.save();
+            }
             Action::Setting(s) => {
                 settings.step(*s);
                 settings.save();

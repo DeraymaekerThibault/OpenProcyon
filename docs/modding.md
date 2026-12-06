@@ -358,6 +358,8 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Wake tint per fleet type | `data/fx/wake_tint.json` | presentation | `game/src/wake.rs` |
 | Render profile: sails, plumes, wakes, tracers, bursts, surfaces, deck crews, beams, skies, nebulae, currents, black holes, lights | `data/render/look.json` plus the mod's shaders | presentation | `game/src/render/` |
 | Vsync and anti-aliasing options | always (Display Options) | presentation | `game/src/menu/settings.rs` |
+| Graphics options: Remaster look and quality groups over the render profile | always (Options > Graphics, and Esc > Options in a battle). No `graphics` entry: classic | presentation | `game/src/render/graphics.rs`, `game/src/menu/settings.rs` |
+| Remaster / Classic compare key | Remaster on in Graphics (L, rebindable on Control Options). Nothing while Remaster is off | presentation | `game/src/render/graphics.rs`, `game/src/bindings.rs` |
 | Scene-wide particle budget | always | presentation | `game/src/fx/sim.rs` |
 | A drawing seed and age on each particle's quads, for a render profile's smoke shader | always (read only by the `smoke` block) | presentation | `game/src/fx/mod.rs` |
 | Debris smoke that stops after a few seconds | always | presentation | `game/src/combat/damage.rs` |
@@ -886,6 +888,26 @@ a relative path (`import super::noise::{hash2, noise};` takes `shaders/noise.wes
 changes drawing, never rules. Every key is optional; an absent block leaves that feature classic. `look.json` replaces as a whole
 file (it is not merged), so with two graphics mods the later one's profile is the only one, and a syntax error in it silently leaves
 the classic look; `data/render/skies.json` and `nebulae.json` are the two parts a content mod can add without owning the profile.
+
+### Player graphics options
+
+Options > Graphics (and Esc > Options > Graphics during a battle) is the player's control of this profile. It is saved in `settings.json` under `graphics` and merged over the profile when the profile is read, which is once, at launch, so a change of Remaster or of a group applies the next time the game starts. With no `graphics` entry the game starts in the classic look: Remaster is off, including when an older `mods.json` had that mod ticked. Turning it on (here, or on the Mods screen, which records the same choice) loads it on the next start. Quality High then leaves that profile as authored.
+
+In a battle, with Remaster on, Control Options' **Remaster / Classic** (L, unless rebound) swaps the picture. It does nothing while Remaster is off. The swap is visual and immediate for what the running systems read: the camera's bloom, grading, vignette, ambient occlusion and contact shadows, the sun's shadow flags and colour, flag cloth, and any block a system checks each frame (so it stops adding new crew, puffs, tracers and the like). It does not unload a shader already on a sail, a hull or a volume, and it does not despawn crew already on deck. Those stay until the next start. The frame stays HDR. Quality groups are not part of this key; they still apply after restart.
+
+| Row | What it does |
+|---|---|
+| Remaster look | On switches on the bundled `remaster` mod; Off is the classic look. Missing from `settings.json` is Off. The Mods screen writes the same choice. |
+| Quality | Low, Medium or High sets all five groups at once. Custom is shown when the groups differ. High writes no keys. |
+| Lighting & shadows | `sun` (Medium: half the shadow distance, 2 cascades, a 1024 shadow map; Low: shadows off), `placed_lights` budget and clusters (half / quarter), `lights` entries that cast shadows (those shadows off), and at Low `sky_light` off. `ambient`, `ambient_floor` and `surfaces` stay as authored. |
+| Volumes | `nebulae` rules: Medium keeps about 60% of the ray steps and at most one light step; Low uses 4 steps and no light steps. `black_holes` `volume.steps` is halved (at least 8) or set to 8. `sky.near`, when it is a list, keeps two layers at Medium and one at Low. `currents` stays as authored. |
+| Particles & smoke | `smoke.soft` halved or 0; at Low `lit_smoke` off; `bursts` `count`s at 60% or 35%; `tracers.particles` and `engines.particles` halved or quartered; `wakes.planes` keeps two ribbons or one; `beams` `motes`, `arcs` and `sparks` at 60% or 35%. `fx_gain`, `shell_gain` and `hide_effects` stay as authored. |
+| Crew, sails, deck life | `deckhands` `per_ship` and `per_scenery` halved or quartered, `range` and `lod_distance` at 75% or half. `sails` and `flags` stay as authored. |
+| Screen effects | `camera.contact_shadows` off at Medium and Low; `camera.ssao` off at Low. Bloom, vignette and colour fringing are not touched. |
+
+A block the profile does not have is left absent: a preset never switches a block on, and it never writes a key outside the ones above. Camera shake, colour fringing, vignette, bloom and full-screen flashes are comfort preferences. They are a later page, not these groups; the options list is where that page is added.
+
+Display > Effect Detail still scales retail particle emission on its own. It is not one of these groups.
 
 Every block that picks a rule by a retail name (effect, bullet type or material) matches the same way: `match` (and `skip`,
 `plain`, `also_matches`, `hide_effects`) is one name fragment or a list of them, a name matches when it contains any of them,

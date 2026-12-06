@@ -22,6 +22,119 @@ pub enum Setting {
     Difficulty,
     /// Not retail: Display screen, whether the console key opens the developer console (rules/console.rs).
     Console,
+    /// Not retail: Graphics screen. The Remaster look, the quality preset, one cost group, or restoring those.
+    /// Comfort (shake, colour fringing, vignette, bloom, full-screen flashes) is not one of these: it is a later page,
+    /// added beside Graphics on the options list (`classic/menu.rs`), not as more rows here.
+    Remaster,
+    Quality,
+    Group(GraphicsGroup),
+    RestoreGraphics,
+}
+
+/// Not retail: one cost group of the render profile (`render::graphics::BLOCKS`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum GraphicsGroup {
+    Lighting = 0,
+    Volumes = 1,
+    Particles = 2,
+    Crew = 3,
+    Screen = 4,
+}
+
+impl GraphicsGroup {
+    pub const ALL: [Self; 5] = [Self::Lighting, Self::Volumes, Self::Particles, Self::Crew, Self::Screen];
+    /// The `settings.json` key, and the label the Graphics page shows.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Lighting => "lighting",
+            Self::Volumes => "volumes",
+            Self::Particles => "particles",
+            Self::Crew => "crew",
+            Self::Screen => "screen",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lighting => "Lighting & shadows",
+            Self::Volumes => "Volumes",
+            Self::Particles => "Particles & smoke",
+            Self::Crew => "Crew, sails, deck life",
+            Self::Screen => "Screen effects",
+        }
+    }
+}
+
+/// Not retail: how expensive one graphics group is. High is the profile as authored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GraphicsLevel {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl GraphicsLevel {
+    fn next(self) -> Self {
+        match self {
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::Low,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        match s {
+            "low" | "Low" => Self::Low,
+            "medium" | "Medium" => Self::Medium,
+            _ => Self::High,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        self.name()
+    }
+}
+
+/// Not retail: the Graphics page's Quality row. Custom is derived, when the five groups are not all the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GraphicsQuality {
+    Low,
+    Medium,
+    High,
+    Custom,
+}
+
+impl GraphicsQuality {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Custom => "custom",
+        }
+    }
+    /// The level a click on Quality sets every group to. Custom, like High, starts the cycle at Low.
+    fn next_level(self) -> GraphicsLevel {
+        match self {
+            Self::Low => GraphicsLevel::Medium,
+            Self::Medium => GraphicsLevel::High,
+            Self::High | Self::Custom => GraphicsLevel::Low,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Custom => "Custom",
+        }
+    }
 }
 
 /// Sound and display options, saved as `settings.json` in the user folder. PROVISIONAL: the retail sound channel/detail options
@@ -52,6 +165,12 @@ pub struct Settings {
     /// `settings.json`): the release's default (`commands::net::default_relay`). Empty: off, local network games only, and the game
     /// contacts no relay. No address is built into the game.
     pub relay: Option<String>,
+    /// The Graphics page's Remaster switch. None (no `graphics.remaster` key) and `Some(false)` are Classic: a new player,
+    /// and any launch with no graphics entry, does not load the Remaster look. `Some(true)` turns that mod on at the next start.
+    pub remaster: Option<bool>,
+    /// Cost of each [`GraphicsGroup`], Low / Medium / High. High is the profile as authored. Quality on the page is derived
+    /// from these (all the same, or Custom).
+    pub graphics: [GraphicsLevel; 5],
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -71,6 +190,8 @@ impl Default for Settings {
             fps: false,
             player_name: String::new(),
             relay: None,
+            remaster: None,
+            graphics: [GraphicsLevel::High; 5],
         }
     }
 }
@@ -166,6 +287,8 @@ impl Settings {
             // A hand-edited name is cleaned as a typed one would be.
             player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
             relay: v["relay"].as_str().map(clean_relay),
+            remaster: v["graphics"]["remaster"].as_bool(),
+            graphics: graphics_levels(&v["graphics"]),
         }
     }
     pub(crate) fn save(&self) {
@@ -181,6 +304,9 @@ impl Settings {
         // Left out while it is the release's default, so a later release's default reaches the player.
         if let Some(relay) = &self.relay {
             v["relay"] = serde_json::Value::String(relay.clone());
+        }
+        if let Some(graphics) = self.graphics_json() {
+            v["graphics"] = graphics;
         }
         v
     }
@@ -204,6 +330,10 @@ impl Settings {
                 let d = Self::default();
                 (self.fullscreen, self.vsync, self.aa, self.detail, self.background, self.flags) = (d.fullscreen, d.vsync, d.aa, d.detail, d.background, d.flags);
             }
+            Setting::Remaster => self.toggle_remaster(self.remaster_on()),
+            Setting::Quality => self.graphics = [self.graphics_quality().next_level(); 5],
+            Setting::Group(g) => self.graphics[g as usize] = self.graphics[g as usize].next(),
+            Setting::RestoreGraphics => self.restore_graphics(),
         }
     }
     /// (label, value) rows a view shows for the Sound or Display screen.
@@ -228,6 +358,106 @@ impl Settings {
                 (Setting::Dialogue, "Volume Crew Dialogue", pct(self.dialogue)),
             ]
         }
+    }
+    /// Rows of the Graphics page. Remaster is off until the player turns it on.
+    pub fn graphics_rows(&self) -> Vec<(Setting, &'static str, String)> {
+        let on = |b: bool| if b { "On" } else { "Off" }.to_string();
+        let mut rows = vec![(Setting::Remaster, "Remaster look", on(self.remaster_on())), (Setting::Quality, "Quality", self.graphics_quality().label().to_string())];
+        for group in GraphicsGroup::ALL {
+            rows.push((Setting::Group(group), group.label(), self.graphics[group as usize].label().to_string()));
+        }
+        rows
+    }
+    /// Whether this launch should load the Remaster look. Missing and false are Classic.
+    pub fn remaster_on(&self) -> bool {
+        self.remaster == Some(true)
+    }
+    /// A click on the Remaster row. `shown` is the value the row was displaying.
+    pub fn toggle_remaster(&mut self, shown: bool) {
+        self.remaster = Some(!shown);
+    }
+    pub fn graphics_quality(&self) -> GraphicsQuality {
+        let first = self.graphics[0];
+        if self.graphics.iter().all(|level| *level == first) {
+            match first {
+                GraphicsLevel::Low => GraphicsQuality::Low,
+                GraphicsLevel::Medium => GraphicsQuality::Medium,
+                GraphicsLevel::High => GraphicsQuality::High,
+            }
+        } else {
+            GraphicsQuality::Custom
+        }
+    }
+    /// The five levels, in [`GraphicsGroup`] order, for the profile merge.
+    pub fn graphics_levels(&self) -> [GraphicsLevel; 5] {
+        self.graphics
+    }
+    fn restore_graphics(&mut self) {
+        self.graphics = [GraphicsLevel::High; 5];
+        self.remaster = Some(false);
+    }
+    /// `graphics` in `settings.json`, or nothing while it is the default (no Remaster choice, every group High).
+    fn graphics_json(&self) -> Option<serde_json::Value> {
+        let authored = self.graphics.iter().all(|level| *level == GraphicsLevel::High);
+        if self.remaster.is_none() && authored {
+            return None;
+        }
+        let mut g = serde_json::Map::new();
+        if let Some(on) = self.remaster {
+            g.insert("remaster".into(), serde_json::Value::Bool(on));
+        }
+        let quality = self.graphics_quality();
+        if !authored {
+            g.insert("quality".into(), serde_json::Value::String(quality.name().into()));
+            if quality == GraphicsQuality::Custom {
+                for group in GraphicsGroup::ALL {
+                    g.insert(group.key().into(), serde_json::Value::String(self.graphics[group as usize].name().to_lowercase()));
+                }
+            }
+        }
+        Some(serde_json::Value::Object(g))
+    }
+}
+
+/// Levels of a `graphics` object. A Low / Medium / High preset sets every group; Custom, or no preset, reads each group
+/// (a missing group is High). An unknown preset is High and ignores the group keys.
+fn graphics_levels(g: &serde_json::Value) -> [GraphicsLevel; 5] {
+    let mut levels = [GraphicsLevel::High; 5];
+    match g["quality"].as_str() {
+        Some("low") => [GraphicsLevel::Low; 5],
+        Some("medium") => [GraphicsLevel::Medium; 5],
+        Some("high") | None if g.as_object().is_none_or(|o| !o.keys().any(|k| GraphicsGroup::ALL.iter().any(|group| group.key() == k))) => levels,
+        Some("custom") | None => {
+            for group in GraphicsGroup::ALL {
+                if let Some(name) = g[group.key()].as_str() {
+                    levels[group as usize] = GraphicsLevel::parse(name);
+                }
+            }
+            levels
+        }
+        Some(_) => levels,
+    }
+}
+
+/// The Graphics page's Remaster choice applied to the installed mods. Missing and false are Classic, so the Remaster mod
+/// is off; only `Some(true)` leaves it on. Returns whether `installed` changed.
+pub fn sync_remaster(installed: &mut [crate::modding::Installed], choice: Option<bool>) -> bool {
+    let on = choice == Some(true);
+    let Some(m) = installed.iter_mut().find(|m| m.id == super::mods::REMASTER) else { return false };
+    if m.enabled == on {
+        return false;
+    }
+    m.enabled = on;
+    true
+}
+
+/// Reads the saved Remaster choice and, when it differs, updates the mod list and `mods.json` before the overlay is built.
+pub fn apply_saved_remaster(installed: &mut [crate::modding::Installed]) {
+    if !sync_remaster(installed, Settings::load().remaster) {
+        return;
+    }
+    if let Some(dir) = crate::campaign::user_dir() {
+        crate::modding::save_enabled_in(&dir, installed);
     }
 }
 
@@ -310,5 +540,57 @@ mod tests {
         assert_eq!(typed_relay("", default).as_deref(), Some(""), "emptied: off");
         assert_eq!(typed_relay("", None).as_deref(), Some(""), "no default: emptied is still off");
         assert_eq!(typed_relay("mine:1", None).as_deref(), Some("mine:1"));
+    }
+
+    #[test]
+    fn graphics_defaults_are_not_written_and_round_trip() {
+        let d = Settings::default();
+        assert!(d.to_json().get("graphics").is_none(), "no graphics entry: the profile stays as authored and the Mods screen decides");
+        assert_eq!(d.graphics_quality(), GraphicsQuality::High);
+        assert!(!d.remaster_on(), "no entry: classic");
+        assert_eq!(d.graphics_rows()[0].2, "Off");
+        assert_eq!(d.graphics_rows().len(), 7);
+
+        let mut s = d.clone();
+        s.toggle_remaster(false);
+        s.step(Setting::Group(GraphicsGroup::Lighting));
+        let back = Settings::from_json(&s.to_json());
+        assert_eq!(back.remaster, Some(true));
+        assert_eq!(back.graphics, s.graphics);
+        assert_eq!(back.graphics_quality(), GraphicsQuality::Custom);
+        assert_eq!(back.graphics_rows()[1].2, "Custom");
+
+        s.step(Setting::Quality);
+        assert!(s.graphics.iter().all(|level| *level == GraphicsLevel::Low), "a preset sets every group");
+        assert_eq!(Settings::from_json(&s.to_json()).graphics, [GraphicsLevel::Low; 5]);
+
+        let preset = Settings::from_json(&serde_json::json!({"graphics": {"quality": "medium", "lighting": "low"}}));
+        assert!(preset.graphics.iter().all(|level| *level == GraphicsLevel::Medium), "a preset wins over a stray group key");
+        let one = Settings::from_json(&serde_json::json!({"graphics": {"crew": "low"}}));
+        assert_eq!(one.graphics[GraphicsGroup::Crew as usize], GraphicsLevel::Low);
+        assert_eq!(one.graphics[GraphicsGroup::Lighting as usize], GraphicsLevel::High);
+        let unknown = Settings::from_json(&serde_json::json!({"graphics": {"quality": "ultra", "lighting": "low"}}));
+        assert!(unknown.graphics.iter().all(|level| *level == GraphicsLevel::High));
+        assert_eq!(Settings::from_json(&serde_json::json!({"graphics": {"remaster": false}})).remaster, Some(false));
+        assert_eq!(Settings::from_json(&serde_json::json!({"graphics": {"remaster": "yes"}})).remaster, None);
+
+        let mut restored = Settings { remaster: Some(true), ..Settings::default() };
+        restored.graphics[GraphicsGroup::Volumes as usize] = GraphicsLevel::Low;
+        restored.step(Setting::RestoreGraphics);
+        assert_eq!(restored.remaster, Some(false));
+        assert!(restored.graphics.iter().all(|level| *level == GraphicsLevel::High));
+    }
+
+    #[test]
+    fn the_remaster_choice_updates_the_mod_only_when_it_is_set() {
+        use crate::modding::Installed;
+        let mut mods = vec![Installed { id: super::super::mods::REMASTER.into(), enabled: true, ..Installed::default() }];
+        assert!(sync_remaster(&mut mods, None) && !mods[0].enabled, "no entry: classic, even if the mod was ticked");
+        assert!(!sync_remaster(&mut mods, None), "already classic");
+        assert!(sync_remaster(&mut mods, Some(true)) && mods[0].enabled);
+        assert!(!sync_remaster(&mut mods, Some(true)), "already on: nothing to write");
+        assert!(sync_remaster(&mut mods, Some(false)) && !mods[0].enabled);
+        let mut other = vec![Installed { id: "speed".into(), enabled: true, ..Installed::default() }];
+        assert!(!sync_remaster(&mut other, Some(true)) && other[0].enabled, "another mod is not the Remaster look");
     }
 }
