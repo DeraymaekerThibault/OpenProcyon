@@ -40,15 +40,20 @@ struct Flag {
     wind: f32,
     /// The clock the mesh was last written at (`REDRAW`).
     drawn: f32,
+    /// The side the cloth was painted for. A capture changes `Ship.side` and the cloth follows (`repaint`).
+    side: u8,
 }
 #[derive(Component)]
 struct Flagged;
+/// The side a ship was spawned on. Capture moves `Ship.side` and leaves this, so the new side's flag comes from a ship that was born there.
+#[derive(Component)]
+struct BornSide(u8);
 /// A flag not yet moved onto its staff (it waits for the ship's meshes to load).
 #[derive(Component)]
 struct Unsnapped;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Cloth>().add_systems(Update, (spawn, snap, wave, retexture));
+    app.init_resource::<Cloth>().add_systems(Update, (spawn, snap, wave, retexture, repaint));
 }
 
 fn spawn(
@@ -61,17 +66,11 @@ fn spawn(
     cloth: Res<Cloth>,
 ) {
     for (e, ship) in &ships {
-        commands.entity(e).insert(Flagged);
+        commands.entity(e).insert((Flagged, BornSide(ship.side.0)));
         let class = &lib.classes[ship.class];
         let Some((top, bottom)) = class.flag else { continue };
-        // shortcut: first flag of the faction, not the per-ship or per-mission flag choice.
-        let tex = if class.name.contains("Pirate") {
-            "flag_pirate00"
-        } else if class.name.contains("Procyon") {
-            "flag_procyon_00"
-        } else {
-            "flag_navy00"
-        };
+        // The class's own faction, until a capture repaints it (`repaint`). Not the per-ship or per-mission flag choice.
+        let tex = flag_texture(&class.name);
         let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; (SEG + 1) * (ROWS + 1)]);
         m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[1.0f32, 0.0, 0.0]; (SEG + 1) * (ROWS + 1)]);
@@ -82,7 +81,7 @@ fn spawn(
         let mat = mats.add(material);
         commands.spawn((
             Scenario,
-            Flag { top, bottom, phase: e.index().index() as f32, clock: 0.0, wind: 0.0, drawn: f32::NEG_INFINITY },
+            Flag { top, bottom, phase: e.index().index() as f32, clock: 0.0, wind: 0.0, drawn: f32::NEG_INFINITY, side: ship.side.0 },
             Unsnapped,
             Mesh3d(meshes.add(m)),
             MeshMaterial3d(mat),
@@ -177,6 +176,17 @@ fn onto_staff(pieces: &[(Vec<[f32; 3]>, Vec<[usize; 3]>)], top: Vec3, bottom: Ve
     let (_, lo, axis) = best?;
     let at = |y: f32| lo + axis * ((y - lo.y) / axis.y);
     Some((at(top.y), at(bottom.y)))
+}
+
+/// The default cloth of a faction, from a class name (`Ship_Pirate_Sloop`) or a class race (`Pirate`). Navy when neither matches.
+fn flag_texture(name: &str) -> &'static str {
+    if name.contains("Pirate") {
+        "flag_pirate00"
+    } else if name.contains("Procyon") {
+        "flag_procyon_00"
+    } else {
+        "flag_navy00"
+    }
 }
 
 /// Unlit, double-sided cloth. The retail flag art cuts its outline with alpha (the pirate flag's tattered edge), so transparent
@@ -292,6 +302,56 @@ fn retexture(
     }
 }
 
+/// A captured ship flies the new side's faction flag. The hull class stays (a pirate hull still says Pirate). The cloth is
+/// copied from a ship that was born on the new side and still fights for it (the lowest entity index when several do), so a
+/// hull already captured onto that side is not a source. Nothing is written on `MissionShip`: a mission `Set Ships Flag Texture`
+/// keeps the texture it set, and the rules' `Unit Flag Texture` read is unchanged.
+fn repaint(
+    assets: Res<AssetServer>,
+    lib: Option<Res<Library>>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    mut flags: Query<(&mut Flag, &ChildOf, &MeshMaterial3d<StandardMaterial>)>,
+    ships: Query<(Entity, &Ship, Option<&BornSide>)>,
+    missions: Query<&MissionShip>,
+) {
+    let Some(lib) = lib else { return };
+    for (mut f, parent, mat) in &mut flags {
+        let ship_e = parent.parent();
+        let Ok((_, ship, _)) = ships.get(ship_e) else { continue };
+        if missions.get(ship_e).ok().is_some_and(|m| !m.flag.is_empty()) {
+            f.side = ship.side.0;
+            continue;
+        }
+        if f.side == ship.side.0 {
+            continue;
+        }
+        let Some(tex_name) = side_flag(ship.side, &ships, &lib) else { continue };
+        f.side = ship.side.0;
+        let tex = assets.load(format!("flags/{tex_name}.png"));
+        if let Some(mut m) = mats.get_mut(&mat.0)
+            && m.base_color_texture.as_ref() != Some(&tex)
+        {
+            m.base_color_texture = Some(tex);
+        }
+    }
+}
+
+/// The faction cloth of `side`: the class of the ship born on that side, still on it, with the lowest entity index.
+fn side_flag(side: crate::Side, ships: &Query<(Entity, &Ship, Option<&BornSide>)>, lib: &Library) -> Option<&'static str> {
+    let mut best: Option<(u32, &'static str)> = None;
+    for (e, ship, born) in ships {
+        if ship.side != side || born.is_none_or(|b| b.0 != side.0) {
+            continue;
+        }
+        let name = lib.classes.get(ship.class).map(|c| c.name.as_str()).unwrap_or("");
+        let idx = e.index().index();
+        if best.is_none_or(|(i, _)| idx < i) {
+            best = Some((idx, flag_texture(name)));
+        }
+    }
+    best.map(|(_, tex)| tex)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,7 +389,7 @@ mod tests {
         for m in [gone, staff] {
             app.world_mut().spawn((Mesh3d(m), GlobalTransform::IDENTITY, ChildOf(ship)));
         }
-        let flag = Flag { top: Vec3::new(0.0, 3.0, 0.0), bottom: Vec3::new(0.0, 1.0, 0.0), phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0 };
+        let flag = Flag { top: Vec3::new(0.0, 3.0, 0.0), bottom: Vec3::new(0.0, 1.0, 0.0), phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0, side: 0 };
         let f = app.world_mut().spawn((flag, Unsnapped, ChildOf(ship))).id();
         app.update();
         assert!(!app.world().entity(f).contains::<Unsnapped>(), "snapped");
@@ -361,7 +421,7 @@ mod tests {
     #[test]
     fn full_wind_is_the_classic_shape_and_no_wind_hangs_the_flag() {
         let (top, bottom, t) = (Vec3::new(0.0, 4.0, 0.0), Vec3::ZERO, 1.3);
-        let flag = |wind| Flag { top, bottom, phase: 0.5, clock: t, wind, drawn: 0.0 };
+        let flag = |wind| Flag { top, bottom, phase: 0.5, clock: t, wind, drawn: 0.0, side: 0 };
         let len = 1.6 * top.distance(bottom);
         let classic = |i: usize, j: usize| {
             let u = i as f32 / SEG as f32;
@@ -387,7 +447,7 @@ mod tests {
         let flag = app
             .world_mut()
             .spawn((
-                Flag { top: Vec3::Y * 4.0, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 1.0, drawn: f32::NEG_INFINITY },
+                Flag { top: Vec3::Y * 4.0, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 1.0, drawn: f32::NEG_INFINITY, side: 0 },
                 Mesh3d(mesh.clone()),
                 ChildOf(ship),
                 ViewVisibility::HIDDEN,
@@ -415,5 +475,63 @@ mod tests {
         assert!(app.world().get::<Flag>(flag).unwrap().clock > 0.03, "the clock ran on while it was not drawn");
         app.world_mut().resource_mut::<Cloth>().lit = true;
         assert!(frame(&mut app, 0.001, &mesh), "a change of look redraws at once");
+    }
+
+    #[test]
+    fn faction_cloth_follows_the_class_name() {
+        assert_eq!(flag_texture("Ship_Pirate_Sloop"), "flag_pirate00");
+        assert_eq!(flag_texture("Pirate"), "flag_pirate00");
+        assert_eq!(flag_texture("Ship_Procyon_Wasp"), "flag_procyon_00");
+        assert_eq!(flag_texture("Ship_Navy_Cutter"), "flag_navy00");
+    }
+
+    /// Capture changes the side the ship fights for. The cloth follows a ship born on that side; the hull class, the mission
+    /// flag string and the rest of the ship are left as they were. A mission texture is not replaced.
+    #[test]
+    fn capture_repaints_the_cloth_to_the_new_sides_faction() {
+        use crate::Side;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<StandardMaterial>().init_asset::<Image>().add_systems(Update, repaint);
+        let mut navy = crate::fixed_tests::synthetic_class();
+        navy.name = "Ship_Navy_Cutter".into();
+        let mut pirate = crate::fixed_tests::synthetic_class();
+        pirate.name = "Ship_Pirate_Sloop".into();
+        app.insert_resource(Library { classes: vec![navy, pirate], guns: default(), bullets: default(), names: default(), clips: default() });
+        let pirate_tex = app.world().resource::<AssetServer>().load("flags/flag_pirate00.png");
+        let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(cloth_material(pirate_tex.clone()));
+        // A pirate already captured onto the player, spawned first, must not be the source: its class is still pirate.
+        app.world_mut().spawn((Ship::new(1, Side::Player), BornSide(Side::Enemy.0)));
+        app.world_mut().spawn((Ship::new(0, Side::Player), BornSide(Side::Player.0)));
+        let mission = MissionShip { flag: String::new(), ..default() };
+        let pirate_e = app.world_mut().spawn((Ship { speed: 4.0, heading: 0.5, ..Ship::new(1, Side::Enemy) }, mission, BornSide(Side::Enemy.0))).id();
+        let flag = app
+            .world_mut()
+            .spawn((Flag { top: Vec3::Y, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0, side: Side::Enemy.0 }, MeshMaterial3d(mat), ChildOf(pirate_e)))
+            .id();
+        let texture = |app: &App| {
+            let handle = app.world().get::<MeshMaterial3d<StandardMaterial>>(flag).unwrap().0.clone();
+            app.world().resource::<Assets<StandardMaterial>>().get(&handle).unwrap().base_color_texture.clone()
+        };
+
+        app.update();
+        assert_eq!(texture(&app), Some(pirate_tex), "the same side keeps the cloth it was spawned with");
+
+        app.world_mut().get_mut::<Ship>(pirate_e).unwrap().side = Side::Player;
+        app.update();
+        let navy_tex = app.world().resource::<AssetServer>().load("flags/flag_navy00.png");
+        assert_eq!(texture(&app), Some(navy_tex.clone()), "the cloth is the new side's faction, not the hull class");
+        let ship = app.world().get::<Ship>(pirate_e).unwrap();
+        assert_eq!((ship.class, ship.speed, ship.heading, ship.side), (1, 4.0, 0.5, Side::Player));
+        assert!(app.world().get::<MissionShip>(pirate_e).unwrap().flag.is_empty(), "the rule-visible flag string is untouched");
+        assert_eq!(app.world().get::<Flag>(flag).unwrap().side, Side::Player.0);
+
+        app.world_mut().get_mut::<MissionShip>(pirate_e).unwrap().flag = "Flag_Pirate00.tga".into();
+        app.world_mut().get_mut::<Ship>(pirate_e).unwrap().side = Side::Enemy;
+        app.world_mut().get_mut::<Flag>(flag).unwrap().side = Side::Player.0;
+        app.update();
+        assert_eq!(texture(&app), Some(navy_tex), "a mission texture stays");
+        assert_eq!(app.world().get::<MissionShip>(pirate_e).unwrap().flag, "Flag_Pirate00.tga");
+        assert_eq!(app.world().get::<Flag>(flag).unwrap().side, Side::Enemy.0);
     }
 }

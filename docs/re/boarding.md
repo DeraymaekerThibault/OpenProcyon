@@ -66,6 +66,7 @@ Per entry and frame:
 5. Results, per side:
    - **target captured**, owners differ: ship → it stops what it was doing, ownership moves to the boarder's player, and the ship
      is crewed afresh (crew list rebuilt from the old per-post counts, one generic crewman per count, crew factors recomputed; only when the capturer is a ship; effects re-initialised); base → ownership moves and its defending strength is reset to the initial value.
+     The cloth is separate from that ownership write. PROVISIONAL: retail flies the capturing side's faction flag (the default navy, pirate or procyon cloth) and does not recolour the hull or the sails; the class stays the hull it was built as. v0.3.0 painted the cloth once from the class name and never again, so a captured pirate kept the pirate flag. The remake now swaps only the cloth texture, taken from a ship born on the new side that still fights for it. It does not write `MissionShip.flag`: rules read that for `Set Ships Flag Texture` and `Unit Flag Texture`, and an explicit mission texture is left as the rule set it.
    - first-mate speech depends on whether the *local* human's primary is the boarder, the target or another own ship (each machine speaks
      for its own command ship; the "grappled" line plays when a harpoon bites the local command ship and the shooter has another owner;
      the take is picked off the program generator, never the battle one; #699): own boarding starts,
