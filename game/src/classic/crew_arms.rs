@@ -2,8 +2,8 @@
 //! original screenshots: the fleet-assembly backdrop, Ships / Crew / Arms tabs, the slot bar, crew posts around the ship outline or
 //! the weapon mounts on it, stat bars, and the crew or weapon list. Falls back to a plain list when the model has no `fit`.
 use super::widgets::{
-    Ctx, GOLD, PanelKind, arrow, canvas, canvas_scale, dropdown, fleet_bar, full_screen, info_panel, list_row, list_row_cost, pad, panel, piece, pulldown_cell, scrollbar,
-    selected_tab, size_of, stretched_window, victory_points, wrapped,
+    Ctx, GOLD, LIST_COLUMNS, PanelKind, arrow, canvas, canvas_scale, dropdown, fleet_bar, full_screen, info_panel, list_row, list_row_cost, pad, panel, piece, pulldown_cell,
+    scrollbar, selected_tab, size_of, stretched_window, victory_points, wrapped,
 };
 use crate::combat::Library;
 use crate::crew_arms::{Action, CrewSet, FitView, SORTS, ScreenModel};
@@ -101,6 +101,10 @@ fn build(
                 crew(&ctx, c, fit, &lib, strings);
             }
             ctx.text_button(c, [168.0, 427.0, 320.0, 465.0], &s("IDGS_TPFRONTENDTEXT_SCREENS_AUTO_ASSIGN"), "BlackChancery16", Action::AutoAssign);
+            // Not retail: Fit All, where the Crew tab has Drop: what a shift-click on a weapon does, as a button.
+            if let Some(all) = fit.fit_all.clone().filter(|_| fit.arms) {
+                ctx.text_button(c, [60.0, 427.0, 158.0, 465.0], "Fit All", "BlackChancery16", all);
+            }
             list(&ctx, c, fit, strings);
             // Next arrow: back to the ships.
             arrow(&ctx, c, [590.0, 510.0, 670.0, 590.0], true, Action::Close);
@@ -296,6 +300,8 @@ fn arms(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, lib: &Library, s
     stretched_window(ctx, c, [52.0, 150.0, 253.0, 307.0]);
     let text = if fit.message.is_empty() { text_of(strings, "IDGS_TPFRONTENDTEXT02_WEAPON_UPGRADE_INFO") } else { fit.message.clone() };
     wrapped(ctx, c, BODY_FONT, &text, [63.0, 165.0, 245.0, 300.0]);
+    // Not retail: the selected bank under the help box (number, mount size, gun, and the carried gun it would get).
+    wrapped(ctx, c, BODY_FONT, &fit.bank_note, [56.0, 318.0, 250.0, 376.0]);
     outline(ctx, c, fit, lib);
     for (i, (bank, gun)) in fit.banks.iter().enumerate() {
         let at = slot_centre(ctx, *bank) - Vec2::splat(15.5);
@@ -321,6 +327,12 @@ fn list(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, strings: &Value)
     }
     if fit.arms {
         ctx.text(c, "UniversBold14", &text_of(strings, "IDGS_TPFRONTENDTEXT01_AVAILABLE_WEAPONS"), 505.0, 215.0, 311.0, true, Color::WHITE);
+        // Not retail: the weapon table's column titles over the list's columns.
+        if fit.rows.iter().any(|r| !r.extra.is_empty()) {
+            for (title, end) in ["Range", "Dmg", "Cost"].into_iter().zip(LIST_COLUMNS) {
+                ctx.text_end(c, "Univers10", title, 505.0, 215.0 - end, 327.0, Color::srgb(0.6, 0.64, 0.7));
+            }
+        }
     } else {
         let sort = format!("{} {}", text_of(strings, "IDGS_TPFRONTENDTEXT01_SORT_BY"), fit.sort);
         pulldown_cell(ctx, c, [520.0, 297.0, 710.0, 326.0], &sort, fit.sort_open, Some(Action::Sort), true);
@@ -335,7 +347,7 @@ fn list(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, strings: &Value)
                 c,
                 [505.0, y, 215.0, 19.5],
                 label,
-                ((!r.value.is_empty()).then_some(r.value.as_str()), Some(r.price.as_str())),
+                ((!r.extra.is_empty()).then_some(r.extra.as_str()), (!r.value.is_empty()).then_some(r.value.as_str()), Some(r.price.as_str())),
                 fit.picked == Some(row),
                 r.grey,
                 action.clone(),

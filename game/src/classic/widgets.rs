@@ -714,10 +714,14 @@ pub(super) fn info_panel(ctx: &Ctx, c: &mut ChildSpawnerCommands, title: &str, i
 
 /// One clickable Univers12 row of a list (`[x, y, w, h]`, text 20 in), on the teal bar when `picked`.
 pub(super) fn list_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], label: &str, picked: bool, action: impl Bundle) {
-    list_row_cost(ctx, c, rect, label, (None, None), picked, false, action);
+    list_row_cost(ctx, c, rect, label, (None, None, None), picked, false, action);
 }
 
-/// A list row with a price column: `cost` is right-aligned, `grey` dims the whole row (a hull the points left cannot pay for).
+/// Where a list row's columns end, from its right edge: the extra column (Not retail: the Arms list's range), the value, the cost.
+pub(super) const LIST_COLUMNS: [f32; 3] = [92.0, 52.0, 12.0];
+
+/// A list row with up to three right-aligned columns, ending at `LIST_COLUMNS` from the row's right edge: an extra one (a weapon's
+/// range), a value (a skill rating, a weapon's damage) and a cost; `grey` dims the whole row (a hull the points left cannot pay for).
 #[expect(clippy::too_many_arguments, reason = "one list row: its box, labels, state and click action, all set per call")]
 #[allow(deprecated)] // Interaction, see pointer.rs
 pub(super) fn list_row_cost(
@@ -725,7 +729,7 @@ pub(super) fn list_row_cost(
     c: &mut ChildSpawnerCommands,
     [x, y, w, h]: [f32; 4],
     label: &str,
-    (value, cost): (Option<&str>, Option<&str>),
+    (extra, value, cost): (Option<&str>, Option<&str>, Option<&str>),
     picked: bool,
     grey: bool,
     action: impl Bundle,
@@ -734,19 +738,15 @@ pub(super) fn list_row_cost(
     let tint = if grey { Color::srgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE };
     // The label is cut short of the first column right of it (#750 M: names can be any length).
     let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.width(t));
-    let column = match (value, cost) {
-        (Some(v), _) => w - 52.0 - width(v),
-        (None, Some(c)) => w - 12.0 - width(c),
-        (None, None) => w,
-    };
+    let columns = [extra, value, cost];
+    let column = columns.iter().zip(LIST_COLUMNS).find_map(|(t, end)| t.map(|t| w - end - width(t))).unwrap_or(w);
     let label = ctx.fit(BODY_FONT, label, column - 26.0);
     c.spawn((Interaction::None, action, fill, ctx.node(x, y, w, h))).with_children(|c| {
         ctx.text(c, BODY_FONT, &label, 20.0, w - 20.0, h / 2.0, false, tint);
-        if let Some(value) = value {
-            ctx.text_end(c, BODY_FONT, value, 0.0, w - 52.0, h / 2.0, tint);
-        }
-        if let Some(cost) = cost {
-            ctx.text_end(c, BODY_FONT, cost, 0.0, w - 12.0, h / 2.0, tint);
+        for (t, end) in columns.iter().zip(LIST_COLUMNS) {
+            if let Some(t) = t {
+                ctx.text_end(c, BODY_FONT, t, 0.0, w - end, h / 2.0, tint);
+            }
         }
     });
 }

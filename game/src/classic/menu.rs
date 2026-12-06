@@ -1208,7 +1208,7 @@ fn ship_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &Skir
             c,
             [505.0, y, 215.0, 19.0],
             &class_name(lib, ci, strings),
-            (need.as_deref(), Some(&cost.to_string())),
+            (None, need.as_deref(), Some(&cost.to_string())),
             sk.ship_chosen && row == sk.ship_pick,
             grey,
             Action::PickShip(row),
