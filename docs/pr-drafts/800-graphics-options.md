@@ -8,7 +8,9 @@ Group and Remaster changes apply after restart. The page says so. That apply poi
 
 With Remaster on, Control Options' **Remaster / Classic** (L, unless rebound) swaps the picture in the running battle. The key does nothing while Remaster is off. It is not a dev-only cheat.
 
-What the key can swap now: the `Look` the running systems read (so a system that checks its block each frame stops adding new crew, puffs, tracers and the like), the camera's bloom, grading, vignette, ambient occlusion, contact shadows and depth prepass (rebuilt from that look), the sun's shadow flags and colour, and flag cloth. What it cannot: shaders already placed on sails, hulls and volumes stay, crew already on deck stay, the frame stays HDR, and the sun's illuminance is not scaled a second time. Quality groups are not on this key; they still apply after restart.
+The key swaps the whole Remaster picture that is already on screen: sail, hull and volume materials and the sail and current meshes (both handles are kept), wakes back to the retail ribbon, engine plumes hidden and the retail exhaust sprites restored, and the profile-only entities hidden rather than despawned (volumetric nebulae and black holes, deckhands, sky dome, tracers, bursts, beams, bolts, effect lights). The camera post stack, HDR and the sun still swap. Flipping back puts the same handles and visibility on again.
+
+What it still cannot do live: shells and flight effects whose emission was already thinned keep that thinner rate until they end (new ones follow the look in force), and the sun's illuminance is not scaled a second time. Quality groups are not on this key; they still apply after restart.
 
 Comfort (camera shake, colour fringing, vignette, bloom, full-screen flashes) is not in this change. The options list is where that page goes.
 

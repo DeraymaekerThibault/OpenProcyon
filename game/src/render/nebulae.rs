@@ -369,6 +369,7 @@ fn spawn_volumes(
             Transform::from_scale(size),
             // the shell is hidden, so the proxy says it is shown; the ray march needs the whole box (the camera may be inside it)
             Visibility::Visible,
+            super::kit::ProfileOnly { shown: Visibility::Visible },
             bevy::camera::visibility::NoFrustumCulling,
             bevy::light::NotShadowCaster,
             bevy::light::NotShadowReceiver,
@@ -410,8 +411,27 @@ fn update_volumes(
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.nebulae.is_some() {
-        app.add_plugins((MaterialPlugin::<NebulaMaterial>::default(), MaterialPlugin::<VolumeMaterial>::default()))
-            .add_systems(Update, (hide_shells, spawn_volumes, update_volumes, restyle, update).chain());
+        app.add_plugins((MaterialPlugin::<NebulaMaterial>::default(), MaterialPlugin::<VolumeMaterial>::default())).add_systems(
+            Update,
+            (hide_shells, spawn_volumes, update_volumes, restyle, update, present_shells, super::kit::present_swapped::<crate::fx::EffectMaterial, NebulaMaterial>).chain(),
+        );
+    }
+}
+
+/// Shows the retail cloud shell while classic is compared, and hides it again with the volume.
+fn present_shells(showing: Option<Res<super::kit::Showing>>, mut shells: Query<&mut Visibility, With<ShellHidden>>, mut was: Local<Option<bool>>) {
+    let Some(showing) = showing else { return };
+    if *was == Some(showing.classic) {
+        return;
+    }
+    let first = was.is_none();
+    *was = Some(showing.classic);
+    if first {
+        return;
+    }
+    let vis = if showing.classic { Visibility::Inherited } else { Visibility::Hidden };
+    for mut v in &mut shells {
+        *v = vis;
     }
 }
 
@@ -493,7 +513,7 @@ fn restyle(
         let Some(old) = retail.get(&mat.0) else { continue };
         let base = StandardMaterial { base_color: Color::WHITE, base_color_texture: old.base.base_color_texture.clone(), ..old.base.clone() };
         let handle = materials.add(NebulaMaterial { base, extension: NebulaGlow { u: rule.uniform(at.translation(), cloud.radius(), &bolt), frame: default() } });
-        super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle).try_insert(Volumetric);
+        super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle.clone()).try_insert((Volumetric, super::kit::Swapped { retail: mat.0.clone(), styled: handle }));
     }
 }
 

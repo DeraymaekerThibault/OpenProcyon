@@ -84,7 +84,7 @@ struct Puffs;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.smoke.is_some() {
-        app.add_plugins(MaterialPlugin::<PuffMaterial>::default()).add_systems(Update, (restyle, shade).chain());
+        app.add_plugins(MaterialPlugin::<PuffMaterial>::default()).add_systems(Update, (restyle, shade, super::kit::present_swapped::<StandardMaterial, PuffMaterial>).chain());
     }
 }
 
@@ -112,7 +112,7 @@ fn restyle(
         // the shader lights the puff itself (and `lit_smoke` may have switched the retail copy to lit)
         let base = StandardMaterial { unlit: true, ..base.clone() };
         let puff = puffs.add(PuffMaterial { base, extension: PuffShade { u: uniform(s, ambient.color), ..default() } });
-        super::kit::swap::<StandardMaterial, PuffMaterial>(&mut commands, e, puff).try_insert(Puffs);
+        super::kit::swap::<StandardMaterial, PuffMaterial>(&mut commands, e, puff.clone()).try_insert((Puffs, super::kit::Swapped { retail: m.0.clone(), styled: puff }));
     }
 }
 

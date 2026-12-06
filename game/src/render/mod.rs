@@ -371,11 +371,17 @@ pub fn plugin(app: &mut App) {
     }
     app.insert_resource(look.flags)
         .insert_resource(graphics::Compare::new(look.clone()))
+        .insert_resource(kit::Showing::default())
         .insert_resource(look)
         .add_systems(
             Update,
-            (graphics::compare_key, graphics::compare_sun).chain().before(camera).run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed),
+            (graphics::compare_key, graphics::compare_sun, graphics::present_meshes, graphics::present_exhaust)
+                .chain()
+                .before(camera)
+                .run_if(in_state(crate::menu::Screen::Battle))
+                .run_if(crate::menu::overlay_closed),
         )
+        .add_systems(PostUpdate, graphics::hide_profile_only.run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
 }
 
@@ -407,7 +413,13 @@ pub struct Styled;
 fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Camera3d>, Without<Styled>)>) {
     for cam in &cams {
         let mut e = commands.entity(cam);
-        e.insert((Styled, bevy::camera::Hdr, look.tonemapping, DebandDither::Enabled));
+        // A classic compare (no bloom, no tonemap) drops HDR. A loaded profile keeps it.
+        if look.bloom == 0.0 && look.tonemapping == Tonemapping::None {
+            e.remove::<bevy::camera::Hdr>();
+        } else {
+            e.insert(bevy::camera::Hdr);
+        }
+        e.insert((Styled, look.tonemapping, DebandDither::Enabled));
         if look.bloom > 0.0 {
             let mut bloom = Bloom { intensity: look.bloom, ..Bloom::NATURAL };
             if look.bloom_threshold > 0.0 {

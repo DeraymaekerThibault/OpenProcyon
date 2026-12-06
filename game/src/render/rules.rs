@@ -185,9 +185,16 @@ pub type RuleMaterial = ExtendedMaterial<StandardMaterial, RuleShader>;
 pub fn plugin(app: &mut App, look: &super::Look) {
     if look.materials.is_some() {
         // before `sails` and `surfaces`, so a material a rule claims is no longer a StandardMaterial when they look
-        app.add_plugins(MaterialPlugin::<RuleMaterial>::default())
-            .init_resource::<Made>()
-            .add_systems(Update, (restyle.before(super::sails::sails).before(super::surfaces::surfaces), motion, super::surfaces::cloaked::<RuleMaterial>).chain());
+        app.add_plugins(MaterialPlugin::<RuleMaterial>::default()).init_resource::<Made>().add_systems(
+            Update,
+            (
+                restyle.before(super::sails::sails).before(super::surfaces::surfaces),
+                motion,
+                super::surfaces::present_restyled::<RuleMaterial>,
+                super::surfaces::cloaked::<RuleMaterial>,
+            )
+                .chain(),
+        );
     }
 }
 

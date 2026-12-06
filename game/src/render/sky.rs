@@ -654,6 +654,8 @@ fn dome(
             Mesh3d(meshes.add(Sphere::new(1.0).mesh().uv(48, 24))),
             MeshMaterial3d(material),
             Transform::from_scale(Vec3::splat(DOME_SCALE)),
+            Visibility::Inherited,
+            super::kit::ProfileOnly { shown: Visibility::Inherited },
             bevy::light::NotShadowCaster,
             bevy::camera::visibility::NoFrustumCulling,
         ));

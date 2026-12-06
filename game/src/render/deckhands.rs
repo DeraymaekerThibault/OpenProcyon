@@ -936,6 +936,8 @@ fn staff(
                         kit.figures[figure].aabb,
                         NoAutoAabb,
                         NotShadowCaster,
+                        Visibility::Inherited,
+                        super::kit::ProfileOnly { shown: Visibility::Inherited },
                         VisibilityRange { start_margin: 0.0..0.0, end_margin: kit.range..kit.range + FADE_OUT_RANGE, use_aabb: false },
                         ChildOf(nodes.frame),
                     ))

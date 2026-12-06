@@ -138,14 +138,14 @@ pub type SurfaceMaterial = ExtendedMaterial<StandardMaterial, SurfaceDetail>;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.surfaces.is_some() {
-        app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default()).add_systems(Update, (surfaces, cloaked::<SurfaceMaterial>).chain());
+        app.add_plugins(MaterialPlugin::<SurfaceMaterial>::default()).add_systems(Update, (surfaces, present_restyled::<SurfaceMaterial>, cloaked::<SurfaceMaterial>).chain());
         app.add_systems(Update, crate::loading::extended::<SurfaceDetail>.run_if(resource_exists::<crate::loading::Loading>));
     }
 }
 
 /// A mesh the profile gave a material of its own: its retail material and its own, and the ship it belongs to.
 #[derive(Component)]
-pub(super) struct Restyled<M: Material> {
+pub(crate) struct Restyled<M: Material> {
     pub original: Handle<StandardMaterial>,
     pub styled: Handle<M>,
     pub ship: Option<Entity>,
@@ -202,14 +202,44 @@ pub(super) fn surfaces(
     }
 }
 
+/// Wears the retail material while the compare key shows classic, and the profile's material again when it shows Remaster.
+pub(crate) fn present_restyled<M: Material>(
+    showing: Option<Res<super::kit::Showing>>,
+    mut commands: Commands,
+    meshes: Query<(Entity, &Restyled<M>, Has<MeshMaterial3d<M>>)>,
+    mut was: Local<Option<bool>>,
+) {
+    let Some(showing) = showing else { return };
+    if *was == Some(showing.classic) {
+        return;
+    }
+    let first = was.is_none();
+    *was = Some(showing.classic);
+    if first {
+        return;
+    }
+    for (e, r, styled) in &meshes {
+        if showing.classic && styled {
+            super::kit::swap::<M, _>(&mut commands, e, r.original.clone());
+        } else if !showing.classic && !styled {
+            super::kit::swap::<StandardMaterial, _>(&mut commands, e, r.styled.clone());
+        }
+    }
+}
+
 /// While the local player sees a ship's hull faded by a cloak, its restyled meshes wear their retail material (which
 /// cloak.rs fades), and their own again once it is solid.
 pub(super) fn cloaked<M: Material>(
     mut commands: Commands,
+    showing: Option<Res<super::kit::Showing>>,
     cloaks: Query<&crate::cloak::Cloak>,
     meshes: Query<(Entity, &Restyled<M>, Has<MeshMaterial3d<M>>)>,
     table: crate::alliance::Viewer,
 ) {
+    // Classic compare wears the retail material; this must not put the profile's back on.
+    if showing.is_some_and(|s| s.classic) {
+        return;
+    }
     for (e, r, styled) in &meshes {
         let faded = r.ship.and_then(|s| cloaks.get(s).ok()).is_some_and(|c| c.alpha_for(table.side(), &table) < 1.0);
         if faded && styled {

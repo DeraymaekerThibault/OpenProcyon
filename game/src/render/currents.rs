@@ -141,7 +141,7 @@ pub type CurrentMaterial = ExtendedMaterial<StandardMaterial, CurrentGlow>;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.currents.is_some() {
-        app.add_plugins(MaterialPlugin::<CurrentMaterial>::default()).add_systems(Update, restyle);
+        app.add_plugins(MaterialPlugin::<CurrentMaterial>::default()).add_systems(Update, (restyle, super::kit::present_swapped::<crate::fx::EffectMaterial, CurrentMaterial>));
     }
 }
 
@@ -266,9 +266,10 @@ fn restyle(
         let strip = refined.as_ref().map_or_else(Strip::default, |r| r.1);
         let base = StandardMaterial { uv_transform: default(), ..old.base.clone() };
         let handle = materials.add(CurrentMaterial { base, extension: CurrentGlow { u: c.uniform(ribbon.0, strip), frame: default(), noise: noise.0.clone() } });
-        let mut entity = super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle);
+        let mut entity = super::kit::swap::<EffectMaterial, _>(&mut commands, e, handle.clone());
+        entity.try_insert(super::kit::Swapped { retail: mat.0.clone(), styled: handle });
         if let Some((m, _)) = refined {
-            entity.try_insert(Mesh3d(m));
+            entity.try_insert((Mesh3d(m.clone()), super::kit::MeshPair { retail: mesh.0.clone(), styled: m }));
         }
     }
 }

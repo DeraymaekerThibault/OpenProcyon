@@ -88,6 +88,7 @@ pub fn compare_key(
     settings: Option<bevy::prelude::Res<crate::menu::Settings>>,
     mut look: bevy::prelude::ResMut<super::Look>,
     mut compare: bevy::prelude::ResMut<Compare>,
+    mut showing: bevy::prelude::ResMut<super::kit::Showing>,
     mut cloth: Option<bevy::prelude::ResMut<crate::flag::Cloth>>,
     mut commands: bevy::prelude::Commands,
     cams: bevy::prelude::Query<(bevy::prelude::Entity, &bevy::camera::RenderTarget), bevy::prelude::With<bevy::prelude::Camera3d>>,
@@ -97,6 +98,7 @@ pub fn compare_key(
         return;
     }
     compare.classic = !compare.classic;
+    showing.classic = compare.classic;
     *look = if compare.classic { classic_presentation() } else { compare.authored.clone() };
     if let Some(cloth) = cloth.as_mut() {
         **cloth = look.flags;
@@ -113,6 +115,7 @@ pub fn compare_key(
             bevy::pbr::ScreenSpaceAmbientOcclusion,
             bevy::pbr::ContactShadows,
             bevy::core_pipeline::prepass::DepthPrepass,
+            bevy::camera::Hdr,
             super::Styled,
         )>();
     }
@@ -138,6 +141,75 @@ pub fn compare_sun(
         let c = authored.to_linear().to_vec3() * look.sun_color;
         sun.color = bevy::prelude::Color::linear_rgb(c.x, c.y, c.z);
     }
+}
+
+/// Puts the retail mesh or the profile's mesh on each restyled sail and current.
+pub fn present_meshes(
+    showing: Option<bevy::prelude::Res<super::kit::Showing>>,
+    mut commands: bevy::prelude::Commands,
+    meshes: bevy::prelude::Query<(bevy::prelude::Entity, &super::kit::MeshPair, &bevy::prelude::Mesh3d)>,
+    mut was: bevy::prelude::Local<Option<bool>>,
+) {
+    let Some(showing) = showing else { return };
+    if *was == Some(showing.classic) {
+        return;
+    }
+    let first = was.is_none();
+    *was = Some(showing.classic);
+    if first {
+        return;
+    }
+    for (e, pair, mesh) in &meshes {
+        let want = if showing.classic { &pair.retail } else { &pair.styled };
+        if mesh.0 != *want {
+            commands.entity(e).insert(bevy::prelude::Mesh3d(want.clone()));
+        }
+    }
+}
+
+/// Hides profile-only entities while classic is showing, and puts their visibility back on the way back.
+pub fn hide_profile_only(
+    showing: Option<bevy::prelude::Res<super::kit::Showing>>,
+    mut extras: bevy::prelude::Query<(&mut bevy::prelude::Visibility, &mut super::kit::ProfileOnly)>,
+    mut was: bevy::prelude::Local<bool>,
+) {
+    let Some(showing) = showing else { return };
+    if showing.classic && !*was {
+        for (mut vis, mut mark) in &mut extras {
+            if *vis != bevy::prelude::Visibility::Hidden {
+                mark.shown = *vis;
+            }
+            *vis = bevy::prelude::Visibility::Hidden;
+        }
+    } else if !showing.classic && *was {
+        for (mut vis, mark) in &mut extras {
+            *vis = mark.shown;
+        }
+    } else if showing.classic {
+        for (mut vis, _) in &mut extras {
+            *vis = bevy::prelude::Visibility::Hidden;
+        }
+    }
+    *was = showing.classic;
+}
+
+/// Retail engine sprites while classic is showing; the profile's share again with Remaster. Drawing only.
+pub fn present_exhaust(
+    showing: Option<bevy::prelude::Res<super::kit::Showing>>,
+    compare: bevy::prelude::Res<Compare>,
+    mut exhaust: Option<bevy::prelude::ResMut<crate::combat::ExhaustParticles>>,
+    mut was: bevy::prelude::Local<Option<bool>>,
+) {
+    let (Some(showing), Some(exhaust)) = (showing, exhaust.as_mut()) else { return };
+    if *was == Some(showing.classic) {
+        return;
+    }
+    let first = was.is_none();
+    *was = Some(showing.classic);
+    if first {
+        return;
+    }
+    exhaust.scale = if showing.classic { 1.0 } else { compare.authored.engines.as_ref().map(|e| e.particles).unwrap_or(1.0) };
 }
 
 /// Every top-level block of the Remaster look, and the group it belongs to. A new block in that profile has to be
@@ -728,6 +800,7 @@ mod tests {
             let authored = Look::parse(&serde_json::json!({"camera": {"bloom": 0.4}, "sails": {}, "sun": {"shadows": true}}));
             app.insert_resource(authored.clone())
                 .insert_resource(Compare::new(authored))
+                .insert_resource(super::super::kit::Showing::default())
                 .insert_resource(crate::menu::Settings { remaster: remaster.then_some(true), ..crate::menu::Settings::default() })
                 .insert_resource(crate::bindings::Bindings::default())
                 .insert_resource(crate::flag::Cloth { flutter: 1.0, lit: true, wind: true });
@@ -766,5 +839,54 @@ mod tests {
         off.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyL);
         off.world_mut().run_system_once(compare_key).unwrap();
         assert!(!off.world().resource::<Compare>().classic && *off.world().resource::<Look>() == off_before, "Remaster off: the key is inert");
+    }
+
+    /// Flip to classic and back: the sail material, the sail mesh and a profile-only entity match the picture from before the first flip.
+    #[test]
+    fn a_flip_back_restores_the_render_state() {
+        use super::super::kit::{MeshPair, ProfileOnly, Showing};
+        use super::super::sails::SailMaterial;
+        use super::super::surfaces::Restyled;
+        use crate::render::Look;
+        use bevy::prelude::*;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).init_resource::<ButtonInput<KeyCode>>();
+        let retail_mat = Handle::<StandardMaterial>::default();
+        let styled_mat = Handle::<SailMaterial>::default();
+        let retail_mesh = Handle::<Mesh>::default();
+        let styled_mesh = Handle::<Mesh>::Uuid(bevy::asset::uuid::Uuid::from_u128(1), std::marker::PhantomData);
+        let sail = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d(styled_mat.clone()),
+                Restyled { original: retail_mat.clone(), styled: styled_mat.clone(), ship: None },
+                Mesh3d(styled_mesh.clone()),
+                MeshPair { retail: retail_mesh.clone(), styled: styled_mesh.clone() },
+            ))
+            .id();
+        let extra = app.world_mut().spawn((Visibility::Visible, ProfileOnly { shown: Visibility::Visible })).id();
+        app.insert_resource(Showing::default()).insert_resource(Compare::new(Look::parse(&serde_json::json!({"sails": {}}))));
+        app.add_systems(Update, (super::super::surfaces::present_restyled::<SailMaterial>, present_meshes, hide_profile_only));
+
+        let picture = |app: &mut App, sail: Entity, extra: Entity| {
+            let sail_mat = app.world().entity(sail).get::<MeshMaterial3d<SailMaterial>>().map(|m| m.0.clone());
+            let retail = app.world().entity(sail).get::<MeshMaterial3d<StandardMaterial>>().map(|m| m.0.clone());
+            let mesh = app.world().entity(sail).get::<Mesh3d>().map(|m| m.0.clone());
+            let vis = app.world().entity(extra).get::<Visibility>().copied();
+            (sail_mat.is_some(), retail.is_some(), mesh, vis)
+        };
+        // The first pass records "already Remaster" and changes nothing.
+        app.update();
+        let before = picture(&mut app, sail, extra);
+
+        app.world_mut().resource_mut::<Showing>().classic = true;
+        app.update();
+        let classic = picture(&mut app, sail, extra);
+        assert_eq!(classic, (false, true, Some(retail_mesh.clone()), Some(Visibility::Hidden)), "classic wears the retail sail and hides the extra");
+
+        app.world_mut().resource_mut::<Showing>().classic = false;
+        app.update();
+        assert_eq!(picture(&mut app, sail, extra), before, "flipping back restores the Remaster picture");
     }
 }
