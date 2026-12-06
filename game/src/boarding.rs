@@ -166,6 +166,8 @@ pub struct Captured {
     pub by: crate::names::Owner,
     pub victim: String,
     pub unit: Entity,
+    /// The ship whose crew won the fight (the summary credits its row).
+    pub boarder: Entity,
 }
 #[derive(Message)]
 struct Settled {

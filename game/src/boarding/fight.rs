@@ -315,7 +315,7 @@ pub(super) fn settled(
                 let by = members.get(s.boarder).ok().filter(|_| bms.is_none()).map_or_else(|| owner(&bms, &None, &bship), |m| m.0.clone());
                 let victim = members.get(s.target).ok().filter(|_| tms.is_none() && tbase.is_none()).map_or_else(|| owner(&tms, &tbase, &tship), |m| m.0.clone());
                 info!("boarding: {} captured {}", by, victim);
-                captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target });
+                captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target, boarder: s.boarder });
                 if let Some(mut m) = tms {
                     m.owner = by.clone();
                     m.ordered = None;

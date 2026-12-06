@@ -140,7 +140,6 @@ pub enum Action {
     SortMods(ModCol),
     /// Pick mod `n` for the Mods screen's right-hand panel.
     PickMod(usize),
-    /// Open / close the Mods category pull-down; pick its entry `n` (0 = All).
     /// Not retail: fold a category's mods away on the Mods page, or show them again.
     ToggleModGroup(String),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
@@ -492,6 +491,7 @@ pub fn plugin(app: &mut App) {
                 save_actions,
                 save_text.run_if(menu_active),
                 mods::search_text.run_if(menu_active),
+                forget_swap,
                 profile_keys.run_if(menu_active),
             ),
         )
@@ -917,6 +917,14 @@ pub fn capture_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut cui: ResMut<CtrlU
         cui.swapped = binds.rebind(row, k);
         binds.save();
         cui.capture = None;
+    }
+}
+
+/// Not retail: the "moved to" note of a rebinding lasts while Control Options shows; leaving the page (front end or in game) forgets it.
+fn forget_swap(state: Res<State<Screen>>, ig: InGame, mut cui: ResMut<CtrlUi>) {
+    let showing = *state.get() == Screen::Controls || ig.page() == Some(Page::Controls);
+    if !showing && cui.swapped.is_some() {
+        cui.swapped = None;
     }
 }
 

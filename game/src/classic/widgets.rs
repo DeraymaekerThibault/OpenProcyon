@@ -90,11 +90,13 @@ fn hover_drawn(q: Query<(&Interaction, &Drawn), Changed<Interaction>>, mut fills
 pub(super) struct Rest(pub(super) Color);
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (hover, hover_drawn).after(RunButtons).run_if(menu_active)).add_systems(Update, fit_cover.after(crate::menu::BuildMenu));
+    app.add_systems(Update, (hover, hover_drawn).after(RunButtons).run_if(menu_active)).add_systems(PostUpdate, fit_cover.before(bevy::ui::UiSystems::Layout));
 }
 
 /// A backdrop picture that covers its frame: scaled up (never distorted) until both sides are filled, centre-cropped. The picture's
-/// size is only known once it has loaded, so `fit_cover` sizes the node then. `ratio` is the height of the part of the picture to
+/// size is only known once it has loaded, so `fit_cover` sizes the node then. It runs in PostUpdate, after every screen's builder, so
+/// a rebuilt screen's backdrop is sized in the frame it appears (in Update it could run before the Crew / Arms builder, and each
+/// rebuild, every wheel step over the crew list, showed a frame with no backdrop). `ratio` is the height of the part of the picture to
 /// show per unit of its width (retail files carry spare rows below their picture; a mod's picture of any aspect shows whole).
 #[derive(Component)]
 pub(super) struct Cover {
@@ -717,8 +719,11 @@ pub(super) fn list_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], 
     list_row_cost(ctx, c, rect, label, (None, None, None), picked, false, action);
 }
 
-/// Where a list row's columns end, from its right edge: the extra column (Not retail: the Arms list's range), the value, the cost.
+/// Where a list row's columns end, from its right edge: the extra column, the value, the cost.
 pub(super) const LIST_COLUMNS: [f32; 3] = [92.0, 52.0, 12.0];
+/// Not retail: the Arms list's columns (range, damage, cost), packed tighter than `LIST_COLUMNS` so a weapon's name keeps about
+/// 100 px; the crew and ship lists keep the measured value and cost places.
+pub(super) const ARMS_COLUMNS: [f32; 3] = [64.0, 36.0, 6.0];
 
 /// A list row with up to three right-aligned columns, ending at `LIST_COLUMNS` from the row's right edge: an extra one (a weapon's
 /// range), a value (a skill rating, a weapon's damage) and a cost; `grey` dims the whole row (a hull the points left cannot pay for).
@@ -739,11 +744,12 @@ pub(super) fn list_row_cost(
     // The label is cut short of the first column right of it (#750 M: names can be any length).
     let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.width(t));
     let columns = [extra, value, cost];
-    let column = columns.iter().zip(LIST_COLUMNS).find_map(|(t, end)| t.map(|t| w - end - width(t))).unwrap_or(w);
+    let ends = if extra.is_some() { ARMS_COLUMNS } else { LIST_COLUMNS };
+    let column = columns.iter().zip(ends).find_map(|(t, end)| t.map(|t| w - end - width(t))).unwrap_or(w);
     let label = ctx.fit(BODY_FONT, label, column - 26.0);
     c.spawn((Interaction::None, action, fill, ctx.node(x, y, w, h))).with_children(|c| {
         ctx.text(c, BODY_FONT, &label, 20.0, w - 20.0, h / 2.0, false, tint);
-        for (t, end) in columns.iter().zip(LIST_COLUMNS) {
+        for (t, end) in columns.iter().zip(ends) {
             if let Some(t) = t {
                 ctx.text_end(c, BODY_FONT, t, 0.0, w - end, h / 2.0, tint);
             }

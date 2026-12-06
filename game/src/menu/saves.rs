@@ -86,7 +86,12 @@ pub(super) fn save_actions(
             Action::QuickSave => {
                 if let Some(m) = &mission {
                     match crate::campaign::write_save(&points.snapshot(QUICK, &m.id)) {
-                        Ok(()) => info!("quick saved {}", m.id),
+                        Ok(()) => {
+                            info!("quick saved {}", m.id);
+                            // The main menu's Continue reads this list: it must know the new save.
+                            ui.list = crate::campaign::list_saves();
+                            ui.selected = None;
+                        }
                         Err(e) => warn!("quick save failed: {e}"),
                     }
                 }

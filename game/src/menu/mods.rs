@@ -318,12 +318,6 @@ impl ModList {
         self.sort = (col, if self.sort.0 == col { !self.sort.1 } else { true });
         self.scroll = 0;
     }
-    pub fn categories(&self) -> Vec<String> {
-        let mut c: Vec<String> = self.mods.iter().map(|m| m.category.clone()).collect();
-        c.sort();
-        c.dedup();
-        c
-    }
     /// Indices into `mods` of the mods the search lets through, sorted by the picked column.
     pub fn shown(&self) -> Vec<usize> {
         let needle = self.search.trim().to_lowercase();
@@ -371,7 +365,11 @@ impl ModList {
         rows
     }
     /// Fold a category's mods away, or show them again.
+    /// While a search shows every group open, a heading does nothing (the fold would only show once the search is cleared).
     pub fn toggle_group(&mut self, category: &str) {
+        if !self.search.trim().is_empty() {
+            return;
+        }
         if !self.collapsed.remove(category) {
             self.collapsed.insert(category.to_owned());
         }
@@ -395,10 +393,17 @@ impl ModList {
     }
 }
 
-/// Not retail: typing on the Mods page filters the list by name (`ModList::search`).
-pub(super) fn search_text(mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>, state: Res<State<super::Screen>>, mut mods: ResMut<ModList>) {
+/// Not retail: typing on the Mods page filters the list by name (`ModList::search`); keys held with Ctrl, Alt or Super are shortcuts,
+/// not text. (The developer console only opens in a battle, so it never types here.)
+pub(super) fn search_text(
+    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    held: Res<ButtonInput<KeyCode>>,
+    state: Res<State<super::Screen>>,
+    mut mods: ResMut<ModList>,
+) {
+    let modifier = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
     for k in keys.read().filter(|k| k.state.is_pressed()) {
-        if *state.get() == super::Screen::Mods {
+        if *state.get() == super::Screen::Mods && !modifier {
             mods.type_search(&k.logical_key);
         }
     }
@@ -448,6 +453,8 @@ mod tests {
         assert_eq!(l.rows().len(), 3);
         l.type_search(&bevy::input::keyboard::Key::Character("C".into()));
         assert_eq!(l.rows(), [ModRow::Category { name: "Ships", on: 1, total: 2, open: true }, ModRow::Mod(2)], "a search opens the folded group");
+        l.toggle_group("Ships");
+        assert!(l.collapsed.contains("Ships"), "a heading does nothing while searching");
         l.type_search(&bevy::input::keyboard::Key::Backspace);
         assert_eq!(l.search, "");
         assert_eq!(l.rows().len(), 3, "folded again once the search is gone");

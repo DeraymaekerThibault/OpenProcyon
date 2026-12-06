@@ -2,7 +2,7 @@
 //! original screenshots: the fleet-assembly backdrop, Ships / Crew / Arms tabs, the slot bar, crew posts around the ship outline or
 //! the weapon mounts on it, stat bars, and the crew or weapon list. Falls back to a plain list when the model has no `fit`.
 use super::widgets::{
-    Ctx, GOLD, LIST_COLUMNS, PanelKind, arrow, canvas, canvas_scale, dropdown, fleet_bar, full_screen, info_panel, list_row, list_row_cost, pad, panel, piece, pulldown_cell,
+    ARMS_COLUMNS, Ctx, GOLD, PanelKind, arrow, canvas, canvas_scale, dropdown, fleet_bar, full_screen, info_panel, list_row, list_row_cost, pad, panel, piece, pulldown_cell,
     scrollbar, selected_tab, size_of, stretched_window, victory_points, wrapped,
 };
 use crate::combat::Library;
@@ -329,7 +329,7 @@ fn list(ctx: &Ctx, c: &mut ChildSpawnerCommands, fit: &FitView, strings: &Value)
         ctx.text(c, "UniversBold14", &text_of(strings, "IDGS_TPFRONTENDTEXT01_AVAILABLE_WEAPONS"), 505.0, 215.0, 311.0, true, Color::WHITE);
         // Not retail: the weapon table's column titles over the list's columns.
         if fit.rows.iter().any(|r| !r.extra.is_empty()) {
-            for (title, end) in ["Range", "Dmg", "Cost"].into_iter().zip(LIST_COLUMNS) {
+            for (title, end) in ["Range", "Dmg", "Cost"].into_iter().zip(ARMS_COLUMNS) {
                 ctx.text_end(c, "Univers10", title, 505.0, 215.0 - end, 327.0, Color::srgb(0.6, 0.64, 0.7));
             }
         }

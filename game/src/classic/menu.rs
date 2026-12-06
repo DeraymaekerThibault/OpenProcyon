@@ -494,7 +494,7 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
             }
             ctx.text(c, "Univers10", cell, x, 128.0, cy, true, Color::WHITE);
         }
-        // Not retail: what the player sank by class, ships taken over, lifeboats picked up and dockings, on one line under the row.
+        // Not retail: what the player sank by class, ships captured by boarding, lifeboats picked up and dockings, on one line under the row.
         let details = ctx.fit("Univers10", &line.details(pretty), 686.0);
         ctx.text(c, "Univers10", &details, 77.0, 686.0, cy + 21.0, false, Color::srgb(0.75, 0.78, 0.85));
     }
@@ -671,8 +671,8 @@ fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Se
     }
 }
 
-/// Mods screen: the list on the left (sortable column titles, check boxes, scrollbar), the picked mod on the right, the category
-/// pull-down above it. PROVISIONAL: no retail screen, so the layout and the strings are ours.
+/// Mods screen: the list on the left (sortable column titles, category headings, check boxes, scrollbar), the picked mod on the
+/// right, the search above it. PROVISIONAL: no retail screen, so the layout and the strings are ours.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::ModList) {
     use crate::menu::{MOD_ROWS, ModCol, ModKind, ModRow};
@@ -1315,7 +1315,7 @@ fn ship_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &Skir
         // a dimmed hull says how many more points it needs.
         let cost = lib.classes[ci].points;
         let grey = i64::from(cost) > left;
-        let need = grey.then(|| format!("need {}", i64::from(cost) - left.max(0)));
+        let need = grey.then(|| format!("need {}", i64::from(cost) - left));
         list_row_cost(
             ctx,
             c,

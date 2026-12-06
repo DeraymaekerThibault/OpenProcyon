@@ -211,6 +211,7 @@ fn the_centre_destroys_a_ship_and_credits_nobody() {
     let mut app = App::new();
     app.add_message::<Hit>()
         .add_message::<crate::lifeboats::PickedUp>()
+        .add_message::<crate::boarding::Captured>()
         .init_resource::<Time>()
         .insert_resource(crate::testutil::lib())
         .init_resource::<crate::stats::GameStats>()
