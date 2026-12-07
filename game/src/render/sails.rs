@@ -7,8 +7,9 @@
 //! like a hand fan: its ribs swing in from both sides and up onto the mast while its hub slides onto the mast, so the shut sail
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
 //! `smooth` (off unless the profile sets it) keeps the welded shading normal across adjacent triangles of one layer, the back
-//! layer facing the other way, instead of each retail triangle's facet. The billow and the pleats still tilt that normal, and
-//! the cut mesh does not change.
+//! layer facing the other way, instead of each retail triangle's facet. The billow and the pleats still tilt that normal.
+//! Shared edges of a layer are cut to the same count and carry one fold, so the panels cannot part along a crease. The
+//! outline and the hub stay.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
 //! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
@@ -66,8 +67,9 @@ pub struct Sails {
     /// Solid cloth instead of retail's see-through sails (they then also cast shadows).
     pub opaque: bool,
     /// Welded shading normals across adjacent triangles of one layer, the back layer facing the other way. False (the
-    /// default, and what an absent key means) leaves each retail triangle a facet. Not retail. The cut shape does not change;
-    /// the billow and the pleats still tilt the normal.
+    /// default, and what an absent key means) leaves each retail triangle a facet. Not retail. Shared edges of a layer are
+    /// cut alike so the cloth stays closed when it bellies; the outline and the hub stay. The billow and the pleats still
+    /// tilt the normal.
     pub smooth: bool,
     /// Share of a sail's height folded away while its ship is ordered to stop; 0 = never, as in classic.
     pub furl: f32,
@@ -371,12 +373,19 @@ pub(super) fn sails(
             let fan = s.fan.as_ref().filter(|f| parts.iter().any(|p| f.applies(p.1, race)));
             let cut = if s.billow > 0.0 || s.furl > 0.0 {
                 let found: Option<Vec<&Mesh>> = parts.iter().map(|p| meshes.get(&p.3)).collect();
-                found.and_then(|m| subdivide(&m, fan, &mast))
+                found.and_then(|m| subdivide(&m, fan, &mast, s.smooth))
             } else {
                 None
             };
-            // the fold data rides in the cut meshes, made once
-            let rows = cut.as_ref().map(|(_, b)| fold_rows(b));
+            // the fold data rides in the cut meshes, made once. With `smooth`, edge copies share a gradient too, so the
+            // tilt does not draw a line where the panels meet.
+            let rows = cut.as_ref().map(|(_, b)| {
+                let mut rows = fold_rows(b);
+                if s.smooth {
+                    weld_fold_edges(&mut rows, b);
+                }
+                rows
+            });
             for (k, (e, name, mat, mesh)) in parts.iter().enumerate() {
                 let Some(base) = standard.get(mat) else { continue };
                 let span = meshes.get(mesh).and_then(uv_world_scale).unwrap_or(Vec2::ONE);
@@ -616,7 +625,11 @@ fn layer_groups(meshes: &[&Mesh]) -> Vec<Vec<usize>> {
 /// same place wound the other way (the cloth's other side, in the same mesh or another); a twin moves exactly as its leader on
 /// the side the sail bellies to does (`Billow::leader`), so the layers stay together however the cloth bellies and folds. A
 /// triangle with no twin gets a reversed copy, so the one-sided sail (`sail_sides.rs`) has no holes from behind.
-fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<Mesh>, Billow)> {
+///
+/// With `smooth`, triangles that share an edge are cut to the same count, and the copies of that edge take one position, pin
+/// and facing. Otherwise a coarser neighbour leaves a T-junction, and a UV seam gives the two copies different pins, so the
+/// billow (`sail_fold.wesl`) pulls the panels apart along the crease. Off, the cut is unchanged.
+fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3], smooth: bool) -> Option<(Vec<Mesh>, Billow)> {
     let (mut pos, mut nor, mut uv, mut own): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<Vec<[usize; 3]>>) = (vec![], vec![], vec![], vec![]);
     for m in parts {
         let Some(VertexAttributeValues::Float32x3(p)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
@@ -711,16 +724,19 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<M
         top[sail[i]] = top[sail[i]].max(p(i).y);
     }
     // each triangle's cut (rows of its patch) and its patch's first vertex
-    let cuts: Vec<usize> = tris
+    let mut cuts: Vec<usize> = tris
         .iter()
         .map(|&[a, b, c]| {
             let edge = p(a).distance(p(b)).max(p(b).distance(p(c))).max(p(c).distance(p(a)));
             ((edge / (size / 14.0)).ceil() as usize).clamp(1, 12)
         })
         .collect();
+    if smooth {
+        match_edge_cuts(&mut cuts, &tris, &pos);
+    }
     let firsts: Vec<usize> = cuts.iter().scan(0, |next, &n| Some(std::mem::replace(next, *next + (n + 1) * (n + 2) / 2))).collect();
     // row i from corner a toward b, column j toward c
-    let at = |first: usize, n: usize, i: usize, j: usize| first + i * (2 * n + 3 - i) / 2 + j;
+    let at = |first: usize, n: usize, i: usize, j: usize| patch_at(first, n, i, j);
     let (mut out_p, mut out_n, mut out_uv, mut pin, mut idx, mut out_top, mut out_sail) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     // where each vertex's leader is, and where each part's vertices and indices start
     let (mut leader, mut starts): (Vec<usize>, Vec<(usize, usize)>) = (vec![], vec![]);
@@ -768,6 +784,16 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<M
     for v in 0..out_p.len() {
         let l = leader[v];
         (out_n[v], pin[v], out_sail[v]) = (out_n[l], pin[l], out_sail[l]);
+    }
+    if smooth {
+        // one position and one fold along each shared edge, then the other layer sits on that
+        seal_shared_edges(&mut out_p, &mut out_n, &mut pin, &mut out_top, &leader, &tris, &pos, &lead, &firsts, &cuts);
+        for v in 0..out_p.len() {
+            let l = leader[v];
+            if l != v {
+                (out_p[v], out_n[v], pin[v], out_top[v]) = (out_p[l], out_n[l], pin[l], out_top[l]);
+            }
+        }
     }
     while starts.len() <= parts.len() {
         starts.push((out_p.len(), idx.len()));
@@ -826,6 +852,161 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<M
     let cut = idx.as_chunks::<3>().0.iter().map(|t| t.map(|i| i as usize)).collect();
     let parts = starts.windows(2).map(|w| w[0].0..w[1].0).collect();
     Some((meshes, Billow { rest: out_p, normal: out_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth, leader, tris: cut, parts }))
+}
+
+/// Index of row `i` (toward corner b), column `j` (toward corner c) in a patch of `n` rows that starts at `first`.
+fn patch_at(first: usize, n: usize, i: usize, j: usize) -> usize {
+    first + i * (2 * n + 3 - i) / 2 + j
+}
+
+/// The `n + 1` output vertices along one side of a patch, from corner `from` toward the next: 0 is a→b, 1 is b→c, 2 is a→c.
+fn edge_samples(first: usize, n: usize, side: usize) -> Vec<usize> {
+    match side {
+        0 => (0..=n).map(|i| patch_at(first, n, i, 0)).collect(),
+        1 => (0..=n).map(|k| patch_at(first, n, n - k, k)).collect(),
+        _ => (0..=n).map(|j| patch_at(first, n, 0, j)).collect(),
+    }
+}
+
+/// Raise every triangle's cut to the finest cut already meeting it across an edge, so a shared edge is divided the same way
+/// on both panels. Cuts only go up, and they stay within the clamp applied when they were chosen.
+fn match_edge_cuts(cuts: &mut [usize], tris: &[[usize; 3]], pos: &[[f32; 3]]) {
+    let edge = |t: &[usize; 3], e: usize| {
+        let (a, b) = (spot(pos[t[e]]), spot(pos[t[(e + 1) % 3]]));
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    loop {
+        let mut need: std::collections::HashMap<([i64; 3], [i64; 3]), usize> = std::collections::HashMap::new();
+        for (t, tri) in tris.iter().enumerate() {
+            for e in 0..3 {
+                let n = need.entry(edge(tri, e)).or_insert(0);
+                *n = (*n).max(cuts[t]);
+            }
+        }
+        let mut changed = false;
+        for (t, tri) in tris.iter().enumerate() {
+            let m = (0..3).fold(cuts[t], |m, e| m.max(need[&edge(tri, e)]));
+            if m != cuts[t] {
+                cuts[t] = m;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+}
+
+/// One value, at every output copy of a shared edge, for the position and for what the fold displaces it by (pin, facing, top).
+/// Leader triangles only; the caller lays the other layer onto those vertices. A class is every copy of one point, joined along
+/// the edge samples so a corner shared by several panels is one class too.
+fn seal_shared_edges(
+    out_p: &mut [Vec3],
+    out_n: &mut [Vec3],
+    pin: &mut [f32],
+    top: &mut [f32],
+    leader: &[usize],
+    tris: &[[usize; 3]],
+    pos: &[[f32; 3]],
+    lead: &[Option<(usize, [usize; 3])>],
+    firsts: &[usize],
+    cuts: &[usize],
+) {
+    let degenerate = |t: &[usize; 3]| {
+        let mut s = t.map(|i| spot(pos[i]));
+        s.sort();
+        s[0] == s[1] || s[1] == s[2]
+    };
+    let mut parent: Vec<usize> = (0..out_p.len()).collect();
+    let mut edges: std::collections::HashMap<([i64; 3], [i64; 3]), Vec<Vec<usize>>> = std::collections::HashMap::new();
+    for (t, tri) in tris.iter().enumerate() {
+        if lead[t].is_some() || degenerate(tri) {
+            continue;
+        }
+        let (first, n) = (firsts[t], cuts[t]);
+        for side in 0..3 {
+            let mut samples = edge_samples(first, n, side);
+            let (a, b) = (spot(out_p[samples[0]].to_array()), spot(out_p[samples[n]].to_array()));
+            if a > b {
+                samples.reverse();
+            }
+            let key = if a <= b { (a, b) } else { (b, a) };
+            edges.entry(key).or_default().push(samples);
+        }
+    }
+    for group in edges.values() {
+        if group.len() < 2 {
+            continue;
+        }
+        for other in &group[1..] {
+            debug_assert_eq!(other.len(), group[0].len(), "a shared edge was cut to two counts");
+            if other.len() != group[0].len() {
+                continue;
+            }
+            for (&a, &b) in group[0].iter().zip(other) {
+                join(&mut parent, a, b);
+            }
+        }
+    }
+    let mut classes: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for (v, &lead_of) in leader.iter().enumerate() {
+        if lead_of != v {
+            continue;
+        }
+        let r = root(&mut parent, v);
+        classes.entry(r).or_default().push(v);
+    }
+    for mut class in classes.into_values() {
+        if class.len() < 2 {
+            continue;
+        }
+        class.sort();
+        let p0 = out_p[class[0]];
+        let n0 = out_n[class[0]];
+        let top0 = top[class[0]];
+        let same_pin = class.iter().all(|&v| pin[v].to_bits() == pin[class[0]].to_bits());
+        let pin0 = if same_pin { pin[class[0]] } else { class.iter().map(|&v| pin[v]).sum::<f32>() / class.len() as f32 };
+        let same_n = class.iter().all(|&v| out_n[v] == n0);
+        let normal = if same_n {
+            n0
+        } else {
+            let s = class.iter().map(|&v| out_n[v]).sum::<Vec3>().normalize_or_zero();
+            if s == Vec3::ZERO { n0 } else { s }
+        };
+        for &v in &class {
+            (out_p[v], out_n[v], pin[v], top[v]) = (p0, normal, pin0, top0);
+        }
+    }
+}
+
+/// The pin and span gradients (`fold` rows 1 and 2) at the copies of one point, averaged, so the billow's tilt agrees across
+/// the crease. Position rows are already one value (`seal_shared_edges`); a twin keeps its leader's gradient.
+fn weld_fold_edges(rows: &mut [[Vec4; FOLD_ROWS]], b: &Billow) {
+    let mut groups: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
+    for (i, (&lead, rest)) in b.leader.iter().zip(&b.rest).enumerate() {
+        if lead == i {
+            groups.entry(spot(rest.to_array())).or_default().push(i);
+        }
+    }
+    for mut g in groups.into_values() {
+        if g.len() < 2 {
+            continue;
+        }
+        g.sort();
+        let n = g.len() as f32;
+        let g1 = g.iter().map(|&v| rows[v][1].truncate()).sum::<Vec3>() / n;
+        let g2 = g.iter().map(|&v| rows[v][2].truncate()).sum::<Vec3>() / n;
+        for &v in &g {
+            rows[v][1] = g1.extend(rows[v][1].w);
+            rows[v][2] = g2.extend(rows[v][2].w);
+        }
+    }
+    for (v, &l) in b.leader.iter().enumerate() {
+        if l != v {
+            rows[v][1] = Vec4::new(rows[l][1].x, rows[l][1].y, rows[l][1].z, rows[v][1].w);
+            rows[v][2] = Vec4::new(rows[l][2].x, rows[l][2].y, rows[l][2].z, rows[v][2].w);
+        }
+    }
 }
 
 /// The fan a sail makes: its pivot (where the ribs meet), plane and span.
