@@ -116,6 +116,8 @@ pub enum Action {
     OpenLoad,
     Ingame(Option<Page>),
     PickSave(usize),
+    /// Not retail: flip the Load Campaign list between newest and oldest save first.
+    SortSaves,
     DoLoad,
     DoSave,
     Remove,

@@ -12,7 +12,8 @@ mod view;
 pub use fitting::{COMMAND_CREW, Outfit, ShipFit, SkirmishCrew, WeaponFit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
 use fitting::{Carry, apply_outfit, apply_skirmish_crew, apply_skirmish_weapons, bank_delta, banks_for, fit_guns, fit_message, ship_key, signed, upgrade};
 pub use posts::{
-    CrewPosts, ability, accuracy, auto_post, best, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species,
+    CrewPosts, ability, accuracy, auto_post, best, best_post, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post,
+    species,
 };
 use posts::{crew_data, name, place_crew, recruit, spend, unpost};
 pub use view::{Action, CrewSet, Detail, FitView, RowInfo, ScreenModel, crew_detail, roster, selectable_banks, weapon_banks, weapon_detail};

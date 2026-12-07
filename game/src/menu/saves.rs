@@ -12,6 +12,8 @@ pub struct SaveUi {
     pub scroll: usize,
     pub name: String,
     pub status: Option<&'static str>, // string id (or plain text) shown above the list
+    /// Not retail: the list is sorted oldest first (the Saved heading flips it); newest first otherwise.
+    pub oldest_first: bool,
 }
 impl SaveUi {
     pub(super) fn open(&mut self) {
@@ -121,6 +123,12 @@ pub(super) fn save_actions(
                     ui.open();
                 }
                 overlay.set(Overlay::Open(p));
+            }
+            Action::SortSaves => {
+                ui.oldest_first = !ui.oldest_first;
+                let oldest = ui.oldest_first;
+                ui.list.sort_by(|a, b| if oldest { a.0.saved.cmp(&b.0.saved) } else { b.0.saved.cmp(&a.0.saved) });
+                (ui.selected, ui.scroll) = (None, 0);
             }
             Action::PickSave(n) => {
                 ui.selected = Some(n);
