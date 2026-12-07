@@ -31,9 +31,23 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 
 /// `check_mod` with the installed mods given (the `requires` of the mod are looked up among them).
 pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
+    check(dir, base, installed, None)
+}
+
+/// `check_mod` that builds its overlay in `scratch`, a folder the caller owns and keeps (missing, empty, or used by an earlier
+/// `check_mod_in`), instead of a new one it removes. Checking again builds much faster: the overlay of the earlier check is reused
+/// (`authoring::overlay_into`). For a tool that checks a mod again after each edit (the editor); checks into one folder run one at a time.
+pub fn check_mod_in(dir: &Path, base: Option<&Path>, scratch: &Path) -> Vec<Finding> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    check(dir, base, &modding::installed(crate::bundled_mods_dir().as_deref()), Some(scratch))
+}
+
+fn check(dir: &Path, base: Option<&Path>, installed: &[Installed], kept: Option<&Path>) -> Vec<Finding> {
     // A folder with no `ships/` is not an import (an empty user folder): treat it as no assets.
     let base = base.filter(|b| b.join("ships").is_dir());
-    let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![] };
+    let mut c =
+        Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![], spellings: Default::default() };
     if !dir.is_dir() {
         c.error("", "", format!("{} is not a folder", dir.display()));
         return c.out;
@@ -43,11 +57,13 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
     c.deps.clone_from(&deps);
     // The overlay: the base (or an empty folder), the required mods, the mod.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&scratch);
+    let scratch = kept.map_or_else(|| std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))), Path::to_path_buf);
+    if kept.is_none() {
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
     let (empty, root) = (scratch.join("base"), scratch.join("overlay"));
     if std::fs::create_dir_all(&empty).is_err() {
-        c.error("", "", format!("cannot create a scratch folder in {}", std::env::temp_dir().display()));
+        c.error("", "", format!("cannot create a scratch folder in {}", scratch.display()));
         return c.out;
     }
     let layers: Vec<PathBuf> = deps.iter().cloned().chain([dir.to_path_buf()]).collect();
@@ -83,8 +99,10 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         }
         Err(e) => c.error("", "", e),
     }
-    modding::forget_overlay(&scratch.join("overlay"));
-    let _ = std::fs::remove_dir_all(&scratch);
+    if kept.is_none() {
+        modding::forget_overlay(&scratch.join("overlay"));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
     if !c.have_base {
         let files = if c.unchecked > 0 { format!(", and {} file(s) that extend a retail file", c.unchecked) } else { String::new() };
         c.out.push(Finding::in_file(
@@ -116,6 +134,31 @@ struct Checker<'a> {
     unchecked: usize,
     /// The mods this one `requires`, in overlay order.
     deps: Vec<PathBuf>,
+    /// The folders `tidy` takes out of messages ([`folder_spellings`] of the overlay and the mod), made at the first message.
+    spellings: std::cell::OnceCell<Vec<String>>,
+}
+
+/// Every way a message may spell the folders `folders`, longest first, each ending with the platform's separator (`join("")`, the
+/// one a joined path has after it): as given, resolved, and resolved without Windows' verbatim prefix (`\\?\C:\x` is `C:\x`,
+/// `\\?\UNC\server\share` is `\\server\share`). The overlay names its files by the resolved path, and on Windows that differs from
+/// the given one by the prefix and by long names (`C:\Users\RUNNER~1` resolves to `C:\Users\runneradmin`).
+fn folder_spellings(folders: &[&Path]) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for folder in folders {
+        let resolved = std::fs::canonicalize(folder).ok();
+        let plain = resolved.as_ref().and_then(|r| plain_windows_path(r.to_str()?)).map(PathBuf::from);
+        let spelled = [Some(folder.to_path_buf()), resolved, plain];
+        all.extend(spelled.into_iter().flatten().filter(|p| !p.as_os_str().is_empty()).map(|p| p.join("").display().to_string()));
+    }
+    all.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    all.dedup();
+    all
+}
+
+/// A resolved Windows path without its verbatim prefix: `\\?\UNC\server\share` as `\\server\share`, `\\?\C:\x` as `C:\x`; `None` for
+/// a path without the prefix.
+fn plain_windows_path(path: &str) -> Option<String> {
+    path.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).or_else(|| path.strip_prefix(r"\\?\").map(str::to_string))
 }
 
 impl Checker<'_> {
@@ -550,8 +593,18 @@ impl Checker<'_> {
     /// An error text of the loader with the folders taken out of its paths (the scratch overlay and the mod), and the
     /// `(source <path>)` the loader adds to a path it has already named.
     fn tidy(&self, text: &str) -> String {
-        // `join("")` ends a folder with the platform's separator (`\` on Windows), the one a joined path has after it.
-        let mut text = text.replace(&self.root.join("").display().to_string(), "").replace(&self.dir.join("").display().to_string(), "");
+        let mut text = text.to_string();
+        // Made once the overlay is built (its folder is part of them); before that, made for this message only.
+        let early;
+        let spellings = if self.root.as_os_str().is_empty() {
+            early = folder_spellings(&[self.dir]);
+            &early
+        } else {
+            self.spellings.get_or_init(|| folder_spellings(&[&self.root, self.dir]))
+        };
+        for spelling in spellings {
+            text = text.replace(spelling.as_str(), "");
+        }
         while let Some(i) = text.find(" (source ") {
             let Some(len) = text[i..].find(')') else { break };
             text.replace_range(i..=i + len, "");
@@ -1036,6 +1089,43 @@ mod tests {
         glb(json, &bin)
     }
 
+    /// A resolved Windows path is also taken out of messages without its verbatim prefix, a network share as `\\server\share`.
+    #[test]
+    fn a_resolved_windows_path_is_also_spelled_without_its_prefix() {
+        assert_eq!(plain_windows_path(r"\\?\C:\Temp\overlay").as_deref(), Some(r"C:\Temp\overlay"));
+        assert_eq!(plain_windows_path(r"\\?\UNC\server\share\overlay").as_deref(), Some(r"\\server\share\overlay"));
+        assert_eq!(plain_windows_path("/tmp/overlay"), None);
+        let spellings = folder_spellings(&[Path::new("no-such-folder-here")]);
+        assert_eq!(spellings, [Path::new("no-such-folder-here").join("").display().to_string()], "a folder that cannot be resolved: as given");
+    }
+
+    /// `check_mod_in` finds what `check_mod` finds, keeps its folder for the next check, and sees the mod's latest files there.
+    #[test]
+    fn a_check_into_a_kept_folder_finds_the_same_and_follows_the_mod() {
+        let (base, m, kept) = (scratch("kept-base"), scratch("kept-mod"), scratch("kept-scratch"));
+        put_json(&base, "ships/Ship_A/ship.json", new_ship(json!({})));
+        put_json(&m, "mod.json", json!({"id": "kept", "name": "Kept"}));
+        put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_Gone"}));
+        let once = check_mod_in(&m, Some(&base), &kept);
+        assert_eq!(lines(&once), lines(&check_mod(&m, Some(&base))));
+        assert!(has(&once, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown 'Ship_Gone'"), "{:?}", lines(&once));
+        assert!(kept.join("overlay").is_dir(), "the folder is kept for the next check");
+        // The message names the file in the overlay, never where the overlay is, whatever spelling of the folder the tool gave
+        // (here not its resolved path, as with Windows short names like `C:\Users\RUNNER~1`, or the `\\?\` prefix).
+        let unresolved = check_mod_in(&m, Some(&base), &kept.join("."));
+        assert_eq!(lines(&unresolved), lines(&once));
+        let message = &once.iter().find(|f| f.file == "ships/Ship_B/ship.json").unwrap().message;
+        let named = message.strip_prefix("extends unknown 'Ship_Gone' (no ").and_then(|m| m.strip_suffix(')')).unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(named.replace('\\', "/"), "ships/Ship_Gone/ship.json", "{message}");
+        put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_A"}));
+        let again = check_mod_in(&m, Some(&base), &kept);
+        assert_eq!(lines(&again), lines(&check_mod(&m, Some(&base))));
+        assert!(!has(&again, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown"), "the fixed file is checked, not the old one");
+        for d in [base, m, kept] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     #[test]
     fn a_hud_layout_that_does_not_parse_is_an_error() {
         let m = scratch("layout-json");
@@ -1146,7 +1236,7 @@ mod tests {
     #[test]
     fn loader_messages_name_files_relative_to_the_mod_not_the_scratch_overlay() {
         let (root, dir) = (std::env::temp_dir().join("procyon-check-mod-1-2").join("overlay"), std::env::temp_dir().join("my_mod"));
-        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0, deps: vec![] };
+        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0, deps: vec![], spellings: Default::default() };
         let parent = root.join("ships/Ship_Nowhere/ship.json");
         assert_eq!(c.tidy(&format!("extends unknown 'Ship_Nowhere' (no {})", parent.display())), "extends unknown 'Ship_Nowhere' (no ships/Ship_Nowhere/ship.json)");
         assert_eq!(c.tidy(&format!("{}: bad", dir.join("ships/A/ship.json").display())), "ships/A/ship.json: bad");
