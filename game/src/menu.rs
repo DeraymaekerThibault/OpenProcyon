@@ -111,6 +111,8 @@ pub enum Action {
     /// Pick custom mission `n` (`MissionList`) for the Custom Missions panel; play it.
     PickMission(usize),
     PlayMission(usize),
+    /// Not retail: fold a campaign's missions away on the Custom Missions page, or show them again.
+    ToggleCampaign(String),
     OpenLoad,
     Ingame(Option<Page>),
     PickSave(usize),
@@ -127,6 +129,8 @@ pub enum Action {
     QuitToMenu,
     QuickSave,
     QuickLoad,
+    /// Not retail: load the player's newest save (the main menu's Continue).
+    Continue,
     Rebind(usize),
     RestoreKeys,
     /// Step one Sound / Display option (`Settings`).
@@ -136,9 +140,8 @@ pub enum Action {
     SortMods(ModCol),
     /// Pick mod `n` for the Mods screen's right-hand panel.
     PickMod(usize),
-    /// Open / close the Mods category pull-down; pick its entry `n` (0 = All).
-    ModFilterOpen,
-    ModFilter(usize),
+    /// Not retail: fold a category's mods away on the Mods page, or show them again.
+    ToggleModGroup(String),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
     BakeSkies,
     /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
@@ -365,6 +368,8 @@ pub struct CtrlUi {
     /// First row of the classic fixed-height list.
     pub scroll: usize,
     pub capture: Option<usize>,
+    /// Not retail: the row whose key the last rebinding took, which got that row's old key instead (the view says so).
+    pub swapped: Option<usize>,
 }
 
 /// A back/forward arrow button (views mark them; the `Action` alone does not say which way it points).
@@ -389,17 +394,9 @@ pub fn button_sound(action: &Action, arrow: Option<&ArrowButton>, select: bool) 
             }
         }
         _ if list => "FE_List_Select",
-        (
-            Action::FleetSize(_)
-            | Action::VictoryLimit(_)
-            | Action::Setting(_)
-            | Action::ToggleMod(_)
-            | Action::SortMods(_)
-            | Action::PickMod(_)
-            | Action::ModFilterOpen
-            | Action::ModFilter(_),
-            _,
-        ) => "SpinButton",
+        (Action::FleetSize(_) | Action::VictoryLimit(_) | Action::Setting(_) | Action::ToggleMod(_) | Action::SortMods(_) | Action::PickMod(_) | Action::ToggleModGroup(_), _) => {
+            "SpinButton"
+        }
         (Action::Launch | Action::Campaign | Action::Tutorial(_), _) => "StartButton",
         (Action::AddShip, _) => "FE_Add",
         (Action::DropShip | Action::Remove, _) => "FE_Drop",
@@ -493,12 +490,14 @@ pub fn plugin(app: &mut App) {
                 button_sounds.before(RunButtons).run_if(menu_active),
                 save_actions,
                 save_text.run_if(menu_active),
+                mods::search_text.run_if(menu_active),
+                forget_swap,
                 profile_keys.run_if(menu_active),
             ),
         )
         .add_systems(PostUpdate, (summary_on_end, esc_menu).chain().run_if(in_state(Screen::Battle)))
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
-        .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions).before(BuildMenu).run_if(menu_active))
+        .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions, scroll_games).before(BuildMenu).run_if(menu_active))
         .add_systems(Update, scroll_skirmish.after(RunButtons).run_if(menu_active))
         .add_plugins((script_hooks::plugin, net_menu::plugin));
 }
@@ -606,6 +605,12 @@ pub enum ScrollKind {
     Mods,
     /// The crew / weapon list of the Crew and Arms screens (owned by `crew_arms`, which reads `ScrollTo`).
     Crew,
+    /// The multiplayer game list.
+    Games,
+    /// The campaign save lists (Load Campaign, in-game Load / Save).
+    Saves,
+    /// The Custom Missions list.
+    Missions,
 }
 /// A scrollbar's track (views attach it, with a `RelativeCursorPosition`): the list's row counts and the thumb's share of the track.
 #[derive(Component, Clone, Copy, Debug)]
@@ -639,6 +644,9 @@ fn scroll_drag(
     mut sk: ResMut<Skirmish>,
     mut to: ResMut<ScrollTo>,
     mut mods: ResMut<ModList>,
+    mut net: ResMut<NetMenu>,
+    mut saves: ResMut<SaveUi>,
+    mut missions: ResMut<MissionList>,
     mut dragging: Local<Option<ScrollKind>>,
 ) {
     let Some(kind) = held_track(&mouse, &mut dragging, tracks.iter().find(|(_, i, _)| crate::pointer::down(i)).map(|(t, ..)| t.kind)) else { return };
@@ -651,6 +659,9 @@ fn scroll_drag(
         ScrollKind::Ships => sk.scroll = row,
         ScrollKind::Mods => mods.scroll = row,
         ScrollKind::Crew => to.0 = Some((kind, row)),
+        ScrollKind::Games => net.scroll = row,
+        ScrollKind::Saves => saves.scroll = row,
+        ScrollKind::Missions => missions.scroll = row,
     }
 }
 
@@ -737,7 +748,7 @@ impl MenuModel<'_> {
                 ui.list.len(),
                 cui.scroll,
                 (cui.capture, &self.binds.rows),
-                (&self.settings, &self.mods, (self.missions.picked, self.missions.scroll)),
+                (&self.settings, &self.mods, (self.missions.picked, self.missions.scroll, &self.missions.collapsed)),
                 (sk.dropdown, sk.name_open, sk.map_info, sk.arms_open, sk.arms_tab),
                 sk.flag_picker,
                 sk.map_scroll,
@@ -903,9 +914,17 @@ pub fn capture_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut cui: ResMut<CtrlU
         cui.capture = None;
     } else if let Some(k) = pressed {
         keys.clear_just_pressed(k);
-        binds.rebind(row, k);
+        cui.swapped = binds.rebind(row, k);
         binds.save();
         cui.capture = None;
+    }
+}
+
+/// Not retail: the "moved to" note of a rebinding lasts while Control Options shows; leaving the page (front end or in game) forgets it.
+fn forget_swap(state: Res<State<Screen>>, ig: InGame, mut cui: ResMut<CtrlUi>) {
+    let showing = *state.get() == Screen::Controls || ig.page() == Some(Page::Controls);
+    if !showing && cui.swapped.is_some() {
+        cui.swapped = None;
     }
 }
 
@@ -1090,7 +1109,7 @@ fn buttons(
         }
         match action {
             Action::Goto(s) => next.set(*s),
-            Action::Rebind(n) => cui.capture = Some(*n),
+            Action::Rebind(n) => (cui.capture, cui.swapped) = (Some(*n), None),
             Action::ToggleMod(n) => mods.toggle(*n),
             Action::SortMods(c) => mods.sort_by(*c),
             Action::PickMod(n) => {
@@ -1099,8 +1118,7 @@ fn buttons(
                     mods.toggle(*n);
                 }
             }
-            Action::ModFilterOpen => mods.filter_open = !mods.filter_open,
-            Action::ModFilter(n) => mods.set_filter(*n),
+            Action::ToggleModGroup(name) => mods.toggle_group(name),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
             Action::Setting(s) => {
                 settings.step(*s);
@@ -1109,7 +1127,7 @@ fn buttons(
             Action::RestoreKeys => {
                 *binds = Bindings::default();
                 binds.save();
-                cui.capture = None;
+                (cui.capture, cui.swapped) = (None, None);
             }
             Action::Quit => {
                 exit.write(AppExit::Success);
@@ -1136,6 +1154,7 @@ fn buttons(
                     next.set(Screen::Battle);
                 }
             }
+            Action::ToggleCampaign(name) => missions.toggle(name),
             Action::Launch => launch(&mut sk, &mut next),
             Action::PickGame(id) => {
                 games.pick(*id);

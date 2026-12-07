@@ -257,6 +257,11 @@ impl Docker {
             offset: Vec3::ZERO,
         }
     }
+    /// A ship docked at `dockee` (test worlds).
+    #[cfg(test)]
+    pub(crate) fn docked_at(dockee: Entity) -> Docker {
+        Docker { phase: Phase::Docked, chosen: false, ..Docker::repair(dockee) }
+    }
     pub fn is_docked(&self) -> bool {
         self.phase == Phase::Docked
     }

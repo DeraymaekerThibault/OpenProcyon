@@ -17,6 +17,28 @@ impl SaveUi {
     pub(super) fn open(&mut self) {
         *self = Self { list: crate::campaign::list_saves(), ..default() };
     }
+    /// The player's newest save (shipped mission-start saves do not count), if any.
+    pub fn newest(&self) -> Option<usize> {
+        self.list.iter().enumerate().filter(|(_, s)| !s.1).max_by_key(|(_, s)| s.0.saved).map(|(i, _)| i)
+    }
+}
+
+/// Not retail: how long ago a save was written, for the Load Campaign list ("just now", "5 min ago", "3 h ago", "2 days ago");
+/// empty when unknown. Relative, so no calendar or time zone is needed.
+pub fn save_age(saved: Option<std::time::SystemTime>, now: std::time::SystemTime) -> String {
+    let Some(secs) = saved.and_then(|s| now.duration_since(s).ok()).map(|d| d.as_secs()) else { return String::new() };
+    match secs {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        86400..172800 => "1 day ago".into(),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
+/// Not retail: a save's mission as the list shows it: "Mission 4" for a retail campaign mission, else the mission id.
+pub fn mission_label(id: &str) -> String {
+    if crate::campaign::is_campaign(id) { format!("Mission {}", id["mission".len()..].trim_start_matches('0')) } else { id.to_owned() }
 }
 
 pub(super) const QUICK: &str = "QuickSave";
@@ -64,7 +86,12 @@ pub(super) fn save_actions(
             Action::QuickSave => {
                 if let Some(m) = &mission {
                     match crate::campaign::write_save(&points.snapshot(QUICK, &m.id)) {
-                        Ok(()) => info!("quick saved {}", m.id),
+                        Ok(()) => {
+                            info!("quick saved {}", m.id);
+                            // The main menu's Continue reads this list: it must know the new save.
+                            ui.list = crate::campaign::list_saves();
+                            ui.selected = None;
+                        }
                         Err(e) => warn!("quick save failed: {e}"),
                     }
                 }
@@ -73,6 +100,13 @@ pub(super) fn save_actions(
                 ui.open();
                 if let Some(n) = ui.list.iter().position(|s| !s.1 && s.0.name == QUICK) {
                     info!("quick loading {}", ui.list[n].0.mission);
+                    ui.selected = Some(n);
+                    acts.push(Action::DoLoad);
+                }
+            }
+            Action::Continue => {
+                ui.open();
+                if let Some(n) = ui.newest() {
                     ui.selected = Some(n);
                     acts.push(Action::DoLoad);
                 }
@@ -202,3 +236,35 @@ pub(super) fn profile_keys(
 
 /// Rows of the dialog's file list (the retail list area is 90 units high).
 pub const PROFILE_ROWS: usize = 4;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::campaign::CampaignSave;
+    use std::time::{Duration, SystemTime};
+
+    fn save(name: &str, shipped: bool, age: Option<u64>) -> (CampaignSave, bool) {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let saved = age.map(|a| now - Duration::from_secs(a));
+        (CampaignSave { name: name.into(), mission: "mission02".into(), saved, ..default() }, shipped)
+    }
+
+    #[test]
+    fn continue_picks_the_newest_save_of_the_player() {
+        let mut ui = SaveUi { list: vec![save("start", true, Some(1)), save("old", false, Some(500)), save("new", false, Some(20))], ..default() };
+        assert_eq!(ui.newest(), Some(2));
+        ui.list.retain(|s| s.1);
+        assert_eq!(ui.newest(), None, "a shipped mission-start save is not something to continue");
+    }
+
+    #[test]
+    fn the_list_reads_ages_and_missions_in_words() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let ago = |s: u64| save_age(Some(now - Duration::from_secs(s)), now);
+        assert_eq!([ago(5), ago(300), ago(7200), ago(90_000), ago(400_000)], ["just now", "5 min ago", "2 h ago", "1 day ago", "4 days ago"]);
+        assert_eq!(save_age(None, now), "");
+        assert_eq!(mission_label("mission04"), "Mission 4");
+        assert_eq!(mission_label("mission12"), "Mission 12");
+        assert_eq!(mission_label("my_mod_01"), "my_mod_01");
+    }
+}
