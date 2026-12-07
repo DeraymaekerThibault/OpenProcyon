@@ -288,8 +288,10 @@ def scene_name(nodes):
 
 def gun_visual(root, gun, outdir):
     """Base + barrel models (own GLBs in outdir), barrel pivot and muzzle points, from the gun's MSB scene.
-    Base = the root node, barrel = its GunVerticalPivotPlacement child (optional), muzzles = GunMuzzlePlacement nodes
-    (positions in the base's frame, like the barrel mesh: the game draws both at minus the pivot inside the pitching barrel).
+    Base = the root node, barrel = the GunVerticalPivotPlacement node (optional). That pivot is usually a child
+    of the root (StarMortarHeavy). When it is the root itself (NovaMortar, Plasma2ndDeckMediumDestroyerSides)
+    the one mesh is the barrel and no base model is written. Muzzles = GunMuzzlePlacement nodes (positions in the
+    base's frame, like the barrel mesh: the game draws both at minus the pivot inside the pitching barrel).
     Node rotations other than yaw are ignored.
     """
     scene = scene_name(load(root, gun))
@@ -301,7 +303,7 @@ def gun_visual(root, gun, outdir):
     muzzles = [n for n in nodes.values() if n.kind == "GunMuzzlePlacement"]
     out = {}
     for role, n in (("base", base), ("barrel", barrel)):
-        if n is None:
+        if n is None or (role == "base" and barrel is base):
             continue
         glb = f"gun_{n.name}.glb"
         try:
