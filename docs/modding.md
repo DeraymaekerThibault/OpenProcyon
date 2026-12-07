@@ -218,7 +218,9 @@ At launch `game/src/modding.rs` builds the overlay, a folder `local/overlay/` be
 in a checkout `local/overlay/`, for a player `<user data dir>/local/overlay`). It holds links to the base files (hard links on
 Windows, copies when the overlay is on another volume, symlinks elsewhere) with the mod files on top. Each launch lays the mods on
 again; the base links of the last launch are kept when the imported files have not changed (same names, sizes and times; a file
-`.openprocyon-overlay-state` in the overlay records this and the files the mods placed), else the folder is deleted and rebuilt. The game, Bevy's asset server included, reads only that tree, so open a file there to see exactly what the game got
+`.openprocyon-overlay-state` in the overlay records this and the files the mods placed), else the folder is emptied and rebuilt, as it
+is when a file of the last build cannot be undone. Two game instances never build the same overlay at once: the second waits on
+`.openprocyon-overlay-lock` in it. The game, Bevy's asset server included, reads only that tree, so open a file there to see exactly what the game got
 after merging (merged JSON is written compact). Mods are laid on in order, `content/` first, and for each mod the files that
 carry `"extends"` go last, so they see the mod's own other files. Mod files must be plain files: an entry of a mod folder that is a
 link (a symlink, or a junction on Windows) is skipped and reported (`a link; mod files must be plain files`); the mod folder
