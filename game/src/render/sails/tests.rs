@@ -804,7 +804,8 @@ fn on_every_ship_the_cloth_stays_whole_however_it_bellies_and_folds() {
                 let parts: Vec<&Mesh> = group.iter().map(|&k| all[k]).collect();
                 let Some((_, b)) = subdivide(&parts, fan.as_ref(), mast) else { continue };
                 cloths += 1;
-                let d = fold_rows(&b);
+                let mut d = fold_rows(&b);
+                weld_fold_edges(&mut d, &b);
                 let mut paired = vec![false; b.rest.len()];
                 let mut at: std::collections::HashMap<[i64; 3], Vec<usize>> = Default::default();
                 for i in 0..b.rest.len() {

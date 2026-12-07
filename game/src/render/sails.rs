@@ -931,6 +931,14 @@ fn seal_shared_edges(
             }
         }
     }
+    // copies of one point of one sail that no matched edge joins (a T-junction in the art) are one point too
+    let mut at: std::collections::HashMap<([i64; 3], u32), usize> = std::collections::HashMap::new();
+    for (v, &lead_of) in leader.iter().enumerate() {
+        if lead_of == v {
+            let first = *at.entry((spot(out_p[v].to_array()), top[v].to_bits())).or_insert(v);
+            join(&mut parent, v, first);
+        }
+    }
     let mut classes: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
     for (v, &lead_of) in leader.iter().enumerate() {
         if lead_of != v {
