@@ -128,14 +128,15 @@ fn build(
                         let label = format!("Continue: {} · {} VP", crate::menu::mission_label(&s.mission), s.points);
                         ctx.text_button(c, [330.0, 553.0, 620.0, 581.0], &label, "BlackChancery16", Action::Continue);
                     }
-                    // Not retail: the engine's version in the bottom-left corner.
+                    // Not retail: the engine's version in the bottom-left corner and, when a newer release exists (#894), a button
+                    // for it right after: one row with Continue and Mods, centred on its middle. A click opens the release page.
+                    let (top, bottom) = (553.0, 581.0);
                     let version = format!("OpenProcyon {}", env!("CARGO_PKG_VERSION"));
-                    ctx.text(c, "Univers10", &version, 19.0, 212.0, 572.0, false, Color::srgb(0.6, 0.64, 0.7));
-                    // Not retail: a newer release (#894), above the version; a click opens its page. PROVISIONAL: its place and words
-                    // (no screenshot yet: `PROCYON_UPDATE_FAKE=v9.9.9 tools/shot.sh local/update.png --shot-frame 120 --menu main`).
+                    ctx.text(c, "Univers10", &version, 19.0, 212.0, (top + bottom) / 2.0, false, Color::srgb(0.6, 0.64, 0.7));
                     if let Some(newer) = model.update.as_deref().and_then(crate::update::Notice::newer).filter(|_| model.settings.update_check) {
-                        let label = format!("{} available", newer.version);
-                        ctx.text_button(c, [19.0, 521.0, 212.0, 549.0], &label, "BlackChancery16", Action::OpenUpdate);
+                        let left = 19.0 + ctx.text_width("Univers10", &version) + 10.0;
+                        let label = ctx.fit("BlackChancery16", &format!("{} available", newer.version), 136.0);
+                        ctx.text_button(c, [left, top, left + 150.0, bottom], &label, "BlackChancery16", Action::OpenUpdate);
                     }
                 }
                 if *state.get() == Screen::SinglePlayer {
