@@ -249,7 +249,7 @@ fn roster_lists_the_races_crew_with_costs_and_sorts() {
     assert!(dear.windows(2).all(|w| crew_points(&w[0]) >= crew_points(&w[1])), "Victory Points sort: dearest first");
     let gunners = roster("Navy", 3);
     assert!(gunners.windows(2).all(|w| ability(&w[0], "gunnery").unwrap_or(0.0) >= ability(&w[1], "gunnery").unwrap_or(0.0)));
-    assert_eq!(crew_detail(&navy[0]).lines.len(), 7);
+    assert_eq!(crew_detail(&navy[0]).lines.len(), 8, "seven skills and the best post");
 }
 
 #[test]
@@ -296,6 +296,7 @@ fn a_double_click_seats_the_member_on_the_first_free_post_for_their_best_skill()
     let post = auto_post(&crew, "Ship_Navy_Frigate", &id).expect("a free post");
     let top = SKILLS.iter().filter_map(|k| ability(&id, k)).fold(0.0, f32::max);
     assert_eq!(ability(&id, SKILLS[post]), Some(top), "the post rates their best skill");
+    assert_eq!(best_post(&id), Some(ROLES[post]), "the info panel names the same post");
     // Once every seat of that skill is taken, no post suits.
     let caps = crate::boarding::counts("Ship_Navy_Frigate");
     for r in (0..8).filter(|&r| SKILLS[r] == SKILLS[post]) {

@@ -141,6 +141,8 @@ pub fn crew_detail(id: &str) -> Detail {
             .map(|(label, skill)| {
                 (s(&format!("IDGS_TPFRONTENDTEXT_CREWSKILL_{label}")), ability(id, skill).map_or_else(|| s("IDGS_TPFRONTENDTEXT01_NA_STRING"), |v| format!("{:.0}", v * 10.0)))
             })
+            // Not retail: the post that uses the highest skill.
+            .chain(best_post(id).map(|p| ("Best post".to_string(), p.to_string())))
             .collect(),
     }
 }
@@ -165,6 +167,9 @@ pub fn weapon_detail(lib: &Library, gun: &str) -> Option<Detail> {
         ]
         .into_iter()
         .chain(damage.map(|d| (s("IDGS_TPFRONTENDTEXT01_GUN_DAMAGE"), d)))
+        // Not retail: seconds from one burst to the next (before the gunners' cut) and the mount the gun needs.
+        .chain([("Reload".to_string(), format!("{:.1} s", g.burst_cycle()))])
+        .chain(Some(mount_class(g.mount_type.as_deref().unwrap_or_default())).filter(|m| !m.is_empty()).map(|m| ("Mount".to_string(), m.to_string())))
         .collect(),
     })
 }
@@ -202,7 +207,11 @@ pub fn weapon_columns(lib: &Library, gun: &str) -> (String, String) {
 
 /// The size of a bank's mount from its stock gun's `Mount Type`: Heavy, Medium, Light or Fixed (Non-Selectable); empty when unknown.
 pub fn mount_size(lib: &Library, class: &crate::data::Class, bank: usize) -> &'static str {
-    let kind = class.mounts.iter().find(|m| m.bank == bank).and_then(|m| lib.guns.get(&m.gun)).and_then(|g| g.mount_type.as_deref()).unwrap_or_default();
+    mount_class(class.mounts.iter().find(|m| m.bank == bank).and_then(|m| lib.guns.get(&m.gun)).and_then(|g| g.mount_type.as_deref()).unwrap_or_default())
+}
+
+/// A gun's `Mount Type` in a word: Heavy, Medium, Light or Fixed (Non-Selectable); empty when unknown.
+fn mount_class(kind: &str) -> &'static str {
     ["Heavy", "Medium", "Light"].into_iter().find(|k| kind.contains(k)).filter(|_| !kind.contains("Non-Selectable")).unwrap_or(if kind.contains("Non-Selectable") {
         "Fixed"
     } else {
