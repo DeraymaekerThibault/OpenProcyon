@@ -67,6 +67,7 @@ pub mod stats;
 #[cfg(test)]
 mod testutil;
 pub mod theme;
+pub mod update;
 pub mod victory;
 pub mod view;
 pub mod wake;
