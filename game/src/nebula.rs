@@ -334,7 +334,7 @@ fn lightning_point(poly: &Value, offset: Vec3, ships: &[Vec3], rnd: &mut impl Fn
 fn storms(
     time: Res<Time>,
     lib: Res<crate::combat::Library>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    active: crate::rules::active::ActiveScript,
     setups: Option<Res<Storms>>,
     damage: Option<Res<WeatherDamage>>,
     shift: Res<StormShift>,
@@ -353,7 +353,7 @@ fn storms(
     if map.is_changed() {
         timers.clear();
     }
-    let trap = mission.as_ref().is_some_and(|m| m.script.nebula_trap);
+    let trap = active.script().is_some_and(|s| s.nebula_trap);
     let dt = time.delta_secs();
     let mut rnd = || rng.nebula.f();
     for n in map.0.as_array().into_iter().flatten() {
@@ -557,16 +557,16 @@ fn spawn_one(commands: &mut Commands, assets: &AssetServer, effect: &str, mesh_n
     ));
 }
 
-/// Nebula volumes of a mission (game x, y polygons): each 'Setup Nebula' names its polygon in the mission's volumes.
+/// Nebula volumes of a battle's script (game x, y polygons): each 'Setup Nebula' names its polygon in the script's volumes.
 /// PROVISIONAL: every setup counts for 'Unit is Within any Nebula', whatever its cloud or storm effect.
-pub fn polygons(mission: &Value, shift: &StormShift) -> Vec<crate::rules::Region> {
-    mission["environment"]["nebulae"]
+pub fn polygons(environment: &Value, volumes: &Value, shift: &StormShift) -> Vec<crate::rules::Region> {
+    environment["nebulae"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|n| mission["volumes"][n["Polygon Name"].as_str().unwrap_or("")].is_array())
+        .filter(|n| volumes[n["Polygon Name"].as_str().unwrap_or("")].is_array())
         .map(|n| {
-            let mut polygon = crate::rules::Region::from_json(&mission["volumes"][n["Polygon Name"].as_str().unwrap_or("")]);
+            let mut polygon = crate::rules::Region::from_json(&volumes[n["Polygon Name"].as_str().unwrap_or("")]);
             let offset = shift.0.get(n["New Nebula Name"].as_str().unwrap_or("")).map_or(Vec3::ZERO, |s| s.0);
             polygon.0.iter_mut().for_each(|p| *p += Vec2::new(offset.x, -offset.z));
             polygon
@@ -670,7 +670,7 @@ pub fn plugin(app: &mut App) {
 }
 
 fn update(
-    mission: Option<Res<crate::campaign::Mission>>,
+    active: crate::rules::active::ActiveScript,
     mut commands: Commands,
     time: Res<Time>,
     assets: Res<AssetServer>,
@@ -695,7 +695,7 @@ fn update(
         }
         let centre = gt.translation();
         // 'Set Nebula Fadeout Distance': clouds fade out over that distance beyond it (PROVISIONAL linear ramp).
-        let fade = mission.as_ref().and_then(|m| m.script.nebula_fade).map_or(1.0, |d| (1.0 - ((cam.distance(centre) - c.radius) - d) / d.max(1.0)).clamp(0.0, 1.0));
+        let fade = active.script().and_then(|s| s.nebula_fade).map_or(1.0, |d| (1.0 - ((cam.distance(centre) - c.radius) - d) / d.max(1.0)).clamp(0.0, 1.0));
         c.fade = fade;
         let rgb = [0, 1, 2].map(|i| looped(&c.colours[i], c.age) * fade);
         let (mut pos, mut uv, mut col) = (vec![], vec![], vec![]);

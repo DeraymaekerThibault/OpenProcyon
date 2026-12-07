@@ -1,0 +1,412 @@
+{
+  "_comment": "The retail battle HUD as a layout (docs/hud-layout.md, docs/hud-layout-stage3.md). Numbers are the retail art's (units: ref, @ names from hud.hdt); the ones the classic code hard-coded are marked PROVISIONAL, and what is not retail says so.",
+  "version": 1,
+  "screens": {
+    "battle": [
+      {
+        "_comment": "The weapon panel (left edge, vertically centred), shown with the weapon toggle while the command ship is flown. PROVISIONAL: 255 px high, as the classic code had it (the background sprite is 256).",
+        "type": "panel", "id": "weapons", "units": "ref", "anchor": "left", "at": [0, 0],
+        "size": ["@WeaponBar_ShipIcon_Background.w", 255], "show": "weapons_shown & direct",
+        "children": [
+          {"_comment": "Takes the clicks on the panel's art, so they do not reach the sea.",
+           "type": "panel", "id": "weapons.back", "size": "@WeaponBar_ShipIcon_Background.size", "fill": "#00000000",
+           "children": [{"type": "image", "id": "weapons.back.art", "sprite": "WeaponBar_ShipIcon_Background"}]},
+          {"type": "image", "id": "weapons.outline", "sprite": "{ship.outline}", "at": "@WEAPONBAR_SHIPICON_OFFSET_FROM_TOPLEFT"},
+          {
+            "_comment": "Per selectable gun bank, at its slot: the frame by the bank's state, the gun's icon (the button), the recharge trough and bar. Not retail: the frame and icon tints (hud.hdt draws no armed, waiting or hovered bank; the icons' own CursorOver/CursorDown art is not used).",
+            "type": "repeat", "id": "weapons.bank", "over": "guns",
+            "children": [
+              {"type": "image", "id": "weapons.bank.ready", "sprite": "WeaponBar_GunBankCanHitTarget", "show": "item.ready",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "image", "id": "weapons.bank.recharging", "sprite": "WeaponBar_GunBankNotFullyRecharged", "show": "item.recharging",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "image", "id": "weapons.bank.destroyed", "sprite": "WeaponBar_GunBankDestroyed", "show": "item.destroyed",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "image", "id": "weapons.bank.out_of_range", "sprite": "WeaponBar_SlotBackground", "show": "item.out_of_range",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.hover", "tint": "#ffffb3"}, {"if": "item.volley", "tint": {"by": "pulse", "stops": ["#ffe64d", "#ffffff"]}}, {"if": "item.armed", "tint": "#ffe64d"}]},
+              {"type": "button", "id": "weapons.bank.icon", "action": "item", "sprite": "{item.icon}", "states": false, "size": [32, 32],
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_GunIcon",
+               "when": [{"if": "item.recharging", "tint": "#8c8c8c"}, {"if": "item.hover", "tint": "#b3b3b3"},
+                        {"if": "item.hover & item.recharging", "tint": "#666666"}, {"if": "item.destroyed", "tint": "#ffffff40"}]},
+              {"_comment": "PROVISIONAL: the bar's draw order and that it fills from the bottom are read from the art; the original was not observed.",
+               "type": "image", "id": "weapons.bank.trough", "sprite": "WeaponBar_SlotBackground",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_Recharge"},
+              {"type": "gauge", "id": "weapons.bank.recharge", "shape": "crop", "sprite": "WeaponBar_RechargeStatus", "from": "bottom", "value": "item.recharge",
+               "at": "@WeaponBar_SlotOffset_From_TopLeft_{item.bank:02} + @Offset_WeaponBar_Recharge"}
+            ]
+          },
+          {"_comment": "Not retail: auto fire (A by default) has no retail art; this line says when it is on. PROVISIONAL place and size.",
+           "type": "text", "id": "weapons.auto_fire", "text": "AUTO FIRE ON", "show": "auto_fire", "font_size": 11, "colour": "#ffd959",
+           "align": "left", "at": [4, 258], "size": [120, 13]}
+        ]
+      },
+      {
+        "_comment": "The talking head (bottom-right corner): the speaker's face behind the iris, which opens while a campaign or crew voice line is spoken (shared code: panels::talking_head), the wooden housing, its light and voice box, and the ship-bar toggle on its corner. Draw order: face, iris, housing (its ring is transparent), light, voice box, toggle.",
+        "type": "panel", "id": "head", "units": "ref", "anchor": "bottom-right", "at": [0, 0],
+        "size": "@TalkingHead_Solid_Background.size", "fill": "#00000000",
+        "children": [
+          {"type": "image", "id": "head.portrait", "sprite": "{head.portrait}", "show": "!head.closed",
+           "at": "@Right_TalkingHead_Character_From_TopLeft", "size": [80, 80]},
+          {"type": "image", "id": "head.iris", "sprite": "TalkingHead_Portal_{frame}", "by": "head.open",
+           "frames": ["Closed", "ClosedToOpen0", "ClosedToOpen1", "ClosedToOpen2", "ClosedToOpen3", "ClosedToOpen4", "ClosedToOpen5",
+                      "ClosedToOpen6", "ClosedToOpen7", "ClosedToOpen8", "ClosedToOpen9", "Open"],
+           "at": "@Right_TalkingHead_PortalOverlay_From_TopLeft"},
+          {"type": "image", "id": "head.housing", "sprite": "TalkingHead_Solid_Background"},
+          {"_comment": "PROVISIONAL places of the light and the voice box, measured on the housing art: the light over its green lamp (on the housing's right edge in every set), the voice box in the name plate (it follows the portal).",
+           "type": "image", "id": "head.light", "sprite": "TalkingHead_Portal_Light_On", "show": "head.speaking & head.opened",
+           "at": ["@TalkingHead_Solid_Background.w - 52", 2]},
+          {"_comment": "Talking Head Voice Box - Time To Next Frame: 0.1 s. Game time (stops while paused; not confirmed against the original).",
+           "type": "image", "id": "head.voice", "sprite": "TalkingHead_Portal_VoiceBox_{frame}", "frames": ["Start", "Frame0", "Frame1", "Stop"], "fps": 10,
+           "show": "head.speaking & head.opened", "at": ["@Right_TalkingHead_PortalOverlay_From_TopLeft.x + 13", 103]},
+          {"type": "image", "id": "head.voice_off", "sprite": "TalkingHead_Portal_VoiceBox_Off", "show": "!head.speaking | !head.opened",
+           "at": ["@Right_TalkingHead_PortalOverlay_From_TopLeft.x + 13", 103]},
+          {"_comment": "The ship-bar toggle's arm stands on the housing's top-right corner, like the weapon toggle on the compass; its button is the head's child at the arm's place plus its offset, as the classic HUD summed them.",
+           "type": "panel", "id": "head.toggle_arm", "fill": "#00000000", "size": "@ShipBar_ToggleDetail.size",
+           "at": ["@TalkingHead_Solid_Background.w - @ShipBar_ToggleDetail.w", "@Move_ToggleShipBar_Detail_Down.y - @ShipBar_ToggleDetail.h"],
+           "children": [{"type": "image", "id": "head.toggle_arm.art", "sprite": "ShipBar_ToggleDetail"}]},
+          {"type": "button", "id": "head.toggle", "action": "ships", "sprite": "ShipBar_ToggleButton",
+           "at": ["@TalkingHead_Solid_Background.w - @ShipBar_ToggleDetail.w + @ToggleShipBar_Button_Offset_From_Detail_TopLeft.x",
+                  "@Move_ToggleShipBar_Detail_Down.y - @ShipBar_ToggleDetail.h + @ToggleShipBar_Button_Offset_From_Detail_TopLeft.y"]}
+        ]
+      },
+      {
+        "_comment": "The compass corner (bottom left): the radar face (a click opens the star map), the sweep, the radar's contacts (what it shows is shared code: panels::Contacts), the overlay and the weapon toggle on its corner. The compass is a transparent painted panel, so the clicks on its art do not reach the sea; the face's button lies under the overlay picture, which lets the pointer through, so the face lights under the mouse.",
+        "type": "panel", "id": "compass", "units": "ref", "anchor": "bottom-left", "at": [0, 0],
+        "size": "@COMPASS_OVERLAY.size", "fill": "#00000000",
+        "children": [
+          {"type": "button", "id": "compass.face", "action": "map", "sprite": "Compass_Background", "at": "@COMPASS_WINDOW_BACKGROUND"},
+          {"_comment": "PROVISIONAL: 0.1 s a frame, as the classic HUD had it (no retail source found). Game time (stops while paused; not confirmed against the original).",
+           "type": "image", "id": "compass.sweep", "sprite": "HUDRadar_Sweep_Frame{frame}", "frames": 10, "fps": 10, "at": "@RADAR_SWEEP_OFFSET_FROM_TOPLEFT"},
+          {"_comment": "PROVISIONAL: full range (153 units, panels.rs) at 0.47 of the face's width from its centre, as the classic HUD had it (source not recorded). Only frame 0 of the icons is used.",
+           "type": "radar", "id": "compass.radar", "at": "@COMPASS_WINDOW_BACKGROUND", "size": "@Compass_Background.size", "range": 0.47,
+           "icons": {"enemy": {"sprite": "HUDRADAR_ICON_ENEMYSHIP_FRAME0"}, "friend": {"sprite": "HUDRADAR_ICON_FRIENDLYSHIP_FRAME0"}}},
+          {"type": "image", "id": "compass.overlay", "sprite": "COMPASS_OVERLAY"},
+          {"_comment": "The weapon toggle's arm stands on the compass's top-left corner, its bottom Move_ToggleWeaponBar_Detail_Down px behind the compass; its button is the compass's child at the arm's place plus its offset, as the classic HUD summed them.",
+           "type": "panel", "id": "compass.toggle_arm", "fill": "#00000000", "size": "@WeaponBar_ToggleDetail.size",
+           "at": [0, "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h"],
+           "children": [{"type": "image", "id": "compass.toggle_arm.art", "sprite": "WeaponBar_ToggleDetail"}]},
+          {"type": "button", "id": "compass.toggle", "action": "toggle_weapons", "sprite": "WeaponBar_ToggleButton",
+           "at": ["@ToggleWeaponBar_Button_Offset_From_Detail_TopLeft.x",
+                  "@Move_ToggleWeaponBar_Detail_Down.y - @WeaponBar_ToggleDetail.h + @ToggleWeaponBar_Button_Offset_From_Detail_TopLeft.y"]}
+        ]
+      },
+      {
+        "_comment": "The speed dial on the compass's top-right shoulder, by the ordered engine order (frames 0..3: Stop, Slow, Full, Emergency). A click orders the nearest order (shared: panels::engine_input). PROVISIONAL (A3): its place, 76 px from the left and its top 44 px above the compass (reference video), and the click centres, the Navy art's in every set (panels::speed_order_at).",
+        "type": "panel", "id": "compass.dial", "units": "ref", "anchor": "bottom-left", "action": "engine_dial",
+        "at": [76, "@SpeedControl_CurrActive0_NextActive0.h - @COMPASS_OVERLAY.h - 44"], "size": "@SpeedControl_CurrActive0_NextActive0.size",
+        "children": [
+          {"type": "image", "id": "compass.dial.art", "sprite": "SpeedControl_CurrActive{frame}_NextActive{frame}", "frames": 4, "by": "engine.level"}
+        ]
+      },
+      {
+        "_comment": "The fleet commands window, standing on the main bar (the MainBarExtension offset's y; its x is not used) and as wide as it (@bar: the composed bar), opened by the bar's formations button: the six formation buttons butted from Offset_FormationBar_Icons, each with its active art while the fleet holds that formation, then the attack and hold-fire buttons Offset_FleetHelpBar_Icons.x further. PROVISIONAL: no retail capture of the open window; its width and the help buttons' place are inferred from the data, and its height is the left piece's (the three pieces are as high in every set).",
+        "type": "panel", "id": "commands", "units": "ref", "anchor": "bottom", "show": "commands_open", "fill": "#00000000",
+        "at": [0, "@MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft.y + @FormationBar_LeftDetail.h - @bar.h"],
+        "size": ["@bar.w", "@FormationBar_LeftDetail.h"],
+        "children": [
+          {"type": "image", "id": "commands.centre", "sprite": "FormationBar_StretchedCenter", "fit": "stretch", "at": ["@FormationBar_LeftDetail.w", 0],
+           "size": ["@bar.w - @FormationBar_LeftDetail.w - @FormationBar_RightDetail.w", "@FormationBar_StretchedCenter.h"]},
+          {"type": "image", "id": "commands.left", "sprite": "FormationBar_LeftDetail", "fit": "stretch"},
+          {"type": "image", "id": "commands.right", "sprite": "FormationBar_RightDetail", "fit": "stretch", "at": ["@bar.w - @FormationBar_RightDetail.w", 0]},
+          {"type": "button", "id": "commands.line_abreast", "action": "formation.line_abreast", "sprite": "FormationBar_Icon_LineAbreast",
+           "on_sprite": "FORMATIONBAR_ICON_LINEABREAST_ACTIVE", "active": "formation.line_abreast",
+           "at": ["@Offset_FormationBar_Icons.x", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.echelon_left", "action": "formation.echelon_left", "sprite": "FormationBar_Icon_EchelonLeft",
+           "on_sprite": "FORMATIONBAR_ICON_ECHELONLEFT_ACTIVE", "active": "formation.echelon_left",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.echelon_right", "action": "formation.echelon_right", "sprite": "FormationBar_Icon_EchelonRight",
+           "on_sprite": "FORMATIONBAR_ICON_ECHELONRIGHT_ACTIVE", "active": "formation.echelon_right",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.column", "action": "formation.column", "sprite": "FormationBar_Icon_Column",
+           "on_sprite": "FORMATIONBAR_ICON_COLUMN_ACTIVE", "active": "formation.column",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.diamond", "action": "formation.diamond", "sprite": "FormationBar_Icon_Diamond",
+           "on_sprite": "FORMATIONBAR_ICON_DIAMOND_ACTIVE", "active": "formation.diamond",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.convoy", "action": "formation.convoy", "sprite": "FormationBar_Icon_Convoy",
+           "on_sprite": "FORMATIONBAR_ICON_CONVOY_ACTIVE", "active": "formation.convoy",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w", "@Offset_FormationBar_Icons.y"]},
+          {"type": "button", "id": "commands.attack", "action": "attack", "sprite": "FORMATIONBAR_ICON_ATTACK_MY_TARGET",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w + @FormationBar_Icon_Convoy.w + @Offset_FleetHelpBar_Icons.x", "@Offset_FormationBar_Icons.y"]},
+          {"_comment": "PROVISIONAL: the art shows the order a click gives (hold fire, or resume once the fleet holds fire).",
+           "type": "button", "id": "commands.hold_fire", "action": "cease_fire", "sprite": "FORMATIONBAR_ICON_HOLD_FIRE",
+           "on_sprite": "FORMATIONBAR_ICON_NOT_HOLD_FIRE", "active": "cease_fire",
+           "at": ["@Offset_FormationBar_Icons.x + @FormationBar_Icon_LineAbreast.w + @FormationBar_Icon_EchelonLeft.w + @FormationBar_Icon_EchelonRight.w + @FormationBar_Icon_Column.w + @FormationBar_Icon_Diamond.w + @FormationBar_Icon_Convoy.w + @Offset_FleetHelpBar_Icons.x + @FORMATIONBAR_ICON_ATTACK_MY_TARGET.w", "@Offset_FormationBar_Icons.y"]}
+        ]
+      },
+      {
+        "_comment": "The main bar (bottom centre): the composed picture of the art set's parts (hud/bar/<set>.png, made at import by tools/compose_bar.py from data/hud/bar.json), the parts at their boxes on it (@bar.NAME, the same file's .json). The picture shows every part's idle art, so the buttons draw only their hover and pressed art, cut to their part's box (idle: false, crop); pause shows its paused art while the game is paused and movement its advanced art while waypoint plotting is chosen, whatever the pointer. The bar is a transparent painted panel, so clicks on it do not reach the sea. PROVISIONAL: the bar is as tall as its shortest part (which bottom rows retail shows is not measured per set).",
+        "type": "panel", "id": "bar", "units": "ref", "anchor": "bottom", "at": [0, 0], "size": "@bar.size", "fill": "#00000000",
+        "children": [
+          {"type": "image", "id": "bar.backdrop", "src": "hud/bar/{skin}.png", "size": "@bar.size"},
+          {"_comment": "PROVISIONAL: the hourglass art swap while paused; any retail restrictions while paused are not decoded.",
+           "type": "button", "id": "bar.pause", "action": "pause", "sprite": "MAINBAR_IS_NOT_PAUSED_BUTTON", "on_sprite": "MAINBAR_IS_PAUSED_BUTTON", "active": "paused",
+           "idle": false, "crop": true, "snap": "edges", "at": "@bar.MAINBAR_IS_NOT_PAUSED_BUTTON", "size": "@bar.MAINBAR_IS_NOT_PAUSED_BUTTON.size"},
+          {"type": "button", "id": "bar.commands", "action": "commands", "sprite": "MainBar_FleetFormationsButton", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_FleetFormationsButton", "size": "@bar.MainBar_FleetFormationsButton.size"},
+          {"type": "button", "id": "bar.panic", "action": "panic_fire", "sprite": "MainBar_PanicButton", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_PanicButton", "size": "@bar.MainBar_PanicButton.size"},
+          {"_comment": "The command ship's portrait and its status icon (docking, or boarding while it boards or is boarded) stand on the part, as the classic HUD put them. PROVISIONAL: the boarding icon shares the docking icon's slot and cadence (HUDRadar Ship Status Icon - Time To Next Frame 0.13 s); game time.",
+           "type": "button", "id": "bar.ship", "action": "ship", "sprite": "MainBar_ShipIcon", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_ShipIcon", "size": "@bar.MainBar_ShipIcon.size",
+           "children": [
+             {"type": "image", "id": "bar.ship.portrait", "sprite": "{ship.icon}", "at": "@MainBar_ShipIcon_Offset_From_Background_TopLeft"},
+             {"type": "image", "id": "bar.ship.docking", "sprite": "ShipStatus_Icon_Docking_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "docking",
+              "at": "@MainBar_ShipIcon_Offset_From_Background_TopLeft + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"},
+             {"type": "image", "id": "bar.ship.boarding", "sprite": "ShipStatus_Icon_Boarding_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "boarding & !docking",
+              "at": "@MainBar_ShipIcon_Offset_From_Background_TopLeft + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"}
+           ]},
+          {"_comment": "The three status gauges: each fill hangs on its trough's part box and keeps its bottom (the value of its height, in whole reference px). What they measure is shared (panels::gauge_value); PROVISIONAL: the combat gauge reads the crew's defending strength.",
+           "type": "panel", "id": "bar.hull", "snap": "edges", "at": "@bar.MAINBAR_PRIMARY_SHIP_HEALTH_BAR_BACKGROUND", "size": "@bar.MAINBAR_PRIMARY_SHIP_HEALTH_BAR_BACKGROUND.size",
+           "children": [{"type": "gauge", "id": "bar.hull.fill", "shape": "crop", "sprite": "MainBar_ShipStatus_Health", "from": "bottom", "value": "ship.hull", "at": "@MainBar_ShipStatus_Health_Offset_From_MainBar_TopLeft"}]},
+          {"type": "panel", "id": "bar.crew", "snap": "edges", "at": "@bar.MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND", "size": "@bar.MAINBAR_PRIMARY_SHIP_COMBAT_BAR_BACKGROUND.size",
+           "children": [{"type": "gauge", "id": "bar.crew.fill", "shape": "crop", "sprite": "MainBar_ShipStatus_CombatStrength", "from": "bottom", "value": "ship.crew", "at": "@MainBar_ShipStatus_Combat_Offset_From_MainBar_TopLeft"}]},
+          {"type": "panel", "id": "bar.sail", "snap": "edges", "at": "@bar.MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND", "size": "@bar.MAINBAR_PRIMARY_SHIP_SAILPOWER_BAR_BACKGROUND.size",
+           "children": [{"type": "gauge", "id": "bar.sail.fill", "shape": "crop", "sprite": "MainBar_ShipStatus_SailPower", "from": "bottom", "value": "ship.sail", "at": "@MainBar_ShipStatus_SailPower_Offset_From_MainBar_TopLeft"}]},
+          {"type": "button", "id": "bar.chat", "action": "chat", "sprite": "MainBar_ChatButton", "idle": false, "crop": true, "snap": "edges",
+           "at": "@bar.MainBar_ChatButton", "size": "@bar.MainBar_ChatButton.size"},
+          {"type": "button", "id": "bar.movement", "action": "movement", "sprite": "MainBar_BeginnerMovementTypeButton", "on_sprite": "MainBar_AdvancedMovementTypeButton", "active": "advanced_movement",
+           "idle": false, "crop": true, "snap": "edges", "at": "@bar.MainBar_BeginnerMovementTypeButton", "size": "@bar.MainBar_BeginnerMovementTypeButton.size"}
+        ]
+      },
+      {
+        "_comment": "The ship bar (right edge, opened by the head's toggle): the fleet's ships after the command ship (shared: panels::FleetHud, up to 10), two a row, a lone last one centred. The frame is its top, one stretched centre piece per row past the first and its bottom. A click on a slot selects that ship; the selected one shows the selected slot art. PROVISIONAL (from play and the art, as the classic code had it): vertically centred and never lower than SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON above the toggle's button, the slot columns spread evenly over the frame less its 8 px gold post, one row a StretchedCenter high, every icon in a Navy cutter's box. Not drawn: scroll arrows and the open/close slide.",
+        "type": "panel", "id": "ships", "units": "ref", "anchor": "right", "at": [0, 0], "show": "ships_open", "fill": "#00000000",
+        "size": ["@ShipBar_TopDetail.w", "@ShipBar_TopDetail.h + @ShipBar_BottomDetail.h + {fleet.rows} * @ShipBar_StretchedCenter.h - @ShipBar_StretchedCenter.h"],
+        "floor": "@TalkingHead_Solid_Background.h - @Move_ToggleShipBar_Detail_Down.y + @ShipBar_ToggleDetail.h - @ToggleShipBar_Button_Offset_From_Detail_TopLeft.y + @SHIPBAR_OFFSET_Y_FROM_TOGGLESHIPBAR_BUTTON.y",
+        "children": [
+          {"type": "image", "id": "ships.top", "sprite": "ShipBar_TopDetail"},
+          {"type": "repeat", "id": "ships.rows", "over": "fleet_rows", "place": "stack", "at": [0, "@ShipBar_TopDetail.h"], "grid": [0, "@ShipBar_StretchedCenter.h"],
+           "children": [
+             {"type": "image", "id": "ships.rows.centre", "sprite": "ShipBar_StretchedCenter", "show": "!item.last"},
+             {"type": "image", "id": "ships.rows.bottom", "sprite": "ShipBar_BottomDetail", "show": "item.last"}
+           ]},
+          {"type": "repeat", "id": "ships.slot", "over": "fleet", "place": "pairs", "size": "@ShipBar_SlotBackground.size",
+           "at": [0, "@SHIPBAR_SHIPICON_ORIGIN_OFFSET_FROM_SHIPBAR_TOPLEFT.y"], "grid": ["@ShipBar_TopDetail.w - 8", "@ShipBar_StretchedCenter.h"],
+           "children": [
+             {"type": "button", "id": "ships.slot.back", "action": "item", "sprite": "ShipBar_SlotBackground",
+              "on_sprite": "ShipBar_Selected_SlotBackground", "active": "item.selected"},
+             {"type": "image", "id": "ships.slot.icon", "sprite": "{item.icon}", "size": "@ShipBar_ShipIcon_Navy_Cutter.size", "at": "@Offset_ShipBar_ShipIcon"},
+             {"_comment": "The hull strip empties from the top.",
+              "type": "gauge", "id": "ships.slot.health", "shape": "crop", "sprite": "ShipBar_Health", "from": "bottom", "value": "item.health"},
+             {"_comment": "1 / 0.13 s a frame, as the classic HUD had it (panels::STATUS_FPS). PROVISIONAL: boarding shares the docking icon's slot and cadence. Game time (stops while paused; not confirmed against the original).",
+              "type": "image", "id": "ships.slot.docking", "sprite": "ShipStatus_Icon_Docking_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "item.docking",
+              "at": "@Offset_ShipBar_ShipIcon + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"},
+             {"type": "image", "id": "ships.slot.boarding", "sprite": "ShipStatus_Icon_Boarding_Frame{frame}", "frames": 6, "fps": 7.6923077, "show": "item.boarding",
+              "at": "@Offset_ShipBar_ShipIcon + @PRIMARY_SHIP_STATUS_ICON_OFFSET_FROM_PRIMARYSHIPICON_TOPLEFT"}
+           ]}
+        ]
+      },
+      {
+        "_comment": "The player list (top right of a battle with more than one player; docs/re/player-names.md): the state is alliance::Roster. The frame is its top, a stretched centre and its bottom; a row per player: the flag, the name in the player's colour (struck through once the player is out; a click on it takes the camera to the player's first ship) and the alliance icon (none on the local player's row; while alliances may change, a click on a live player's asks to change it). Univers10 is drawn in its Sans stand-in at its size (sprites::vector_slot). PROVISIONAL: the window height is +-1 px, and the strike-through colour is the footage's red.",
+        "type": "panel", "id": "players", "units": "ref", "anchor": "top-right", "at": "@PLAYER_NAMES_WINDOW_OFFSET_FROM_TOPLEFT", "show": "players", "fill": "#00000000",
+        "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w", "@PLAYER_NAMES_WINDOW_TOP_DETAIL.h + @PLAYER_NAMES_WINDOW_BOTTOM_DETAIL.h + {players.count} * @value(Player Names Window, PlayerNamesWindow: Flag Pixel Height) + {players.count} * @value(Player Names Window, PlayerNamesWindow: Pixels Between Player Flags) - @PLAYER_NAMES_WINDOW_VERTICALCOMPRESSION_OFFSET_Y.y"],
+        "children": [
+          {"type": "image", "id": "players.centre", "sprite": "PLAYER_NAMES_WINDOW_STRETCHED_CENTER", "fit": "stretch", "at": [0, "@PLAYER_NAMES_WINDOW_TOP_DETAIL.h"],
+           "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w", "{players.count} * @value(Player Names Window, PlayerNamesWindow: Flag Pixel Height) + {players.count} * @value(Player Names Window, PlayerNamesWindow: Pixels Between Player Flags) - @PLAYER_NAMES_WINDOW_VERTICALCOMPRESSION_OFFSET_Y.y"]},
+          {"type": "image", "id": "players.top", "sprite": "PLAYER_NAMES_WINDOW_TOP_DETAIL", "fit": "stretch"},
+          {"type": "image", "id": "players.bottom", "sprite": "PLAYER_NAMES_WINDOW_BOTTOM_DETAIL", "fit": "stretch", "anchor": "bottom-left"},
+          {"type": "repeat", "id": "players.row", "over": "players", "place": "stack", "max": 8, "at": [0, "@PLAYER_NAMES_WINDOW_PLAYERLISTING_OFFSET_Y_FROM_WINDOWTOPEDGE.y"],
+           "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w", "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height)"], "grid": [0, "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height) + @value(Player Names Window, PlayerNamesWindow: Pixels Between Player Flags)"],
+           "children": [
+             {"type": "image", "id": "players.row.flag", "sprite": "FrontEnd_Flag_Small_Icon_{item.flag:02}", "skin": "menu", "fit": "stretch", "at": ["@value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Window Left Edge)", 0], "size": ["@value(Player Names Window, PlayerNamesWindow: Flag Pixel Width)", "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height)"]},
+             {"type": "button", "id": "players.row.name", "action": "item", "clip": true, "at": ["@value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Window Left Edge) + @value(Player Names Window, PlayerNamesWindow: Flag Pixel Width) + @value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Player Name)", 0],
+              "size": ["@PLAYER_NAMES_WINDOW_TOP_DETAIL.w - @value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Window Left Edge) + @value(Player Names Window, PlayerNamesWindow: Flag Pixel Width) + @value(Player Names Window, PlayerNamesWindow: Pixels Between Flag And Player Name) - @value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge) - @PLAYER_ALLIANCE_STATUS_ALLIED.w", "@value(Player Names Window, PlayerNamesWindow: Flag Pixel Height)"],
+              "children": [
+                {"type": "text", "id": "players.row.name.text", "show": "item.alive", "anchor": "left", "align": "left", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 9.5, "colour": "{item.colour}"},
+                {"type": "text", "id": "players.row.name.out", "show": "!item.alive", "anchor": "left", "align": "left", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 9.5, "colour": "{item.colour}",
+                 "strike": {"colour": "#d91a1a", "width": "@value(Player Names Window, PlayerNamesWindow: Cross Out Line Height In Pixels)"}}
+              ]},
+             {"type": "image", "id": "players.row.allied", "sprite": "PLAYER_ALLIANCE_STATUS_ALLIED", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0], "show": "!item.local & !players.changeable & item.allied"},
+             {"type": "button", "id": "players.row.allied.change", "action": "alliance", "sprite": "PLAYER_ALLIANCE_STATUS_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & item.alive & item.allied"},
+             {"type": "image", "id": "players.row.allied.out", "sprite": "PLAYER_ALLIANCE_STATUS_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & !item.alive & item.allied"},
+             {"type": "image", "id": "players.row.enemy", "sprite": "PLAYER_ALLIANCE_STATUS_NOT_ALLIED", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0], "show": "!item.local & !players.changeable & !item.allied"},
+             {"type": "button", "id": "players.row.enemy.change", "action": "alliance", "sprite": "PLAYER_ALLIANCE_STATUS_NOT_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & item.alive & !item.allied"},
+             {"type": "image", "id": "players.row.enemy.out", "sprite": "PLAYER_ALLIANCE_STATUS_NOT_ALLIED_CHANGE", "anchor": "right", "at": ["-@value(Player Names Window, PlayerNamesWindow: Pixels Between Alliance Status And Window Right Edge)", 0],
+              "show": "!item.local & players.changeable & !item.alive & !item.allied"}
+           ]}
+        ]
+      }
+    ],
+    "chat": {
+      "_comment": "The Chat History panel, opened by the main bar's chat button (shared: panels::ChatLog, its wheel and scrolling). It stands where the commands window stands (the MainBarExtension offset's y above the main bar), centred: the ChatBar nine-piece frame stretched over 391x151, the lines in the Univers10 stand-in (Sans at 10 x 0.95) in each line's colour, 4 px apart, from 2 px inside the frame's left piece and 14 px from the top and bottom, and a 7x20 rounded thumb 15 px from the right edge. Not retail: the thumb's dark blue. PROVISIONAL, as the classic panel had them: the 391x151 size (measured), the list's margins, the thumb, no open or close animation.",
+      "type": "panel", "id": "chat", "units": "ref", "anchor": "bottom", "size": [391, 151],
+      "at": [0, "@MainBarExtension_TopLeft_Offset_From_MainBar_TopLeft.y + @FormationBar_LeftDetail.h - @bar.h"],
+      "children": [
+          {"type": "image", "id": "chat.top_left", "sprite": "ChatBar_TopLeft", "fit": "stretch", "at": [0, 0], "size": ["@ChatBar_TopLeft.w", "@ChatBar_TopLeft.h"]},
+          {"type": "image", "id": "chat.top_centre", "sprite": "ChatBar_TopCenter", "fit": "stretch", "at": ["@ChatBar_TopLeft.w", 0], "size": ["391 - @ChatBar_TopLeft.w - @ChatBar_BottomRight.w", "@ChatBar_TopLeft.h"]},
+          {"type": "image", "id": "chat.top_right", "sprite": "ChatBar_TopRight", "fit": "stretch", "at": ["391 - @ChatBar_BottomRight.w", 0], "size": ["@ChatBar_BottomRight.w", "@ChatBar_TopLeft.h"]},
+          {"type": "image", "id": "chat.centre_left", "sprite": "ChatBar_CenterLeft", "fit": "stretch", "at": [0, "@ChatBar_TopLeft.h"], "size": ["@ChatBar_TopLeft.w", "151 - @ChatBar_TopLeft.h - @ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.centre_centre", "sprite": "ChatBar_CenterCenter", "fit": "stretch", "at": ["@ChatBar_TopLeft.w", "@ChatBar_TopLeft.h"], "size": ["391 - @ChatBar_TopLeft.w - @ChatBar_BottomRight.w", "151 - @ChatBar_TopLeft.h - @ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.centre_right", "sprite": "ChatBar_CenterRight", "fit": "stretch", "at": ["391 - @ChatBar_BottomRight.w", "@ChatBar_TopLeft.h"], "size": ["@ChatBar_BottomRight.w", "151 - @ChatBar_TopLeft.h - @ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.bottom_left", "sprite": "ChatBar_BottomLeft", "fit": "stretch", "at": [0, "151 - @ChatBar_BottomRight.h"], "size": ["@ChatBar_TopLeft.w", "@ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.bottom_centre", "sprite": "ChatBar_BottomCenter", "fit": "stretch", "at": ["@ChatBar_TopLeft.w", "151 - @ChatBar_BottomRight.h"], "size": ["391 - @ChatBar_TopLeft.w - @ChatBar_BottomRight.w", "@ChatBar_BottomRight.h"]},
+          {"type": "image", "id": "chat.bottom_right", "sprite": "ChatBar_BottomRight", "fit": "stretch", "at": ["391 - @ChatBar_BottomRight.w", "151 - @ChatBar_BottomRight.h"], "size": ["@ChatBar_BottomRight.w", "@ChatBar_BottomRight.h"]},
+          {"_comment": "The box ends 14 px inside the panel's right edge (its edges on whole pixels): the lines stop 11 px short of it (the thumb's 7 and the 4 px gap), 24 px inside the panel, and the thumb stands 5.5 px past it, from 15 to 8 px inside the panel, as the classic list and thumb did.",
+           "type": "chat", "id": "chat.lines", "snap": "edges", "at": ["@ChatBar_TopLeft.w + 2", 14], "size": ["375 - @ChatBar_TopLeft.w", 123],
+           "font": "fonts/Sans.otf", "font_size": 9.5, "gap": 4,
+           "thumb": {"type": "panel", "id": "chat.thumb", "at": [5.5, 0], "size": [7, 20], "radius": "round", "fill": "#0d1f4d"}}
+      ]
+    },
+    "plate": {
+      "_comment": "The selected fleet ship's name plate, while a ship other than the command ship is selected (shared: panels::FleetHud). A row as wide as the window 4 px from the top, its pieces centred in it on whole pixels (a row centred by its own width can stand on a half pixel, which blurs the pieces' seams): the three ShipName_HUDComponent_Backdrop pieces of the player's faction, the centre as wide as the name and at least its own width, the name in the UniversBold14 stand-in (SansBold at 14 x 0.95) dark brown, ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft's y below the top. PROVISIONAL, as the classic plate had them: the place, the faction's pieces (the player's, not the selected ship's), the font and its colour.",
+      "type": "row", "id": "plate", "units": "ref", "at": [0, 4], "size": ["@screen.w", "@ShipName_HUDComponent_Backdrop_Center_{faction}.h"], "children": [
+        {"type": "image", "id": "plate.left", "sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}", "fit": "stretch"},
+        {"type": "column", "id": "plate.centre", "sprite": "ShipName_HUDComponent_Backdrop_Center_{faction}", "align": "start",
+         "min": "@ShipName_HUDComponent_Backdrop_Center_{faction}.size",
+         "padding": ["@ShipName_HUDComponent_Text_Offset_From_Backdrop_TopLeft.y", 0, 0, 0],
+         "children": [{"type": "text", "id": "plate.name", "text": "{selected.name}", "font": "fonts/SansBold.otf", "font_size": 13.3, "colour": "#401f08"}]},
+        {"type": "image", "id": "plate.right", "sprite": "ShipName_HUDComponent_Backdrop_Right_{faction}", "fit": "stretch"}
+      ]
+    },
+    "messages": [
+      {"_comment": "The mission rules' full-screen picture (Open HUD Texture Overlay: the end credits, the tutorial pages), hud/overlay/<name>.png at its own size in the middle of the window, under the other messages. PROVISIONAL, as the classic view had it: retail's placement is not known.",
+       "type": "image", "id": "overlay", "show": "overlay", "size": "@screen.size", "src": "hud/overlay/{overlay.name}.png", "fit": "none"},
+      {"_comment": "The mission texts (shared: rules::MissionScreen), measured from the reference video and drawn at those pixel sizes in a 720-line window, scaling with the window (stage 4 A3). PROVISIONAL, as the classic view had them: every place, size and colour here, and the Sans stand-in for the original's font. The cutscene bars first: black, 12 % of the window at the top and the bottom, under everything else.",
+       "type": "panel", "id": "mission.bar_top", "show": "mission.bars", "size": ["@screen.w", "0.12 * @screen.h"], "fill": "#000000"},
+      {"type": "panel", "id": "mission.bar_bottom", "show": "mission.bars", "anchor": "bottom-left", "size": ["@screen.w", "0.12 * @screen.h"], "fill": "#000000"},
+      {"_comment": "Not retail: OP Fade's cover, black over the whole window as dark as the fade has got; above the bars, below every text, so a fade can be spoken over.",
+       "type": "panel", "id": "mission.fade", "show": "mission.fade", "size": "@screen.size", "fill": "#000000", "opacity": "mission.fade"},
+      {"_comment": "A cutscene's line: a black strip over the top 14 % of the window, the talking-head frame with the speaker's portrait in it, and the line in the speech event's own colour (gold without one).",
+       "type": "panel", "id": "mission.banner", "show": "mission.cutscene", "size": ["@screen.w", "0.14 * @screen.h"], "fill": "#000000", "children": [
+         {"type": "image", "id": "mission.banner.frame", "show": "mission.portrait", "at": [9, 1.5], "size": [156, 156], "sprite": "TalkingHead_FloatingPortal_Open"},
+         {"type": "image", "id": "mission.banner.portrait", "show": "mission.portrait", "at": [39, 31.5], "size": [96, 96], "sprite": "{mission.portrait}"},
+         {"type": "text", "id": "mission.banner.line", "at": [180, 18], "size": ["@screen.w - 225", 0], "wrap": true, "align": "left", "text": "{mission.cutscene}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "{mission.speech_colour}"}
+       ]},
+      {"_comment": "Mission one's opening: the same strip at the top with Amelia in the frame while a line plays, and a black strip over the bottom 14 %.",
+       "type": "panel", "id": "briefing", "show": "briefing", "size": ["@screen.w", "0.14 * @screen.h"], "fill": "#000000", "children": [
+         {"type": "image", "id": "briefing.portrait", "show": "briefing.line", "at": [39, 31.5], "size": [96, 96], "sprite": "TalkingHead_Character_Amelia_Happy"},
+         {"type": "image", "id": "briefing.frame", "show": "briefing.line", "at": [9, 1.5], "size": [156, 156], "sprite": "TalkingHead_FloatingPortal_Open"},
+         {"type": "text", "id": "briefing.line", "at": [180, 18], "size": ["@screen.w - 225", 0], "wrap": true, "align": "left", "text": "{briefing.line}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "#ffa61a"}
+       ]},
+      {"type": "panel", "id": "briefing.bottom", "show": "briefing", "anchor": "bottom-left", "size": ["@screen.w", "0.14 * @screen.h"], "fill": "#000000"},
+      {"_comment": "Gameplay speech: the line over the middle 60 % of the window, its last line 9.5 % above the bottom (just over the main bar), in the speech event's colour. A skirmish map script's speech (not retail) shows here too.",
+       "type": "text", "id": "mission.speech", "show": "mission.speech", "anchor": "bottom", "at": [0, "-0.095 * @screen.h"], "size": ["0.6 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.speech}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "{mission.speech_colour}"},
+      {"_comment": "The mission's hint, light blue, 30 % down the middle 40 % of the window, while the battle HUD shows.",
+       "type": "text", "id": "mission.hint", "show": "mission.hint", "anchor": "top", "at": [0, "0.3 * @screen.h"], "size": ["0.4 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.hint}", "font": "fonts/Sans.otf", "font_size": 27, "colour": "#b3e6ff"},
+      {"_comment": "The mission's end text (the result, the tallies, the keys), white, 35 % down the middle 70 % of the window.",
+       "type": "text", "id": "mission.end", "show": "mission.end", "anchor": "top", "at": [0, "0.35 * @screen.h"], "size": ["0.7 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.end}", "font": "fonts/Sans.otf", "font_size": 51, "colour": "#ffffff"},
+      {"_comment": "Not retail, the network match's battle notice (shared: commands::net::BattleNotice, 6 s of real time): a 55 % black box near the top, the line in the UniversBold14 stand-in (SansBold at 14 x 0.95) gold, centred. PROVISIONAL, as the classic notice had them: the place (the front-end canvas's (200, 92) 400x28), the font and its colour.",
+       "type": "panel", "id": "notice", "show": "notice", "anchor": "top", "at": [0, 165.6], "size": [720, 50.4], "fill": "#0000008c", "children": [
+         {"type": "text", "id": "notice.text", "anchor": "centre", "text": "{notice.text}", "font": "fonts/SansBold.otf", "font_size": 23.94, "colour": "#ffd966"}
+       ]},
+      {"_comment": "The retail game-over line (shared: scenario::EndLine) while a decided battle winds down: white, centred across the window just below its middle, in the Immi14 stand-in (Sans). PROVISIONAL, as the classic line had them: its size (one reference-footage frame: about 17 px of 1080) and its height (the line's top at 49 % of the window).",
+       "type": "text", "id": "end", "show": "ended", "anchor": "top", "at": [0, 539.4], "text": "{end.line}", "font": "fonts/Sans.otf", "font_size": 17, "colour": "#ffffff"},
+      {"_comment": "Not retail, the cover over a loading battle (shared: loading::Loading), above every other message: black over the whole window, one word in the middle in the Immi14 stand-in (Sans) at the end line's size. PROVISIONAL: it stands in for retail's loading screen, whose layout is not known.",
+       "type": "panel", "id": "loading", "show": "loading", "size": "@screen.size", "fill": "#000000", "children": [
+         {"type": "text", "id": "loading.text", "anchor": "centre", "text": "Loading...", "font": "fonts/Sans.otf", "font_size": 17, "colour": "#ffffff"}
+       ]}
+    ],
+    "map": [
+      {"_comment": "The star map, opened and closed by the shared starmap.rs (which also says what it shows). It opens over the original's 1 s (Animation Speed MapBackdrop): the blue background, the world lines and the mission's backdrop fade in over the whole second, the alien text over its last fifth; the icons, place names and objectives show at once. PROVISIONAL, as the classic map had them: the background's blue (0, 0.1, 0.3) at 95%, the world-line corner fitted to each quarter of the window and mirrored into the other three, the playable square 0.92 of the window's height, centred.",
+       "type": "panel", "id": "map.background", "units": "ref", "size": "@screen.size", "fill": "#001a4df2", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.top_left", "units": "ref", "sprite": "MapBackdrop_TopLeftCorner", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.top_right", "units": "ref", "anchor": "top-right", "sprite": "MapBackdrop_TopLeftCorner", "flip": "x", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.bottom_left", "units": "ref", "anchor": "bottom-left", "sprite": "MapBackdrop_TopLeftCorner", "flip": "y", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"type": "image", "id": "map.lines.bottom_right", "units": "ref", "anchor": "bottom-right", "sprite": "MapBackdrop_TopLeftCorner", "flip": "xy", "size": "0.5 * @screen.size", "reveal": [0, 1]},
+      {"_comment": "The mission's backdrop over the playable square (maps/<id>/backdrop.png), fading in.",
+       "type": "chart", "id": "map.backdrop", "units": "ref", "anchor": "centre", "size": [883.2, 883.2], "reveal": [0, 1]},
+      {"_comment": "The square's objects, turned by their heading (PROVISIONAL sign), the player's ship and the objective point at 0.1 s a frame on real time (A8); the place names in gold (read off a Border Dispute screenshot) in the Univers12 stand-in (Sans at 12 x 0.95), centred under their point. An icon whose point is on the square is drawn whole, past the square's edge (clip: false).",
+       "type": "chart", "id": "map.chart", "units": "ref", "anchor": "centre", "size": [883.2, 883.2], "backdrop": false, "clip": false,
+       "icons": {
+         "player": {"sprite": "MAPBACKDROP_ICON_PRIMARYSHIP_FRAME{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true},
+         "ally": {"sprite": "MapBackdrop_Icon_AlliedShip", "turn": true},
+         "enemy": {"sprite": "MapBackdrop_Icon_EnemyShip", "turn": true},
+         "whale": {"sprite": "MapBackdrop_Icon_Whale", "turn": true},
+         "objective": {"sprite": "MapBackdrop_Icon_ObjectivePoint_Frame{frame}", "frames": 4, "fps": 10, "clock": "real", "turn": true}
+       },
+       "labels": {"font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#f2d94d"}},
+      {"_comment": "The alien text: ten strips strewn over the window, scrolling right and wrapping, fading in over the open's last fifth. PROVISIONAL, as the classic map had them: the count, and 10 to 100 a second (window px there, reference px here: the same at 960 px high).",
+       "type": "image", "id": "map.alien", "units": "ref", "sprite": "MapBackdrop_RandomText0", "scroll": {"count": 10, "speed": [10, 100]}, "reveal": [0.8, 1]},
+      {"_comment": "Not retail art (drawn boxes, as the classic map drew them): the objectives at the top left, a blue box with a gold edge, 'Objectives:' in white over the tasks in gold (Border Dispute at 1440x1080, about 160x58 px). PROVISIONAL: its place, padding, colours and edge.",
+       "type": "column", "id": "map.objectives", "units": "ref", "show": "map.has_objectives", "at": [8, 8],
+       "padding": [6, 10, 6, 10], "fill": "#1a5999", "edge": ["#d9b340", 3],
+       "children": [
+         {"type": "text", "id": "map.objectives.title", "text": "Objectives:", "align": "left", "font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#ffffff"},
+         {"type": "text", "id": "map.objectives.text", "text": "{map.objectives}", "align": "left", "font": "fonts/Sans.otf", "font_size": 11.4, "colour": "#f2d94d"}
+       ]}
+    ]
+  },
+  "world": {
+    "labels": [
+      {"_comment": "The ship-name banner: the ribbon slice strip (ShipNameBackdrop_{Left,Center,Right}_WhiteBanner) tinted with the banner colour (the rules' banner type, else the owner's map colour, else red ours, blue theirs), as wide as its caps and the name plus 8 px, at least as wide as its three pieces, its top 50 px above the point over the sails (Offset_ShipName_Background), fading over a second within 150 units of the camera. The name in the Immi14 stand-in (Sans at 14 x 0.95) x 1.05, white. PROVISIONAL (as the classic banner had them): the 1.05 font scale and the name's height on the ribbon (the classic +3 px under a 22 px strip: the name centred 5 px above the ribbon's middle here); 'Immi14' drew letters it lacks as capitals, the stand-in draws the name as given.",
+       "type": "row", "id": "label", "units": "ref", "anchor": "top", "at": [0, -50], "slice": "ribbon", "tint": "{item.colour}",
+       "min": ["@ShipNameBackdrop_Left_WhiteBanner.w + @ShipNameBackdrop_Center_WhiteBanner.w + @ShipNameBackdrop_Right_WhiteBanner.w", "@ShipNameBackdrop_Left_WhiteBanner.h"],
+       "padding": [0, "0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 0.5 * @ShipNameBackdrop_Right_WhiteBanner.w + 4", 5,
+                   "0.5 * @ShipNameBackdrop_Left_WhiteBanner.w + 0.5 * @ShipNameBackdrop_Right_WhiteBanner.w + 4"],
+       "children": [
+         {"type": "text", "id": "label.name", "text": "{item.name}", "font": "fonts/Sans.otf", "font_size": 13.965, "colour": "#ffffff"}
+       ]}
+    ],
+    "target": {
+      "_comment": "The four target chevrons: ShipTargeted_Icon_Enemy (its own picture the bottom-left one) turned a quarter each, on the diagonals round the target: each clamp(0.3 r, 16, 40) px square, its centre 0.8 max(r, 20) + 0.2 side out along both axes, r the target's radius on screen. PROVISIONAL: the source of 0.3, 0.8 and 0.2 is not confirmed.",
+      "units": "ref", "min": 0, "widgets": [],
+      "corners": {"sprite": "ShipTargeted_Icon_Enemy", "size": [0.3, 16, 40], "from": [0.8, 20, 0.2]}
+    },
+    "boarding": {
+      "_comment": "The boarding status bar over each live fight's target (hud.hdt BOARDINGSTATUS_*), shown within 250 units of the camera ('Max Boarding Info Visible World Distance') and not in a cinematic: the relative strength bar between RelativeStrengthBar_*'s corners, the player's side's share (boarding::friendly_share) filling from the left in blue and the rest red, under the gold barbell; the player's side's disc on the left, tinted blue, the other's red; the sword on the boarder's disc and the shield on the target's. PROVISIONAL (as the classic bar had them): the 250 (eyeballed against footage), the place (a 171 x 40 bar half its width left of the target's point and 1.6 times its height above it: the sprite is 172 x 41) and the two colours.",
+      "near": 250,
+      "widgets": [
+        {"type": "panel", "id": "boarding", "units": "ref", "at": [-85.5, -64], "size": "@BOARDINGSTATUS_HEALTHBAR.size", "fill": "#00000000",
+         "children": [
+           {"type": "gauge", "id": "boarding.share", "shape": "bar", "from": "left", "value": "item.share", "fill": "#408cff", "track": "#e64033",
+            "at": "@RelativeStrengthBar_TopLeft_Offset_From_BoardingHealthBar_TopLeft", "size": "@RelativeStrengthBar_BottomRight_Offset_From_BoardingHealthBar_TopLeft - @RelativeStrengthBar_TopLeft_Offset_From_BoardingHealthBar_TopLeft"},
+           {"type": "image", "id": "boarding.bar", "sprite": "BOARDINGSTATUS_HEALTHBAR"},
+           {"type": "image", "id": "boarding.ours", "sprite": "BOARDINGSTATUS_PLAYERCOLORICON", "at": "@Player_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "tint": "#408cff"},
+           {"type": "image", "id": "boarding.theirs", "sprite": "BOARDINGSTATUS_PLAYERCOLORICON", "at": "@Enemy_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "tint": "#e64033"},
+           {"type": "image", "id": "boarding.sword.ours", "sprite": "BOARDINGSTATUS_ATTACKERICON", "at": "@Player_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "item.attacking"},
+           {"type": "image", "id": "boarding.sword.theirs", "sprite": "BOARDINGSTATUS_ATTACKERICON", "at": "@Enemy_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "!item.attacking"},
+           {"type": "image", "id": "boarding.shield.ours", "sprite": "BOARDINGSTATUS_DEFENDERICON", "at": "@Player_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "!item.attacking"},
+           {"type": "image", "id": "boarding.shield.theirs", "sprite": "BOARDINGSTATUS_DEFENDERICON", "at": "@Enemy_Color_Icon_Offset_From_BoardingHealthBar_TopLeft", "show": "item.attacking"}
+         ]}
+      ]
+    }
+  },
+  "pointer": {
+    "_comment": "The context cursors: the Cursor_* sprite the shared code picks (options_menu::context_cursor), its top-left at Offset_<sprite> from the mouse (so `hot` is minus that offset), in the player's art set. The system pointer is the plain one (no `default`).",
+    "cursors": {
+      "focus": {"sprite": "Cursor_Focus_On_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Focus_On_WorldObject_Under_Cursor"},
+      "select_command": {"sprite": "Cursor_PrimaryShip_Select", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_Select"},
+      "select_other": {"sprite": "Cursor_SecondaryShip_Select", "units": "ref", "hot": "-@Offset_Cursor_SecondaryShip_Select"},
+      "dock": {"sprite": "Cursor_Dock_With_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Dock_With_WorldObject_Under_Cursor"},
+      "cant": {"sprite": "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor", "units": "ref", "hot": "-@Offset_Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"},
+      "attack": {"sprite": "Cursor_PrimaryShip_AttackShip", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_AttackShip"},
+      "attack_order": {"sprite": "Cursor_SecondaryShip_AttackShip", "units": "ref", "hot": "-@Offset_Cursor_SecondaryShip_AttackShip"},
+      "lob_grav": {"sprite": "Cursor_PrimaryShip_SetLobTarget_GravCharge", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_GravCharge"},
+      "lob_grav_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION"},
+      "lob_nova": {"sprite": "Cursor_PrimaryShip_SetLobTarget_NovaMortar", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_NovaMortar"},
+      "lob_nova_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_NovaMortar_HAS_NO_FIRING_SOLUTION"},
+      "lob_star": {"sprite": "Cursor_PrimaryShip_SetLobTarget_StarMortar", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_StarMortar"},
+      "lob_star_no": {"sprite": "Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION", "units": "ref", "hot": "-@Offset_Cursor_PrimaryShip_SetLobTarget_StarMortar_HAS_NO_FIRING_SOLUTION"}
+    },
+    "menu": {
+      "_comment": "The right-click options menu: the variant's four background corners round the menu point and the retail icons at OPTIONS_MENU_SLOT_OFFSET_<i>_OF_<n> (place: offsets; the icons and their click boxes as the classic menu had them). A slot that cannot be clicked is drawn at 35 % alpha. Which slots, their icons and what they do are the shared options_menu.rs. PROVISIONAL (from the classic code, not confirmed where these numbers come from): the corners at (-66, -68), (0, -68), (0, 0) and (-66, 0) from the point; the 35 %; the icons' hover and pressed art in the data are not drawn.",
+      "place": "offsets",
+      "backdrop": [
+        {"type": "image", "id": "menu.enemy.top_left", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.enemy.top_right", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.enemy.bottom_right", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.enemy.bottom_left", "units": "ref", "show": "menu.enemy", "sprite": "OPTIONS_MENU_ENEMY_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]},
+        {"type": "image", "id": "menu.friendly.top_left", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.friendly.top_right", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.friendly.bottom_right", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.friendly.bottom_left", "units": "ref", "show": "menu.friendly", "sprite": "OPTIONS_MENU_FRIENDLY_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]},
+        {"type": "image", "id": "menu.own.top_left", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_TOPLEFT", "at": [-66, -68]},
+        {"type": "image", "id": "menu.own.top_right", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_TOPRIGHT", "at": [0, -68]},
+        {"type": "image", "id": "menu.own.bottom_right", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMRIGHT", "at": [0, 0]},
+        {"type": "image", "id": "menu.own.bottom_left", "units": "ref", "show": "menu.own", "sprite": "OPTIONS_MENU_SELECTED_SHIP_BACKGROUND_BOTTOMLEFT", "at": [-66, 0]}
+      ],
+      "slots": [
+        {"type": "image", "id": "menu.icon", "units": "ref", "sprite": "{item.sprite}", "size": "@{item.sprite}.size",
+         "when": [{"if": "!item.enabled", "tint": "#ffffff59"}]}
+      ]
+    }
+  }
+}

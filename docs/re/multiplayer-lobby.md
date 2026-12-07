@@ -155,7 +155,7 @@ The joining machine sends its version, a count of its loaded game definitions, a
 The original's Internet mode depended on a matching server and an online friends service that no longer run, and this project
 runs no such service (#369 section 1). These parts are left out:
 - Internet mode as a whole: the matching server and its *Error Matching Server* / *No Internet Connection* checks. Internet play
-  is a virtual LAN (#369 section 8).
+  goes through our own relay instead (#833; not retail, below), or a virtual LAN (#369 section 8).
 - Friends: friend codes, the Friends and Create Friend dialogs, Edit Friends on the Player Profiles screen, Friends Only, the
   friends-first ordering, the private-game refusal.
 - The online chat and online friends lists on the game list screens.
@@ -174,14 +174,29 @@ runs no such service (#369 section 1). These parts are left out:
 | Original | Ours today (`commands/net.rs`) |
 |---|---|
 | Different Versions | protocol / build mismatch in the handshake |
-| Bad Game Data | the handshake's data/mod differences (ours compares more than a count) |
+| Bad Game Data | the handshake's simulation data differences, item by item (ours compares more than a count; mods that change only looks never count) |
 | Game Started | "the match has already started" |
 | Game Full | no free human slot |
-| Connection Lost | host unreachable; a machine leaving mid-battle |
-| Kicked | no kick yet |
+| Connection Lost | host unreachable; the host leaving mid-battle |
+| Kicked | the host's slot menu Kick (`NetPeer::kick`); the machine is refused with the kicked kind |
+
+Ours for internet play (#833 phase B, not retail; the original's Internet screens served its matching server): there is no
+LAN / Internet choice screen. With a relay set, the one game list holds the local network's games and the relay's (a **Net**
+column, Local or Internet), and a **Game code** box under the player name joins a game by its code. Create Network Game's Friends
+Only place holds a toggle of where the game is found, captioned *Players find it*: On the internet (the default with a relay), By
+game code only (private), On the local network. An internet lobby shows its game code with a **Copy** button under Launch / I'm Ready. A join that never reaches a lobby
+(an unknown game code, a host that cannot be reached) shows the Game Started dialog's frame with its first line only, *Unable To
+Join Game.*, and why: nothing was connected, so not Connection Lost. Without a relay these screens are as before. Positions are ours and PROVISIONAL.
+
+Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready player's name is drawn in gold; Waiting For Players
+shows on every machine (ours loads first and waits after, so it appears once this machine has loaded, and its bar counts the
+machines that have); the chat area shows only the lobby's notices (no chat, #750 decision 7); on a free-for-all map a machine that
+joins takes the first team no other live row is on when its Open row's team (from the map file) is another row's, as a new
+computer does, so two ready players can never be stuck on one team with nothing left to change. All PROVISIONAL.
 
 Two places where ours differs from the original:
-- A machine leaving ends our match; in the original the battle goes on with the computer captaining its fleet.
+- The host leaving ends our match (ours relays every turn through the host); in the original another machine takes over as host.
+  A joined machine leaving hands its fleet to the computer, as in the original (#750 phase 5 L).
 - Our desync check stops the match. The original's reaction to a detected desync was not followed.
 
 ## Not read / open

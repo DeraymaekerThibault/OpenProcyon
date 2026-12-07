@@ -11,7 +11,10 @@ pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 use outcome::end_line_id;
 pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
-pub use spawn::{HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, scenery_transform, spawn_scenario, spawn_ship};
+pub use spawn::{
+    HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, scenery_transform, spawn_scenario,
+    spawn_ship,
+};
 #[cfg(test)]
 use spawn::{ambient_effect, base_owner, setup_islands};
 
@@ -115,6 +118,7 @@ pub fn reset_sim(world: &mut World) {
     // counts started over only on the first battle; a mission sets no lobby roster or end rules, so a skirmish's stayed; the
     // nebula module only replaces what the next map has (meteor plans and the in-nebula set were kept).
     world.insert_resource(crate::stats::GameStats::default());
+    world.insert_resource(crate::docking::Tows::default());
     world.remove_resource::<crate::alliance::Roster>();
     world.remove_resource::<crate::victory::Victory>();
     crate::nebula::reset(world);
@@ -338,7 +342,7 @@ pub fn restart(
         return;
     }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
-    let scripted = cfg.script.as_deref() == Some("restart") && cfg.frame == 400 && loading.is_none();
+    let scripted = cfg.script == Some(crate::smoke::Script::Restart) && cfg.frame == 400 && loading.is_none();
     // N after a won mission continues the campaign.
     let next = mission.filter(|m| keys.just_pressed(KeyCode::KeyN) && m.script.ended.as_ref().is_some_and(|e| e.1)).and_then(|m| campaign::next(&m.id));
     let asked = request.as_mut().is_some_and(|r| std::mem::take(&mut r.0));
@@ -365,7 +369,17 @@ pub fn plugin(app: &mut App) {
         .init_resource::<MapLighting>()
         .add_systems(Update, apply_lighting.run_if(resource_changed::<MapLighting>))
         .add_systems(OnEnter(menu::Screen::Battle), enter_battle)
-        .add_systems(OnExit(menu::Screen::Battle), reset_fleets);
+        .add_systems(OnExit(menu::Screen::Battle), (reset_fleets, despawn_battle).chain());
+}
+
+/// Leaving the battle screen ends the battle: whatever of it is still there goes. The ways out (Quit to Menu, a network dialog's OK,
+/// F10) despawn the battle's entities during the frame, and the HUD's build systems, which run while the screen is still the battle,
+/// could spawn their roots again in that same frame; those then stayed on the menus, the message layer's "Game Lost!  Exiting..."
+/// among them (#833: seen after the first internet match).
+pub fn despawn_battle(mut commands: Commands, old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>) {
+    for e in &old {
+        commands.entity(e).try_despawn();
+    }
 }
 
 #[cfg(test)]

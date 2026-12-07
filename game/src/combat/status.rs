@@ -12,20 +12,40 @@ pub fn loss(c: &Class, h: &Health, flag: fn(&Section) -> bool) -> f32 {
     (lost as f32 / total as f32).min(0.9)
 }
 
-/// Energy nets holding a ship: (seconds left, share of speed dissipated) per net hit (docs/re/sound.md "Energy nets").
-#[derive(Component, Default)]
-pub struct Netted(pub Vec<(f32, f32)>);
-
-/// Speed factor of the active nets: they stack multiplicatively.
-pub fn net_factor(nets: &[(f32, f32)]) -> f32 {
-    nets.iter().map(|n| 1.0 - n.1).product()
+/// One energy net on a ship (docs/re/sound.md "Energy nets"): seconds left, the share of speed it dissipates, and the cloth section it
+/// lies on (the nearest to the hit, `shells::net_section`). The net lasts only while that section has hit points (#781).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Net {
+    pub left: f32,
+    pub dissipated: f32,
+    pub section: usize,
 }
 
-pub fn tick_nets(mut commands: Commands, time: Res<Time>, mut ships: Query<(Entity, &mut Netted, &mut Ship, Option<&crate::cloak::Cloak>)>) {
-    for (e, mut nets, mut ship, cloak) in &mut ships {
-        nets.0.iter_mut().for_each(|n| n.0 -= time.delta_secs());
-        nets.0.retain(|n| n.0 > 0.0);
-        ship.net = net_factor(&nets.0) * cloak.map_or(1.0, |c| c.speed_factor()); // the cloak's slowing rides on the same multiplier
+/// Energy nets holding a ship.
+#[derive(Component, Default)]
+pub struct Netted(pub Vec<Net>);
+
+/// Speed factor of the active nets: they stack multiplicatively.
+pub fn net_factor(nets: &[Net]) -> f32 {
+    nets.iter().map(|n| 1.0 - n.dissipated).product()
+}
+
+/// Steps the nets by `dt` and returns this tick's speed factor. A net ends when its time runs out, or once its sail is at 0 hit points
+/// (`sections`: the ship's section hit points), so netting a destroyed sail slows the ship for one tick at most and shooting a netted
+/// sail away frees the ship early (read from the original's code, unchecked in play). PROVISIONAL: that the destroyed-sail net still
+/// counts for the tick it is removed in (the original's order inside a tick is not read).
+pub fn step_nets(nets: &mut Vec<Net>, sections: &[f32], dt: f32) -> f32 {
+    nets.iter_mut().for_each(|n| n.left -= dt);
+    nets.retain(|n| n.left > 0.0);
+    let factor = net_factor(nets);
+    nets.retain(|n| sections.get(n.section).is_some_and(|hp| *hp > 0.0));
+    factor
+}
+
+pub fn tick_nets(mut commands: Commands, time: Res<Time>, mut ships: Query<(Entity, &mut Netted, &mut Ship, &Health, Option<&crate::cloak::Cloak>)>) {
+    for (e, mut nets, mut ship, health, cloak) in &mut ships {
+        let factor = step_nets(&mut nets.0, &health.sections, time.delta_secs());
+        ship.net = factor * cloak.map_or(1.0, |c| c.speed_factor()); // the cloak's slowing rides on the same multiplier
         if nets.0.is_empty() {
             commands.entity(e).remove::<Netted>();
         }
@@ -194,10 +214,44 @@ pub fn section_lines(c: &Class, h: &Health) -> String {
 
 #[cfg(test)]
 mod net_tests {
+    use super::{Net, net_factor, step_nets};
+
+    fn net(left: f32, section: usize) -> Net {
+        Net { left, dissipated: 0.55, section }
+    }
+
     #[test]
     fn nets_stack_multiplicatively() {
-        assert_eq!(super::net_factor(&[]), 1.0);
-        assert!((super::net_factor(&[(10.0, 0.55)]) - 0.45).abs() < 1e-6);
-        assert!((super::net_factor(&[(10.0, 0.55), (1.0, 0.55)]) - 0.2025).abs() < 1e-6);
+        assert_eq!(net_factor(&[]), 1.0);
+        assert!((net_factor(&[net(10.0, 0)]) - 0.45).abs() < 1e-6);
+        assert!((net_factor(&[net(10.0, 0), net(1.0, 0)]) - 0.2025).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_net_ends_the_tick_after_its_sail_is_destroyed() {
+        let dt = crate::TICK_SECS;
+        let mut nets = vec![net(35.0, 1), net(35.0, 2)];
+        let mut hp = vec![100.0, 50.0, 50.0];
+        assert!((step_nets(&mut nets, &hp, dt) - 0.2025).abs() < 1e-6, "both sails netted");
+        hp[1] = 0.0; // the first netted sail is shot away
+        assert!((step_nets(&mut nets, &hp, dt) - 0.2025).abs() < 1e-6, "counts for the tick it goes");
+        assert_eq!(nets, vec![Net { left: 35.0 - 2.0 * dt, ..net(0.0, 2) }]);
+        assert!((step_nets(&mut nets, &hp, dt) - 0.45).abs() < 1e-6, "only the net on the intact sail is left");
+    }
+
+    #[test]
+    fn a_net_on_a_destroyed_sail_slows_for_one_tick_at_most() {
+        let dt = crate::TICK_SECS;
+        let mut nets = vec![net(35.0, 0)];
+        assert!((step_nets(&mut nets, &[0.0], dt) - 0.45).abs() < 1e-6);
+        assert!(nets.is_empty());
+        assert_eq!(step_nets(&mut nets, &[0.0], dt), 1.0);
+    }
+
+    #[test]
+    fn a_net_still_runs_out_on_an_intact_sail() {
+        let mut nets = vec![net(0.05, 0)];
+        assert_eq!(step_nets(&mut nets, &[10.0], 0.1), 1.0);
+        assert!(nets.is_empty());
     }
 }

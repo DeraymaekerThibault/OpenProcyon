@@ -29,6 +29,10 @@ Sources: retail ship/gun data (`Is Cloakable` is true only on `Ship_Procyon_Subm
   from the start of the cloak.
 - A hidden (fully cloaked, unknown) ship is skipped by cursor picking, labels and reticles, contact lists and every computer's
   targeting. A fully cloaked ship is never picked as a gun target at all. Shells and torpedoes that reach it still hurt it.
+- The moment a ship becomes fully cloaked, every ship holding it as target drops that target, an ordered one included, whether or
+  not its team knows the ship is there; its guns lose it with it. A captain picks it again only once its team knows it. Without this
+  a computer sub that was targeted before it dived finds itself targeted at full cloak and surfaces, then dives again 5 s later: a
+  15 s loop the original does not have (#807).
 - Guns that cannot fire while cloaked are held from the first moment of cloaking until the decloak is over; torpedoes and the light
   Gattling are never held.
 - Speed and thrust fall to 40% at full cloak (`1 - 0.6 L`). Engine flames and the wake fade with the hull (`1 - L`).

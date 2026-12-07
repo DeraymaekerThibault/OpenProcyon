@@ -10,6 +10,7 @@ use std::path::Path;
 pub mod derive;
 pub mod resolved;
 use super::crew_nodes;
+use super::lamps;
 
 /// Preserve authored section/mount order: parent indices and weapon banks depend on it.
 fn ordered<'de, D, T>(deserializer: D) -> Result<Vec<(String, T)>, D::Error>
@@ -111,6 +112,9 @@ pub(super) struct ShipDoc {
     /// Not retail: crew places for deck crews, added to the model's `Crew_*` nodes (a node of the same name replaces the model's).
     #[serde(default)]
     crew_nodes: Vec<crew_nodes::CrewNodeDoc>,
+    /// Not retail: point lights on the ship (lanterns, lit windows), each optionally going out with the section it names.
+    #[serde(default)]
+    lights: Vec<lamps::LampDoc>,
     /// Not retail: where a tow line attaches, ship frame, game axes. When present it wins over the model's `TowerPoint` / `ToweePoint` nodes.
     tow: Option<TowDoc>,
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
@@ -362,6 +366,10 @@ struct SphereDoc {
     center: [f64; 3],
     /// Radius.
     radius: f64,
+    /// Retail's "Distance to Start Sphere Picking": the camera distance (from the sphere's centre) at which the ship's own sails
+    /// are solid. Default: none; the fade then uses 2.5 radii (PROVISIONAL).
+    #[serde(default)]
+    pick_distance: Option<f64>,
 }
 #[derive(Deserialize)]
 struct GeometryDoc {
@@ -373,10 +381,12 @@ pub(super) fn point(v: [f64; 3]) -> Vec3 {
     conv(v[0] as f32, v[1] as f32, v[2] as f32)
 }
 
-/// A `rot` triple of a gun (or a crew node) as the node's rotation; preserves the rolled frame of inverted mounts.
+/// A `rot` triple of a gun (or a crew node) as the node's rotation: yaw about up, then pitch about starboard, then roll about the
+/// bow, as the original builds a node's axes (docs/re/gunnery.md "Mount orientation"). An inverted mount under the hull has pitch
+/// 180 degrees: it hangs upside down and faces the other way, so a stern mount with yaw 0 faces aft (#706).
 pub(crate) fn mount_rotation(rot: [f64; 3]) -> Quat {
     let r = rot.map(|v| v as f32);
-    Quat::from_rotation_z(-r[1]) * Quat::from_rotation_y(r[0]) * Quat::from_rotation_x(r[2])
+    Quat::from_rotation_y(r[0]) * Quat::from_rotation_x(r[1]) * Quat::from_rotation_z(-r[2])
 }
 
 fn optional_point(v: Option<&Vec<f64>>) -> Vec3 {
@@ -505,6 +515,8 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         })
         .collect::<Result<Vec<_>, String>>()?;
     let crew_nodes = crew_nodes::nodes(&j.crew_nodes, &format!("{context}: crew_nodes"))?;
+    let layers: Vec<&str> = sections.iter().map(|s| s.layer.as_str()).collect();
+    let lamps = lamps::lamps(&j.lights, Some(&layers), &format!("{context}: lights"))?;
     let hull = |f: &dyn Fn(&Section) -> bool| sections.iter().filter(|s| f(s)).fold((Vec3::MAX, Vec3::MIN), |(a, b), s| (a.min(s.min), b.max(s.max)));
     let (hmn, hmx) = hull(&|s| s.vital);
     let (amn, amx) = hull(&|_| true);
@@ -582,15 +594,18 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         crew_posts: j.crew_posts.as_ref().map_or(0, |v| v.values().sum::<u64>() as u32),
         crew: CREW_POSTS.map(|k| j.crew_posts.as_ref().and_then(|v| v.get(k)).map_or(0, |n| *n as u32)),
         crew_nodes,
+        lamps,
         boarding_points: facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
         display_name: j.display_name,
         icon: j.icon,
         length: ph.max_extents.as_ref().and_then(|v| v.get(1)).zip(ph.min_extents.as_ref().and_then(|v| v.get(1))).map_or((amx - amn).z, |(a, b)| (a - b) as f32),
+        bow: -bounds[0].z, // game +y is Bevy -z
         collision_bounds: bounds,
         mass_centre: optional_point(ph.center_of_mass.as_ref()),
         lifeboats: j.lifeboats as u32,
         is_lifeboat: j.is_lifeboat,
-        sphere: j.sphere.map_or((centre, radius), |s| (point(s.center), s.radius as f32)),
+        sphere: j.sphere.as_ref().map_or((centre, radius), |s| (point(s.center), s.radius as f32)),
+        pick_distance: j.sphere.as_ref().and_then(|s| s.pick_distance).map_or(0.0, |d| d as f32),
         // PROVISIONAL hull-end fallbacks for custom models without authored tow/homing nodes (`special_points`).
         tow_points: [parts.special.tow[0].0, parts.special.tow[1].0],
         homing_point: parts.special.homing.0,
@@ -636,6 +651,24 @@ mod tests {
         serde_json::json!({"Hull":{"aabb":[[-1,-2,-3],[1,2,3]],"tris":[1,2,3,4,5,6,7,8,9]}})
     }
     #[test]
+    fn a_mount_pitched_half_a_turn_faces_the_other_way_upside_down() {
+        use std::f64::consts::PI;
+        let fwd = |rot| mount_rotation(rot) * Vec3::NEG_Z;
+        let up = |rot| mount_rotation(rot) * Vec3::Y;
+        // The original's forward (-cos p sin y, cos p cos y, sin p), game axes x starboard, y forward, z up.
+        for (yaw, pitch) in [(0.3f32, 0.0f32), (0.3, 0.4), (-1.2, -0.7), (2.0, std::f32::consts::PI)] {
+            let (cp, sp, cy, sy) = (bevy::math::ops::cos(pitch), bevy::math::ops::sin(pitch), bevy::math::ops::cos(yaw), bevy::math::ops::sin(yaw));
+            let game = conv(-cp * sy, cp * cy, sp);
+            assert!(fwd([yaw as f64, pitch as f64, 0.25]).distance(game) < 1e-5, "yaw {yaw} pitch {pitch}");
+        }
+        // A stern mount (yaw 0, pitch 180) faces aft and hangs upside down; a bow mount (yaw 180, pitch 180) faces forward.
+        assert!(fwd([0.0, -PI, 0.0]).distance(Vec3::Z) < 1e-5 && up([0.0, -PI, 0.0]).distance(Vec3::NEG_Y) < 1e-5);
+        assert!(fwd([-PI, -PI, 0.0]).distance(Vec3::NEG_Z) < 1e-5 && up([-PI, -PI, 0.0]).distance(Vec3::NEG_Y) < 1e-5);
+        // A roll alone keeps the facing.
+        assert!(fwd([0.0, 0.0, PI]).distance(Vec3::NEG_Z) < 1e-5);
+    }
+
+    #[test]
     fn ordered_maps_keep_first_position_and_last_value_like_json_values() {
         #[derive(Deserialize)]
         struct Labels(#[serde(deserialize_with = "ordered")] Vec<(String, u32)>);
@@ -652,9 +685,19 @@ mod tests {
         assert_eq!(c.mass_centre, Vec3::X, "partial optional physics vectors retain zero-fill");
         assert_eq!((c.ring, c.sight, c.lifeboats, c.is_lifeboat), (0.65, 400.0, 0, false));
         assert_eq!(c.sphere, (c.centre, c.radius));
+        assert_eq!(c.pick_distance, 0.0, "no picking distance: the sail fade falls back to the radius");
         assert_eq!(c.collision_bounds, [c.sections[0].min, c.sections[0].max]);
         assert_eq!(c.engine_snd, [None, None, None]);
         assert!(c.sections[0].destruct.is_none() && !c.sections[0].mission && c.sections[0].debris.is_none());
+    }
+    #[test]
+    fn the_spheres_picking_distance_reaches_the_class_and_is_optional() {
+        let mut doc = ship();
+        doc["sphere"] = serde_json::json!({"center": [0, 0, 1], "radius": 12.0, "pick_distance": 95.0});
+        let c = Fixture::new(doc.clone(), geometry()).load().unwrap();
+        assert_eq!((c.sphere.1, c.pick_distance), (12.0, 95.0));
+        doc["sphere"] = serde_json::json!({"center": [0, 0, 1], "radius": 12.0, "pick_distance": null});
+        assert_eq!(Fixture::new(doc, geometry()).load().unwrap().pick_distance, 0.0);
     }
     #[test]
     fn invalid_ship_reports_file_section_and_field_or_location() {

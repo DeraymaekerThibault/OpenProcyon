@@ -141,7 +141,7 @@ fn part(v: &Value, d: Part) -> Option<Part> {
 /// The parts a rule throws, by kind.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Rule {
-    pub matching: String,
+    pub matching: super::kit::Names,
     pub parts: Vec<(Kind, Part)>,
     flame: Option<FlameSource>,
     /// A material match takes over debris, but leaves the weapon's flash and other parts alone.
@@ -226,8 +226,9 @@ pub fn parse(v: &Value) -> Option<Bursts> {
             .into_iter()
             .flatten()
             .filter_map(|r| {
-                Some(Rule {
-                    matching: r["match"].as_str()?.to_lowercase(),
+                let matching = super::kit::Names::parse(&r["match"]);
+                (!matching.is_empty()).then(|| Rule {
+                    matching,
                     parts: KINDS.iter().filter_map(|&(key, kind)| Some((kind, part(&r[key], defaults(kind))?))).collect(),
                     flame: FlameSource::parse(&r["flame"]),
                     surface_debris: r["surface_debris"].as_bool().unwrap_or(false),
@@ -260,8 +261,7 @@ impl Bursts {
     }
 
     pub fn rule(&self, effect: &str) -> Option<usize> {
-        let n = effect.to_lowercase();
-        self.rules.iter().position(|r| n.contains(r.matching.as_str()))
+        super::kit::first(&self.rules, effect, |r| &r.matching)
     }
 }
 
@@ -407,7 +407,7 @@ struct Emitter {
 
 /// Retail effects starting now throw their rule's parts: along the message's `forward` (a muzzle flash blows along its shot, an
 /// impact about the surface it struck).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn start(
     mut commands: Commands,
     time: Res<Time>,
@@ -455,7 +455,11 @@ fn start(
     }
 }
 
-/// Effects with `every` keep throwing while they emit.
+/// A weak emitter (a funnel at a crawl, a dying fire) throws at least this often relative to full rate. Engine choice, PROVISIONAL.
+const EVERY_SLOWEST: f32 = 0.2;
+
+/// Effects with `every` keep throwing while they emit, more sparsely as their emission rate drops (an exhaust's follows the
+/// ship's speed, a fire's its strength), as the retail particles thin.
 fn emitters(time: Res<Time>, look: Res<Look>, mut parts: ResMut<Particles>, mut fx: Query<(&mut Emitter, &Fx, &GlobalTransform), Without<crate::environment::Unseen>>) {
     let Some(b) = &look.bursts else { return };
     let now = time.elapsed_secs();
@@ -464,11 +468,12 @@ fn emitters(time: Res<Time>, look: Res<Look>, mut parts: ResMut<Particles>, mut 
             continue;
         }
         let rule = &b.rules[em.rule];
-        em.next = now + rule.every;
+        let strength = FlameSource::strength(f);
+        em.next = now + rule.every / strength.max(EVERY_SLOWEST);
         if !f.emitting {
             continue;
         }
-        throw_parts(&mut parts, rule, gt.translation(), Vec3::Y, now, FlameSource::strength(f).sqrt(), None);
+        throw_parts(&mut parts, rule, gt.translation(), Vec3::Y, now, strength.sqrt(), None);
     }
 }
 
@@ -517,7 +522,7 @@ impl Default for Batches {
 
 /// One quad: `centre` with half extents `a` and `b`. Vertex contract: uv.x = kind * 4 + u (0..1 across the quad),
 /// uv.y = seed * 2 + v (seed 0..63, v 0..1), colour rgb the particle's, a its age as a share of its life.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one quad's vertices: corners, normal, colour, age and seed, all per call")]
 fn quad(batch: &mut QuadBatch, kind: Kind, centre: Vec3, a: Vec3, b: Vec3, normal: Vec3, color: Vec3, age: f32, seed: u32) {
     let (u, v) = (kind as u32 as f32 * 4.0, seed as f32 * 2.0);
     batch.quad(centre, a, b, normal, Rect::new(u, v, u + 1.0, v + 1.0), color.extend(age).to_array());
@@ -574,7 +579,11 @@ fn flame_quad(b: &mut QuadBatch, f: &FlameSource, strength: f32, at: Vec3, cam: 
     quad(b, Kind::Flame, at + h + back * FLAME_DEPTH_BIAS, a, h, back, Vec3::splat(f.brightness), 0.0, seed);
 }
 
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "a Bevy system: one parameter per query or resource it uses; Bevy query filters spelled out where they are used"
+)]
 fn draw(
     mut commands: Commands,
     time: Res<Time>,

@@ -23,6 +23,7 @@ jobs:
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
       python: ${{ steps.diff.outputs.python }}
+      relay: ${{ steps.diff.outputs.relay }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,6 +38,8 @@ jobs:
           printf '%s\n' "$files"
           # Rust: the game, the data it ships or the example mods it tests, and the workflow itself.
           if printf '%s\n' "$files" | grep -q -E '^(game/|content/|mods/|tools/check\.sh$|\.github/|docs/rule-types\.md$|docs/modding\.md$|docs/examples/)'; then echo rust=true; else echo rust=false; fi >> "$GITHUB_OUTPUT"
+          # The relay server (relay/, its own crate), and what runs its checks.
+          if printf '%s\n' "$files" | grep -q -E '^(relay/|tools/check\.sh$|\.github/)'; then echo relay=true; else echo relay=false; fi >> "$GITHUB_OUTPUT"
           # Python: tools, tests, and everything the tests read.
           if printf '%s\n' "$files" | grep -q -E '\.py$|^(tests/|tools/|content/|mods/|requirements|ruff\.toml|\.github/)'; then echo python=true; else echo python=false; fi >> "$GITHUB_OUTPUT"
 
@@ -75,6 +78,24 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
       - run: python -m unittest discover -s tests
+
+  # The relay server alone (relay/README.md): std only, no system packages, no cache; about a minute. On Windows its checks run
+  # inside tools/check.sh with the game's whenever the game changes.
+  relay:
+    needs: [changes, lint]
+    if: needs.changes.outputs.relay == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (the minimum supported, from rust-version)
+        run: |
+          v=$(sed -n 's/^rust-version *= *"\([^"]*\)".*/\1/p' relay/Cargo.toml)
+          rustup toolchain install "$v" --profile minimal --component rustfmt --component clippy
+          rustup default "$v"
+      - run: cargo fmt --manifest-path relay/Cargo.toml --check
+      - run: cargo clippy --manifest-path relay/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --manifest-path relay/Cargo.toml
 
   rust-linux:
     needs: [changes, lint]

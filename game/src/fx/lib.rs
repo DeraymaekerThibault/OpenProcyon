@@ -46,6 +46,31 @@ impl Curve {
         }
         t
     }
+    /// When a looped curve reaches its last key: its loops played out, then the tail after the loop (`last_t` without a loop).
+    pub(super) fn end_t(&self) -> f32 {
+        match self.1 {
+            Some((start, end, count)) => self.last_t() + (count as f32 - 1.0) * (end - start),
+            None => self.last_t(),
+        }
+    }
+    /// The area under the curve from 0 to `t` (value x seconds), linear between keys and held outside them; loops are not followed.
+    /// A rotation rate in degrees per second gives the angle turned.
+    pub(super) fn integral(&self, t: f32) -> f32 {
+        let k = &self.0;
+        let Some(&(t0, v0)) = k.first() else { return 0.0 };
+        let mut area = t.min(t0).max(0.0) * v0;
+        for w in k.windows(2) {
+            let (a, b) = (w[0].0.max(0.0), w[1].0.min(t));
+            if b <= a {
+                continue;
+            }
+            let slope = (w[1].1 - w[0].1) / (w[1].0 - w[0].0).max(1e-6);
+            let (va, vb) = (w[0].1 + slope * (a - w[0].0), w[0].1 + slope * (b - w[0].0));
+            area += (va + vb) * 0.5 * (b - a);
+        }
+        let last = k[k.len() - 1];
+        area + (t - last.0.max(0.0)).max(0.0) * last.1
+    }
     /// Linear between keys, with authored interval repeats; held outside the keys, `def` when empty.
     pub(super) fn at(&self, t: f32, def: f32) -> f32 {
         let t = self.looped(t);
@@ -141,6 +166,12 @@ pub(super) struct Prim {
     pub(super) low_rate: f32,       // LowDetailParticleRateMultiply
     pub(super) src: Option<usize>,  // spawn at the positions of this primitive's particles (invisible "source" emitters)
     pub(super) mesh_vertices: bool, // effect variable ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES: add a random vertex of the owner's mesh to each spawn
+    /// Rotate2DChunk: the quad turns in its own plane at this many degrees per second of the particle's age (PROVISIONAL: read as a
+    /// rate, from the curves' shapes; docs/re/effects.md "Particle spin"). Empty: no turn.
+    pub(super) spin: Curve,
+    /// RenderToPrevParticleChunk PointToPrev: each particle is drawn as a band from the particle spawned before it to itself (the
+    /// energy net's strands); the first draws nothing. PROVISIONAL, docs/re/effects.md "Strands to the previous particle".
+    pub(super) to_prev: bool,
 }
 pub(super) struct Effect {
     pub(super) prims: Vec<Prim>,
@@ -159,10 +190,22 @@ impl FxLib {
         self.effects.iter().map(|(n, &i)| (n.as_str(), i))
     }
 
+    /// The file name of a particle texture (`ParticleGroup::texture`), as the effect names it (`ThickSmoke.tga`).
+    pub fn texture_name(&self, texture: usize) -> Option<&str> {
+        self.tex_names.get(texture).map(String::as_str)
+    }
+
     /// A library of empty effects with these names (index = position), for tests that need effect names but no game data.
     #[cfg(test)]
     pub fn with_names(names: &[&str]) -> Self {
         Self { effects: names.iter().enumerate().map(|(i, n)| (n.to_string(), i)).collect(), list: names.iter().map(|_| Effect { prims: vec![] }).collect(), tex_names: vec![] }
+    }
+
+    /// `with_names` with these particle textures (index = position), for tests of what is drawn with which texture.
+    #[cfg(test)]
+    pub fn with_textures(mut self, textures: &[&str]) -> Self {
+        self.tex_names = textures.iter().map(|t| t.to_string()).collect();
+        self
     }
 }
 
@@ -240,7 +283,13 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
         )
     });
     let rate = Curve::from(p.get("ParticleRateInterpolator"));
-    let fl = [rgb[0].last_t(), rgb[1].last_t(), rgb[2].last_t(), alpha.last_t(), size.last_t()].into_iter().fold(0.0, f32::max);
+    let mut fl = [rgb[0].last_t(), rgb[1].last_t(), rgb[2].last_t(), alpha.last_t(), size.last_t()].into_iter().fold(0.0, f32::max);
+    // A particle whose looped fade or size plays out within the primitive's duration lives until it has (EnergyNetOnSail: 40 one-second
+    // pulses in a 42 s primitive). PROVISIONAL; loops far longer than the duration (lighthouse, buoy, nebula) keep the rule above.
+    let looped = [&rgb[0], &rgb[1], &rgb[2], &alpha, &size].iter().map(|c| c.end_t()).fold(0.0, f32::max);
+    if looped > fl && looped <= num("Duration") {
+        fl = looped;
+    }
     // PROVISIONAL: native no-expiration lifetime is unresolved.
     // shortcut: bound continuous, non-fading particles by authored duration; replace after recovering native expiry.
     // A start-only looping glow is a fixed pool, not a new emission every animation cycle.
@@ -319,6 +368,8 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
         low_rate: p["LowDetailParticleRateMultiply"].as_f64().unwrap_or(1.0) as f32,
         src,
         mesh_vertices: p["CHUNKDATA_CONST_ACCEPTS_EFFECT_VARIABLES_STRING_VECTOR - Element"].as_str() == Some("ASSIGN_RANDOM_POSITIONS_FROM_MESH_VERTEXES"),
+        spin: Curve::from(get(cp, &["Rotate2DChunk", "RotationInterpolatorChunk"])),
+        to_prev: get(cp, &["RenderToPrevParticleChunk", "PointToPrev"]).and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -477,6 +528,43 @@ mod tests {
         assert_eq!(c.at(7.5, 0.0), 40.0);
         let invalid = Curve::from(Some(&serde_json::json!({"curve": [[0, 1]], "loop": {"StartLoopingT": 1, "EndLoopingT": 1, "NumberLoops": 2}})));
         assert!(invalid.1.is_none());
+    }
+
+    #[test]
+    fn a_spin_rate_curve_integrates_to_the_angle_turned() {
+        // Arcturian fire's shape: 600 deg/s easing to 0 over 0.3 s turns 90 degrees, then stops.
+        let c = Curve::from(Some(&serde_json::json!({"curve": [[0.0, 600.0], [0.3, 0.0]]})));
+        assert!((c.integral(0.15) - 67.5).abs() < 1e-3);
+        assert!((c.integral(0.3) - 90.0).abs() < 1e-3);
+        assert!((c.integral(2.0) - 90.0).abs() < 1e-3);
+        // One key: a constant rate (the energy net's 200 deg/s).
+        let one = Curve::from(Some(&serde_json::json!({"curve": [[0.0, 200.0]]})));
+        assert!((one.integral(1.5) - 300.0).abs() < 1e-3);
+        assert_eq!(Curve::from(None).integral(3.0), 0.0);
+    }
+
+    #[test]
+    fn spin_and_strands_are_read_and_a_short_looped_fade_sets_the_life() {
+        let p = serde_json::json!({
+            "Duration": 42.0,
+            "ParticleRateInterpolator": {"curve": [[0.0, 100.0], [0.1, 0.0]]},
+            "CommonPropertiesChunk": {
+                "RenderToPrevParticleChunk": {"PointToPrev": true},
+                "SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 0.1], [1.0, 0.1], [1.5, 0.0]],
+                    "loop": {"StartLoopingT": 0.0, "EndLoopingT": 1.0, "NumberLoops": 40}}}
+            },
+            "SpawnedEachTimePropertiesChunk": {"Rotate2DChunk": {"RotationInterpolatorChunk": {"curve": [[0.0, -150.0]]}}}
+        });
+        let prim = parse_prim(&p, &mut vec![]);
+        assert!(prim.to_prev);
+        assert_eq!(prim.spin.at(0.0, 0.0), -150.0);
+        // 39 more one-second loops after the first, then the half-second tail: 40.5 s, inside the 42 s primitive.
+        assert!((prim.fallback_life - 40.5).abs() < 1e-4, "{}", prim.fallback_life);
+        // The same loop repeated far past the duration keeps the unlooped length.
+        let mut endless = p.clone();
+        endless["CommonPropertiesChunk"]["SizeChunk"]["SizeInterpolatorChunk"]["loop"]["NumberLoops"] = serde_json::json!(999999);
+        assert!((parse_prim(&endless, &mut vec![]).fallback_life - 1.5).abs() < 1e-4);
+        assert!(!parse_prim(&serde_json::json!({}), &mut vec![]).to_prev);
     }
 
     #[test]

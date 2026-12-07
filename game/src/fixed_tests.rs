@@ -138,16 +138,19 @@ pub(crate) fn synthetic_class() -> data::Class {
         display_name: None,
         icon: None,
         length: 2.0,
+        bow: 1.0,
         collision_bounds: [Vec3::splat(-1.0), Vec3::splat(1.0)],
         mass_centre: Vec3::ZERO,
         lifeboats: 0,
         is_lifeboat: false,
         sphere: (Vec3::ZERO, 1.0),
+        pick_distance: 0.0,
         tow_points: [Vec3::ZERO; 2],
         homing_point: Vec3::ZERO,
         crew: [0; 8],
         boarding_points: vec![],
         crew_nodes: vec![],
+        lamps: vec![],
     }
 }
 

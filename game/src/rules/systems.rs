@@ -22,9 +22,9 @@ use apply::each_ship;
 pub use dev_console::enabled as console_enabled;
 pub use mission_ai::leash;
 use mission_ai::{follow_path, leash_player, mission_ai, path_points};
-pub use presentation::Ui;
 pub(super) use presentation::{EventFx, event_effect};
-use presentation::{music, nis_camera, presentation, ui};
+pub use presentation::{MissionScreen, screen};
+use presentation::{music, nis_camera, presentation};
 pub use report::{path_arg as report_path_arg, set_path as set_report_path, write as write_report, write_world as write_report_world};
 
 use crate::campaign::{Mission, MissionBase, MissionShip};
@@ -55,6 +55,8 @@ struct Extra<'w, 's> {
     cheats: Option<Res<'w, console::Cheats>>,
     /// The battle's alliance table, lent to the script while it runs.
     alliances: Option<ResMut<'w, crate::alliance::Alliances>>,
+    /// The battle's tow links, lent to the script while it runs.
+    tows: Option<ResMut<'w, crate::docking::Tows>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -109,11 +111,13 @@ pub fn plugin(app: &mut App) {
                 crate::smoke::autopilot::drive.after(update).in_set(crate::FrameRules).run_if(crate::menu::overlay_closed),
                 crate::smoke::screenshot_hooks,
                 presentation.after(nis_camera),
-                (ui, music, nis_camera.after(crate::camera)),
+                (music, nis_camera.after(crate::camera)),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<Mission>),
         )
+        .init_resource::<MissionScreen>()
+        .add_systems(Update, screen.after(crate::briefing::update).before(crate::panels::HudSet).run_if(in_state(Screen::Battle)))
         .add_plugins(rules_on);
 }
 
@@ -240,14 +244,17 @@ fn update(
         }
         crate::smoke::dock(&cfg, m, &mut extra.dock_smoke_skipped, &mut ships);
     }
-    let (script, paths, data) = match (mission.as_deref_mut(), skirmish.as_deref_mut()) {
-        (Some(Mission { script, data, .. }), _) => (script, &data["paths"], Some(&*data)),
-        (None, Some(skirmish::SkirmishScript { script, paths, .. })) => (script, &*paths, None),
+    let (script, paths, environment, volumes) = match (mission.as_deref_mut(), skirmish.as_deref_mut()) {
+        (Some(Mission { script, data, .. }), _) => (script, &data["paths"], &data["environment"], &data["volumes"]),
+        (None, Some(skirmish::SkirmishScript { script, paths, environment, volumes, .. })) => (script, &*paths, &*environment, &*volumes),
         _ => return,
     };
     // The script holds the battle's alliance table while it runs: its captures, 'Set alliance' and effects read the same table.
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
     let world = build_world(script, WorldKind::Battle { campaign }, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
@@ -282,10 +289,8 @@ fn update(
             commands.entity(e).despawn();
         }
     }
-    // A mission's storms move its nebulae (PROVISIONAL: a skirmish script keeps the nebula polygons it loaded).
-    if let Some(data) = data {
-        script.nebulae = crate::nebula::polygons(data, &extra.storm_shift);
-    }
+    // The battle's storms move its nebulae, a mission's or a skirmish map's alike.
+    script.nebulae = crate::nebula::polygons(environment, volumes, &extra.storm_shift);
     script.in_nebula = extra.in_nebula.as_ref().map(|n| n.0.clone()).unwrap_or_default();
     let (fxs, voice) = script.step(&world, dt, opening);
     if let Some(file) = voice {
@@ -295,6 +300,9 @@ fn update(
     apply::apply(fxs, &mut env, &mut commands, &mut ships, &mut animals);
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
+    }
+    if let Some(t) = extra.tows.as_deref_mut() {
+        script.lend_tows(t);
     }
     if let Some(mission) = mission.as_deref_mut() {
         if let Some(values) = mission.script.campaign_commit()
@@ -308,7 +316,7 @@ fn update(
         if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
             let wants = mission.script.task_active("Dock With Tender");
             let near = extra.sensors.in_sight(p.e, t.e, Some(mission)) && !mission.script.docked.contains(&(p.e, t.e));
-            if near && wants && matches!(cfg.script.as_deref(), Some("mission" | "dock")) {
+            if near && wants && matches!(cfg.script, Some(crate::smoke::Script::Mission | crate::smoke::Script::Dock)) {
                 extra.fx.dock.write(DockMsg::Dock { docker: p.e, dockee: t.e });
             }
         }

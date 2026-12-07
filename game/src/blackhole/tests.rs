@@ -4,11 +4,16 @@ use bevy::math::ops;
 fn small() -> Pull {
     Pull::for_terrain("Terrain_BlackHole_Small").unwrap()
 }
-// Hull length (collision box) and Mass of the measured classes, and the hull rate MaxThrust / (MaxSpeed x Mass) of the Cutter.
-const CUTTER: (f32, f32) = (13.5, 4000.0);
-const FRIGATE: (f32, f32) = (18.0, 20000.0);
-const MAN_O_WAR: (f32, f32) = (31.0, 40000.0);
+// Bow (collision box MaxExtents.y) and Mass of the measured classes, and the hull rate MaxThrust / (MaxSpeed x Mass) of the Cutter.
+const CUTTER: (f32, f32) = (6.5, 4000.0);
+const FRIGATE: (f32, f32) = (8.5, 20000.0);
+const MAN_O_WAR: (f32, f32) = (14.0, 40000.0);
 const CUTTER_RATE: f32 = 1.862;
+// The light `_Feather` hulls rescued from holes: mission 4's RLS St. Christopher (Tender, Medium hole) and mission 11's SS
+// Harvester (Galleon, Small hole). Masses and the tender's bow from their ship data (#643). The galleon's bow is a stand-in: any
+// bow over 3.2 units puts a Mass 2000 hull at the cap, and the asset test checks the real one.
+const TENDER_FEATHER: (f32, f32) = (11.0, 4000.0);
+const GALLEON_FEATHER: (f32, f32) = (8.0, 2000.0);
 
 /// Runs a ship standing still at `distance` from a Small hole for `secs`: (inward distance covered, whether it broke free).
 fn rest(hull: (f32, f32), distance: f32, secs: f32) -> (f32, Caught) {
@@ -28,10 +33,10 @@ fn pull_law_matches_the_retail_small_hole() {
     let pull = small();
     assert_eq!(pull, Pull { magnitude: 9000.0, radius: 145.0 });
     assert_eq!(Pull::for_terrain("Terrain_Island"), None);
-    // measured full-depth pull per class: Cutter 4.50, Frigate 1.21-1.26, Man-O-War 0.99-1.04
-    for (hull, measured) in [(CUTTER, 4.50), (FRIGATE, 1.235), (MAN_O_WAR, 1.015)] {
+    // measured full-depth pull per class: Cutter 4.50, Frigate 1.21-1.26, Man-O-War 0.99-1.04 (the formula, no fitted number)
+    for (hull, lo, hi) in [(CUTTER, 4.50, 4.50), (FRIGATE, 1.21, 1.26), (MAN_O_WAR, 0.99, 1.04)] {
         let a = pull.strength(hull.0, hull.1);
-        assert!((a / measured - 1.0).abs() < 0.05, "{hull:?}: {a} vs {measured}");
+        assert!((lo - 0.01..=hi + 0.01).contains(&a), "{hull:?}: {a} vs {lo}-{hi}");
     }
     // nothing outside the radius (retail: Man-O-War at 200-203 for 6 min, Cutter at 372) nor inside the core (36.5 measured)
     assert_eq!(pull.accel(200.0, MAN_O_WAR.0, MAN_O_WAR.1), 0.0);
@@ -45,6 +50,55 @@ fn pull_law_matches_the_retail_small_hole() {
     // Magnitude scales the pull (PROVISIONAL)
     let big = Pull::for_terrain("Terrain_BlackHole_Big").unwrap();
     assert!((big.strength(CUTTER.0, CUTTER.1) / full - 25.0 / 9.0).abs() < 1e-4);
+}
+
+#[test]
+fn no_hull_is_pulled_harder_than_the_cap() {
+    // the cap 0.0005 x Magnitude: 4.5, 7.5 and 12.5 units/s² on the three holes, whatever the hull's mass
+    for (kind, cap) in [("Small", 4.5), ("Med", 7.5), ("Big", 12.5)] {
+        let pull = Pull::for_terrain(&format!("Terrain_BlackHole_{kind}")).unwrap();
+        for hull in [CUTTER, TENDER_FEATHER, GALLEON_FEATHER, (6.5, 1.0)] {
+            assert!((pull.strength(hull.0, hull.1) - cap).abs() < 1e-4, "{kind} {hull:?}");
+        }
+        assert!(pull.strength(MAN_O_WAR.0, MAN_O_WAR.1) < cap);
+    }
+    // a gravity charge's well goes through the same factor
+    assert_eq!(hull_factor(GALLEON_FEATHER.0, GALLEON_FEATHER.1), MAX_HULL_FACTOR);
+    assert!((hull_factor(FRIGATE.0, FRIGATE.1) - HULL_GAIN * 8.5 / 20000.0).abs() < 1e-9);
+}
+
+#[test]
+fn mission_11_harvester_creeps_instead_of_launching() {
+    // pinned 11.6 units inside a Small hole's rim, one tick of its pull stays under the 0.1 snap (a retail save: no stored pull speed)
+    let pull = small();
+    let a = pull.accel(145.0 - 11.6, GALLEON_FEATHER.0, GALLEON_FEATHER.1);
+    assert!((a - 1.44).abs() < 0.01 && a < BREAK_FREE, "{a}");
+}
+
+#[test]
+fn mission_4_tender_creeps_for_minutes_before_it_breaks_free() {
+    // #643: released 8.9 units inside the Medium hole's rim, the St. Christopher creeps about 0.034 units/s, reaches the break-free
+    // pull near 26 units deep and only then falls; the original gives the player close to five minutes (ours gave ~80 s).
+    let pull = Pull::for_terrain("Terrain_BlackHole_Med").unwrap();
+    let rate = 1000.0 / (4.72 * TENDER_FEATHER.1); // MaxThrust / (MaxSpeed x Mass)
+    let mut c = Caught::default();
+    let mut pos = Vec3::new(pull.radius - 8.9, 0.0, 0.0);
+    let mut first = None;
+    let mut ticks = 0;
+    while !c.free && ticks < 600 * 30 {
+        let d = pos.length();
+        let a = pull_dir(Vec3::ZERO, pos) * pull.accel(d, TENDER_FEATHER.0, TENDER_FEATHER.1);
+        let step = c.step(a, d <= pull.core(), rate, TICK).0;
+        first.get_or_insert(step.length() / TICK);
+        pos += step;
+        ticks += 1;
+    }
+    let creep = first.unwrap();
+    assert!((creep - 0.034).abs() < 0.003, "first creep {creep} units/s");
+    let secs = ticks as f32 * TICK;
+    let depth = pull.radius - pos.length();
+    assert!(c.free && (250.0..320.0).contains(&secs), "broke free after {secs} s");
+    assert!((depth - 26.0).abs() < 1.5, "broke free {depth} units deep");
 }
 
 #[test]
@@ -134,13 +188,17 @@ fn class_data_gives_the_measured_pulls() {
     let lib = crate::testutil::lib();
     for (class, measured) in [("Ship_Navy_Cutter", 4.50), ("Ship_Navy_Frigate", 1.235), ("Ship_Navy_ManOWar", 1.015)] {
         let c = &lib.classes[lib.index(class)];
-        let a = small().strength(c.length, c.phys.mass);
-        assert!((a / measured - 1.0).abs() < 0.05, "{class}: {a} vs {measured}");
+        let a = small().strength(c.bow, c.phys.mass);
+        assert!((a / measured - 1.0).abs() < 0.03, "{class}: {a} vs {measured}");
     }
     // Mission 11's pinned SS Harvester (Mass 2000, 11.6 units inside a Small hole's rim) builds no pull speed in retail: one tick
     // of its pull stays under the 0.1 snap there (a retail save).
     let h = &lib.classes[lib.index("Ship_Civilian_Galleon_Feather")];
-    assert!(h.phys.mass < MIN_PULL_MASS && small().accel(145.0 - 11.6, h.length, h.phys.mass) < BREAK_FREE);
+    assert!(small().accel(145.0 - 11.6, h.bow, h.phys.mass) < BREAK_FREE);
+    // the St. Christopher (mission 4) feels the Medium hole's cap
+    let t = &lib.classes[lib.index("Ship_Navy_Tender_Feather")];
+    let med = Pull::for_terrain("Terrain_BlackHole_Med").unwrap();
+    assert!((med.strength(t.bow, t.phys.mass) - 7.5).abs() < 1e-3, "tender bow {} mass {}", t.bow, t.phys.mass);
     let c = &lib.classes[lib.index("Ship_Navy_Cutter")];
     assert!((c.phys.thrust / (c.phys.max_speed * c.phys.mass) - CUTTER_RATE).abs() < 0.01);
 }

@@ -29,7 +29,7 @@ fn mission_two_base_docking_from_the_far_side_reaches_the_dock_round_the_island(
     let mut dockee = None;
     let mut start = Vec3::ZERO;
     for object in map["objects"].as_array().unwrap() {
-        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &docks);
+        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &crate::scenario::load_scenery());
         let kind = object["type"].as_str().unwrap();
         let body = app.world().resource::<crate::collision::Shapes>().obstacle(kind, &tf);
         let e = app.world_mut().spawn(tf).id();
@@ -71,7 +71,7 @@ fn docks_at_island(map: &str, island: &str, class: &str, start: Vec3, secs: u32)
     let docks = load_docks();
     let mut dockee = None;
     for object in map["objects"].as_array().unwrap() {
-        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &docks);
+        let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &crate::scenario::load_scenery());
         let kind = object["type"].as_str().unwrap();
         let body = app.world().resource::<crate::collision::Shapes>().obstacle(kind, &tf);
         let e = app.world_mut().spawn(tf).id();
@@ -110,7 +110,7 @@ fn coventry_docks_and_repairs_at_norville_on_the_flight_plane() {
     let kind = "Base_Safetytown";
     let object = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == kind).unwrap();
     let docks = load_docks();
-    let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &docks);
+    let tf = crate::scenario::scenery_transform(object, crate::scenario::game_rotation(&object["rot"]), &crate::scenario::load_scenery());
     let dk = dockable_for(&docks, kind).unwrap();
     let (point, axis) = dk.world(&tf, 0);
     assert!(point.y.abs() < 0.01);
@@ -189,7 +189,7 @@ fn repair_docking_is_for_computer_players_whatever_their_team() {
     let dock = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), dockable_for(&docks, "Base_Safetytown").unwrap())).id();
     let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
     let list = [(PlayerId(0), player("Hero", Side::Player, true)), (PlayerId(1), player("Rival", Side::Enemy, true)), (PlayerId(2), player("Ally", Side::Player, false))];
-    app.insert_resource(Players { list: list.into(), local: PlayerId(0) });
+    app.insert_resource(Players { list: list.into(), local: PlayerId(0), ..Default::default() });
     let hurt = |app: &mut App, owner: &str, side: Side| {
         let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", side);
         h.sections[0] *= 0.5;
@@ -238,6 +238,7 @@ fn app() -> (App, Library) {
     let lib = crate::testutil::lib();
     let mut app = App::new();
     app.add_message::<DockMsg>()
+        .init_resource::<Tows>()
         .add_message::<Sfx>()
         .insert_resource(Time::<()>::default())
         .init_resource::<ButtonInput<KeyCode>>()
@@ -265,6 +266,7 @@ fn player_docks_repairs_and_leaves_its_slot_free() {
     app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
         .init_resource::<Assets<Mesh>>()
         .init_resource::<Assets<StandardMaterial>>()
+        .init_resource::<crate::course::LastMoveMark>()
         .add_systems(Update, crate::course::update.after(routine));
     let line = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
     let marks = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
@@ -323,9 +325,8 @@ fn player_docks_repairs_and_leaves_its_slot_free() {
         ship.waypoints = vec![position + Vec3::NEG_Z * 100.0];
     }
     tick(&mut app, 0.1);
-    for mesh in [&line, &marks] {
-        assert!(app.world().resource::<Assets<Mesh>>().get(mesh).unwrap().count_vertices() > 0, "ordinary routes return after docking");
-    }
+    // The line only: the green star is the player's last click (#708), and setting waypoints here is no click.
+    assert!(app.world().resource::<Assets<Mesh>>().get(&line).unwrap().count_vertices() > 0, "ordinary routes return after docking");
 }
 
 #[test]
@@ -610,4 +611,28 @@ fn a_waiting_frigate_cuts_at_eighty_and_coasts_to_rest_as_in_retail() {
     assert!((speed(1) - 6.8).abs() < 0.3 && (speed(3) - 4.5).abs() < 0.3 && (speed(6) - 2.3).abs() < 0.3 && (speed(9) - 1.2).abs() < 0.3, "{speeds:?}");
     assert_eq!(speed(12), 0.0, "stopped dead below 1 u/s: {speeds:?}");
     assert!((rest - 46.3).abs() < 2.0, "rests {rest:.1} from the node (retail 46.3)");
+}
+
+/// #774: a tow is made in any battle (no `Mission` here, as in a skirmish), and ends when either ship sinks.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_tow_links_without_a_mission_and_ends_when_a_ship_sinks() {
+    let lib = crate::testutil::lib();
+    let class = lib.index("Ship_Navy_Cutter");
+    let health = || Health::new(&lib.classes[class]);
+    let mut app = App::new();
+    let tower = app.world_mut().spawn((Ship::new(class, Side::Player), Transform::default(), health())).id();
+    let towee = app.world_mut().spawn((Ship::new(class, Side::Player), Transform::from_xyz(500.0, 0.0, 0.0), health())).id();
+    app.add_message::<DockMsg>().init_resource::<Tows>().insert_resource(lib).add_systems(Update, (handle_messages, tow_routine).chain());
+    app.world_mut().write_message(DockMsg::TowStart { tower, towee });
+    app.update();
+    assert!(app.world().get::<Tower>(tower).is_some(), "the tower sails for its towee");
+    assert!(app.world().resource::<Tows>().0.is_empty(), "out of range: no link yet");
+    app.world_mut().get_mut::<Transform>(towee).unwrap().translation.x = 20.0;
+    app.update();
+    assert_eq!(app.world().resource::<Tows>().0, [(tower, towee)]);
+    assert!(app.world().get::<Tower>(tower).is_none(), "linked: the tower is free again");
+    app.world_mut().get_mut::<Health>(towee).unwrap().destroyed = true;
+    app.update();
+    assert!(app.world().resource::<Tows>().0.is_empty(), "a sunk towee drops the tow");
 }

@@ -1,4 +1,5 @@
-//! Mission one's in-engine opening; retail paths/voices and provisional camera interpolation. `classic/mission_ui.rs` draws it.
+//! Mission one's in-engine opening; retail paths/voices and provisional camera interpolation. Its line is shown through
+//! `rules::MissionScreen` (the retail layout's `briefing` messages draw it).
 use crate::EngineOrder;
 use crate::{
     Scenario,
@@ -8,24 +9,13 @@ use crate::{
 use bevy::prelude::*;
 use serde_json::Value;
 
+#[derive(Default)]
 pub struct Opening {
     pub elapsed: f32,
     speech: Option<usize>,
+    /// The line playing, empty between lines.
+    pub line: String,
 }
-impl Default for Opening {
-    fn default() -> Self {
-        Self { elapsed: 0.0, speech: None }
-    }
-}
-/// The briefing's widgets, spawned by a view while `Mission::opening` runs and despawned here when it ends.
-#[derive(Component)]
-pub struct BriefingUi;
-/// Text: the current speech line.
-#[derive(Component)]
-pub struct Subtitle;
-/// Shown while a line plays.
-#[derive(Component)]
-pub struct Portrait;
 #[derive(Component)]
 pub struct Voice;
 
@@ -113,7 +103,10 @@ pub(crate) fn halt_arrival(mission: Option<Res<Mission>>, mut ships: Query<&mut 
 
 /// Scripts (`--script`) that skip the mission 1 opening instead of playing it.
 fn scripted_skip(cfg: &crate::Config) -> bool {
-    cfg.script.as_deref().is_some_and(|s| matches!(s, "briefing-skip" | "mission" | "asteroid") || s.starts_with("dock") || s.starts_with("lifeboat"))
+    cfg.script.is_some_and(|s| {
+        use crate::smoke::Script as S;
+        matches!(s, S::BriefingSkip | S::Mission | S::Asteroid | S::Dock | S::DockClick | S::DockMenu) || s.is_lifeboat()
+    })
 }
 
 /// Game seconds an unattended autoplay run plays of the opening before skipping it (about what 60 rendered frames were).
@@ -127,7 +120,6 @@ pub fn autoplay_skip(
     time: Res<Time>,
     cfg: Res<crate::Config>,
     mut elapsed: Local<f32>,
-    ui: Query<Entity, With<BriefingUi>>,
     voices: Query<Entity, With<Voice>>,
     mut ships: Query<(&mut Transform, &MissionShip, &mut crate::Ship, Has<crate::PlayerShip>), Without<Camera3d>>,
 ) {
@@ -142,20 +134,18 @@ pub fn autoplay_skip(
     *elapsed += time.delta_secs();
     if *elapsed >= AUTOPLAY_SKIP_AT {
         mission.opening = None;
-        finish(&mut commands, mission, true, &ui, &voices, &mut ships);
+        finish(&mut commands, mission, true, &voices, &mut ships);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn finish(
     commands: &mut Commands,
     mission: &mut Mission,
     skip: bool,
-    ui: &Query<Entity, With<BriefingUi>>,
     voices: &Query<Entity, With<Voice>>,
     ships: &mut Query<(&mut Transform, &MissionShip, &mut crate::Ship, Has<crate::PlayerShip>), Without<Camera3d>>,
 ) {
-    for e in ui.iter().chain(voices.iter()) {
+    for e in voices {
         commands.entity(e).despawn();
     }
     // Skipping must leave the player where the arrival path ends.
@@ -182,11 +172,8 @@ pub fn update(
     cfg: Res<crate::Config>,
     mut camera: Single<&mut Transform, (With<Camera3d>, With<crate::MainCamera>)>,
     mut ships: Query<(&mut Transform, &MissionShip, &mut crate::Ship, Has<crate::PlayerShip>), Without<Camera3d>>,
-    ui: Query<Entity, With<BriefingUi>>,
     voices: Query<Entity, With<Voice>>,
     binds: Res<crate::bindings::Bindings>,
-    mut subtitles: Query<&mut Text, With<Subtitle>>,
-    mut portraits: Query<&mut Visibility, With<Portrait>>,
 ) {
     let Some(ref mut mission) = mission else { return };
     let mission = &mut **mission;
@@ -200,7 +187,7 @@ pub fn update(
     }
     let skip = scripted_skip(&cfg) && !crate::smoke::autoplay() && cfg.frame == 60;
     if skip || opening.elapsed >= end {
-        finish(&mut commands, mission, skip, &ui, &voices, &mut ships);
+        finish(&mut commands, mission, skip, &voices, &mut ships);
         return;
     }
     let cue = cue_at(opening.elapsed, cues);
@@ -224,13 +211,8 @@ pub fn update(
         opening.speech = index;
     }
     let line = cue.map_or("", |(i, _)| cues[i]["text"].as_str().unwrap());
-    for mut text in &mut subtitles {
-        if text.0 != line {
-            text.0 = line.into();
-        }
-    }
-    for mut vis in &mut portraits {
-        vis.set_if_neq(if cue.is_some() { Visibility::Inherited } else { Visibility::Hidden });
+    if opening.line != line {
+        opening.line = line.into();
     }
     let ship_pos = |id| ships.iter().find(|(_, s, ..)| s.id == id).expect("briefing ship").0.translation + Vec3::Y * 4.0;
     let (path, distance, focus) = match cue {

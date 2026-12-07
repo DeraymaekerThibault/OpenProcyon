@@ -10,15 +10,15 @@ use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 
-use super::{Look, bursts::FlameSource, num, rgb};
+use super::{Look, bursts::FlameSource, kit::Names, num, rgb};
 use crate::fx::{EffectStarted, Fx, FxLib};
 
-/// A point light the profile gives every effect whose file name contains `effects`.
+/// A point light the profile gives every effect whose file name contains one of `matching` (`match`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectLight {
-    pub effects: String,
-    /// An optional second fragment, e.g. `_Impact` to exclude the same weapon's muzzle and trail effects.
-    pub also_matches: String,
+    pub matching: Names,
+    /// Optional fragments the name must also contain one of, e.g. `_Impact` to exclude the same weapon's muzzle and trail effects.
+    pub also_matches: Names,
     pub color: Color,
     /// Peak intensity in lumens.
     pub lumens: f32,
@@ -37,15 +37,19 @@ pub struct EffectLight {
     pub shadows: bool,
 }
 
-/// The `lights` list; an entry without `effects` is dropped.
+/// The `lights` list; an entry without `match` is dropped. `effects`, the key before `match`, is still read.
 pub fn parse(v: &Value) -> Vec<EffectLight> {
     v.as_array()
         .into_iter()
         .flatten()
         .filter_map(|l| {
+            let matching = Names::parse(if l["match"].is_null() { &l["effects"] } else { &l["match"] });
+            if matching.is_empty() {
+                return None;
+            }
             Some(EffectLight {
-                effects: l["effects"].as_str()?.to_string(),
-                also_matches: l["also_matches"].as_str().unwrap_or_default().to_string(),
+                matching,
+                also_matches: Names::parse(&l["also_matches"]),
                 color: rgb(&l["color"]).map_or(Color::WHITE, |c| Color::linear_rgb(c.x, c.y, c.z)),
                 lumens: num(&l["lumens"], 1e6),
                 range: num(&l["range"], 100.0),
@@ -60,9 +64,10 @@ pub fn parse(v: &Value) -> Vec<EffectLight> {
         .collect()
 }
 
-/// The light for one effect file name: the first entry whose `effects` it contains.
+/// The light for one effect file name: the first entry it matches (and, when the entry has `also_matches`, matches those too).
 pub fn light_for<'a>(lights: &'a [EffectLight], name: &str) -> Option<&'a EffectLight> {
-    lights.iter().find(|l| name.contains(&l.effects) && name.contains(&l.also_matches))
+    let lower = name.to_lowercase();
+    lights.iter().find(|l| l.matching.matches_lower(&lower) && (l.also_matches.is_empty() || l.also_matches.matches_lower(&lower)))
 }
 
 pub fn plugin(app: &mut App) {
@@ -153,12 +158,15 @@ fn glow_at(g: &EffectGlow) -> Option<f32> {
     } else {
         1.0
     };
-    let t = g.age;
-    let noise = 0.5
-        + 0.5
-            * (ops::sin(FLICKER_RATES[0] * t) * ops::sin(FLICKER_RATES[1] * t + FLICKER_OFFSETS[0]) * FLICKER_MIX[0]
-                + ops::sin(FLICKER_RATES[2] * t + FLICKER_OFFSETS[1]) * FLICKER_MIX[1]);
-    Some(g.peak * fade * (1.0 - g.flicker * noise) * g.thrust.unwrap_or(1.0))
+    Some(g.peak * fade * (1.0 - g.flicker * flicker_noise(g.age)) * g.thrust.unwrap_or(1.0))
+}
+
+/// The flicker of a flame `t` seconds in, 0..1: a light that flickers by share `f` burns at `1 - f * noise`. Also the placed lights'
+/// (`lamps.rs`), so a lantern flickers like a fire.
+pub fn flicker_noise(t: f32) -> f32 {
+    0.5 + 0.5
+        * (ops::sin(FLICKER_RATES[0] * t) * ops::sin(FLICKER_RATES[1] * t + FLICKER_OFFSETS[0]) * FLICKER_MIX[0]
+            + ops::sin(FLICKER_RATES[2] * t + FLICKER_OFFSETS[1]) * FLICKER_MIX[1])
 }
 
 fn fade_lights(
@@ -202,19 +210,41 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     #[test]
-    fn the_first_matching_light_wins_and_entries_need_effects() {
-        let lights = parse(&serde_json::json!([{"effects": "Explosion_", "lumens": 5.0, "seconds": 1}, {"effects": "_Impact", "color": [1, 0.5, 0.25]}, {"color": [1, 1, 1]}]));
-        assert_eq!(lights.len(), 2, "an entry without `effects` is dropped");
-        assert_eq!(light_for(&lights, "Explosion_Huge").map(|l| l.lumens), Some(5.0));
+    fn the_first_matching_light_wins_and_entries_need_a_match() {
+        let lights = parse(&serde_json::json!([
+            {"match": "explosion_", "lumens": 5.0, "seconds": 1}, {"effects": "_Impact", "color": [1, 0.5, 0.25]}, {"color": [1, 1, 1]}, {"match": []}
+        ]));
+        assert_eq!(lights.len(), 2, "an entry without `match` is dropped; the older key `effects` still reads");
+        assert_eq!(light_for(&lights, "Explosion_Huge").map(|l| l.lumens), Some(5.0), "letter case is ignored");
         assert_eq!(light_for(&lights, "CannonBall_Heavy_Impact").map(|l| l.color), Some(Color::linear_rgb(1.0, 0.5, 0.25)));
         assert!(light_for(&lights, "NavyEngine_Heavy").is_none());
+        let both = parse(&serde_json::json!([{"match": ["Lancer", "Plasma"], "also_matches": ["_impact", "_hit"]}]));
+        assert!(light_for(&both, "Plasma_Hit").is_some() && light_for(&both, "Lancer_IMPACT").is_some() && light_for(&both, "Lancer_Muzzle").is_none());
+    }
+
+    #[test]
+    fn the_remaster_lights_energy_shots_in_flight_but_not_cannonballs() {
+        let profile: Value = serde_json::from_str(include_str!("../../../mods/remaster/data/render/look.json")).unwrap();
+        let lights = parse(&profile["lights"]);
+        let steady = |name: &str| light_for(&lights, name).map(|l| l.seconds == 0.0);
+        for flight in ["Lancer_HeavyBullet_Sprite", "PlasmaCannon_Light_Trail", "Torpedo_Trail", "Nova_Mortar_Trail", "ArcturianFire_Heavy_Bullet", "GravCharge_Medium_Bullet"] {
+            assert_eq!(steady(flight), Some(true), "{flight} carries a light for its flight");
+        }
+        for hit in ["ArcturianFire_Heavy_Bullet_Impact", "Lancer_Heavy_Impact", "PlasmaCannon_Heavy_Impact", "Torpedo_Impact"] {
+            assert_eq!(steady(hit), Some(false), "{hit} flashes and fades");
+        }
+        for dark in ["CannonBall_Heavy_Bullet_Particles", "Carronade_Heavy_Bullet", "BurrowingHarpoon_Light_Trail"] {
+            assert_eq!(steady(dark), None, "{dark} carries no light");
+        }
+        assert!(light_for(&lights, "Explosion_Huge").is_some_and(|l| l.shadows), "only the ship-death blast casts shadows");
+        assert!(lights.iter().filter(|l| l.shadows).count() == 1);
     }
 
     #[test]
     fn a_weapon_rule_can_match_impacts_without_lighting_its_flight_effect() {
         let lights = parse(&serde_json::json!([
-            {"effects": "Plasma", "also_matches": "_Impact", "color": [0.5, 1, 0.45]},
-            {"effects": "_Impact", "color": [1, 0.65, 0.35]}
+            {"match": "Plasma", "also_matches": "_Impact", "color": [0.5, 1, 0.45]},
+            {"match": "_Impact", "color": [1, 0.65, 0.35]}
         ]));
         assert_eq!(light_for(&lights, "Plasma_Heavy_Impact").map(|l| l.color), Some(Color::linear_rgb(0.5, 1.0, 0.45)));
         assert_eq!(light_for(&lights, "Cannon_Impact").map(|l| l.color), Some(Color::linear_rgb(1.0, 0.65, 0.35)));
@@ -228,8 +258,8 @@ mod tests {
         world.init_resource::<Messages<EffectStarted>>();
         world.insert_resource(FxLib::with_names(&["Gun_Muzzle_Flash", "Gun_Impact", "NavyEngine_Heavy"]));
         world.insert_resource(Look::parse(&serde_json::json!({"lights": [
-            {"effects": "Muzzle", "lumens": 5.0, "seconds": 0.2, "radius": 1.0, "cone": 75},
-            {"effects": "Impact", "radius": 2.0, "offset": 1.5}
+            {"match": "Muzzle", "lumens": 5.0, "seconds": 0.2, "radius": 1.0, "cone": 75},
+            {"match": "Impact", "radius": 2.0, "offset": 1.5}
         ]})));
         let (flash, impact, engine) = world
             .run_system_once(|mut commands: Commands, lib: Res<FxLib>| {
@@ -254,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_light_can_be_a_cone_ahead_of_its_effect() {
-        let l = &parse(&serde_json::json!([{"effects": "_Muzzle", "cone": 70, "offset": 3, "shadows": true}, {"effects": "x", "cone": 400}]));
+        let l = &parse(&serde_json::json!([{"match": "_Muzzle", "cone": 70, "offset": 3, "shadows": true}, {"match": "x", "cone": 400}]));
         assert_eq!((l[0].cone, l[0].offset, l[0].shadows), (70.0, 3.0, true));
         assert_eq!((l[1].cone, l[1].offset, l[1].shadows), (170.0, 0.0, false), "a cone is kept below a half sphere; all off by default");
     }

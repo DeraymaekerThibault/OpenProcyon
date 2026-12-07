@@ -1,3 +1,4 @@
+use super::Script;
 use crate::campaign::{Mission, MissionShip};
 use crate::lifeboats::{Lifeboat, class_for};
 use crate::{Health, Library, Ship, Side};
@@ -9,18 +10,18 @@ use bevy::prelude::*;
 /// Normal-combat validation is a manual play-through. Panics (non-zero exit) when an expectation fails.
 pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: Local<u32>, mut expect: Local<Option<(String, crate::names::Owner, u32)>>) {
     let cfg = world.resource::<crate::Config>();
-    let Some(script) = cfg.script.as_deref().filter(|s| s.starts_with("lifeboat-")).map(str::to_owned) else { return };
+    let Some(script) = cfg.script.filter(|s| s.is_lifeboat()) else { return };
     let (frame, shot) = (cfg.frame, cfg.shot.is_some());
     assert!(shot, "{script} counts frames: run it with --shot");
     if !world.contains_resource::<Mission>() || frame < 90 {
         return;
     }
     let pick = |w: &mut World, name: &str| w.query::<(Entity, &MissionShip)>().iter(w).find(|(_, m)| m.name == name).map_or_else(|| panic!("no ship {name}"), |(e, _)| e);
-    if script == "lifeboat-m4" || script == "lifeboat-m9" {
+    if matches!(script, Script::LifeboatM4 | Script::LifeboatM9) {
         // Placed boats: mission 4 has three real ones (class flag) that nothing collects at the start; mission 9's longboat is a combat ship.
         if frame == 200 {
             let found: Vec<_> = world.query::<(&Lifeboat, &Ship, &MissionShip)>().iter(world).map(|(l, s, m)| (l.owner.clone(), s.side, m.name.clone())).collect();
-            if script == "lifeboat-m4" {
+            if script == Script::LifeboatM4 {
                 assert_eq!(found.len(), 3, "mission 4 pre-placed lifeboats survive their first seconds");
                 assert!(found.iter().all(|f| f.0 == "navy" && f.1 == Side::Player));
                 assert_eq!(world.resource::<Mission>().script.lifeboats_saved_by("tourist", "navy"), 0);
@@ -33,7 +34,7 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
         }
         return;
     }
-    if script == "lifeboat-kill" {
+    if script == Script::LifeboatKill {
         // Any mission: the first flagged ship that leaves boats is killed; its boats must match its race, count and owner.
         let classes: Vec<(String, String, u32)> = world.resource::<Library>().classes.iter().map(|c| (c.name.clone(), c.race.clone(), c.lifeboats)).collect();
         if frame == 200 {
@@ -55,7 +56,7 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
         }
         return;
     }
-    let (m1, ladyj, fallback) = (script.starts_with("lifeboat-m1"), script.ends_with("ladyj"), script.ends_with("fallback"));
+    let (m1, ladyj, fallback) = (matches!(script, Script::LifeboatM1 | Script::LifeboatM1Fallback), script == Script::LifeboatM2Ladyj, script == Script::LifeboatM1Fallback);
     let flagged = |w: &mut World, name: &str| {
         let e = pick(w, name);
         w.get::<MissionShip>(e).unwrap().create_lifeboats

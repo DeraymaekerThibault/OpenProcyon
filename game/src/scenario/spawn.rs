@@ -11,7 +11,7 @@ pub struct Namer {
 }
 
 impl Namer {
-    #[allow(clippy::new_without_default)] // time-seeded: a `Default` would hide the randomness
+    #[expect(clippy::new_without_default, reason = "time-seeded: a `Default` would hide the randomness")]
     pub fn new() -> Self {
         Namer { used: Default::default(), seed: crate::clock_seed() | 1 }
     }
@@ -108,12 +108,13 @@ fn spawn_map_objects(
 ) -> Vec<(Entity, serde_json::Value)> {
     let mut bases = vec![];
     let docks = crate::docking::load_docks();
+    let scenery = load_scenery();
     let island_sounds = data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default();
     let mesh_effects = data::try_json(&crate::assets_dir().join("data/mesh_effects.json")).unwrap_or_default();
     for (i, o) in map["objects"].as_array().into_iter().flatten().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
         let glb = format!("{}.glb", o["scene"].as_str().unwrap_or_default());
-        let tf = scenery_transform(o, game_rotation(&o["rot"]), &docks);
+        let tf = scenery_transform(o, game_rotation(&o["rot"]), &scenery);
         let e = commands.spawn((Scenario, crate::data::scene(assets, &glb), tf, super::SceneryIndex(i as u32))).id();
         commands.entity(e).insert((crate::clips::SceneLoop(o["scene"].as_str().unwrap_or_default().into()), data::crew_nodes::SceneryType(ty.into())));
         if let Some(clip) = crate::environment::Clip::scenery(assets, &glb) {
@@ -250,7 +251,7 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
 }
 
 /// A skirmish map's battle: the fleets of its players at their start points, the victory rules, the map script, mines, animals and bases.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a step of the battle spawn system: takes the system's queries and resources")]
 fn spawn_skirmish(
     commands: &mut Commands,
     assets: &AssetServer,
@@ -293,7 +294,7 @@ fn spawn_skirmish(
     } else {
         cfg.groups.clone()
     };
-    if cfg.script.as_deref() == Some("fleet")
+    if cfg.script == Some(crate::smoke::Script::Fleet)
         && let Some(player) = (0..players.len()).find(|i| !groups.iter().any(|g| g.player == *i))
     {
         groups.push(Group { player, side: Side::Player, team: -1, ships: vec![(ship::DEFAULT_SHIP.into(), None, Some("Allied captain".into()))], ..default() });
@@ -358,6 +359,8 @@ fn spawn_skirmish(
         // A scripted map's ships answer to their map player's name (`MissionShip::owner`), so the fleet is keyed the same way, or the
         // fleet bookkeeping drops the human's command ship (no control, no HUD).
         let owner: crate::names::Owner = if script_names.is_some() { p["name"].as_str().unwrap_or_default().to_string() } else { format!("player{}", g.player) }.into();
+        let computer = crate::menu::strings()["IDGS_TPFRONTENDTEXT01_COMPUTER"].as_str().unwrap_or("Computer");
+        let shown = crate::stats::summary_name(g.row.as_ref().map(|(n, _)| n), g.player, p["name"].as_str(), computer);
         if let Some((name, flag)) = &g.row {
             let colour = p["color"]
                 .as_array()
@@ -384,6 +387,9 @@ fn spawn_skirmish(
             let e = spawn_ship(commands, assets, lib, fxl, name, g.side, pos, heading, label.clone().or_else(|| namer.pick(lib, name)));
             let id = g.ids.get(i).copied().flatten();
             commands.entity(e).insert((ship::FleetMember(owner.clone(), i), MapObject { id, start: g.side }));
+            if let Some(n) = &shown {
+                commands.entity(e).insert(crate::stats::SummaryName(n.clone()));
+            }
             if let Some(c) = p["color"].as_array().filter(|c| c.len() >= 3) {
                 let k = |i: usize| c[i].as_f64().unwrap_or(0.0) as f32;
                 commands.entity(e).insert(PlayerColor(Color::srgb(k(0), k(1), k(2))));
@@ -557,7 +563,7 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         }
     }
     for (i, name) in cfg.enemies.iter().enumerate() {
-        let test = matches!(cfg.script.as_deref(), Some("fxtest") | Some("target"));
+        let test = matches!(cfg.script, Some(crate::smoke::Script::FxTest | crate::smoke::Script::Target));
         let a = if test { 0.0 } else { 0.9 + i as f32 * 0.9 };
         let d = if test { 70.0 } else { 130.0 + 25.0 * i as f32 };
         let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
@@ -587,18 +593,23 @@ pub const HOSTILE_TO_ALL: Side = Side(u8::MAX);
 /// Boarding strength of a skirmish base whose map script gives none (the retail strengths are the script's 'Combat Strength'). PROVISIONAL.
 const SKIRMISH_BASE_STRENGTH: i32 = 50;
 
-/// Keep meshes, gun mounts, dock points and collision in the same placed scene frame.
-// PROVISIONAL: anchor the first dock to the authored map altitude; docks already carry their layer offset, so this shifts only
-// scenery whose dock stays off the flight plane after it (docs/re/scenery-placement.md section 2).
-pub fn scenery_transform(object: &serde_json::Value, rotation: Quat, docks: &serde_json::Value) -> Transform {
-    let origin = object.get("scene_origin").map_or_else(
-        || {
-            let kind = object["type"].as_str().unwrap_or_default();
-            Vec3::Y * docks[kind]["points"][0]["pos"][2].as_f64().unwrap_or(0.0) as f32
-        },
-        game_to_bevy,
-    );
+/// Where a map object sits: `pos - rotation * origin`, so meshes, gun mounts, dock points and collision move together. `origin` is
+/// the model-frame point placed at `pos` (game axes): the object's own `scene_origin`, else its type's in `scenery`
+/// (`data/scenery.json`, `load_scenery`: the scene's root node offset, docs/re/scenery-placement.md section 2), else the model's origin.
+pub fn scenery_transform(object: &serde_json::Value, rotation: Quat, scenery: &serde_json::Value) -> Transform {
+    let kind = object["type"].as_str().unwrap_or_default();
+    let origin = object.get("scene_origin").or_else(|| scenery[kind].get("scene_origin")).map_or(Vec3::ZERO, game_to_bevy);
     Transform::from_translation(game_to_bevy(&object["pos"]) - rotation * origin).with_rotation(rotation)
+}
+
+/// Scene origins by world object type (`data/scenery.json`, `tools/export_scenery.py`); empty when the import has none.
+pub fn load_scenery() -> serde_json::Value {
+    load_scenery_in(crate::assets_dir())
+}
+
+/// `load_scenery` of the asset root `root`.
+pub fn load_scenery_in(root: &std::path::Path) -> serde_json::Value {
+    data::try_json(&root.join("data/scenery.json")).unwrap_or_default()
 }
 
 /// TWT stores native matrix columns without reordering; B = C M Cᵀ, C(x,y,z) = (x,z,-y).

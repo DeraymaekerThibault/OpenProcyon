@@ -1,14 +1,13 @@
 //! The handshake of a network match (#369 phase 4, section 1): what each machine says about itself once its battle has loaded, and
-//! what the host refuses on. Data agreement is by digest (approved 2026-11-29): each machine hashes, locally, the gameplay data it
-//! loaded after the mod overlay (every `ships/<id>/ship.json`, `data/weapons/*.json`, and the chosen map's `maps/<id>/**/*.json`) and
-//! only file names and digests are exchanged, never the data. A digest is the 64-bit FNV-1a of the parsed JSON with object keys sorted,
-//! so two imports that differ only in spacing or key order agree. It hashes the player's own imported files, not any executable.
+//! what the host refuses on. Data agreement is by digest (approved 2026-11-29): each machine hashes, locally, the data its
+//! simulation loaded after the mod overlay, one digest per item (`digest.rs`), and only item names and digests are exchanged, never
+//! the data. Which mods supplied it does not count. A digest is the 64-bit FNV-1a of the values (of JSON: object keys sorted, so two
+//! imports that differ only in spacing or key order agree). It hashes the player's own imported data, not any executable.
 use crate::commands::desync::Fnv;
 use crate::commands::{PlayerId, local_player};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 /// Most differences a refusal lists; the rest are counted.
 const LISTED: usize = 20;
@@ -25,13 +24,17 @@ pub struct Hello {
     pub os: String,
     /// The lobby slot this machine plays (`--as-player`).
     pub player: PlayerId,
+    /// The player's name (a network lobby's `Join`; at most `lobby::MAX_NAME` characters, the host trims it). Empty: "Player N".
+    pub name: String,
     pub seed: u64,
-    /// The mod folders' names, in load order.
-    pub mods: Vec<String>,
     /// Digest of the lobby setup the battle was launched with (`menu::SkirmishSetup`).
     pub setup: String,
-    /// Digest of each gameplay data file, by its path in the asset folder.
+    /// Digest of each item of simulation data (`digest::sim_digests`), by item. An item a mod supplied has `@<i>` after its digest:
+    /// `sources[i]` says who (kept out of the item list so a hello of a large mod pack still fits in a line, `MAX_LINE`).
     pub data: BTreeMap<String, String>,
+    /// Who supplied the items a mod changed, each distinct one once (`mod "<name>" <version>`, `digest::origins`). An item without
+    /// `@<i>` is the base import's.
+    pub sources: Vec<String>,
 }
 
 impl Hello {
@@ -41,22 +44,80 @@ impl Hello {
         let map = world.get_resource::<crate::Config>().and_then(|c| c.map.clone()).unwrap_or_default();
         Hello {
             protocol: super::PROTOCOL,
-            build: env!("CARGO_PKG_VERSION").into(),
+            build: crate::commands::net::hello::build(),
             os: platform(),
             player: local_player(world),
+            name: String::new(),
             seed: crate::combat::SimRng::configured_seed(),
-            mods: crate::commands::mod_names(),
             setup,
-            data: data_digests(crate::assets_dir(), &map),
+            data: BTreeMap::new(),
+            sources: vec![],
         }
+        .with_data(world, &map)
+    }
+
+    /// This machine's hello for a network lobby on map `map` (`lobby.rs`): versions, `name`, the simulation data and the row it asks
+    /// for (`--as-player`, else 0: the first free one); no seed or setup yet (the host gives them).
+    pub fn lobby(world: &bevy::prelude::World, name: &str, map: &str) -> Self {
+        let player = super::super::as_player().unwrap_or_default();
+        Hello { protocol: super::PROTOCOL, build: crate::commands::net::hello::build(), os: platform(), name: name.into(), player, ..Hello::default() }.with_data(world, map)
+    }
+
+    fn with_data(mut self, world: &bevy::prelude::World, map: &str) -> Self {
+        if let Some(lib) = world.get_resource::<crate::combat::Library>() {
+            self.data = super::digest::sim_digests(crate::assets_dir(), lib, world.get_resource::<crate::collision::Shapes>(), map);
+            let origins = super::digest::origins(self.data.keys(), crate::modding::active());
+            self.set_origins(&origins);
+        }
+        self
+    }
+
+    /// Marks each item of `origins` (item -> who supplied it) in `data` and lists who in `sources`.
+    pub fn set_origins(&mut self, origins: &BTreeMap<String, String>) {
+        for (item, who) in origins {
+            let Some(digest) = self.data.get_mut(item) else { continue };
+            let i = self.sources.iter().position(|s| s == who).unwrap_or_else(|| {
+                self.sources.push(who.clone());
+                self.sources.len() - 1
+            });
+            *digest = format!("{}@{i}", digest.split('@').next().unwrap_or_default());
+        }
+    }
+
+    /// Item `key`'s digest, without its source mark.
+    fn digest(&self, key: &str) -> Option<&str> {
+        self.data.get(key).and_then(|d| d.split('@').next())
+    }
+
+    /// Who supplied item `key`, if a mod did (a mark this hello's `sources` lacks reads as an unknown mod).
+    fn origin(&self, key: &str) -> Option<&str> {
+        let (_, i) = self.data.get(key)?.split_once('@')?;
+        Some(i.parse::<usize>().ok().and_then(|i| self.sources.get(i)).map_or("an unknown mod", String::as_str))
     }
 }
 
-/// The lobby setup this machine's battle was launched with (`menu::SkirmishSetup`, the computers' fleets drawn), as JSON: what the
-/// host sends a joining machine that asks (`Msg::Setup`), and what the hello's `setup` digest is of.
+/// The lobby setup this machine's battle was launched with (`menu::SkirmishSetup`), as JSON: what the hello's `setup` digest is of.
 pub fn setup_of(world: &bevy::prelude::World) -> Option<Value> {
     let (sk, lib) = (world.get_resource::<crate::menu::Skirmish>()?, world.get_resource::<crate::combat::Library>()?);
     crate::menu::SkirmishSetup::capture(sk, lib).and_then(|s| serde_json::to_value(s).ok())
+}
+
+/// The game's version and the commit it was built from (`build.rs`), which every machine of a match must share: two development builds
+/// of one version can simulate differently (#750 N). A release build (`PROCYON_RELEASE`) carries its version alone, so every player
+/// of one release matches (#833 phase D).
+pub fn build() -> String {
+    build_of(env!("CARGO_PKG_VERSION"), env!("PROCYON_COMMIT"))
+}
+
+/// `build()` from the crate's version and `PROCYON_COMMIT`: empty for a release, `source` for a build from a source without git (a
+/// source archive of some commit), which is `<version>-source` so it never matches a release of the same version. Two source builds
+/// of one version still match each other: they cannot tell their commits apart.
+pub(super) fn build_of(version: &str, commit: &str) -> String {
+    match commit {
+        "" => version.to_string(),
+        "source" => format!("{version}-source"),
+        commit => format!("{version} ({commit})"),
+    }
 }
 
 /// This machine's operating system and CPU.
@@ -108,83 +169,84 @@ pub fn digest_value(v: &Value) -> String {
     format!("{:016x}", h.0)
 }
 
-/// The digest of a file: of its JSON when it parses, else of its bytes.
-fn digest_file(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(match serde_json::from_slice::<Value>(&bytes) {
-        Ok(v) => digest_value(&v),
-        Err(_) => {
-            let mut h = Fnv::new();
-            h.bytes(&bytes);
-            format!("raw {:016x}", h.0)
-        }
-    })
-}
-
-/// The JSON files under `dir`, recursively, sorted.
-fn json_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        if p.is_dir() {
-            json_files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "json") {
-            out.push(p);
-        }
-    }
-}
-
-/// The digests of the gameplay data under the asset folder `root` for map `map`, by path relative to `root` (`/`-separated).
-pub fn data_digests(root: &Path, map: &str) -> BTreeMap<String, String> {
-    let mut files: Vec<std::path::PathBuf> = crate::data::ship_ids(root).iter().map(|id| root.join("ships").join(id).join("ship.json")).collect();
-    json_files(&root.join("data/weapons"), &mut files);
-    if !map.is_empty() {
-        json_files(&root.join("maps").join(map), &mut files);
-    }
-    files
-        .into_iter()
-        .filter_map(|p| {
-            let rel = p.strip_prefix(root).ok()?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-            Some((rel, digest_file(&p)?))
-        })
-        .collect()
-}
-
 /// What differs between the host's hello and a joining machine's, as readable lines; empty when they may play together.
 pub fn differences(host: &Hello, joiner: &Hello) -> Vec<String> {
+    let mut out = version_differences(host, joiner);
     if host.protocol != joiner.protocol {
-        return vec![format!("network protocol: the host speaks version {}, the joining machine {} (run the same game version)", host.protocol, joiner.protocol)];
+        return out;
+    }
+    if host.seed != joiner.seed {
+        out.push(format!("seed: the host has {}, you {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
+    }
+    if host.setup != joiner.setup {
+        out.push("lobby setup: it differs (the host and you loaded different lobby rows)".into());
+    }
+    out.extend(data_differences(host, joiner));
+    out
+}
+
+/// The version part of `differences`: network protocol (alone when it differs: the rest may not read), game version and CPU.
+/// The original's Different Versions refusal (`lobby::check_join`).
+pub fn version_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
+    if host.protocol != joiner.protocol {
+        return vec![format!("The host's network version is {}, yours {} (run the same game version).", host.protocol, joiner.protocol)];
     }
     let mut out = vec![];
     if host.build != joiner.build {
-        out.push(format!("game version: the host runs {}, the joining machine {}", host.build, joiner.build));
+        out.push(format!("The host runs version {}, you run {}.", host.build, joiner.build));
     }
     if cpu(&host.os) != cpu(&joiner.os) {
-        out.push(format!("CPU: the host is {}, the joining machine {} (matches between CPU architectures are untested)", host.os, joiner.os));
-    }
-    if host.seed != joiner.seed {
-        out.push(format!("seed: the host has {}, the joining machine {} (start both with the same --seed, or neither)", host.seed, joiner.seed));
-    }
-    if host.mods != joiner.mods {
-        out.push(format!("mods: the host has {:?}, the joining machine {:?} (the same --mod folders, in the same order)", host.mods, joiner.mods));
-    }
-    if host.setup != joiner.setup {
-        out.push("lobby setup: it differs (start both with the same --lobby)".into());
-    }
-    let mut data = vec![];
-    for key in host.data.keys().chain(joiner.data.keys().filter(|k| !host.data.contains_key(*k))) {
-        match (host.data.get(key), joiner.data.get(key)) {
-            (Some(a), Some(b)) if a != b => data.push(format!("{key} differs")),
-            (Some(_), None) => data.push(format!("only the host has {key}")),
-            (None, Some(_)) => data.push(format!("only the joining machine has {key}")),
-            _ => {}
-        }
-    }
-    let more = data.len().saturating_sub(LISTED);
-    out.extend(data.into_iter().take(LISTED));
-    if more > 0 {
-        out.push(format!("and {more} more data files differ (the same import and mods on both machines; python3 -m tools.compare_assets compares two imports)"));
+        out.push(format!("The host's computer is {}, yours {} (games between CPU types are untested).", host.os, joiner.os));
     }
     out
+}
+
+/// The data part of `differences`: each differing item with who supplied each side's value, then the re-import advice when the base
+/// imports differ. The original's Bad Game Data refusal (`lobby::check_join`).
+pub fn data_differences(host: &Hello, joiner: &Hello) -> Vec<String> {
+    let mut out = vec![];
+    let from = |h: &Hello, key: &str| h.origin(key).unwrap_or("the original game").to_string();
+    let mut base = 0;
+    for key in host.data.keys().chain(joiner.data.keys().filter(|k| !host.data.contains_key(*k))) {
+        out.push(match (host.digest(key), joiner.digest(key)) {
+            (Some(a), Some(b)) if a == b => continue,
+            (Some(_), Some(_)) if host.origin(key).is_none() && joiner.origin(key).is_none() => {
+                base += 1;
+                format!("{key} differs, though the host and you both have it from the original game")
+            }
+            (Some(_), Some(_)) => format!("{key} differs: the host has it from {}, you from {}", from(host, key), from(joiner, key)),
+            (Some(_), None) => {
+                base += usize::from(host.origin(key).is_none());
+                format!("only the host has {key} (from {})", from(host, key))
+            }
+            (None, Some(_)) => {
+                base += usize::from(joiner.origin(key).is_none());
+                format!("only you have {key} (from {})", from(joiner, key))
+            }
+            (None, None) => continue,
+        });
+    }
+    if base > 0 {
+        out.push(format!(
+            "{base} of these come from the original game files themselves, so the two imports differ: re-import on both computers from the same game version (python3 -m tools.compare_assets compares two imports)"
+        ));
+    }
+    out
+}
+
+/// A refusal as the joining machine is sent it: at most `LISTED` lines, then a count (the host's log has them all). The re-import
+/// advice, when there is one, is the last line and is always kept.
+pub fn capped(mut reasons: Vec<String>) -> Vec<String> {
+    if reasons.len() <= LISTED + 1 {
+        return reasons;
+    }
+    let advice = reasons.last().filter(|l| l.contains("re-import")).cloned();
+    if advice.is_some() {
+        reasons.pop();
+    }
+    let more = reasons.len() - LISTED;
+    reasons.truncate(LISTED);
+    reasons.push(format!("and {more} more differences (the host's log lists them all)"));
+    reasons.extend(advice);
+    reasons
 }

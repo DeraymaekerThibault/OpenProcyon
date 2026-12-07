@@ -63,7 +63,7 @@ pub struct ShipSetup {
     /// Ship class id.
     pub class: String,
     /// Swapped guns: weapon bank (`Mount::bank`) to gun key.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "bank_keys")]
     pub guns: BTreeMap<usize, String>,
     /// The picked name: its position in the hull's name list. Left out: the default name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +71,13 @@ pub struct ShipSetup {
     /// Named crew keys per post (`crew_arms::ROLES` order), trailing empty posts left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crew: Vec<Vec<String>>,
+}
+
+/// The gun swaps as JSON writes them, banks as string keys (`"29"`). Read through strings, so they also read inside a network message
+/// (an internally tagged enum, which serde buffers, and whose buffer no longer turns a string key into a number).
+fn bank_keys<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<usize, String>, D::Error> {
+    let raw = BTreeMap::<String, String>::deserialize(d)?;
+    raw.into_iter().map(|(k, v)| k.parse().map(|k| (k, v)).map_err(|_| serde::de::Error::custom(format!("weapon bank {k:?} is not a number")))).collect()
 }
 
 fn unchosen(r: &Race) -> bool {
@@ -105,6 +112,8 @@ impl SkirmishSetup {
     /// What the lobby holds now (the map it shows, its sliders and every row).
     pub fn capture(sk: &Skirmish, lib: &Library) -> Option<Self> {
         let map = sk.maps.get(sk.selected)?.0.clone();
+        // A historical map's fleets are its placed ships, not the players' picks: they stay out of the setup.
+        let open = sk.open();
         let slots = sk
             .slots
             .iter()
@@ -116,6 +125,7 @@ impl SkirmishSetup {
                 fleet: s
                     .fleet
                     .iter()
+                    .filter(|_| open)
                     .enumerate()
                     .map(|(i, class)| {
                         let pool = lib.names.get(class);
@@ -135,6 +145,24 @@ impl SkirmishSetup {
     /// Sets the lobby to this setup, as the lobby's own controls would have left it, checked against the lobby's rules and this
     /// game's data. The lobby is then ready for Launch.
     pub fn apply(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
+        self.set(sk, lib)?;
+        match sk.launch_error() {
+            Some(error) => Err(format!("lobby setup cannot launch: {error}")),
+            None => Ok(()),
+        }
+    }
+
+    /// `apply` without the launch check: a lobby still being set up (a network lobby's rows as the host sends them, `net::lobby`).
+    /// All or nothing: a refused setup leaves the lobby as it was (its callers in `net::lobby` go on with the lobby they have).
+    pub fn set(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
+        let mut next = sk.clone();
+        self.set_on(&mut next, lib)?;
+        *sk = next;
+        Ok(())
+    }
+
+    /// [`Self::set`] on a lobby that may be left half set when the setup is refused.
+    fn set_on(&self, sk: &mut Skirmish, lib: &Library) -> Result<(), String> {
         let at = sk.maps.iter().position(|m| m.0 == self.map).ok_or_else(|| format!("lobby setup: no skirmish map {:?}", self.map))?;
         if !(VICTORY_LIMIT.min..=VICTORY_LIMIT.max).contains(&self.points) || !(self.points - VICTORY_LIMIT.min).is_multiple_of(VICTORY_LIMIT.step) {
             return Err(format!("lobby setup points {}: {}-{} in steps of {}", self.points, VICTORY_LIMIT.min, VICTORY_LIMIT.max, VICTORY_LIMIT.step));
@@ -179,6 +207,9 @@ impl SkirmishSetup {
         }
         for (s, want) in sk.slots.iter_mut().zip(&self.slots) {
             (s.kind, s.race, s.team, s.flag) = (want.kind.kind(), want.race, want.team, want.flag);
+            if !open {
+                continue; // the map's placed ships stay
+            }
             s.clear_fleet();
             for (n, ship) in want.fleet.iter().enumerate() {
                 s.push_ship(&ship.class);
@@ -189,16 +220,14 @@ impl SkirmishSetup {
                 }
             }
         }
-        for (i, s) in sk.slots.iter().enumerate() {
+        // Fleets of a type fly different flags where players pick them (open maps); a historical map opens with every row on flag 0.
+        for (i, s) in sk.slots.iter().enumerate().filter(|_| open) {
             if s.kind.live() && sk.flag_taken(i, s.race, s.flag) {
                 return Err(format!("lobby setup row {i}: another fleet of its type flies flag {}", s.flag));
             }
         }
         sk.map = None;
-        match sk.launch_error() {
-            Some(error) => Err(format!("lobby setup cannot launch: {error}")),
-            None => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -243,6 +272,18 @@ mod tests {
         assert_eq!(serde_json::to_string(&s).unwrap(), text);
     }
 
+    /// A setup refused after its map loads (here: the wrong number of rows) leaves the lobby as it was, sliders included.
+    #[test]
+    fn a_refused_setup_leaves_the_lobby_as_it_was() {
+        let lib = Library { classes: vec![], guns: Default::default(), bullets: Default::default(), names: Default::default(), clips: Default::default() };
+        let mut sk = crate::menu::tests::skirmish("no_such_map_on_disk");
+        let before = (sk.victory_limit, sk.fleet_size, sk.draw, sk.slots.clone());
+        let setup = SkirmishSetup::parse(r#"{"map":"no_such_map_on_disk","points":500,"limit":3,"draw":7,"slots":[{"kind":"human","team":0,"flag":0}]}"#).unwrap();
+        let err = setup.set(&mut sk, &lib).unwrap_err();
+        assert!(err.contains("rows"), "{err}");
+        assert_eq!((sk.victory_limit, sk.fleet_size, sk.draw, sk.slots.clone()), before);
+    }
+
     #[test]
     fn unknown_fields_and_kinds_are_refused() {
         for bad in [
@@ -256,6 +297,22 @@ mod tests {
 
     /// A lobby set up by hand (fleet type, a gun swap, a picked name, named crew, a second flag) captures to a setup that sets a
     /// fresh lobby up so that it plans the same battle.
+    /// A historical map's rows keep the map's ships: a captured lobby sets again (a network lobby mirrors the host's rows so).
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_historical_lobby_captures_and_sets_again() {
+        let lib = Library::load(crate::assets_dir());
+        let mut sk = crate::menu::tests::skirmish("ambush");
+        sk.load_map();
+        let ships: Vec<Vec<String>> = sk.slots.iter().map(|s| s.fleet.clone()).collect();
+        assert!(ships.iter().any(|f| !f.is_empty()), "ambush places ships");
+        let setup = SkirmishSetup::capture(&sk, &lib).unwrap();
+        assert!(setup.slots.iter().all(|s| s.fleet.is_empty()), "a historical map's fleets are the map's, not the setup's");
+        setup.set(&mut sk, &lib).unwrap();
+        assert_eq!(sk.slots.iter().map(|s| s.fleet.clone()).collect::<Vec<_>>(), ships, "the map's ships stay");
+        assert_eq!(SkirmishSetup::capture(&sk, &lib), Some(setup));
+    }
+
     #[test]
     #[ignore = "needs imported assets"]
     fn a_captured_lobby_plans_the_same_battle() {
@@ -287,6 +344,20 @@ mod tests {
         assert_eq!(again.slots, sk.slots);
         assert_eq!(again.plan(&lib), sk.plan(&lib));
         assert_eq!(SkirmishSetup::capture(&again, &lib), Some(setup));
+    }
+
+    /// Every machine of a network match draws the same computer fleets from the same setup, whichever row it plays (`Skirmish::me`).
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_computers_fleets_do_not_depend_on_which_human_row_this_machine_plays() {
+        let lib = crate::testutil::lib();
+        let mut sk = crate::menu::tests::skirmish("border_dispute");
+        LobbyScenario::parse("map=border_dispute;points=1000;limit=10;slots=human,human,2*computer").unwrap().apply(&mut sk, &lib).unwrap();
+        (sk.slots[0].race, sk.slots[1].race) = (Race::Navy, Race::Pirate);
+        sk.map = None;
+        let host = sk.plan(&lib);
+        sk.seat = Some(1);
+        assert_eq!(sk.plan(&lib), host, "the joined machine playing the Pirate row");
     }
 
     #[test]

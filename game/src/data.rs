@@ -7,8 +7,10 @@ use std::sync::OnceLock;
 mod asteroids;
 mod crew;
 pub mod crew_nodes;
+pub mod lamps;
 pub mod maps;
 pub mod mission_doc;
+pub mod scenery_docs;
 mod ships;
 mod weapons;
 pub use crew::{CrewMember, roster};
@@ -20,13 +22,14 @@ pub(crate) use weapons::lenient;
 pub use weapons::{bullet_from_value, gun_from_value, try_load_weapons};
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,
-/// `data/crew_nodes.json`. `authoring::schemas` adds `mod.json` and `map.json` (`map_schema`).
+/// `data/crew_nodes.json`, `data/lights.json`. `authoring::schemas` adds `mod.json` and `map.json` (`map_schema`).
 pub fn schemas() -> Vec<(&'static str, Value)> {
     vec![
         ("ship.schema.json", ships::schema()),
         ("guns.schema.json", weapons::guns_schema()),
         ("bullets.schema.json", weapons::bullets_schema()),
         ("crew_nodes.schema.json", crew_nodes::schema()),
+        ("lights.schema.json", lamps::schema()),
     ]
 }
 
@@ -378,7 +381,7 @@ pub struct GunDef {
 /// Not retail: the `ship.json` keys the engine adds (no retail counterpart; `docs/data-format.md` "ship.json keys", Source
 /// `engine`). Every other key the ship loader reads carries a retail value. `tests/test_extensions.py` keeps this list, the loader
 /// and the docs in step.
-pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "tow", "homing"];
+pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing"];
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam"];
 
@@ -479,15 +482,16 @@ pub struct BulletDef {
     /// `is_torpedo_bullet(name)`, read once at load.
     pub torpedo: bool,
 }
+#[derive(Clone)]
 pub struct Mount {
     pub pos: Vec3,
-    pub rot: Quat, // mount orientation in the ship frame (yaw, plus roll for inverted mounts)
+    pub rot: Quat, // mount orientation in the ship frame (yaw, pitch, roll; inverted mounts are pitched 180 degrees)
     pub arc: f32,  // radians; PROVISIONAL: WOT placement angle is interpreted as the total horizontal arc
     pub gun: String,
     pub bank: usize,           // weapon-panel slot (WOT `BankNN`; indexes WeaponBar_SlotOffset_From_TopLeft_NN)
     pub parent: Option<usize>, // damage section that carries this gun; destroyed section => gun disabled
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Section {
     pub label: String,
     pub layer: String, // section mesh node, e.g. NavyCutterShip_Layer1
@@ -533,6 +537,7 @@ pub struct Physics {
     pub rot_friction: f32,
     pub max_ang_acc: f32,
 }
+#[derive(Clone)]
 pub struct Class {
     pub name: String,
     pub race: String,   // "Navy", "Pirate", ...
@@ -574,6 +579,9 @@ pub struct Class {
     pub icon: Option<String>,
     /// Bow-to-stern length of the WOT collision box (MaxExtents.y - MinExtents.y); the dock routine sizes its approach legs with it.
     pub length: f32,
+    /// How far the WOT collision box reaches forward of the hull's origin (MaxExtents.y): the hull term of the gravity pull
+    /// (`blackhole::hull_factor`).
+    pub bow: f32,
     /// Authored collision box in Bevy's local frame; inherited ship mods retain/override these physics fields.
     pub collision_bounds: [Vec3; 2],
     pub mass_centre: Vec3,
@@ -583,6 +591,9 @@ pub struct Class {
     pub is_lifeboat: bool,
     /// Collision bounding sphere (Bevy-frame centre, radius): the lifeboat pickup contact test.
     pub sphere: (Vec3, f32),
+    /// Retail's "Distance to Start Sphere Picking": the camera distance from the sphere's centre at which the ship's own sails are
+    /// solid (`sail_fade`). 0 when the data has none.
+    pub pick_distance: f32,
     pub tow_points: [Vec3; 2], // TowerPoint (stern), ToweePoint (bow)
     pub homing_point: Vec3,
     /// Crew per post in boarding order (Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts) and the
@@ -591,6 +602,8 @@ pub struct Class {
     pub boarding_points: Vec<Vec3>,
     /// Not retail: the crew places the ship's `crew_nodes` key gives (`data/crew_nodes.rs`), combined with the model's by the deck crews.
     pub crew_nodes: Vec<crew_nodes::CrewNode>,
+    /// Not retail: the point lights the ship's `lights` key places on it (`data/lamps.rs`, `lamps.rs`).
+    pub lamps: Vec<lamps::Lamp>,
 }
 impl Class {
     /// The class's HUD icon of a bar ("ShipBar", "WeaponBar"): the WOT icon name (several classes share art, and names differ from
@@ -726,6 +739,16 @@ impl Library {
 
     /// `load` that returns the first error (it names the file, the mod that provided it and the field) instead of panicking.
     pub fn try_load(root: &std::path::Path) -> Result<Library, String> {
+        let lib = Self::read(root)?;
+        for c in &lib.classes {
+            crate::boarding::register(&c.name, c.crew, &c.boarding_points);
+        }
+        Ok(lib)
+    }
+
+    /// `try_load` without telling the boarding tables about its ships: for a library that is only looked at, not played (the Mods
+    /// screen's gameplay check of a mod that is not on).
+    pub fn read(root: &std::path::Path) -> Result<Library, String> {
         let ids = ship_ids(root);
         if ids.is_empty() {
             return Err(format!("no ships in {}/ships; run tools/build_assets.sh", root.display()));
@@ -733,9 +756,6 @@ impl Library {
         let (guns, bullets) = weapons::try_load_weapons(root)?;
         let classes = ids.iter().map(|n| try_load_class(root, n, &guns)).collect::<Result<Vec<Class>, String>>()?;
         weapons::check_weapon_refs(classes.iter().flat_map(|c| c.mounts.iter().map(|m| (c.name.as_str(), m.gun.as_str()))), &guns, &bullets)?;
-        for c in &classes {
-            crate::boarding::register(&c.name, c.crew, &c.boarding_points);
-        }
         let names = ids.iter().filter_map(|n| Some((n.clone(), try_load_at(&root.join(format!("ships/{n}/names.json")))?))).collect();
         Ok(Library { classes, guns, bullets, names, clips: crate::clips::load(root) })
     }

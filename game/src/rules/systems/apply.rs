@@ -23,7 +23,7 @@ pub(in crate::rules) type Mines<'w, 's> = Query<
 
 /// Everything the effects write to besides the ships and animals.
 pub(in crate::rules) struct FxEnv<'a, 'w, 's> {
-    /// The script the effects came from (tows, dock times and hit counts live there).
+    /// The script the effects came from (dock times and hit counts live there; it holds the lent tow links).
     pub script: &'a mut Script,
     /// The map's or mission's `paths`.
     pub paths: &'a Value,
@@ -235,7 +235,7 @@ pub(in crate::rules) fn apply(
                 if let (Some((p, rp)), Some((q, rq))) = (at(tower), at(towee))
                     && crate::docking::tow_in_range(p, q, rp, rq)
                 {
-                    env.script.set_tow(tower, towee, true); // tugs placed alongside their tow (missions 1, 4, 5, 13)
+                    env.script.tows.set(tower, towee, true); // tugs placed alongside their tow (missions 1, 4, 5, 13)
                 } else {
                     // Mission 10's Plunder starts ~700 units from the merchant it tows. PROVISIONAL: the original's approach is not traced.
                     env.dock.write(DockMsg::TowStart { tower, towee });
@@ -347,6 +347,9 @@ pub(in crate::rules) fn apply(
                     if let Ok(RuleShipItem { mission: mut ms, visibility: mut vis, .. }) = ships.get_mut(e) {
                         ms.visible = v;
                         *vis = if v { Visibility::Inherited } else { Visibility::Hidden };
+                        // The original sets the collidable state with the same value: a hidden ship collides with nothing, and
+                        // showing it makes it collide again, undoing an earlier 'Set Collidable' FALSE (docs/re/collision.md).
+                        marker(commands, vec![e], !v, crate::collision::Ghost);
                     }
                 }
             }
@@ -528,7 +531,7 @@ pub(in crate::rules) fn apply(
 /// turn rate, and the push of a contact or a current) are what `OP Teleport` adds. Not retail: `retail_fix` is the retail teleport's engine-added
 /// handling of a ship; it lands on the nearest spot clear of `retail_fix`'s hulls (and joins them), and the
 /// human's ship also drops its throttle, sail order and course (`teleport::stop`).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one placement: the ship's handles plus where and how to place it")]
 fn place(
     e: Entity,
     p: Vec3,

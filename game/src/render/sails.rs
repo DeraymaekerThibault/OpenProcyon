@@ -8,9 +8,14 @@
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
-//! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into a storage buffer of the sail's material
-//! (`fold_data`), so the mesh is never rebuilt (on the CPU that cost about 1 to 1.7 ms a ship a frame). `belly`, `furled` and
+//! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
+//! `FOLD_ATTRIBUTES`), so the mesh is never rebuilt (on the CPU that cost about 1 to 1.7 ms a ship a frame). `belly`, `furled` and
 //! `fanned` here are the reference the shader repeats, and give the sail's bounds.
+//!
+//! Batching: what differs from sail to sail is in its mesh (the fold data) and in two shared buffers indexed by the sail's row, which
+//! the sail carries as its `MeshTag`: `STATE` (what moves) and `INFO` (its phase, size and pattern scale). So the sails of one retail
+//! texture share one material and draw as one batch in every pass. With a material of their own (their fold data in it) each
+//! sail was a batch of its own in the main pass and again in every shadow cascade: 2.2 ms a frame on a port with 27 ships.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -18,14 +23,15 @@ use bevy::camera::visibility::NoAutoAabb;
 use bevy::gltf::GltfMaterialName;
 use bevy::light::NotShadowCaster;
 use bevy::math::ops;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexAttributeValues, VertexFormat};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use serde_json::Value;
 
+use super::kit::Names;
 use super::surfaces::Restyled;
 use super::{Look, names, num, rgb};
 
@@ -35,10 +41,10 @@ pub const SHADER: &str = "shaders/sail.wesl";
 /// The sails' look: which materials are sails, the glow the shader draws and the cloth's motion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sails {
-    /// glTF material names (lower case fragments) that are sails; default `["sail"]`.
-    pub matching: Vec<String>,
+    /// glTF material name fragments of the sails; default `["sail"]`.
+    pub matching: Names,
     /// Sails whose material name contains one of these billow but get glow colour 0 (patched pirate cloth, civilian canvas).
-    pub plain: Vec<String>,
+    pub plain: Names,
     /// Glow colour (linear) times strength; black = no glow.
     pub glow: Vec3,
     /// How fast the sail's clock runs at full speed.
@@ -65,8 +71,8 @@ pub struct Sails {
 /// The `fan` part of the `sails` block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fan {
-    /// glTF material name fragments (lower case) of the sails that fan; none by default.
-    pub matching: Vec<String>,
+    /// glTF material name fragments of the sails that fan; none by default.
+    pub matching: Names,
     /// Ship races (lower case) whose sails all fan (the Navy's sail materials share names with other fleets' canvas).
     pub races: Vec<String>,
     /// Ribs the cloth pleats into.
@@ -77,19 +83,16 @@ pub struct Fan {
 
 impl Fan {
     fn applies(&self, material: &GltfMaterialName, race: Option<&str>) -> bool {
-        let n = material.0.to_lowercase();
-        self.matching.iter().any(|m| n.contains(m)) || race.is_some_and(|r| self.races.iter().any(|x| x.eq_ignore_ascii_case(r)))
+        self.matching.matches(&material.0) || race.is_some_and(|r| self.races.iter().any(|x| x.eq_ignore_ascii_case(r)))
     }
 }
 
 impl Sails {
     pub fn matches(&self, name: &GltfMaterialName) -> bool {
-        let n = name.0.to_lowercase();
-        self.matching.iter().any(|m| n.contains(m))
+        self.matching.matches(&name.0)
     }
     fn is_plain(&self, name: &GltfMaterialName) -> bool {
-        let n = name.0.to_lowercase();
-        self.plain.iter().any(|m| n.contains(m))
+        self.plain.matches(&name.0)
     }
 }
 
@@ -100,8 +103,8 @@ pub fn parse(s: &Value) -> Option<Sails> {
         None => Vec4::new(num(&s["line"], 0.06), num(&s["wave"], 12.0), num(&s["steady"], 0.05), num(&s["fill"], 0.25)),
     };
     s.is_object().then(|| Sails {
-        matching: names(&s["match"], &["sail"]),
-        plain: names(&s["plain"], &[]),
+        matching: Names::parse_or(&s["match"], &["sail"]),
+        plain: Names::parse(&s["plain"]),
         glow: rgb(&s["glow"]).unwrap_or(Vec3::ZERO),
         speed: num(&s["speed"], 0.6),
         cells: num(&s["cells"], 16.0),
@@ -112,7 +115,7 @@ pub fn parse(s: &Value) -> Option<Sails> {
         opaque: s["opaque"].as_bool().unwrap_or(false),
         furl: num(&s["furl"], 0.0).clamp(0.0, 1.0),
         fan: s["fan"].is_object().then(|| Fan {
-            matching: names(&s["fan"]["match"], &[]),
+            matching: Names::parse(&s["fan"]["match"]),
             races: names(&s["fan"]["races"], &["navy"]),
             pleats: num(&s["fan"]["pleats"], 6.0).clamp(1.0, 24.0),
             depth: num(&s["fan"]["depth"], 0.02).clamp(0.0, 0.2),
@@ -137,7 +140,7 @@ pub fn plugin(app: &mut App, look: &Look) {
 
 /// What moves on a sail, for every sail at once: one row each (x the ship's smoothed share of full speed 0..1, y the sail's
 /// clock in seconds, running faster with speed, z how far the cloth bellies in mesh units, eased out while folding, w how far it
-/// is folded, 0 open .. `furl`), bound at `@binding(102)` of every sail material; `SailGlowUniform::motion.w` is the sail's row.
+/// is folded, 0 open .. `furl`), bound at `@binding(102)` of every sail material; the sail's row is its `MeshTag`.
 /// Written once a frame at a fixed size (so Bevy rewrites it in place), which leaves the sail materials untouched after they are
 /// made: a material that changes is prepared again by Bevy, and doing that for every sail every frame cost 4.6 ms on a busy port.
 pub const STATE: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("2d9a6c1f-3b58-4e7a-8c21-7f4e0a9b6d35");
@@ -147,11 +150,24 @@ pub const STATE: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("2d9a6c1f-3b58
 // despawned sail's row back if a battle ever gets there.
 const MAX_SAILS: usize = 1024;
 
+/// What stays the same on a sail, two rows a sail (row `2 r` and `2 r + 1` for the sail of row `r`), bound at `@binding(103)`:
+/// (phase in radians, size in mesh units, 1 when the mesh carries fold data, 0), (pattern cells per UV unit along u and v, pleats,
+/// pleat depth in mesh units). Written when a sail is made, at a fixed size like `STATE`.
+pub const INFO: Handle<ShaderBuffer> = bevy::asset::uuid_handle!("8b1f4c2e-6d3a-4f59-9e70-2c5a8d1b7e46");
+
 fn make_state(mut buffers: ResMut<Assets<ShaderBuffer>>) {
     let _ = buffers.insert(&STATE, ShaderBuffer::new(vec![Vec4::ZERO; MAX_SAILS], default()));
+    let _ = buffers.insert(&INFO, ShaderBuffer::new(vec![Vec4::ZERO; 2 * MAX_SAILS], default()));
 }
 
-/// What the sail shader gets at `@group(MATERIAL_BIND_GROUP) @binding(100)`, besides the StandardMaterial bindings.
+/// The per-sail numbers `INFO` holds for a sail.
+fn info(phase: f32, cut: Option<&Billow>, cells: Vec2) -> [Vec4; 2] {
+    let (size, data, pleats, depth) = cut.map_or((0.0, 0.0, 0.0, 0.0), |b| (b.size, 1.0, b.pleats, b.depth * b.size));
+    [Vec4::new(phase, size, data, 0.0), Vec4::new(cells.x, cells.y, pleats, depth)]
+}
+
+/// What the sail shader gets at `@group(MATERIAL_BIND_GROUP) @binding(100)`, besides the StandardMaterial bindings: the same for
+/// every sail of a texture. The sail's own numbers are in `INFO` and `STATE`, at its row (`mesh_functions::get_tag`).
 #[derive(Clone, Copy, Default, Debug, ShaderType)]
 pub struct SailGlowUniform {
     /// rgb: `glow` (0 for a plain sail)
@@ -160,14 +176,6 @@ pub struct SailGlowUniform {
     pub params: Vec4,
     /// w: `backlit` (the sun's direction is the frame data's)
     pub sun: Vec4,
-    /// y: a per-sail phase (radians), w: the sail's row in `STATE`, which holds what moves (speed share, clock, bulge, fold)
-    pub motion: Vec4,
-    /// xy: pattern cells per UV unit along u and v
-    pub pattern: Vec4,
-    /// For the engine's vertex stage (`sail_fold.wesl`): z pleats, w pleat depth (mesh units). A sail shader may ignore it.
-    pub fold: Vec4,
-    /// x: the sail's size (mesh units), y: 1 when `fold_data` holds the sail's fold data (else the mesh is drawn as it is)
-    pub shape: Vec4,
 }
 
 /// The sail extension; see `SailGlowUniform`. A cut sail's mesh (`billow` or `furl` on) also carries `uv_b`, the cloth from where
@@ -180,12 +188,12 @@ pub struct SailGlow {
     /// The frame data (`frame.rs`) at `@binding(99)`.
     #[storage(99, read_only)]
     pub frame: super::frame::FrameBinding,
-    /// The sail's fold data (`fold_data`), read by the vertex stages at `@binding(101)`.
-    #[storage(101, read_only)]
-    pub fold: Handle<ShaderBuffer>,
     /// Every sail's moving numbers (`STATE`) at `@binding(102)`.
     #[storage(102, read_only)]
     pub state: Handle<ShaderBuffer>,
+    /// Every sail's fixed numbers (`INFO`) at `@binding(103)`.
+    #[storage(103, read_only)]
+    pub info: Handle<ShaderBuffer>,
 }
 
 impl MaterialExtension for SailGlow {
@@ -197,6 +205,20 @@ impl MaterialExtension for SailGlow {
     }
     fn prepass_vertex_shader() -> ShaderRef {
         PREPASS_SHADER.into()
+    }
+    /// The fold data rides in the sail's vertex buffer next to Bevy's attributes, at `FOLD_LOCATION` and on, in every pass.
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        layout: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        let rows: Vec<_> = FOLD_ATTRIBUTES.iter().zip(FOLD_LOCATION..).map(|(a, at)| a.at_shader_location(at)).collect();
+        let fold = layout.0.get_layout(&rows)?;
+        if let Some(buffer) = descriptor.vertex.buffers.first_mut() {
+            buffer.attributes.extend(fold.attributes);
+        }
+        Ok(())
     }
 }
 
@@ -241,6 +263,13 @@ struct Billow {
     fan: Vec<Option<FanPoint>>,
     pleats: f32,
     depth: f32,
+    /// For each vertex, the vertex it moves exactly as: itself, or the same place on its twin triangle in the layer facing the
+    /// way the sail bellies (`subdivide`).
+    leader: Vec<usize>,
+    /// The cut cloth's triangles (vertex indices over all its parts).
+    tris: Vec<[usize; 3]>,
+    /// Each part's vertices (the cut meshes `subdivide` returns, in order).
+    parts: Vec<std::ops::Range<usize>>,
 }
 
 /// One vertex of a fan sail: where it sits about the fan's pivot, in the sail's plane.
@@ -261,8 +290,10 @@ struct FanPoint {
     to_mast: Vec3,
 }
 
-/// Materials named like retail sail textures ("sail.tga", "square sails orange.tga") become sail materials, one per sail
-/// mesh so each follows its own ship's speed.
+/// Materials named like retail sail textures ("sail.tga", "square sails orange.tga") become sail materials, one per retail
+/// material (and plain or glowing), shared by every sail that wears it; each sail follows its own ship's speed through its row
+/// (`MeshTag`). The sail meshes of one model node that are layers of one cloth (`layer_groups`:
+/// the emblem on one, the plain cloth behind it on another) are cut together and share their motion, so they move as one.
 pub(super) fn sails(
     mut commands: Commands,
     look: Res<Look>,
@@ -277,59 +308,34 @@ pub(super) fn sails(
     mut meshes: ResMut<Assets<Mesh>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut next_row: Local<usize>,
+    mut shared: Local<std::collections::HashMap<(AssetId<StandardMaterial>, bool), Handle<SailMaterial>>>,
 ) {
     let Some(s) = &look.sails else { return };
+    // the new sail meshes by model node
+    let mut nodes: Vec<(Option<Entity>, Vec<(Entity, &GltfMaterialName, Handle<StandardMaterial>, Handle<Mesh>)>)> = vec![];
     for (e, name, mat, mesh) in &new {
-        if !s.matches(name) {
+        if !s.matches(name) || !standard.contains(&mat.0) {
             continue;
         }
-        let Some(base) = standard.get(&mat.0) else { continue };
-        let span = meshes.get(&mesh.0).and_then(uv_world_scale).unwrap_or(Vec2::ONE);
-        let cells = span / span.max_element().max(1e-6) * s.cells;
-        let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
-        base.perceptual_roughness = base.perceptual_roughness.max(0.7);
-        if s.opaque {
-            base.alpha_mode = AlphaMode::Opaque;
-            base.base_color = base.base_color.with_alpha(1.0);
+        let node = parents.get(e).ok().map(|p| p.parent());
+        let item = (e, name, mat.0.clone(), mesh.0.clone());
+        match nodes.iter_mut().find(|n| n.0.is_some() && n.0 == node) {
+            Some(n) => n.1.push(item),
+            None => nodes.push((node, vec![item])),
         }
-        let phase = (e.index().index() as f32 * 0.618).fract() * std::f32::consts::TAU;
-        let row = *next_row;
-        *next_row = (row + 1) % MAX_SAILS;
-        let handle = sail_mats.add(SailMaterial {
-            base,
-            extension: SailGlow {
-                u: SailGlowUniform {
-                    color: if s.is_plain(name) { Vec4::ZERO } else { s.glow.extend(0.0) },
-                    params: s.params,
-                    sun: Vec4::new(0.0, 0.0, 0.0, s.backlit),
-                    motion: Vec4::new(0.0, phase, 0.0, row as f32),
-                    pattern: cells.extend(0.0).extend(0.0),
-                    ..default()
-                },
-                frame: default(),
-                fold: buffers.add(ShaderBuffer::new(vec![Vec4::ZERO], RenderAssetUsages::RENDER_WORLD)),
-                state: STATE,
-            },
-        });
-        let ship = parents.iter_ancestors(e).find(|a| ships.contains(*a));
+    }
+    for (node, items) in nodes {
+        let ship = parents.iter_ancestors(items[0].0).find(|a| ships.contains(*a));
         // a ship that starts stopped starts with its sails folded
         let furl = ship.and_then(|e| ships.get(e).ok()).map_or(0.0, |sh| f32::from(u8::from(sh.ordered() == 0.0)));
-        let restyled = Restyled { original: mat.0.clone(), styled: handle.clone(), ship };
-        let mut entity = super::kit::swap::<StandardMaterial, _>(&mut commands, e, handle.clone());
-        entity.try_insert(restyled);
-        let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0 };
-        if !s.opaque {
-            entity.try_insert(NotShadowCaster);
-        }
         let race = ship.and_then(|e| ships.get(e).ok()).and_then(|sh| lib.as_ref().map(|l| l.classes[sh.class].race.as_str()));
-        let fan = s.fan.as_ref().filter(|f| f.applies(name, race));
         // the mast the fans fold onto: the centre-line geometry of the other parts of this sail's model node
-        let mast: Vec<Vec3> = match (fan, parents.get(e)) {
-            (Some(_), Ok(parent)) => children
-                .get(parent.parent())
+        let fans = items.iter().any(|i| s.fan.as_ref().is_some_and(|f| f.applies(i.1, race)));
+        let mast: Vec<Vec3> = match (fans, node) {
+            (true, Some(parent)) => children
+                .get(parent)
                 .into_iter()
                 .flat_map(|c| c.iter())
-                .filter(|&c| c != e)
                 .filter_map(|c| siblings.get(c).ok())
                 .filter(|(_, n)| !s.matches(n))
                 .filter_map(|(m, _)| meshes.get(&m.0))
@@ -340,29 +346,109 @@ pub(super) fn sails(
                 .collect(),
             _ => vec![],
         };
-        if (s.billow > 0.0 || s.furl > 0.0)
-            && let Some((fine, billow)) = meshes.get(&mesh.0).and_then(|m| subdivide(m, fan, &mast))
-        {
-            // the fold data goes to the GPU once; the bounds hold the sail open, bellied and shut, so culling never cuts it off
-            let data = fold_data(&billow, &triangles(&fine, billow.rest.len()));
-            let bounds = fold_bounds(&billow, s);
-            if let Some(mut m) = sail_mats.get_mut(&handle) {
-                m.extension.fold = buffers.add(ShaderBuffer::new(data, RenderAssetUsages::RENDER_WORLD));
-                m.extension.u.shape = Vec4::new(billow.size, 1.0, 0.0, 0.0);
-                m.extension.u.fold = Vec4::new(0.0, 0.0, billow.pleats, billow.depth * billow.size);
+        let groups = {
+            let all: Vec<Option<&Mesh>> = items.iter().map(|i| meshes.get(&i.3)).collect();
+            let found: Vec<usize> = (0..items.len()).filter(|&k| all[k].is_some()).collect();
+            let mut groups: Vec<Vec<usize>> =
+                layer_groups(&found.iter().map(|&k| all[k].unwrap()).collect::<Vec<_>>()).into_iter().map(|g| g.into_iter().map(|k| found[k]).collect()).collect();
+            groups.extend((0..items.len()).filter(|k| all[*k].is_none()).map(|k| vec![k]));
+            groups
+        };
+        for group in groups {
+            let parts: Vec<_> = group.iter().map(|&k| &items[k]).collect();
+            // one row and phase for the layers of a cloth, so they breathe and fold together
+            let phase = (parts[0].0.index().index() as f32 * 0.618).fract() * std::f32::consts::TAU;
+            let row = *next_row;
+            *next_row = (row + 1) % MAX_SAILS;
+            let fan = s.fan.as_ref().filter(|f| parts.iter().any(|p| f.applies(p.1, race)));
+            let cut = if s.billow > 0.0 || s.furl > 0.0 {
+                let found: Option<Vec<&Mesh>> = parts.iter().map(|p| meshes.get(&p.3)).collect();
+                found.and_then(|m| subdivide(&m, fan, &mast))
+            } else {
+                None
+            };
+            // the fold data rides in the cut meshes, made once
+            let rows = cut.as_ref().map(|(_, b)| fold_rows(b));
+            for (k, (e, name, mat, mesh)) in parts.iter().enumerate() {
+                let Some(base) = standard.get(mat) else { continue };
+                let span = meshes.get(mesh).and_then(uv_world_scale).unwrap_or(Vec2::ONE);
+                let cells = span / span.max_element().max(1e-6) * s.cells;
+                let plain = s.is_plain(name);
+                let handle = shared
+                    .entry((mat.id(), plain))
+                    .or_insert_with(|| {
+                        let mut base = StandardMaterial { diffuse_transmission: s.transmission, reflectance: 0.25, ..base.clone() };
+                        base.perceptual_roughness = base.perceptual_roughness.max(0.7);
+                        if s.opaque {
+                            base.alpha_mode = AlphaMode::Opaque;
+                            base.base_color = base.base_color.with_alpha(1.0);
+                        }
+                        let u = SailGlowUniform { color: if plain { Vec4::ZERO } else { s.glow.extend(0.0) }, params: s.params, sun: Vec4::new(0.0, 0.0, 0.0, s.backlit) };
+                        sail_mats.add(SailMaterial { base, extension: SailGlow { u, frame: default(), state: STATE, info: INFO } })
+                    })
+                    .clone();
+                let b = cut.as_ref().map(|(_, b)| b);
+                if let Some(mut table) = buffers.get_mut(&INFO)
+                    && let Some(r) = table.cast_slice_mut::<Vec4>()
+                {
+                    [r[2 * row], r[2 * row + 1]] = info(phase, b, cells);
+                }
+                let mut sail = Sail { ship, wind: 0.0, clock: 0.0, row, furl, size: 0.0, pleats: 0.0, depth: 0.0 };
+                if let Some(b) = b {
+                    (sail.size, sail.pleats, sail.depth) = (b.size, b.pleats, b.depth);
+                }
+                let restyled = Restyled { original: mat.clone(), styled: handle.clone(), ship };
+                let mut entity = super::kit::swap::<StandardMaterial, _>(&mut commands, *e, handle);
+                entity.try_insert((restyled, MeshTag::new(row as u32)));
+                if !s.opaque {
+                    entity.try_insert(NotShadowCaster);
+                }
+                match (&cut, &rows) {
+                    (Some((m, b)), Some(rows)) => {
+                        let mut fine = m[k].clone();
+                        // shaded by the cut cloth's own facets at rest (the fold data keeps the way the cloth bellies); the bounds
+                        // hold the sail open, bellied and shut, so culling never cuts it off
+                        fine.compute_smooth_normals();
+                        add_fold(&mut fine, &rows[b.parts[k].clone()]);
+                        entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
+                    }
+                    // an uncut sail is drawn as it is, but its mesh still carries (empty) fold data for the shared pipeline
+                    _ => {
+                        if let Some(mut whole) = meshes.get(mesh).cloned() {
+                            let n = whole.count_vertices();
+                            add_fold(&mut whole, &vec![[Vec4::ZERO; FOLD_ROWS]; n]);
+                            entity.try_insert(Mesh3d(meshes.add(whole)));
+                        }
+                    }
+                }
+                entity.try_insert(sail);
             }
-            (sail.size, sail.pleats, sail.depth) = (billow.size, billow.pleats, billow.depth);
-            // shaded by the cut cloth's own facets at rest (the fold data keeps the retail normal the cloth bellies along)
-            let mut fine = fine;
-            fine.compute_smooth_normals();
-            entity.try_insert((Mesh3d(meshes.add(fine)), bounds, NoAutoAabb));
         }
-        entity.try_insert(sail);
     }
 }
 
-/// Rows a vertex takes in `fold_data` (`ROWS` in sail_fold.wesl).
-const FOLD_ROWS: usize = 5;
+/// Rows of fold data a vertex carries (`SailFoldIn` in sail_fold.wesl).
+const FOLD_ROWS: usize = 8;
+/// The first shader location of the fold rows; Bevy's own vertex inputs end below it in the main pass and the prepass.
+const FOLD_LOCATION: u32 = 8;
+/// The fold rows as mesh attributes (`fold_rows`), one Float32x4 a row.
+pub const FOLD_ATTRIBUTES: [MeshVertexAttribute; FOLD_ROWS] = [
+    MeshVertexAttribute::new("Sail_Fold_0", 0x5A11_F000, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_1", 0x5A11_F001, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_2", 0x5A11_F002, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_3", 0x5A11_F003, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_4", 0x5A11_F004, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_5", 0x5A11_F005, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_6", 0x5A11_F006, VertexFormat::Float32x4),
+    MeshVertexAttribute::new("Sail_Fold_7", 0x5A11_F007, VertexFormat::Float32x4),
+];
+
+/// Puts each vertex's fold rows on the mesh as `FOLD_ATTRIBUTES`.
+fn add_fold(mesh: &mut Mesh, rows: &[[Vec4; FOLD_ROWS]]) {
+    for (k, attribute) in FOLD_ATTRIBUTES.iter().enumerate() {
+        mesh.insert_attribute(*attribute, rows.iter().map(|r| r[k].to_array()).collect::<Vec<[f32; 4]>>());
+    }
+}
 
 /// The gradient of a scalar over each vertex's triangles (area-weighted), in mesh units: how fast `f` changes along the surface.
 /// Triangles with a vertex `f` has no value for are left out.
@@ -387,40 +473,30 @@ fn gradients(pos: &[Vec3], tris: &[[usize; 3]], f: impl Fn(usize) -> Option<f32>
     sum.iter().zip(&weight).map(|(g, w)| if *w > 0.0 { *g / *w } else { Vec3::ZERO }).collect()
 }
 
-/// What the vertex stage reads to belly and fold the cut sail (layout in sail_fold.wesl): a header with the number of fans, each
-/// fan (pivot, plane normal, where its pivot goes when shut), then `FOLD_ROWS` rows a vertex. The cut mesh's patches each come
-/// from one retail triangle, so a triangle never mixes two fans.
-fn fold_data(b: &Billow, tris: &[[usize; 3]]) -> Vec<Vec4> {
+/// What the vertex stage reads to belly and fold the cut sail, `FOLD_ROWS` rows a vertex over all the cut's parts in turn (part
+/// `k`'s vertices are `b.parts[k]`): (pin, top, span, rim), (gradient of pin, 1 for a fan point), (gradient of span, 0), the turn
+/// that swings a fan point shut (`FanPoint::shut`), the direction the cloth bellies along, then for a fan point its fan's pivot,
+/// plane normal and where the pivot goes when shut. A twin gets its leader's rows, so both layers of the cloth move as one.
+fn fold_rows(b: &Billow) -> Vec<[Vec4; FOLD_ROWS]> {
     let point = |i: usize| b.fan.get(i).copied().flatten();
-    let mut fans: Vec<(Vec3, Vec3, Vec3)> = vec![];
-    let fan_of: Vec<Option<usize>> = (0..b.rest.len())
-        .map(|i| {
-            let p = point(i)?;
-            let key = (p.pivot, p.n, p.to_mast);
-            Some(fans.iter().position(|f| *f == key).unwrap_or_else(|| {
-                fans.push(key);
-                fans.len() - 1
-            }))
+    let pin = gradients(&b.rest, &b.tris, |i| Some(b.pin[i]));
+    let span = gradients(&b.rest, &b.tris, |i| point(i).map(|p| p.span));
+    b.leader
+        .iter()
+        .map(|&i| {
+            let p = point(i);
+            [
+                Vec4::new(b.pin[i], b.top[i], p.map_or(0.0, |p| p.span), p.map_or(0.0, |p| p.rim)),
+                pin[i].extend(if p.is_some() { 1.0 } else { 0.0 }),
+                span[i].extend(0.0),
+                Vec4::from(p.map_or(Quat::IDENTITY, |p| p.shut)),
+                b.normal[i].extend(0.0),
+                p.map_or(Vec4::ZERO, |p| p.pivot.extend(0.0)),
+                p.map_or(Vec4::ZERO, |p| p.n.extend(0.0)),
+                p.map_or(Vec4::ZERO, |p| p.to_mast.extend(0.0)),
+            ]
         })
-        .collect();
-    let pin = gradients(&b.rest, tris, |i| Some(b.pin[i]));
-    let span = gradients(&b.rest, tris, |i| point(i).map(|p| p.span));
-    let mut out = Vec::with_capacity(1 + 3 * fans.len() + FOLD_ROWS * b.rest.len());
-    out.push(Vec4::new(fans.len() as f32, 0.0, 0.0, 0.0));
-    for (pivot, n, to_mast) in &fans {
-        out.extend([pivot.extend(0.0), n.extend(0.0), to_mast.extend(0.0)]);
-    }
-    for i in 0..b.rest.len() {
-        let p = point(i);
-        out.extend([
-            Vec4::new(b.pin[i], b.top[i], p.map_or(0.0, |p| p.span), p.map_or(0.0, |p| p.rim)),
-            pin[i].extend(if p.is_some() { 1.0 } else { 0.0 }),
-            span[i].extend(fan_of[i].map_or(0.0, |f| f as f32)),
-            Vec4::from(p.map_or(Quat::IDENTITY, |p| p.shut)),
-            b.normal[i].extend(0.0),
-        ]);
-    }
-    out
+        .collect()
 }
 
 /// Bounds holding the sail in every shape it takes: at rest, bellied out as far as it goes either way, and shut.
@@ -470,12 +546,70 @@ fn uv_world_scale(mesh: &Mesh) -> Option<Vec2> {
     (weight > 0.0).then(|| sum / weight)
 }
 
-/// The sail mesh cut so no triangle edge is longer than about a 14th of the sail, keeping position, normal and UV.
-fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Billow)> {
-    let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
-    let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { return None };
-    let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { return None };
-    let tris = triangles(mesh, pos.len());
+/// A position rounded to a thousandth of a mesh unit: the vertices of two layers of cloth meet at one.
+fn spot(p: [f32; 3]) -> [i64; 3] {
+    p.map(|c| (c * 1000.0).round() as i64)
+}
+
+/// A triangle's corners as `spot`s, sorted: the same for a triangle and its twin on the other layer.
+fn corners(pos: &[[f32; 3]], t: &[usize; 3]) -> [[i64; 3]; 3] {
+    let mut k = t.map(|i| spot(pos[i]));
+    k.sort();
+    k
+}
+
+/// The sail meshes of one model node that are layers of the same cloth, as groups of indices into `meshes`: meshes sharing a
+/// triangle (the same corners, any winding). The Procyon and pirate sails carry their emblem on one mesh and the plain cloth on
+/// its back in another; they must be cut and folded together (`subdivide`) or the two layers part as the cloth moves.
+fn layer_groups(meshes: &[&Mesh]) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..meshes.len()).collect();
+    let mut seen: std::collections::HashMap<[[i64; 3]; 3], usize> = std::collections::HashMap::new();
+    for (k, m) in meshes.iter().enumerate() {
+        let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { continue };
+        for t in triangles(m, pos.len()) {
+            let first = *seen.entry(corners(pos, &t)).or_insert(k);
+            join(&mut parent, k, first);
+        }
+    }
+    let mut groups: Vec<(usize, Vec<usize>)> = vec![];
+    for k in 0..meshes.len() {
+        let r = root(&mut parent, k);
+        match groups.iter_mut().find(|g| g.0 == r) {
+            Some(g) => g.1.push(k),
+            None => groups.push((r, vec![k])),
+        }
+    }
+    groups.into_iter().map(|g| g.1).collect()
+}
+
+/// Sail meshes (the layers of one cloth, `layer_groups`) cut so no triangle edge is longer than about a 14th of the cloth,
+/// keeping position, normal and UV: a cut mesh for each, and the fold data of them all. Every cloth triangle has a twin at the
+/// same place wound the other way (the cloth's other side, in the same mesh or another); a twin moves exactly as its leader on
+/// the side the sail bellies to does (`Billow::leader`), so the layers stay together however the cloth bellies and folds. A
+/// triangle with no twin gets a reversed copy, so the one-sided sail (`sail_sides.rs`) has no holes from behind.
+fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<Mesh>, Billow)> {
+    let (mut pos, mut nor, mut uv, mut own): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<Vec<[usize; 3]>>) = (vec![], vec![], vec![], vec![]);
+    for m in parts {
+        let Some(VertexAttributeValues::Float32x3(p)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
+        let Some(VertexAttributeValues::Float32x3(n)) = m.attribute(Mesh::ATTRIBUTE_NORMAL) else { return None };
+        let Some(VertexAttributeValues::Float32x2(t)) = m.attribute(Mesh::ATTRIBUTE_UV_0) else { return None };
+        let base = pos.len();
+        own.push(triangles(m, p.len()).into_iter().map(|t| t.map(|i| i + base)).collect());
+        pos.extend_from_slice(p);
+        nor.extend_from_slice(n);
+        uv.extend_from_slice(t);
+    }
+    // each part's triangles, then a reversed copy of each that has no twin
+    let mut count: std::collections::HashMap<[[i64; 3]; 3], usize> = std::collections::HashMap::new();
+    for t in own.iter().flatten() {
+        *count.entry(corners(&pos, t)).or_default() += 1;
+    }
+    let (mut tris, mut part_of) = (vec![], vec![]);
+    for (k, own) in own.iter().enumerate() {
+        let reversed: Vec<[usize; 3]> = own.iter().filter(|t| count[&corners(&pos, t)] == 1).map(|&[a, b, c]| [a, c, b]).collect();
+        part_of.extend(std::iter::repeat_n(k, own.len() + reversed.len()));
+        tris.extend(own.iter().copied().chain(reversed));
+    }
     let used: Vec<usize> = tris.iter().flatten().copied().collect();
     if used.is_empty() {
         return None;
@@ -483,26 +617,106 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
     let p = |i: usize| Vec3::from(pos[i]);
     let (lo, hi) = used.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &i| (lo.min(p(i)), hi.max(p(i))));
     let size = (hi - lo).length().max(1e-3);
-    let (ulo, uhi) = used.iter().fold((Vec2::MAX, Vec2::MIN), |(lo, hi), &i| (lo.min(Vec2::from(uv[i])), hi.max(Vec2::from(uv[i]))));
-    let uspan = (uhi - ulo).max(Vec2::splat(1e-3));
-    let sail = sail_of(pos, &tris);
+    let sail = sail_of(&pos, &tris);
+    // the way each sail bellies, the same for both its layers: its plane's normal (whichever way each triangle faces) turned
+    // forward (mesh -Z), or for a sail standing fore and aft away from the centre line. Engine choice, not the original's.
+    let face = |t: &[usize; 3]| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
+    let mut side: std::collections::HashMap<usize, (Vec3, f32)> = std::collections::HashMap::new();
+    for t in &tris {
+        let (g, e) = (face(t), side.entry(sail[t[0]]).or_insert((Vec3::ZERO, 0.0)));
+        e.0 += if g.dot(e.0) < 0.0 { -g } else { g };
+        e.1 += t.iter().map(|&i| p(i).x).sum::<f32>();
+    }
+    let side: std::collections::HashMap<usize, Vec3> = side
+        .into_iter()
+        .map(|(k, (n, x))| {
+            let n = n.normalize_or_zero();
+            let out = if n.z.abs() >= 0.25 { -n.z } else { n.x * x };
+            (k, if out < 0.0 { -n } else { n })
+        })
+        .collect();
+    let outward = |t: usize| face(&tris[t]).dot(side[&sail[tris[t][0]]]) >= 0.0;
+    // the way the cloth bellies at each place: the facing of the triangles meeting there (area-weighted), turned the way its sail
+    // bellies; one value at a place, for both layers and every wedge of a fan (the retail normals of the Navy fans' wedges disagree
+    // where the wedges meet, and the cloth would tear there)
+    let mut facing: std::collections::HashMap<[i64; 3], Vec3> = std::collections::HashMap::new();
+    for t in &tris {
+        let (g, out) = (face(t), side[&sail[t[0]]]);
+        for &i in t {
+            *facing.entry(spot(pos[i])).or_default() += if g.dot(out) < 0.0 { -g } else { g };
+        }
+    }
+    let facing = |i: usize| facing[&spot(pos[i])].normalize_or_zero();
+    // each triangle's leader: of those with its corners, the first facing the way its sail bellies, so the leaders make up one
+    // whole layer; and for each of its corners, which of the leader's it is
+    let mut first: std::collections::HashMap<[[i64; 3]; 3], usize> = std::collections::HashMap::new();
+    for (t, tri) in tris.iter().enumerate() {
+        let k = corners(&pos, tri);
+        match first.get(&k) {
+            Some(&l) if outward(l) || !outward(t) => {}
+            _ => _ = first.insert(k, t),
+        }
+    }
+    let lead: Vec<Option<(usize, [usize; 3])>> = tris
+        .iter()
+        .enumerate()
+        .map(|(t, tri)| {
+            let k = corners(&pos, tri);
+            let l = first[&k];
+            if l == t || k[0] == k[1] || k[1] == k[2] {
+                return None;
+            }
+            Some((l, tri.map(|i| tris[l].iter().position(|&j| spot(pos[j]) == spot(pos[i])).unwrap_or(0))))
+        })
+        .collect();
+    // each part's UV rectangle (the parts carry different art)
+    let mut rect = vec![(Vec2::MAX, Vec2::MIN); parts.len()];
+    for (t, tri) in tris.iter().enumerate() {
+        let r = &mut rect[part_of[t]];
+        for &i in tri {
+            *r = (r.0.min(Vec2::from(uv[i])), r.1.max(Vec2::from(uv[i])));
+        }
+    }
     let mut top = vec![f32::MIN; pos.len()];
     for &i in &used {
         top[sail[i]] = top[sail[i]].max(p(i).y);
     }
+    // each triangle's cut (rows of its patch) and its patch's first vertex
+    let cuts: Vec<usize> = tris
+        .iter()
+        .map(|&[a, b, c]| {
+            let edge = p(a).distance(p(b)).max(p(b).distance(p(c))).max(p(c).distance(p(a)));
+            ((edge / (size / 14.0)).ceil() as usize).clamp(1, 12)
+        })
+        .collect();
+    let firsts: Vec<usize> = cuts.iter().scan(0, |next, &n| Some(std::mem::replace(next, *next + (n + 1) * (n + 2) / 2))).collect();
+    // row i from corner a toward b, column j toward c
+    let at = |first: usize, n: usize, i: usize, j: usize| first + i * (2 * n + 3 - i) / 2 + j;
     let (mut out_p, mut out_n, mut out_uv, mut pin, mut idx, mut out_top, mut out_sail) = (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
-    for &[a, b, c] in &tris {
-        let edge = p(a).distance(p(b)).max(p(b).distance(p(c))).max(p(c).distance(p(a)));
-        let n = ((edge / (size / 14.0)).ceil() as usize).clamp(1, 12);
-        let first = out_p.len() as u32;
-        // row i from corner a toward b, column j toward c
-        let at = |i: usize, j: usize| first + (i * (2 * n + 3 - i) / 2 + j) as u32;
+    // where each vertex's leader is, and where each part's vertices and indices start
+    let (mut leader, mut starts): (Vec<usize>, Vec<(usize, usize)>) = (vec![], vec![]);
+    for (t, &[a, b, c]) in tris.iter().enumerate() {
+        while starts.len() <= part_of[t] {
+            starts.push((out_p.len(), idx.len()));
+        }
+        let (n, first) = (cuts[t], firsts[t]);
+        let twin = lead[t].filter(|(l, _)| cuts[*l] == n);
+        let (ulo, uhi) = rect[part_of[t]];
+        let uspan = (uhi - ulo).max(Vec2::splat(1e-3));
         for i in 0..=n {
             for j in 0..=n - i {
+                // the leader's vertex at this place: this one's share of each corner, given to the leader's same corner
+                leader.push(twin.map_or(out_p.len(), |(l, perm)| {
+                    let mut share = [0; 3];
+                    for (k, w) in [n - i - j, i, j].into_iter().enumerate() {
+                        share[perm[k]] = w;
+                    }
+                    at(firsts[l], n, share[1], share[2])
+                }));
                 let (wb, wc) = (i as f32 / n as f32, j as f32 / n as f32);
                 let wa = 1.0 - wb - wc;
                 out_p.push(p(a) * wa + p(b) * wb + p(c) * wc);
-                out_n.push((Vec3::from(nor[a]) * wa + Vec3::from(nor[b]) * wb + Vec3::from(nor[c]) * wc).normalize_or_zero());
+                out_n.push((facing(a) * wa + facing(b) * wb + facing(c) * wc).normalize_or_zero());
                 let t = Vec2::from(uv[a]) * wa + Vec2::from(uv[b]) * wb + Vec2::from(uv[c]) * wc;
                 out_uv.push(t.to_array());
                 let s = (t - ulo) / uspan;
@@ -513,31 +727,39 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
         }
         for i in 0..n {
             for j in 0..n - i {
-                idx.extend([at(i, j), at(i + 1, j), at(i, j + 1)]);
+                let v = |i, j| at(first, n, i, j) as u32;
+                idx.extend([v(i, j), v(i + 1, j), v(i, j + 1)]);
                 if j + 1 < n - i {
-                    idx.extend([at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+                    idx.extend([v(i + 1, j), v(i + 1, j + 1), v(i, j + 1)]);
                 }
             }
         }
     }
-    let mut fine = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
-    fine.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_p.iter().map(|v| v.to_array()).collect::<Vec<_>>());
-    fine.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_n.iter().map(|v| v.to_array()).collect::<Vec<_>>());
-    fine.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv);
-    fine.insert_indices(Indices::U32(idx));
+    // a twin is pinned as its leader is (its own UVs map other art)
+    for v in 0..out_p.len() {
+        let l = leader[v];
+        (out_n[v], pin[v], out_sail[v]) = (out_n[l], pin[l], out_sail[l]);
+    }
+    while starts.len() <= parts.len() {
+        starts.push((out_p.len(), idx.len()));
+    }
     let fans = fan.map(|_| {
-        let groups = fan_groups(pos, &tris);
+        let groups = fan_groups(&pos, &tris);
         let mut sails: std::collections::HashMap<usize, Option<FanSail>> = std::collections::HashMap::new();
         for &i in &used {
             if let Some((root, hub)) = groups[i] {
                 sails.entry(root).or_insert_with(|| {
-                    let verts: Vec<(Vec3, Vec3)> = used.iter().filter(|&&j| groups[j].is_some_and(|g| g.0 == root)).map(|&j| (p(j), Vec3::from(nor[j]))).collect();
+                    // its distinct places (a place is a corner of several triangles, on both layers)
+                    let mut seen = std::collections::HashSet::new();
+                    let verts: Vec<(Vec3, Vec3)> =
+                        used.iter().filter(|&&j| groups[j].is_some_and(|g| g.0 == root) && seen.insert(spot(pos[j]))).map(|&j| (p(j), Vec3::from(nor[j]))).collect();
                     FanSail::new(&verts, hub)
                 });
             }
         }
         fold_lines(&mut sails.values_mut().flatten().collect::<Vec<_>>(), mast);
-        out_p.iter().zip(&out_sail).map(|(&q, &src)| groups[src].and_then(|(root, _)| sails[&root].as_ref()).map(|f| f.point(q))).collect::<Vec<_>>()
+        // a twin takes its leader's place in its leader's fan
+        (0..out_p.len()).map(|i| groups[out_sail[i]].and_then(|(root, _)| sails[&root].as_ref()).map(|f| f.point(out_p[leader[i]]))).collect::<Vec<_>>()
     });
     // the sail shader's map of the cloth (`uv_b`): x 0 at a fan's hub .. 1 at its rim, y across its span; on other cloth x 0 at
     // its sail's bottom edge .. 1 at its top, y across it (along whichever level axis it is wider)
@@ -557,9 +779,24 @@ fn subdivide(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Bil
             }
         })
         .collect();
-    fine.insert_attribute(Mesh::ATTRIBUTE_UV_1, place);
+    // one cut mesh a part: its vertices and its triangles' indices are a run of the whole cut's
+    let meshes = starts
+        .windows(2)
+        .map(|w| {
+            let ((v0, i0), (v1, i1)) = (w[0], w[1]);
+            let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            m.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_p[v0..v1].iter().map(|v| v.to_array()).collect::<Vec<_>>());
+            m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, out_n[v0..v1].iter().map(|v| v.to_array()).collect::<Vec<_>>());
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_0, out_uv[v0..v1].to_vec());
+            m.insert_attribute(Mesh::ATTRIBUTE_UV_1, place[v0..v1].to_vec());
+            m.insert_indices(Indices::U32(idx[i0..i1].iter().map(|&i| i - v0 as u32).collect()));
+            m
+        })
+        .collect();
     let (pleats, depth) = fan.map_or((0.0, 0.0), |f| (f.pleats, f.depth));
-    Some((fine, Billow { rest: out_p, normal: out_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth }))
+    let cut = idx.as_chunks::<3>().0.iter().map(|t| t.map(|i| i as usize)).collect();
+    let parts = starts.windows(2).map(|w| w[0].0..w[1].0).collect();
+    Some((meshes, Billow { rest: out_p, normal: out_n, pin, top: out_top, size, fan: fans.unwrap_or_default(), pleats, depth, leader, tris: cut, parts }))
 }
 
 /// The fan a sail makes: its pivot (where the ribs meet), plane and span.
@@ -645,7 +882,9 @@ impl FanSail {
         if verts.len() < MIN_FAN_VERTS {
             return None;
         }
-        let n = verts.iter().map(|v| v.1).sum::<Vec3>().normalize_or_zero();
+        // the plane's normal, whichever side of the cloth each vertex faces (both layers are here, facing apart)
+        let side = verts[0].1;
+        let n = verts.iter().map(|v| if v.1.dot(side) < 0.0 { -v.1 } else { v.1 }).sum::<Vec3>().normalize_or_zero();
         if n == Vec3::ZERO {
             return None;
         }
@@ -788,8 +1027,7 @@ pub(crate) fn sail_of(pos: &[[f32; 3]], tris: &[[usize; 3]]) -> Vec<usize> {
     let mut parent: Vec<usize> = (0..pos.len()).collect();
     let mut seen = std::collections::HashMap::new();
     for (i, v) in pos.iter().enumerate() {
-        let key = v.map(|c| (c * 1000.0).round() as i64);
-        let first = *seen.entry(key).or_insert(i);
+        let first = *seen.entry(spot(*v)).or_insert(i);
         join(&mut parent, i, first);
     }
     for &[a, b, c] in tris {

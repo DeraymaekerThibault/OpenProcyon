@@ -1,6 +1,7 @@
 //! The retail particle simulation: emission, movement and attraction at the engine's 30 Hz tick, and the morphing effect
 //! meshes. Nothing here draws a particle (see `draw.rs`).
 
+use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::math::ops;
 use bevy::mesh::Indices;
@@ -17,12 +18,25 @@ pub(super) const MOVE_STEP: f32 = 0.1;
 
 /// Retail: effect detail D falls linearly from 1 at the camera to 0 at EffectsLowestDetailDistance (350, retail
 /// default profile; max detail 1.0); spawn count = rate x (D - D*L + L), L = the primitive's LowDetailParticleRateMultiply.
-/// shortcut: the original's extra off-screen test (D = 0) is not modelled; no camera = full detail.
+/// An effect off screen has D = 0 ([`effect_distance`]); no camera = full detail.
 fn detail_factor(low: f32, dist: f32) -> f32 {
     let d = (1.0 - dist / LOWEST_DETAIL_DISTANCE).clamp(0.0, 1.0);
     d - d * low + low
 }
 const LOWEST_DETAIL_DISTANCE: f32 = 350.0;
+/// Retail: the off-screen test of the detail routine is a sphere of this radius at the effect's origin against the camera's view
+/// (`docs/re/effects.md`). PROVISIONAL: the radius is the one recorded for the original's off-screen freeze (`docs/re/gunnery.md`),
+/// assumed to be the same test.
+const OFF_SCREEN_RADIUS: f32 = 1.0;
+
+/// The camera distance the detail of an effect at `at` is read at: 0 with no camera (full detail), and past the lowest-detail
+/// distance when its origin is off screen (retail D = 0, so it emits at its low-detail rate). `view` is the camera's position and,
+/// once the camera is set up, its frustum.
+fn effect_distance(view: Option<(Vec3, Option<&Frustum>)>, at: Vec3) -> f32 {
+    let Some((eye, frustum)) = view else { return 0.0 };
+    let on_screen = frustum.is_none_or(|f| f.intersects_sphere(&Sphere { center: at.into(), radius: OFF_SCREEN_RADIUS }, true));
+    if on_screen { eye.distance(at) } else { f32::INFINITY }
+}
 /// Not retail: a whole-scene live-particle budget. Above it every effect emits proportionally fewer particles, so a long fight with many
 /// Gattling tracers, damage smoke and impacts cannot pile up thousands of quads per frame. PROVISIONAL: sized for a mid-range GPU; the
 /// per-primitive `MAX_LIVE` still applies. The count lags the emission by a frame.
@@ -38,12 +52,12 @@ pub(super) fn update_fx(
     mut rng: ResMut<FxRng>,
     detail: Option<Res<DetailScale>>,
     mut q: Query<(Entity, &mut Fx, &GlobalTransform)>,
-    cam: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
+    cam: Query<(&GlobalTransform, Option<&Frustum>), (With<Camera3d>, With<crate::MainCamera>)>,
 ) {
     let frame = time.delta_secs().min(0.25);
     let detail = detail.map_or(1.0, |d| d.0);
     let scene = scene_budget_factor(q.iter().map(|(_, f, _)| f.particle_count()).sum());
-    let cam_pos = cam.single().ok().map(|c| c.translation());
+    let view = cam.single().ok().map(|(c, f)| (c.translation(), f));
     for (e, mut fx, gt) in &mut q {
         let fx = &mut *fx;
         fx.tick_acc += frame;
@@ -93,7 +107,7 @@ pub(super) fn update_fx(
                         let fire = !prim.rate.2 || st.last_key.replace(key) != Some(key);
                         r += prim.rate.at(t, 0.0) * f32::from(u8::from(fire));
                     }
-                    r *= scale * detail_factor(prim.low_rate, cam_pos.map_or(0.0, |c| c.distance(gt.translation())));
+                    r *= scale * detail_factor(prim.low_rate, effect_distance(view, gt.translation()));
                     let n = if r >= 1.0 {
                         r as u32
                     } else if r > 0.0 && rng.f() < r {
@@ -184,7 +198,14 @@ fn spawn_particle(p: &Prim, t: f32, gt: &GlobalTransform, rng: &mut FxRng, vel_s
         vel = gt.affine().transform_vector3(vel);
     }
     let life = p.life.as_ref().map_or(p.fallback_life, |c| c.at(t, p.fallback_life)).max(0.05);
-    P { pos, vel, age: 0.0, life }
+    P { pos, vel, age: 0.0, life, seed: seed_of(pos, vel) }
+}
+
+/// A particle's drawing seed in 0..1 from where and how fast it was born; it takes nothing from the effect's random stream,
+/// so the simulation is the same with or without it.
+fn seed_of(pos: Vec3, vel: Vec3) -> f32 {
+    let h = ops::sin(pos.dot(Vec3::new(12.9898, 78.233, 37.719)) + vel.dot(Vec3::new(4.1, 7.3, 1.7))) * 43758.547;
+    h - h.floor()
 }
 
 /// Repair scaffolds use the authored source/destination topology and full deploy/hold/retract curve.

@@ -343,7 +343,7 @@ pub fn asteroid_demo(
     mut selected: Local<Option<Entity>>,
     mut killed: MessageWriter<Destroyed>,
 ) {
-    if cfg.script.as_deref() != Some("asteroid") {
+    if cfg.script != Some(crate::smoke::Script::Asteroid) {
         return;
     }
     if cfg.frame == 90

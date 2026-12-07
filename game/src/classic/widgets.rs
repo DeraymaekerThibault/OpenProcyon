@@ -240,7 +240,7 @@ impl Ctx<'_> {
     pub(super) fn fill(&self, c: &mut ChildSpawnerCommands, [x, y, w, h]: [f32; 4], colour: Color) {
         c.spawn((self.node(x, y, w, h), BackgroundColor(colour)));
     }
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one text run: font, text, box and alignment, all set per call")]
     fn text_aligned(&self, c: &mut ChildSpawnerCommands, font: &str, s: &str, x: f32, w: f32, cy: f32, justify: JustifyContent, tint: Color) {
         let Some(f) = self.fonts.0.get(font).or_else(|| self.fonts.0.get("BlackChancery22")) else { return };
         let mut n = self.node(x, cy - f.height / 2.0, w, f.height);
@@ -254,6 +254,21 @@ impl Ctx<'_> {
     /// UI text in the vector face of a retail font (retail advances for the layout), horizontally centred in [x, x+w] (or left-aligned), vertically centred on `cy`.
     pub(super) fn text(&self, c: &mut ChildSpawnerCommands, font: &str, s: &str, x: f32, w: f32, cy: f32, centre: bool, tint: Color) {
         self.text_aligned(c, font, s, x, w, cy, if centre { JustifyContent::Center } else { JustifyContent::FlexStart }, tint);
+    }
+    /// `s` cut to fit `w` reference px in `font`, ending in "..." when cut (`fit_end`). Text this game makes up (names, addresses,
+    /// reasons) can be any length; the retail layout's boxes are not (#750 M).
+    pub(super) fn fit(&self, font: &str, s: &str, w: f32) -> String {
+        match self.fonts.0.get(font) {
+            Some(f) => fit_end(s, w, |t| f.width(t)),
+            None => s.to_string(),
+        }
+    }
+    /// `s` word-wrapped to `w` reference px in `font` (`wrap_lines`).
+    pub(super) fn lines(&self, font: &str, s: &str, w: f32) -> Vec<String> {
+        match self.fonts.0.get(font) {
+            Some(f) => wrap_lines(s, w, |t| f.width(t)),
+            None => vec![s.to_string()],
+        }
     }
     /// Like `text`, but the right end of the text sits at `x + w` (price columns).
     pub(super) fn text_end(&self, c: &mut ChildSpawnerCommands, font: &str, s: &str, x: f32, w: f32, cy: f32, tint: Color) {
@@ -697,7 +712,7 @@ pub(super) fn list_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], 
 }
 
 /// A list row with a price column: `cost` is right-aligned, `grey` dims the whole row (a hull the points left cannot pay for).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one list row: its box, labels, state and click action, all set per call")]
 #[allow(deprecated)] // Interaction, see pointer.rs
 pub(super) fn list_row_cost(
     ctx: &Ctx,
@@ -760,6 +775,70 @@ pub(super) fn radio(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32;
     });
 }
 
+/// What a cut text ends (or, `fit_start`, begins) with.
+const CUT: &str = "...";
+
+/// `s` if it fits `w` (as `width` measures), else its longest beginning that fits with "..." after it.
+pub(super) fn fit_end(s: &str, w: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(s) <= w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut n = chars.len();
+    while n > 0 && width(&format!("{}{CUT}", chars[..n].iter().collect::<String>().trim_end())) > w {
+        n -= 1;
+    }
+    format!("{}{CUT}", chars[..n].iter().collect::<String>().trim_end())
+}
+
+/// `s` if it fits `w`, else "..." and its longest end that fits: a text box being typed in keeps its caret in sight.
+pub(super) fn fit_start(s: &str, w: f32, width: impl Fn(&str) -> f32) -> String {
+    if width(s) <= w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut k = 0;
+    while k < chars.len() && width(&format!("{CUT}{}", chars[k..].iter().collect::<String>())) > w {
+        k += 1;
+    }
+    format!("{CUT}{}", chars[k..].iter().collect::<String>())
+}
+
+/// `s` in lines no wider than `w`: broken between words, and a word wider than a line (an address, an item id) broken where it
+/// must. Each line of `s` starts a new one; an empty `s` is one empty line.
+pub(super) fn wrap_lines(s: &str, w: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+    let mut out = vec![];
+    for para in s.lines() {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if width(&next) <= w {
+                line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            // The word alone: as many characters per line as fit (at least one).
+            let mut rest: Vec<char> = word.chars().collect();
+            while width(&rest.iter().collect::<String>()) > w && rest.len() > 1 {
+                let mut n = rest.len() - 1;
+                while n > 1 && width(&rest[..n].iter().collect::<String>()) > w {
+                    n -= 1;
+                }
+                out.push(rest[..n].iter().collect());
+                rest.drain(..n);
+            }
+            line = rest.into_iter().collect();
+        }
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 /// White text word-wrapped inside `[l, t, r, b]`, cut off at the bottom.
 pub(super) fn wrapped(ctx: &Ctx, c: &mut ChildSpawnerCommands, font: &str, s: &str, [l, t, r, b]: [f32; 4]) {
     let Some(f) = ctx.fonts.0.get(font) else { return };
@@ -802,7 +881,22 @@ pub(super) fn cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [x, y, w, h]: [f32; 
 /// A drawn pull-down box (theme.json `pulldown`, its selected look for the local player) with centred Univers10 text and, for
 /// drop-downs, the retail `FrontEnd_PullDown_Arrow` at its right end.
 #[allow(deprecated)] // Interaction, see pointer.rs
-pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], label: &str, selected: bool, action: Option<impl Bundle>, arrow: bool) {
+pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], label: &str, selected: bool, action: Option<impl Bundle>, arrow: bool) {
+    tinted_pulldown_cell(ctx, c, rect, label, Color::WHITE, selected, action, arrow);
+}
+
+/// `pulldown_cell` with its text in `tint`.
+#[allow(deprecated, clippy::too_many_arguments)] // Interaction, see pointer.rs
+pub(super) fn tinted_pulldown_cell(
+    ctx: &Ctx,
+    c: &mut ChildSpawnerCommands,
+    [l, t, r, b]: [f32; 4],
+    label: &str,
+    tint: Color,
+    selected: bool,
+    action: Option<impl Bundle>,
+    arrow: bool,
+) {
     let state = state_of(Pointer::Off, selected);
     let (root, fill) = ctx.pill(c, Family::Pulldown, state, [l, t, r - l, b - t], false);
     let mut cmds = c.commands();
@@ -814,7 +908,7 @@ pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b
     e.with_children(|c| {
         let (w, h) = (r - l, b - t);
         let text_w = if arrow { w - 24.0 } else { w };
-        ctx.text(c, "Univers10", label, 0.0, text_w, h / 2.0, true, Color::WHITE);
+        ctx.text(c, "Univers10", label, 0.0, text_w, h / 2.0, true, tint);
         if arrow {
             piece(ctx, c, "FrontEnd_PullDown_Arrow", [w - 20.0, h / 2.0 - 8.5, w, h / 2.0 + 8.5]);
         }
@@ -852,6 +946,28 @@ pub(super) fn victory_points(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, 
 
 #[cfg(test)]
 mod tests {
+    /// #750 M: one unit per character, so the expected cuts are plain to read.
+    fn chars(s: &str) -> f32 {
+        s.chars().count() as f32
+    }
+
+    #[test]
+    fn long_text_is_cut_with_dots_at_its_end_or_its_start() {
+        assert_eq!(super::fit_end("short", 10.0, chars), "short");
+        assert_eq!(super::fit_end("a game name far too long", 10.0, chars), "a game...", "no space before the dots");
+        assert!(chars(&super::fit_end("x".repeat(50).as_str(), 10.0, chars)) <= 10.0);
+        assert_eq!(super::fit_start("192.168.100.200:7777_", 12.0, chars), "...200:7777_", "the caret end stays");
+        assert_eq!(super::fit_start("ok", 12.0, chars), "ok");
+    }
+
+    #[test]
+    fn text_wraps_between_words_and_inside_a_word_too_long_for_a_line() {
+        assert_eq!(super::wrap_lines("the host refused this machine", 12.0, chars), ["the host", "refused this", "machine"]);
+        assert_eq!(super::wrap_lines("ship Ship_Very_Long_Item_Id", 10.0, chars), ["ship", "Ship_Very_", "Long_Item_", "Id"]);
+        assert_eq!(super::wrap_lines("one\ntwo", 20.0, chars), ["one", "two"], "each line of the text starts a new one");
+        assert_eq!(super::wrap_lines("", 20.0, chars), [""]);
+    }
+
     use super::*;
 
     #[test]

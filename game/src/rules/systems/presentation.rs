@@ -3,20 +3,28 @@
 use super::*;
 use bevy::math::ops;
 
-/// Mission UI widgets a view spawns (`classic/mission_ui.rs`); `ui` sets their text, visibility and portrait art.
-#[derive(Component)]
-pub enum Ui {
-    Speech,
-    SpeechTop,
-    SpeechPanel,
-    SpeechFrame,
-    SpeechHead,
-    Hint,
-    End,
-    BarTop,
-    BarBottom,
-    /// Not retail: the black cover `OP Fade` draws (`classic/mission_ui.rs` sets its alpha from `Script::fade_alpha`).
-    Fade,
+/// What the mission's and the skirmish map's scripts show over the battle this frame, kept by [`screen`]; the views draw it (the
+/// retail layout's `screens.messages`). Each text is `None` while it is not shown.
+#[derive(Resource, Default, Clone, PartialEq, Debug)]
+pub struct MissionScreen {
+    /// Gameplay speech: the subtitle over the battle, a mission's or a skirmish map script's.
+    pub speech: Option<String>,
+    /// Cutscene speech: the line in the banner at the top.
+    pub cutscene: Option<String>,
+    /// The cutscene banner's speaker portrait (a sprite name), while a cutscene line shows.
+    pub portrait: Option<String>,
+    /// The speech event's own text colour (RGBA, the TWT `Text Color`), if it has one.
+    pub speech_colour: Option<[f32; 4]>,
+    /// The mission's hint line, while the battle HUD shows.
+    pub hint: Option<String>,
+    /// The mission's end text (the result, the tallies, the keys).
+    pub end: Option<String>,
+    /// The cutscene bars at the top and the bottom.
+    pub bars: bool,
+    /// Not retail: how black `OP Fade` makes the picture, 0..1.
+    pub fade: f32,
+    /// Mission one's opening: the line playing (empty between lines); `None` outside the opening.
+    pub briefing: Option<String>,
 }
 
 /// A looping effect created by 'Create/Release Event Effect', keyed by point set + effect name.
@@ -68,67 +76,64 @@ fn campaign_total_line(mission: &str, total: u32) -> String {
     if crate::campaign::is_campaign(mission) { format!("Campaign total: {total}\n") } else { String::new() }
 }
 
-pub(super) fn ui(
+/// Keeps [`MissionScreen`] from the mission's script (or the skirmish map's), and hands gameplay speech's portrait to the
+/// bottom-right talking head (`panels::Talk`).
+pub fn screen(
+    mut out: ResMut<MissionScreen>,
     mut talk: ResMut<crate::panels::Talk>,
-    assets: Res<AssetServer>,
-    hud: Res<crate::sprites::HudData>,
-    mut images: Query<(&Ui, &mut ImageNode, &mut Node)>,
-    mission: Res<Mission>,
+    mission: Option<Res<Mission>>,
+    skirmish: Option<Res<crate::rules::skirmish::SkirmishScript>>,
     campaign_points: Res<crate::campaign::CampaignPoints>,
     stats: Option<Res<crate::stats::GameStats>>,
-    mut q: Query<(&Ui, &mut Visibility, Option<&mut Text>)>,
 ) {
+    let next = match (&mission, &skirmish) {
+        (Some(mission), _) => {
+            let (next, head) = mission_screen(mission, campaign_points.total, stats.as_deref());
+            talk.set_if_neq(crate::panels::Talk(head));
+            next
+        }
+        (None, Some(sk)) => MissionScreen { speech: Some(sk.script.subtitle.clone()).filter(|s| !s.is_empty()), speech_colour: sk.script.speech_colour(), ..default() },
+        (None, None) => MissionScreen::default(),
+    };
+    if *out != next {
+        *out = next;
+    }
+}
+
+/// A mission's screen, and the portrait the bottom-right talking head shows (gameplay speech; cutscenes use the top banner).
+fn mission_screen(mission: &Mission, campaign_total: u32, stats: Option<&crate::stats::GameStats>) -> (MissionScreen, Option<String>) {
     let sc = &mission.script;
-    let opening = mission.opening.is_some();
-    let speaking = !opening && !sc.subtitle.is_empty();
+    let opening = mission.opening.as_ref();
+    let speaking = opening.is_none() && !sc.subtitle.is_empty();
     let cutscene = speaking && sc.nis;
     let portrait = sc.face().map(String::from).or_else(|| sc.speaking.as_ref().and_then(|s| speaker_portrait(&s.0)).map(|p| format!("TalkingHead_Character_{p}")));
-    // The bottom-right talking head (panels.rs) takes over gameplay speech; cutscenes use the top banner.
-    talk.0 = (speaking && !sc.nis).then(|| portrait.clone()).flatten();
-    for (kind, mut image, mut node) in &mut images {
-        let name = match kind {
-            Ui::SpeechHead => portrait.clone(),
-            Ui::SpeechFrame => Some("TalkingHead_FloatingPortal_Open".to_string()),
-            _ => continue,
-        };
-        // Only on a change: writing the node every frame would re-render it every frame. The banner is laid out in screen px.
-        if let Some(sprite) = name.and_then(|n| crate::sprites::sprite(&assets, &hud, &n)) {
-            sprite.show(&mut image, &mut node, 1.0);
-        }
-    }
-    for (kind, mut vis, text) in &mut q {
-        let (show, content): (bool, String) = match kind {
-            Ui::Speech => (speaking && !sc.nis, sc.subtitle.clone()),
-            Ui::SpeechTop => (cutscene, sc.subtitle.clone()),
-            Ui::SpeechPanel => (cutscene, String::new()),
-            Ui::SpeechFrame | Ui::SpeechHead => (cutscene && portrait.is_some(), String::new()),
-            Ui::Hint => (!crate::panels::cinematic(Some(&mission)) && !super::console::hud_hidden() && !sc.hint.is_empty(), sc.hint.clone()),
-            Ui::End => (
-                sc.ended.is_some(),
-                sc.ended
-                    .as_ref()
-                    .map(|e| {
-                        format!(
-                            "{}\n\n{}\nVictory points earned: {}\n{}{}R restart   F10 menu",
-                            e.0,
-                            stats.as_ref().map(|s| s.table()).unwrap_or_default(),
-                            sc.score,
-                            campaign_total_line(&mission.id, campaign_points.total),
-                            if e.1 && crate::campaign::next(&mission.id).is_some() { "N next mission   " } else { "" }
-                        )
-                    })
-                    .unwrap_or_default(),
-            ),
-            Ui::BarTop | Ui::BarBottom => (sc.nis && !opening, String::new()),
-            Ui::Fade => (sc.fade_alpha() > 0.0, String::new()),
-        };
-        vis.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(mut t) = text
-            && **t != content
-        {
-            **t = content;
-        }
-    }
+    let head = (speaking && !sc.nis).then(|| portrait.clone()).flatten();
+    let end = sc.ended.as_ref().map(|e| {
+        format!(
+            "{}
+
+{}
+Victory points earned: {}
+{}{}R restart   F10 menu",
+            e.0,
+            stats.map(|s| s.table()).unwrap_or_default(),
+            sc.score,
+            campaign_total_line(&mission.id, campaign_total),
+            if e.1 && crate::campaign::next(&mission.id).is_some() { "N next mission   " } else { "" }
+        )
+    });
+    let screen = MissionScreen {
+        speech: (speaking && !sc.nis).then(|| sc.subtitle.clone()),
+        cutscene: cutscene.then(|| sc.subtitle.clone()),
+        portrait: portrait.filter(|_| cutscene),
+        speech_colour: sc.speech_colour(),
+        hint: Some(sc.hint.clone()).filter(|h| !h.is_empty() && !crate::panels::cinematic(Some(mission)) && !super::console::hud_hidden()),
+        end,
+        bars: sc.nis && opening.is_none(),
+        fade: sc.fade_alpha(),
+        briefing: opening.map(|o| o.line.clone()),
+    };
+    (screen, head)
 }
 
 pub(super) fn music(
@@ -262,6 +267,46 @@ pub(super) fn nis_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mission(data: serde_json::Value) -> Mission {
+        Mission { id: "synthetic".into(), script: crate::rules::Script::new(&data, serde_json::json!({})), data, opening: None }
+    }
+
+    /// Not retail: `OP Fade` darkens the cover to black at the middle of its time and clears it at the end.
+    #[test]
+    fn the_cover_is_black_at_the_middle_of_a_fade_and_clear_again_at_its_end() {
+        let data =
+            serde_json::json!({"rules": [{"name": "fade", "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [{"Type": "OP Fade", "Seconds": 4.0}]}]});
+        let mut m = mission(data);
+        let mut at = |dt: f32| {
+            m.script.step(&[], dt, false);
+            mission_screen(&m, 0, None).0.fade
+        };
+        assert!(at(0.01) < 0.01, "just started");
+        assert!((at(1.0) - 0.5).abs() < 0.01, "a quarter of the way: half black");
+        assert!((at(1.0) - 1.0).abs() < 0.01, "the middle: black");
+        assert!((at(1.0) - 0.5).abs() < 0.01, "on the way back");
+        assert_eq!(at(1.0), 0.0, "over: the picture is clear");
+    }
+
+    #[test]
+    fn gameplay_speech_goes_under_the_battle_and_to_the_talking_head_and_a_cutscene_line_to_the_banner() {
+        let mut m = mission(serde_json::json!({"rules": []}));
+        m.script.subtitle = "Ahoy".into();
+        m.script.speaking = Some(("JIMLINE01".into(), 3.0));
+        let (screen, head) = mission_screen(&m, 0, None);
+        assert_eq!((screen.speech.as_deref(), screen.cutscene, screen.bars), (Some("Ahoy"), None, false));
+        assert_eq!(head.as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
+        m.script.nis = true;
+        let (screen, head) = mission_screen(&m, 0, None);
+        assert_eq!((screen.speech, screen.cutscene.as_deref(), screen.bars, head), (None, Some("Ahoy"), true, None));
+        assert_eq!(screen.portrait.as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
+        let mut opening = crate::briefing::Opening::default();
+        opening.line = "Mister Hawkins.".into();
+        m.opening = Some(opening);
+        let (screen, _) = mission_screen(&m, 0, None);
+        assert_eq!((screen.cutscene, screen.bars, screen.briefing.as_deref()), (None, false, Some("Mister Hawkins.")), "the opening has its own letterbox");
+    }
 
     #[test]
     fn only_a_retail_campaign_mission_shows_the_campaign_total() {

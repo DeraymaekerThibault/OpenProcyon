@@ -476,6 +476,28 @@ fn op_teleport_places_a_mixed_group_in_its_layout_turned_to_the_heading_and_at_r
 }
 
 #[test]
+fn hiding_a_ship_makes_it_pass_through_everything_and_showing_it_undoes_set_collidable() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group"],
+        "rules": [
+            once("hide", init(), serde_json::json!([
+                {"Type": "SetCollidable", "Group/Unit Name": "Navy", "Boolean": "FALSE"},
+                {"Type": "Set Group/Unit Visibility", "Group/Unit Name": "Navy", "Boolean": "FALSE"},
+            ])),
+            once("show", when("show"), serde_json::json!([{"Type": "Set Group/Unit Visibility", "Group/Unit Name": "Navy", "Boolean": "TRUE"}])),
+        ],
+    }));
+    let hull = order_ship(&mut app, 1, "Navy", Vec3::ZERO);
+    app.update();
+    assert!(app.world().get::<crate::collision::Ghost>(hull).is_some(), "hidden: collides with nothing");
+    app.world_mut().resource_mut::<Mission>().script.flags.insert("show".into(), true);
+    app.update();
+    app.update();
+    assert!(app.world().get::<MissionShip>(hull).unwrap().visible);
+    assert!(app.world().get::<crate::collision::Ghost>(hull).is_none(), "shown: collides again, the earlier SetCollidable FALSE included");
+}
+
+#[test]
 fn op_abandon_ship_disables_the_hull_once_and_leaves_it_alive() {
     let mut app = order_app(serde_json::json!({
         "players": ["Player0 Group"],
@@ -719,7 +741,13 @@ fn say(app: &mut App, lines: &[&str]) -> String {
     app.world().resource::<Console>().log.join("\n")
 }
 fn skirmish_script(data: serde_json::Value) -> SkirmishScript {
-    SkirmishScript { script: Script::new(&data, serde_json::json!({})), paths: data["paths"].clone(), environment: serde_json::Value::Null, map_text: serde_json::Value::Null }
+    SkirmishScript {
+        script: Script::new(&data, serde_json::json!({})),
+        paths: data["paths"].clone(),
+        environment: serde_json::Value::Null,
+        map_text: serde_json::Value::Null,
+        volumes: serde_json::Value::Null,
+    }
 }
 
 #[test]

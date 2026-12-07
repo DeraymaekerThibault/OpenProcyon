@@ -19,7 +19,6 @@ impl DamageFx {
 /// The death wipe (docs/re/effects.md "Death wipe"): 0.14 s after the kill every section is hit for all it has left. Each section that was
 /// still standing is lost then: the one explosion sound and its debris piece (a section that dropped its piece earlier has none left), but
 /// no explosion burst. The speech lines the original adds for the player's own flagship are not built.
-#[allow(clippy::too_many_arguments)]
 pub fn death_wipe(
     commands: &mut Commands,
     (assets, fxl): (&AssetServer, &FxLib),
@@ -166,7 +165,7 @@ fn damage_level(r: f32) -> u8 {
 
 /// Smoke and section-loss effects of one hull or base: swaps each section's looping smoke when its damage state changes, and on
 /// loss plays the one explosion sound and drops the debris piece.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one section's smoke: the world handles it needs plus the section's own facts")]
 fn section_smoke(
     commands: &mut Commands,
     (assets, fxl): (&AssetServer, &FxLib),
@@ -216,7 +215,7 @@ fn section_smoke(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn damage_fx(
     mut commands: Commands,
     lib: Res<Library>,
@@ -548,8 +547,13 @@ pub fn crew_repair(
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
     )>,
-    (mut acc, players): (Local<f32>, Option<Res<crate::commands::Players>>),
+    (mut acc, players, mut start): (Local<f32>, Option<Res<crate::commands::Players>>, crate::scenario::BattleStart),
 ) {
+    // The period counts from the battle's start: these systems also run in the menus and a network lobby, and time banked there
+    // differs per machine, which put the rolls on other ticks on each machine of a match (#792).
+    if start.is_new() {
+        *acc = 0.0;
+    }
     *acc += time.delta_secs();
     if *acc < CREW_REPAIR_TICK {
         return;

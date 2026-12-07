@@ -16,7 +16,6 @@ pub struct Progress {
     paused_frames: u32,
 }
 
-#[allow(clippy::type_complexity)]
 pub fn orders(
     cfg: Res<crate::Config>,
     loading: Option<Res<crate::loading::Loading>>,

@@ -162,6 +162,9 @@ struct P {
     vel: Vec3,
     age: f32,
     life: f32,
+    /// Not retail: a number in 0..1 fixed at birth (not drawn from the effect's random stream), which the particle's quads
+    /// carry so a render profile can vary each particle's look (`render/smoke.rs`). Drawing only.
+    seed: f32,
 }
 struct PrimState {
     started: bool,
@@ -211,7 +214,11 @@ pub fn plugin(app: &mut App) {
         .init_resource::<FxTextures>()
         .init_resource::<Groups>()
         .add_systems(Startup, load_textures)
-        .add_systems(PostUpdate, (update_fx, render_mesh_fx, render_fx).chain().after(bevy::transform::TransformSystems::Propagate));
+        .add_systems(
+            PostUpdate,
+            // after the camera's frustum is updated: the emission reads this frame's view (sim.rs `effect_distance`)
+            (update_fx, render_mesh_fx, render_fx).chain().after(bevy::transform::TransformSystems::Propagate).after(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+        );
 }
 
 fn load_textures(lib: Res<FxLib>, assets: Res<AssetServer>, mut tex: ResMut<FxTextures>) {
@@ -256,7 +263,7 @@ pub fn spawn(commands: &mut Commands, lib: &FxLib, name: &str, parent: Option<En
 
 /// `spawn`, telling the `EffectStarted` message more than the pose says (the shot's direction, the surface normal, the shell, the host).
 /// The message is queued as a command, so `spawn` keeps taking `&mut Commands` and its callers stay as they are.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one effect spawn: name, parent, both transforms and its origin, all per call")]
 pub fn spawn_with(commands: &mut Commands, lib: &FxLib, name: &str, parent: Option<Entity>, local: Transform, world: Transform, transient: bool, origin: Origin) -> Option<Entity> {
     let &eff = lib.effects.get(name)?;
     let fx = Fx {

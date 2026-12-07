@@ -8,7 +8,8 @@
 //!   (`view::hd_sky`) as image-based light standing in for the flat ambient light;
 //! - `frame.rs`: the frame data every mod shader can read at `@binding(99)` (clock, sun, camera, the storm's last bolt, black holes);
 //! - `kit.rs`: what every block repeats: swapping a retail material for the block's, additive (ONE/ONE) drawing, no depth write;
-//! - `lights.rs`: point lights the profile puts on effects (flashes fade, fires and engines flicker);
+//! - `lights.rs`: point lights the profile puts on effects (flashes fade, fires and engines flicker); `placed_lights` switches on
+//!   the lights mods place on scenery and ships (`crate::lamps`);
 //! - `materials.rs`: brighter additive effects and shells for the bloom, smoke lit by the scene, shadow rules for effects;
 //! - `deckhands.rs`: crews on the decks, figures posed on the GPU from baked moves (`shaders/deckhands.wesl`, `data/render/deckhand.json`);
 //! - `sails.rs`: sail materials with a shader (`shaders/sail.wesl`) and cloth that bellies out with the ship's speed;
@@ -24,7 +25,8 @@
 //! - `currents.rs`: Etherium currents as flowing streaks and sparkles (`shaders/current.wesl`);
 //! - `rules.rs`: the generic `materials` block, any shader of the mod on any matched retail material, one uniform for all;
 //! - `bursts.rs`: sparks, embers, fireballs, shockwaves and smoke thrown by retail effects, glowing hull scars, ether dust
-//!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`).
+//!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`);
+//! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`).
 //!
 //! Flags are drawn by flag.rs; the profile only sets its `flag::Cloth`.
 
@@ -47,12 +49,14 @@ mod frame;
 mod holes;
 mod kit;
 mod lights;
+pub(crate) use lights::flicker_noise;
 mod materials;
 mod nebulae;
 mod replace;
 mod rules;
 pub(crate) mod sails;
 mod sky;
+mod smoke;
 mod surfaces;
 mod tracers;
 mod trails;
@@ -112,6 +116,13 @@ pub struct Look {
     pub ambient_floor: Vec3,
     pub shadows: bool,
     pub shadow_distance: f32,
+    /// Width and height in texels of each shadow cascade's map (a power of two).
+    pub shadow_map: usize,
+    /// How a pixel filters the sun's shadow map: 9 samples (`Gaussian`, Bevy's default) or one hardware 2x2 (`Hardware2x2`).
+    pub shadow_filter: bevy::light::ShadowFilteringMethod,
+    /// Cascades of the sun's shadow map (1..4): each draws every caster in its reach again, so the shadow pass costs about its
+    /// share per cascade (measured on a busy port, 4 -> 2 cascades: 10.8 -> 9.2 ms at 1080p).
+    pub shadow_cascades: usize,
     /// Multiplies additive (ONE/ONE) effect colour, so flashes and glows exceed 1 and bloom.
     pub fx_gain: f32,
     /// Multiplies the colour of the shells' own spheres.
@@ -119,6 +130,9 @@ pub struct Look {
     /// Smoke and other alpha-blended particles shaded by the scene's lights instead of drawn flat.
     pub lit_smoke: bool,
     pub lights: Vec<lights::EffectLight>,
+    /// Point lights mods place on scenery and ships (`data/lights.json`, a ship's `lights`; `lamps.rs`): how many may be lit at
+    /// once; none = not spawned at all, as classic.
+    pub placed_lights: Option<crate::lamps::Budget>,
     pub sails: Option<sails::Sails>,
     /// Crews on the decks of ships whose model marks their places (`Crew_*` nodes); none = empty decks, as classic.
     pub deckhands: Option<deckhands::Deckhands>,
@@ -130,6 +144,8 @@ pub struct Look {
     pub beams: Option<beams::Beams>,
     pub surfaces: Option<surfaces::Surfaces>,
     pub bursts: Option<bursts::Bursts>,
+    /// The retail smoke drawn as soft, lit, curling puffs (`shaders/puff.wesl`); none = the retail sprites.
+    pub smoke: Option<smoke::Smoke>,
     pub materials: Option<rules::Materials>,
     /// Black holes drawn as a horizon, lensed sky and accretion disc (`shaders/blackhole.wesl`); none = the retail ribbons only.
     pub black_holes: Option<holes::BlackHoles>,
@@ -141,7 +157,7 @@ pub struct Look {
     pub currents: Option<currents::Currents>,
     /// Retail effects (lower-cased fragments of the effect's file name) whose quads are not drawn, for a mod that draws its own:
     /// the effect keeps running (particles, timers, lights, sounds), only its drawing goes (`replace.rs`).
-    pub hide_effects: Vec<String>,
+    pub hide_effects: kit::Names,
     /// Darkened screen corners (Bevy `Vignette` intensity; 0 = none).
     pub vignette: f32,
     /// Colour fringing at rest and how much a big blast's jolt adds.
@@ -165,7 +181,8 @@ fn rgb(v: &Value) -> Option<Vec3> {
     (c.len() >= 3).then(|| Vec3::new(c[0], c[1], c[2]))
 }
 
-/// A list of lower-cased name fragments, or `default` when absent.
+/// A list of lower-cased names compared whole (ship races, combat materials), or `default` when absent. Name fragments a rule
+/// matches by are `kit::Names`.
 fn names(v: &Value, default: &[&str]) -> Vec<String> {
     match v.as_array() {
         Some(a) => a.iter().filter_map(|x| Some(x.as_str()?.to_lowercase())).collect(),
@@ -198,10 +215,21 @@ impl Look {
             ambient_floor: rgb(&v["ambient_floor"]).unwrap_or(Vec3::ZERO).clamp(Vec3::ZERO, Vec3::ONE),
             shadows: v["sun"]["shadows"].as_bool().unwrap_or(false),
             shadow_distance: num(&v["sun"]["shadow_distance"], 2000.0),
+            shadow_map: (num(&v["sun"]["shadow_map"], SHADOW_MAP as f32).clamp(256.0, 8192.0) as usize).next_power_of_two(),
+            shadow_filter: match v["sun"]["filter"].as_str() {
+                Some("hardware") => bevy::light::ShadowFilteringMethod::Hardware2x2,
+                _ => bevy::light::ShadowFilteringMethod::Gaussian,
+            },
+            shadow_cascades: num(&v["sun"]["cascades"], SHADOW_CASCADES as f32).clamp(1.0, 4.0) as usize,
             fx_gain: num(&v["fx_gain"], 1.0),
             shell_gain: num(&v["shell_gain"], 1.0),
             lit_smoke: v["lit_smoke"].as_bool().unwrap_or(false),
             lights: lights::parse(&v["lights"]),
+            placed_lights: v["placed_lights"].is_object().then(|| crate::lamps::Budget {
+                budget: num(&v["placed_lights"]["budget"], crate::lamps::DEFAULT_BUDGET as f32).max(0.0) as usize,
+                clusters: num(&v["placed_lights"]["clusters"], 0.0).max(0.0) as usize,
+                cell: num(&v["placed_lights"]["cell"], crate::lamps::DEFAULT_CELL).max(1.0),
+            }),
             sails: sails::parse(&v["sails"]),
             deckhands: deckhands::parse(&v["deckhands"]),
             engines: trails::parse_engines(&v["engines"]),
@@ -210,12 +238,13 @@ impl Look {
             beams: beams::parse(&v["beams"]),
             surfaces: surfaces::parse(&v["surfaces"]),
             bursts: bursts::parse(&v["bursts"]),
+            smoke: smoke::parse(&v["smoke"]),
             materials: rules::parse(&v["materials"]),
             black_holes: holes::parse(&v["black_holes"]),
             nebulae: nebulae::parse(&v["nebulae"]),
             bolts: bolts::parse(&v["nebulae"]["bolt"]),
             currents: currents::parse(&v["currents"]),
-            hide_effects: names(&v["hide_effects"], &[]).into_iter().filter(|n| !n.is_empty()).collect(),
+            hide_effects: kit::Names::parse(&v["hide_effects"]),
             vignette: num(&cam["vignette"], 0.0),
             aberration: num(&cam["aberration"], 0.0),
             aberration_pulse: num(&cam["aberration_pulse"], 0.0),
@@ -249,6 +278,7 @@ impl Look {
             beams, "beams", [beams::SHADER];
             surfaces, "surfaces", [surfaces::SHADER];
             bursts, "bursts", [bursts::SHADER, bursts::SMOKE_SHADER];
+            smoke, "smoke", [smoke::SHADER];
             sky, "sky", [sky::SHADER];
             black_holes, "black_holes", [holes::SHADER];
             currents, "currents", [currents::SHADER];
@@ -308,6 +338,9 @@ pub fn plugin(app: &mut App) {
     let look = Look::parse(&v).with_shaders(root);
     frame::plugin(app);
     lights::plugin(app);
+    if let Some(budget) = look.placed_lights {
+        crate::lamps::plugin(app, budget);
+    }
     materials::plugin(app);
     sails::plugin(app, &look);
     deckhands::plugin(app, &look);
@@ -316,6 +349,7 @@ pub fn plugin(app: &mut App) {
     beams::plugin(app, &look);
     surfaces::plugin(app, &look);
     bursts::plugin(app, &look);
+    smoke::plugin(app, &look);
     rules::plugin(app, &look);
     sky::plugin(app, &look);
     holes::plugin(app, &look);
@@ -326,6 +360,9 @@ pub fn plugin(app: &mut App) {
     // one baked noise volume for every block that samples it
     if look.sky.is_some() || look.nebulae.is_some() || look.currents.is_some() || look.black_holes.is_some() {
         app.add_systems(Startup, volnoise::bake);
+    }
+    if look.shadows {
+        app.insert_resource(bevy::light::DirectionalLightShadowMap { size: look.shadow_map });
     }
     app.insert_resource(look.flags).insert_resource(look).add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
 }
@@ -378,8 +415,9 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
         if look.contact_shadows {
             e.insert(bevy::pbr::ContactShadows::default());
         }
-        // the volumes of replaced clouds end their rays at the scene's depth
-        if look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace)) {
+        e.insert(look.shadow_filter);
+        // the volumes of replaced clouds end their rays at the scene's depth; soft smoke fades where it meets it
+        if look.nebulae.as_ref().is_some_and(|n| n.rules.iter().any(|r| r.replace)) || look.smoke.as_ref().is_some_and(|s| s.soft > 0.0) {
             e.insert(bevy::core_pipeline::prepass::DepthPrepass);
         }
     }
@@ -407,7 +445,7 @@ fn sun(
             sun.contact_shadows_enabled = look.contact_shadows;
             sun.illuminance *= look.sun_intensity;
             let cascades = CascadeShadowConfigBuilder {
-                num_cascades: SHADOW_CASCADES,
+                num_cascades: look.shadow_cascades,
                 first_cascade_far_bound: look.shadow_distance / FIRST_CASCADE_DIVISOR,
                 maximum_distance: look.shadow_distance,
                 ..default()
@@ -426,7 +464,9 @@ struct SkyLit {
 
 /// Bloom's soft knee width when a brightness threshold is set. Engine choice, not the original's.
 const BLOOM_THRESHOLD_SOFTNESS: f32 = 0.4;
-/// Cascades of the sun's shadow map. Engine choice, not the original's.
+/// Texels across each shadow cascade's map when the profile names none (Bevy's default).
+const SHADOW_MAP: usize = 2048;
+/// Cascades of the sun's shadow map when the profile names none. Engine choice, not the original's.
 const SHADOW_CASCADES: usize = 4;
 /// The first shadow cascade reaches `shadow_distance` divided by this. Engine choice, not the original's.
 const FIRST_CASCADE_DIVISOR: f32 = 20.0;
@@ -587,6 +627,7 @@ mod tests {
             look.tracers.is_none()
                 && look.surfaces.is_none()
                 && look.bursts.is_none()
+                && look.smoke.is_none()
                 && look.materials.is_none()
                 && look.black_holes.is_none()
                 && look.nebulae.is_none()
@@ -600,6 +641,12 @@ mod tests {
             "sun": {"shadows": true}, "fx_gain": 2.5, "flags": {"flutter": 1, "lit": true},
         }));
         assert_eq!((look.bloom, look.tonemapping, look.ssao, look.shadows, look.fx_gain), (0.3, Tonemapping::AgX, true, true, 2.5));
+        assert_eq!(look.shadow_cascades, SHADOW_CASCADES, "the engine's cascades when the profile names none");
+        let cascades = |n: f64| Look::parse(&serde_json::json!({"sun": {"cascades": n}})).shadow_cascades;
+        assert_eq!((cascades(2.0), cascades(0.0), cascades(9.0)), (2, 1, 4), "1..4");
+        let sun = Look::parse(&serde_json::json!({"sun": {"shadow_map": 3000, "filter": "hardware"}}));
+        assert_eq!((sun.shadow_map, sun.shadow_filter), (4096, bevy::light::ShadowFilteringMethod::Hardware2x2), "a power of two");
+        assert_eq!(look.shadow_map, SHADOW_MAP);
         assert_eq!(look.flags, crate::flag::Cloth { flutter: 1.0, lit: true, wind: false });
     }
 
@@ -613,7 +660,7 @@ mod tests {
     fn a_profile_with_every_block_parses() {
         let look = Look::parse(&serde_json::json!({
             "camera": {"bloom": 0.1, "bloom_threshold": 1.0}, "sky_light": 600, "sky": {"near": {"distance": 900}}, "ambient": 0.4, "sun": {"shadows": true},
-            "lights": [{"effects": "Explosion_", "lumens": 1e8, "seconds": 1.5}],
+            "lights": [{"match": "Explosion_", "lumens": 1e8, "seconds": 1.5}],
             "sails": {"glow": [1, 0.7, 0.3], "opaque": true, "billow": 0.03},
             "flags": {"flutter": 1, "lit": true, "wind": true},
             "engines": {"colors": {"Navy": [0.3, 0.6, 1.0]}}, "wakes": {"planes": [0, 60, -60]},
@@ -626,7 +673,7 @@ mod tests {
         assert_eq!(look.black_holes.as_ref().map(|b| b.lensing), Some(2.0));
         assert!(look.tracers.is_some() && look.surfaces.is_some());
         assert_eq!(look.materials.as_ref().map(|m| (m.rules.len(), m.find("hull.tga"), m.find("water"))), Some((1, Some(0), None)));
-        assert!(look.lights.iter().any(|l| "Explosion_Medium".contains(&l.effects)));
+        assert!(lights::light_for(&look.lights, "Explosion_Medium").is_some());
         assert!(look.sails.is_some() && look.engines.is_some() && look.wakes.is_some());
         assert_eq!((look.bloom_threshold, look.sky_light, look.sky.as_ref().map(|s| s.layers[0].distance), look.flags.wind), (1.0, 600.0, Some(900.0), true));
     }
@@ -638,9 +685,10 @@ mod tests {
         assert!(!has_shader(&root, "sails", sails::SHADER), "the engine ships no shaders");
         std::fs::write(root.join(sails::SHADER), "").unwrap();
         assert!(has_shader(&root, "sails", sails::SHADER));
-        let look = Look::parse(&serde_json::json!({"sails": {}, "engines": {}, "wakes": {}, "tracers": {}, "surfaces": {}, "bursts": {}, "fx_gain": 2})).with_shaders(&root);
+        let look =
+            Look::parse(&serde_json::json!({"sails": {}, "engines": {}, "wakes": {}, "tracers": {}, "surfaces": {}, "bursts": {}, "smoke": {}, "fx_gain": 2})).with_shaders(&root);
         assert!(look.sails.is_some() && look.engines.is_none() && look.wakes.is_none(), "only the block whose shader is there");
-        assert!(look.tracers.is_none() && look.surfaces.is_none() && look.bursts.is_none());
+        assert!(look.tracers.is_none() && look.surfaces.is_none() && look.bursts.is_none() && look.smoke.is_none());
         assert_eq!(look.fx_gain, 2.0, "blocks without shaders are unaffected");
         std::fs::remove_dir_all(root).unwrap();
     }

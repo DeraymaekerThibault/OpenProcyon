@@ -9,16 +9,14 @@
 //! keys are allowed, and a value of the wrong type counts as absent in the typed view. The entries of `conditions`, `actions`,
 //! `complete_when` and `fail_when` are the Types of the rule schema (`authoring::rule_schema`), not described here.
 //!
-//! `format` is an optional integer in each document (PROVISIONAL): the layout version the file was written for, `1` when absent. The
-//! game ignores it; it is there so a later change of layout can be told apart (the v0.3 freeze).
+//! Format 1 (the v0.3 freeze, OpenProcyon-editor#28): the version of these files is the mod's (`mod.json` `format`); a file has no
+//! `format` key of its own, and `--check-mod` warns when one still has. The retail exporter's own keys (`source`,
+//! `unresolved_scenery`, `unresolved_ships`) are not part of the format: imported missions may carry them, a mod's files should not.
 use super::maps::{Numbers, lenient_list};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-/// The layout version these schemas describe (the `format` key; PROVISIONAL).
-pub const MISSION_FORMAT: u32 = 1;
 
 /// `maps/<id>/mission.json`, and `script.json` of a skirmish map (the same layout; its `players`, `ships` and `groups` come from the map).
 #[derive(Clone, Debug, Default, Deserialize, JsonSchema)]
@@ -27,12 +25,6 @@ pub struct MissionDoc {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default, deserialize_with = "crate::data::lenient")]
     pub schema: Option<String>,
-    /// PROVISIONAL, ignored by the game: the layout version of this file (`1` when absent).
-    #[serde(default, deserialize_with = "crate::data::lenient")]
-    pub format: Option<u32>,
-    /// Retail exporter: the game file the mission was converted from. Not read.
-    #[serde(default, deserialize_with = "crate::data::lenient")]
-    pub source: Option<String>,
     /// The player names. Every pair of listed players is hostile unless `alliances` says otherwise.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<String>")]
@@ -109,14 +101,6 @@ pub struct MissionDoc {
     /// Retail: the journal screen's entry, `{title_id, pages: [{text_id, speech, picture}]}`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub journal: Option<Value>,
-    /// Retail exporter: scenery of the mission that could not be converted. Not read.
-    #[serde(default, deserialize_with = "lenient_list")]
-    #[schemars(with = "Vec<Value>")]
-    pub unresolved_scenery: Vec<Value>,
-    /// Retail exporter: ship classes of the mission that could not be converted. Not read.
-    #[serde(default, deserialize_with = "lenient_list")]
-    #[schemars(with = "Vec<String>")]
-    pub unresolved_ships: Vec<String>,
     /// Retail exporter: the music the scripted opening hands over to.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub handoff_music: Option<String>,
@@ -319,9 +303,6 @@ pub struct MediaDoc {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default, deserialize_with = "crate::data::lenient")]
     pub schema: Option<String>,
-    /// PROVISIONAL, ignored by the game: the layout version of this file (`1` when absent).
-    #[serde(default, deserialize_with = "crate::data::lenient")]
-    pub format: Option<u32>,
     /// Speech events by name (`Play speech event` names one; names are case-sensitive).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub speech: Option<BTreeMap<String, SpeechDoc>>,
@@ -408,7 +389,7 @@ mod tests {
     /// A synthetic mission with every key the docs and the exporter name (invented values).
     fn sample() -> Value {
         json!({
-            "$schema": "mission.schema.json", "format": 1, "source": "x", "players": ["A", "B"], "alliances": [["A", "B"]],
+            "$schema": "mission.schema.json", "players": ["A", "B"], "alliances": [["A", "B"]],
             "player_start": {"name": "A", "start": [0, 0, 0], "forward": [0, 1, 0]},
             "ships": [{"id": 1, "type": "Ship_T", "group": "A", "name": "Gull", "primary": true, "pos": [0, 0, 0], "rot": [1, 0, 0, 0, 1, 0, 0, 0, 1]}],
             "groups": {"G": [1]}, "volumes": {"V": [[0, 0], [1, 0], [1, 1]]}, "paths": {"P": [[0, 0, 0], [1, 1, 0]]},
@@ -419,7 +400,7 @@ mod tests {
             "rules": [{"name": "R", "line": 3, "Is Active": true, "Run Once": true, "conditions": [], "actions": []}],
             "map_text": [{"name": "L", "text": "Label", "pos": [0, 0, 0], "visible": false}],
             "victory": "objectives", "victory_message": "W", "defeat_message": "L", "opening_speech": [], "landmarks": {"L": [0, 0, 0]},
-            "crew_pool": [], "arms_pool": [], "play_end_movie": false, "journal_music": "M", "journal": {}, "unresolved_scenery": [], "unresolved_ships": [],
+            "crew_pool": [], "arms_pool": [], "play_end_movie": false, "journal_music": "M", "journal": {},
             "handoff_music": "H"
         })
     }
@@ -432,6 +413,12 @@ mod tests {
         let mut found: Vec<String> = crate::authoring::unknown_keys(&schema, &typo).into_iter().map(|(p, _)| p).collect();
         found.sort();
         assert_eq!(found, ["rulez", "ships[0].tpye", "tasks[0].requierd"]);
+        // Format 1 leaves out the per-file version and the retail exporter's own keys (OpenProcyon-editor#28).
+        let exporter = json!({"format": 1, "source": "x", "unresolved_scenery": [], "unresolved_ships": []});
+        let mut found: Vec<String> = crate::authoring::unknown_keys(&schema, &exporter).into_iter().map(|(p, _)| p).collect();
+        found.sort();
+        assert_eq!(found, ["format", "source", "unresolved_scenery", "unresolved_ships"]);
+        assert!(!crate::authoring::unknown_keys(&media_schema(), &json!({"format": 1})).is_empty());
     }
 
     #[test]
@@ -450,7 +437,7 @@ mod tests {
 
     #[test]
     fn media_has_its_keys_and_the_three_schemas_are_titled() {
-        let media = json!({"format": 1, "speech": {"E": {"text": "t", "duration": 1.5, "file": "f", "face": "TalkingHead_X", "color": [1, 1, 1, 1], "head": 1, "speaker": 2}},
+        let media = json!({"speech": {"E": {"text": "t", "duration": 1.5, "file": "f", "face": "TalkingHead_X", "color": [1, 1, 1, 1], "head": 1, "speaker": 2}},
                            "messages": {"M": "m"}, "ship_names": {"S": "s"}, "journal": {}});
         assert_eq!(crate::authoring::unknown_keys(&media_schema(), &media), vec![]);
         assert_eq!(MediaDoc::from_value(&media).speech.unwrap()["E"].duration, Some(1.5));

@@ -1,7 +1,8 @@
 //! The Mods screen's model: the installed mod folders and which are on (`modding.rs` owns discovery and `mods.json`), plus the
 //! table's sort, category filter and scroll. The asset overlay is built once at launch, so a change takes effect on the next start.
 //! Also the HD skies bake (`SkyBake`), which the screen starts for players who have no Python: the skies are made from each
-//! player's own copy, so they cannot ship and every player bakes them once.
+//! player's own copy, so they cannot ship and every player bakes them once. And whether each mod changes gameplay or only looks
+//! (`ModKind`), found in the background when the screen first opens: what decides whether two machines may play a network match.
 use bevy::prelude::*;
 use std::path::Path;
 use std::process::Child;
@@ -89,6 +90,91 @@ pub fn poll_bake(mut job: ResMut<BakeJob>, mut mods: ResMut<ModList>) {
     }
 }
 
+/// What switching a mod on does to the simulation: computed by laying it over the base import alone and comparing the simulation
+/// data digest of a network match (`commands::net::digest::mod_changes`), never declared by the mod. Only a gameplay mod must be on
+/// both machines of a match.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModKind {
+    /// The items it changes (`ship <id>`, `gun <id>`, `map <id>`, a table's path).
+    Gameplay(Vec<String>),
+    Looks,
+    /// It could not be checked: its data does not load on the base import alone (it may need another mod), or there is no import.
+    Unknown(String),
+}
+
+/// The running gameplay check: one worker thread, asked for each mod folder once, answering `(mod folder, kind)` as each is done.
+/// Started when the Mods screen first opens; a folder that shows up later (the HD skies a bake made) is asked then.
+#[derive(Resource, Default)]
+pub struct KindCheck {
+    rx: Option<Mutex<mpsc::Receiver<(std::path::PathBuf, ModKind)>>>,
+    ask: Option<mpsc::Sender<std::path::PathBuf>>,
+    /// The folders asked so far.
+    asked: std::collections::HashSet<std::path::PathBuf>,
+}
+
+/// Asks the gameplay check about every installed mod not asked yet, starting its thread the first time. Runs while the Mods screen
+/// shows. PROVISIONAL: about a second a mod (a partial overlay and the ship data read again); results arrive one by one and are not
+/// kept between runs.
+pub fn start_kind_check(mods: Res<ModList>, mut check: ResMut<KindCheck>) {
+    let new: Vec<std::path::PathBuf> = mods.mods.iter().map(|m| m.dir.clone()).filter(|d| !check.asked.contains(d)).collect();
+    if new.is_empty() {
+        return;
+    }
+    if check.ask.is_none() {
+        let (ask, asked) = mpsc::channel::<std::path::PathBuf>();
+        let (tx, rx) = mpsc::channel();
+        check.rx = Some(Mutex::new(rx));
+        check.ask = Some(ask);
+        let base = crate::base_assets();
+        // Ends when `KindCheck` (the asking side) is dropped.
+        std::thread::spawn(move || {
+            use crate::commands::net::digest;
+            let base_digests = crate::data::Library::read(&base).map(|lib| digest::all_digests(&base, &lib));
+            // A folder of its own: two checks of one process (tests) must not overlay into the same one.
+            static WORKERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = WORKERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let scratch = std::env::temp_dir().join(format!("openprocyon-mod-check-{}-{n}", std::process::id()));
+            for dir in asked {
+                let kind = match &base_digests {
+                    Err(e) => ModKind::Unknown(format!("the base import does not load: {e}")),
+                    Ok(b) => match digest::mod_changes(&base, b, &dir, &scratch) {
+                        Ok(items) if items.is_empty() => ModKind::Looks,
+                        Ok(items) => ModKind::Gameplay(items),
+                        Err(e) => ModKind::Unknown(e),
+                    },
+                };
+                let name = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                match &kind {
+                    ModKind::Gameplay(items) => info!(
+                        "mods: {name} changes gameplay: {}{}",
+                        items.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                        if items.len() > 5 { format!(" and {} more", items.len() - 5) } else { String::new() }
+                    ),
+                    ModKind::Looks => info!("mods: {name} changes only looks"),
+                    ModKind::Unknown(why) => info!("mods: {name} could not be checked: {why}"),
+                }
+                if tx.send((dir, kind)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+    for dir in new {
+        if check.ask.as_ref().is_some_and(|a| a.send(dir.clone()).is_ok()) {
+            check.asked.insert(dir);
+        }
+    }
+}
+
+/// Applies the gameplay check's results to the Mods screen (`ModList::kinds`).
+pub fn poll_kind_check(check: Res<KindCheck>, mut mods: ResMut<ModList>) {
+    let Some(rx) = &check.rx else { return };
+    let done: Vec<_> = rx.lock().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+    if !done.is_empty() {
+        mods.kinds.extend(done);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ModCol {
     Enabled,
@@ -109,6 +195,8 @@ pub struct ModList {
     /// The category pull-down is open.
     pub filter_open: bool,
     pub bake: SkyBake,
+    /// Each mod's gameplay check result, by its folder (`start_kind_check`); a mod not here is still being checked.
+    pub kinds: std::collections::HashMap<std::path::PathBuf, ModKind>,
 }
 
 /// Rows of the list the view draws; the view, the wheel and the scrollbar drag share it.
@@ -119,11 +207,21 @@ impl ModList {
         Self::from(crate::modding::installed(crate::bundled_mods_dir().as_deref()))
     }
     pub fn from(mods: Vec<crate::modding::Installed>) -> Self {
-        ModList { mods, sort: (ModCol::Name, true), category: None, scroll: 0, picked: None, filter_open: false, bake: SkyBake::Idle }
+        ModList { mods, sort: (ModCol::Name, true), category: None, scroll: 0, picked: None, filter_open: false, bake: SkyBake::Idle, kinds: Default::default() }
     }
     /// What is wrong with mod `i` against this engine and the other installed mods (`Installed::warnings`): empty when nothing.
     pub fn warnings(&self, i: usize) -> Vec<String> {
         self.mods.get(i).map(|m| m.warnings(&self.mods, crate::authoring::ENGINE_VERSION)).unwrap_or_default()
+    }
+    /// Mod `i`'s gameplay badge for its panel (the Effect line; a mod's own `category` may say Gameplay for a camera mod, this is computed): `looks only`, `changes gameplay (N items)`, `checking...` or `not checked`.
+    pub fn kind_label(&self, i: usize) -> String {
+        match self.mods.get(i).and_then(|m| self.kinds.get(&m.dir)) {
+            None => "checking...".into(),
+            Some(ModKind::Looks) => "looks only".into(),
+            Some(ModKind::Gameplay(items)) if items.len() == 1 => "changes gameplay (1 item)".into(),
+            Some(ModKind::Gameplay(items)) => format!("changes gameplay ({} items)", items.len()),
+            Some(ModKind::Unknown(_)) => "not checked".into(),
+        }
     }
     /// Whether mod `i`'s panel offers to bake the HD skies.
     pub fn offers_bake(&self, i: usize) -> bool {
@@ -305,5 +403,70 @@ mod tests {
         assert!(l.split_stars(), "the remaster look is on: its sky block twinkles a separate stars cube");
         l.mods[0].enabled = false;
         assert!(!l.split_stars());
+    }
+
+    #[test]
+    fn the_gameplay_badge_reads_the_check_and_says_checking_until_it_is_done() {
+        let mut l = ModList::from(vec![m("a", "Ships", true), m("b", "Visuals", true), m("c", "Ships", false), m("d", "Other", false)]);
+        for (k, n) in ["a", "b", "c", "d"].iter().enumerate() {
+            l.mods[k].dir = n.into();
+        }
+        l.kinds.insert("a".into(), ModKind::Gameplay(vec!["ship Ship_A".into(), "gun G".into()]));
+        l.kinds.insert("b".into(), ModKind::Looks);
+        l.kinds.insert("c".into(), ModKind::Unknown("needs another mod".into()));
+        let labels: Vec<String> = (0..5).map(|i| l.kind_label(i)).collect();
+        assert_eq!(labels, ["changes gameplay (2 items)", "looks only", "not checked", "checking...", "checking..."]);
+        l.kinds.insert("a".into(), ModKind::Gameplay(vec!["ship Ship_A".into()]));
+        assert_eq!(l.kind_label(0), "changes gameplay (1 item)");
+    }
+
+    /// The check as the Mods screen runs it, on the bundled mods: each asked once, results arrive in the background.
+    /// A mod that shows up after the check started (the HD skies a bake made) is asked too, and only once.
+    #[test]
+    fn a_mod_added_later_is_checked_too() {
+        let mut app = App::new();
+        let mut first = m("a", "Ships", true);
+        first.dir = "a".into();
+        app.insert_resource(ModList::from(vec![first])).init_resource::<KindCheck>();
+        app.add_systems(Update, start_kind_check);
+        app.update();
+        let mut skies = m(HD_SKIES, "Visuals", true);
+        skies.dir = HD_SKIES.into();
+        app.world_mut().resource_mut::<ModList>().mods.push(skies);
+        app.update();
+        app.update();
+        let asked = &app.world().resource::<KindCheck>().asked;
+        assert_eq!((asked.len(), asked.contains(std::path::Path::new(HD_SKIES))), (2, true));
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_check_finds_the_bundled_mods_looks_only_except_the_ship_mod() {
+        if crate::data::ship_ids(crate::assets_dir()).is_empty() {
+            eprintln!("skipped: no imported ships");
+            return;
+        }
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
+        let user = std::env::temp_dir().join(format!("procyon-mod-check-user-{}", std::process::id()));
+        let mut app = App::new();
+        app.insert_resource(ModList::from(crate::modding::installed_in(&user, Some(&bundled)))).init_resource::<KindCheck>();
+        app.add_systems(Update, (start_kind_check, poll_kind_check).chain());
+        let start = std::time::Instant::now();
+        loop {
+            app.update();
+            let l = app.world().resource::<ModList>();
+            if l.kinds.len() == l.mods.len() {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 120, "checked {} of {}", l.kinds.len(), l.mods.len());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let l = app.world().resource::<ModList>();
+        let kind = |id: &str| l.kinds[&l.mods.iter().find(|m| m.id == id).unwrap().dir].clone();
+        for id in ["remaster", "faction-colors", "free-camera", "game-speed"] {
+            assert_eq!(kind(id), ModKind::Looks, "{id}");
+        }
+        assert_eq!(kind("silver-skirmish"), ModKind::Gameplay(vec!["ship Ship_Pirate_Silver".into()]));
+        assert_eq!(app.world().resource::<KindCheck>().asked.len(), l.mods.len(), "each mod asked once");
     }
 }

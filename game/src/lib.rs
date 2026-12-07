@@ -31,7 +31,10 @@ pub mod flag;
 pub mod fx;
 mod gametime;
 pub mod geom;
+pub mod hud_layout;
 pub mod interpolate;
+pub mod invite;
+pub mod lamps;
 pub mod lifeboats;
 pub mod line_of_fire;
 pub mod loading;
@@ -47,8 +50,10 @@ pub mod pointer;
 mod profile;
 pub mod profiles;
 pub mod render;
+pub mod report;
 pub mod retail_tex;
 pub mod rules;
+pub mod sail_fade;
 pub mod sail_sides;
 pub mod scenario;
 pub mod setup;
@@ -127,10 +132,6 @@ fn is_scripted(args: &[String]) -> bool {
 /// Runs the game with one presentation (a view plugin such as the binary's `classic::plugin`); without imported assets it opens
 /// the first-run import screen instead (`setup.rs`, drawn by `setup_view`), which starts the game again once the import is done.
 pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
-    // A machine joining a match without `--lobby` asks the host for the setup and seed before anything reads the arguments.
-    if let Some(with_setup) = commands::net::fetch_setup(&std::env::args().collect::<Vec<_>>()) {
-        cli::set_args(with_setup);
-    }
     let args = cli::args();
     // Mission authoring (docs/modding.md): the rule schema needs no assets.
     if let Some(code) = rules::cli::dump_schema(args) {
@@ -139,6 +140,10 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     // `--version` and `--dump-schemas <dir>` need neither a window nor assets.
     if let Some(code) = cli::quick(args) {
         exit::quit(code);
+    }
+    // A player's start (no flags, or an invite link's): links to internet games open this program (Windows; `invite.rs`).
+    if args.len() == 1 || args.get(1).is_some_and(|a| a == "--invite") {
+        invite::register_in_background();
     }
     let script = args.iter().position(|a| a == "--script").map(|i| {
         args.get(i + 1).ok_or_else(|| "--script requires a name".to_owned()).and_then(|name| smoke::Script::parse(name)).unwrap_or_else(|err| {
@@ -230,7 +235,6 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             environment::plugin,
             nebula::plugin,
             flag::plugin,
-            sail_sides::plugin,
             audio::plugin,
             menu::plugin,
             rules::plugin,
@@ -239,7 +243,8 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             options_menu::plugin,
             starmap::plugin,
         ))
-        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin))
+        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin, report::plugin))
+        .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)
         .add_plugins(|app: &mut App| {
@@ -266,6 +271,18 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("display") => menu::Screen::Display,
             Some("tutorial") => menu::Screen::Tutorial,
             Some("missions") => menu::Screen::Missions,
+            Some("games") => menu::Screen::GameList,
+            Some("create-network") => menu::Screen::CreateNetwork,
+            // An invite link (`cli::from_link`): the game list, joining the game.
+            _ if arg("--invite").is_some() => menu::Screen::GameList,
+            // A network lobby's host (`commands::net::lobby`): Create Network Game picks the map, unless --map did.
+            _ if arg("--host").is_some() => {
+                if arg("--map").is_some() {
+                    menu::Screen::Lobby
+                } else {
+                    menu::Screen::CreateNetwork
+                }
+            }
             _ if args.iter().any(|a| a == "--menu") || (shot.is_none() && arg("--map").is_none() && arg("--mission").is_none()) => menu::Screen::Main,
             _ => menu::Screen::Battle,
         })

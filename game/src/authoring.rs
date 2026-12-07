@@ -11,7 +11,7 @@
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
 //! - [`RuleReport`] / [`rule_report_schema`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
 //! - [`sound_duration`]: how long a sound file (Ogg Vorbis) plays, read with the decoder the game plays it with.
-//! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map (`--dump-schemas <dir>`).
+//! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `data/lights.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map, `data/collision.json` and `data/docks.json` (`--dump-schemas <dir>`).
 //! - [`extensions`]: the engine's additions to the original (the table of docs/modding.md), as data.
 //! - [`check_mission`] / [`known_names`]: the mission checker behind `--check-mission`, on JSON values in memory.
 //! - [`defined_names`] / [`accepted_names`]: the names a mission defines per kind of rule field, and exactly the names a field of
@@ -30,6 +30,8 @@
 //! - [`resolved_ship`]: a ship as the loader sees it ([`ResolvedShip`]): speed, thrust, mass, hit points, mounts and every hardpoint
 //!   in game axes, each value with its [`Source`] (a JSON pointer into `ship.json`, a model node, or a fallback rule), serializable.
 //!   It is built from the merged document the loader hands back, so which of `ship.json` and the model wins is decided once.
+//! - [`scenery_collision`]: the `data/collision.json` entry of a scenery type made from its model (`--scenery-collision`), so a mod's
+//!   own island or rock blocks ships and shells.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
 //! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
@@ -45,6 +47,7 @@ use serde_json::Value;
 mod annotate;
 mod art;
 mod check_mod;
+mod collision;
 mod extensions;
 mod json;
 #[cfg(test)]
@@ -58,10 +61,11 @@ mod templates;
 pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use art::{GunBank, ShipArt, ship_art};
-pub use check_mod::{check_mod, check_mod_with, unknown_key_findings, unknown_keys};
+pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_with, unknown_key_findings, unknown_keys};
+pub use collision::scenery_collision;
 pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;
-pub use rule_report::{RuleReport, RuleReportEntry, RuleReportOutcome, rule_report_schema};
+pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome, rule_report_schema};
 pub use sound::sound_duration;
 pub use templates::{Expansion, PARAMETER_KINDS, Parameter, Template, expand_template, template_schema, templates};
 
@@ -132,7 +136,7 @@ pub fn rule_schema() -> Value {
 }
 
 /// The JSON Schemas (draft 2020-12) of the files a modder writes, as `(file name, schema)`: `ship.schema.json`, `guns.schema.json`,
-/// `bullets.schema.json`, `crew_nodes.schema.json`, `mod.schema.json`, `map.schema.json`, `mission.schema.json`, `script.schema.json`, `media.schema.json`; the files `--dump-schemas <dir>` writes. Generated from the
+/// `bullets.schema.json`, `crew_nodes.schema.json`, `lights.schema.json`, `mod.schema.json`, `map.schema.json`, `mission.schema.json`, `script.schema.json`, `media.schema.json`, `collision.schema.json`, `docks.schema.json`; the files `--dump-schemas <dir>` writes. Generated from the
 /// types the loader reads, so they cannot drift from it. Unknown keys stay allowed, as in the loader. No key is `required`: a mod's
 /// files are merged over a parent (`extends`, or a retail entry) before the loader reads them, so a partial file is valid; the loader's own
 /// validation of the merged result is unchanged. The entry of `guns.json` and `bullets.json` carries `"x-required-new"`, the dotted
@@ -151,6 +155,8 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
     all.push(("mission.schema.json", crate::data::mission_doc::mission_schema()));
     all.push(("script.schema.json", crate::data::mission_doc::script_schema()));
     all.push(("media.schema.json", crate::data::mission_doc::media_schema()));
+    all.push(("collision.schema.json", crate::data::scenery_docs::collision_schema()));
+    all.push(("docks.schema.json", crate::data::scenery_docs::docks_schema()));
     for (name, schema) in &mut all {
         // `guns.json` and `bullets.json` entries are merged key by key, so a partial entry is the normal case and no key is `required`;
         // what a NEW entry must set is listed apart, as the non-enforcing annotation `x-required-new` on the entry.
@@ -254,8 +260,8 @@ pub fn mount_rotation(rot: [f64; 3]) -> bevy::math::Quat {
 /// The inverse of [`mount_rotation`]: the `rot` triple that gives `rotation` (each angle in radians; one of the triples when there
 /// are several).
 pub fn mount_rot(rotation: bevy::math::Quat) -> [f64; 3] {
-    let (z, y, x) = rotation.to_euler(bevy::math::EulerRot::ZYX);
-    [y as f64, -z as f64, x as f64]
+    let (y, x, z) = rotation.to_euler(bevy::math::EulerRot::YXZ);
+    [y as f64, x as f64, -z as f64]
 }
 
 /// The lists of the file `rel` (its path inside the assets, `/` separators: `maps/<id>/map.json`) that an `extends` file merges by
@@ -277,7 +283,7 @@ pub fn extend(rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<Stri
 
 /// The keyed merge on its own: `entries` merged into the list at the JSON pointer `ptr` of `base`, matched by the field `field`. A
 /// matching entry is deep-merged, a new one appended, `{"<field>": k, "$remove": true}` removes one. Returns the warnings; errors as
-/// for [`extend`] (`base` may be left half changed then).
+/// for [`extend`], and `base` is left as it was then.
 pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) -> Result<Vec<String>, String> {
     let mut warnings = vec![];
     crate::modding::merge_keyed(base, ptr, field, entries, &mut warnings)?;
@@ -286,10 +292,14 @@ pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) 
 
 /// A `rot` of a map object (the nine native matrix values) as the rotation the spawner uses (Bevy axes).
 pub use crate::scenario::game_rotation;
+/// The scene origins of the world object types (the parsed `data/scenery.json` of `root`: the overlay the tool built with
+/// [`overlay_into`], so mods' own types count, or the imported assets), for [`scenery_transform`]. Empty when there is none.
+pub fn load_scenery(root: &Path) -> Value {
+    crate::scenario::load_scenery_in(root)
+}
 /// A map object (`maps/<id>/map.json` `objects` entry: `pos`, `rot`, `type`, optional `scene_origin`) placed in the world: the
-/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `docks` (the parsed
-/// `data/docks.json`, whose first dock point sets the default origin). Anchoring on the first dock is PROVISIONAL
-/// (docs/re/scenery-placement.md).
+/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (see [`load_scenery`]: each
+/// type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).
 pub use crate::scenario::scenery_transform;
 /// The fleet formations and the slot offsets of each, in the leader's frame (Bevy axes); `radii` are the ships' bounding-sphere radii.
 pub use crate::ship::{Formation, formation_slots};
@@ -380,10 +390,10 @@ mod tests {
 
     #[test]
     fn scenery_is_placed_as_the_spawner_places_it() {
-        let docks = json!({"Rock": {"points": [{"pos": [0, 0, 4]}]}});
+        let scenery = json!({"Rock": {"scene_origin": [0, 0, 4]}});
         let object = json!({"type": "Rock", "pos": [10, 20, 30], "rot": [0, 1, 0, -1, 0, 0, 0, 0, 1]});
         let q = game_rotation(&object["rot"]);
-        let tf = scenery_transform(&object, q, &docks);
+        let tf = scenery_transform(&object, q, &scenery);
         let origin = bevy::math::Vec3::Y * 4.0;
         assert!((tf.translation - (game_to_bevy([10.0, 20.0, 30.0]) - q * origin)).length() < 1e-4);
         // a quarter turn about game z: the game's +y (forward) leads to Bevy's -z
@@ -511,6 +521,10 @@ mod tests {
             {"name": "Never", "fired": false, "runs": 0, "active": false}]}"#;
         let report: RuleReport = serde_json::from_str(text).unwrap();
         assert_eq!((report.outcome, report.rules[1].first_run, report.rules[1].active), (RuleReportOutcome::Victory, None, false));
+        assert_eq!(report.version, 1, "a report from before the field has the first layout");
+        assert!(schema["properties"]["version"].is_object());
+        let written = serde_json::to_value(crate::rules::Script::new(&json!({"players": []}), json!({})).rule_report("m", RuleReportOutcome::Quit)).unwrap();
+        assert_eq!(written["version"], RULE_REPORT_VERSION, "the game writes the current layout version");
     }
 
     #[test]
@@ -524,11 +538,14 @@ mod tests {
                 "guns.schema.json",
                 "bullets.schema.json",
                 "crew_nodes.schema.json",
+                "lights.schema.json",
                 "mod.schema.json",
                 "map.schema.json",
                 "mission.schema.json",
                 "script.schema.json",
-                "media.schema.json"
+                "media.schema.json",
+                "collision.schema.json",
+                "docks.schema.json"
             ]
         );
         for (name, schema) in &all {
@@ -541,7 +558,7 @@ mod tests {
         assert!(ship["properties"]["tow"]["description"].as_str().unwrap().contains("tow line"));
         assert!(ship["properties"]["core_hp"]["description"].as_str().unwrap().contains("Core hit points"));
         assert!(ship["properties"]["$schema"].is_object(), "an editor may write the $schema key");
-        assert!(all[4].1["properties"]["requires"]["description"].as_str().unwrap().contains("mods"));
+        assert!(all[5].1["properties"]["requires"]["description"].as_str().unwrap().contains("mods"));
     }
 
     /// The definition a property's schema points to, or the property itself.
@@ -782,6 +799,7 @@ mod tests {
         }
         assert_eq!(crew_kind("Crew_Walk_P_0"), Some("Walk"));
         assert_eq!(crew_kind("Crew_Climb_Main_a"), Some("Climb"));
+        assert_eq!(crew_kind("Crew_Race_Pirate"), Some("Race"));
         assert_eq!(crew_kind("Crew_Dance_1"), None);
         assert_eq!(crew_kind("Gun_Mount"), None);
     }

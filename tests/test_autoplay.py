@@ -26,16 +26,21 @@ if __name__ == "__main__":
 
 
 class AssetsEnv(unittest.TestCase):
-    def test_each_checkout_builds_its_own_overlay(self):
-        """The default overlay sits next to the assets; a worktree using the main import must not rebuild the main one."""
+    def test_each_run_builds_its_own_overlay(self):
+        """The default overlay sits next to the assets; two runs at once (a host and a joiner, or two worktrees on the main import)
+        must not rebuild each other's tree (#792), so each run's lives in its own scratch folder. A caller's choice wins."""
         import os
+        from pathlib import Path
         from unittest import mock
 
         from tools import rungame
 
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PROCYON_OVERLAY", None)
-            env = rungame.assets_env()
-        self.assertEqual(
-            env["PROCYON_OVERLAY"], str(rungame.REPO / "local/tool-overlay")
-        )
+            a, b = rungame.assets_env("/tmp/run-a"), rungame.assets_env("/tmp/run-b")
+        self.assertEqual(a["PROCYON_OVERLAY"], str(Path("/tmp/run-a") / "overlay"))
+        self.assertNotEqual(a["PROCYON_OVERLAY"], b["PROCYON_OVERLAY"])
+        with mock.patch.dict(os.environ, {"PROCYON_OVERLAY": "/x/mine"}):
+            self.assertEqual(
+                rungame.assets_env("/tmp/run-a")["PROCYON_OVERLAY"], "/x/mine"
+            )

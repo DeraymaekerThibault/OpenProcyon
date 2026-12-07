@@ -15,6 +15,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -83,10 +84,22 @@ def lobby(name, spec, seconds, expect):
 # player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
 # "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
 # so the tick keeps waiting for them; it must give the same report (#369 phase 3 G).
-# "network": a network match instead of one run (#369 phase 4): two processes on localhost, a host (`--host`, player 0, with the lobby
-# setup and the seed 1) and a joining machine (`--join`, player 1, which gets both from the host), fixed-step with `--script commands` on both (each machine gives
+# "network": a network match instead of one run (#369 phase 4): two processes on localhost, a host (`--host`, player 0, its network
+# lobby filled in from the lobby setup, seed 1) and a joining machine (`--join`, row 1 of that lobby, ready at once), which gets the
+# rows and the seed from the host's launch (#750 phase 2 F), fixed-step with `--script commands` on both (each machine gives
 # only its own player's orders). It fails on a desync (either machine), a refused or broken match, a hang (no report) or two reports
 # that differ. The battle's rules are not judged (the other scenarios do that); skipped with --twice and --replay.
+# "leave" (with "network"): a third machine (`--join`, row 2) plays the first third of the battle and quits; the host hands its
+# player to the computer (#750 phase 5 L) and the other two machines play on and must give the same report.
+# "relay" (with "network"): the match goes through a relay server on localhost (#833 phase A; relay/, built and started here):
+# the host lists its game there (`--host --relay`), and the joining machine joins by the game code the host's log prints
+# (`--join-code --relay`).
+# "menus" (with "relay"): no lobby setup; both machines play the network menus as a player clicks them (`--script net-play-host`
+# / `net-play-join`, menu/script_hooks.rs) with a relay set (#833 phase B): the host's Create Network Game hosts on the relay (its
+# default with a relay), the joining machine finds that game as an internet row of the game list (from the relay's `list`), joins
+# it and readies, and the host launches. Passes once both machines log that the match started.
+# BATTLE_CHECK_TRACE=1: each machine of a network match also writes its trace, command log and hash dump beside its log
+# (<name>.<role>.trace.csv, .commands.jsonl, .sync.csv, .rng.txt: every battle-stream draw by its code line), for finding where two machines first differ (tools/tracediff.py, diff).
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
@@ -123,7 +136,36 @@ SCENARIOS = [
         90,
         {"network"},
     ),
+    # Two humans whose fleets meet: the_maw's first two rows start 360 apart on opposite teams, so the ships close and
+    # collide within the first minute (#792: the round 5 desync showed only once fleets met; border_dispute's never do).
+    lobby(
+        "net_contact",
+        "map=the_maw;points=1000;limit=10;slots=human,human,closed",
+        90,
+        {"network"},
+    ),
+    lobby(
+        "net_leave",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,human,computer",
+        90,
+        {"network", "leave"},
+    ),
+    lobby(
+        "net_relay",
+        "map=border_dispute;points=1000;limit=10;slots=human,human,2*computer",
+        60,
+        {"network", "relay"},
+    ),
+    Scenario("net_menu_relay", [], 30, {"network", "relay", "menus"}),
+    # "report" (with "menus"): the joining machine's state hash is made to differ (`PROCYON_DESYNC_AT`), the match stops on a desync,
+    # and each machine sends the report it is offered (`PROCYON_SEND_REPORT`) to the relay, which keeps reports here (#833 phase C).
+    Scenario("net_report_desync", [], 30, {"network", "relay", "menus", "report"}),
 ]
+MENU_STARTED = re.compile(r"net-play-(?:host|join): the match started")
+RELAY_JOINED = re.compile(r"the relay joined this machine to game [A-Z0-9]{4,6}")
+REPORT_STORED = re.compile(r"report: the relay stored it as (\S+)")
+RELAY_CODE = re.compile(r"hosting through the relay at \S+: game code ([A-Z0-9]{4,6})")
+HANDOVER = re.compile(r"the computer plays player 2 from now on")
 MATCH_END = re.compile(
     r"desync at tick \d+|the match (?:cannot start|ends at tick \d+): .*"
 )
@@ -136,8 +178,86 @@ def free_port():
         return s.getsockname()[1]
 
 
-def match_outcome(texts):
-    """(passed, summary) for the host's and the joining machine's logs of one network match."""
+class LocalRelay:
+    """The relay server (relay/, its own std-only crate) on a free localhost port while the `with` block runs."""
+
+    def __init__(self, reports=False):
+        self.reports = reports
+
+    def __enter__(self):
+        subprocess.run(
+            [
+                "cargo",
+                "build",
+                "--quiet",
+                "--manifest-path",
+                str(REPO / "relay" / "Cargo.toml"),
+            ],
+            check=True,
+        )
+        server = (
+            REPO
+            / "relay"
+            / "target"
+            / "debug"
+            / ("openprocyon-relay" + (".exe" if os.name == "nt" else ""))
+        )
+        self.dir = tempfile.TemporaryDirectory()
+        conf = Path(self.dir.name) / "relay.conf"
+        self.report_dir = Path(self.dir.name) / "reports"
+        conf.write_text(
+            "listen = 127.0.0.1:0\n"
+            + (f"report_dir = {self.report_dir}\n" if self.reports else ""),
+            encoding="utf-8",
+        )
+        self.log = Path(self.dir.name) / "relay.out"
+        self.out = self.log.open("w", encoding="utf-8")
+        self.proc = subprocess.Popen(
+            [str(server), "--config", str(conf)],
+            stdout=self.out,
+            stderr=subprocess.STDOUT,
+        )
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            m = re.search(r"listening on (\S+)", self.log.read_text(encoding="utf-8"))
+            if m:
+                self.addr = m.group(1)
+                return self
+            time.sleep(0.1)
+        self.__exit__()
+        raise RuntimeError("the relay did not start")
+
+    def __exit__(self, *exc):
+        self.proc.kill()
+        self.proc.wait()
+        self.out.close()
+        self.dir.cleanup()
+
+
+def wait_for_code(log, host, seconds=120):
+    """The game code the host's log prints once the relay listed its game (none if the host ended or took too long)."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not host.done():
+        if log.exists():
+            m = RELAY_CODE.search(log.read_text(encoding="utf-8", errors="replace"))
+            if m:
+                return m.group(1)
+        time.sleep(0.2)
+    return None
+
+
+def match_outcome(texts, leaver=None):
+    """(passed, summary) for the host's and the joining machine's logs of one network match; `leaver`: the log of a third machine
+    that quit early, whose player the computer must take over on both."""
+    if leaver is not None:
+        if "panicked at" in leaver:
+            return False, "PANIC on the machine that leaves"
+        for role, text in zip(("host", "joining machine"), texts, strict=True):
+            if not HANDOVER.search(text):
+                return (
+                    False,
+                    f"the {role} never handed the leaving player to the computer",
+                )
     for role, text in zip(("host", "joining machine"), texts, strict=True):
         if "panicked at" in text:
             return False, f"PANIC on the {role}"
@@ -322,6 +442,48 @@ def deterministic(on):
     return (["--fixed-step", "--seed", "1"], {}) if on else ([], {})
 
 
+def menus_outcome(texts):
+    """(passed, summary) for the host's and the joining machine's logs of a match played from the menus through a relay."""
+    for role, text in zip(("host", "joining machine"), texts, strict=True):
+        if "panicked at" in text:
+            return False, f"PANIC on the {role}"
+        if not MENU_STARTED.search(text):
+            return False, f"the {role} never started the match from the menus"
+    if not RELAY_CODE.search(texts[0]):
+        return False, "the host did not host on the relay"
+    if not RELAY_JOINED.search(texts[1]):
+        return False, "the joining machine did not join through the relay"
+    return True, "hosted on the relay, found in the game list, joined and launched"
+
+
+def reports_outcome(texts, stored):
+    """(passed, summary) for a match from the menus that a forced desync stopped: both machines found the desync and sent their
+    reports, which the relay keeps as two files of one game code, one per player, each with that machine's desync snapshot
+    (`stored`: each report file's name and text)."""
+    for role, text in zip(("host", "joining machine"), texts, strict=True):
+        if "panicked at" in text:
+            return False, f"PANIC on the {role}"
+        if not MENU_STARTED.search(text):
+            return False, f"the {role} never started the match from the menus"
+        if not re.search(r"desync at tick \d+", text):
+            return False, f"the {role} did not stop on the desync"
+        if not REPORT_STORED.search(text):
+            return False, f"the {role} did not send its report"
+    # <time>-<code>-p<player>-<8 hex>.report
+    labels = sorted(n.split("-", 1)[1].rsplit("-", 1)[0] for n in stored)
+    for n, text in stored.items():
+        if not re.search(r"^===== desync-\d+-p\d\.csv =====$", text, re.MULTILINE):
+            return False, f"the report {n} holds no desync snapshot"
+    codes = {label.split("-p")[0] for label in labels}
+    players = [label.split("-p")[1] for label in labels]
+    if len(stored) != 2 or len(codes) != 1 or players != ["0", "1"]:
+        return (
+            False,
+            f"the relay keeps {sorted(stored)}, not one report of each player of one game",
+        )
+    return True, f"desync found on both, two reports of game {codes.pop()} kept"
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -385,8 +547,29 @@ def main():
                     True,
                     f"skip {name:<16} (a network match; not with --twice or --replay)",
                 )
-            texts = play_match(name, game_args, seconds)
-            passed, summary = match_outcome(texts)
+            if "menus" in expect:
+                report = "report" in expect
+                with LocalRelay(reports=report) as relay:
+                    texts = play_menus(name, seconds, relay.addr, report)
+                    stored = {
+                        p.name: p.read_text(encoding="utf-8", errors="replace")
+                        for p in relay.report_dir.glob("*.report")
+                    }
+                passed, summary = (
+                    reports_outcome(texts, stored) if report else menus_outcome(texts)
+                )
+                line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
+                if not passed:
+                    line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
+                return passed, line
+            if "relay" in expect:
+                with LocalRelay() as relay:
+                    texts = play_match(name, game_args, seconds, relay=relay.addr)
+            else:
+                texts = play_match(name, game_args, seconds, "leave" in expect)
+            passed, summary = match_outcome(
+                texts[:2], texts[2] if "leave" in expect else None
+            )
             line = f"{'ok  ' if passed else 'FAIL'} {name:<16} {time.monotonic() - start:3.0f}s {summary}"
             if not passed:
                 line += f"\n    rerun: python3 -m tools.battle_check {name}   (logs: {out / name}.host.log, .join.log)"
@@ -470,36 +653,101 @@ def main():
             f"{what} gave a different report",
         )
 
-    def play_match(name, game_args, seconds):
-        """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs."""
+    def play_match(name, game_args, seconds, leave=False, relay=None):
+        """Plays one network match: the host and the joining machine at once, each in its own scratch folder; returns both logs
+        (`leave`: and a third machine's, which quits after a third of the battle; `relay`: through the relay at that address, the
+        joining machine started once the host's log names the game code)."""
         port = free_port()
         base = [*deterministic(True)[0], "--script", "commands"]
-        # The joining machine starts without --lobby and --seed: it asks the host for them (#369 phase 4 C).
+        # The joining machine starts without --lobby and --seed: the host's lobby launches with them (#750 phase 2 F).
         unseeded = [
             a
             for i, a in enumerate(base)
             if a != "--seed" and base[i - 1 : i] != ["--seed"]
         ]
+        # With a leaver, the host is not given a seed either: it picks a new one for the match, as from the menus, and sends it with
+        # the Launch (#750), so that path is played too. The machines are compared with each other, so any seed will do; the host's
+        # log names it ("launches the match (seed N)").
+        host = unseeded if leave else base
         roles = [
-            ("host", game_args, [*base, "--host", str(port), "--as-player", "0"]),
+            ("host", game_args, [*host, "--host", str(port), "--as-player", "0"]),
             (
                 "join",
                 replay_args(game_args),
                 [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "1"],
             ),
         ]
+        if leave:
+            roles.append(
+                (
+                    "leave",
+                    replay_args(game_args),
+                    [*unseeded, "--join", f"127.0.0.1:{port}", "--as-player", "2"],
+                )
+            )
+        if relay:
+            roles[0][2].extend(["--relay", relay])
+
+        def submit(pool, role, args, extra):
+            return pool.submit(
+                play,
+                name,
+                args,
+                seconds // 3 if role == "leave" else seconds,
+                out / f"{name}.{role}.log",
+                extra,
+                {
+                    "PROCYON_TRACE": str(out / f"{name}.{role}.trace.csv"),
+                    "PROCYON_COMMANDS": str(out / f"{name}.{role}.commands.jsonl"),
+                    "PROCYON_SYNC_DUMP": str(out / f"{name}.{role}.sync.csv"),
+                    "PROCYON_RNG_TRACE": str(out / f"{name}.{role}.rng.txt"),
+                }
+                if os.environ.get("BATTLE_CHECK_TRACE")
+                else {},
+            )
+
+        with ThreadPoolExecutor(len(roles)) as pool:
+            if not relay:
+                futures = [submit(pool, *role) for role in roles]
+                return [f.result() for f in futures]
+            host_log = out / f"{name}.host.log"
+            host_log.unlink(missing_ok=True)
+            hosting = submit(pool, *roles[0])
+            code = wait_for_code(host_log, hosting)
+            if code is None:
+                return [hosting.result(), "the host's log names no relay game code"]
+            role, args, extra = roles[1]
+            extra = [
+                a for a in extra if not a.startswith("127.0.0.1:") and a != "--join"
+            ]
+            joining = submit(
+                pool, role, args, [*extra, "--join-code", code, "--relay", relay]
+            )
+            return [hosting.result(), joining.result()]
+
+    def play_menus(name, seconds, relay, report=False):
+        """Plays the network menus on two machines at once through the relay at `relay` (the "menus" expectation); returns both logs.
+        `report`: the joining machine's hash differs from tick 60 on, and both send the report they are offered."""
+
+        def env(role):
+            if not report:
+                return {}
+            return {"PROCYON_SEND_REPORT": "1"} | (
+                {"PROCYON_DESYNC_AT": "60"} if role == "join" else {}
+            )
+
         with ThreadPoolExecutor(2) as pool:
             futures = [
                 pool.submit(
                     play,
                     name,
-                    args,
+                    [],
                     seconds,
                     out / f"{name}.{role}.log",
-                    extra,
-                    {},
+                    ["--script", f"net-play-{role}", "--relay", relay],
+                    env(role),
                 )
-                for role, args, extra in roles
+                for role in ("host", "join")
             ]
             return [f.result() for f in futures]
 
@@ -529,7 +777,9 @@ def main():
             run_logged(cmd, log, env, seconds * (4 if extra else 1) + 120, launch.mode)
         return gamelog.read(
             log,
-            r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)",
+            r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)"
+            r"|net-play-\w+: the match started|hosting through the relay|the relay joined this machine"
+            r"|report: ",
         )
 
     start = time.monotonic()

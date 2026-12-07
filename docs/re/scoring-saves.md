@@ -83,7 +83,7 @@ Which object types the kill-count-by-object-type table lists and the campaign po
 
 Implemented: `GameStats` (`stats.rs`) and the Game Summary page of the classic in-game overlay (`Page::Summary`, opened when a
 skirmish is decided and by the in-game menu's Summary button), drawn from `Multiplayer Stats Screen.tst` with the measurements above;
-no kill-by-object-type table or points panel; missions still end through their rules' text. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
+no kill-by-object-type table or points panel; missions still end through their rules' text. A row is one owner (the rules' owner of the ship, else its fleet). A skirmish row shows the fleet's lobby name, as the two retail summaries do ("Computer 0", "player 0"): the human's typed name, or the computer label with a number; a fleet with no lobby slot shows its map player's `name` (`map.json` `players`). PROVISIONAL: the number after "Computer" (the map player index here) and the fallback. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
 `score` that lifeboat pickups add to; no `GameStats` resource, stats screen or save serialisation yet (mission-start saves restart the mission, so a
 mission's table is not persisted).
 

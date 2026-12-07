@@ -331,6 +331,19 @@ SCREENS = [
     "Arms Selection Screen",
     "Multiplayer Stats Screen",
     "Journal Screen",
+    # Network play (#750 phase 4; LAN only, so not the Internet, friends or private-game screens).
+    "Multiplayer Lan Screen",
+    "Create Network Game Screen",
+    "Host Game Lobby",
+    "Join Game Lobby",
+    "Waiting For Players Screen",
+    "Connection Failed Different Versions Screen",
+    "Connection Failed Game Started",
+    "Connection Failed Game Full Screen",
+    "Connection Failed Bad Game Data Screen",
+    "Connection Lost Screen",
+    "Connection Lost Kicked Screen",
+    "Error No LAN Connection",
 ]
 
 

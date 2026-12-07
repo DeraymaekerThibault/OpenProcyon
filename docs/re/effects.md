@@ -80,6 +80,12 @@ GPU smoke reaches the docked repair phase and shows scaffolding (`local/feedback
 Mission 1 training-fleet impacts exercise guidance/attached effects. Geometry, morph curves, malformed GLBs and export endpoint
 regressions are included in `tools/check.sh` (98 Rust tests, 61 Python tests, six Python skips), including a live wake-head ECS test.
 
+### Flight glow on a meshed shell (decoded, unchecked against play)
+A shell's flight effect sits at the bullet's own origin and turns with it; it is not moved toward the camera. Bullet flight effects
+are in the second particle pass: drawn after the solid meshes, ONE/ONE, depth-tested and not writing depth, so the part of the glow
+behind the shell's own surface is hidden and the rest shows around it. Remake: the shared additive material, no offset (#711; the
+glow's size is #752).
+
 ## Spawning (`GenericParticleSystem` update)
 * Each tick: `count = trunc(rate(t) * detailFactor)`, where `t = now - start - delay` and `detailFactor = 1` at full detail
   (`D - D*L + L`, `L` = LowDetailParticleRateMultiply).
@@ -97,7 +103,9 @@ regressions are included in `tools/check.sh` (98 Rust tests, 61 Python tests, si
 * Each effect gets detail D = (1 - distance to camera / EffectsLowestDetailDistance) clamped to 0..1, times EffectsMaximumDetailPercentage
   (profile `.pft`, retail defaults 350 and 1.0; `EffectsAlwaysUseFullDetail` False). Spawn count = rate x (D - D*L + L), L = the primitive's
   `LowDetailParticleRateMultiply` (0.1 for the damage smoke). Far effects therefore emit down to 10%; the remake used full rate before.
-  Not modelled: an off-screen test in the same routine that forces D = 0.
+  The same routine forces D = 0 for an effect that is off screen, so it emits at its low-detail rate. Remake: `fx::sim::effect_distance`,
+  a sphere of radius 1 at the effect's origin against the camera's view (PROVISIONAL: the radius is the one recorded for the off-screen
+  freeze in `gunnery.md`, assumed to be the same test). The freeze itself is not modelled.
 * Rectangle2D render info: per particle it stores four floats evaluated at the particle's age (default -1, 1, 1, -1) and exposes them
   through a getter (default infos return false). The consumer that builds the quad was not found, so the remake still
   multiplies them by the size curve. The Damaged Section smoke texture is 32x128, matching its tall rectangle (about 1:4), so the tall plume itself is probably right.
@@ -474,10 +482,12 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
     a ≈ 2.9-3.0 units/s²; a Frigate (a ≤ 1.26) resting 45 s and a Man-O-War (a ≤ 1.04) resting 200 s never did. Both Cutter
     runs started at the same spot, so time spent inside and depth cannot be told apart; the remake breaks free at
     a ≥ 2.9 units/s².
-  - **Class.** Full-depth pull A: Cutter 4.50, Frigate 1.21-1.26, Man-O-War 0.99-1.04 units/s². A × Mass divided by the
-    hull length (collision box MaxExtents.y − MinExtents.y: 13.5, 18, 31) gives 1333, 1344-1400 and 1290-1342, so
-    A ≈ 1330 × length / Mass fits all three within ~4 % (1/√Mass does not). PROVISIONAL: three classes only. The scaling
-    with Magnitude (A × Magnitude / 9000) is PROVISIONAL too: only the Small hole was measured.
+  - **Class.** Full-depth pull A: Cutter 4.50, Frigate 1.21-1.26, Man-O-War 0.99-1.04 units/s². The original's hull factor
+    (read from its code, #643) is A = Magnitude × min(0.31546 × Y / Mass, 0.0005), Y the collision box's forward extent
+    (MaxExtents.y: 6.5, 8.5, 14), applied in the hull's horizontal plane. It gives 4.50 (capped), 1.21 and 0.99 with no fitted
+    number. So no hull is pulled harder than 0.0005 × Magnitude: 4.5, 7.5 and 12.5 units/s² on the Small, Medium and Big holes,
+    and the cap binds for light hulls. That Y is MaxExtents.y is an inference from the three classes (PROVISIONAL). The earlier
+    fit (1330 × full box length / Mass) matched the three classes but pulled light hulls far too hard.
   - **Kill.** A ship, under way or not, is destroyed about 1.1 s after it comes inside R/4 (Cutter at 35.3 units, Frigate
     at 32.4; the pull ends at 36.5 ± 0.5). The hull then breaks up where it is (the distances logged earlier, 33.6 and ~21
     units, were where the wreck stopped).
@@ -486,29 +496,30 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
   - **Unchecked against play.** Per tick, for anything overlapping the hole: nothing beyond R; pull between R/4 and R
     (ramp (1 - d/R) / 0.25, capped at 1), destroy at or inside R/4 for every class (a ship's core HP goes to 0, the hole is the
     killer, no credit; rocks die at their full hit points; torpedoes are pulled and survive). The pull direction is the line to the centre turned
-    15 degrees clockwise seen from above. The pull is an acceleration, 0.15 x hull length x Magnitude / Mass (hull term fitted,
-    PROVISIONAL; matches the three measured classes within 2 %). Why a resting ship creeps then falls: speeds under 0.1 are snapped
+    15 degrees clockwise seen from above. The pull is an acceleration, Magnitude x min(0.31546 x MaxExtents.y / Mass, 0.0005) (the
+    Class law above). Why a resting ship creeps then falls: speeds under 0.1 are snapped
     to 0 each tick, so a resting ship only creeps until one tick of pull (at 30 Hz) reaches 0.1, i.e. pull 3.0. Medium hole: only
-    the Cutter breaks free (7.5); Large: Cutter 12.5 and Frigate 3.4, the Man-O-War (2.9) never. Nothing in the pull or the
+    the Cutter breaks free (7.5); Large: Cutter 12.5 and Frigate 3.4, the Man-O-War (2.8) never. Nothing in the pull or the
     kill looks at whether the ship is under way. The 1.1 s lag is probably the destruction sequence. The Star mortar blast pushes through the same acceleration
-    helper (a = 0.148 x 12000 x hull length / Mass for up to ~2.7 s; displacement PROVISIONAL, likely under a few units).
+    helper, so its push takes the same capped hull factor (12000 x the factor for up to ~2.7 s; not built here; displacement
+    PROVISIONAL, likely under a few units). A gravity charge's well uses it too (built).
   **Which kinds a hole acts on** (unchecked against play, 2026-11; not measured): ships, rocks and torpedoes, nothing else. Ordinary shells and
   the other bullets carry none of the three kinds and are skipped (an earlier note said shells were pulled: that was wrong, the kind it meant is the
   torpedo). Inside R/4 a ship's core goes to 0 (no credit), a rock takes damage equal to its whole hit points, a torpedo is not harmed. The pull on a rock
   goes through the same force helper but with the rock's own response of 0.1 along both horizontal hull axes and 0 vertically, against a ship's 0.6 on every axis
   (so a rock is pulled at about a sixth of a ship's rate per unit force over mass; mass and hull-length factor for rocks not read: PROVISIONAL). Remake:
   `blackhole.rs` acts on ships only (rocks and torpedoes missing).
-  Remake (`blackhole.rs`): exactly the law above for every free, undocked ship, with A = 1330 × length / Mass × Magnitude /
-  9000, D = R/4, the break-free threshold 3.0 units/s² and the 1.1 s kill inside R/4, credited to nobody in the Game Summary.
+  Remake (`blackhole.rs`): exactly the law above for every free, undocked ship, with A = Magnitude × min(0.31546 × MaxExtents.y /
+  Mass, 0.0005), D = R/4, the break-free threshold 3.0 units/s² and the 1.1 s kill inside R/4, credited to nobody in the Game Summary.
   The vortex's KILL_RADIUS only ends its ribbon points. Computer captains keep out of the radius (movement.md).
   A ship the rules pinned ('Set Group/Unit Movable' FALSE) is neither pulled nor destroyed: missions 4 and 11 strand ships at a
   hole's rim that way until the player comes to tow them (inferred from the scripts, PROVISIONAL). The light `_Feather` hulls they
-  use (Mass 2000-4000) are below the fitted range: a retail save of mission 11, 26 s in, shows the pinned SS Harvester (Mass 2000,
-  11.6 units inside a Small hole's rim) with no stored pull speed at all, while the law gives it 4.4 units/s², over the 3.0 break-free
-  line. Its full-depth pull is therefore under 9.35 (law: 13.6). Remake: the law uses a Mass of at least 4000 (the Cutter, the
-  lightest measured class), which puts the Harvester at 2.2 units/s²: it creeps and is towed out. PROVISIONAL, an upper bound only.
-  Mission 4's St. Christopher (Mass 4000, 1.8 units/s² 9 units inside a Medium hole's rim) is unchanged: released, it creeps and
-  breaks free after about 80 s, so the player must reach it in time (the mission has a "Tender Lost" rule).
+  use (Mass 2000-4000) feel the capped pull. Mission 11's SS Harvester (Mass 2000, 11.6 units inside a Small hole's rim) gets 1.44
+  units/s² there, under the 3.0 break-free line, so it stores no pull speed (a retail save, 26 s in) and creeps when released.
+  Mission 4's St. Christopher (Tender Feather, Mass 4000, MaxExtents.y 11, 8.9 units inside a Medium hole's rim) creeps at about
+  0.034 units/s once released and breaks free about 26 units deep, roughly 280 s later (the earlier law gave about 80 s, too little
+  to save it); the core follows about 9 s after. A tow does not stop a falling ship (`docs/re/collision.md` "Tow constraint"), so
+  the player must link the tow before the break-free. Unchecked in play: the tender's creep speed just after release.
 * Unknown: strip UV mapping/blend (ours: additive, v = 0.5 per segment), the funnel mesh
   (not drawn: the reference video shows only the glow, beams and ribbons).
 
@@ -527,3 +538,21 @@ looping every 2 s, strobing inward); damage smoke puffs once at creation and eve
 Destroyed 3 per 15 s), each living 10 s. Once a curve's repeats are used up, time carries on from the loop's end rather than restarting at
 its start. Remake: `fx::Curve` (`keys_only`, `key_index`, `looped`), `PrimState::last_key`. PROVISIONAL: the blue docking dots stay alive while
 the marker exists in the original (ours expire after the 20 s fallback life).
+
+## Particle spin (Rotate2DChunk) - PROVISIONAL
+`Rotate2DChunk` holds one curve, `RotationInterpolatorChunk`, on the energy net's flight, Arcturian fire, star mortar and volcano impacts, rock
+chunks, the last ship chunks and the smokestack smoke. Its shapes read as a turn rate in degrees per second of the particle's age, not an angle:
+Arcturian fire starts at 600 and eases to 0 over 0.3 s, rock chunks and smoke hold 10-50, and the energy net's two crossed streaks hold +200 and
+-150 (a static angle would leave the net a single still streak, as #709 reports). The remake turns each quad in its own plane by the curve's
+integral over the particle's age (`fx::Prim::spin`, `Curve::integral`). Not read: the sense of the turn, any start angle, and whether a loop on
+this curve repeats.
+
+## Strands to the previous particle (RenderToPrevParticleChunk) - PROVISIONAL
+`RenderToPrevParticleChunk` with `PointToPrev` (only on `EnergyNetOnSail`) draws each particle as a band from the particle spawned before it
+to itself, `size` wide and facing the camera; the first particle draws nothing (`fx::Prim::to_prev`). `EnergyNetOnSail` spawns 100 particles a
+tick for its first 0.1 s on random vertices of the mesh it is given and pulses their size and colour once a second for 40 loops (about 40 s in a
+42 s primitive), so the strands form a flickering net. The remake plays it on an energy-net hit, on the hull, with the vertices of the single cloth section whose box centre is
+nearest the hit (`combat::shells::net_on_sails`), including a sail that is already destroyed (the leftover cloth mesh still takes
+the strands). A hull hit also uses the nearest cloth section. No net is drawn only when the ship has no cloth section. The net's
+speed effect still applies. A particle whose looped fade or size ends within its primitive's duration lives until it does. Not
+read: whether the original spawns one net per hit, the band's exact width and the strand order.

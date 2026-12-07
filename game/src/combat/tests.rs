@@ -100,7 +100,11 @@ fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
     use crate::commands::{Player, PlayerId, Players};
     use crate::ship::FleetMember;
     let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
-    let one = Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side::Player, false))].into(), local: PlayerId(0) };
+    let one = Players {
+        list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side::Player, false))].into(),
+        local: PlayerId(0),
+        ..Default::default()
+    };
     let f = super::difficulty::Factors::new(1, Some(&one), None);
     let (mine, ally) = (FleetMember("Player0".into(), 0), FleetMember("Player1".into(), 0));
     assert!(f.human(None, Some(&mine), Side::Player) && !f.human(None, Some(&ally), Side::Player), "an allied computer fleet is not human");
@@ -108,12 +112,13 @@ fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
     assert_eq!(f.scale(Some(f.human(None, Some(&ally), Side::Player)), false, false), 1.0, "an ally's shells hit at x1");
     assert_eq!(f.scale(Some(true), false, false), 2.0);
     assert!(!f.networked());
-    let two = Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side(1), true))].into(), local: PlayerId(0) };
+    let two =
+        Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side(1), true))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(0, Some(&two), None);
     assert!(f.networked() && f.human(None, Some(&ally), Side(1)), "the second human's ships are human on any team");
     assert_eq!(f.scale(Some(true), true, false), 1.0, "networked: no factor");
     // A mission ship goes by its mission owner (mission 2's allied SS Coventry is the script's computer).
-    let campaign = Players { list: [(PlayerId(0), player("Player", Side::Player, true))].into(), local: PlayerId(0) };
+    let campaign = Players { list: [(PlayerId(0), player("Player", Side::Player, true))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(1, Some(&campaign), None);
     assert!(f.human(Some(&"Player".into()), None, Side::Player) && !f.human(Some(&"Coventry".into()), None, Side::Player));
 }
@@ -502,6 +507,23 @@ fn a_humans_secondary_fires_at_its_captains_target_not_the_nearest_enemy() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
+    let bullets = computer_ship_bullets(true);
+    assert!(!bullets.is_empty(), "the computer ship engages its captain's target");
+    // Its port harpoons face us at 60 units: they fire their first bullet, the ordinary harpoon, with the rest of the ship's guns.
+    assert!(bullets.contains("Bullet_Harpoon"), "harpoon guns fire at will: {bullets:?}");
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn a_ship_a_rule_has_hidden_keeps_firing() {
+    // The original tests "hidden" only on a target: a hidden shooter keeps its AI and guns (#808). Here it fires on its mate's sight; a
+    // lone hidden ship sees nothing itself, unlike the original's own-range pick (a known difference, not covered here).
+    assert!(!computer_ship_bullets(false).is_empty(), "a hidden ship with a hostile in range still fires");
+}
+
+/// The bullets an enemy Frigate 60 units off fires in 10 s at the player's Frigate, its captain's target, while a visible mate of the
+/// same owner sits 80 units off the other beam; `visible` is the first Frigate's script visibility.
+fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
     let mut app = asset_app();
     app.add_message::<Sfx>()
         .add_message::<Fired>()
@@ -534,7 +556,10 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
     app.world_mut().entity_mut(me).insert(PlayerShip);
     // A skirmish map script tags every ship with MissionShip; there is no campaign Mission, so no rules AI sets its target.
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { visible: true, ..default() });
+    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible, ..default() });
+    // A visible mate of the same owner: a hidden ship sees nothing itself, but shares its owner's sight (`Sensors::in_sight`).
+    let mate = spawn(&mut app, Side::Enemy, -80.0);
+    app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible: true, ..default() });
     app.world_mut().get_mut::<crate::ship::TargetSlot>(enemy).unwrap().0 = Some(crate::ship::Held { target: me, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
     let mut bullets = std::collections::HashSet::new();
     for _ in 0..200 {
@@ -542,9 +567,7 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
         app.update();
         bullets.extend(app.world_mut().query::<&Shell>().iter(app.world()).filter(|s| s.shooter == enemy).map(|s| s.bullet.clone()));
     }
-    assert!(app.world_mut().query::<&Shell>().iter(app.world()).any(|s| s.shooter == enemy), "the computer ship engages its captain's target");
-    // Its port harpoons face us at 60 units: they fire their first bullet, the ordinary harpoon, with the rest of the ship's guns.
-    assert!(bullets.contains("Bullet_Harpoon"), "harpoon guns fire at will: {bullets:?}");
+    bullets
 }
 
 #[test]
@@ -923,6 +946,42 @@ fn crew_damage_control_follows_riggers_and_engineers() {
     assert_eq!(nearly, full);
 }
 
+/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. Its systems run on every
+/// pass of the fixed loop, menus and a network lobby included, so a clock kept across that time puts the repair rolls (battle
+/// stream draws) on other ticks on each machine of a match, by however long each sat in the lobby: a desync once a ship is damaged.
+/// Two battles alike but for the passes before their start must draw alike: the clock restarts at a battle start.
+#[test]
+#[ignore = "needs imported assets"]
+fn crew_repair_rolls_on_the_same_ticks_however_long_the_lobby_ran() {
+    let rolls = |lobby_passes: u32| {
+        let mut app = App::new();
+        app.insert_resource(crate::testutil::lib()).insert_resource(Time::<()>::default()).init_resource::<SimRng>().add_systems(Update, crew_repair);
+        let tick = |app: &mut App| {
+            app.world_mut().resource_mut::<Time>().advance_by(crate::BATTLE_TICK);
+            app.update();
+        };
+        for _ in 0..lobby_passes {
+            tick(&mut app);
+        }
+        crate::scenario::reset_sim(app.world_mut());
+        let lib = crate::testutil::lib();
+        let class = lib.index("Ship_Navy_ManOWar");
+        let mut hp = Health::new(&lib.classes[class]);
+        let sail = lib.classes[class].sections.iter().position(|s| s.material.contains("Cloth")).unwrap();
+        hp.sections[sail] *= 0.5;
+        app.world_mut().spawn((crate::scenario::SpawnIndex(0), Ship::new(class, crate::Side::Enemy), hp));
+        (0..800)
+            .map(|_| {
+                tick(&mut app);
+                app.world().resource::<SimRng>().states()[0]
+            })
+            .collect::<Vec<_>>()
+    };
+    let fresh = rolls(0);
+    assert_ne!(fresh.first(), fresh.last(), "the damaged sail is never repaired: the test sees nothing");
+    assert!(rolls(48) == fresh, "the repair rolls depend on the time before the battle");
+}
+
 /// Computer ships mended reinforced wood by 5 and iron by 2 per tick in the retail 1-vs-1 runs (their crew was not logged).
 /// The hull step is floor(10 x c x material factor) with c the mean engineering, leadership bonus included: that is 5 and 2
 /// for any c from 0.746 to 0.895, which a rating-7 engineer (the rating the computer fleets almost always hire) reaches with
@@ -1039,6 +1098,20 @@ fn shells_match_measured_retail_ballistics() {
         p += vel * dt;
     }
     assert!(p.distance(target) < 0.3, "landed {p} for {target}");
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn the_procyon_man_o_war_rear_heavy_lancer_covers_only_the_aft_half() {
+    let (guns, _) = load_weapons(assets_dir());
+    let class = load_class(assets_dir(), "Ship_Procyon_ManOWar", &guns);
+    let mount = class.mounts.iter().find(|m| m.gun == "Gun_Lancer_Heavy").unwrap();
+    let local = |dir: Vec3| mount.rot.inverse() * dir;
+    // Bevy -Z is the bow (#706: retail fires it only into the 180 degrees behind the ship).
+    assert!(crate::geom::arc_covers(local(Vec3::Z), mount.arc));
+    assert!(crate::geom::arc_covers(local(Vec3::new(0.9, 0.0, 1.0)), mount.arc));
+    assert!(!crate::geom::arc_covers(local(Vec3::NEG_Z), mount.arc));
+    assert!(!crate::geom::arc_covers(local(Vec3::new(-0.9, 0.0, -1.0)), mount.arc));
 }
 
 #[test]
@@ -1411,8 +1484,7 @@ fn tower_aim_point_is_reachable_over_the_island_terrain() {
     let class = &lib.classes[lib.index("Base_SmugglersCamp")];
     let map: serde_json::Value = serde_json::from_slice(&std::fs::read(assets_dir().join("maps/mission02/map.json")).unwrap()).unwrap();
     let o = map["objects"].as_array().unwrap().iter().find(|o| o["type"] == "Base_SmugglersCamp").unwrap();
-    let docks = crate::docking::load_docks();
-    let tf = crate::scenario::scenery_transform(o, crate::scenario::game_rotation(&o["rot"]), &docks);
+    let tf = crate::scenario::scenery_transform(o, crate::scenario::game_rotation(&o["rot"]), &crate::scenario::load_scenery());
     let ob = shapes.obstacle("Base_SmugglersCamp", &tf).unwrap();
     for (i, s) in class.sections.iter().enumerate().filter(|(_, s)| s.mission) {
         let c = (s.min + s.max) * 0.5;
@@ -2051,4 +2123,17 @@ fn a_computer_ship_shoots_animals_hostile_to_its_own_side_not_the_humans() {
 fn order_target(w: &mut World, target: Option<Entity>, spot: Option<Vec3>, fire: ManualFire) {
     let e = w.query_filtered::<Entity, With<crate::PlayerShip>>().single(w).expect("a command ship");
     w.entity_mut(e).insert((crate::ship::TargetSlot::order(target, spot), fire));
+}
+
+/// #750: a network match gets a new seed each time unless the run was given one (tests and recordings stay repeatable).
+#[test]
+fn a_network_match_seed_is_new_each_time_unless_the_run_has_one() {
+    use crate::combat::SimRng;
+    match SimRng::given_seed() {
+        Some(seed) => assert_eq!(SimRng::new_match_seed(), seed),
+        None => {
+            let seeds: std::collections::BTreeSet<u64> = (0..8).map(|_| SimRng::new_match_seed()).collect();
+            assert!(seeds.len() > 1, "{seeds:?}");
+        }
+    }
 }

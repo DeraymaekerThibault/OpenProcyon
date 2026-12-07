@@ -28,7 +28,12 @@ pub struct QuadBatch {
     pub uv: Vec<[f32; 2]>,
     pub col: Vec<[f32; 4]>,
     pub idx: Vec<u32>,
+    /// A second uv per vertex (`Mesh::ATTRIBUTE_UV_1`), empty unless the batch was made `with_tags`: the value last given to
+    /// `tag`, e.g. a particle's seed and age for a profile's shader.
+    pub tags: Vec<[f32; 2]>,
     normals: bool,
+    tagged: bool,
+    tag: [f32; 2],
 }
 
 impl QuadBatch {
@@ -37,10 +42,22 @@ impl QuadBatch {
         Self { normals: true, ..default() }
     }
 
+    /// This batch's vertices also carry a tag (`tag`).
+    pub fn with_tags(mut self) -> Self {
+        self.tagged = true;
+        self
+    }
+
+    /// The tag the following vertices carry (ignored by a batch without tags).
+    pub fn tag(&mut self, tag: [f32; 2]) {
+        self.tag = tag;
+    }
+
     /// Forgets last frame's quads and keeps the buffers.
     pub fn clear(&mut self) {
         self.pos.clear();
         self.nor.clear();
+        self.tags.clear();
         self.uv.clear();
         self.col.clear();
         self.idx.clear();
@@ -56,6 +73,9 @@ impl QuadBatch {
         self.pos.push(pos.to_array());
         if self.normals {
             self.nor.push(normal.to_array());
+        }
+        if self.tagged {
+            self.tags.push(self.tag);
         }
         self.uv.push(uv.to_array());
         self.col.push(color);
@@ -99,6 +119,9 @@ impl QuadBatch {
             put!(mesh, Mesh::ATTRIBUTE_NORMAL, Float32x3, &self.nor);
         }
         put!(mesh, Mesh::ATTRIBUTE_UV_0, Float32x2, &self.uv);
+        if self.tagged {
+            put!(mesh, Mesh::ATTRIBUTE_UV_1, Float32x2, &self.tags);
+        }
         put!(mesh, Mesh::ATTRIBUTE_COLOR, Float32x4, &self.col);
         if let Some(Indices::U32(old)) = mesh.indices_mut() {
             old.clear();
@@ -142,7 +165,15 @@ mod tests {
         assert_eq!(&b.idx[6..], [4, 5, 6, 5, 7, 6], "the second quad indexes its own vertices");
         let mut plain = QuadBatch::default();
         unit(&mut plain, 0.0);
-        assert!(plain.nor.is_empty(), "no normals unless asked for");
+        assert!(plain.nor.is_empty() && plain.tags.is_empty(), "no normals or tags unless asked for");
+        let mut tagged = QuadBatch::default().with_tags();
+        tagged.tag([0.25, 0.5]);
+        unit(&mut tagged, 0.0);
+        tagged.tag([0.75, 1.0]);
+        unit(&mut tagged, 1.0);
+        assert_eq!((&tagged.tags[..4], &tagged.tags[4..]), (&[[0.25, 0.5]; 4][..], &[[0.75, 1.0]; 4][..]), "each quad carries the tag given before it");
+        let mut m = mesh();
+        assert!(tagged.write(&mut m) && m.attribute(Mesh::ATTRIBUTE_UV_1).is_some_and(|a| a.len() == 8));
     }
 
     #[test]

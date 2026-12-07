@@ -745,3 +745,13 @@ fn the_panel_text_shows_the_window_hints_and_the_typed_line() {
     let text = c.display();
     assert!(!text.contains("more above") && text.starts_with("l0\n") && text.contains("v 4 more below"), "{text}");
 }
+
+#[test]
+fn pasted_text_joins_the_line_on_one_line_and_within_its_limit() {
+    let mut c = Console::default();
+    c.key(&Key::Character("give ".into()));
+    c.paste("gold\t100\r\n");
+    assert_eq!(c.line, "give gold 100", "breaks and tabs become spaces, the trailing break is dropped");
+    c.paste(&"x".repeat(MAX_LINE));
+    assert_eq!(c.line.chars().count(), MAX_LINE);
+}

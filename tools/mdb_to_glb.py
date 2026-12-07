@@ -20,8 +20,9 @@ from pathlib import Path
 
 from PIL import Image
 
+from tools import importlog
 from tools.gamefs import ci_file, ci_files
-from tools.mdb import normal, parse
+from tools.mdb import MdbError, normal, parse
 from tools.msb import parse as parse_msb
 from tools.msb import parse_scene, parse_scene_file
 from tools.skin import build as build_skin
@@ -116,12 +117,13 @@ def scene_files(root, scene):
     return files or scene_layers(root, scene)
 
 
-def convert(root, scene, model=0, files=None, skin=None, offsets=False):
+def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0):
     """offsets: place each layer at its MSB node's position minus pivot, as a node translation (the original's rest pose: ships,
     their debris, islands and bases; without it a layer stays in its MDB vertex frame).
     files: explicit MDB paths (e.g. one gun layer); default is every <scene>_Layer*.mdb plus MSB hardpoints.
     model: the detail level (index into the MDB's models), or a function of the layer's file stem.
-    skin: the MSB scene holding the skeleton and clip of a skinned animal mesh (tools/skin.py)."""
+    skin: the MSB scene holding the skeleton and clip of a skinned animal mesh (tools/skin.py).
+    yaw: the mesh node's yaw (MSB rot[0], radians) about up, applied as a glTF y-rotation so a bullet whose mesh is authored along starboard lines up with flight (-Z)."""
     root = Path(root)
     explicit = files is not None
     files = files if explicit else scene_files(root, scene)
@@ -196,9 +198,21 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False):
         mat_index[name] = len(materials) - 1
         return mat_index[name]
 
+    read = 0
     for f in files:
         raw = f.read_bytes()
-        mdb = parse(raw)
+        try:
+            mdb = parse(raw)
+        except MdbError as e:
+            if explicit:
+                raise
+            # Mods ship truncated placeholder layers (a few hundred bytes, the header claiming far more): the model keeps its
+            # other layers.
+            importlog.degraded(
+                f"BD_Meshes/{f.name}", f"unreadable ({e}); layer left out"
+            )
+            continue
+        read += 1
         level = model(f.stem) if callable(model) else model
         m = mdb.models[min(level, len(mdb.models) - 1)]
         pos = b"".join(struct.pack("<3f", *to_gltf(v.pos)) for v in m.vertices)
@@ -263,6 +277,9 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False):
         meshes.append({"name": f.stem, "primitives": prims})
         mesh_node = len(nodes)
         nodes.append({"name": f.stem, "mesh": len(meshes) - 1})
+        if abs(yaw) > 1e-6:
+            h = math.sin(yaw / 2), math.cos(yaw / 2)
+            nodes[-1]["rotation"] = [0, h[0], 0, h[1]]
         # A destroyed section's "<A>Damage_<B>" mesh replaces "<A>_<B>" on the same scene node, so it takes that node's place.
         shift = shifts.get(f.stem.lower()) or shifts.get(
             f.stem.lower().replace("damage_", "_", 1)
@@ -281,6 +298,8 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False):
             animations += anims
             extra_roots.append(skeleton)
 
+    if not read:
+        raise MdbError(f"no readable layer of {scene}")
     first_hp = len(nodes)
     for n, pos in [] if explicit else hardpoints(root, scene):
         h = math.sin(n.rot[0] / 2), math.cos(n.rot[0] / 2)

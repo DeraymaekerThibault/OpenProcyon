@@ -53,7 +53,7 @@ impl Script {
             }
             T::IsShipInTow => {
                 let (x, y) = (ids(w, s(c, "Towing Group")), ids(w, s(c, "Target to Tow")));
-                self.tows.iter().any(|t| x.contains(&t.0) && y.contains(&t.1)) == b(c, "Boolean")
+                self.tows.0.iter().any(|t| x.contains(&t.0) && y.contains(&t.1)) == b(c, "Boolean")
             }
             T::IsGroupAAttackingGroupB => self.attacking(w, s(c, "GroupA Name"), s(c, "GroupB Name")),
             T::GroupUnitHitAtLeastXTimes => self.hit_total(w, c, None) as f32 >= f(c, "Number Of Times Hit"),

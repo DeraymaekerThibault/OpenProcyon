@@ -139,25 +139,34 @@ pub fn compare(recorded: Option<u64>, mine: u64) -> Result<(), u64> {
 
 /// End of every `SYNC_EVERY`th tick of the first battle: hash the state, record it, check it against the recording, or keep it for the
 /// other machines of a network match.
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 pub(super) fn check(
     clock: Res<Clock>,
     rng: Option<Res<SimRng>>,
     ships: Query<(&SpawnIndex, &Ship, &Transform, &Health)>,
     shells: Query<(&SpawnIndex, &Transform), With<Shell>>,
-    (rec, replay, turns): (Option<ResMut<Recorder>>, Option<Res<Replay>>, Option<ResMut<Turns>>),
+    (rec, replay, turns, world_orders): (Option<ResMut<Recorder>>, Option<Res<Replay>>, Option<ResMut<Turns>>, Option<Res<super::lockstep::OrderHash>>),
     mut exit: MessageWriter<AppExit>,
     mut stopped: Local<bool>,
 ) {
     // The tick that just ran (the clock counted it at its start).
     let Some(tick) = clock.tick.checked_sub(1) else { return };
-    if !clock.active || clock.battle != 0 || !tick.is_multiple_of(SYNC_EVERY) || *stopped {
+    // Only a run's first battle is recorded or replayed; a network match hashes whichever battle of the run it is (#750 N: one started
+    // from the menus after another battle).
+    let (first, network) = (clock.battle == 0, turns.as_ref().is_some_and(|t| t.exchanges_hashes()));
+    if !clock.active || !(first || network) || !tick.is_multiple_of(SYNC_EVERY) || *stopped {
         return;
     }
     let state = || ships.iter().map(|(i, ship, transform, health)| ShipState { index: *i, ship, transform, health }).collect::<Vec<_>>();
     let shell_list = || shells.iter().map(|(i, tf)| (*i, tf.translation)).collect::<Vec<_>>();
     let rng = rng.map_or([0; 4], |r| r.states());
-    let hash = state_hash(state(), shell_list(), rng);
+    let mut hash = state_hash(state(), shell_list(), rng);
+    // Dev hook (tools/battle_check.py `net_report_desync`): `PROCYON_DESYNC_AT=<tick>` makes this machine's hash differ from that tick
+    // on in a network match, so the other machine finds a desync without one in the simulation.
+    if network && forced_desync().is_some_and(|at| tick >= at) {
+        hash ^= 1;
+    }
+    crate::combat::rng_trace::line(format_args!("tick {tick} battle {:016x}", rng[0]));
     if let Ok(path) = std::env::var("PROCYON_SYNC_DUMP") {
         use std::io::Write;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&path);
@@ -165,14 +174,15 @@ pub(super) fn check(
             warn!("PROCYON_SYNC_DUMP: cannot write {path}: {e}");
         }
     }
-    if let Some(mut rec) = rec {
+    if let Some(mut rec) = rec.filter(|_| first) {
         rec.flush();
         rec.line(&Line::Sync { tick, hash });
     }
     if let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) {
-        turns.record_sync(tick, hash, snapshot(&mut state(), tick));
+        let orders = world_orders.map_or(0, |o| o.0);
+        turns.record_sync(tick, hash, orders, snapshot(&mut state(), tick));
     }
-    let Some(replay) = replay.filter(|r| !r.finished) else { return };
+    let Some(replay) = replay.filter(|r| first && !r.finished) else { return };
     if let Err(theirs) = compare(replay.syncs.get(&tick).copied(), hash) {
         *stopped = true;
         error!("desync at tick {tick}: this machine's state hash is {hash:016x}, the recording's {theirs:016x}; the battle stops");
@@ -187,6 +197,12 @@ pub(super) fn check(
     }
 }
 
+/// `PROCYON_DESYNC_AT`, read once.
+fn forced_desync() -> Option<u32> {
+    static AT: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| std::env::var("PROCYON_DESYNC_AT").ok().and_then(|v| v.trim().parse().ok()))
+}
+
 /// Where a desync snapshot of a network match goes: beside the command recording when there is one, else the working folder.
 fn snapshot_path(tick: u32, player: super::PlayerId) -> String {
     match std::env::var("PROCYON_COMMANDS") {
@@ -195,28 +211,56 @@ fn snapshot_path(tick: u32, player: super::PlayerId) -> String {
     }
 }
 
-/// Writes this machine's state at a desync's tick (`snapshot_path`).
-pub(super) fn write_snapshot(tick: u32, snapshot: &str, me: super::PlayerId) {
+/// Writes this machine's state at a desync's tick (`snapshot_path`): the file, once written.
+pub(super) fn write_snapshot(tick: u32, snapshot: &str, me: super::PlayerId) -> Option<std::path::PathBuf> {
     let path = snapshot_path(tick, me);
     match std::fs::write(&path, snapshot) {
-        Ok(()) => error!("desync: this machine's state at tick {tick} is in {path} (tools/tracediff.py against the other machine's)"),
-        Err(e) => error!("desync: cannot write {path}: {e}"),
+        Ok(()) => {
+            error!("desync: this machine's state at tick {tick} is in {path} (tools/tracediff.py against the other machine's)");
+            Some(path.into())
+        }
+        Err(e) => {
+            error!("desync: cannot write {path}: {e}");
+            None
+        }
     }
 }
 
-/// Every tick of a network match: another machine's state hash that differs from this machine's for the same tick stops the match.
-pub(super) fn peers(turns: Option<ResMut<Turns>>, players: Option<Res<super::Players>>, mut exit: MessageWriter<AppExit>, mut stopped: Local<bool>) {
-    let Some(mut turns) = turns.filter(|t| t.exchanges_hashes()) else { return };
-    if *stopped {
-        return;
-    }
+/// Every tick of a network match: another machine's state hash that differs from this machine's for the same tick stops the match:
+/// from the command line with exit code 3, from the menus (#750 N) with Connection Lost, as every other stop of a menu match.
+pub(super) fn peers(
+    turns: Option<ResMut<Turns>>,
+    players: Option<Res<super::Players>>,
+    menu: Option<Res<super::net::MenuMatch>>,
+    outcome: Option<Res<crate::scenario::Outcome>>,
+    gate: Option<ResMut<super::lockstep::Gate>>,
+    dialog: Option<ResMut<super::net::NetDialog>>,
+    mut exit: MessageWriter<AppExit>,
+    label: Option<ResMut<crate::report::MatchLabel>>,
+) {
+    let Some(mut turns) = turns.filter(|t| t.exchanges_hashes() && !t.desynced) else { return };
     let Some(m) = turns.mismatch() else { return };
-    *stopped = true;
+    turns.desynced = true;
     let me = players.map_or_else(Default::default, |p| p.local);
-    error!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}; the match stops", m.tick, m.player.0, m.theirs, m.mine);
-    write_snapshot(m.tick, &m.snapshot, me);
+    // #750 O: whether the machines ran the same orders says where to look.
+    let cause = if m.orders_differ { "the orders run differ (how turns reached the machines)" } else { "the same orders came out differently (the simulation)" };
+    let why = format!("desync at tick {}: player {}'s state hash is {:016x}, this machine's {:016x}; {cause}", m.tick, m.player.0, m.theirs, m.mine);
+    error!("{why}; the match stops");
+    // The snapshot goes in the match's report, if the player sends one (#833 phase C).
+    if let (Some(path), Some(mut label)) = (write_snapshot(m.tick, &m.snapshot, me), label) {
+        label.desync.push(path);
+    }
     turns.leave(&format!("desync at tick {}", m.tick), Some(m.tick));
-    exit.write(crate::exit::app_exit(3));
+    if menu.is_some() {
+        if let Some(mut gate) = gate {
+            gate.stop();
+        }
+        if let Some(mut dialog) = dialog.filter(|_| outcome.is_none_or(|o| *o == crate::scenario::Outcome::Playing)) {
+            dialog.show(super::net::DialogKind::ConnectionLost, super::net::DESYNC_WORDS);
+        }
+    } else {
+        exit.write(crate::exit::app_exit(3));
+    }
 }
 
 #[cfg(test)]

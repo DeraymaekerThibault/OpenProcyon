@@ -237,7 +237,9 @@ impl SimRng {
             z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
             (z ^ (z >> 31)) | 1
         };
-        Self { seed, battle: Rng(if seed == 0 { stream(0) } else { seed }), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
+        let battle = if seed == 0 { stream(0) } else { seed };
+        rng_trace::reset(battle);
+        Self { seed, battle: Rng(battle), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
     }
     /// The four streams' states, for the desync check's hash (`commands::desync`).
     pub fn states(&self) -> [u64; 4] {
@@ -248,9 +250,43 @@ impl SimRng {
     pub fn clone_state(&self) -> (u64, u64, u64, u64) {
         (self.seed, self.battle.0, self.nebula.0, self.cloak.0)
     }
-    /// The seed of the next battle: `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
+    /// The seed of the next battle: a network match's (`set_match_seed`), else `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
     pub fn configured_seed() -> u64 {
-        crate::cli::value("--seed").or_else(|| std::env::var("PROCYON_SEED").ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(Self::DEFAULT_SEED)
+        if let Some(seed) = MATCH_SEED.lock().ok().and_then(|s| *s) {
+            return seed;
+        }
+        Self::given_seed().unwrap_or(Self::DEFAULT_SEED)
+    }
+    /// The seed the run was given: `--seed N`, else `PROCYON_SEED`.
+    pub fn given_seed() -> Option<u64> {
+        crate::cli::value("--seed").or_else(|| std::env::var("PROCYON_SEED").ok()).and_then(|s| s.trim().parse().ok())
+    }
+    /// A network match's seed (#750: chosen by the host when its lobby opens, sent to every machine at the Launch): the run's own
+    /// (`given_seed`, so tests and recordings stay repeatable), else a new one each match, so two matches of one setup do not roll
+    /// alike. The single player battle keeps `DEFAULT_SEED` (PROVISIONAL, the original seeds from the map).
+    pub fn new_match_seed() -> u64 {
+        Self::given_seed().unwrap_or_else(|| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            // splitmix64 of the clock, the process and a count of calls: two hosts on one clock tick, or two calls in one, still differ.
+            static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut z = now ^ (u64::from(std::process::id()) << 32) ^ call.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        })
+    }
+}
+
+/// The seed a network lobby's launch gave (`commands::net`): the host's, the same on every machine. Like `--seed`, until that
+/// battle ends (`commands::net::lobby::forget_match`).
+static MATCH_SEED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
+
+/// A network lobby launched with `seed` (`Some`): the battles take it (`SimRng::configured_seed`) until it is forgotten (`None`).
+pub fn set_match_seed(seed: Option<u64>) {
+    if let Ok(mut s) = MATCH_SEED.lock() {
+        *s = seed;
     }
 }
 
@@ -279,25 +315,70 @@ pub struct Look {
     pub enemy_shell: Handle<StandardMaterial>,
 }
 
+/// `PROCYON_RNG_TRACE=<file>` (#792 diagnosis): every draw from the battle stream, one line each with the code that drew it, and a
+/// `tick N` line at each state hash (`commands::desync`), so `diff` of two machines' files names the first draw one of them skipped
+/// or added. The battle stream is told apart from the other streams by its state (the one the last battle draw left).
+pub mod rng_trace {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static BATTLE: AtomicU64 = AtomicU64::new(0);
+    static OUT: Mutex<Option<std::io::BufWriter<std::fs::File>>> = Mutex::new(None);
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    fn on() -> bool {
+        *ON.get_or_init(|| {
+            let Ok(path) = std::env::var("PROCYON_RNG_TRACE") else { return false };
+            let Ok(file) = std::fs::File::create(path) else { return false };
+            *OUT.lock().unwrap() = Some(std::io::BufWriter::new(file));
+            true
+        })
+    }
+    pub fn reset(state: u64) {
+        BATTLE.store(state, Ordering::Relaxed);
+        line(format_args!("reset {state:016x}"));
+    }
+    pub fn draw(before: u64, after: u64, at: &std::panic::Location) {
+        if on() && BATTLE.compare_exchange(before, after, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            line(format_args!("{}:{}", at.file(), at.line()));
+        }
+    }
+    pub fn line(text: std::fmt::Arguments) {
+        if on()
+            && let Some(out) = OUT.lock().unwrap().as_mut()
+        {
+            let _ = writeln!(out, "{text}");
+            let _ = out.flush();
+        }
+    }
+}
+
 impl Rng {
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }
+    #[track_caller]
     fn direction(&mut self) -> Vec3 {
         Vec3::new(self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0).try_normalize().unwrap_or(Vec3::X)
     }
+    #[track_caller]
     pub fn f(&mut self) -> f32 {
-        xorshift_unit(&mut self.0)
+        let before = self.0;
+        let v = xorshift_unit(&mut self.0);
+        rng_trace::draw(before, self.0, std::panic::Location::caller());
+        v
     }
     /// Uniform in `lo..hi` (a damage or speed range).
+    #[track_caller]
     pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + self.f() * (hi - lo)
     }
     /// 1..=n: one of the numbered variants of a sound (`Explosion_Med01` .. `08`).
+    #[track_caller]
     pub fn variant(&mut self, n: u32) -> u32 {
         1 + (self.f() * n as f32) as u32 % n
     }
     /// A random entry of a non-empty pool.
+    #[track_caller]
     pub fn pick<'a, T>(&mut self, pool: &'a [T]) -> &'a T {
         &pool[(self.f() * pool.len() as f32) as usize % pool.len()]
     }
@@ -483,7 +564,6 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
 /// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship'). No credit, as in the retail summary, for
 /// a hull the black hole swallowed, for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
-#[allow(clippy::too_many_arguments)]
 fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
@@ -506,7 +586,7 @@ fn deaths(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn breakup(
     mut commands: Commands,
     lib: Res<Library>,

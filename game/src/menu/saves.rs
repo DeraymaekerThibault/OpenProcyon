@@ -36,11 +36,11 @@ pub(super) fn save_actions(
     roots: Query<Entity, With<MenuRoot>>,
     mut vtime: ResMut<Time<Virtual>>,
     mut next: ResMut<NextState<Screen>>,
-    (keys, state): (Res<ButtonInput<KeyCode>>, Res<State<Screen>>),
+    (keys, state, mut dialog): (Res<ButtonInput<KeyCode>>, Res<State<Screen>>, ResMut<crate::commands::net::NetDialog>),
 ) {
     let mut acts: Vec<Action> = q.iter().filter(|(i, _)| crate::pointer::down(i)).map(|(_, a)| a.clone()).collect();
     // Dev hook: `--script ingame-do-load` loads the mission 5 start save from the Load page at frame 120.
-    if cfg.script.as_deref() == Some("ingame-do-load") && cfg.frame == 120 {
+    if cfg.script == Some(crate::smoke::Script::IngameDoLoad) && cfg.frame == 120 {
         ui.selected = ui.list.iter().position(|s| s.0.mission == "mission05");
         acts.push(Action::DoLoad);
     }
@@ -49,9 +49,9 @@ pub(super) fn save_actions(
         acts.push(Action::QuitToMenu);
     }
     // Dev hook: `--script quick` quick-saves at frame 60 and quick-loads at frame 120.
-    acts.extend(match (cfg.script.as_deref(), cfg.frame) {
-        (Some("quick"), 60) => Some(Action::QuickSave),
-        (Some("quick"), 120) => Some(Action::QuickLoad),
+    acts.extend(match (cfg.script, cfg.frame) {
+        (Some(crate::smoke::Script::Quick), 60) => Some(Action::QuickSave),
+        (Some(crate::smoke::Script::Quick), 120) => Some(Action::QuickLoad),
         _ => None,
     });
     // Retail default bindings (UserProfiles/default.pft, DirectInput scancodes 0x3d / 0x3e): F3 Quick Save, F4 Quick Load.
@@ -133,13 +133,20 @@ pub(super) fn save_actions(
                     ui.status = status;
                 }
             }
-            Action::QuitToMenu => {
-                for e in &old {
-                    commands.entity(e).despawn();
+            Action::QuitToMenu | Action::NetDialogOk => {
+                let network = matches!(a, Action::NetDialogOk);
+                if network {
+                    dialog.0 = None;
                 }
-                // The mission is removed on leaving the battle (`reset_fleets`), not here: mission systems still running this frame would panic on it.
-                close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime);
-                next.set(Screen::Main);
+                if *state.get() == Screen::Battle {
+                    for e in &old {
+                        commands.entity(e).despawn();
+                    }
+                    // The mission is removed on leaving the battle (`reset_fleets`), not here: mission systems still running this frame would panic on it.
+                    close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime);
+                }
+                // A network dialog goes back to the game list (the original), from the battle too.
+                next.set(if network { Screen::GameList } else { Screen::Main });
             }
             _ => {}
         }

@@ -19,7 +19,7 @@ use crate::sprites::{BODY_FONT, Fonts, HudData};
 
 use super::widgets::{
     Ctx, GOLD, Rest, arrow, canvas, cell, check_box, disabled, dropdown, fleet_bar, full_screen, heading, info_panel, list_row_cost, modal_blocker, pad, picked, piece,
-    piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, victory_points, wrapped,
+    piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, tinted_pulldown_cell, victory_points, wrapped,
 };
 
 pub fn plugin(app: &mut App) {
@@ -80,7 +80,14 @@ fn build(
         Screen::Main => "mainmenu",
         Screen::SinglePlayer => "singleplayer_menu",
         Screen::CreateSkirmish => "create_skirmish_game_screen",
-        Screen::Lobby => "skirmish_game_lobby",
+        Screen::GameList => "multiplayer_lan_screen",
+        Screen::CreateNetwork => "create_network_game_screen",
+        // A network lobby: the host's or the joined machine's layout (a taller player list, no chat here: #750 decision 7).
+        Screen::Lobby => match model.net_lobby.as_ref().map(|n| n.peer().is_host()) {
+            Some(true) => "host_game_lobby",
+            Some(false) => "join_game_lobby",
+            None => "skirmish_game_lobby",
+        },
         Screen::Fleet => "ship_selection_screen",
         Screen::Battle => return,
     };
@@ -106,7 +113,7 @@ fn build(
                     missions_page_view(&ctx, c, &model.missions);
                 }
                 if let Some(display) = settings_page {
-                    sound_display_page(&ctx, c, display, ingame, strings, settings);
+                    sound_display_page(&ctx, c, display, ingame, strings, settings, model.net.field == Some(crate::menu::Field::Relay));
                 }
                 for e in &els {
                     element(&ctx, c, &model, e, strings, preview.as_deref());
@@ -118,6 +125,11 @@ fn build(
                 if *state.get() == Screen::SinglePlayer {
                     // Not retail: a small corner button, like Mods on the main menu; the retail Single Player menu has no Custom Missions entry.
                     ctx.text_button(c, [620.0, 553.0, 780.0, 581.0], "Custom Missions", "BlackChancery16", Action::Goto(Screen::Missions));
+                }
+                if *state.get() == Screen::Lobby
+                    && let Some(code) = model.lobby.as_deref().and_then(|v| v.code.as_deref())
+                {
+                    game_code(&ctx, c, code);
                 }
                 if *state.get() == Screen::Lobby && sk.map_info {
                     map_info_dialog(&ctx, c, sk, strings);
@@ -148,7 +160,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
         Color::srgba(k(0), k(1), k(2), k(3))
     });
     // The buttons of the retail table (`menu::retail_button`) are only drawn here; the rest of the elements are art and lists.
-    let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome };
+    let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome, net: Some(&m.net), net_lobby: m.net_lobby.is_some(), seats: m.seats.as_deref() };
     let action = match crate::menu::retail_button(*state.get(), impl_, &cx) {
         Some(RetailButton::Run(a)) if impl_.contains("Arrow") => {
             arrow(ctx, c, rect, if impl_.contains("Prev") { "FrontEnd_Prev_Button" } else { "FrontEnd_Next_Button" }, a);
@@ -196,11 +208,96 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 None
             }
             (_, "Front End Screen Backdrop") => {
-                frontend_backdrop(ctx, c, if *state.get() == Screen::CreateSkirmish { 2 } else { 0 });
+                frontend_backdrop(ctx, c, if matches!(state.get(), Screen::CreateSkirmish | Screen::CreateNetwork) { 2 } else { 0 });
                 None
             }
             (_, "Center Justify Label") => {
                 ctx.text(c, font, &label, r[0], r[2] - r[0], (r[1] + r[3]) / 2.0, true, tint);
+                None
+            }
+            (Screen::GameList, "Static Label") => {
+                ctx.text(c, font, &label, r[0], r[2] - r[0], (r[1] + r[3]) / 2.0, false, tint);
+                None
+            }
+            (Screen::GameList, "Lists Available Games To Join") => {
+                game_list(ctx, c, rect, &m.net, strings);
+                None
+            }
+            (Screen::GameList, "Lobby Chat Backdrop") => {
+                stretched_window(ctx, c, rect);
+                None
+            }
+            // Not retail: the online chat's and friends list's places hold why the last game ended, the address box and the name box.
+            (Screen::GameList, "Online Chat Scrollable List") => {
+                // Why the last game ended, else the picked game's status in full, else how the list works.
+                let picked = m.net.rows.iter().find(|r| r.selected);
+                let lines: Vec<String> = match (&m.net.joining, &m.notice.0, &m.net.no_network, picked) {
+                    (Some(what), ..) => vec![format!("Joining {what} ...")],
+                    (None, Some(why), ..) => why.lines().map(|l| crate::commands::net::player_words(l.trim())).collect(),
+                    (None, None, Some(why), _) => vec![why.clone()],
+                    (None, None, None, Some(row)) => std::iter::once(format!("{}: {}", row.name, row.status.short()))
+                        .chain(row.code.as_ref().map(|code| format!("An internet game, game code {code}.")))
+                        .chain(row.status.details())
+                        .collect(),
+                    (None, None, None, None) if m.net.relay => vec![
+                        "Games on your local network and on the internet are listed above. A private game is joined by its game code (left).".into(),
+                        "On a virtual LAN, type the host's address below.".into(),
+                    ],
+                    (None, None, None, None) => vec!["Games on your local network are listed above. On a virtual LAN, type the host's address below.".into()],
+                };
+                // Each line wrapped to the area (#750 M), five in all; the first line of the text in white.
+                let w = r[2] - r[0] - 16.0;
+                let shown = lines.iter().enumerate().flat_map(|(i, l)| ctx.lines(BODY_FONT, l, w).into_iter().map(move |l| (i, l)));
+                for (row, (i, l)) in shown.take(5).enumerate() {
+                    let tint = if i == 0 { Color::WHITE } else { Color::srgb(0.85, 0.85, 0.85) };
+                    ctx.text(c, BODY_FONT, &l, r[0] + 8.0, w, r[1] + 24.0 + 18.0 * row as f32, false, tint);
+                }
+                None
+            }
+            (Screen::GameList, "Online Chat Text Entry") => {
+                text_box(ctx, c, rect, "Address:", &m.net.address, m.net.field == Some(crate::menu::Field::Address), crate::menu::Field::Address);
+                None
+            }
+            (Screen::GameList, "Online Friends Scrollable List") => {
+                let field = [r[0], r[1] + 26.0, r[2], r[1] + 56.0];
+                ctx.text(c, BODY_FONT, &text_of(strings, "IDGS_TPFRONTENDTEXT_SCREENS_TYPE_IN_YOUR_NAME"), r[0], r[2] - r[0], r[1] + 12.0, false, GOLD);
+                text_box(ctx, c, field, "", &settings.player_name, m.net.field == Some(crate::menu::Field::Name), crate::menu::Field::Name);
+                // Not retail: join an internet game by its code, under the name (#833 phase B). Its caption on a line of its own, as
+                // the name's, so the box holds a whole code and the caret.
+                if m.net.relay {
+                    let typing = m.net.field == Some(crate::menu::Field::Code);
+                    ctx.text(c, BODY_FONT, "Game code:", r[0], r[2] - r[0], r[1] + 68.0, false, GOLD);
+                    text_box(ctx, c, [r[0], r[1] + 76.0, r[2] - 62.0, r[1] + 106.0], "", &m.net.code, typing, crate::menu::Field::Code);
+                    let join = [r[2] - 58.0, r[1] + 80.0, r[2], r[1] + 102.0];
+                    if m.net.code_to_join().is_some() {
+                        ctx.text_button(c, join, "Join", "Univers12", Action::JoinCode);
+                    } else {
+                        ctx.text(c, "Univers12", "Join", join[0], join[2] - join[0], (join[1] + join[3]) / 2.0, true, Color::srgb(0.5, 0.5, 0.5));
+                    }
+                }
+                None
+            }
+            (Screen::CreateNetwork, "Multiplayer Game Name Text Entry") => {
+                text_box(ctx, c, rect, "", &m.net.game_name, m.net.field == Some(crate::menu::Field::GameName), crate::menu::Field::GameName);
+                if let Some(why) = &m.notice.0 {
+                    // Wrapped (#750 M): a refusal or a port in use can be long. Three lines at most.
+                    for (k, line) in why.lines().flat_map(|l| ctx.lines(BODY_FONT, l.trim(), 260.0)).take(3).enumerate() {
+                        ctx.text(c, BODY_FONT, &line, r[0] - 40.0, 260.0, r[3] + 62.0 + 16.0 * k as f32, false, Color::srgb(1.0, 0.6, 0.5));
+                    }
+                }
+                None
+            }
+            // The original's Friends Only toggle belongs to its online service. Not retail: in its place, where the game is found, a toggle
+            // through Internet / Private internet / Local network when a relay is set (#833 phase B).
+            (Screen::CreateNetwork, "Toggle Friends Only Button") => {
+                let mode = m.net.mode();
+                // A caption as Game Name's above its box, so the button reads as a choice.
+                ctx.text(c, "Univers12", "Players find it", r[0] - 30.0, r[2] - r[0] + 60.0, r[1] - 11.0, true, Color::WHITE);
+                if m.net.relay {
+                    ctx.text_button(c, [r[0] - 30.0, r[1], r[2] + 30.0, r[3]], mode.label(), "Univers12", Action::HostMode);
+                } else {
+                    ctx.text(c, "Univers12", mode.label(), r[0] - 30.0, r[2] - r[0] + 60.0, (r[1] + r[3]) / 2.0, true, Color::srgb(0.75, 0.75, 0.75));
+                }
                 None
             }
             (Screen::SinglePlayer, "Toggle Difficulty Button") => {
@@ -208,28 +305,32 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 ctx.text_button(c, rect, &text_of(strings, level), font, Action::Setting(crate::menu::Setting::Difficulty));
                 None
             }
-            (Screen::CreateSkirmish, "List World Files") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "List World Files") => {
                 map_list(ctx, c, sk, strings);
                 None
             }
-            (Screen::CreateSkirmish, "Map Information Button") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Map Information Button") => {
                 // Measured: framed panel at the element's area; gold 'Map Description:' then Univers10 lines 16 apart.
                 stretched_window(ctx, c, [r[0], r[1] - 3.0, r[2], r[3] + 2.0]);
                 ctx.text(c, "Univers10", &format!("{}:", text_of(strings, "IDGS_TPFRONTENDTEXT02_MAP_DESCRIPTION")), r[0] + 14.0, 200.0, r[1] + 16.0, false, GOLD);
                 wrapped(ctx, c, "Univers10", sk.map_doc.description_or_empty(), [r[0] + 14.0, r[1] + 32.0, r[2] - 18.0, r[3] - 8.0]);
                 None
             }
-            (Screen::CreateSkirmish, "Radio Historical Map Button") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Radio Historical Map Button") => {
                 radio(ctx, c, rect, &text_of(strings, "IDGS_TPFRONTENDTEXT01_VIEW_PRESET_MAPS"), sk.historical, Action::Historical(true));
                 None
             }
-            (Screen::CreateSkirmish, "Radio Open Map Button") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Radio Open Map Button") => {
                 radio(ctx, c, rect, &text_of(strings, "IDGS_TPFRONTENDTEXT01_VIEW_OPEN_MAPS"), !sk.historical, Action::Historical(false));
                 None
             }
             // Fleet size (and the victory limit) only apply to open maps; historical maps bring their own fleets.
-            (Screen::CreateSkirmish, "Fleet Size Label" | "Fleet Size Scrollbar Button" | "Victory Limit Label" | "Victory Points Scrollbar Button") if sk.historical => None,
-            (Screen::CreateSkirmish, "Fleet Size Label") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Fleet Size Label" | "Fleet Size Scrollbar Button" | "Victory Limit Label" | "Victory Points Scrollbar Button")
+                if sk.historical =>
+            {
+                None
+            }
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Fleet Size Label") => {
                 ctx.text(
                     c,
                     BODY_FONT,
@@ -242,7 +343,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 );
                 None
             }
-            (Screen::CreateSkirmish, "Fleet Size Scrollbar Button") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Fleet Size Scrollbar Button") => {
                 slider(ctx, c, rect, FLEET_SIZE.fraction(sk.fleet_size as u32), Action::FleetSize(-1), Action::FleetSize(1), SliderTrack::Fleet);
                 None
             }
@@ -254,10 +355,21 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 // Measured: a gold Univers10 'Map' label and the map name in Univers12 under the title.
                 ctx.text(c, "Univers10", &text_of(strings, "IDGS_TPFRONTENDTEXT01_SERVER_MAPNAME"), r[0], r[2] - r[0], 84.0, true, GOLD);
                 ctx.text(c, BODY_FONT, sk.map_doc.name_or_empty(), r[0], r[2] - r[0], 101.0, true, Color::WHITE);
+                if let Some(view) = m.lobby.as_deref() {
+                    lobby_information(ctx, c, r[0], r[2] - r[0], sk, view, strings);
+                }
+                None
+            }
+            (Screen::Lobby, "Lobby Chat Backdrop") if m.lobby.is_some() => {
+                stretched_window(ctx, c, [222.0, 381.0, 782.0, 558.0]);
+                None
+            }
+            (Screen::Lobby, "Lobby Chat Scrollable List") if m.lobby.is_some() => {
+                lobby_notices(ctx, c, sk, m.lobby.as_deref(), m.seats.as_deref());
                 None
             }
             (Screen::Lobby, "Lobby Player List Button") => {
-                players_list(ctx, c, rect, sk, strings);
+                players_list(ctx, c, rect, sk, m.seats.as_deref(), strings);
                 None
             }
             (Screen::Fleet, "Assemble Fleet Backdrop") => {
@@ -290,7 +402,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 ship_name_field(ctx, c, sk, lib);
                 None
             }
-            (Screen::CreateSkirmish, "Victory Limit Label") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Victory Limit Label") => {
                 ctx.text(
                     c,
                     BODY_FONT,
@@ -303,7 +415,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 );
                 None
             }
-            (Screen::CreateSkirmish, "Victory Points Scrollbar Button") => {
+            (Screen::CreateSkirmish | Screen::CreateNetwork, "Victory Points Scrollbar Button") => {
                 slider(ctx, c, rect, VICTORY_LIMIT.fraction(sk.victory_limit), Action::VictoryLimit(-1), Action::VictoryLimit(1), SliderTrack::Victory);
                 None
             }
@@ -352,7 +464,7 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
         let cy = 210.0 + row as f32 * 60.0;
         let race = Race::from_class(&line.race).unwrap_or(Race::Navy);
         piece(ctx, c, &format!("FrontEnd_Flag_Small_Icon_{:02}", race.flag_base() + row % 10), [37.0, cy - 12.5, 65.0, cy + 12.5]);
-        ctx.text(c, BODY_FONT, name, 77.0, 110.0, cy, false, Color::WHITE);
+        ctx.text(c, BODY_FONT, line.shown(name), 77.0, 110.0, cy, false, Color::WHITE);
         for (i, (cell, green)) in line.cells().iter().zip(best).enumerate() {
             let x = 197.0 + i as f32 * 140.0;
             // The gold-rimmed pill of the retail text buttons, with the retail bar colour (hud.hdt 0.207, 0.566, 0.265) inside.
@@ -447,28 +559,65 @@ fn options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, controls: bool, ingame:
 /// Sound Options / Display Options (`Audio_Options.tst`, `Display Options Screen.tst`): one row per option, label on the left and a
 /// button with its value on the right at the retail rows' x; a click steps the option. PROVISIONAL: the retail scrollbars are
 /// stepping buttons, and only the options with a remake equivalent are listed.
-fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, ingame: bool, strings: &Value, settings: &crate::menu::Settings) {
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, ingame: bool, strings: &Value, settings: &crate::menu::Settings, typing: bool) {
     let s = |id: &str| text_of(strings, id);
     settings_frame(ctx, c, ingame, (Page::Options, Screen::Options));
     let title = if display { "IDGS_TPFRONTENDTEXT_SCREENS_DISPLAY_OPTIONS" } else { "IDGS_TPFRONTENDTEXT_SCREENS_SOUND_OPTIONS" };
     ctx.text(c, "BlackChancery22", &s(title), 250.0, 300.0, if ingame { 190.0 } else { 160.0 }, true, SETTINGS_GOLD);
-    // Display has seven rows (three more than retail), so they sit closer; in game the last must clear the back arrow.
+    // Display has seven rows (three more than retail), eight on the front end with Relay, so they sit closer; in game the last must
+    // clear the back arrow.
+    let relay = display && !ingame;
     let (top, step, l, r) = match (ingame, display) {
         (true, false) => (215.0, 38.0_f32, 170.0, 630.0),
         (true, true) => (190.0, 29.0, 170.0, 630.0),
         (false, false) => (205.0, 50.0, 60.0, 700.0),
-        (false, true) => (200.0, 39.0, 60.0, 700.0),
+        (false, true) => (195.0, 35.0, 60.0, 700.0),
     };
     let h = step.min(36.0) - 4.0;
-    for (i, (setting, label, value)) in settings.rows(display).into_iter().enumerate() {
+    let font = if display { "UniversLightBold14" } else { "UniversBold14" };
+    let rows = settings.rows(display);
+    for (i, (setting, label, value)) in rows.iter().enumerate() {
         let y = top + step * i as f32;
-        ctx.text(c, if display { "UniversLightBold14" } else { "UniversBold14" }, label, l, 220.0, y + h * 0.5, false, Color::WHITE);
-        ctx.text_button(c, [l + (r - l) * 0.5, y, r, y + h], &value, "BlackChancery16", Action::Setting(setting));
+        ctx.text(c, font, label, l, 220.0, y + h * 0.5, false, Color::WHITE);
+        ctx.text_button(c, [l + (r - l) * 0.5, y, r, y + h], value, "BlackChancery16", Action::Setting(*setting));
+    }
+    if relay {
+        relay_row(ctx, c, settings, typing, [l, top + step * rows.len() as f32, r, h], font);
     }
     if display {
         // In game: on the back arrow's row, left of it.
-        let rect = if ingame { [l, 426.0, l + 170.0, 458.0] } else { [l, top + step * 7.0, l + 200.0, top + step * 7.0 + 32.0] };
+        let below = top + step * (rows.len() + usize::from(relay)) as f32;
+        let rect = if ingame { [l, 426.0, l + 170.0, 458.0] } else { [l, below, l + 200.0, below + 32.0] };
         ctx.text_button(c, rect, &s("IDGS_TPFRONTENDTEXT_SCREENS_RESTORE_DEFAULTS"), "BlackChancery16", Action::Setting(crate::menu::Setting::RestoreDisplay));
+    }
+}
+
+/// Not retail: the Display page's Relay row (front end, #833 phase D), drawn as the rows above it: its label, then a value pill that
+/// is a text box (a click types in it) holding the relay internet games go through, the release's default while none is set, "Off"
+/// when emptied (local network only: the game contacts no relay); Reset brings the default back. PROVISIONAL: its words.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Settings, typing: bool, [l, y, r, h]: [f32; 4], font: &str) {
+    let default = crate::commands::net::default_relay();
+    let address = settings.relay.clone().or_else(|| default.clone()).unwrap_or_default();
+    ctx.text(c, font, "Relay", l, 220.0, y + h * 0.5, false, Color::WHITE);
+    let reset = settings.relay.is_some() && default.is_some();
+    let right = if reset { r - 90.0 } else { r };
+    let rect = [l + (r - l) * 0.5, y, right, y + h];
+    let shown = match (typing, address.is_empty()) {
+        (true, _) => {
+            let room = rect[2] - rect[0] - 24.0;
+            match ctx.fonts.0.get("BlackChancery16") {
+                Some(f) => super::widgets::fit_start(&format!("{address}_"), room, |s| f.width(s)),
+                None => format!("{address}_"),
+            }
+        }
+        (false, true) => "Off (local network only)".to_string(),
+        (false, false) => ctx.fit("BlackChancery16", &address, rect[2] - rect[0] - 24.0),
+    };
+    ctx.text_button(c, rect, &shown, "BlackChancery16", Action::Focus(Some(crate::menu::Field::Relay)));
+    if reset {
+        ctx.text_button(c, [r - 84.0, y, r, y + h], "Reset", "BlackChancery16", Action::ResetRelay);
     }
 }
 
@@ -519,6 +668,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
                 ("Source", (if bundled { "bundled" } else { "installed" }).into()),
                 ("Default", (if m.default { "on" } else { "off" }).into()),
                 ("Folder", folder),
+                ("Effect", mods.kind_label(i)),
             ];
             for (k, (label, value)) in lines.iter().enumerate() {
                 let cy = 202.0 + k as f32 * 16.0;
@@ -530,7 +680,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
             if mods.offers_bake(i) {
                 // The HD skies are baked here from the player's own copy (`menu::SkyBake`): a status line and a second button.
                 use crate::menu::SkyBake;
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 290.0, 736.0, 380.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 380.0]);
                 let status = match &mods.bake {
                     SkyBake::Idle => "HD skies are made once on this computer from your own game files. It takes a few minutes.".to_string(),
                     SkyBake::Running { percent: Some(p), .. } => format!("Baking the HD skies: {p}%"),
@@ -543,7 +693,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
                 ctx.text_button(c, [498.0, 440.0, 618.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
                 ctx.text_button(c, [624.0, 440.0, 744.0, 468.0], bake, "BlackChancery16", Action::BakeSkies);
             } else {
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 290.0, 736.0, 430.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 430.0]);
                 ctx.text_button(c, [546.0, 440.0, 696.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
             }
         }
@@ -631,7 +781,7 @@ fn ingame_window(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4]
 /// centred on the screen, top at the area's top, scaled by 653/485 x 256/242. Fitted on the in-game menu (area [101,185,586,427]
 /// measured at x 74..727, y 185..441); it puts the frame's inner area around the dialog's content (in-game menu buttons x 174..629,
 /// map description text x 146..641). PROVISIONAL: one measured dialog.
-fn dialog_frame([l, t, r, b]: [f32; 4]) -> [f32; 4] {
+pub(super) fn dialog_frame([l, t, r, b]: [f32; 4]) -> [f32; 4] {
     let (w, h) = ((r - l) * 653.0 / 485.0, (b - t) * 256.0 / 242.0);
     [400.0 - w / 2.0, t, w, h]
 }
@@ -684,6 +834,90 @@ fn map_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, strings: &Va
     scrollbar(ctx, c, [727.0, 155.0, 752.0, 322.0], ScrollKind::Maps, rows.len(), MAP_ROWS, sk.map_scroll);
 }
 
+/// Rows of the game list that fit its area (the original's list scrolls; a LAN rarely has more). PROVISIONAL.
+const GAME_ROWS: usize = 7;
+
+/// The game list (`menu::net_menu`): the original's Game Name / Map / Type / Players columns in its list area, plus our Status column
+/// (#750 section 3). A game that cannot be joined (map not installed, full, another version) is greyed: it can be picked to read why,
+/// not joined. Not retail: "Show all" shows the games of other versions the list hides (#833 phase D). PROVISIONAL: column positions
+/// (not measured).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], net: &crate::menu::NetMenu, strings: &Value) {
+    stretched_window(ctx, c, [l, t, r, b]);
+    c.spawn((ctx.node(l + 4.0, t + 2.0, r - l - 8.0, 26.0), BackgroundColor(heading())));
+    // Column left edges, from the list's left. Not retail: the Net column (local network or internet, #833 phase B) and Status.
+    // Players' heading (retail) reads whole and the statuses fit: Game Name and Map give Status the room.
+    let cols = [10.0, 130.0, 235.0, 305.0, 375.0, 435.0];
+    let heads = [
+        text_of(strings, "IDGS_TPFRONTENDTEXT02_GAME_NAME"),
+        text_of(strings, "IDGS_TPFRONTENDTEXT01_SERVER_MAPNAME"),
+        text_of(strings, "IDGS_TPFRONTENDTEXT01_SERVER_GAME_TYPE"),
+        text_of(strings, "IDGS_TPFRONTENDTEXT01_PLAYERS"),
+        "Net".into(),
+        "Status".into(),
+    ];
+    let widths = [120.0, 105.0, 70.0, 70.0, 60.0, r - l - 445.0];
+    for ((x, h), w) in cols.iter().zip(&heads).zip(widths) {
+        ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", h, w - 4.0), l + x, w, t + 15.0, false, Color::WHITE);
+    }
+    for (i, row) in net.rows.iter().enumerate().take(GAME_ROWS) {
+        let y = t + 32.0 + i as f32 * 19.0;
+        let tint = if row.greyed() { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE };
+        let mut cell = c.spawn((ctx.node(l + 4.0, y, r - l - 8.0, 19.0), BackgroundColor(if row.selected { picked() } else { Color::NONE })));
+        cell.insert((Interaction::None, Action::PickGame(row.id)));
+        let kind = text_of(strings, if row.historical { "IDGS_TPFRONTENDTEXT01_HISTORICAL" } else { "IDGS_TPFRONTENDTEXT01_OPEN" });
+        let place = if row.code.is_some() { "Internet" } else { "Local" };
+        let texts = [row.name.clone(), row.map.clone(), kind, format!("{}/{}", row.players, row.max), place.into(), row.status.short()];
+        cell.with_children(|c| {
+            // Cut to the column (#750 M): a game's name and status can be longer than its column; the status area below shows it whole.
+            for ((x, w), t) in cols.iter().zip(widths).zip(&texts) {
+                ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, t, w - 6.0), x - 4.0, w, 9.5, false, tint);
+            }
+        });
+    }
+    if net.rows.is_empty() {
+        let none = if net.hidden > 0 { "No games of this version found yet." } else { "No games found yet." };
+        ctx.text(c, BODY_FONT, none, l + 10.0, r - l - 20.0, t + 42.0, false, Color::srgb(0.75, 0.75, 0.75));
+    }
+    // Games of other versions: hidden, with a button that shows them (greyed) and hides them again.
+    if net.hidden > 0 || net.show_all {
+        let label = if net.show_all { "This version only".to_string() } else { format!("Show all ({} hidden)", net.hidden) };
+        ctx.text_button(c, [r - 150.0, b - 26.0, r - 10.0, b - 6.0], &label, BODY_FONT, Action::ShowAllGames);
+    }
+    // The relay cannot be asked: the local network's games still show (#833). The whole width unless Show all is there.
+    if let Some(why) = &net.internet_down {
+        let w = if net.hidden > 0 || net.show_all { r - l - 170.0 } else { r - l - 20.0 };
+        let line = ctx.fit(BODY_FONT, &format!("Internet games unavailable: {why}"), w);
+        ctx.text(c, BODY_FONT, &line, l + 10.0, w, b - 14.0, false, Color::srgb(1.0, 0.6, 0.5));
+    }
+}
+
+/// Not retail: an internet lobby's game code with a Copy button (#833 phase B), in the left column, under the host's Launch and the
+/// joined machine's I'm Ready (both lobbies have room there above Abort / Quit).
+fn game_code(ctx: &Ctx, c: &mut ChildSpawnerCommands, code: &str) {
+    ctx.text(c, "Univers12", "Game code:", 20.0, 90.0, 476.0, false, GOLD);
+    ctx.text(c, "UniversBold14", code, 98.0, 70.0, 476.0, false, Color::WHITE);
+    ctx.text_button(c, [150.0, 464.0, 204.0, 488.0], "Copy", "Univers12", Action::CopyCode);
+}
+
+/// A one-line text box (Not retail: a list cell, no retail art), with `caption` before it; a click types in it (`field`), the caret shows while
+/// it does.
+fn text_box(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], caption: &str, text: &str, typing: bool, field: crate::menu::Field) {
+    let x = if caption.is_empty() {
+        l
+    } else {
+        ctx.text(c, BODY_FONT, caption, l, 70.0, (t + b) / 2.0, false, GOLD);
+        l + 72.0
+    };
+    // #750 M: a long address or name: while typing its end shows (the caret), else its beginning.
+    let room = r - x - 16.0;
+    let shown = match ctx.fonts.0.get(BODY_FONT) {
+        Some(f) if typing => super::widgets::fit_start(&format!("{text}_"), room, |s| f.width(s)),
+        _ => ctx.fit(BODY_FONT, text, room),
+    };
+    cell(ctx, c, [x, t + 4.0, r - x, b - t - 8.0], &shown, typing, Some(Action::Focus(Some(field))));
+}
+
 /// Lobby player table as measured on the original: a framed panel (x 222..782, y 122..448) with a 'Flag / Player / Fleet / Team' header
 /// in UniversBold14 and one row per playable player, 32 apart from y 184: the small flag icon, then Univers10 text in retail pull-down
 /// boxes (Player x 287..460, Fleet 470..561, Team 571..779 with its drop-down arrow). Clicking a player's box takes that slot, the
@@ -695,23 +929,25 @@ fn team_label(s: &dyn Fn(&str) -> String, team: i32) -> String {
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &Skirmish, strings: &Value) {
+fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Skirmish, net: Option<&crate::menu::NetSeats>, strings: &Value) {
     let s = |id: &str| strings[id].as_str().unwrap_or(id).to_string();
     let open = sk.open();
-    stretched_window(ctx, c, [222.0, 122.0, 782.0, 448.0]);
-    c.spawn((ctx.node(226.0, 124.0, 552.0, 30.0), BackgroundColor(heading())));
+    // The skirmish layout's list area starts at y 155; the network lobbies' is taller and starts higher (y 78): the whole list moves.
+    let dy = rect[1] - 155.0;
+    stretched_window(ctx, c, [222.0, 122.0 + dy, 782.0, 448.0 + dy]);
+    c.spawn((ctx.node(226.0, 124.0 + dy, 552.0, 30.0), BackgroundColor(heading())));
     for (id, x0, x1) in [
         ("IDGS_TPFRONTENDTEXT03_FLAG", 236.0, 292.0),
         ("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER", 287.0, 460.0),
         ("IDGS_TPFRONTENDTEXT03_FLEET", 470.0, 561.0),
         ("IDGS_TPFRONTENDTEXT02_TEAM", 571.0, 779.0),
     ] {
-        ctx.text(c, "UniversBold14", &s(id), x0, x1 - x0, 138.0, true, Color::WHITE);
+        ctx.text(c, "UniversBold14", &s(id), x0, x1 - x0, 138.0 + dy, true, Color::WHITE);
     }
     let teams = &sk.map_doc.teams;
     for (i, slot) in sk.slots.iter().enumerate() {
-        let cy = 184.0 + i as f32 * 32.0;
-        let me = slot.kind == Kind::Human;
+        let cy = 184.0 + dy + i as f32 * 32.0;
+        let me = sk.me() == Some(i);
         let live = slot.kind.live();
         let base = slot.race.flag_base();
         if live {
@@ -736,21 +972,34 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
         };
         let race = slot.race.fleet_text().map_or_else(|| s("IDGS_TPFRONTENDTEXT01_PLEASE_SELECT_A_RACE"), s);
         let kind = match slot.kind {
-            Kind::Human => s("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER"),
+            Kind::Human => sk.seat_names.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| s("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER")),
             Kind::Computer => s("IDGS_TPFRONTENDTEXT01_COMPUTER"),
             Kind::Open => s("IDGS_TPFRONTENDTEXT01_OPEN"),
             Kind::Closed => s("IDGS_TPFRONTENDTEXT01_CLOSED"),
         };
-        let pull = |cell: Cell| (!sk.choices(cell).is_empty()).then_some(Action::Dropdown(Some(cell)));
-        // Historical maps: clicking a name takes that side (no pull-down there).
-        let player = pull(Cell::Player(i)).or((!open && live && !me).then_some(Action::Claim(i)));
-        let mut cells = vec![(287.0, 460.0, kind, player.clone(), player.is_some() && open)];
+        // A network lobby offers only what this machine may change (`NetSeats::choices`): those cells alone open and show an arrow.
+        let pull = |cell: Cell| {
+            let choices = net.map_or_else(|| sk.choices(cell), |n| n.choices(sk, cell));
+            (!choices.is_empty()).then_some(Action::Dropdown(Some(cell)))
+        };
+        // Historical maps: clicking a name takes that side (no pull-down there); not in a network lobby (each machine has its row).
+        let player = pull(Cell::Player(i)).or((!open && live && !me && net.is_none()).then_some(Action::Claim(i)));
+        let player_drop = player.is_some() && (open || net.is_some());
+        let mut cells = vec![(287.0, 460.0, kind, player.clone(), player_drop)];
         if live {
-            cells.push((470.0, 561.0, race, pull(Cell::Fleet(i)), sk.free_teams()));
-            cells.push((571.0, 772.0, team, pull(Cell::Team(i)), sk.free_teams()));
+            let (fleet_pull, team_pull) = (pull(Cell::Fleet(i)), pull(Cell::Team(i)));
+            let arrows = |a: &Option<Action>| sk.free_teams() && (net.is_none() || a.is_some());
+            let (fleet_arrow, team_arrow) = (arrows(&fleet_pull), arrows(&team_pull));
+            cells.push((470.0, 561.0, race, fleet_pull, fleet_arrow));
+            cells.push((571.0, 772.0, team, team_pull, team_arrow));
         }
-        for (x0, x1, label, action, drop) in cells {
-            pulldown_cell(ctx, c, [x0, cy - 14.5, x1, cy + 14.5], &label, false, action, drop);
+        // PROVISIONAL (the spec does not say how the original marks it): a ready player's name in gold.
+        let ready = net.is_some_and(|n| n.ready(i));
+        for (k, (x0, x1, label, action, drop)) in cells.into_iter().enumerate() {
+            let tint = if k == 0 && ready { GOLD } else { Color::WHITE };
+            // Cut to the box, left of its arrow (#750 M).
+            let label = ctx.fit("Univers10", &label, x1 - x0 - if drop { 30.0 } else { 8.0 });
+            tinted_pulldown_cell(ctx, c, [x0, cy - 14.5, x1, cy + 14.5], &label, tint, false, action, drop);
         }
     }
     if sk.flag_picker {
@@ -762,7 +1011,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
             for k in 0..10usize {
                 let (x, y) = (87.0 + (k % 5) as f32 * 75.0 - 33.5, 76.0 + (k / 5) as f32 * 75.0 - 33.5);
                 // A flag another fleet of this type already flies is shown dimmed and cannot be taken.
-                let taken = sk.human().is_some_and(|h| sk.flag_taken(sk.slots.iter().position(|s| s.kind == Kind::Human).unwrap_or(0), h.race, k as u8));
+                let taken = sk.human().is_some_and(|h| sk.flag_taken(sk.me().unwrap_or(0), h.race, k as u8));
                 let mut b = c.spawn((ctx.node(x, y, 67.0, 67.0), Interaction::None, bevy::ui::FocusPolicy::Block));
                 if !taken {
                     b.insert(Action::PickFlag(k as u8));
@@ -783,20 +1032,76 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &S
             Cell::Fleet(i) => (470.0, 561.0, i),
             Cell::Team(i) => (571.0, 779.0, i),
         };
-        let entries = sk.choices(cell).into_iter().map(|choice| {
+        let choices = net.map_or_else(|| sk.choices(cell), |n| n.choices(sk, cell));
+        let entries = choices.into_iter().map(|choice| {
             let label = match choice {
                 Choice::Computer => s("IDGS_TPFRONTENDTEXT01_COMPUTER"),
                 Choice::Open => s("IDGS_TPFRONTENDTEXT01_OPEN"),
                 Choice::Close => s("IDGS_TPFRONTENDTEXT_SCREENS_CLOSE"),
                 Choice::Fleet(r) => r.fleet_text().map_or_else(String::new, s),
                 Choice::Team(t) => team_label(&s, t),
+                Choice::Seated => sk.seat_names.get(row).cloned().unwrap_or_default(),
+                Choice::Kick => s("IDGS_TPFRONTENDTEXT01_KICK"),
             };
             (label, Action::Choose(cell, choice))
         });
-        dropdown(ctx, c, Action::Dropdown(None), [x0, 184.0 + row as f32 * 32.0 - 14.5, x1 - x0, 28.0], entries.collect(), Some(0));
+        dropdown(ctx, c, Action::Dropdown(None), [x0, 184.0 + dy + row as f32 * 32.0 - 14.5, x1 - x0, 28.0], entries.collect(), Some(0));
     }
     if let Some(e) = sk.error {
-        ctx.text(c, BODY_FONT, &s(e), 236.0, 540.0, 184.0 + 8.0 * 32.0, false, Color::srgb(1.0, 0.4, 0.3));
+        ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &s(e), 540.0), 236.0, 540.0, 184.0 + dy + 8.0 * 32.0, false, Color::srgb(1.0, 0.4, 0.3));
+    }
+}
+
+/// A network lobby's information panel under the map name (the spec: the game name, and Victory Points and Fleet Size Limit on
+/// open maps), and a line the original does not have: the gameplay mods the lobby's data comes from. PROVISIONAL: positions.
+fn lobby_information(ctx: &Ctx, c: &mut ChildSpawnerCommands, x: f32, w: f32, sk: &Skirmish, view: &crate::menu::LobbyView, strings: &Value) {
+    let s = |id: &str| text_of(strings, id);
+    ctx.text(c, "Univers10", &s("IDGS_TPFRONTENDTEXT02_GAME_NAME"), x, w, 121.0, true, GOLD);
+    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &view.game, w - 8.0), x, w, 137.0, true, Color::WHITE);
+    let mut y = 157.0;
+    if sk.open() {
+        for line in [format!("{}: {}", s("IDGS_TPFRONTENDTEXT_VICTORY_POINTS"), sk.victory_limit), format!("{}: {}", s("IDGS_TPFRONTENDTEXT01_FLEET_SIZE_LIMIT"), sk.fleet_size)] {
+            ctx.text(c, "Univers10", &line, x, w, y, true, Color::WHITE);
+            y += 16.0;
+        }
+    }
+    let mods = if view.mods.is_empty() { "Mods: none".to_string() } else { format!("Mods: {}", view.mods.join(", ")) };
+    // Wrapped (#750 M): a lobby can have several gameplay mods with long names. Three lines; a cut last line ends in dots.
+    let mut lines = ctx.lines("Univers10", &mods, w - 16.0);
+    if lines.len() > 3 {
+        lines.truncate(3);
+        lines[2] = ctx.fit("Univers10", &format!("{} ...", lines[2]), w - 16.0);
+    }
+    for (k, line) in lines.iter().enumerate() {
+        ctx.text(c, "Univers10", line, x + 8.0, w - 16.0, y + 4.0 + 14.0 * k as f32, true, Color::srgb(0.75, 0.75, 0.75));
+    }
+}
+
+/// Lines of the lobby's notices shown at once (the newest).
+const NOTICE_ROWS: usize = 8;
+
+/// Where the original's lobby chat was: the lobby's notices, newest last (`menu::LobbyView`; no chat, #750 decision 7), and under
+/// them what the lobby waits for: on the host why Launch is greyed (`NetSeats::launch_error`), on a ready joined machine the host.
+fn lobby_notices(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, view: Option<&crate::menu::LobbyView>, net: Option<&crate::menu::NetSeats>) {
+    let Some(view) = view else { return };
+    let waiting = match net {
+        Some(n) if n.host => n.launch_error(sk).map(str::to_string),
+        Some(n) if n.me_ready() => Some("Waiting for the host to launch the game.".into()),
+        Some(_) => Some("Press I'm Ready when your fleet is set.".into()),
+        None => Some("Joining the game...".into()),
+    };
+    // Wrapped to the panel (#750 M): a refusal's reason or a launch rule can be longer than a line. The gold line ends at the bottom
+    // (two lines at most); the newest notice lines fill the rows above it.
+    let gold: Vec<String> = waiting.map(|l| ctx.lines("Univers10", &l, 530.0)).unwrap_or_default().into_iter().take(2).collect();
+    let bottom = 538.0 - 16.0 * gold.len().saturating_sub(1) as f32;
+    for (k, line) in gold.iter().enumerate() {
+        ctx.text(c, "Univers10", line, 240.0, 530.0, bottom + 16.0 * k as f32, false, GOLD);
+    }
+    let lines: Vec<String> = view.notices.iter().flat_map(|n| ctx.lines("Univers10", n, 530.0)).collect();
+    let rows = NOTICE_ROWS + 1 - gold.len().max(1);
+    let first = lines.len().saturating_sub(rows);
+    for (k, line) in lines[first..].iter().enumerate() {
+        ctx.text(c, "Univers10", line, 240.0, 530.0, 396.0 + k as f32 * 16.0, false, Color::WHITE);
     }
 }
 
@@ -860,7 +1165,7 @@ fn ship_name_field(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, lib: 
     let w = ctx.fonts.0.get("Univers10").map_or(120.0, |f| f.width(&name)) + 44.0;
     pulldown_cell(ctx, c, [55.0, 94.0, 55.0 + w, 116.0], &name, false, Some(Action::NameList(!sk.name_open)), true);
     if sk.name_open {
-        let names = sk.slots.iter().find(|s| s.kind == Kind::Human).map_or_else(Vec::new, |h| h.name_choices(lib, sk.fleet_pick));
+        let names = sk.human().map_or_else(Vec::new, |h| h.name_choices(lib, sk.fleet_pick));
         let entries = names.into_iter().map(|n| (n.clone(), Action::PickName(n))).collect();
         dropdown(ctx, c, Action::NameList(false), [55.0, 118.5, 140.0, 19.0], entries, None);
     }

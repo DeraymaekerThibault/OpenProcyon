@@ -8,7 +8,7 @@
 //! whales are static sprites. Map text points show their translated name when visible (rules `Set Map Text Visibility`); the
 //! current objective point obeys `Set Current Objective Point Visible On Starmap`. Open/close play `HUD_Map_Open/Close`, a
 //! `HUD_Map_BackgroundLoop` runs while open and `HUD_Map_MouseOver` plays when the cursor enters the radar.
-//! This module owns opening/closing, the sounds and what the map shows (`StarmapContents`); `classic/starmap.rs` draws it.
+//! This module owns opening/closing, the sounds and what the map shows (`StarmapContents`); the HUD layout's `screens.map` draws it (`layout/map.rs`; the retail map is in `content/data/hud/retail.json`).
 //! PROVISIONAL: the window layout (centred square, flipped quadrants of the world-line corner texture), close controls
 //! (click, Esc, M), label colour and icon orientation sign are unknown; the original's pause-when-open gate is a tutorial rule
 //! (`Pause when starmap opens`) the remake does not model, so the battle keeps running behind the map.
@@ -30,6 +30,25 @@ pub struct Starmap {
     pub half: f32,
     /// The map's id, for its backdrop texture (`maps/<id>/backdrop.png`), when it has one.
     pub backdrop: Option<String>,
+}
+
+/// `Animation Speed MapBackdrop`: how long the map takes to open, seconds (docs/re/starmap.md).
+pub const OPEN_SECS: f32 = 1.0;
+
+impl Starmap {
+    /// How far the open animation has run at real time `now`: 0 when it opens, 1 once it is open.
+    pub fn opening(&self, now: f32) -> f32 {
+        ((now - self.opened) / OPEN_SECS).clamp(0.0, 1.0)
+    }
+}
+
+/// The alpha of a part that fades in over `[from, to]` of the open animation (hud.json `Map Display`: the background and the world
+/// lines over 0..1, the alien text over 0.8..1).
+pub fn reveal(opening: f32, from: f32, to: f32) -> f32 {
+    if to <= from {
+        return if opening >= to { 1.0 } else { 0.0 };
+    }
+    ((opening - from) / (to - from)).clamp(0.0, 1.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -190,6 +209,18 @@ fn describe(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parts_fade_in_over_their_share_of_the_one_second_open() {
+        let map = super::Starmap { opened: 10.0, half: 1.0, backdrop: None };
+        assert_eq!(map.opening(10.0), 0.0);
+        assert_eq!(map.opening(10.5), 0.5);
+        assert_eq!(map.opening(12.0), 1.0, "open after OPEN_SECS");
+        assert_eq!(super::reveal(0.5, 0.0, 1.0), 0.5, "the background fades over the whole open");
+        assert_eq!(super::reveal(0.5, 0.8, 1.0), 0.0, "the alien text waits");
+        assert!((super::reveal(0.9, 0.8, 1.0) - 0.5).abs() < 1e-5);
+        assert_eq!((super::reveal(0.3, 0.5, 0.5), super::reveal(0.5, 0.5, 0.5)), (0.0, 1.0), "an empty window is a step");
+    }
+
     #[test]
     #[ignore = "needs imported assets"]
     fn exported_maps_carry_backdrop_and_world_size() {

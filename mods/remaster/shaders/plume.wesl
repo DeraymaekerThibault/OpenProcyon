@@ -12,6 +12,7 @@ import bevy_pbr::render::{
 
 // the battle clock (game/src/render/frame.rs)
 import openprocyon::render::frame::frame;
+import super::noise::noise_wrap;
 
 struct Plume {
     // rgb: the hot core colour (linear, may exceed 1)
@@ -24,24 +25,6 @@ struct Plume {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> plume: Plume;
 
-fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
-}
-
-// Value noise that wraps every `period` cells along x (around the cone).
-fn noise(p: vec2<f32>, period: f32) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let w = f * f * (3.0 - 2.0 * f);
-    let x0 = i.x - period * floor(i.x / period);
-    let x1 = (x0 + 1.0) - period * floor((x0 + 1.0) / period);
-    let a = hash2(vec2<f32>(x0, i.y));
-    let b = hash2(vec2<f32>(x1, i.y));
-    let c = hash2(vec2<f32>(x0, i.y + 1.0));
-    let d = hash2(vec2<f32>(x1, i.y + 1.0));
-    return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
-}
-
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     let thrust = plume.params.y;
@@ -53,8 +36,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     // Turbulence streaming astern, faster with thrust.
     let flow = clock * (2.5 + 5.0 * thrust);
-    let n = 0.55 * noise(vec2<f32>(u * 8.0, v * 5.0 - flow + seed), 8.0) + 0.3 * noise(vec2<f32>(u * 16.0, v * 11.0 - flow * 1.6 + seed * 3.0), 16.0)
-        + 0.15 * noise(vec2<f32>(u * 32.0, v * 23.0 - flow * 2.3 + seed * 7.0), 32.0);
+    let n = 0.55 * noise_wrap(vec2<f32>(u * 8.0, v * 5.0 - flow + seed), 8.0) + 0.3 * noise_wrap(vec2<f32>(u * 16.0, v * 11.0 - flow * 1.6 + seed * 3.0), 16.0)
+        + 0.15 * noise_wrap(vec2<f32>(u * 32.0, v * 23.0 - flow * 2.3 + seed * 7.0), 32.0);
 
     // Dense through the middle; the outline breaks into tongues of flame that lick further toward the tail.
     let to_cam = normalize(view.world_position.xyz - in.world_position.xyz);

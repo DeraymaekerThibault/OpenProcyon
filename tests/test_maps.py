@@ -1,6 +1,8 @@
 import json
 import unittest
 
+from imported import ASSETS, needs_assets
+
 from tools.export_maps import parse_tst, parse_twt, ship_name, victory_rules
 from tools.wot import parse_text
 
@@ -166,6 +168,64 @@ class MapTests(unittest.TestCase):
             els,
             [{"impl": "Quit", "enabled": True, "rect": [1, 2, 3, 4], "text": "IDGS_Q"}],
         )
+
+
+# The network play screens (#750 phase 4 H) and controls each must have.
+NETWORK_SCREENS = {
+    "multiplayer_lan_screen": [
+        "Lists Available Games To Join",
+        "Refresh List Of Available Games",
+        "Open Create Network Game Screen",
+    ],
+    "create_network_game_screen": [
+        "Multiplayer Game Name Text Entry",
+        "List World Files",
+        "Open Next Arrow Button",
+    ],
+    "host_game_lobby": [
+        "Lobby Player List Button",
+        "Lobby Chat Text Entry",
+        "Player Ready Button",
+        "Open Next Screen Button",
+    ],
+    "join_game_lobby": [
+        "Lobby Player List Button",
+        "Lobby Chat Scrollable List",
+        "Player Ready Button",
+    ],
+    "waiting_for_players_screen": [
+        "Waiting For Players Button",
+        "Loading Bar Button",
+    ],
+    "connection_failed_different_versions_screen": ["Open Dialog Previous Button"],
+    "connection_failed_game_started": ["Open Dialog Previous Button"],
+    "connection_failed_game_full_screen": ["Open Dialog Previous Button"],
+    "connection_failed_bad_game_data_screen": ["Open Dialog Previous Button"],
+    "connection_lost_screen": ["Open Dialog Previous Button"],
+    "connection_lost_kicked_screen": ["Open Dialog Previous Button"],
+    "error_no_lan_connection": ["Open Dialog Previous Button"],
+}
+
+
+@needs_assets
+class NetworkScreens(unittest.TestCase):
+    """The network play screens (#750 phase 4 H) are exported with the other menu layouts."""
+
+    def test_each_screen_has_its_controls_and_their_strings(self):
+        strings = json.loads((ASSETS / "menu" / "strings.json").read_text("utf-8"))
+        for name, controls in NETWORK_SCREENS.items():
+            with self.subTest(name):
+                path = ASSETS / "menu" / f"{name}.json"
+                if not path.exists():
+                    self.skipTest("imported before the network screens: re-import")
+                els = json.loads(path.read_text("utf-8"))
+                impls = {e.get("impl") for e in els}
+                self.assertFalse(set(controls) - impls)
+                # Every label's text is exported, except the original's online update notice.
+                texts = {e["text"] for e in els if e.get("text", "").startswith("IDGS")}
+                self.assertFalse(
+                    texts - set(strings) - {"IDGS_APP_UPDATE_AVAILABLE_00"}
+                )
 
 
 if __name__ == "__main__":

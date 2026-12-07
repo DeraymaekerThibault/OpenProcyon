@@ -59,7 +59,7 @@ impl RulePass {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn outcome(
     time: Res<Time>,
     fresh: Query<(), Added<Scenario>>,

@@ -16,6 +16,11 @@ use crate::data::derive;
 use crate::modding::{self, Installed};
 use crate::rules::check::{Finding, JsonPath, Level, did_you_mean, duplicate_ids, missing_scenery, nearest, nebula_agreement, outside_world, unused_definitions};
 
+/// The layout version of `--check-mod --json` (its `version` field): the top-level keys and the fields of [`Finding`]. Raised when a
+/// field is renamed or removed or changes meaning; a new field keeps it. A tool refuses a version it does not know
+/// (OpenProcyon-editor#28: tool outputs are versioned, not frozen).
+pub const CHECK_MOD_VERSION: u32 = 1;
+
 /// Checks the mod in `dir` against the imported assets in `base` (`None`: nothing imported, so only the mod's own files are looked
 /// at and one warning says what was skipped). The mods `dir` lists in `requires` are laid under it when they are installed. Writes
 /// nothing but a scratch folder under the system's temp folder, which it removes; starts no window. Findings come in the order the
@@ -28,13 +33,14 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
     // A folder with no `ships/` is not an import (an empty user folder): treat it as no assets.
     let base = base.filter(|b| b.join("ships").is_dir());
-    let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0 };
+    let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![] };
     if !dir.is_dir() {
         c.error("", "", format!("{} is not a folder", dir.display()));
         return c.out;
     }
     let meta = std::fs::read(dir.join("mod.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
     let deps = c.mod_json(meta.as_ref(), installed);
+    c.deps.clone_from(&deps);
     // The overlay: the base (or an empty folder), the required mods, the mod.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let scratch = std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -49,7 +55,12 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         Ok(report) => {
             c.root = root;
             if let Some(entry) = report.mods.last() {
-                for (file, why) in &entry.skipped {
+                // The HUD layout's base and edits are checked with their places in the file (`hud_layout`), against `content/` too,
+                // which this overlay has not: its "extends unknown" and edit warnings would be wrong or repeated. Any other reason the
+                // overlay skipped the layout (it does not parse) is the game's too.
+                let layout = |file: &str| file == crate::hud_layout::PATH;
+                let shown = |(f, why): &&(String, String)| !(layout(f) && why.starts_with("extends unknown '"));
+                for (file, why) in entry.skipped.iter().filter(shown) {
                     // Without the game's files a mod that extends a retail file cannot be merged: not the mod's fault.
                     if !c.have_base && why.starts_with("extends unknown '") {
                         c.unchecked += 1;
@@ -59,7 +70,7 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
                         c.error(file, ptr, why);
                     }
                 }
-                for (file, why) in &entry.warnings {
+                for (file, why) in entry.warnings.iter().filter(|(f, _)| !layout(f)) {
                     let why = c.tidy(why);
                     let ptr = merge_pointer(&why);
                     c.warn(file, ptr, why);
@@ -72,6 +83,7 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         }
         Err(e) => c.error("", "", e),
     }
+    modding::forget_overlay(&scratch.join("overlay"));
     let _ = std::fs::remove_dir_all(&scratch);
     if !c.have_base {
         let files = if c.unchecked > 0 { format!(", and {} file(s) that extend a retail file", c.unchecked) } else { String::new() };
@@ -102,6 +114,8 @@ struct Checker<'a> {
     out: Vec<Finding>,
     /// Files that could not be merged without the game's own files.
     unchecked: usize,
+    /// The mods this one `requires`, in overlay order.
+    deps: Vec<PathBuf>,
 }
 
 impl Checker<'_> {
@@ -126,7 +140,7 @@ impl Checker<'_> {
             self.warn(file, "", "no mod.json: the mod's id is its folder name and the Mods screen has no name or description for it".into());
             return vec![];
         }
-        // A file that does not parse is reported with the files the overlay skipped.
+        // A file that does not parse is reported with the files the overlay skipped (`check`).
         let Some(meta) = meta.and_then(Value::as_object) else { return vec![] };
         for key in ["id", "name", "version", "description", "category", "game_version"] {
             if meta.get(key).is_some_and(|v| !v.is_string()) {
@@ -167,33 +181,39 @@ impl Checker<'_> {
                 self.warn(file, "missions", format!("'{id}' has no maps/{id}/mission.json in this mod"));
             }
         }
-        // `requires`, and what those require, laid under this mod when installed (dependencies first).
+        // `requires`, and what those require, laid under this mod when installed: every mod after all the mods it requires (a
+        // post-order walk), whatever order the ids are listed in.
         let own_id = meta.get("id").and_then(Value::as_str).map(String::from).or_else(|| self.dir.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
-        let mut deps: Vec<PathBuf> = vec![];
-        let mut seen: HashSet<String> = HashSet::from([own_id]);
-        let mut wanted: Vec<String> = list("requires").unwrap_or_default();
-        wanted.reverse();
-        let mut order: Vec<&Installed> = vec![];
-        while let Some(id) = wanted.pop() {
-            if !seen.insert(id.clone()) {
-                continue;
+        fn visit<'m>(id: &str, installed: &'m [Installed], seen: &mut HashSet<String>, order: &mut Vec<&'m Installed>, missing: &mut Vec<String>) {
+            if !seen.insert(id.to_string()) {
+                return;
             }
             match installed.iter().find(|m| m.id == id) {
                 Some(m) => {
+                    for need in &m.requires {
+                        visit(need, installed, seen, order, missing);
+                    }
                     order.push(m);
-                    wanted.extend(m.requires.iter().rev().cloned());
                 }
-                None => self.warn(file, "requires", format!("requires mod {id:?}, which is not installed; its files are not part of this check")),
+                None => missing.push(id.to_string()),
             }
         }
-        // Whatever was reached last is the deepest dependency: lay those first.
-        deps.extend(order.iter().rev().map(|m| m.dir.clone()).filter(|d| std::fs::canonicalize(d).ok() != std::fs::canonicalize(self.dir).ok()));
+        let (mut seen, mut order, mut missing) = (HashSet::from([own_id]), vec![], vec![]);
+        for id in list("requires").unwrap_or_default() {
+            visit(&id, installed, &mut seen, &mut order, &mut missing);
+        }
+        for id in missing {
+            self.warn(file, "requires", format!("requires mod {id:?}, which is not installed; its files are not part of this check"));
+        }
+        let own = std::fs::canonicalize(self.dir).ok();
+        let deps: Vec<PathBuf> = order.iter().map(|m| m.dir.clone()).filter(|d| std::fs::canonicalize(d).ok() != own).collect();
         deps
     }
 
     fn run(&mut self) {
         let mut files = vec![];
-        modding::walk(self.dir, Path::new(""), &mut files);
+        // Links are not mod files: the overlay reports them as skipped.
+        modding::walk_mod(self.dir, Path::new(""), &mut files, &mut vec![]);
         files.sort();
         let rel = |p: &PathBuf| p.to_string_lossy().replace('\\', "/");
         let schemas = crate::authoring::schemas();
@@ -201,6 +221,14 @@ impl Checker<'_> {
             let name = rel(f);
             let Some(schema) = schema_of(&name).and_then(|s| schemas.iter().find(|(n, _)| *n == s)).map(|(_, s)| s) else { continue };
             let Some(mut doc) = crate::data::try_json(&self.dir.join(f)).filter(Value::is_object) else { continue };
+            if doc.get("extends").is_some() {
+                // The overlay takes the `$remove` markers out of the lists it merges by key: not unknown keys there.
+                for ptr in modding::keyed_pointers(&doc, &name) {
+                    for entry in doc.pointer_mut(&ptr).and_then(Value::as_array_mut).into_iter().flatten() {
+                        entry.as_object_mut().map(|o| o.remove("$remove"));
+                    }
+                }
+            }
             if !name.starts_with("ships/")
                 && let Some(o) = doc.as_object_mut()
             {
@@ -210,6 +238,13 @@ impl Checker<'_> {
                 if o.get("merge").is_some_and(Value::is_object) {
                     o.remove("merge");
                 }
+            }
+            if name.starts_with("maps/")
+                && let Some(v) = doc.as_object_mut().and_then(|o| o.remove("format"))
+            {
+                // Format 1: one version per mod (OpenProcyon-editor#28). The file still loads; the key means nothing.
+                let message = format!("`format` {v} here is not read: a mod has one version, `format` in mod.json; remove this key");
+                self.warn(&name, "format", message);
             }
             self.out.extend(unknown_key_findings(schema, &doc, &name));
             if schema_of(&name) == Some("map.schema.json") {
@@ -226,8 +261,97 @@ impl Checker<'_> {
         }
         let reported = self.weapons();
         self.ships(&files, reported);
+        self.scenery_lights();
         self.missions();
         self.skirmish_maps();
+        self.hud_layout(&files);
+    }
+
+    /// `data/hud/layout.json` (docs/hud-layout.md), when the mod brings one: keys nothing reads, and names the game does not know
+    /// (widget types, anchors, styles, bindings and where they may be used, actions, colours); with imported assets, also the
+    /// pictures and fonts it names that neither the overlay nor the engine's `content/` has.
+    fn hud_layout(&mut self, files: &[PathBuf]) {
+        let file = crate::hud_layout::PATH;
+        if !files.iter().any(|f| f.to_string_lossy().replace('\\', "/") == file) {
+            return;
+        }
+        // A file that does not parse is reported with the files the overlay skipped (`check`).
+        let Some(doc) = crate::data::try_json(&self.dir.join(file)) else { return };
+        // A layout with `extends` is laid over the one below it, as in the game: the required mods (the last one first), the
+        // engine's `content/`, the imported assets.
+        let layers: Vec<PathBuf> = std::iter::once(self.dir.to_path_buf()).chain(self.deps.iter().rev().cloned()).chain([crate::content_dir()]).chain(self.base.clone()).collect();
+        let read = |i: usize, name: &str| crate::data::try_json(&layers[i].join(format!("data/hud/{name}.json")));
+        let base = |name: &str| {
+            let from = usize::from(name == "layout");
+            crate::hud_layout::resolve(&read, layers.len(), name, from, &mut vec![("layout".to_string(), 0)])
+        };
+        let report = crate::hud_layout::check_file(&doc, &base);
+        for p in report.problems {
+            let level = if p.error { Level::Error } else { Level::Warning };
+            self.out.push(Finding::in_file(level, file, p.at, p.message));
+        }
+        if self.have_base {
+            let content = crate::content_dir();
+            for (at, path) in report.files {
+                if !self.root.join(&path).is_file() && !content.join(&path).is_file() {
+                    self.error(file, at, format!("no file '{path}' in the imported assets, the mods or content/"));
+                }
+            }
+            // Retail sprites and hud.hdt offsets, per art set: in none is an error, missing from some a warning.
+            let hud = crate::data::try_json(&self.root.join("hud/hud.json")).unwrap_or_default();
+            let sets = crate::hud_layout::SKINS;
+            for (at, name) in report.art {
+                let (what, n, lacking, there): (&str, &str, Vec<&str>, &str) = match &name {
+                    crate::hud_layout::ArtName::Sprite(n) => {
+                        // `{faction}` is the set's own name (`ShipName_HUDComponent_Backdrop_Left_{faction}`).
+                        let has = |set: &&str| {
+                            let n = n.replace("{faction}", set);
+                            [&self.root, &content].iter().any(|r| r.join(format!("hud/sprites/{n}/{set}.json")).is_file())
+                        };
+                        ("sprite", n, sets.iter().filter(|s| !has(s)).copied().collect(), "its widget is left out there")
+                    }
+                    crate::hud_layout::ArtName::Offset(n) => {
+                        ("hud.hdt offset", n, sets.iter().filter(|s| !hud[n.replace("{faction}", s).as_str()][**s]["TopLeft X"].is_number()).copied().collect(), "it reads 0 there")
+                    }
+                    crate::hud_layout::ArtName::Value(g, k) => {
+                        let has = |set: &&str| [*set, "_"].iter().any(|s| hud[g.as_str()][*s][k.as_str()].is_number());
+                        ("hud.hdt number", k.as_str(), sets.iter().filter(|s| !has(s)).copied().collect(), "it reads 0 there")
+                    }
+                    crate::hud_layout::ArtName::BarPart(n) => {
+                        let has = |set: &&str| {
+                            let bar = crate::data::try_json(&self.root.join(format!("hud/bar/{}.json", set.to_lowercase()))).unwrap_or_default();
+                            bar["parts"].as_array().is_some_and(|ps| ps.iter().any(|p| p["sprite"] == n.as_str()))
+                        };
+                        ("main bar part", n, sets.iter().filter(|s| !has(s)).copied().collect(), "it reads 0 there")
+                    }
+                    crate::hud_layout::ArtName::Slice(n) => {
+                        let has = |set: &&str| {
+                            let strip = format!("hud/tex/slice_{n}_{}_nocursor.png", set.to_lowercase());
+                            [&self.root, &content].iter().any(|r| r.join(&strip).is_file())
+                        };
+                        ("slice group", n, sets.iter().filter(|s| !has(s)).copied().collect(), "its widget is left out there")
+                    }
+                };
+                if lacking.len() == sets.len() {
+                    self.error(file, at, format!("no {what} '{n}' in the imported assets"));
+                } else if !lacking.is_empty() {
+                    let message = format!("{what} '{n}' is missing from the {} art: {there}", lacking.join(", "));
+                    self.out.push(Finding::in_file(Level::Warning, file, at, message));
+                }
+            }
+        }
+    }
+
+    /// `data/lights.json` as the battle reads it (merged over the base): every entry the game would leave out, by file and field.
+    fn scenery_lights(&mut self) {
+        let file = crate::data::lamps::SCENERY_LIGHTS;
+        if !self.dir.join(file).is_file() {
+            return;
+        }
+        for problem in crate::data::lamps::read_scenery(&self.root).1 {
+            let message = problem.strip_prefix(&format!("{file}: ")).unwrap_or(&problem).to_string();
+            self.error(file, "", message);
+        }
     }
 
     /// Every skirmish map the mod brings (`map.json` `"skirmish": true`), against what the lobby needs to start it.
@@ -426,7 +550,8 @@ impl Checker<'_> {
     /// An error text of the loader with the folders taken out of its paths (the scratch overlay and the mod), and the
     /// `(source <path>)` the loader adds to a path it has already named.
     fn tidy(&self, text: &str) -> String {
-        let mut text = text.replace(&format!("{}/", self.root.display()), "").replace(&format!("{}/", self.dir.display()), "");
+        // `join("")` ends a folder with the platform's separator (`\` on Windows), the one a joined path has after it.
+        let mut text = text.replace(&self.root.join("").display().to_string(), "").replace(&self.dir.join("").display().to_string(), "");
         while let Some(i) = text.find(" (source ") {
             let Some(len) = text[i..].find(')') else { break };
             text.replace_range(i..=i + len, "");
@@ -738,11 +863,17 @@ fn schema_of(rel: &str) -> Option<&'static str> {
         "data/weapons/guns.json" => Some("guns.schema.json"),
         "data/weapons/bullets.json" => Some("bullets.schema.json"),
         "data/crew_nodes.json" => Some("crew_nodes.schema.json"),
+        "data/collision.json" => Some("collision.schema.json"),
+        "data/docks.json" => Some("docks.schema.json"),
+        crate::data::lamps::SCENERY_LIGHTS => Some("lights.schema.json"),
         _ => {
             let parts: Vec<&str> = rel.split('/').collect();
             match parts[..] {
                 ["ships", _, "ship.json"] => Some("ship.schema.json"),
                 ["maps", _, "map.json"] => Some("map.schema.json"),
+                ["maps", _, "mission.json"] => Some("mission.schema.json"),
+                ["maps", _, "script.json"] => Some("script.schema.json"),
+                ["maps", _, "media.json"] => Some("media.schema.json"),
                 _ => None,
             }
         }
@@ -906,6 +1037,29 @@ mod tests {
     }
 
     #[test]
+    fn a_hud_layout_that_does_not_parse_is_an_error() {
+        let m = scratch("layout-json");
+        put(&m, "data/hud/layout.json", "not json");
+        let found = lines(&check_mod(&m, None));
+        assert!(found.iter().any(|l| l.starts_with("data/hud/layout.json: Error")), "{found:#?}");
+        let _ = std::fs::remove_dir_all(m);
+    }
+
+    #[test]
+    fn a_hud_layout_is_checked_by_name_and_place() {
+        let mod_dir = scratch("layout");
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(&mod_dir, "data/hud/layout.json", json!({"screens": {"battle": [{"type": "button", "action": "pause", "show": "!pasued", "colour_": "#ffffff"}]}}));
+        let found = lines(&check_mod_with(&mod_dir, None, &[]));
+        let _ = std::fs::remove_dir_all(&mod_dir);
+        assert!(found.contains(&"data/hud/layout.json: Error screens.battle[0].show: no condition 'pasued' (did you mean 'paused'?)".to_string()), "{found:#?}");
+        assert!(
+            found.contains(&"data/hud/layout.json: Warning screens.battle[0].colour_: unknown key 'colour_' (did you mean 'colour'?); nothing reads it".to_string()),
+            "{found:#?}"
+        );
+    }
+
+    #[test]
     fn an_open_team_map_whose_teams_lack_a_race_is_an_error_the_lobby_would_have_hit() {
         let map = |extra: Value| {
             let mut m = json!({"skirmish": true, "assemble": true, "players": [{"playable": true, "team": 0}, {"playable": true, "team": 1}],
@@ -987,6 +1141,61 @@ mod tests {
         std::fs::remove_dir_all(mod_dir).unwrap();
     }
 
+    /// A loader message names the file inside the scratch overlay or the mod; the check shows the mod-relative name, on
+    /// every platform (on Windows the folder ends in `\`, and the scratch folder's name changes on every check).
+    #[test]
+    fn loader_messages_name_files_relative_to_the_mod_not_the_scratch_overlay() {
+        let (root, dir) = (std::env::temp_dir().join("procyon-check-mod-1-2").join("overlay"), std::env::temp_dir().join("my_mod"));
+        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0, deps: vec![] };
+        let parent = root.join("ships/Ship_Nowhere/ship.json");
+        assert_eq!(c.tidy(&format!("extends unknown 'Ship_Nowhere' (no {})", parent.display())), "extends unknown 'Ship_Nowhere' (no ships/Ship_Nowhere/ship.json)");
+        assert_eq!(c.tidy(&format!("{}: bad", dir.join("ships/A/ship.json").display())), "ships/A/ship.json: bad");
+    }
+
+    /// Format 1 (OpenProcyon-editor#28): a misspelt key of `mission.json`, `script.json`, `media.json`, `data/collision.json` or
+    /// `data/docks.json` is a warning with the nearest known key, and a per-file `format` is a warning of its own (the mod's
+    /// `mod.json` `format` is the only version); the file still loads.
+    #[test]
+    fn map_files_and_scenery_tables_warn_about_unknown_keys_and_a_per_file_format() {
+        let mod_dir = scratch("format1");
+        let rule = json!({"name": "R", "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [{"Type": "OP Wait", "Seconds": 1}]});
+        put_json(&mod_dir, "maps/m1/map.json", json!({"world_half": 100}));
+        put_json(&mod_dir, "maps/m1/mission.json", json!({"format": 1, "players": ["P"], "rulez": [], "rules": [rule], "source": "x"}));
+        put_json(&mod_dir, "maps/m1/media.json", json!({"format": 1, "mesages": {}}));
+        put_json(&mod_dir, "maps/s1/map.json", json!({"world_half": 100}));
+        put_json(&mod_dir, "maps/s1/script.json", json!({"rules": [], "victroy": "script"}));
+        put_json(&mod_dir, "data/collision.json", json!({"$schema": "x", "Isle": {"min": [0, 0, 0], "max": [1, 1, 1], "vertex": []}}));
+        put_json(&mod_dir, "data/docks.json", json!({"Isle": {"points": [{"label": "Dock_Point", "pos": [0, 0, 0], "yaw": 0, "lyer": "L"}], "tender": false}}));
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let all = lines(&found).join(
+            "
+",
+        );
+        for (file, path, needle) in [
+            ("maps/m1/mission.json", "format", "here is not read: a mod has one version, `format` in mod.json"),
+            ("maps/m1/mission.json", "rulez", "unknown key 'rulez'"),
+            ("maps/m1/mission.json", "source", "unknown key 'source'"),
+            ("maps/m1/media.json", "format", "here is not read"),
+            ("maps/m1/media.json", "mesages", "did you mean 'messages'"),
+            ("maps/s1/script.json", "victroy", "did you mean 'victory'"),
+            ("data/collision.json", "Isle.vertex", "unknown key 'vertex'"),
+            ("data/docks.json", "Isle.points[0].lyer", "did you mean 'layer'"),
+        ] {
+            assert!(
+                has(&found, Level::Warning, file, path, needle),
+                "{file} {path} {needle}:
+{all}"
+            );
+        }
+        assert!(!all.contains("unknown key 'format'") && !all.contains("'$schema'"), "{all}");
+        assert!(
+            !found.iter().any(|f| f.level == Level::Error && f.file.ends_with("mission.json")),
+            "a per-file format does not stop the mission:
+{all}"
+        );
+        std::fs::remove_dir_all(mod_dir).unwrap();
+    }
+
     /// #677: a map.json the loader reads silently (an unknown key; a string where a list is expected) is told to the modder.
     #[test]
     fn a_map_json_with_an_unknown_key_or_a_value_of_the_wrong_type_is_reported_with_file_and_field() {
@@ -1017,6 +1226,7 @@ mod tests {
         put_json(&mod_dir, "data/weapons/guns.json", json!({"$schema": "x", "Gun_A": {"Muzzlespeed": 2, "MuzzleSpeed": 1}}));
         put_json(&mod_dir, "data/weapons/bullets.json", json!({"B": {"liftime": 1}}));
         put_json(&mod_dir, "data/crew_nodes.json", json!({"Town": [{"name": "Crew_Walk_A_0", "pos": [0, 0, 0], "pso": 1}]}));
+        put_json(&mod_dir, "data/lights.json", json!({"Town": [{"pos": [0, 0, 5], "colour": [1, 1, 1]}], "Pier": [{"pos": [0, 0, 0], "range": -2}]}));
         let rule = |n: &str| json!({"name": n, "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [{"Type": "OP Wait", "Seconds": 1}]});
         put_json(
             &mod_dir,
@@ -1042,6 +1252,8 @@ mod tests {
             (Level::Warning, "data/weapons/guns.json", "Gun_A.Muzzlespeed", "unknown key 'Muzzlespeed'"),
             (Level::Warning, "data/weapons/bullets.json", "B.liftime", "unknown key 'liftime'"),
             (Level::Warning, "data/crew_nodes.json", "Town[0].pso", "unknown key 'pso'"),
+            (Level::Warning, "data/lights.json", "Town[0].colour", "unknown key 'colour'"),
+            (Level::Error, "data/lights.json", "", "\"Pier\"[0]: color, lumens, range, radius, flicker and view cannot be negative"),
             (Level::Error, "ships/Ship_Z/ship.json", "", "expected"),
             (Level::Warning, "maps/m1/mission.json", "", "another rule has the same name"),
             (Level::Warning, "maps/m1/mission.json", "groups.Spare", "group 'Spare' is defined but no rule uses it"),
@@ -1349,5 +1561,37 @@ mod tests {
             let errors: Vec<_> = lines(&found).into_iter().zip(&found).filter(|(_, f)| f.level == Level::Error).map(|(l, _)| l).collect();
             assert!(errors.is_empty(), "{}: {errors:#?}", entry.path().display());
         }
+    }
+
+    /// A mod that lists a dependency before the mod that requires it: every mod is still laid over all the mods it requires.
+    #[test]
+    fn required_mods_are_laid_in_dependency_order_whatever_order_they_are_listed_in() {
+        let (a, b, mod_dir) = (scratch("req-a"), scratch("req-b"), scratch("req-mod"));
+        put_json(&b, "ships/Ship_B/ship.json", json!({"core_hp": 10, "points": 5}));
+        put_json(&a, "ships/Ship_A/ship.json", json!({"extends": "Ship_B", "points": 7}));
+        put_json(&mod_dir, "mod.json", json!({"id": "m", "requires": ["B", "A"]}));
+        put_json(&mod_dir, "ships/Ship_M/ship.json", json!({"extends": "Ship_A"}));
+        let installed = [
+            Installed { id: "A".into(), dir: a.clone(), requires: vec!["B".into()], ..Installed::default() },
+            Installed { id: "B".into(), dir: b.clone(), ..Installed::default() },
+        ];
+        let found = check_mod_with(&mod_dir, None, &installed);
+        assert!(!found.iter().any(|f| f.level == Level::Error || f.message.contains("extend a retail file")), "{:?}", lines(&found));
+        for d in [a, b, mod_dir] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    /// `$remove` in a list an `extends` file merges by key is the overlay's, not an unknown key; anywhere else it is.
+    #[test]
+    fn remove_markers_of_keyed_lists_are_not_unknown_keys() {
+        let mod_dir = scratch("remove-marker");
+        put_json(&mod_dir, "maps/m/map.json", json!({"extends": "m", "objects": [{"id": 3, "$remove": true}]}));
+        put_json(&mod_dir, "maps/n/map.json", json!({"objects": [{"id": 3, "$remove": true}]}));
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let unknown = |file: &str| found.iter().any(|f| f.file == file && f.message.contains("unknown key '$remove'"));
+        assert!(!unknown("maps/m/map.json"), "{:?}", lines(&found));
+        assert!(unknown("maps/n/map.json"), "without extends nothing reads it: {:?}", lines(&found));
+        std::fs::remove_dir_all(mod_dir).unwrap();
     }
 }

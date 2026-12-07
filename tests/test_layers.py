@@ -5,7 +5,8 @@ import unittest
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "game" / "src"
-VIEWS = ("classic",)  # other presentations live in their own crates
+# The binary's views; other presentations live in their own crates.
+VIEWS = ("classic", "layout")
 
 
 def uses(path: Path, view: str) -> bool:
@@ -91,6 +92,10 @@ VIEW_STATE_OK = {
     ("crew_arms.rs", "screen"): "the campaign crew screen (view)",
     ("docking.rs", "cancel_input"): "the local player's Backspace",
     ("environment.rs", "sensor_smoke"): "smoke hook",
+    (
+        "environment.rs",
+        "refresh_sensors",
+    ): "the primary for the player's view (sees_now); the sight test itself takes its observer",
     (
         "rules/systems/dev_console.rs",
         "run",

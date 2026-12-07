@@ -2,6 +2,7 @@
 //! `sim.rs`; this only reads it. The quads are built through the shared `QuadBatch`.
 
 use bevy::camera::visibility::NoFrustumCulling;
+use bevy::math::ops;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -30,6 +31,21 @@ fn streak_axes(direction: Vec3, right: Vec3, up: Vec3, view: Vec3) -> (Vec3, Vec
     (view.cross(axis).try_normalize().unwrap_or(right), axis)
 }
 
+/// The quad's axes turned `degrees` in their own plane (Rotate2DChunk, `Prim::spin`). PROVISIONAL: the sense of the turn is not read.
+fn spun((ax, ay): (Vec3, Vec3), degrees: f32) -> (Vec3, Vec3) {
+    if degrees == 0.0 {
+        return (ax, ay);
+    }
+    let (s, c) = ops::sin_cos(degrees.to_radians());
+    (ax * c + ay * s, ay * c - ax * s)
+}
+
+/// A strand's half-width direction (across the band, in the view plane) and half-length vector from `from` to `to`.
+fn strand_axes(from: Vec3, to: Vec3, view: Vec3) -> (Vec3, Vec3) {
+    let along = (to - from) * 0.5;
+    (view.cross(along).normalize_or_zero(), along)
+}
+
 fn particle_axes(prim: &Prim, gt: &GlobalTransform, vel: Vec3, camera_axes: [Vec3; 3]) -> (Vec3, Vec3) {
     let [right, up, view] = camera_axes;
     if prim.flat {
@@ -48,14 +64,24 @@ fn particle_axes(prim: &Prim, gt: &GlobalTransform, vel: Vec3, camera_axes: [Vec
 #[derive(Resource, Default)]
 pub(super) struct Groups(pub(super) HashMap<(usize, Blend), (Entity, Handle<Mesh>)>);
 
+/// The pooled batch of a texture and blend, with the particle's seed and age share (`tag`) on its next vertices. Blended
+/// (smoke, debris) batches carry them for a render profile (`render/smoke.rs`); classic draws without reading them.
+fn batch(batches: &mut HashMap<(usize, Blend), QuadBatch>, key: (usize, Blend), tag: [f32; 2]) -> &mut QuadBatch {
+    let b = batches.entry(key).or_insert_with(|| if key.1 == Blend::Alpha { QuadBatch::with_normals().with_tags() } else { QuadBatch::with_normals() });
+    b.tag(tag);
+    b
+}
+
 /// On every pooled particle mesh: whether it blends ONE/ONE (glows) or over the scene (smoke, debris). Classic draws all of
 /// them unlit; their quads carry normals facing the camera so a render profile (render/materials.rs) can shade smoke.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 pub struct ParticleGroup {
     pub additive: bool,
+    /// The particle texture all its quads draw with (`FxLib::texture_name`).
+    pub texture: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub(super) fn render_fx(
     mut commands: Commands,
     lib: Res<FxLib>,
@@ -82,6 +108,8 @@ pub(super) fn render_fx(
         let eff = &lib.list[f.eff];
         for (prim, st) in eff.prims.iter().zip(&f.prims) {
             let Some(ti) = prim.tex else { continue };
+            // the previous live particle's world position, for strands (`Prim::to_prev`)
+            let mut prev: Option<Vec3> = None;
             for p in &st.parts {
                 // Keep retail 30 Hz simulation, but draw motion and fades at the display frame rate.
                 let (pos, age) = particle_sample(p, f.tick_acc);
@@ -91,13 +119,22 @@ pub(super) fn render_fx(
                 let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
                 let size = prim.size.at(age, 1.0) * f.size_scale;
                 let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
+                let tag = [p.seed, age / p.life];
+                if prim.to_prev {
+                    // A band `size` wide from the previous particle to this one, facing the camera; the first particle draws nothing.
+                    if let Some(from) = prev.replace(pos) {
+                        let (width, along) = strand_axes(from, pos, view);
+                        batch(&mut batches, (ti, prim.blend), tag).quad((from + pos) * 0.5, width * (0.5 * size), along, normal, unit, col);
+                    }
+                    continue;
+                }
                 let (x0, y0, x1, y1) = match &prim.rect {
                     Some(r) => {
                         (r[0].at(age, -0.5) * prim.rect_scale, r[1].at(age, 0.5) * prim.rect_scale, r[2].at(age, 0.5) * prim.rect_scale, r[3].at(age, -0.5) * prim.rect_scale)
                     }
                     None => (-0.5, 0.5, 0.5, -0.5),
                 };
-                let (ax, ay) = particle_axes(prim, gt, vel, [right, up, view]);
+                let (ax, ay) = spun(particle_axes(prim, gt, vel, [right, up, view]), prim.spin.integral(age));
                 // Pseudo-billboard with a front texture: retail draws the streak (side texture) scaled by sin(angle) and a
                 // camera-facing square (front texture, half-extent = size, the rectangle is ignored) scaled by |cos(angle)|,
                 // angle = view line vs streak axis (docs/re/effects.md, "Pseudo-billboard blend").
@@ -107,19 +144,12 @@ pub(super) fn render_fx(
                     let fcol = col.map(|c| c * front);
                     let half = size;
                     // top-left corner first, as the texture is laid out
-                    batches.entry((t2, prim.blend)).or_insert_with(QuadBatch::with_normals).quad(pos, right * half, -up * half, normal, unit, fcol);
+                    batch(&mut batches, (t2, prim.blend), tag).quad(pos, right * half, -up * half, normal, unit, fcol);
                 }
                 let col = if streak { col.map(|c| c * side) } else { col };
                 // the rectangle's corners (x0, y0) top-left to (x1, y1) bottom-right, scaled by the size
                 let centre = pos + (ax * (x0 + x1) + ay * (y0 + y1)) * (0.5 * size);
-                batches.entry((ti, prim.blend)).or_insert_with(QuadBatch::with_normals).quad(
-                    centre,
-                    ax * ((x1 - x0) * 0.5 * size),
-                    ay * ((y1 - y0) * 0.5 * size),
-                    normal,
-                    unit,
-                    col,
-                );
+                batch(&mut batches, (ti, prim.blend), tag).quad(centre, ax * ((x1 - x0) * 0.5 * size), ay * ((y1 - y0) * 0.5 * size), normal, unit, col);
             }
         }
     }
@@ -138,7 +168,7 @@ pub(super) fn render_fx(
             // fails pipeline validation and Bevy quits (seen when a new effect texture first appeared, a ship's death).
             let mesh = meshes.add(crate::fx::placeholder_mesh());
             let shown = batch.upload(&mut meshes, &mesh);
-            let mut entity = commands.spawn((Mesh3d(mesh.clone()), Transform::default(), NoFrustumCulling, shown, ParticleGroup { additive: key.1 == Blend::Add }));
+            let mut entity = commands.spawn((Mesh3d(mesh.clone()), Transform::default(), NoFrustumCulling, shown, ParticleGroup { additive: key.1 == Blend::Add, texture: key.0 }));
             // Every ONE/ONE texture, flares included: several (flare, cannon-ball pseudo) have an all-zero alpha channel, which
             // Bevy's premultiplying AlphaMode::Add turned black, hiding dock lights, repair sparkles and the SOS beacon (PT-11).
             if key.1 == Blend::Add {
@@ -220,7 +250,7 @@ mod tests {
 
     #[test]
     fn particle_motion_and_fade_are_sampled_between_ticks() {
-        let p = P { pos: Vec3::X, vel: Vec3::X / TICK, age: 0.2, life: 1.0 };
+        let p = P { pos: Vec3::X, vel: Vec3::X / TICK, age: 0.2, life: 1.0, seed: 0.5 };
         let (pos, age) = particle_sample(&p, TICK / 2.0);
         assert!((pos.x - 1.5).abs() < 1e-6);
         assert!((age - (0.2 + TICK / 2.0)).abs() < 1e-6);
@@ -254,6 +284,17 @@ mod tests {
         // The flare's alpha channel is all zero: a premultiplying material would draw it black (PT-11).
         assert!(app.world().get::<MeshMaterial3d<EffectMaterial>>(group).is_some());
         assert!(app.world().get::<MeshMaterial3d<StandardMaterial>>(group).is_none());
+    }
+
+    #[test]
+    fn spin_turns_the_quad_in_its_plane_and_strands_span_their_two_particles() {
+        let (ax, ay) = spun((Vec3::X, Vec3::Y), 90.0);
+        assert!(ax.distance(Vec3::Y) < 1e-6 && ay.distance(Vec3::NEG_X) < 1e-6);
+        assert_eq!(spun((Vec3::X, Vec3::Y), 0.0), (Vec3::X, Vec3::Y));
+        let (width, along) = strand_axes(Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0), Vec3::NEG_Z);
+        assert_eq!(along, Vec3::new(2.0, 0.0, 0.0), "half the strand, centred between the particles");
+        assert!(width.dot(along).abs() < 1e-6 && (width.length() - 1.0).abs() < 1e-6, "across the strand, facing the camera");
+        assert_eq!(strand_axes(Vec3::ONE, Vec3::ONE, Vec3::NEG_Z).0, Vec3::ZERO, "two particles on one spot draw nothing");
     }
 
     #[test]

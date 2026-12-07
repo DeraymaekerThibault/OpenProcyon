@@ -1,5 +1,5 @@
 //! The command-line flags that print something and exit, before any window, asset or mod work: `--version`, `--help` / `-h`,
-//! `--dump-schemas <dir>` and `--check-mod <dir> [--json]`. (The mission-authoring flags are in `rules/cli.rs`.)
+//! `--dump-schemas <dir>`, `--check-mod <dir> [--json]` and `--scenery-collision <model.glb> [file]`. (The mission-authoring flags are in `rules/cli.rs`.)
 
 use std::io::Write;
 use std::path::Path;
@@ -20,13 +20,15 @@ const fn flag(name: &'static str, value: bool, scripted: bool, recorded: bool) -
     Flag { name, value, scripted, recorded }
 }
 /// The flags the game knows by kind. Flags that only need their text in `HELP` and are read where they are used are not listed.
-pub const FLAGS: [Flag; 31] = [
+pub const FLAGS: [Flag; 33] = [
     flag("--script", true, true, false),
     flag("--replay", true, false, false),
     flag("--as-player", true, false, false),
     flag("--lockstep", true, false, false),
     flag("--host", true, false, false),
     flag("--join", true, false, false),
+    flag("--invite", true, false, false),
+    flag("--find-games", false, true, false),
     flag("--speed", true, false, false),
     flag("--shot", true, true, false),
     flag("--shot-frame", true, false, false),
@@ -82,14 +84,27 @@ pub const ENV_VARS: [(&str, &str); 16] = [
 
 static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
 
-/// The process's arguments, read once. The readers of single flags below use it instead of scanning `std::env::args()` each.
+/// The process's arguments, read once (`from_link` applied). The readers of single flags below use it instead of scanning
+/// `std::env::args()` each; so do the first-run import screen and the restarts after it, so every part of the game sees the same.
 pub fn args() -> &'static [String] {
-    ARGS.get_or_init(|| std::env::args().collect())
+    ARGS.get_or_init(|| from_link(std::env::args().collect()))
 }
-/// Sets the process's arguments before anything has read them: a joining machine adds the host's `--lobby` and `--seed`
-/// (`commands::net::fetch_setup`). False if they were read already.
-pub fn set_args(args: Vec<String>) -> bool {
-    ARGS.set(args).is_ok()
+
+/// The scheme of invite links (#833 phase B): `openprocyon://join/<code>`.
+pub const LINK_SCHEME: &str = "openprocyon:";
+
+/// The arguments a run takes from the process's `args`: as given, unless one of them is a link (`LINK_SCHEME`), which a browser or
+/// a chat program starts the game with once the scheme is registered (`invite.rs`). A link only ever joins a game (#833 Security):
+/// the run then takes no other argument at all, whatever else the command line holds (a link quoted badly by the program that
+/// opened it cannot pass flags), and is `--invite <code>`, or no flag when the link is not a join link.
+pub fn from_link(args: Vec<String>) -> Vec<String> {
+    let is_link = |a: &&String| a.get(..LINK_SCHEME.len()).is_some_and(|head| head.eq_ignore_ascii_case(LINK_SCHEME));
+    let Some(link) = args.iter().skip(1).find(is_link) else { return args };
+    let program = args.first().cloned().unwrap_or_default();
+    match crate::commands::net::relay::link_code(link) {
+        Some(code) => vec![program, "--invite".into(), code],
+        None => vec![program],
+    }
 }
 /// The argument after the first `flag`, if any (the lookup `--seed N`, `--look x,y`, `--lobby spec` use).
 pub fn value_of(args: &[String], flag: &str) -> Option<String> {
@@ -114,7 +129,7 @@ Usage: openprocyon [FLAGS]
 Play:
   --map <id>                  start a skirmish battle on the map <id>
   --mission <n>               start campaign mission <n>
-  --menu <name>               open the front end at the screen <name> (skirmish, ...)
+  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
@@ -125,8 +140,10 @@ Mod authoring (no window, no assets needed unless said):
   --check-mod <folder> [--json] [--verbose]  check a mod folder (the imported assets, when found, are used); exit 1 on errors;
                                  warnings the base game's own files have too are counted apart (--verbose lists them)
   --check-mission <map id|all>   check the mission rules of a map (needs assets; takes --mod)
-  --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, mod, map, mission, script and media files
+  --dump-schemas <folder>        write the JSON Schemas of ship, guns, bullets, crew nodes, lights, mod, map, mission, script, media, collision and docks files
   --dump-rule-schema [file]      write the mission rule schema (stdout without a file)
+  --scenery-collision <model.glb> [file]  write the data/collision.json entry a scenery model collides with (stdout
+                                 without a file), to store under the scenery's type in a mod's data/collision.json
   --rule-trace, --why <rule>     while a mission plays, log why rules have not fired
   --rule-report <file>           when the battle ends, write what each rule of the mission did to <file> (JSON)
   --console                      open the developer console (~) in a release build
@@ -140,10 +157,20 @@ Developer and smoke-test flags (docs/development.md):
   --speed <x>                 game speed multiplier (default 1)
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)
   --replay <file.jsonl>       play back a command log recorded with PROCYON_COMMANDS=<file> (same scenario arguments, seed, mods)
-  --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log
+  --as-player <n>             play lobby slot n (a human row) on this machine; with --replay, n's orders come live, the others' from the log;
+                              with --join, take row n of the host's lobby, Auto Assign it if empty, and be ready
   --lockstep <n>              with --replay of a match: the log's orders arrive as lock-step turns, late, in bursts every n ticks' time
-  --host <port>               host a network match on that port (every machine: the same --lobby, its own --as-player)
-  --join <addr:port>          join the network match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --host <port>               host a network match on that port: a lobby others join (--map picks its map, else Create Network Game);
+                              with --lobby, the lobby filled in from it, launching once every human row is held and ready
+  --join <addr:port>          join the network lobby or match hosted there (exit codes: 2 refused, 3 desync, 4 a player left)
+  --relay <host:port>         the relay of internet games (also `relay` in settings.json): --host lists its game there (the log
+                              prints the game code; a relay that does not answer hosts on the local network instead)
+  --join-code <code>          join the internet game with that code through the relay (exit codes as --join)
+  --invite <code>             open the game list and join the internet game with that code, as a player would (what an invite
+                              link openprocyon://join/<code> starts; a link's run takes no other flag)
+  --find-games                list the network games on the local network (and this machine) with whether this machine can
+                              join each, then quit
+  --name <name>               this player's name in a network lobby (at most 10 characters; default Player N)
   --cam <yaw,pitch,dist>      camera orbit (also --yaw, --pitch, --dist); --look <x,y[,z]> aims it at a point (game axes)
   --starmap                   open the star map on the first frame
   --autolaunch                with --menu lobby: fill the human fleet and launch
@@ -162,7 +189,8 @@ Other:
 Environment: PROCYON_ASSETS is the folder of the imported assets (default: the per-user folder). Docs: docs/modding.md.
 ";
 
-/// Runs `--help`, `--version` or `--dump-schemas <dir>` when given and returns the exit status; `None` when neither is.
+/// Runs `--help`, `--version`, `--scenery-collision`, `--check-mod` or `--dump-schemas <dir>` when given and returns the exit status;
+/// `None` when none is.
 pub fn quick(args: &[String]) -> Option<i32> {
     if args.iter().skip(1).any(|a| a == "--version") {
         println!("OpenProcyon {}", crate::authoring::ENGINE_VERSION);
@@ -171,6 +199,9 @@ pub fn quick(args: &[String]) -> Option<i32> {
     if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
         print!("{HELP}");
         return Some(0);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--scenery-collision") {
+        return Some(scenery_collision(args.get(i + 1).filter(|a| !a.starts_with("--")), args.get(i + 2).filter(|a| !a.starts_with("--"))));
     }
     if let Some(i) = args.iter().position(|a| a == "--check-mod") {
         return Some(check_mod(args.get(i + 1).filter(|a| !a.starts_with("--")), args.iter().any(|a| a == "--json")));
@@ -192,9 +223,45 @@ pub fn quick(args: &[String]) -> Option<i32> {
     }
 }
 
+/// `--scenery-collision <model.glb> [file]`: the entry of `authoring::scenery_collision` as compact JSON, to `file` or stdout. 0 when it
+/// was written, 1 when the model gives none (the reason on stderr), 2 when no model is given or a file cannot be read or written.
+fn scenery_collision(model: Option<&String>, out: Option<&String>) -> i32 {
+    let Some(model) = model else {
+        eprintln!("--scenery-collision takes the scenery model (.glb)");
+        return 2;
+    };
+    let bytes = match std::fs::read(model) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{model}: {e}");
+            return 2;
+        }
+    };
+    let entry = match crate::authoring::scenery_collision(&bytes) {
+        Ok(v) => v.to_string(),
+        Err(e) => {
+            eprintln!("{model}: {e}");
+            return 1;
+        }
+    };
+    match out {
+        Some(file) => match std::fs::write(file, entry) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("{file}: {e}");
+                2
+            }
+        },
+        None => {
+            println!("{entry}");
+            0
+        }
+    }
+}
+
 /// `--check-mod <dir> [--json]`: prints the findings of `authoring::check_mod` and returns 1 when there are errors, else 0 (2: no folder
 /// given). Plain output is one line per finding, `<file>: <level>: <path>: <message>`, then `<mod>: N errors, M warnings`; `--json` prints one
-/// object `{"mod", "engine", "errors", "warnings", "findings": [...]}` (a finding's fields are those of `authoring::Finding`).
+/// object `{"version", "mod", "engine", "errors", "warnings", "inherited", "findings": [...]}` (a finding's fields are those of `authoring::Finding`).
 fn check_mod(dir: Option<&String>, json: bool) -> i32 {
     let Some(dir) = dir else {
         eprintln!("--check-mod takes the mod's folder");
@@ -210,8 +277,7 @@ fn check_mod(dir: Option<&String>, json: bool) -> i32 {
     // A closed pipe (`| head`) is not an error.
     let out = &mut std::io::stdout();
     if json {
-        let doc = serde_json::json!({"mod": dir, "engine": crate::authoring::ENGINE_VERSION, "errors": errors, "warnings": warnings, "inherited": inherited, "findings": findings});
-        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&doc).expect("findings are JSON"));
+        let _ = writeln!(out, "{}", serde_json::to_string_pretty(&check_mod_json(dir, &findings)).expect("findings are JSON"));
     } else {
         for f in findings.iter().filter(|f| !f.inherited) {
             let _ = if f.file.is_empty() { writeln!(out, "{f}") } else { writeln!(out, "{}: {f}", f.file) };
@@ -226,6 +292,14 @@ fn check_mod(dir: Option<&String>, json: bool) -> i32 {
         let _ = writeln!(out, "{name}: {errors} errors, {warnings} warnings");
     }
     i32::from(errors > 0)
+}
+
+/// The `--check-mod --json` document of `findings` for the mod folder `dir`; `version` is its layout (`authoring::CHECK_MOD_VERSION`).
+fn check_mod_json(dir: &str, findings: &[crate::authoring::Finding]) -> serde_json::Value {
+    let errors = findings.iter().filter(|f| f.level == crate::authoring::Level::Error).count();
+    let inherited = findings.iter().filter(|f| f.inherited).count();
+    let warnings = findings.len() - errors - inherited;
+    serde_json::json!({"version": crate::authoring::CHECK_MOD_VERSION, "mod": dir, "engine": crate::authoring::ENGINE_VERSION, "errors": errors, "warnings": warnings, "inherited": inherited, "findings": findings})
 }
 
 /// Writes every schema of `authoring::schemas` as `<dir>/<name>` (the folder is created) and returns the file names.
@@ -246,6 +320,17 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_invite_link_only_ever_joins_a_game() {
+        assert_eq!(from_link(args(&["game", "openprocyon://join/K7QXM"])), args(&["game", "--invite", "K7QXM"]));
+        assert_eq!(from_link(args(&["game", "--map", "x"])), args(&["game", "--map", "x"]), "no link: as given");
+        // Whatever else a badly quoted link (or anything) put beside it is dropped: a link passes no flag.
+        assert_eq!(from_link(args(&["game", "OpenProcyon://join/K7QXM\"", "--mod", "evil"])), args(&["game"]));
+        assert_eq!(from_link(args(&["game", "openprocyon://join/K7QXM", "--relay", "evil:1", "--mod", "x"])), args(&["game", "--invite", "K7QXM"]));
+        assert_eq!(from_link(args(&["game", "--relay", "evil:1", "openprocyon://join/K7QXM"])), args(&["game", "--invite", "K7QXM"]));
+        assert_eq!(from_link(args(&["game", "openprocyon://host/7777"])), args(&["game"]), "not a join link: a plain start");
     }
 
     #[test]
@@ -321,7 +406,7 @@ mod tests {
             assert!(HELP.contains(f.name) || INTERNAL.contains(&f.name), "{} is in the table but neither in --help nor internal", f.name);
         }
         let scripted: Vec<&str> = FLAGS.iter().filter(|f| f.scripted).map(|f| f.name).collect();
-        assert_eq!(scripted, ["--script", "--shot", "--menu", "--map", "--mission"]);
+        assert_eq!(scripted, ["--script", "--find-games", "--shot", "--menu", "--map", "--mission"]);
         assert_eq!(flag_named("--seed").map(|f| (f.value, f.recorded)), Some((true, true)));
         assert!(flag_named("nonsense").is_none());
     }
@@ -354,6 +439,15 @@ mod tests {
     }
 
     #[test]
+    fn check_mod_json_carries_its_layout_version_and_the_counts() {
+        let warn = crate::authoring::Finding::in_file(crate::authoring::Level::Warning, "mod.json", "x", "w");
+        let doc = check_mod_json("m", &[warn]);
+        assert_eq!(doc["version"], crate::authoring::CHECK_MOD_VERSION);
+        assert_eq!((doc["engine"].as_str(), doc["warnings"].as_u64(), doc["errors"].as_u64()), (Some(crate::authoring::ENGINE_VERSION), Some(1), Some(0)));
+        assert_eq!(doc["findings"][0]["file"], "mod.json");
+    }
+
+    #[test]
     fn dump_schemas_writes_one_file_per_type() {
         let dir = std::env::temp_dir().join(format!("procyon-schemas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -365,8 +459,11 @@ mod tests {
             files,
             [
                 "bullets.schema.json",
+                "collision.schema.json",
                 "crew_nodes.schema.json",
+                "docks.schema.json",
                 "guns.schema.json",
+                "lights.schema.json",
                 "map.schema.json",
                 "media.schema.json",
                 "mission.schema.json",

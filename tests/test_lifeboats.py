@@ -41,7 +41,12 @@ class LifeboatMetadataTests(unittest.TestCase):
         )
         self.assertEqual(
             ship("Ship_Navy_Lifeboat")["sphere"],
-            {"center": [0.0, 0.0, 1.0], "radius": 2.0, "authored": True},
+            {
+                "center": [0.0, 0.0, 1.0],
+                "radius": 2.0,
+                "authored": True,
+                "pick_distance": 18.0,
+            },
         )
         self.assertEqual(ship("Ship_Navy_Cutter")["sphere"]["radius"], 12.0)
         derived = ship("Ship_Pirate_Lifeboat")[
@@ -69,6 +74,14 @@ class LifeboatMetadataTests(unittest.TestCase):
             (b["lifeboats"], b["is_lifeboat"], b["response"], b["sphere"]["center"]),
             (0, False, "Ship", [0.0, 0.0, 1.0]),
         )
+
+    def test_sphere_carries_the_picking_distance_the_sail_fade_uses(self):
+        sections = [{"aabb": [[-1, -2, 0], [1, 2, 2]]}]
+        a = lifeboat_fields({"Distance to Start Sphere Picking": 95}, sections)[
+            "sphere"
+        ]
+        self.assertEqual(a["pick_distance"], 95.0)
+        self.assertIsNone(lifeboat_fields({}, sections)["sphere"]["pick_distance"])
 
 
 if __name__ == "__main__":

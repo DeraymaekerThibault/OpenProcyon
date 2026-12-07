@@ -41,6 +41,10 @@ pub enum Choice {
     Close,
     Fleet(Race),
     Team(i32),
+    /// The host's slot menu on a joined machine's row: the player's name (the current value; picks nothing).
+    Seated,
+    /// The host's slot menu on a joined machine's row: send that machine away (`NetSeats::slot_menu`).
+    Kick,
 }
 
 /// The original's lobby has eight teams to pick from on free-for-all maps.
@@ -213,7 +217,7 @@ pub struct ProfileDialog {
 }
 
 /// What the front end has chosen; read by the battle setup.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct Skirmish {
     pub map: Option<String>,
     pub slots: Vec<Slot>,
@@ -253,6 +257,10 @@ pub struct Skirmish {
     pub profile: Option<ProfileDialog>,
     /// First row of the classic fixed-height ship list.
     pub scroll: usize,
+    /// A network lobby's player names by row (`net::lobby` fills them); a human row with a name shows it instead of "Player".
+    pub seat_names: Vec<String>,
+    /// The row this machine's player holds in a network lobby (`me`); None: the first human row, as in a skirmish.
+    pub seat: Option<usize>,
 }
 
 /// Victory points a fleet costs: its hulls, the weapon swaps per hull and the named crew (what the lobby shows as spent).
@@ -690,6 +698,13 @@ pub(super) fn new_slots(map: &MapDoc) -> Vec<Slot> {
 }
 
 impl Skirmish {
+    /// Shows skirmish map `id` with its rows as the lobby opens them (`--host <port> --map <id>`). False when there is no such map.
+    pub fn select_map(&mut self, id: &str) -> bool {
+        let Some(at) = self.maps.iter().position(|m| m.0 == id) else { return false };
+        (self.selected, self.historical) = (at, !self.maps[at].2);
+        self.load_map();
+        true
+    }
     pub(super) fn load_map(&mut self) {
         self.map_doc = self.maps.get(self.selected).and_then(|m| MapDoc::load(&m.0)).unwrap_or_default();
         self.slots = new_slots(&self.map_doc);
@@ -719,7 +734,7 @@ impl Skirmish {
     /// Names the shown fleet ship (the human's) and closes the ship-name pull-down.
     pub fn pick_name(&mut self, name: &str) {
         let pick = self.fleet_pick;
-        if let Some(h) = self.slots.iter_mut().find(|s| s.kind == Kind::Human) {
+        if let Some(h) = self.human_mut() {
             h.set_name(pick, name);
         }
         self.name_open = false;
@@ -728,6 +743,19 @@ impl Skirmish {
     pub fn free_teams(&self) -> bool {
         // The map's 'Is Alliance Change Allowed' (true on exactly the free-for-all maps); older imports fall back to 'no team list'.
         self.open() && self.map_doc.alliance_change.unwrap_or(self.map_doc.teams.is_empty())
+    }
+    /// On a free-for-all map, row `i` takes the first team no other live row is on when it has no team or shares one: a new computer,
+    /// and a machine that joins the network lobby (its Open row keeps the map file's team, which can be the host's).
+    /// PROVISIONAL: the original gave the first computer on a free-for-all map Pirate, Team 2 beside a Navy, Team 1 player; the spec
+    /// does not say which team a joining machine starts on.
+    pub fn own_team(&mut self, i: usize) {
+        let taken = |t: i32| self.slots.iter().enumerate().any(|(j, s)| j != i && s.kind.live() && s.team == t);
+        if self.free_teams()
+            && let Some(team) = self.slots.get(i).map(|s| s.team)
+            && (team < 0 || taken(team))
+        {
+            self.slots[i].team = (0..TEAMS).find(|&t| !taken(t)).unwrap_or(0);
+        }
     }
     /// The entries of a pull-down, the current value first (as the original lists them). Empty = the cell is not editable.
     pub fn choices(&self, cell: Cell) -> Vec<Choice> {
@@ -777,18 +805,17 @@ impl Skirmish {
         let free = self.free_teams();
         match (cell, choice) {
             (Cell::Player(i), Choice::Computer | Choice::Open | Choice::Close) => {
-                let used: Vec<i32> = self.slots.iter().filter(|s| s.kind.live()).map(|s| s.team).collect();
                 let Some(s) = self.slots.get_mut(i).filter(|s| s.kind != Kind::Human) else { return };
                 match choice {
-                    Choice::Computer => {
+                    Choice::Computer if s.kind != Kind::Computer => {
                         s.kind = Kind::Computer;
                         if free && s.team < 0 {
-                            // PROVISIONAL: the original gave the first computer on a free-for-all map Pirate, Team 2 beside a Navy, Team 1 player.
-                            s.team = (0..TEAMS).find(|t| !used.contains(t)).unwrap_or(0);
                             // Navy, Pirate, Procyon by slot, round again (the player is slot 0, Navy).
                             s.race = Race::PLAYABLE[i % 3];
                         }
+                        self.own_team(i);
                     }
+                    Choice::Computer => {}
                     _ => {
                         s.kind = if choice == Choice::Open { Kind::Open } else { Kind::Closed };
                         s.clear_fleet();
@@ -849,7 +876,7 @@ impl Skirmish {
     pub fn do_profile(&mut self, lib: &Library) {
         let Some(d) = self.profile.clone() else { return };
         let (limit, size, pick) = (self.victory_limit, self.fleet_size, self.fleet_pick);
-        let Some(h) = self.slots.iter_mut().find(|s| s.kind == Kind::Human) else { return };
+        let Some(h) = self.human_mut() else { return };
         let result = if d.save {
             let mut p = h.profile_of(d.kind, pick);
             p.name = d.name.clone();
@@ -883,8 +910,16 @@ impl Skirmish {
     pub fn open(&self) -> bool {
         self.map_doc.assemble.unwrap_or(false)
     }
+    /// The row this machine's player edits (the fleet screen, the flag, Auto Assign): its network lobby seat, else the first human row.
+    pub fn me(&self) -> Option<usize> {
+        self.seat.filter(|&i| i < self.slots.len()).or_else(|| self.slots.iter().position(|s| s.kind == Kind::Human))
+    }
     pub fn human(&self) -> Option<&Slot> {
-        self.slots.iter().find(|s| s.kind == Kind::Human)
+        self.me().map(|i| &self.slots[i])
+    }
+    pub fn human_mut(&mut self) -> Option<&mut Slot> {
+        let i = self.me()?;
+        self.slots.get_mut(i)
     }
     /// Victory points the human player has left to spend on ships ('Current Victory Points').
     pub fn points_left(&self, lib: &Library) -> i64 {
@@ -913,7 +948,8 @@ impl Skirmish {
     /// allied (`scenario::spawn`), every other pair hostile (The Maw: Navy, Procyon and Pirates all fight each other).
     /// Historical maps use their pre-placed ships and positions; open maps use the assembled (or auto-built computer) fleets.
     pub fn plan(&self, lib: &Library) -> Vec<crate::Group> {
-        let Some(h) = self.human() else { return vec![] };
+        // The first human row, not this machine's (`me`): a computer's fleet follows it, and must come out alike on every machine.
+        let Some(h) = self.slots.iter().find(|s| s.kind == Kind::Human) else { return vec![] };
         let open = self.open();
         // The computer slots' sides in slot order: Enemy for the first, then Side(2), Side(3), ... The first human row is the
         // player's side; a second human (#369 phase 2 E) takes the next side like a computer, the same on every machine.

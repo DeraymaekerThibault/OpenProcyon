@@ -455,7 +455,7 @@ pub fn ai(
         // but never explores and never docks for repair on its own (PROVISIONAL). A ship that was just sunk has left its fleet and is
         // computer-run, whoever steered it (docs/re/effects.md "Death drive").
         let sinking = dying.contains(e);
-        let demo = me && !campaign && cfg.shot.is_some() && cfg.script.as_deref() != Some("fleet");
+        let demo = me && !campaign && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
         let steered = me && !sinking && !demo;
         let human = !sinking && !demo && (is_human_ship(s.side, member, players.as_deref(), Some(&fleets)) || scripted.get(e).is_ok_and(|m| m.human));
         let script = scripted.get(e).ok().map(|m| (m.ordered, m.ram, m.follow.is_some()));
@@ -477,7 +477,10 @@ pub fn ai(
             s.goal = None;
             continue;
         }
-        if (h.destroyed && !sinking) || steered || matches!(cfg.script.as_deref(), Some("fxtest") | Some("damage") | Some("course") | Some("speedtest")) {
+        if (h.destroyed && !sinking)
+            || steered
+            || matches!(cfg.script, Some(crate::smoke::Script::FxTest | crate::smoke::Script::Damage | crate::smoke::Script::Course | crate::smoke::Script::Speedtest))
+        {
             continue;
         }
         let explicit = script.and_then(|m| m.0);
@@ -492,7 +495,7 @@ pub fn ai(
         let hostile_base = |b: &Base| table.base_side(b.5, b.2).is_some_and(|o| table.hostile(o, s.side)) && !b.3.destroyed && !island(b.4);
         let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), s.side));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
-        let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_sight(e, t, None), targets_me };
+        let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_scan(e, t), targets_me };
         let mut options: Vec<Seen> =
             snap.iter().filter(|f| f.0 != e && table.hostile(f.2, s.side) && f.3).map(|f| seen(f.1, f.0, false, f.8 && (targets.of(f.0) == Some(e) || f.7 == Some(e)))).collect();
         options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
@@ -860,6 +863,8 @@ impl FleetPilot {
     pub fn move_to(&mut self, point: Vec3) {
         self.hold = false;
         self.destination = Some(point);
+        // A new order is taken at once; the 4.2 s cadence is only for a held formation slot.
+        self.replan_in = 0.0;
     }
     /// An attack order: its target goes into the ship's slot (`TargetSlot::order`), written by the caller.
     pub fn attack(&mut self) {

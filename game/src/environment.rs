@@ -42,6 +42,15 @@ pub struct Sensors {
     retested: Option<f64>,
     /// Re-test on the next frame whatever the time (the smoke script, after it moves ships).
     pub retest_now: bool,
+    /// The battle's nebulae (campaign mission or skirmish map), read from its script by `refresh_sensors`.
+    nebulae: Vec<SensorNebula>,
+}
+
+/// A nebula as sight and the crew see it: its outline, whether it blocks sight, and the crew's hazard word for it.
+struct SensorNebula {
+    outline: Value,
+    occludes: bool,
+    hazard: Option<&'static str>,
 }
 impl Sensors {
     /// The collision sphere (centre, radius) of a ship or base, as the sight test sees it.
@@ -50,12 +59,19 @@ impl Sensors {
     }
     /// Any live member of the observer's group can supply sight, using collision surface distance.
     pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&Mission>) -> bool {
+        self.sight(observer, target, crate::briefing::active(mission) || crate::rules::nis(mission), true)
+    }
+    /// The computer captain's scan: `in_sight` without nebulae (the original's target and repair-dock scans have no line test).
+    pub fn in_scan(&self, observer: Entity, target: Entity) -> bool {
+        self.sight(observer, target, false, false)
+    }
+    fn sight(&self, observer: Entity, target: Entity, cinematic: bool, nebulae: bool) -> bool {
         let (Some(from), Some(to)) = (self.objects.get(&observer), self.objects.get(&target)) else { return false };
         if !to.shown {
             return false;
         }
         // shortcut: cinematics reveal scripted-visible targets; decode native NIS visibility flags before narrowing this exception.
-        if crate::briefing::active(mission) || crate::rules::nis(mission) {
+        if cinematic {
             return true;
         }
         self.objects.iter().any(|(e, member)| {
@@ -64,7 +80,7 @@ impl Sensors {
                 && member.sight.is_some_and(|range| {
                     crate::lifeboats::surface_distance(member.sphere, to.sphere) < range
                         && to.cloak.as_ref().is_none_or(|knows| knows.contains(&member.side))
-                        && can_see(mission, member.at, to.at)
+                        && (!nebulae || self.can_see(member.at, to.at))
                 })
         })
     }
@@ -90,7 +106,7 @@ impl Sensors {
         }
         // Native islands have a separate UI distance policy; do not range-hide scenery on an unverified ship rule.
         if to.scenery {
-            return can_see(mission, from.at, to.at);
+            return self.can_see(from.at, to.at);
         }
         self.in_sight(primary, target, mission)
     }
@@ -155,7 +171,7 @@ pub fn refresh_sensors(
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
         Option<&crate::cloak::Cloak>,
-        Has<crate::commands::Commander>,
+        Has<crate::PlayerShip>,
         Option<&ScanFactor>,
     )>,
     objects: Query<
@@ -173,7 +189,10 @@ pub fn refresh_sensors(
         (Without<Ship>, Or<(With<crate::combat::ArmedBase>, With<crate::collision::Obstacle>, With<SpaceAnimal>, With<crate::combat::Asteroid>, With<crate::docking::Dockable>)>),
     >,
     table: crate::alliance::Hostility,
+    active: crate::rules::active::ActiveScript,
 ) {
+    // ponytail: the few nebula outlines are copied every snapshot; keep them across snapshots if this shows in a profile.
+    sensors.set_nebulae(active.environment(), active.volumes());
     // Allies share cloak knowledge: a ship is known to every side the table allies with one in its list, read afresh each tick.
     let mut sides: Vec<crate::Side> = ships.iter().map(|s| s.2.side).collect();
     sides.sort_by_key(|s| s.0);
@@ -230,10 +249,10 @@ pub fn refresh_sensors(
     }
 }
 
-/// --script sight: exercise the shared contacts against real HUD widgets in either presentation.
+/// --script sight: exercise the shared contacts (what every view's radar draws) and sight.
 fn sensor_smoke(world: &mut World) {
     let cfg = world.resource::<crate::Config>();
-    if cfg.script.as_deref() != Some("sight") || ![30, 45, 65, 85, 105, 125].contains(&cfg.frame) {
+    if cfg.script != Some(crate::smoke::Script::Sight) || ![30, 45, 65, 85, 105, 125].contains(&cfg.frame) {
         return;
     }
     let frame = cfg.frame;
@@ -247,7 +266,7 @@ fn sensor_smoke(world: &mut World) {
     let group = world.get::<crate::ship::FleetMember>(primary).unwrap().0.clone();
     if frame != 30 {
         let seen = world.resource::<Sensors>().sees_now(enemy, None);
-        let radar = world.query_filtered::<&Visibility, With<crate::panels::Contact>>().iter(world).any(|v| *v != Visibility::Hidden);
+        let radar = !world.resource::<crate::panels::Contacts>().hostile.is_empty();
         let expected = matches!(frame, 65 | 125);
         assert_eq!(seen, expected, "sight smoke contact frame {frame}");
         // The radar only reaches ~153 units (panels.rs): the enemy shared by the far ally at frame 65 is past the rim.
@@ -463,16 +482,19 @@ pub struct Unseen;
 /// The original switches a ship's own effects off while the player's group does not see the ship and on again when it does:
 /// engine exhausts, wakes, damage smoke, fires and the other effects the ship carries. The hull itself is still drawn, and one-shot
 /// effects (hits, muzzle flashes) are not touched (docs/re/visibility.md section 5). A sunk ship keeps its effects (not read).
-#[allow(clippy::type_complexity)]
+/// Not retail: the console's free camera (`cam free`) is a developer view of the whole battle, so it draws every ship's effects.
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 pub fn mark_unseen_ship_effects(
     mut commands: Commands,
     sensors: Res<Sensors>,
     mission: Option<Res<Mission>>,
+    dev: Option<Res<crate::rules::console::DevView>>,
     ships: Query<&crate::combat::Health, With<Ship>>,
     mut fx: Query<(Entity, &ChildOf, &mut Visibility, Has<Unseen>), (With<crate::fx::Fx>, Without<crate::combat::Transient>, Without<crate::wake::Wake>)>,
     mut wakes: Query<(Entity, &crate::wake::Wake, &mut Visibility, Has<Unseen>), Without<crate::fx::Fx>>,
 ) {
-    let unseen = |ship: Entity| ships.get(ship).is_ok_and(|h| !h.destroyed && !sensors.player_sees(ship, mission.as_deref()));
+    let free_cam = dev.is_some_and(|d| d.free_cam);
+    let unseen = |ship: Entity| !free_cam && ships.get(ship).is_ok_and(|h| !h.destroyed && !sensors.player_sees(ship, mission.as_deref()));
     let mut set = |e: Entity, vis: &mut Visibility, marked: bool, hide: bool| {
         let want = if hide { Visibility::Hidden } else { Visibility::Inherited };
         if *vis != want {
@@ -689,16 +711,16 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
 
 fn update(
     time: Res<Time>,
-    mission: Option<Res<Mission>>,
+    active: crate::rules::active::ActiveScript,
     mut animals: Query<(&mut SpaceAnimal, &mut Transform, Has<crate::dragons::Dragon>), (Without<Ship>, Without<crate::combat::Asteroid>)>,
     ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
     rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
     lib: Option<Res<crate::combat::Library>>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
 ) {
-    let Some(mission) = mission else { return };
     let dt = time.delta_secs();
-    let def = &mission.data["environment"]["whale"];
+    // The mission's or the skirmish map's whale (#707: a skirmish map's whales used to wait for a mission and never swam).
+    let def = &active.environment()["whale"];
     // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
     let mut bodies = vec![];
     if animals.iter().any(|(a, _, dragon)| !dragon && a.visible && !a.paused && a.speed > 0.0) {
@@ -734,13 +756,28 @@ fn update(
     }
 }
 
-/// Nebula clear-line test, separate from sensing range; no unverified close-range bypass.
-pub fn can_see(mission: Option<&Mission>, from: Vec3, to: Vec3) -> bool {
-    let Some(mission) = mission else { return true };
-    !mission.data["environment"]["nebulae"].as_array().into_iter().flatten().any(|n| {
-        crate::data::wot_flag(&n["Nebula Occlusion On/Off"])
-            && crosses(&mission.data["volumes"][n["Polygon Name"].as_str().unwrap_or("")], Vec2::new(from.x, -from.z), Vec2::new(to.x, -to.z))
-    })
+impl Sensors {
+    /// Nebula clear-line test, separate from sensing range; no unverified close-range bypass.
+    pub fn can_see(&self, from: Vec3, to: Vec3) -> bool {
+        !self.nebulae.iter().any(|n| n.occludes && crosses(&n.outline, Vec2::new(from.x, -from.z), Vec2::new(to.x, -to.z)))
+    }
+    /// The crew's hazard words ("nebula", "solar_storm") for the nebulae a point is inside.
+    pub fn hazards_at(&self, at: Vec3) -> impl Iterator<Item = &'static str> + '_ {
+        self.nebulae.iter().filter(move |n| crate::rules::in_game_volume(&n.outline, at.x, -at.z)).filter_map(|n| n.hazard)
+    }
+    /// The battle's nebulae from its script's environment and volumes.
+    fn set_nebulae(&mut self, environment: &Value, volumes: &Value) {
+        self.nebulae = environment["nebulae"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|n| SensorNebula {
+                outline: volumes[n["Polygon Name"].as_str().unwrap_or("")].clone(),
+                occludes: crate::data::wot_flag(&n["Nebula Occlusion On/Off"]),
+                hazard: if n["Solar Storm Effect Name"] == "SolarStorm" { Some("solar_storm") } else { (n["Nebula Cloud Effect Name"] == "Nebula").then_some("nebula") },
+            })
+            .collect();
+    }
 }
 fn crosses(polygon: &Value, a: Vec2, b: Vec2) -> bool {
     let Some(points) = polygon.as_array().filter(|p| p.len() >= 3) else { return false };

@@ -28,7 +28,7 @@ Retail ranges vary: the inspected ship catalogue includes 300, 400, 450, 500, 60
 
 Islands are treated separately by the UI list: they carry their own distance/occlusion rule rather than the ship sight test, and its constants are unknown.
 
-The remake therefore retains scenery as known UI objects with nebula gating, rather than applying an unverified ship-range disappearance rule. Dock/Focus actions still require the ship group's sight. Context selection and the context cursor also use the sight test.
+The remake therefore retains scenery as known UI objects with nebula gating, rather than applying an unverified ship-range disappearance rule. Dock/Focus actions still require the ship group's sight, except Focus on an uninhabited island (no guns, no docks), which follows the player's view like its hover cursor (PROVISIONAL). Context selection and the context cursor also use the sight test.
 
 ## 2. Occlusion: authored polygons, not island triangle raycasts
 
@@ -54,6 +54,7 @@ The shared nebula gate now:
 - Rejects inside/outside pairs and segments crossing the boundary.
 - Allows a segment wholly inside the same cloud; concave-cloud segments that exit/re-enter still block.
 - Has **no unverified 40-unit nebula bypass**. The existing 40-unit *cloak* exception remains a separate provisional rule.
+- Reads the nebulae from the battle's script, a campaign mission's or a skirmish map's alike (Border Dispute, Convoy Raid, Red Rover and Shadow Dance have occluding clouds). The crew's nebula and solar storm callouts read the same list.
 
 Moving storms' sensor polygons still use the authored mission volumes rather than the live storm displacement. That and nested/overlapping clouds remain provisional; cloud energy/rule volumes and rendering are separate consumers.
 
@@ -66,6 +67,7 @@ The UI first gathers candidate objects inside per-group visibility spheres, then
 `environment.rs::Sensors` is a **PreUpdate frame-boundary snapshot**, refreshed after scripted fleet-smoke positioning and before HUD input. It collects ship and gameplay-object positions, collision spheres, class sight, group membership, script/life state and cloak state. It avoids reading mutable ship queries from AI/input systems and keeps view-specific code out of the sensing rules. Scenario reset clears it; each refresh discards despawned contacts.
 
 - `in_sight(observer, target, mission)` uses the original's strict surface distance and live/script-visible observers in the same shared fleet group (mission owner fallback for units without fleet membership), plus the target's script/life state, cloak gate and nebula clear-line test.
+- `in_scan(observer, target)` is the same test without nebulae, for the computer captain's target and repair-dock scan. The original's captain takes the nearest candidate after its relation, hidden/cloak and alive filters, with no line test, so nebulae never block either scan.
 - Ships use `Class::sphere`, including its local centre transformed into world space. Some class spheres are exporter-derived fallbacks rather than authored spheres. Unarmed scenery without an exported sphere uses its world collision bounds (provisional), **not offshore dock-point distance**. Collider-free mod docks retain the previous dock-point-bound fallback so they remain usable; all shipped dockable scenery has a collider.
 - `player_sees` uses the primary ship's group. Its own group remains known, script-hidden/dead targets do not qualify, and scenery retains its separate policy. Missing-primary and cinematic reveal exceptions are explicit. Blanket cinematic reveal of scripted-visible units remains provisional pending comparison with the original.
 - Radar and star map contacts, names, reticles, left/right picking and context cursors use the same result. Stale ship menus close after contact loss; Focus/Dock are checked again when clicked. Focus is greyed without group sight, and the camera falls back from an unseen ship/animal focus rather than tracking its hidden coordinates. Projectile debug focus still works.

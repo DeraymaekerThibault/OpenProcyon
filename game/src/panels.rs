@@ -1,13 +1,12 @@
 //! In-game HUD contract shared by every presentation (`classic/panels.rs` draws it with retail sprites).
 //!
-//! A view builds its widgets under one `HudRoot` and tags them with the markers below (`PanicButton`, `GunButton`, `Contact`, ...);
-//! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), radar contact placement (`Radar`), the
-//! docking/boarding status icon, the talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
+//! A view builds its widgets under a `HudRoot` and tags them with the markers below (`PanicButton`, `GunButton`, `EngineDial`, ...);
+//! this module gives them their behaviour: clicks, what the gauges read (`gauge_value`), what the radar shows (`Contacts`), the
+//! talking-head state (`HeadState`), pause and the game-speed buttons. Views only draw.
 use bevy::prelude::*;
 
 use crate::bindings::Act;
 use crate::combat::{self, GunStates, Health};
-use crate::sprites::{HudData, Sprite};
 use crate::{Library, PlayerShip, Ship};
 
 /// Height of the reference screen the HUD art is scaled against (the reference video draws the 640x480 art at twice that height).
@@ -20,15 +19,6 @@ pub fn hud_scale(window: &Window) -> f32 {
     window.height().max(1.0) / REF_H
 }
 
-/// Size of full-screen message text (the end line, "Loading...") at `MESSAGE_TEXT_REF_H` window height.
-/// PROVISIONAL: one reference-footage frame measured about 16-17 px of 1080.
-pub const MESSAGE_TEXT_PX: f32 = 17.0;
-pub const MESSAGE_TEXT_REF_H: f32 = 1080.0;
-
-/// Message text size in pixels for this window.
-pub fn message_text_size(window: &Window) -> f32 {
-    MESSAGE_TEXT_PX * window.height().max(1.0) / MESSAGE_TEXT_REF_H
-}
 pub const MAX_CONTACTS: usize = 16;
 /// Radar range in world units mapped to the disk's radius: retail draws ships out to ~153 units (0.297 px per unit on a 45.6 px disk)
 /// and none beyond (docs/re/hud.md).
@@ -131,7 +121,7 @@ pub fn banner_allowed(destroyed: bool, mission_visible: bool, seen: bool, hud_of
     !hud_off && !destroyed && mission_visible && seen
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn decide_world_marks(
     mut marks: ResMut<WorldMarks>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
@@ -166,7 +156,7 @@ fn decide_world_marks(
     }
 }
 
-/// Root of the view's HUD tree: hidden during cinematics, and clicks only count while it shows.
+/// Root of a view's HUD tree: hidden during cinematics, and clicks only count while every one shows.
 #[derive(Component)]
 pub struct HudRoot;
 /// Every node that takes the mouse: clicks on it must not reach the world.
@@ -198,9 +188,6 @@ pub struct SpeedLabel;
 pub struct EngineDial;
 #[derive(Component)]
 pub struct EngineTab(pub crate::EngineOrder);
-/// Weapon panel container: shown or hidden by the weapon-bar toggle (button or key).
-#[derive(Component)]
-pub struct WeaponPanel;
 #[derive(Component)]
 pub struct ToggleButton;
 #[derive(Component)]
@@ -269,8 +256,68 @@ pub fn chat_scroll_after_wheel(offset: f32, wheel: f32, scale: f32, reach: f32) 
 /// Where the scroll thumb's top sits, in reference px from the panel's top: the list's offset as a share of what it can scroll
 /// (`content` - `view`, both in px); a list that fits has the thumb at the bottom.
 pub fn chat_thumb_top(offset: f32, view: f32, content: f32) -> f32 {
-    let (reach, track) = ((content - view).max(0.0), CHAT_SIZE[1] - 2.0 * CHAT_LIST_MARGIN - CHAT_THUMB_H);
-    CHAT_LIST_MARGIN + track * if reach > 0.0 { (offset / reach).clamp(0.0, 1.0) } else { 1.0 }
+    CHAT_LIST_MARGIN + (CHAT_SIZE[1] - 2.0 * CHAT_LIST_MARGIN - CHAT_THUMB_H) * chat_scrolled(offset, view, content)
+}
+/// How far down the list is scrolled, 0..1, from its offset and its `view` and `content` heights (px); a list that fits is at the end.
+pub fn chat_scrolled(offset: f32, view: f32, content: f32) -> f32 {
+    let reach = (content - view).max(0.0);
+    if reach > 0.0 { (offset / reach).clamp(0.0, 1.0) } else { 1.0 }
+}
+/// The Chat History panel a view draws while the log is open: over it the mouse wheel scrolls its list, not the camera.
+#[derive(Component)]
+pub struct ChatPanel;
+/// The panel's clipped, scrolling list of lines (built scrolled to its end; `chat_follow` keeps it there as lines come).
+#[derive(Component)]
+pub struct ChatList;
+/// The scroll thumb: its node's top is `top` px with the list at its start and `top + travel` px at its end.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct ChatThumb {
+    pub top: f32,
+    pub travel: f32,
+}
+
+/// Over the Chat History the wheel belongs to its list: the camera reads the accumulated wheel, so it is cleared here (as the console and
+/// the menus do); `chat_scroll` reads the wheel messages, which this leaves alone.
+#[allow(deprecated)] // Interaction, see pointer.rs
+pub fn chat_capture_wheel(panel: Query<&Interaction, With<ChatPanel>>, mut wheel: ResMut<bevy::input::mouse::AccumulatedMouseScroll>) {
+    if panel.iter().any(crate::pointer::over) {
+        wheel.delta = Vec2::ZERO;
+    }
+}
+
+/// Mouse wheel over the panel scrolls the list; the thumb follows the list.
+#[allow(deprecated)] // Interaction, see pointer.rs
+pub fn chat_scroll(
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    panel: Query<&Interaction, With<ChatPanel>>,
+    mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatList>>,
+    mut thumb: Query<(&mut Node, &ChatThumb)>,
+    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
+) {
+    let over = panel.iter().any(crate::pointer::over);
+    let s = hud_scale(&window);
+    for (mut pos, node) in &mut list {
+        let (view, content) = (node.size.y * node.inverse_scale_factor, node.content_size.y * node.inverse_scale_factor);
+        for ev in wheel.read().filter(|_| over) {
+            pos.y = chat_scroll_after_wheel(pos.y, ev.y, s, content - view);
+        }
+        let share = chat_scrolled(pos.y, view, content);
+        for (mut t, at) in &mut thumb {
+            let top = Val::Px((at.top + at.travel * share).round());
+            if t.top != top {
+                t.top = top;
+            }
+        }
+    }
+}
+
+/// A new line (or the panel opening) scrolls the list to its end, so the newest line shows.
+pub fn chat_follow(log: Res<ChatLog>, mut list: Query<&mut ScrollPosition, With<ChatList>>) {
+    if log.is_changed() {
+        for mut pos in &mut list {
+            pos.y = 1.0e6;
+        }
+    }
 }
 /// Moves the lines of mission and skirmish speech that just started into the log.
 fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<ChatLog>) {
@@ -280,11 +327,6 @@ fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<
         }
     }
 }
-#[derive(Component)]
-pub struct FleetWindow(pub bool); // true: ship bar, false: commands
-/// Name plate of the selected ship, shown while it is a secondary (not the command ship).
-#[derive(Component)]
-pub struct SelectedName;
 #[derive(Clone, Default)]
 pub struct FleetRow {
     pub entity: Option<Entity>,
@@ -323,12 +365,11 @@ fn fleet_model(
     let row = |e: Entity| -> FleetRow {
         let Ok((s, h, name, ms, dock, board)) = ships.get(e) else { return FleetRow::default() };
         let c = &lib.classes[s.class];
-        let total = c.core_hp + c.sections.iter().map(|s| s.hp).sum::<f32>();
         FleetRow {
             entity: Some(e),
             icon: c.icon("ShipBar"),
             name: name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| c.name.clone()),
-            health: ((h.core.max(0.0) + h.sections.iter().map(|hp| hp.max(0.0)).sum::<f32>()) / total.max(1.0)).clamp(0.0, 1.0),
+            health: hull_share(c, h),
             status: if dock.is_some() {
                 "Docking"
             } else if board.is_some_and(|f| f.live()) || fights.iter().any(|f| f.live() && f.target() == e) {
@@ -429,25 +470,12 @@ fn fleet_input(
     }
 }
 
-/// Image showing the primary ship's docking / boarding animation (hidden otherwise).
-#[derive(Component)]
-pub struct DockingStatus;
 /// Clickable gun-bank icon: an indirect bank's click arms it.
 #[derive(Component)]
 pub struct GunButton(pub usize);
 /// The radar disk as a button: clicking it opens the star map (`starmap.rs`).
 #[derive(Component)]
 pub struct RadarButton;
-/// Radar blip `i` of a hostile (`false`) or friendly (`true`) ship, positioned by `update_contacts` inside the view's radar node.
-#[derive(Component)]
-pub struct Contact(pub usize, pub bool);
-/// The view's radar disk in its own reference px (inserted by the view's builder).
-#[derive(Resource)]
-pub struct Radar {
-    pub centre: Vec2,
-    pub radius: f32,
-    pub contact_size: Vec2,
-}
 #[derive(Clone, Copy)]
 pub enum Gauge {
     Health,
@@ -456,8 +484,8 @@ pub enum Gauge {
     /// Weapon-panel recharge bar of a gun bank.
     Recharge(usize),
 }
-/// Face sprite (`TalkingHead_Character_*`) of the campaign line being spoken outside cutscenes; written by `rules/systems.rs::ui`.
-#[derive(Resource, Default)]
+/// Face sprite (`TalkingHead_Character_*`) of the campaign line being spoken outside cutscenes; written by `rules::screen`.
+#[derive(Resource, Default, PartialEq)]
 pub struct Talk(pub Option<String>);
 /// A crew voice line's audio entity (helm acknowledgement or callout) with its speaker's face (`crew::voice_line`): the talking
 /// head shows it while the line plays.
@@ -473,6 +501,56 @@ pub struct HeadState {
     pub speaker: Option<String>,
 }
 
+/// A layout draws the indicator under the ship (`world.ring`, docs/hud-layout.md): the classic objective indicator's retail meshes
+/// (world rendering, not the layout's) then stay hidden.
+#[derive(Resource)]
+pub struct LayoutRing;
+
+/// 'Max Banner Visible World Distance - Near' in the original's hud.hdt: camera-to-ship distance inside which a banner shows under
+/// the profile default 'On When Close'.
+pub const BANNER_NEAR: f32 = 150.0;
+/// A banner fades in or out at 1 alpha per real second.
+pub const BANNER_FADE: f32 = 1.0;
+/// 'On When Close': the banner opens while the camera is within `BANNER_NEAR` of the ship and moves toward open or closed at
+/// `BANNER_FADE` per second.
+pub fn banner_alpha(alpha: f32, distance: f32, dt: f32) -> f32 {
+    (alpha + if distance <= BANNER_NEAR { BANNER_FADE * dt } else { -BANNER_FADE * dt }).clamp(0.0, 1.0)
+}
+
+/// Name-banner colour: the mission's banner type if set, else the colour of the map player that owns the ship (retail: the roster
+/// colour, e.g. slot 1 green), else red for our side and blue for the others.
+pub fn banner_tint(ours: bool, ms: Option<&crate::campaign::MissionShip>, owner: Option<&crate::scenario::PlayerColor>) -> Color {
+    match ms.map_or("", |m| m.banner.as_str()) {
+        b if b.contains("Black") => Color::srgb(0.12, 0.12, 0.12),
+        b if b.contains("Blue") => Color::srgb(0.1, 0.25, 0.95),
+        b if b.contains("Red") => Color::srgb(0.9, 0.08, 0.08),
+        _ if owner.is_some() => owner.map_or(Color::WHITE, |c| c.0),
+        _ if ours => Color::srgb(0.9, 0.08, 0.08),
+        _ => Color::srgb(0.1, 0.25, 0.95),
+    }
+}
+
+/// Height above a ship's origin where its banner stands: the highest intact-model section bound, sails included, rather than a
+/// fixed hull-origin offset.
+pub fn banner_height(class: &combat::Class) -> f32 {
+    class.sections.iter().map(|section| section.max.y).fold(6.0, f32::max) + 2.0
+}
+
+/// The name a ship's banner shows: its mission name, else its own name, else its class.
+pub fn banner_text(lib: &Library, ship: &Ship, mission: Option<&crate::campaign::MissionShip>, named: Option<&crate::ShipName>) -> String {
+    mission
+        .map(|m| m.name.clone())
+        .filter(|n| !n.is_empty())
+        .or(named.map(|n| n.0.clone()))
+        .unwrap_or_else(|| lib.classes[ship.class].name.trim_start_matches("Ship_").replace('_', " "))
+}
+
+/// A ship's hull and sections left, 0..=1 (the ship bar's health).
+pub fn hull_share(class: &combat::Class, h: &Health) -> f32 {
+    let total = class.core_hp + class.sections.iter().map(|s| s.hp).sum::<f32>();
+    ((h.core.max(0.0) + h.sections.iter().map(|hp| hp.max(0.0)).sum::<f32>()) / total.max(1.0)).clamp(0.0, 1.0)
+}
+
 pub fn plugin(app: &mut App) {
     if let Some(speed) = SpeedControl::load(crate::assets_dir()) {
         app.insert_resource(speed);
@@ -484,18 +562,21 @@ pub fn plugin(app: &mut App) {
         .init_resource::<FleetHud>()
         .init_resource::<WorldMarks>()
         .init_resource::<ChatLog>()
+        .init_resource::<Contacts>()
         .add_systems(Update, chat_feed.run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(PreUpdate, chat_capture_wheel.after(bevy::ui::UiSystems::Focus).run_if(in_state(crate::menu::Screen::Battle)))
+        .add_systems(Update, (chat_follow, chat_scroll).chain().after(HudSet).run_if(in_state(crate::menu::Screen::Battle)))
         .configure_sets(Update, HudSet.after(crate::sprites::choose_skin).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             PreUpdate,
-            (engine_input, hud_input, fleet_input, crate::starmap::block_world)
+            (engine_input, hud_input, fleet_input, crate::starmap::block_world, block_world_under_dialog)
                 .chain()
                 .after(bevy::ui::UiSystems::Focus)
                 .run_if(in_state(crate::menu::Screen::Battle))
                 .run_if(crate::menu::overlay_closed),
         )
         .add_systems(PreUpdate, name_toggle)
-        .add_systems(Update, (fleet_model, update_visibility, update_contacts, update_docking_status, talking_head, pause_button, speed_button).chain().in_set(HudSet))
+        .add_systems(Update, (fleet_model, update_visibility, find_contacts, talking_head, pause_button, speed_button).chain().in_set(HudSet))
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
 }
 
@@ -521,52 +602,19 @@ pub fn px(v: f32, s: f32) -> Val {
     Val::Px(snap(v, s))
 }
 
-fn update_visibility(
-    mut root: Query<&mut Visibility, (With<HudRoot>, Without<WeaponPanel>)>,
-    mut weapons: Query<&mut Visibility, With<WeaponPanel>>,
-    toggles: Res<Toggles>,
-    mission: Option<Res<crate::campaign::Mission>>,
-    fleet: Option<Res<FleetHud>>,
-) {
+/// The beat a clicked bank's volley pulses to while it waits for its guns: 0..1 and back twice a second of real time. PROVISIONAL
+/// (#703): not the original's; hud.hdt has no art for a waiting volley.
+pub fn volley_pulse(real_secs: f32) -> f32 {
+    0.5 + 0.5 * ops::sin(real_secs * std::f32::consts::TAU * 2.0)
+}
+
+fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: Option<Res<crate::campaign::Mission>>, fleet: Option<Res<FleetHud>>) {
     for mut v in &mut root {
         v.set_if_neq(if cinematic(mission.as_deref()) || crate::rules::console::hud_hidden() || fleet.as_ref().is_some_and(|f| !f.shown) {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
-    }
-    for mut v in &mut weapons {
-        v.set_if_neq(if toggles.weapons && fleet.as_ref().is_none_or(|f| f.direct) { Visibility::Inherited } else { Visibility::Hidden });
-    }
-}
-
-/// The primary ship's status icon: the retail docking animation while it docks, the boarding animation while it boards or is boarded.
-/// PROVISIONAL: the boarding icon shares the docking icon's slot and 8 fps cadence.
-fn update_docking_status(
-    time: Res<Time>,
-    hud: Res<HudData>,
-    assets: Res<AssetServer>,
-    player: Query<(Entity, Option<&crate::docking::Docker>, Option<&crate::boarding::Boarding>), With<PlayerShip>>,
-    fights: Query<&crate::boarding::Boarding>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    mut frames: Local<Option<(&'static str, [Vec<Sprite>; 2])>>,
-    mut icons: Query<(&mut ImageNode, &mut Node, &mut Visibility), With<DockingStatus>>,
-) {
-    if frames.as_ref().is_none_or(|f| f.0 != hud.skin) {
-        let load = |kind: &str| (0..6).filter_map(|i| crate::sprites::sprite(&assets, &hud, &format!("ShipStatus_Icon_{kind}_Frame{i}"))).collect();
-        *frames = Some((hud.skin, [load("Docking"), load("Boarding")]));
-    }
-    let [docking_art, boarding_art] = &frames.as_ref().unwrap().1;
-    if docking_art.is_empty() {
-        return;
-    }
-    let docking = player.iter().any(|p| p.1.is_some_and(|d| d.shows_status()));
-    let boarding = player.iter().any(|p| p.2.is_some_and(|f| f.live()) || fights.iter().any(|f| f.live() && f.target() == p.0));
-    let set = if docking || boarding_art.is_empty() || !boarding { docking_art } else { boarding_art };
-    let frame = &set[(time.elapsed_secs() * STATUS_FPS) as usize % set.len()];
-    for (mut img, mut node, mut vis) in &mut icons {
-        frame.show(&mut img, &mut node, hud_scale(&window));
-        vis.set_if_neq(if docking || boarding { Visibility::Inherited } else { Visibility::Hidden });
     }
 }
 
@@ -581,7 +629,7 @@ fn talking_head(
     mut head: ResMut<HeadState>,
 ) {
     let line = talk.0.clone().filter(|_| script.is_mission());
-    let talk_smoke = (cfg.script.as_deref() == Some("talk")).then(|| "TalkingHead_Character_1stMate".to_string());
+    let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();
     if speaker.is_some() {
@@ -595,22 +643,26 @@ fn talking_head(
     head.open = if speaking { (head.open + step).min(1.0) } else { (head.open - step).max(0.0) };
 }
 
-fn update_contacts(
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    radar: Option<Res<Radar>>,
+/// The ships the radar shows this frame, whatever draws them: living ships the player sees within `RADAR_RANGE` of the player's
+/// ship, as offsets from it in the ship's own frame divided by the range (x starboard, y forward; length at most 1), as the classic
+/// radar disc draws them. Empty while a mission has switched the radar off ('Set Radar Active State' FALSE).
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct Contacts {
+    pub hostile: Vec<Vec2>,
+    pub friendly: Vec<Vec2>,
+}
+
+fn find_contacts(
     mission: Option<Res<crate::campaign::Mission>>,
     player: Single<&Transform, With<PlayerShip>>,
     others: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>), Without<PlayerShip>>,
     (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
-    mut q: Query<(&Contact, &mut Node, &mut Visibility)>,
+    mut out: ResMut<Contacts>,
 ) {
-    let Some(radar) = radar else { return };
-    let s = hud_scale(&window);
-    // 'Set Radar Active State' FALSE blanks the disk.
     let on = mission.as_deref().is_none_or(|m| m.script.radar);
     // Living ships within range relative to the player's heading (forward = up); retail shows friendly ships too and none past the rim.
     let inv = player.rotation.inverse();
-    let contacts = |friendly: bool| -> Vec<Vec2> {
+    let list = |friendly: bool| -> Vec<Vec2> {
         others
             .iter()
             .filter(|_| on)
@@ -622,17 +674,21 @@ fn update_contacts(
             .filter(|v| v.length() <= 1.0)
             .collect()
     };
-    let contacts = [contacts(false), contacts(true)];
-    for (Contact(i, friendly), mut node, mut vis) in &mut q {
-        let Some(v) = contacts[usize::from(*friendly)].get(*i) else {
-            vis.set_if_neq(Visibility::Hidden);
-            continue;
-        };
-        vis.set_if_neq(Visibility::Inherited);
-        let size = radar.contact_size;
-        let p = radar.centre + Vec2::new(v.x, -v.y) * radar.radius - size / 2.0;
-        node.left = px(p.x, s);
-        node.top = px(p.y, s);
+    let next = Contacts { hostile: list(false), friendly: list(true) };
+    if *out != next {
+        *out = next;
+    }
+}
+
+/// The point the indicator under the player's ship points at: the campaign's current objective point, or in a skirmish the local
+/// team's (the one `Setup Team Objective` last set, the same the star map rings); none without one.
+pub fn objective_goal(mission: Option<&crate::campaign::Mission>, skirmish: Option<&crate::rules::skirmish::SkirmishScript>, fleets: &crate::ship::Fleets) -> Option<Vec3> {
+    match mission {
+        Some(m) => crate::campaign::objective_point(m),
+        None => skirmish.and_then(|sk| {
+            let (point, _) = sk.script.team_objective(sk.script.team_of(&fleets.local)?)?;
+            Some(crate::game_to_bevy(&point?))
+        }),
     }
 }
 
@@ -782,6 +838,12 @@ pub fn engine_input(
     }
 }
 
+/// Run after `hud_input`: while a network dialog covers the battle (Connection Lost, with a report offer above it) every click
+/// belongs to it, none selects or orders in the world under it (#857).
+pub fn block_world_under_dialog(dialog: Option<Res<crate::commands::net::NetDialog>>, mut ui: ResMut<UiClick>) {
+    ui.0 |= dialog.is_some_and(|d| d.0.is_some());
+}
+
 /// The HUD exists and is not hidden (cinematics hide it).
 pub fn hud_shown(visible: &Query<&Visibility, With<HudRoot>>) -> bool {
     !visible.is_empty() && visible.iter().all(|v| *v != Visibility::Hidden)
@@ -829,6 +891,11 @@ fn pause_button(
     }
 }
 
+/// The speed button's text: "Paused", else the game speed ("2x").
+pub fn speed_label(vtime: &Time<Virtual>) -> String {
+    if vtime.is_paused() { "Paused".to_string() } else { format!("{}x", vtime.relative_speed()) }
+}
+
 /// Speed buttons step the game speed; labels follow it (and `--speed`).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn speed_button(
@@ -847,7 +914,7 @@ fn speed_button(
         let speed = vtime.relative_speed() * if b == SpeedButton::Faster { 2.0 } else { 0.5 };
         crate::set_game_speed(&mut vtime, &mut window, speed.clamp(1.0, control.max));
     }
-    let label = if vtime.is_paused() { "Paused".to_string() } else { format!("{}x", vtime.relative_speed()) };
+    let label = speed_label(&vtime);
     for mut text in &mut labels {
         if text.0 != label {
             text.0 = label.clone();
@@ -882,15 +949,110 @@ pub fn input_app() -> (App, Entity) {
 pub mod tests {
     use super::*;
 
+    /// #857: with Connection Lost over the battle, a click on it is the dialog's, not the world's; without a dialog it is untouched.
+    #[test]
+    fn a_network_dialog_over_the_battle_keeps_clicks_off_the_world() {
+        let mut app = App::new();
+        app.init_resource::<UiClick>().init_resource::<crate::commands::net::NetDialog>().add_systems(Update, block_world_under_dialog);
+        app.update();
+        assert!(!app.world().resource::<UiClick>().0, "no dialog: the world takes the click");
+        app.world_mut().resource_mut::<crate::commands::net::NetDialog>().show(crate::commands::net::DialogKind::ConnectionLost, "player 1 left (it closed the connection)");
+        app.update();
+        assert!(app.world().resource::<UiClick>().0, "the click is the dialog's");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn speed_segments_and_frames_match_engine_orders() {
+        for (order, centre) in [
+            (crate::EngineOrder::Stop, Vec2::new(54.0, 71.0)),
+            (crate::EngineOrder::Slow, Vec2::new(44.0, 57.0)),
+            (crate::EngineOrder::Full, Vec2::new(31.0, 44.0)),
+            (crate::EngineOrder::Emergency, Vec2::new(14.0, 34.0)),
+        ] {
+            assert_eq!(speed_order_at(centre), order);
+            assert_eq!(speed_order_at(centre + Vec2::splat(1.0)), order);
+        }
+        let data = crate::sprites::HudData { comps: crate::data::hud_json().expect("hud/hud.json; run tools/build_assets.sh"), skin: "Navy" };
+        let frames: Vec<_> = (0..4).map(|i| crate::sprites::meta(&data, &format!("SpeedControl_CurrActive{i}_NextActive{i}"), crate::sprites::IDLE).unwrap()).collect();
+        for frame in &frames {
+            assert_eq!(frame.size, Vec2::new(86.0, 101.0));
+        }
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert_ne!(frames[i].inner(), frames[j].inner(), "distinct art");
+            }
+        }
+    }
+    #[test]
+    #[ignore = "needs imported assets"]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn dial_click_sets_the_engine_order_and_counts_as_a_hud_click() {
+        let (mut app, root) = input_app();
+        // The dial sends an order; outside a running battle clock `apply_tick` applies it at once.
+        app.add_systems(Update, (engine_input.before(hud_input), crate::commands::apply_tick.after(engine_input)));
+        let rel = bevy::ui::RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::new(31.0 / 86.0 - 0.5, 44.0 / 101.0 - 0.5)) };
+        app.world_mut().spawn((Solid, EngineDial, Interaction::Pressed, rel));
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        app.update();
+        let order = app.world_mut().query_filtered::<&Ship, With<PlayerShip>>().single(app.world()).unwrap().order;
+        assert_eq!(order, crate::EngineOrder::Full);
+        assert!(app.world().resource::<UiClick>().0);
+        // Hidden HUD (cinematics): the dial does nothing.
+        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
+        app.world_mut().query_filtered::<&mut Ship, With<PlayerShip>>().single_mut(app.world_mut()).unwrap().order = crate::EngineOrder::Stop;
+        app.update();
+        assert_eq!(app.world_mut().query_filtered::<&Ship, With<PlayerShip>>().single(app.world()).unwrap().order, crate::EngineOrder::Stop);
+    }
+
     #[test]
     fn a_minimised_window_keeps_hud_sizes_positive_and_finite() {
         let window = Window { resolution: bevy::window::WindowResolution::new(1920, 0), ..default() };
         let s = hud_scale(&window);
         assert!(s > 0.0, "zero height still scales by a positive amount");
         assert!((window.width() / s).is_finite(), "window width in reference px stays finite");
-        assert!(message_text_size(&window) > 0.0, "message text keeps a positive font size");
         let gone = Window { resolution: bevy::window::WindowResolution::new(0, 0), ..default() };
         assert!((gone.width() / hud_scale(&gone)).is_finite());
+    }
+
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn the_wheel_over_the_chat_panel_moves_its_list_and_thumb() {
+        use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_message::<MouseWheel>().add_systems(Update, chat_scroll);
+        app.world_mut().spawn((Window { resolution: (REF_H as u32 * 4 / 3, REF_H as u32).into(), ..default() }, bevy::window::PrimaryWindow));
+        app.world_mut().spawn((ChatPanel, Interaction::Hovered));
+        // 100 px of list showing 300 px of lines, built scrolled to the end.
+        let node = ComputedNode { size: Vec2::new(300.0, 100.0), content_size: Vec2::new(300.0, 300.0), inverse_scale_factor: 1.0, ..default() };
+        let list = app.world_mut().spawn((ChatList, ScrollPosition(Vec2::new(0.0, 1.0e6)), node)).id();
+        let thumb = app.world_mut().spawn((ChatThumb { top: 10.0, travel: 100.0 }, Node::default())).id();
+        let turn = |app: &mut App, y: f32| {
+            app.world_mut().write_message(MouseWheel { unit: MouseScrollUnit::Line, x: 0.0, y, window: Entity::PLACEHOLDER, phase: bevy::input::touch::TouchPhase::Moved });
+            app.update();
+            (app.world().get::<ScrollPosition>(list).unwrap().y, app.world().get::<Node>(thumb).unwrap().top)
+        };
+        let (up, thumb_up) = turn(&mut app, 1.0);
+        assert_eq!(up, 200.0 - CHAT_WHEEL_STEP, "one notch up leaves the end");
+        let (down, thumb_down) = turn(&mut app, -1.0);
+        assert_eq!(down, 200.0, "one notch down is back at the end");
+        assert_ne!(thumb_up, thumb_down, "the thumb follows the list");
+    }
+
+    #[test]
+    #[allow(deprecated)] // Interaction, see pointer.rs
+    fn the_wheel_over_the_chat_panel_does_not_reach_the_camera() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).init_resource::<bevy::input::mouse::AccumulatedMouseScroll>().add_systems(Update, chat_capture_wheel);
+        let panel = app.world_mut().spawn((ChatPanel, Interaction::None)).id();
+        let turn = |app: &mut App| {
+            app.world_mut().resource_mut::<bevy::input::mouse::AccumulatedMouseScroll>().delta = Vec2::new(0.0, 2.0);
+            app.update();
+            app.world().resource::<bevy::input::mouse::AccumulatedMouseScroll>().delta.y
+        };
+        assert_eq!(turn(&mut app), 2.0, "off the panel the camera keeps the wheel");
+        app.world_mut().entity_mut(panel).insert(Interaction::Hovered);
+        assert_eq!(turn(&mut app), 0.0, "over the panel the list takes it");
     }
 
     #[test]
@@ -1090,7 +1252,6 @@ pub mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).insert_resource(Toggles { weapons: false, names: true }).add_systems(Update, update_visibility);
         let root = app.world_mut().spawn((HudRoot, Visibility::Inherited)).id();
-        let weapons = app.world_mut().spawn((WeaponPanel, Visibility::Inherited)).id();
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited);
         app.insert_resource(crate::campaign::load());
@@ -1106,7 +1267,7 @@ pub mod tests {
         app.world_mut().resource_mut::<crate::campaign::Mission>().script.nis = false;
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited, "gameplay restored");
-        assert_eq!(*app.world().get::<Visibility>(weapons).unwrap(), Visibility::Hidden, "player toggle preserved");
+        assert!(!app.world().resource::<Toggles>().weapons, "player toggle preserved");
     }
 
     #[test]
@@ -1228,6 +1389,7 @@ pub mod tests {
         let players = crate::commands::Players {
             list: [(crate::commands::PlayerId(0), human("Reds", crate::Side::Player)), (crate::commands::PlayerId(1), human("Blues", crate::Side::Enemy))].into(),
             local: crate::commands::PlayerId(0),
+            ..Default::default()
         };
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)

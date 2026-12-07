@@ -27,10 +27,16 @@ macro_rules! scripts {
             }
         }
 
-        impl std::ops::Deref for Script {
-            type Target = str;
-            fn deref(&self) -> &str {
+        impl Script {
+            /// The `--script` name (logs and messages only: code compares the variant, never this text).
+            pub fn name(self) -> &'static str {
                 match self { $(Self::$variant => $name),+ }
+            }
+        }
+
+        impl std::fmt::Display for Script {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.name())
             }
         }
 
@@ -38,7 +44,7 @@ macro_rules! scripts {
         #[test]
         fn script_names_round_trip() {
             $(assert_eq!(Script::parse($name).unwrap(), Script::$variant);
-              assert_eq!(&*Script::$variant, $name);)+
+              assert_eq!(Script::$variant.name(), $name);)+
             assert!(Script::parse("dock-clik").is_err());
             assert!(Script::parse("lifeboat-typo").is_err());
             assert!(Script::parse("").is_err());
@@ -48,19 +54,26 @@ macro_rules! scripts {
 
 scripts! {
     Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
-    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat",
+    Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
-    Fire => "fire", FxTest => "fxtest", HuntM3 => "hunt-m3", Impacts => "impacts",
+    Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
     Ingame => "ingame", IngameLoad => "ingame-load", IngameDoLoad => "ingame-do-load", IngameQuit => "ingame-quit",
     IngameSave => "ingame-save", IngameOptions => "ingame-options", IngameControls => "ingame-controls",
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
+}
+
+impl Script {
+    /// One of the `lifeboat-*` smokes (`lifeboats::smoke`).
+    pub fn is_lifeboat(self) -> bool {
+        matches!(self, Self::LifeboatM1 | Self::LifeboatM1Fallback | Self::LifeboatM2 | Self::LifeboatM2Ladyj | Self::LifeboatM4 | Self::LifeboatM9 | Self::LifeboatKill)
+    }
 }
 
 pub fn plugin(app: &mut App) {
@@ -68,7 +81,27 @@ pub fn plugin(app: &mut App) {
     trace::plugin(app);
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
-        .add_systems(Update, (shells::shells, animals, stormflash, allstop, fire, impacts, console, orders::orders));
+        .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
+        .add_systems(
+            Update,
+            (
+                shells::shells,
+                animals,
+                stormflash,
+                allstop,
+                fire,
+                impacts,
+                console,
+                orders::orders,
+                waiting_screen,
+                net_dialogs,
+                hud_parts,
+                end_to_menu,
+                report_offer,
+                game_list_versions,
+                relay_option,
+            ),
+        );
 }
 
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
@@ -111,6 +144,43 @@ fn console(
         assert!(cheats.used && cheats.god, "the console's god command was not run");
         assert!(player.iter().all(|m| m.invuln >= 1.0), "god did not reach the player's ship");
         info!("console smoke: {} lines of output", console.log.len());
+    }
+}
+
+/// `--script hud-parts --allies Ship_Navy_Cutter`: from frame 20 the second ship of the fleet is selected (its name plate shows) and
+/// the Chat History is open with a dozen lines and the network match's battle notice shows, for a screenshot of the plate, the chat
+/// panel and the notice.
+fn hud_parts(
+    cfg: Res<Config>,
+    mut fleets: ResMut<crate::ship::Fleets>,
+    mut log: ResMut<crate::panels::ChatLog>,
+    mut notice: ResMut<crate::commands::net::BattleNotice>,
+    mut done: Local<bool>,
+) {
+    if cfg.script != Some(Script::HudParts) || *done || cfg.frame < 20 {
+        return;
+    }
+    let Some(&second) = fleets.roster().get(1) else { return };
+    *done = true;
+    fleets.selected = Some(second);
+    for i in 1..=12 {
+        let colour = (i % 3 == 0).then_some([0.55, 0.85, 1.0, 1.0]);
+        log.push(format!("Line {i} of the battle's speech, long enough to show how a line wraps in the panel."), colour);
+    }
+    log.open = true;
+    notice.show("Connection lost with Bob.");
+}
+
+/// `--script hud-parts`: at frame 150 the star map's key is pressed, so pictures just after it catch the map's open animation
+/// (`--starmap` opens it on the first frame, while loading still takes longer than the animation).
+fn hud_parts_map(cfg: Res<Config>, mut keys: ResMut<ButtonInput<KeyCode>>) {
+    if cfg.script != Some(Script::HudParts) {
+        return;
+    }
+    match cfg.frame {
+        150 => keys.press(KeyCode::KeyM),
+        151 => keys.release(KeyCode::KeyM),
+        _ => {}
     }
 }
 
@@ -214,7 +284,7 @@ pub struct ShotHooks {
 
 /// PROCYON_END_SHOT=<png> saves a screenshot 3 s after the mission ends and quits; PROCYON_NIS_SHOT=<png> saves one 4 s into the
 /// third script NIS (rule time > 400 s) and quits shortly after.
-pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mission>, mut hooks: Local<ShotHooks>) {
+pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mission>, mut hooks: Local<ShotHooks>, mut exit: MessageWriter<AppExit>) {
     static ENV: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> = std::sync::OnceLock::new();
     let (end_path, nis_path) = ENV.get_or_init(|| (std::env::var_os("PROCYON_END_SHOT"), std::env::var_os("PROCYON_NIS_SHOT")));
     let dt = time.delta_secs();
@@ -228,7 +298,7 @@ pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mi
             hooks.end_shot = true;
             shoot(&mut commands, path);
         } else if hooks.end_age > 8.0 {
-            std::process::exit(0);
+            exit.write(crate::exit::app_exit(0));
         }
     }
     if let Some(path) = nis_path {
@@ -243,7 +313,7 @@ pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mi
         } else if hooks.nis_shot {
             hooks.nis_age += dt;
             if hooks.nis_age > 12.0 {
-                std::process::exit(0);
+                exit.write(crate::exit::app_exit(0));
             }
         }
     }
@@ -267,7 +337,12 @@ pub fn autoplay_end(
     mut nis: Local<f32>,
     mut since_end: Local<f32>,
     mut still: Local<(Vec3, f32)>,
+    mut reported: Local<bool>,
+    mut exit: MessageWriter<AppExit>,
 ) {
+    if *reported {
+        return;
+    }
     static LIMIT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     let Some(limit) = *LIMIT.get_or_init(|| std::env::var("PROCYON_AUTOPLAY").ok().and_then(|v| v.parse().ok())) else { return };
     let sc = &mission.script;
@@ -295,7 +370,8 @@ pub fn autoplay_end(
     info!("autoplay state point={point:?} tasks={:?}", sc.tasks_text());
     info!("autoplay end outcome={outcome:?} time={:.0} never_fired={:?}", sc.time, sc.never_fired());
     crate::rules::write_report(&mission.id, sc, None);
-    std::process::exit(0);
+    *reported = true;
+    exit.write(crate::exit::app_exit(0));
 }
 
 /// `--script stormflash`: a bolt of lightning (the effect and the `StormFlash` message) over the first cloud or storm every
@@ -307,7 +383,7 @@ fn stormflash(
     clouds: Query<&GlobalTransform, With<crate::nebula::Cloud>>,
     mut flashes: MessageWriter<crate::nebula::StormFlash>,
 ) {
-    if cfg.script.as_deref() != Some("stormflash") || cfg.frame % 40 != 5 {
+    if cfg.script != Some(Script::StormFlash) || cfg.frame % 40 != 5 {
         return;
     }
     let (Some(fxl), Some(at)) = (fxl, clouds.iter().next().map(|c| c.translation())) else { return };
@@ -316,10 +392,380 @@ fn stormflash(
     flashes.write(crate::nebula::StormFlash { at, from: at + Vec3::new(-150.0, 120.0, -60.0), to: at + Vec3::new(150.0, -60.0, 70.0), hit: true });
 }
 
+/// `--script waiting-screen`: a single-player battle shows Waiting For Players with example rows (one machine still loading), for
+/// a screenshot of the view; a real wait lasts only while the slowest machine loads.
+fn waiting_screen(cfg: Res<Config>, mut commands: Commands, shown: Option<Res<crate::commands::net::WaitingForPlayers>>) {
+    if cfg.script == Some(Script::WaitingScreen) && shown.is_none() {
+        let rows = [("Ann", true), ("Bob", false), ("Cyd", true)].map(|(n, l)| (n.to_string(), l)).to_vec();
+        commands.insert_resource(crate::commands::net::WaitingForPlayers(rows));
+    }
+}
+
+/// `--script net-dialogs`: shows each network dialog in turn, 60 frames each (Different Versions from frame 0, then Game Started, Game
+/// Full, Bad Game Data, Kicked, Connection Lost, No LAN Connection), with example reasons, for screenshots of the view.
+/// `--script net-dialog-battle`: in a battle, Connection Lost at frame 40 with a match's report offer above it; its OK is pressed at
+/// frame 80; at frame 130 the run ends, with code 1 unless the game list is then open and the battle's ships are gone, or unless the
+/// system pointer showed over the dialog at frame 70 (#849: the battle's drawn pointer is under it) and a click there stays off the
+/// battle (`panels::UiClick`, #857). The mouse is put on the
+/// window's centre at frames 30 and 70 (take pictures before then, e.g. 60,120).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn net_dialogs(
+    cfg: Res<Config>,
+    mut dialog: ResMut<crate::commands::net::NetDialog>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    state: Res<State<crate::menu::Screen>>,
+    ships: Query<(), With<crate::Ship>>,
+    mut exit: MessageWriter<AppExit>,
+    (mut commands, mut window, pointer, mut shown, ui, mut blocked): (
+        Commands,
+        Single<&mut Window, With<bevy::window::PrimaryWindow>>,
+        Single<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+        Local<Option<bool>>,
+        Option<Res<crate::panels::UiClick>>,
+        Local<Option<bool>>,
+    ),
+) {
+    use crate::commands::net::DialogKind as K;
+    match cfg.script {
+        Some(Script::NetDialogs) => {
+            let kinds = [K::DifferentVersions, K::GameStarted, K::GameFull, K::BadGameData, K::Kicked, K::ConnectionLost, K::NoLan];
+            let kind = kinds[(cfg.frame / 60) as usize % kinds.len()];
+            if dialog.0.as_ref().map(|d| d.0) != Some(kind) {
+                let why = match kind {
+                    K::BadGameData => {
+                        // Long enough to wrap and to be counted (#750 M).
+                        "The host refused to let you in:
+ship Ship_Navy_Frigate differs: the host has it from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, you from the original game
+gun Gun_Long_Nine differs: the host has it from mod \"A Rather Long Gameplay Tweak Name\" 0.1.2, you from the original game
+map border_dispute differs
+table collision differs
+table crew differs"
+                    }
+                    K::NoLan => "No LAN connection: the address is in use",
+                    _ => "an example reason",
+                };
+                dialog.show(kind, why);
+            }
+        }
+        Some(Script::NetDialogBattle) => match cfg.frame {
+            30 => {
+                let centre = window.size() / 2.0;
+                window.set_cursor_position(Some(centre));
+            }
+            36 => info!("net-dialog-battle: before the dialog the system pointer is {}", if pointer.visible { "shown" } else { "hidden (the battle draws its own)" }),
+            40 if dialog.0.is_none() => {
+                dialog.show(K::ConnectionLost, "player 1 left (it closed the connection)");
+                let report = crate::report::build(
+                    Some("SMOKE"),
+                    Some(1),
+                    "openprocyon.log",
+                    "INFO smoke
+",
+                    &[],
+                    &crate::report::Hide::default(),
+                );
+                commands.insert_resource(crate::report::Offer::new(crate::report::Why::Match, report));
+            }
+            70 => {
+                let centre = window.size() / 2.0;
+                window.set_cursor_position(Some(centre));
+            }
+            72 => {
+                *shown = Some(pointer.visible);
+                *blocked = ui.map(|u| u.0);
+                info!("net-dialog-battle: a click over the dialog {}", if *blocked == Some(true) { "stays off the battle" } else { "reaches the battle" });
+                info!("net-dialog-battle: over the dialog the system pointer is {}", if pointer.visible { "shown" } else { "hidden" });
+            }
+            80 => {
+                for (mut i, a) in &mut buttons {
+                    if matches!(a, crate::menu::Action::NetDialogOk) {
+                        *i = Interaction::Pressed;
+                    }
+                }
+            }
+            130 => {
+                if *shown != Some(true) {
+                    error!("net-dialog-battle: no pointer over the Connection Lost dialog (#849)");
+                }
+                if *blocked != Some(true) {
+                    error!("net-dialog-battle: a click on the Connection Lost dialog reaches the battle (#857)");
+                }
+                let ok = *state.get() == crate::menu::Screen::GameList && dialog.0.is_none() && ships.is_empty() && *shown == Some(true) && *blocked == Some(true);
+                info!("net-dialog-battle: {}", if ok { "OK left the battle for the game list" } else { "OK did not leave the battle for the game list" });
+                exit.write(if ok { AppExit::Success } else { crate::exit::app_exit(1) });
+            }
+            _ => {}
+        },
+        _ => {}
+    }
+}
+
+/// `--script end-to-menu` (a `--map` battle, not a screenshot run, which ends when the battle is decided): the dev key J sinks the
+/// player's fleet 300 frames in, the Game Summary's continue arrow is pressed once it shows, and 60 frames into the main menu the run ends, with code
+/// 1 if anything of the battle a player would see or hear is still there: its UI (such as the message layer with the end line
+/// "Game Lost!  Exiting..."), lights or sounds, or a battle notice. (The render blocks' empty batch meshes are left out: each block
+/// makes its one on any screen.)
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn end_to_menu(
+    cfg: Res<Config>,
+    state: Res<State<crate::menu::Screen>>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    left: Query<(), (Or<(With<crate::Scenario>, With<crate::Transient>)>, Or<(With<Node>, With<PointLight>, With<bevy::audio::AudioPlayer>)>)>,
+    notice: Res<crate::commands::net::BattleNotice>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    (mut in_battle, mut on_menu): (Local<u32>, Local<u32>),
+    mut exit: MessageWriter<AppExit>,
+) {
+    if cfg.script != Some(Script::EndToMenu) {
+        return;
+    }
+    if *state.get() == crate::menu::Screen::Battle {
+        *in_battle += 1;
+        // The dev key J sinks the player's fleet (`scenario::debug_kill`), once the battle has loaded.
+        match *in_battle {
+            300 => keys.press(KeyCode::KeyJ),
+            301 => keys.release(KeyCode::KeyJ),
+            _ => {}
+        }
+        for (mut i, a) in &mut buttons {
+            if matches!(a, crate::menu::Action::QuitToMenu) && *in_battle > 301 {
+                *i = Interaction::Pressed;
+            }
+        }
+        return;
+    }
+    *on_menu += 1;
+    if *on_menu == 60 {
+        let mut stale = vec![];
+        if !left.is_empty() {
+            stale.push(format!("{} battle entities", left.iter().count()));
+        }
+        if let Some(text) = notice.shown() {
+            stale.push(format!("the notice {text:?}"));
+        }
+        if stale.is_empty() {
+            info!("end-to-menu: PASS, nothing of the battle is left on the main menu");
+            exit.write(AppExit::Success);
+        } else {
+            error!("end-to-menu: the main menu still has {}", stale.join(", "));
+            exit.write(crate::exit::app_exit(1));
+        }
+    }
+}
+
+/// `--script report-offer --relay 127.0.0.1:9` (an address where no relay answers): on the main menu a crash's report is offered (#833
+/// phase C), Send Report is pressed, and the run ends with code 0 once the offer says why it was not sent and the panel shows its
+/// Try Again button, or with code 1 after 20 s.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn report_offer(
+    mut commands: Commands,
+    cfg: Res<Config>,
+    offer: Option<Res<crate::report::Offer>>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    time: Res<Time<Real>>,
+    mut step: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if cfg.script != Some(Script::ReportOffer) {
+        return;
+    }
+    use crate::menu::Action;
+    use crate::report::{Hide, Offer, Sending, Why, build};
+    match *step {
+        0 if time.elapsed_secs() > 2.0 => {
+            let report = build(None, None, "openprocyon.previous.log", "ERROR openprocyon: panic: smoke\n", &[], &Hide::default());
+            commands.insert_resource(Offer::new(Why::Crash, report));
+            *step = 1;
+        }
+        1 => {
+            for (mut i, a) in &mut buttons {
+                if matches!(a, Action::SendReport) {
+                    *i = Interaction::Pressed;
+                    *step = 2;
+                }
+            }
+        }
+        2 => {
+            let failed = offer.as_ref().is_some_and(|o| matches!(o.sending, Sending::Failed(_)));
+            // The panel is drawn again with the failure: Send Report becomes Try Again (the same action).
+            if failed && buttons.iter().any(|(_, a)| matches!(a, Action::SendReport)) {
+                if let Some(Sending::Failed(why)) = offer.as_ref().map(|o| &o.sending) {
+                    info!("report-offer: PASS, the offer shows and says why it was not sent: {why}");
+                }
+                exit.write(AppExit::Success);
+                *step = 3;
+            }
+        }
+        _ => {}
+    }
+    if *step < 3 && time.elapsed_secs() > 20.0 {
+        error!("report-offer: the offer did not reach a failed send with its panel in 20 s (step {})", *step);
+        exit.write(crate::exit::app_exit(1));
+        *step = 3;
+    }
+}
+
+/// `--script game-list-versions --menu games` (#833 phase D): the game list is given a game of this version and one of another
+/// release (as if the local network had answered); the other is hidden, "Show all" shows it greyed and pickable, with its reason.
+/// The run ends with code 0 when each step held, 1 at the first that did not or after 20 s. `--shot-frame` pictures: e.g. 60 (one
+/// game, the button), 120 (both).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn game_list_versions(
+    cfg: Res<Config>,
+    mut games: Option<ResMut<crate::menu::net_menu::Games>>,
+    menu: Option<Res<crate::menu::NetMenu>>,
+    mut buttons: Query<(&mut Interaction, &crate::menu::Action)>,
+    time: Res<Time<Real>>,
+    mut step: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if cfg.script != Some(Script::GameListVersions) {
+        return;
+    }
+    use crate::commands::net::discovery::{GameInfo, Status};
+    let (Some(games), Some(menu)) = (games.as_mut(), menu) else { return };
+    let game = |id: u64, name: &str, build: String| GameInfo {
+        id,
+        name: name.into(),
+        map: "red_rover".into(),
+        players: 1,
+        max: 4,
+        protocol: crate::commands::net::PROTOCOL,
+        build,
+        os: crate::commands::net::hello::platform(),
+        port: 9,
+        ..GameInfo::default()
+    };
+    let ids = |rows: &[crate::menu::GameRow]| rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let failed: Option<String> = match *step {
+        0 if time.elapsed_secs() > 1.0 => {
+            games.list_for_smoke(game(1, "This version", crate::commands::net::hello::build()));
+            games.list_for_smoke(game(2, "A newer release", "99.0.0".into()));
+            *step = 1;
+            None
+        }
+        1 if cfg.frame >= 60 => {
+            if ids(&menu.rows) != [1] || menu.hidden != 1 {
+                Some(format!("expected game 1 shown and one hidden, got {:?} and {} hidden", ids(&menu.rows), menu.hidden))
+            } else if let Some((mut i, _)) = buttons.iter_mut().find(|(_, a)| matches!(a, crate::menu::Action::ShowAllGames)) {
+                *i = Interaction::Pressed;
+                *step = 2;
+                None
+            } else {
+                Some("no Show all button".into())
+            }
+        }
+        2 if cfg.frame >= 90 => match menu.rows.iter().find(|r| r.id == 2) {
+            None => Some("Show all did not show the other version's game".into()),
+            Some(other) if !other.greyed() || !matches!(&other.status, Status::Version(why) if why.iter().any(|l| l.contains("99.0.0"))) => {
+                Some(format!("the other version's game is not greyed with its reason: {:?}", other.status))
+            }
+            Some(other) => {
+                info!("game-list-versions: PASS, the other version is hidden, then shown greyed: {}", other.status.details().join("; "));
+                *step = 3;
+                None
+            }
+        },
+        3 if cfg.frame >= 130 => {
+            exit.write(AppExit::Success);
+            *step = 9;
+            None
+        }
+        s if s < 9 && time.elapsed_secs() > 20.0 => Some(format!("did not finish in 20 s (step {s})")),
+        _ => None,
+    };
+    if let Some(why) = failed {
+        error!("game-list-versions: {why}");
+        exit.write(crate::exit::app_exit(1));
+        *step = 9;
+    }
+}
+
+/// `--script relay-option --menu display` (#833 phase D): clicks the Display Options page's Relay row, types `127.0.0.1:9` into it as
+/// key presses, checks the option is saved and is the relay the game uses, then empties the box and checks the game uses no relay.
+/// The run ends with code 0 when each step held, 1 at the first that did not or after 20 s. Run it with a scratch user folder
+/// (`tools/shot.sh` makes one): it saves `settings.json`. `--shot-frame` pictures: e.g. 70 (the address typed).
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn relay_option(
+    cfg: Res<Config>,
+    settings: Option<Res<crate::menu::Settings>>,
+    mut boxes: Query<(&mut Interaction, &crate::menu::Action)>,
+    mut keys: MessageWriter<bevy::input::keyboard::KeyboardInput>,
+    time: Res<Time<Real>>,
+    mut step: Local<u32>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
+    if cfg.script != Some(Script::RelayOption) {
+        return;
+    }
+    let Some(settings) = settings else { return };
+    let mut press = |key: Key| {
+        let code = KeyCode::Unidentified(NativeKeyCode::Unidentified);
+        keys.write(KeyboardInput { key_code: code, logical_key: key, state: bevy::input::ButtonState::Pressed, text: None, repeat: false, window: Entity::PLACEHOLDER });
+    };
+    const TYPED: &str = "127.0.0.1:9";
+    let failed: Option<String> = match *step {
+        0 if cfg.frame >= 30 => match boxes.iter_mut().find(|(_, a)| matches!(a, crate::menu::Action::Focus(Some(crate::menu::Field::Relay)))) {
+            Some((mut i, _)) => {
+                *i = Interaction::Pressed;
+                *step = 1;
+                None
+            }
+            None => Some("no Relay row on the Display Options page".into()),
+        },
+        1 if cfg.frame >= 40 => {
+            // Clear what the box shows (a release's default), then type the address.
+            for _ in 0..crate::menu::MAX_RELAY {
+                press(Key::Backspace);
+            }
+            for c in TYPED.chars() {
+                press(Key::Character(c.to_string().into()));
+            }
+            *step = 2;
+            None
+        }
+        2 if cfg.frame >= 60 => {
+            let used = crate::commands::net::relay_address();
+            if settings.relay.as_deref() != Some(TYPED) || used.as_deref() != Some(TYPED) {
+                Some(format!("typed {TYPED}, the option is {:?} and the game uses {used:?}", settings.relay))
+            } else {
+                *step = 3;
+                None
+            }
+        }
+        3 if cfg.frame >= 80 => {
+            for _ in TYPED.chars() {
+                press(Key::Backspace);
+            }
+            *step = 4;
+            None
+        }
+        4 if cfg.frame >= 100 => {
+            let used = crate::commands::net::relay_address();
+            if settings.relay.as_deref() != Some("") || used.is_some() {
+                Some(format!("emptied, the option is {:?} and the game uses {used:?}", settings.relay))
+            } else {
+                info!("relay-option: PASS, the typed relay is saved and used, and the emptied box turns internet games off");
+                exit.write(AppExit::Success);
+                *step = 9;
+                None
+            }
+        }
+        s if s < 9 && time.elapsed_secs() > 20.0 => Some(format!("did not finish in 20 s (step {s})")),
+        _ => None,
+    };
+    if let Some(why) = failed {
+        error!("relay-option: {why}");
+        exit.write(crate::exit::app_exit(1));
+        *step = 9;
+    }
+}
+
 /// `--script allstop`: the player's ship is held at All Stop from frame `--shot-frame / 2` on (open sails before, then the crew
 /// furls them), to look at how a render profile folds the sails.
 fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship::PlayerShip>>) {
-    if cfg.script.as_deref() != Some("allstop") || cfg.frame < cfg.shot_frame / 2 {
+    if cfg.script != Some(Script::AllStop) || cfg.frame < cfg.shot_frame / 2 {
         return;
     }
     for mut ship in &mut ships {

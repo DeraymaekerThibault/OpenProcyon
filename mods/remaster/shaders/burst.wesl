@@ -7,6 +7,7 @@ import bevy_pbr::render::forward_io::{VertexOutput, FragmentOutput};
 
 // the battle clock and the sun (game/src/render/frame.rs)
 import openprocyon::render::frame::frame;
+import super::noise::{hash2, noise};
 
 struct Burst {
     // unused: the clock is frame.clock
@@ -14,17 +15,6 @@ struct Burst {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> burst: Burst;
-
-fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
-}
-
-fn noise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let w = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), w.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), w.x), w.y);
-}
 
 fn fbm(p: vec2<f32>) -> f32 {
     return 0.55 * noise(p) + 0.3 * noise(p * 2.1 + 3.7) + 0.15 * noise(p * 4.3 + 9.1);

@@ -9,7 +9,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::audio::Sfx;
 use crate::combat::{Health, Library, ray_hit, ray_sphere};
@@ -27,16 +27,28 @@ const CLICK_SECS: f32 = 0.4;
 #[derive(Resource, Default)]
 pub struct BarMenuRequest(pub Option<Entity>);
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct OptionsMenu {
     /// True on the frame a click closed the menu: the world must not also act on it.
     pub swallow: AtomicBool,
     open: AtomicBool,
+    /// The enabled slot under the mouse (`usize::MAX`: none).
+    hover: AtomicUsize,
+}
+impl Default for OptionsMenu {
+    fn default() -> Self {
+        Self { swallow: AtomicBool::new(false), open: AtomicBool::new(false), hover: AtomicUsize::new(usize::MAX) }
+    }
 }
 impl OptionsMenu {
     pub fn reset(&self) {
         self.open.store(false, Ordering::Relaxed);
         self.swallow.store(false, Ordering::Relaxed);
+        self.hover.store(usize::MAX, Ordering::Relaxed);
+    }
+    /// The enabled slot under the mouse, in `OptionsMenuArt::slots` order.
+    pub fn hover(&self) -> Option<usize> {
+        Some(self.hover.load(Ordering::Relaxed)).filter(|&i| i != usize::MAX)
     }
     pub fn is_open(&self) -> bool {
         self.open.load(Ordering::Relaxed)
@@ -82,6 +94,38 @@ enum Act {
     CloakStop,
     Unavailable,
 }
+impl Act {
+    /// The slot's key a layout reads (`item.key`, docs/hud-layout.md).
+    fn key(self) -> &'static str {
+        match self {
+            Act::Focus => "focus",
+            Act::Stop => "stop",
+            Act::Dock => "dock",
+            Act::TowStart => "tow",
+            Act::TowStop => "tow_stop",
+            Act::BoardStart => "board",
+            Act::BoardStop => "board_stop",
+            Act::GrappleStart => "grapple",
+            Act::GrappleStop => "grapple_stop",
+            Act::HoldOn => "hold",
+            Act::HoldOff => "hold_stop",
+            Act::CloakStart | Act::Unavailable => "cloak",
+            Act::CloakStop => "cloak_stop",
+        }
+    }
+}
+impl Kind {
+    fn key(self) -> &'static str {
+        match self {
+            Kind::Enemy => "enemy",
+            Kind::Friendly => "friendly",
+            Kind::Selected => "own",
+        }
+    }
+}
+/// Where a layout's options menu puts its slots (`hud_layout::Menu`); without it the slots stand at the retail offsets.
+#[derive(Resource, Clone)]
+pub struct MenuGeometry(pub crate::hud_layout::Menu);
 /// The enemy menu's Board and Grapple slots, each (shows stop, enabled).
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct Hooks {
@@ -106,13 +150,22 @@ struct MenuUi;
 pub struct HoverCursor(pub Option<(&'static str, Vec2)>);
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<OptionsMenu>().init_resource::<BarMenuRequest>().init_resource::<HoverCursor>().init_resource::<crate::combat::LobAim>().add_systems(
-        Update,
-        ((dev_click, menu, context_cursor, dev_menu).chain().before(crate::input).in_set(crate::battle::BattleActive), restore_pointer.run_if(crate::menu::menu_active)),
-    );
+    app.init_resource::<OptionsMenu>()
+        .init_resource::<BarMenuRequest>()
+        .init_resource::<HoverCursor>()
+        .init_resource::<crate::combat::LobAim>()
+        .add_systems(Update, (dev_click, menu, context_cursor.run_if(crate::menu::battle_pointer), dev_menu).chain().before(crate::input).in_set(crate::battle::BattleActive));
+    pointer_plugin(app);
 }
 
-/// `context_cursor` hides the system pointer over ships; it stops running once a menu opens, so show the pointer again here.
+/// The system pointer comes back whenever the battle's pointer is not in charge (`menu::battle_pointer`): a menu, or a network
+/// dialog over the battle.
+pub fn pointer_plugin(app: &mut App) {
+    app.init_resource::<HoverCursor>().add_systems(Update, restore_pointer.run_if(not(crate::menu::battle_pointer)));
+}
+
+/// `context_cursor` hides the system pointer over ships; it stops running once a menu or a network dialog opens, so show the
+/// pointer again here.
 fn restore_pointer(mut pointer: Single<&mut CursorOptions, With<PrimaryWindow>>, mut hover: ResMut<HoverCursor>) {
     if !pointer.visible {
         pointer.visible = true;
@@ -122,6 +175,11 @@ fn restore_pointer(mut pointer: Single<&mut CursorOptions, With<PrimaryWindow>>,
     }
 }
 
+/// The Tow item's enabled test: a towable ship, while the tower is not held in a grapple or boarding link. No weapon is needed and
+/// any battle allows it (#774; read from the original's menu, not yet checked in a running game: PROVISIONAL).
+fn tow_allowed(towable: bool, ship: bool, held: bool) -> bool {
+    towable && ship && !held
+}
 /// (action, hud sprite, enabled) per slot, in the original's slot order. `can_dock`: the dock test passed.
 fn items(kind: Kind, can_dock: bool, tow: Tow, hooks: Hooks) -> Vec<(Act, &'static str, bool)> {
     use Act::*;
@@ -199,6 +257,13 @@ struct MenuScene<'w, 's> {
     ships: Query<'w, 's, (Entity, &'static Transform, &'static Ship, &'static Health)>,
     flags: Query<'w, 's, (Has<crate::ship::HoldPosition>, Option<&'static crate::cloak::Cloak>)>,
     scenery: Query<'w, 's, ScenerySpot, (Without<Ship>, Or<(With<crate::combat::Asteroid>, With<crate::environment::SpaceAnimal>, With<crate::collision::Obstacle>)>)>,
+    /// Uninhabited islands: a hull, no guns, no docks, not a rock.
+    islands: Query<
+        'w,
+        's,
+        (),
+        (With<crate::collision::Obstacle>, Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>),
+    >,
 }
 
 /// Scenery a right click can open the menu on: an asteroid, a space animal or an island (its collision hull).
@@ -358,7 +423,9 @@ fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target:
         Hooks { board: (on, on || b.can_board(actor, target)), grapple: (grappling, grappling || b.can_grapple(actor)), ..default() }
     };
     (hooks.hold, hooks.cloak) = (held, cloak);
-    hooks.focus_unavailable = target != actor && !scene.sensors.in_sight(actor, target, mission);
+    // An uninhabited island can be focused whenever the player sees it (scenery has its own view policy, docs/re/visibility.md §1).
+    // PROVISIONAL: from play; the original's island focus rule is not decoded.
+    hooks.focus_unavailable = target != actor && !scene.islands.contains(target) && !scene.sensors.in_sight(actor, target, mission);
     hooks
 }
 
@@ -372,6 +439,7 @@ fn menu(
     window: Single<&Window, With<PrimaryWindow>>,
     cam: Single<(&Camera, &GlobalTransform)>,
     hud: Option<Res<HudData>>,
+    geometry: Option<Res<MenuGeometry>>,
     state: Res<OptionsMenu>,
     mut local: Local<Local2>,
     mut commands: Commands,
@@ -408,6 +476,7 @@ fn menu(
     let Some(hud) = hud else { return };
     let cursor = window.cursor_position();
     let slot = cursor.and_then(|p| open_menu.as_ref().and_then(|o| o.items.iter().position(|(_, r, on)| *on && r.contains(p))));
+    state.hover.store(slot.unwrap_or(usize::MAX), Ordering::Relaxed);
     if slot != *hover {
         *hover = slot;
         if slot.is_some() {
@@ -473,10 +542,15 @@ fn menu(
     let (camera, gt) = *cam;
     let Some(ray) = crate::view::cursor_ray(camera, gt, cursor) else { return };
     let Some((target, kind, can_dock)) = pick_target(&scene, &docks, ray, actor, player.1.class, player.2, bar_target) else { return };
-    // The player's ship already towing this one gets Stop; any other ship gets Start, enabled for ships when a tow can be made.
-    let tow = if docks.towee_of(player.0) == Some(target) { Tow::Stop } else { Tow::Start(docks.can_tow() && docks.towable(target) && scene.ships.get(target).is_ok()) };
+    // The selected ship already towing this one gets Stop; any other ship gets Start, enabled for a towable ship while the selected
+    // ship is not held in a grapple or boarding link (#774).
+    let tow = if docks.towee_of(actor) == Some(target) {
+        Tow::Stop
+    } else {
+        Tow::Start(tow_allowed(docks.towable(target), scene.ships.get(target).is_ok(), boarding.boarders.held(actor)))
+    };
     let hooks = slot_hooks(&scene, &boarding, actor, target, player.1.class);
-    let (root, rects) = spawn_menu(&mut commands, &hud, &window, cursor, kind, can_dock, tow, hooks);
+    let (root, rects) = spawn_menu(&mut commands, &hud, geometry.as_deref(), &window, cursor, kind, can_dock, tow, hooks);
     *open_menu = Some(Open { actor, target, root, items: rects });
     *hover = None;
     sfx.write(Sfx::ui("HUD_Options_Open"));
@@ -484,31 +558,57 @@ fn menu(
 }
 
 /// What a view draws for an open menu (on its root): the menu centre in window px, the variant's four background corners and each
-/// slot as (sprite, enabled, offset from the centre in reference px).
+/// slot as (sprite, enabled, offset from the centre in reference px), and for a layout the variant's key and each slot's key.
 #[derive(Component)]
 pub struct OptionsMenuArt {
     pub centre: Vec2,
     pub background: [&'static str; 4],
     pub slots: Vec<(&'static str, bool, Vec2)>,
+    pub kind: &'static str,
+    pub keys: Vec<&'static str>,
 }
 
-/// Spawns the menu root around `cursor` with its `OptionsMenuArt`; hit rects are the retail icons at the retail slot offsets.
-fn spawn_menu(commands: &mut Commands, hud: &HudData, window: &Window, cursor: Vec2, kind: Kind, can_dock: bool, tow: Tow, hooks: Hooks) -> (Entity, Vec<(Act, Rect, bool)>) {
-    let s = hud_scale(window);
+/// Spawns the menu root around `cursor` with its `OptionsMenuArt`; hit rects are the retail icons at the retail slot offsets, or a
+/// layout's slot boxes (`MenuGeometry`).
+#[expect(clippy::too_many_arguments, reason = "the menu's variant and the state of each of its slots")]
+fn spawn_menu(
+    commands: &mut Commands,
+    hud: &HudData,
+    geometry: Option<&MenuGeometry>,
+    window: &Window,
+    cursor: Vec2,
+    kind: Kind,
+    can_dock: bool,
+    tow: Tow,
+    hooks: Hooks,
+) -> (Entity, Vec<(Act, Rect, bool)>) {
     let list = items(kind, can_dock, tow, hooks);
     let n = list.len();
     let centre = menu_centre(window, cursor);
-    let mut rects = vec![];
-    let mut slots = vec![];
+    let (mut rects, mut slots, mut keys) = (vec![], vec![], vec![]);
     for (i, (act, sprite, on)) in list.into_iter().enumerate() {
-        let Some(size) = size_of(hud, sprite) else { continue };
-        let at = offset(hud, &format!("OPTIONS_MENU_SLOT_OFFSET_{i}_OF_{n}"));
-        let min = centre + at * s;
-        rects.push((act, Rect::from_corners(min, min + size * s), on));
-        slots.push((sprite, on, at));
+        let Some(rect) = slot_rect(hud, geometry, window, centre, sprite, i, n) else { continue };
+        rects.push((act, rect, on));
+        let ring = geometry.is_some_and(|g| !g.0.at_offsets());
+        slots.push((sprite, on, if ring { Vec2::ZERO } else { offset(hud, &format!("OPTIONS_MENU_SLOT_OFFSET_{i}_OF_{n}")) }));
+        keys.push(act.key());
     }
-    let root = commands.spawn((MenuUi, crate::Scenario, OptionsMenuArt { centre, background: background(kind), slots })).id();
+    let art = OptionsMenuArt { centre, background: background(kind), slots, kind: kind.key(), keys };
+    let root = commands.spawn((MenuUi, crate::Scenario, art)).id();
     (root, rects)
+}
+
+/// Slot `i` of `n` (showing `sprite`) of a menu at `centre`, in window px: the retail icon at its retail offset, or a layout's slot box.
+fn slot_rect(hud: &HudData, geometry: Option<&MenuGeometry>, window: &Window, centre: Vec2, sprite: &str, i: usize, n: usize) -> Option<Rect> {
+    let (min, size) = if let Some(MenuGeometry(m)) = geometry.filter(|g| !g.0.at_offsets()) {
+        // Layout units: 1/1080 of the window height.
+        let u = window.height().max(1.0) / 1080.0;
+        (centre + m.slot_at(i, n) * u, Vec2::splat(m.slot * u))
+    } else {
+        let s = hud_scale(window);
+        (centre + offset(hud, &format!("OPTIONS_MENU_SLOT_OFFSET_{i}_OF_{n}")) * s, size_of(hud, sprite)? * s)
+    };
+    Some(Rect::from_corners(min, min + size))
 }
 
 fn menu_centre(window: &Window, cursor: Vec2) -> Vec2 {
@@ -525,6 +625,7 @@ fn dev_click(
     mut window: Single<&mut Window, With<PrimaryWindow>>,
     cam: Single<(&Camera, &GlobalTransform)>,
     hud: Option<Res<HudData>>,
+    geometry: Option<Res<MenuGeometry>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut orbit: ResMut<Orbit>,
     player: Single<Entity, With<crate::PlayerShip>>,
@@ -532,9 +633,9 @@ fn dev_click(
     docks: Dockees,
     mut step: Local<u32>,
 ) {
-    let menu = match cfg.script.as_deref() {
-        Some("dock-click") => false,
-        Some("dock-menu") => true,
+    let menu = match cfg.script {
+        Some(crate::smoke::Script::DockClick) => false,
+        Some(crate::smoke::Script::DockMenu) => true,
         _ => return,
     };
     let Some((target, tf, _)) = tender.iter().find(|t| t.2.name == "RLS Bounty") else { return };
@@ -561,10 +662,8 @@ fn dev_click(
         3 => {
             // The Friendly menu's Dock icon is slot 2 of 3 (`items`).
             let (Some(hud), Some(cursor)) = (hud, window.cursor_position()) else { return };
-            let s = hud_scale(&window);
-            let size = size_of(&hud, "OPTIONS_MENU_BUTTON_DOCK").expect("dock icon");
-            let at = menu_centre(&window, cursor) + (offset(&hud, "OPTIONS_MENU_SLOT_OFFSET_2_OF_3") + size / 2.0) * s;
-            window.set_cursor_position(Some(at));
+            let Some(slot) = slot_rect(&hud, geometry.as_deref(), &window, menu_centre(&window, cursor), "OPTIONS_MENU_BUTTON_DOCK", 2, 3) else { return };
+            window.set_cursor_position(Some(slot.center()));
             *step = 4;
         }
         4 => {
@@ -580,16 +679,16 @@ fn dev_click(
 }
 
 /// Dev hook: `--script menu-selected|menu-friendly|menu-enemy` opens that variant in the middle of the screen at frame 30 (screenshots).
-fn dev_menu(cfg: Res<crate::Config>, window: Single<&Window, With<PrimaryWindow>>, hud: Option<Res<HudData>>, mut commands: Commands) {
+fn dev_menu(cfg: Res<crate::Config>, window: Single<&Window, With<PrimaryWindow>>, hud: Option<Res<HudData>>, geometry: Option<Res<MenuGeometry>>, mut commands: Commands) {
     let Some(hud) = hud else { return };
-    let kind = match cfg.script.as_deref() {
-        Some("menu-selected") => Kind::Selected,
-        Some("menu-friendly") => Kind::Friendly,
-        Some("menu-enemy") => Kind::Enemy,
+    let kind = match cfg.script {
+        Some(crate::smoke::Script::MenuSelected) => Kind::Selected,
+        Some(crate::smoke::Script::MenuFriendly) => Kind::Friendly,
+        Some(crate::smoke::Script::MenuEnemy) => Kind::Enemy,
         _ => return,
     };
     if cfg.frame == 30 {
-        spawn_menu(&mut commands, &hud, &window, Vec2::new(window.width(), window.height()) / 2.0, kind, true, Tow::Start(true), Hooks::default());
+        spawn_menu(&mut commands, &hud, geometry.as_deref(), &window, Vec2::new(window.width(), window.height()) / 2.0, kind, true, Tow::Start(true), Hooks::default());
     }
 }
 
@@ -611,6 +710,7 @@ fn context_cursor(
     fleets: Res<crate::ship::Fleets>,
     docks: Dockees,
     mut hover: ResMut<HoverCursor>,
+    islands: Query<(Entity, &crate::collision::Obstacle), (Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>)>,
     (armed, guns, mut lob): (Res<crate::combat::ArmedBank>, Query<&crate::combat::GunStates>, ResMut<crate::combat::LobAim>),
 ) {
     let mut aim = None;
@@ -662,6 +762,9 @@ fn context_cursor(
             } else {
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
             }
+        } else if islands.iter().any(|(e, hull)| sensors.player_sees(e, mission.as_deref()) && hull.ray_hit(ray).is_some()) {
+            // An uninhabited island: the same cursor as a friendly ship of another fleet (owner's recollection of the original).
+            "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"
         } else {
             return None;
         };
@@ -726,6 +829,14 @@ mod tests {
         assert_eq!(enabled(&linked, Act::TowStop), Some(true));
         assert_eq!(enabled(&linked, Act::Dock), Some(true));
         assert_eq!(enabled(&items(Kind::Friendly, false, Tow::Start(false), Hooks::default()), Act::TowStart), Some(false), "not towable: greyed");
+    }
+
+    #[test]
+    fn tow_needs_a_towable_ship_and_a_tower_held_in_no_link() {
+        assert!(tow_allowed(true, true, false));
+        assert!(!tow_allowed(true, true, true), "grappled or boarding: greyed");
+        assert!(!tow_allowed(false, true, false), "Set Towable off: greyed");
+        assert!(!tow_allowed(true, false, false), "a base is never towed");
     }
 
     /// A right click on an island or a space animal finds it by its hull or its sphere; one the player does not see is passed over.

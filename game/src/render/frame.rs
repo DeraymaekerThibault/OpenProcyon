@@ -122,7 +122,7 @@ fn battle_camera<'a>(cams: impl Iterator<Item = (&'a Camera, &'a GlobalTransform
     cams.filter(|(c, _)| c.is_active).min_by_key(|(c, _)| c.order).map(|(_, t)| t.translation())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn gather(
     look: Res<Look>,
     real: Res<Time<Real>>,

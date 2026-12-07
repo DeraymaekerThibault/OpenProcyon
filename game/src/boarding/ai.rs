@@ -11,7 +11,7 @@ pub(super) const AI_MIN_ATTACK: i32 = 10;
 /// base, a boarding point is in reach) it boards at 20 % per tick if its boarding party is strong enough. It skips the harpoon (no
 /// roll) while a friendly ship or scenery is on the line to the target (line_of_fire.rs). PROVISIONAL: only a ship its target has fired
 /// at grapples (a retail Barque left an idle target alone and grappled ~17 s after being attacked).
-#[allow(clippy::type_complexity)]
+#[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
 pub(super) fn ai_boarding(
     time: Res<Time>,
     lib: Res<Library>,

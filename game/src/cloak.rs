@@ -151,9 +151,15 @@ fn attach(mut commands: Commands, lib: Res<Library>, new: Query<(Entity, &Ship),
     }
 }
 
-fn advance(time: Res<Time>, mut splashes: MessageReader<Splashed>, mut ships: Query<(Entity, &mut Cloak, &Ship, &mut Transform, &Health)>) {
+fn advance(
+    time: Res<Time>,
+    mut splashes: MessageReader<Splashed>,
+    mut ships: Query<(Entity, &mut Cloak, &Ship, &mut Transform, &Health)>,
+    mut slots: Query<&mut crate::ship::TargetSlot>,
+) {
     let dt = time.delta_secs();
     let splashed: Vec<Entity> = splashes.read().map(|s| s.0).collect();
+    let mut gone = Vec::new();
     for (e, mut c, ship, mut tf, health) in &mut ships {
         c.idle += dt;
         c.elapsed += dt;
@@ -161,7 +167,10 @@ fn advance(time: Res<Time>, mut splashes: MessageReader<Splashed>, mut ships: Qu
             c.stop();
         }
         match c.state {
-            State::Cloaking if c.elapsed >= FADE => (c.state, c.elapsed) = (State::Full, 0.0),
+            State::Cloaking if c.elapsed >= FADE => {
+                (c.state, c.elapsed) = (State::Full, 0.0);
+                gone.push(e);
+            }
             State::Decloaking if c.elapsed >= c.length => (c.state, c.elapsed, c.idle) = (State::Off, 0.0, 0.0),
             _ => {}
         }
@@ -173,6 +182,20 @@ fn advance(time: Res<Time>, mut splashes: MessageReader<Splashed>, mut ships: Qu
         if c.state != State::Off && !c.knows.contains(&ship.side) {
             c.knows.push(ship.side);
         }
+    }
+    if !gone.is_empty() {
+        for mut slot in &mut slots {
+            drop_cloaked(&mut slot, &gone);
+        }
+    }
+}
+
+/// The moment a ship is fully cloaked, every ship holding it as target drops it, an ordered target included and whether or not its
+/// team knows the ship is there; the guns follow the slot, so theirs go too. A captain picks it again only once its team knows it
+/// (the scan skips it otherwise), and a computer sub that nobody targets stays down (`ai`).
+fn drop_cloaked(slot: &mut crate::ship::TargetSlot, gone: &[Entity]) {
+    if slot.target().is_some_and(|t| gone.contains(&t)) {
+        slot.0 = None;
     }
 }
 
@@ -223,10 +246,14 @@ fn ai(
     mut ships: Query<(Entity, &mut Cloak, &Ship, &Transform, &Health, Has<crate::commands::Commander>, Option<&ScanFactor>, Option<&crate::scenario::SpawnIndex>)>,
     others: Query<(Entity, &Ship, &Transform, &Health)>,
     table: crate::alliance::Hostility,
+    (members, players): (Query<&crate::ship::FleetMember>, Option<Res<crate::commands::Players>>),
 ) {
     for (e, mut c, ship, tf, health, primary, scan, number) in &mut ships {
         c.ai_in -= time.delta_secs();
-        if c.ai_in > 0.0 || !c.ai_modify || primary || health.destroyed || fleets.roster().contains(&e) {
+        // Not a human's ship: any human player's fleet, judged alike on every machine of a match (this machine's own fleet alone, as
+        // before, cloaked another player's subs here and not on their machine: #750 phase 5 L found the desync).
+        let human = crate::ship::is_human_ship(ship.side, members.get(e).ok(), players.as_deref(), Some(&fleets));
+        if c.ai_in > 0.0 || !c.ai_modify || primary || health.destroyed || human {
             continue;
         }
         // Staggered by ship: by its spawn number, which every machine and build shares (not the entity id, #369 section 3).
@@ -263,7 +290,7 @@ fn slow(mut ships: Query<(&Cloak, &mut Ship), Without<crate::combat::Netted>>) {
 /// periscope trail.
 fn cloak_smoke(world: &mut World) {
     let cfg = world.resource::<crate::Config>();
-    if cfg.script.as_deref() != Some("cloak") || ![10, 600].contains(&cfg.frame) {
+    if cfg.script != Some(crate::smoke::Script::Cloak) || ![10, 600].contains(&cfg.frame) {
         return;
     }
     let frame = cfg.frame;
@@ -347,20 +374,28 @@ fn present(
     }
 }
 
-/// The hull's opacity for the local player's team: every material of the ship's scene is cloned and faded while the level is above
-/// zero, and put back when it is not. A ship the player's team does not know disappears at full cloak.
+/// The opacity of a ship's materials: every material of the ship's scene is cloned and faded while its opacity is below one, and put
+/// back when it is not. The hull is faded by the cloak's level for the local player's team (a ship the player's team does not know
+/// disappears at full cloak), and a sail mesh of the ship the camera follows is faded by `sail_fade::SailOpacity` as well, the two
+/// multiplied.
 fn fade(
     mut commands: Commands,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut ships: Query<(Entity, &Cloak, &mut Visibility, Option<&mut Faded>, Option<&crate::campaign::MissionShip>)>,
+    mut ships: Query<
+        (Entity, Option<&Cloak>, Option<&crate::sail_fade::SailOpacity>, &mut Visibility, Option<&mut Faded>, Option<&crate::campaign::MissionShip>),
+        Or<(With<Cloak>, With<crate::sail_fade::SailOpacity>, With<Faded>)>,
+    >,
     children: Query<&Children>,
-    (mut meshes, table): (Query<&mut MeshMaterial3d<StandardMaterial>>, crate::alliance::Viewer),
+    (mut meshes, sails, table): (Query<&mut MeshMaterial3d<StandardMaterial>>, Query<(), With<crate::sail_sides::Sail>>, crate::alliance::Viewer),
 ) {
-    for (e, c, mut vis, faded, ms) in &mut ships {
-        let alpha = c.alpha_for(table.side(), &table);
-        let script_visible = ms.is_none_or(|m| m.visible);
-        vis.set_if_neq(if !script_visible || c.hidden_from(table.side(), &table) { Visibility::Hidden } else { Visibility::Inherited });
-        if alpha >= 1.0 {
+    for (e, cloak, sail, mut vis, faded, ms) in &mut ships {
+        let hull = cloak.map_or(1.0, |c| {
+            let script_visible = ms.is_none_or(|m| m.visible);
+            vis.set_if_neq(if !script_visible || c.hidden_from(table.side(), &table) { Visibility::Hidden } else { Visibility::Inherited });
+            c.alpha_for(table.side(), &table)
+        });
+        let sail = sail.map_or(1.0, |s| s.0);
+        if hull >= 1.0 && sail >= 1.0 {
             if let Some(f) = faded {
                 for (m, original) in &f.originals {
                     if let Ok(mut mat) = meshes.get_mut(*m) {
@@ -376,6 +411,15 @@ fn fade(
         let state = f.as_deref_mut().unwrap_or(&mut fresh);
         for d in children.iter_descendants(e) {
             let Ok(mut mat) = meshes.get_mut(d) else { continue };
+            let alpha = if sails.contains(d) { hull * sail } else { hull };
+            if alpha >= 1.0 {
+                // this mesh is solid (a hull mesh while only the sails fade): it gets its own material back
+                if let Some(original) = state.originals.remove(&d) {
+                    state.clones.remove(&d);
+                    mat.0 = original;
+                }
+                continue;
+            }
             if !state.clones.contains_key(&d) {
                 let Some(copy) = materials.get(&mat.0).cloned() else { continue };
                 state.originals.insert(d, mat.0.clone());
@@ -388,6 +432,8 @@ fn fade(
             if let Some(mut m) = materials.get_mut(&clone) {
                 m.alpha_mode = AlphaMode::Blend;
                 m.base_color.set_alpha(alpha);
+                // the focused ship's see-through sails are drawn last, after their depth-only copies (`sail_fade::SAILS_LAST`)
+                m.depth_bias = if sail < 1.0 && sails.contains(d) { crate::sail_fade::SAILS_LAST } else { 0.0 };
             }
         }
         if f.is_none() {
@@ -400,6 +446,17 @@ fn fade(
 mod tests {
     use super::*;
     use crate::alliance::empty as e;
+
+    #[test]
+    fn a_ship_going_fully_cloaked_is_dropped_by_everyone_holding_it() {
+        let (sub, other) = (Entity::from_bits(7), Entity::from_bits(8));
+        let mut ordered = crate::ship::TargetSlot::order(Some(sub), None);
+        let mut elsewhere = crate::ship::TargetSlot::order(Some(other), None);
+        drop_cloaked(&mut ordered, &[sub]);
+        drop_cloaked(&mut elsewhere, &[sub]);
+        assert_eq!(ordered.target(), None, "an ordered target is dropped too");
+        assert_eq!(elsewhere.target(), Some(other));
+    }
 
     #[test]
     fn a_cloak_takes_five_seconds_each_way_and_waits_out_the_idle_gate() {
@@ -481,11 +538,55 @@ mod tests {
         let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
         let list: std::collections::BTreeMap<_, _> = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
         for (local, seen, gone) in [(PlayerId(1), second, first), (PlayerId(0), first, second)] {
-            app.insert_resource(Players { list: list.clone(), local });
+            app.insert_resource(Players { list: list.clone(), local, ..Default::default() });
             app.update();
             assert_eq!(*app.world().get::<Visibility>(seen).unwrap(), Visibility::Inherited, "as {local:?}: its own ship stays drawn");
             assert_eq!(*app.world().get::<Visibility>(gone).unwrap(), Visibility::Hidden, "as {local:?}: the other human's is gone");
         }
+    }
+
+    /// The focused ship's sails fade through the same copies as the cloak: a ship that cannot cloak still fades its sail meshes, the hull
+    /// meshes keep their own material, the cloak's level and the sail opacity multiply on a sail mesh, and everything is put back.
+    #[test]
+    fn the_sail_opacity_and_the_cloak_level_multiply_on_a_sail_mesh_and_leave_the_hull_alone() {
+        use crate::commands::{Player, PlayerId, Players};
+        let mut app = App::new();
+        app.init_resource::<Assets<StandardMaterial>>().add_systems(Update, fade);
+        let player = Player { owner: "A".into(), side: Side::Player, human: true };
+        app.insert_resource(Players { list: [(PlayerId(0), player)].into(), local: PlayerId(0), ..Default::default() });
+        let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
+        let (sail_mat, hull_mat) = (mats.add(StandardMaterial::default()), mats.add(StandardMaterial::default()));
+        let ship = app.world_mut().spawn((Visibility::Inherited, crate::sail_fade::SailOpacity(0.5))).id();
+        let mesh = |app: &mut App, m: &Handle<StandardMaterial>, sail: bool| {
+            let e = app.world_mut().spawn((MeshMaterial3d(m.clone()), ChildOf(ship))).id();
+            if sail {
+                app.world_mut().entity_mut(e).insert(crate::sail_sides::Sail);
+            }
+            e
+        };
+        let (sail, hull) = (mesh(&mut app, &sail_mat, true), mesh(&mut app, &hull_mat, false));
+        let shown = |app: &App, e: Entity| {
+            let id = app.world().get::<MeshMaterial3d<StandardMaterial>>(e).unwrap().0.id();
+            (id, app.world().resource::<Assets<StandardMaterial>>().get(id).unwrap().base_color.alpha())
+        };
+        app.update();
+        let (sail_now, hull_now) = (shown(&app, sail), shown(&app, hull));
+        assert!(sail_now.0 != sail_mat.id() && sail_now.1 == 0.5, "the sail mesh fades on a ship with no cloak");
+        let bias = |app: &App, e: Entity| {
+            let id = app.world().get::<MeshMaterial3d<StandardMaterial>>(e).unwrap().0.id();
+            app.world().resource::<Assets<StandardMaterial>>().get(id).unwrap().depth_bias
+        };
+        assert_eq!(bias(&app, sail), crate::sail_fade::SAILS_LAST, "a see-through sail is drawn after the other see-through objects");
+        assert_eq!(hull_now.0, hull_mat.id(), "the hull keeps its own material");
+        // a fully cloaked ship the local team knows: the hull is at the known floor and the sails at the floor times their opacity
+        app.world_mut().entity_mut(ship).insert(Cloak { state: State::Full, knows: vec![Side::Player], ..default() });
+        app.update();
+        assert!((shown(&app, sail).1 - KNOWN_FLOOR * 0.5).abs() < 1e-6 && (shown(&app, hull).1 - KNOWN_FLOOR).abs() < 1e-6);
+        // the focus leaves: the sails and the cloak's hull are put back as they were
+        app.world_mut().entity_mut(ship).remove::<crate::sail_fade::SailOpacity>().remove::<Cloak>();
+        app.update();
+        assert_eq!((shown(&app, sail).0, shown(&app, hull).0), (sail_mat.id(), hull_mat.id()));
+        assert!(app.world().get::<Faded>(ship).is_none());
     }
 
     /// Allies share cloak knowledge through the alliance table: an allied computer's fully cloaked ship stays at the known floor for

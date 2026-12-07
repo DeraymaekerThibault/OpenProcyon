@@ -298,8 +298,8 @@ Each entry of `objects`: `{"type", "id", "pos", "rot", "player": -1, "scene"}`.
   (merged key by key with the base files; `docs/modding.md` "What a mod can change"). Collision and dock points are looked up by `type`,
   not by `scene`; an object with no collision entry is only a picture.
 - `id` makes the object addressable (`groups`, `*State Init* Setup Island`, docking rules). It is optional for decoration.
-- Dockable scenery's first dock point sets its height: the placement subtracts that point's local height from `pos`. An optional
-  `scene_origin` overrides that datum (`docs/data-format.md`).
+- The model point at `pos` is the type's `scene_origin` in `data/scenery.json` (the retail scene's root node offset; none: the model's
+  origin). An object's own `scene_origin` overrides it (`docs/data-format.md`).
 - Keep every object, ship and point inside `world_half`. `--check-mission` does not look at geometry; the console's `show` does.
 
 ## 10. The test loop

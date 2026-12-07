@@ -79,7 +79,7 @@ pub fn scroll_skirmish(mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
         return;
     }
     match *state.get() {
-        Screen::CreateSkirmish => {
+        Screen::CreateSkirmish | Screen::CreateNetwork => {
             let n = sk.maps.iter().filter(|m| m.2 != sk.historical).count();
             sk.map_scroll = wheel_step(sk.map_scroll, dy, max_first(n, MAP_ROWS));
         }

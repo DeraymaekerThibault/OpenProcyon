@@ -45,6 +45,13 @@ pub struct Settings {
     pub console: bool,
     /// The console's `fps` command: the frame-rate counter is shown. Off by default.
     pub fps: bool,
+    /// The player's name in network games (#750 decision 6: at most `lobby::MAX_NAME` characters, no leading space). Empty: the
+    /// lobby shows "Player N".
+    pub player_name: String,
+    /// The Relay option: the relay internet games go through (`host:port`, #833; `--relay` overrides it). None (no `relay` key in
+    /// `settings.json`): the release's default (`commands::net::default_relay`). Empty: off, local network games only, and the game
+    /// contacts no relay. No address is built into the game.
+    pub relay: Option<String>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -62,6 +69,8 @@ impl Default for Settings {
             difficulty: 1,
             console: false,
             fps: false,
+            player_name: String::new(),
+            relay: None,
         }
     }
 }
@@ -113,6 +122,21 @@ fn mix(master: u8, channel: Option<u8>) -> f32 {
 pub fn detail_scale() -> f32 {
     [0.5, 0.75, 1.0][DETAIL.load(std::sync::atomic::Ordering::Relaxed).min(2) as usize]
 }
+/// Longest relay address the Relay option keeps.
+pub const MAX_RELAY: usize = 256;
+
+/// A relay address as the Relay option keeps it: no spaces, at most [`MAX_RELAY`] characters.
+pub fn clean_relay(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).take(MAX_RELAY).collect()
+}
+
+/// The Relay option after the box was typed into: `text` cleaned (`clean_relay`), or None when that is the release's `default`, so
+/// the default is not written and a later release's default still reaches the player.
+pub fn typed_relay(text: &str, default: Option<&str>) -> Option<String> {
+    let relay = clean_relay(text);
+    (Some(relay.as_str()) != default).then_some(relay)
+}
+
 impl Settings {
     pub(super) fn path() -> Option<std::path::PathBuf> {
         Some(crate::campaign::user_dir()?.join("settings.json"))
@@ -139,15 +163,26 @@ impl Settings {
             difficulty: n("difficulty", d.difficulty, 2),
             console: b("console", d.console),
             fps: b("fps", d.fps),
+            // A hand-edited name is cleaned as a typed one would be.
+            player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
+            relay: v["relay"].as_str().map(clean_relay),
         }
     }
     pub(crate) fn save(&self) {
         let Some(p) = Self::path() else { return };
-        let v = serde_json::json!({"master": self.master, "music": self.music, "effects": self.effects, "dialogue": self.dialogue,
-            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps});
-        if let Err(e) = crate::data::write_atomic(&p, &serde_json::to_string_pretty(&v).unwrap_or_default()) {
+        if let Err(e) = crate::data::write_atomic(&p, &serde_json::to_string_pretty(&self.to_json()).unwrap_or_default()) {
             warn!("could not save settings: {e}");
         }
+    }
+    /// What `settings.json` holds.
+    fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({"master": self.master, "music": self.music, "effects": self.effects, "dialogue": self.dialogue,
+            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps, "player_name": self.player_name});
+        // Left out while it is the release's default, so a later release's default reaches the player.
+        if let Some(relay) = &self.relay {
+            v["relay"] = serde_json::Value::String(relay.clone());
+        }
+        v
     }
     /// One click on an option: volumes step +10% (wrapping to 0), detail cycles, toggles flip.
     pub fn step(&mut self, s: Setting) {
@@ -242,5 +277,38 @@ mod tests {
         let d = Settings::default();
         assert_eq!((s.master, s.music, s.effects, s.dialogue, s.aa, s.detail), (10, 10, 10, d.dialogue, 2, d.detail));
         assert_eq!(Settings::from_json(&serde_json::json!({"master": 7})).master, 7);
+    }
+
+    #[test]
+    fn the_player_name_is_read_as_a_typed_one_would_be() {
+        assert_eq!(Settings::from_json(&serde_json::json!({"player_name": "  Bartholomew"})).player_name, "Bartholome");
+        assert_eq!(Settings::from_json(&serde_json::json!({})).player_name, "", "an older settings file has none");
+        assert_eq!(Settings::from_json(&serde_json::json!({"player_name": 5})).player_name, "");
+    }
+
+    /// #833 phase D: no `relay` key is the release's default, an empty one is off, and saving keeps that difference.
+    #[test]
+    fn the_relay_option_tells_the_default_from_off() {
+        assert_eq!(Settings::from_json(&serde_json::json!({})).relay, None, "unset: the release's default");
+        assert_eq!(Settings::from_json(&serde_json::json!({"relay": ""})).relay.as_deref(), Some(""), "empty: off");
+        assert_eq!(Settings::from_json(&serde_json::json!({"relay": " relay.example.org:47625 "})).relay.as_deref(), Some("relay.example.org:47625"));
+        assert_eq!(Settings::from_json(&serde_json::json!({"relay": 7})).relay, None, "a wrong type is unset");
+        assert_eq!(Settings::from_json(&serde_json::json!({"relay": "x".repeat(400)})).relay.map(|r| r.len()), Some(MAX_RELAY));
+        for relay in [None, Some(String::new()), Some("relay.example.org:47625".to_string())] {
+            let s = Settings { relay: relay.clone(), ..Settings::default() };
+            assert_eq!(Settings::from_json(&s.to_json()).relay, relay, "saved and read back");
+        }
+        assert!(Settings::default().to_json().get("relay").is_none(), "the default is not written");
+    }
+
+    /// Typing that leaves the box on the release's default (a space, a letter typed and taken back) keeps the option unset.
+    #[test]
+    fn typing_the_default_relay_keeps_it_unset() {
+        let default = Some("relay.example.org:47625");
+        assert_eq!(typed_relay("relay.example.org:47625 ", default), None);
+        assert_eq!(typed_relay("relay.example.org:4762", default).as_deref(), Some("relay.example.org:4762"));
+        assert_eq!(typed_relay("", default).as_deref(), Some(""), "emptied: off");
+        assert_eq!(typed_relay("", None).as_deref(), Some(""), "no default: emptied is still off");
+        assert_eq!(typed_relay("mine:1", None).as_deref(), Some("mine:1"));
     }
 }
