@@ -1,5 +1,6 @@
 //! Mods: `--mod <dir>` (repeatable) overlays a folder onto the base assets. The merged tree is built once per launch under
-//! `<assets>/../local/overlay` as symlinks (hard links, or copies, off Unix) so every loader, Bevy's included, sees a single root.
+//! `<assets>/../local/overlay` as symlinks (hard links, or copies, off Unix) so every loader, Bevy's included, sees a single root;
+//! the base links of the previous build are reused while the base is unchanged (`build_overlay`).
 //! Rules: a mod file replaces the base file of the same path (a new `ships/<id>/` or `maps/<id>/` folder is new content);
 //! a JSON with `"extends": "Ship_Navy_Cutter"` is deep-merged over the same file of that base ship/map, so a new ship is a few lines.
 //! Not retail: a mod's `textures/<retail texture name>.png` swaps that texture in every model of the overlay that uses it; only those
@@ -45,11 +46,15 @@ pub(crate) fn is_name(name: &str) -> bool {
 pub(crate) struct Writer {
     root: PathBuf,
     checked: HashSet<PathBuf>,
+    /// Every file placed, in order: a reused overlay undoes what the mods placed (`build_overlay`).
+    placed: Vec<PathBuf>,
+    /// A file was copied, not linked: it does not follow the file it came from.
+    copied: bool,
 }
 
 impl Writer {
     pub(crate) fn new(root: &Path) -> io::Result<Self> {
-        Ok(Self { root: std::fs::canonicalize(root)?, checked: HashSet::new() })
+        Ok(Self { root: std::fs::canonicalize(root)?, checked: HashSet::new(), placed: vec![], copied: false })
     }
 
     /// Whether `dir` is inside the overlay: its nearest folder that exists, resolved, followed by the plain names still to be made.
@@ -84,7 +89,10 @@ impl Writer {
             self.folder(to)?;
             let _ = std::fs::remove_file(&tmp);
             match make(&tmp).and_then(|()| std::fs::rename(&tmp, to)) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    self.placed.push(to.to_path_buf());
+                    return Ok(());
+                }
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
                     if attempt >= 16 || e.kind() != io::ErrorKind::NotFound {
@@ -109,11 +117,19 @@ impl Writer {
     /// overlay is on another volume.
     pub(crate) fn link(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         let from = std::fs::canonicalize(from)?;
+        let copied = std::cell::Cell::new(false);
         #[cfg(unix)]
         let make = |tmp: &Path| std::os::unix::fs::symlink(&from, tmp);
         #[cfg(not(unix))]
-        let make = |tmp: &Path| std::fs::hard_link(&from, tmp).or_else(|_| std::fs::copy(&from, tmp).map(drop));
-        self.place(to, &make)
+        let make = |tmp: &Path| {
+            std::fs::hard_link(&from, tmp).or_else(|_| {
+                copied.set(true);
+                std::fs::copy(&from, tmp).map(drop)
+            })
+        };
+        let placed = self.place(to, &make);
+        self.copied |= copied.get();
+        placed
     }
 }
 
@@ -759,7 +775,7 @@ pub fn overlay_report(base: &Path, mods: &[PathBuf], own: Option<PathBuf>) -> (P
         assert!(disposable(dir), "PROCYON_OVERLAY {} holds files that are not an overlay; refusing to delete it", dir.display());
     }
     let root = own.clone().unwrap_or_else(|| base.join("../local/overlay"));
-    match build_overlay(base, mods, &root, own.is_some(), &|_| true) {
+    match build_overlay(base, mods, &root, own.is_some(), None) {
         Ok(report) => (root, report),
         Err(e) => {
             eprintln!("error: {e}; starting without mods");
@@ -769,8 +785,9 @@ pub fn overlay_report(base: &Path, mods: &[PathBuf], own: Option<PathBuf>) -> (P
 }
 
 /// Builds the overlay of `mods` over `base` into `out`, a folder the caller chose (a tool's own scratch folder, so it never touches the
-/// game's shared `local/overlay`, #136). `out` is rebuilt whole; it must be missing, empty or an overlay built earlier, else an error
-/// and nothing is deleted. With no mods nothing is built (the base is the root). See `authoring::overlay_into`.
+/// game's shared `local/overlay`, #136). `out` must be missing, empty or an overlay built earlier, else an error and nothing is
+/// deleted; an overlay built earlier over the same, unchanged base is reused (see `build_overlay`). With no mods nothing is built (the
+/// base is the root). See `authoring::overlay_into`.
 pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModReport, String> {
     if mods.is_empty() {
         return Ok(ModReport::default());
@@ -778,7 +795,7 @@ pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModRepo
     if !disposable(out) {
         return Err(format!("{} holds files that are not an overlay; refusing to delete it", out.display()));
     }
-    build_overlay(base, mods, out, true, &|_| true)
+    build_overlay(base, mods, out, true, None)
 }
 
 /// `overlay_into` of only the files `keep` takes (paths relative to the base or the mod): a partial tree, quick to build, for a
@@ -787,17 +804,83 @@ pub fn overlay_some_into(base: &Path, mods: &[PathBuf], out: &Path, keep: &dyn F
     if !disposable(out) {
         return Err(format!("{} holds files that are not an overlay; refusing to delete it", out.display()));
     }
-    build_overlay(base, mods, out, true, keep)
+    build_overlay(base, mods, out, true, Some(keep))
 }
 
-/// The shared core: replaces `root` with base links plus the mods' files, those `keep` takes. `marked` writes the overlay mark (a
-/// folder the caller chose). A bad mod file is reported as skipped; only a root that cannot be made is an error.
-fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep: &dyn Fn(&Path) -> bool) -> Result<ModReport, String> {
+/// In a built overlay: what it was built over and which files the mods placed, so the next build over the same base can keep the
+/// base links and only undo and redo the mods' files (`build_overlay`).
+const OVERLAY_STATE: &str = ".openprocyon-overlay-state";
+
+/// The base's files and a stamp of them: their paths, sizes and modification times (one listing, no file is opened). A base that
+/// is imported again, or edited, gets another stamp.
+fn base_listing(base: &Path) -> (Vec<PathBuf>, String) {
+    use std::hash::{Hash, Hasher};
+    fn go(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>, h: &mut std::hash::DefaultHasher) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let r = rel.join(e.file_name());
+            r.hash(h);
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                // Not a folder's time: NTFS updates the copy of it in the parent's listing late. Its files and their names say enough.
+                go(&e.path(), &r, out, h);
+            } else {
+                // From the folder listing (on Windows it costs nothing more); a hard-linked file is stamped by its own name in the base.
+                if let Ok(m) = e.metadata() {
+                    m.len().hash(h);
+                    m.modified().ok().hash(h);
+                }
+                out.push(r);
+            }
+        }
+    }
+    let mut h = std::hash::DefaultHasher::new();
+    let mut files = vec![];
+    go(base, Path::new(""), &mut files, &mut h);
+    (files, format!("{:016x}", h.finish()))
+}
+
+/// The state file of an overlay: the base it was built over (resolved) and its stamp, then the files the mods placed, relative to
+/// the overlay, one per line.
+fn state_text(base: &Path, stamp: &str, placed: &[PathBuf]) -> String {
+    let mut text = format!("1\n{}\n{stamp}\n", base.display());
+    for p in placed {
+        text.push_str(&p.to_string_lossy().replace('\\', "/"));
+        text.push('\n');
+    }
+    text
+}
+
+/// The files the mods placed in the overlay at `root`, read from its state file, when it was built over `base` with `stamp`. A path
+/// that is not plain names (`..`, a drive, a root) makes the whole file unusable: the overlay is then built whole.
+fn reusable(root: &Path, base: &Path, stamp: &str) -> Option<Vec<PathBuf>> {
+    let text = std::fs::read_to_string(root.join(OVERLAY_STATE)).ok()?;
+    let mut lines = text.lines();
+    let head = (lines.next()?, lines.next()?, lines.next()?);
+    let plain = |p: &Path| p.components().next().is_some() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let placed: Vec<PathBuf> = lines.map(PathBuf::from).collect();
+    (head == ("1", &*base.display().to_string(), stamp) && placed.iter().all(|p| plain(p))).then_some(placed)
+}
+
+/// The shared core: makes `root` base links plus the mods' files, those `keep` takes (`None`: all). `marked` writes the overlay mark
+/// (a folder the caller chose). A bad mod file is reported as skipped; only a root that cannot be made is an error.
+///
+/// Linking every base file is slow (thousands of files; on Windows each hard link takes a millisecond or more), so a whole overlay
+/// built earlier over the same base, whose stamp (`base_listing`) has not changed, is reused: the files the mods placed then are put
+/// back to the base's link (or removed), and the mods are laid down again. Anything else (a partial overlay, a changed base, a
+/// build that did not finish, a base file that had to be copied) rebuilds the folder whole.
+fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep: Option<&dyn Fn(&Path) -> bool>) -> Result<ModReport, String> {
     let _one_at_a_time = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut report = ModReport::default();
     forget_overlay(root);
-    let _ = std::fs::remove_dir_all(root);
     let cannot = |e: io::Error| format!("cannot make the mod overlay {}: {e}", root.display());
+    let (mut files, stamp) = base_listing(base);
+    let canonical_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let reuse = keep.is_none().then(|| reusable(root, &canonical_base, &stamp)).flatten();
+    // Gone before anything changes: a build that stops half way is not reused.
+    let _ = std::fs::remove_file(root.join(OVERLAY_STATE));
+    if reuse.is_none() {
+        let _ = std::fs::remove_dir_all(root);
+    }
     std::fs::create_dir_all(root).map_err(cannot)?;
     if marked {
         std::fs::write(root.join(OVERLAY_MARK), "").map_err(cannot)?;
@@ -805,14 +888,40 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
     // Resolved, so every path below is the overlay's own and not, say, `assets/../local/overlay/...`.
     let root = &std::fs::canonicalize(root).map_err(cannot)?;
     let mut out = Writer::new(root).map_err(cannot)?;
-    let mut files = vec![];
-    walk(base, Path::new(""), &mut files);
-    files.retain(|rel| keep(rel));
-    for rel in &files {
-        if let Err(e) = out.link(&base.join(rel), &root.join(rel)) {
-            eprintln!("warning: mod overlay: cannot place {}: {e}", rel.display());
+    if let Some(keep) = keep {
+        files.retain(|rel| keep(rel));
+    }
+    match &reuse {
+        Some(placed) => {
+            let in_base: HashSet<&PathBuf> = files.iter().collect();
+            for rel in placed {
+                let to = root.join(rel);
+                if in_base.contains(rel) {
+                    if let Err(e) = out.link(&base.join(rel), &to) {
+                        eprintln!("warning: mod overlay: cannot place {}: {e}", rel.display());
+                    }
+                } else if to.parent().is_some_and(|d| out.inside(d).is_ok()) {
+                    let _ = std::fs::remove_file(&to);
+                    // The folders a mod's new file needed go with it, so no empty `ships/<id>/` is left.
+                    for dir in to.ancestors().skip(1).take_while(|d| d.starts_with(root) && d != root) {
+                        if std::fs::remove_dir(dir).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            for rel in &files {
+                if let Err(e) = out.link(&base.join(rel), &root.join(rel)) {
+                    eprintln!("warning: mod overlay: cannot place {}: {e}", rel.display());
+                }
+            }
         }
     }
+    // A base file that cannot be linked (another volume) is copied, and a copy does not follow the base: such an overlay is not reused.
+    let copied = out.copied;
+    out.placed.clear();
     // Retail texture key -> the PNG bytes, and who gave them (index of the mod in the report, its file); a later mod replaces an earlier one.
     let mut images: HashMap<String, Vec<u8>> = HashMap::new();
     let mut owners: HashMap<String, (usize, String)> = HashMap::new();
@@ -822,8 +931,8 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
         let mut entry = ModEntry { name: modname.clone(), dir: m.clone(), ..Default::default() };
         let (mut mf, mut links) = (vec![], vec![]);
         walk_mod(m, Path::new(""), &mut mf, &mut links);
-        mf.retain(|rel| keep(rel) || rel == Path::new("mod.json"));
-        for rel in links.iter().filter(|rel| keep(rel)) {
+        mf.retain(|rel| keep.is_none_or(|k| k(rel)) || rel == Path::new("mod.json"));
+        for rel in links.iter().filter(|rel| keep.is_none_or(|k| k(rel))) {
             entry.skipped.push((rel.to_string_lossy().replace('\\', "/"), LINK_SKIPPED.into()));
         }
         // A JSON file that does not parse is skipped with one error line naming file and mod (the base file stays); the
@@ -897,6 +1006,12 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
     ids.sort();
     ids.dedup();
     crate::shipart::generate(&mut out, root, &ids);
+    if keep.is_none() && !copied {
+        let placed: Vec<PathBuf> = out.placed.iter().filter_map(|p| p.strip_prefix(root).ok()).map(Path::to_path_buf).collect();
+        if let Err(e) = std::fs::write(root.join(OVERLAY_STATE), state_text(&canonical_base, &stamp, &placed)) {
+            eprintln!("warning: mod overlay: cannot write {}: {e}", OVERLAY_STATE);
+        }
+    }
     Ok(report)
 }
 
@@ -1205,6 +1320,99 @@ mod tests {
         std::fs::write(dir.join(OVERLAY_MARK), "").unwrap();
         assert!(disposable(&dir), "an overlay the game built");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every file under `root` (the overlay's own bookkeeping files left out) with its bytes.
+    fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut files = vec![];
+        walk(root, Path::new(""), &mut files);
+        let own = |r: &PathBuf| r == Path::new(OVERLAY_MARK) || r == Path::new(OVERLAY_STATE) || r == Path::new("sentinel");
+        files.into_iter().filter(|r| !own(r)).map(|r| (r.to_string_lossy().replace('\\', "/"), std::fs::read(root.join(&r)).unwrap())).collect()
+    }
+
+    /// The folders under `root`, to see that no empty one is left behind.
+    fn folders(root: &Path) -> BTreeSet<PathBuf> {
+        fn go(d: &Path, out: &mut BTreeSet<PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_type().unwrap().is_dir()) {
+                out.insert(e.path());
+                go(&e.path(), out);
+            }
+        }
+        let mut out = BTreeSet::new();
+        go(root, &mut out);
+        out.into_iter().map(|p| p.strip_prefix(root).unwrap().to_path_buf()).collect()
+    }
+
+    /// An overlay built again over the same base keeps its base links and redoes only the mods' files, and comes out exactly as a fresh
+    /// build: a file the mod no longer has goes (with the folder it made), an override is undone, a merge starts again from the base.
+    /// A changed base, or a partial overlay, is built whole again.
+    #[test]
+    fn an_overlay_built_again_over_the_same_base_is_reused_and_equals_a_fresh_build() {
+        let dir = std::env::temp_dir().join(format!("procyon-overlay-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (base, m, out, fresh) = (dir.join("assets"), dir.join("mod"), dir.join("out"), dir.join("fresh"));
+        for d in ["ships/Ship_A", "data"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(base.join("ships/Ship_A/ship.json"), r#"{"hp": 10, "speed": 5}"#).unwrap();
+        std::fs::write(base.join("data/kept.json"), r#"{"k": 1}"#).unwrap();
+        std::fs::write(base.join("data/replaced.json"), r#"{"r": 1}"#).unwrap();
+        let write = |rel: &str, text: &str| {
+            std::fs::create_dir_all(m.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(m.join(rel), text).unwrap();
+        };
+        write("ships/Ship_New/ship.json", r#"{"extends": "Ship_A", "hp": 99}"#);
+        write("data/replaced.json", r#"{"r": 2}"#);
+        write("ships/Ship_A/ship.json", r#"{"extends": "Ship_A", "speed": 7}"#);
+        let same_as_fresh = |why: &str| {
+            let _ = std::fs::remove_dir_all(&fresh);
+            let want = overlay_into(&base, std::slice::from_ref(&m), &fresh).unwrap();
+            let got = overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
+            assert_eq!(tree(&out), tree(&fresh), "{why}");
+            assert_eq!(folders(&out), folders(&fresh), "{why}: no folder is left behind");
+            assert_eq!(format!("{:?}", got.mods[0].overrides), format!("{:?}", want.mods[0].overrides), "{why}: the report too");
+            assert_eq!(format!("{:?}", got.mods[0].added), format!("{:?}", want.mods[0].added), "{why}: the report too");
+        };
+        overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
+        assert!(out.join(OVERLAY_STATE).is_file());
+        // A file no build makes: it outlives a reuse, not a rebuild.
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        std::fs::remove_file(m.join("ships/Ship_New/ship.json")).unwrap();
+        std::fs::remove_dir(m.join("ships/Ship_New")).unwrap();
+        std::fs::remove_file(m.join("data/replaced.json")).unwrap();
+        write("ships/Ship_A/ship.json", r#"{"extends": "Ship_A", "hp": 3}"#);
+        write("data/added.json", r#"{"a": 1}"#);
+        same_as_fresh("the mod changed");
+        assert!(out.join("sentinel").exists(), "the overlay was reused, not rebuilt");
+        assert!(!out.join("ships/Ship_New").exists(), "the mod's new ship is gone with its folder");
+        assert_eq!(std::fs::read_to_string(out.join("data/replaced.json")).unwrap(), r#"{"r": 1}"#, "the override is undone");
+        let ship: Value = serde_json::from_slice(&std::fs::read(out.join("ships/Ship_A/ship.json")).unwrap()).unwrap();
+        assert_eq!((ship["hp"].as_i64(), ship["speed"].as_i64()), (Some(3), Some(5)), "the extend starts from the base again");
+        assert_eq!(std::fs::read_to_string(base.join("ships/Ship_A/ship.json")).unwrap(), r#"{"hp": 10, "speed": 5}"#, "the base is untouched");
+        // The base changes (imported again): a new stamp, so the overlay is built whole and has the base's new file.
+        std::fs::write(base.join("data/new_in_base.json"), "{}").unwrap();
+        same_as_fresh("the base changed");
+        assert!(!out.join("sentinel").exists(), "a changed base rebuilds the overlay");
+        assert!(out.join("data/new_in_base.json").exists());
+        // A partial overlay leaves no state: the next whole build does not reuse it.
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        overlay_some_into(&base, std::slice::from_ref(&m), &out, &|r| r.starts_with("ships")).unwrap();
+        assert!(!out.join(OVERLAY_STATE).exists() && !out.join("data/kept.json").exists());
+        same_as_fresh("after a partial overlay");
+        assert!(out.join("data/kept.json").exists());
+        // A build that stopped half way left no state, so it is not reused either.
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        std::fs::remove_file(out.join(OVERLAY_STATE)).unwrap();
+        same_as_fresh("after a build that did not finish");
+        assert!(!out.join("sentinel").exists());
+        // A state file that names a path out of the overlay is not followed: nothing outside is removed, the overlay is built whole.
+        std::fs::write(dir.join("outside.json"), "{}").unwrap();
+        let state = std::fs::read_to_string(out.join(OVERLAY_STATE)).unwrap();
+        std::fs::write(out.join(OVERLAY_STATE), format!("{state}../outside.json\n")).unwrap();
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        same_as_fresh("after a state file that names a path outside");
+        assert!(dir.join("outside.json").exists() && !out.join("sentinel").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// #136: several game instances start at once and build the same shared `local/overlay`; none may panic. Threads stand in for the

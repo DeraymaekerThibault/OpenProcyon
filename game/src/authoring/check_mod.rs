@@ -31,6 +31,19 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 
 /// `check_mod` with the installed mods given (the `requires` of the mod are looked up among them).
 pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
+    check(dir, base, installed, None)
+}
+
+/// `check_mod` that builds its overlay in `scratch`, a folder the caller owns and keeps (missing, empty, or used by an earlier
+/// `check_mod_in`), instead of a new one it removes. Checking again builds much faster: the overlay of the earlier check is reused
+/// (`authoring::overlay_into`). For a tool that checks a mod again after each edit (the editor); checks into one folder run one at a time.
+pub fn check_mod_in(dir: &Path, base: Option<&Path>, scratch: &Path) -> Vec<Finding> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    check(dir, base, &modding::installed(crate::bundled_mods_dir().as_deref()), Some(scratch))
+}
+
+fn check(dir: &Path, base: Option<&Path>, installed: &[Installed], kept: Option<&Path>) -> Vec<Finding> {
     // A folder with no `ships/` is not an import (an empty user folder): treat it as no assets.
     let base = base.filter(|b| b.join("ships").is_dir());
     let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![] };
@@ -43,11 +56,13 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
     c.deps.clone_from(&deps);
     // The overlay: the base (or an empty folder), the required mods, the mod.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&scratch);
+    let scratch = kept.map_or_else(|| std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))), Path::to_path_buf);
+    if kept.is_none() {
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
     let (empty, root) = (scratch.join("base"), scratch.join("overlay"));
     if std::fs::create_dir_all(&empty).is_err() {
-        c.error("", "", format!("cannot create a scratch folder in {}", std::env::temp_dir().display()));
+        c.error("", "", format!("cannot create a scratch folder in {}", scratch.display()));
         return c.out;
     }
     let layers: Vec<PathBuf> = deps.iter().cloned().chain([dir.to_path_buf()]).collect();
@@ -83,8 +98,10 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         }
         Err(e) => c.error("", "", e),
     }
-    modding::forget_overlay(&scratch.join("overlay"));
-    let _ = std::fs::remove_dir_all(&scratch);
+    if kept.is_none() {
+        modding::forget_overlay(&scratch.join("overlay"));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
     if !c.have_base {
         let files = if c.unchecked > 0 { format!(", and {} file(s) that extend a retail file", c.unchecked) } else { String::new() };
         c.out.push(Finding::in_file(
@@ -1034,6 +1051,26 @@ mod tests {
             "nodes": [{"name": "Hull", "mesh": 0}, {"name": if damaged { "HullDamage_Two" } else { "Plank" }, "mesh": 0}, {"name": "Turret_1", "translation": [0.0, 1.0, 0.0]}, {"name": "Mount_B_aft", "translation": [0.0, 1.0, 1.0]}]
         });
         glb(json, &bin)
+    }
+
+    /// `check_mod_in` finds what `check_mod` finds, keeps its folder for the next check, and sees the mod's latest files there.
+    #[test]
+    fn a_check_into_a_kept_folder_finds_the_same_and_follows_the_mod() {
+        let (base, m, kept) = (scratch("kept-base"), scratch("kept-mod"), scratch("kept-scratch"));
+        put_json(&base, "ships/Ship_A/ship.json", new_ship(json!({})));
+        put_json(&m, "mod.json", json!({"id": "kept", "name": "Kept"}));
+        put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_Gone"}));
+        let once = check_mod_in(&m, Some(&base), &kept);
+        assert_eq!(lines(&once), lines(&check_mod(&m, Some(&base))));
+        assert!(has(&once, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown 'Ship_Gone'"), "{:?}", lines(&once));
+        assert!(kept.join("overlay").is_dir(), "the folder is kept for the next check");
+        put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_A"}));
+        let again = check_mod_in(&m, Some(&base), &kept);
+        assert_eq!(lines(&again), lines(&check_mod(&m, Some(&base))));
+        assert!(!has(&again, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown"), "the fixed file is checked, not the old one");
+        for d in [base, m, kept] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]
