@@ -202,16 +202,17 @@ pub fn sound(name: &str) -> String {
     index.get(&name).cloned().unwrap_or_else(|| format!("sound/{name}.ogg"))
 }
 
-/// Within this distance of the camera a positional sound plays at full volume. PROVISIONAL: about two ship lengths.
-const FULL_VOLUME_DISTANCE: f32 = 25.0;
+/// The share of a sound's max distance inside which it plays at full volume. The original sets every positional sound's
+/// full-volume distance to a tenth of its max distance (shell travel loops, the sound pools, the rest alike).
+const MIN_DISTANCE_SHARE: f32 = 0.1;
 
-/// Inverse-distance rolloff, the DirectSound 3D model the original used: full volume up to `FULL_VOLUME_DISTANCE`, halving with
-/// every doubling of distance, silent beyond the sound's max distance. PROVISIONAL: the original's min-distance and rolloff settings
-/// are not recovered; no stereo panning.
+/// Inverse-distance rolloff, the DirectSound 3D model the original used: full volume up to a tenth of `max`, halving with
+/// every doubling of distance, silent beyond `max`. PROVISIONAL: the rolloff factor (1) is assumed; no stereo panning.
 fn gain(listener: Vec3, at: Option<Vec3>, max: f32) -> f32 {
+    let min = max * MIN_DISTANCE_SHARE;
     at.map_or(1.0, |p| {
         let d = p.distance(listener);
-        if d >= max { 0.0 } else { FULL_VOLUME_DISTANCE / d.max(FULL_VOLUME_DISTANCE) }
+        if d >= max { 0.0 } else { min / d.max(min) }
     })
 }
 
@@ -358,12 +359,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn positional_sounds_fade_with_camera_distance() {
-        let at = |d: f32| gain(Vec3::ZERO, Some(Vec3::X * d), 200.0);
-        assert_eq!(at(10.0), 1.0, "close to the camera: full volume");
-        assert!((at(50.0) - 0.5).abs() < 1e-6 && (at(100.0) - 0.25).abs() < 1e-6, "halves per doubling of distance");
-        assert!(at(60.0) < 0.5, "a collision at the usual camera distance is clearly quieter than full volume");
-        assert_eq!(at(200.0), 0.0, "silent beyond the max distance");
+    fn positional_sounds_are_full_volume_inside_a_tenth_of_their_max_distance() {
+        let at = |d: f32, max: f32| gain(Vec3::ZERO, Some(Vec3::X * d), max);
+        assert_eq!(at(20.0, 200.0), 1.0, "a collision (max 200) is full volume within 20");
+        assert!((at(40.0, 200.0) - 0.5).abs() < 1e-6 && (at(80.0, 200.0) - 0.25).abs() < 1e-6, "halves per doubling of distance");
+        assert_eq!(at(200.0, 200.0), 0.0, "silent at the max distance");
+        assert_eq!(at(5.0, 50.0), 1.0, "a shell's travel loop (max 50) is full volume within 5");
+        assert!((at(25.0, 50.0) - 0.2).abs() < 1e-6, "a shell beside the camera's ship is not at full volume");
         assert_eq!(gain(Vec3::ZERO, None, 200.0), 1.0, "interface sounds are not positional");
     }
 
