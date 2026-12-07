@@ -44,8 +44,10 @@ keep the letters.
 
 **Lobby on an open map.** You alone; the other seven slots start *Open*. Each slot's player cell is a pull-down: a Computer slot lists
 Computer / Open / Close, an Open slot Open / Close / Computer (the current value first). A slot turned back to Open or Closed shows no
-fleet or team. *Launch Game* and *I'm Ready* are greyed until the setup is valid (a computer opponent and an assembled fleet; the
-exact trigger of each is PROVISIONAL).
+fleet or team. *I'm Ready* is always greyed in single player. *Launch Game* (read in the original's code, 2026-12-07) is enabled
+when all three hold: some row is a Computer; on an open map your fleet has at least one ship; and some row has a team different from
+the first row's (yours), rows with no team (Open, Closed) not counting. On a historical map the last two always hold. Checked on
+Border Dispute with a fleet: a Navy computer beside you leaves it greyed, adding a Procyon computer enables it.
 - Free-for-all maps (Diablo Strait ...): your fleet type starts as Navy, team 1. The fleet cell is a pull-down (Navy / Pirate /
   Procyon) and the team cell a pull-down of Team 1 to Team 8, for you and for computers alike. Read in the original's code and
   checked on the lobby (2026-12-07, a computer put in row 4 first came up Navy, Team 4, Navy flag 4 of 10):
