@@ -239,7 +239,7 @@ impl Ctx<'_> {
     /// reasons) can be any length; the retail layout's boxes are not (#750 M).
     pub(super) fn fit(&self, font: &str, s: &str, w: f32) -> String {
         match self.fonts.0.get(font) {
-            Some(f) => fit_end(s, w, |t| f.width(t)),
+            Some(f) => fit_end(s, w, |t| f.drawn_width(t)),
             None => s.to_string(),
         }
     }
@@ -742,7 +742,7 @@ pub(super) fn list_row_cost(
     let fill = BackgroundColor(if picked { self::picked() } else { Color::NONE });
     let tint = if grey { Color::srgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE };
     // The label is cut short of the first column right of it (#750 M: names can be any length).
-    let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.width(t));
+    let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.drawn_width(t));
     let columns = [extra, value, cost];
     let ends = if extra.is_some() { ARMS_COLUMNS } else { LIST_COLUMNS };
     let column = columns.iter().zip(ends).find_map(|(t, end)| t.map(|t| w - end - width(t))).unwrap_or(w);

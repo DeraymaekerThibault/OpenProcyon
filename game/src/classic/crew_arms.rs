@@ -149,6 +149,8 @@ const ROWS_BOTTOM: f32 = 383.0;
 const PITCH: f32 = 31.0;
 const LABEL_TO_FACE: f32 = 14.5;
 const GAP: f32 = 15.5;
+/// Not retail: label to portraits in the stacked rows, well under `GAP` so each label reads as its own row's.
+const STACK_LABEL_TO_FACE: f32 = 9.5;
 
 /// One labelled group of portraits in the crew rows: the post `role`, seats `first..first + centres.len()`, and the portraits' size.
 #[derive(Debug, Clone, PartialEq)]
@@ -163,15 +165,15 @@ struct Group {
 /// Lays out the crew rows for `groups` of (role, first seat, seats). Engineers, Riggers and Fighters of at most seven seats each
 /// keep the measured retail rows (labels at y 167, 228, 288, whether or not the ship has the post). Not retail: any other mix
 /// (a post with more than seven seats, a single-seat post with several seats, gunners beyond the ship's banks) stacks the groups
-/// from y 167, wrapping each onto as many rows as it needs; when that runs past the stat bars the gaps close first, then the
-/// portraits shrink (more fit on a row) until everything fits. Past 0.4 of the full size (only a mod with absurd crews gets there)
+/// from y 167, wrapping each onto as many rows as it needs; when that runs past the stat bars the portraits shrink (more fit
+/// on a row) until everything fits, and only then do the gaps between groups close. Past 0.4 of the full size (only a mod with absurd crews gets there)
 /// the smallest layout is used even if it runs into the stat bars.
 fn crew_rows(groups: &[(usize, usize, usize)]) -> Vec<Group> {
-    let place = |role, first, label_y: f32, n: usize, size: f32, pitch: f32, cols: usize| Group {
+    let place = |role, first, label_y: f32, n: usize, (size, pitch, cols): (f32, f32, usize), to_face: f32| Group {
         role,
         first,
         label_y,
-        centres: (0..n).map(|i| Vec2::new(ROW_LEFT + pitch * (i % cols) as f32, label_y + LABEL_TO_FACE + pitch * (i / cols) as f32) + size / 2.0).collect(),
+        centres: (0..n).map(|i| Vec2::new(ROW_LEFT + pitch * (i % cols) as f32, label_y + to_face + pitch * (i / cols) as f32) + size / 2.0).collect(),
         size,
     };
     let retail = |role| match role {
@@ -181,19 +183,20 @@ fn crew_rows(groups: &[(usize, usize, usize)]) -> Vec<Group> {
         _ => None,
     };
     if groups.iter().all(|&(role, first, n)| first == 0 && n <= 7 && retail(role).is_some()) {
-        return groups.iter().map(|&(role, first, n)| place(role, first, retail(role).unwrap_or(ROWS_TOP), n, FACE, PITCH, 7)).collect();
+        return groups.iter().map(|&(role, first, n)| place(role, first, retail(role).unwrap_or(ROWS_TOP), n, (FACE, PITCH, 7), LABEL_TO_FACE)).collect();
     }
     let mut out = vec![];
-    for scale in [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4] {
-        for gap in [GAP, 4.0] {
+    // Portraits shrink before the gaps close: with a gap smaller than STACK_LABEL_TO_FACE a label reads as the row above's.
+    for gap in [GAP, 4.0] {
+        for scale in [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4] {
             let pitch = PITCH * scale;
             let cols = ((ROW_WIDTH / pitch + 1e-3).floor() as usize).max(1);
             let (mut y, mut bottom) = (ROWS_TOP, ROWS_TOP);
             out = groups
                 .iter()
                 .map(|&(role, first, n)| {
-                    let g = place(role, first, y, n, FACE * scale, pitch, cols);
-                    bottom = y + LABEL_TO_FACE + pitch * n.div_ceil(cols) as f32;
+                    let g = place(role, first, y, n, (FACE * scale, pitch, cols), STACK_LABEL_TO_FACE);
+                    bottom = y + STACK_LABEL_TO_FACE + pitch * n.div_ceil(cols) as f32;
                     y = bottom + gap;
                     g
                 })

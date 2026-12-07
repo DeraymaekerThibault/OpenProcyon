@@ -689,7 +689,7 @@ fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Se
         (true, _) => {
             let room = rect[2] - rect[0] - 24.0;
             match ctx.fonts.0.get("BlackChancery16") {
-                Some(f) => super::widgets::fit_start(&format!("{address}_"), room, |s| f.width(s)),
+                Some(f) => super::widgets::fit_start(&format!("{address}_"), room, |s| f.drawn_width(s)),
                 None => format!("{address}_"),
             }
         }
@@ -1067,7 +1067,7 @@ fn text_box(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], cap
     // #750 M: a long address or name: while typing its end shows (the caret), else its beginning.
     let room = r - x - 16.0;
     let shown = match ctx.fonts.0.get(BODY_FONT) {
-        Some(f) if typing => super::widgets::fit_start(&format!("{text}_"), room, |s| f.width(s)),
+        Some(f) if typing => super::widgets::fit_start(&format!("{text}_"), room, |s| f.drawn_width(s)),
         _ => ctx.fit(BODY_FONT, text, room),
     };
     cell(ctx, c, [x, t + 4.0, r - x, b - t - 8.0], &shown, typing, Some(Action::Focus(Some(field))));
@@ -1372,10 +1372,10 @@ fn fleet_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, lib: &Libr
     let icons: Vec<_> = fleet.iter().map(|n| lib.classes.iter().find(|cl| &cl.name == n).map(|cl| cl.icon("ShipBar"))).collect();
     let icons: Vec<_> = icons.iter().map(Option::as_deref).collect();
     fleet_bar(ctx, c, (sk.slot_scroll, sk.fleet_size), &icons, None, Action::SlotScroll, Action::PickFleet);
-    // Not retail: each ship's hull cost under its slot.
+    // Not retail: each ship's hull cost along the bottom of its slot (the bar's frame ends just under the slots).
     for (k, name) in fleet.iter().enumerate().skip(sk.slot_scroll).take(crate::menu::SLOT_BAR) {
         if let Some(cl) = lib.classes.iter().find(|cl| &cl.name == name) {
-            ctx.text(c, "Univers10", &cl.points.to_string(), 75.0 + (k - sk.slot_scroll) as f32 * 65.0, 60.0, 556.0, true, GOLD);
+            ctx.text(c, "Univers10", &cl.points.to_string(), 75.0 + (k - sk.slot_scroll) as f32 * 65.0, 60.0, 543.0, true, GOLD);
         }
     }
 }
