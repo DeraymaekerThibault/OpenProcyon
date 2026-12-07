@@ -633,6 +633,25 @@ fn stop_is_frame_rate_independent_and_reaches_rest() {
     assert!(approach_speed(0.0, 11.0, rate, 100.0) <= 11.0);
 }
 
+/// A hull with no engine (the retail armed asteroids: every physics value 0 but the mass) played as a ship holds still. It used
+/// to divide by its zero top speed, turning its position NaN and the whole view black (editor play-test report, 2026-12-07).
+#[test]
+fn a_hull_without_an_engine_holds_still_at_any_order() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.phys = crate::data::Physics { mass: 1.0, thrust: 0.0, max_speed: 0.0, rot_friction: 0.0, max_ang_acc: 0.0 };
+    let h = Health { sections: vec![], core: 1.0, destroyed: false };
+    for order in [EngineOrder::Stop, EngineOrder::Full, EngineOrder::Emergency] {
+        let mut ship = Ship { heading: 0.0, order, waypoints: vec![Vec3::new(-200.0, 0.0, -10.0)], ..Ship::new(0, Side::Player) };
+        let mut tf = Transform::from_xyz(5.0, 0.0, 5.0);
+        for _ in 0..60 {
+            step(&mut ship, &mut tf, &class, &h, 0.033);
+        }
+        assert_eq!(ship.speed, 0.0, "{order:?}");
+        assert_eq!(tf.translation, Vec3::new(5.0, 0.0, 5.0), "{order:?}");
+        assert!(ship.heading.is_finite() && tf.rotation.is_finite(), "{order:?}");
+    }
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn ships_lean_into_turns_except_at_emergency_speed() {

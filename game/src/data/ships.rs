@@ -443,6 +443,16 @@ fn special_points(j: &ShipDoc, nodes: Option<&Value>, bounds: [Vec3; 2], hull: (
     Special { tow, homing }
 }
 
+/// The model a ship is drawn with: its own `glb`, or, when that file is missing, the scenery model its `scene` names. The classes of
+/// retail's static objects (the armed asteroids) have no hull model: a mission draws them as map scenery, so a ship made of one (a
+/// mod marks it `skirmish`) would otherwise be invisible. Its hit meshes and hardpoints still come from its own folder.
+fn scenery_fallback(root: &Path, glb: String, scene: Option<&str>) -> String {
+    match scene.map(|s| format!("models/scenery/{s}.glb")) {
+        Some(scenery) if !root.join(&glb).is_file() && root.join(&scenery).is_file() => scenery,
+        _ => glb,
+    }
+}
+
 /// The loader. With `guns` it checks each mount's gun and averages their ranges; without it (`authoring::resolved_ship`) it does
 /// neither. Returns what `resolved` needs besides the class.
 pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDef>>) -> Result<(Class, resolved::Parts), String> {
@@ -462,6 +472,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
     if let Some(f) = &facts {
         derive::complete(&mut j, f, root);
     }
+    let glb = scenery_fallback(root, glb, j.scene.as_deref());
     let context = asset_context(&path);
     let sections = j
         .sections
@@ -650,6 +661,21 @@ mod tests {
     fn geometry() -> Value {
         serde_json::json!({"Hull":{"aabb":[[-1,-2,-3],[1,2,3]],"tris":[1,2,3,4,5,6,7,8,9]}})
     }
+    /// A static object's class (the armed asteroids) has no `model.glb`: it is drawn with the scenery model its `scene` names,
+    /// while a ship with its own model, or with no such scenery, keeps its own path.
+    #[test]
+    fn a_ship_without_a_model_is_drawn_with_its_scenery_model() {
+        let mut ship = ship();
+        ship["scene"] = "Rock".into();
+        let f = Fixture::new(ship, geometry());
+        assert_eq!(f.load().unwrap().glb, "ships/Synthetic/model.glb", "no scenery model either: the path stays");
+        std::fs::create_dir_all(f.0.join("models/scenery")).unwrap();
+        std::fs::write(f.0.join("models/scenery/Rock.glb"), b"x").unwrap();
+        assert_eq!(f.load().unwrap().glb, "models/scenery/Rock.glb");
+        std::fs::write(f.0.join("ships/Synthetic/model.glb"), b"x").unwrap();
+        assert_eq!(f.load().unwrap().glb, "ships/Synthetic/model.glb", "a model of its own wins");
+    }
+
     #[test]
     fn a_mount_pitched_half_a_turn_faces_the_other_way_upside_down() {
         use std::f64::consts::PI;
