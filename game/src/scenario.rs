@@ -358,6 +358,8 @@ pub fn restart(
     for e in &old {
         commands.entity(e).despawn();
     }
+    // Comfort was chosen in this battle: the rebuilt one reads it. The command runs before the next frame's camera.
+    commands.queue(|world: &mut World| crate::render::apply_comfort(world));
     spawn_scenario(&mut commands, &assets, &lib, &fxl, &shapes, &asteroids, &cfg);
 }
 

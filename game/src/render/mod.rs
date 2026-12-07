@@ -28,6 +28,7 @@
 //!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`);
 //! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`);
 //! - `graphics.rs`: the player's quality groups, merged over the profile when it is read (once, at launch).
+//! - `comfort.rs`: camera shake, colour fringing, vignette, bloom and full-screen flashes, applied when a battle starts.
 //!
 //! Flags are drawn by flag.rs; the profile only sets its `flag::Cloth`.
 
@@ -51,7 +52,9 @@ mod holes;
 mod kit;
 mod lights;
 pub(crate) use lights::flicker_noise;
+mod comfort;
 mod graphics;
+pub(crate) use comfort::apply_comfort;
 mod materials;
 mod nebulae;
 mod replace;
@@ -63,6 +66,7 @@ mod surfaces;
 mod tracers;
 mod trails;
 mod volnoise;
+pub use comfort::{apply_note as comfort_note, classic_note as comfort_classic_note};
 pub use graphics::apply_note;
 
 /// The render profile's asset path.
@@ -369,10 +373,12 @@ pub fn plugin(app: &mut App) {
     if look.shadows {
         app.insert_resource(bevy::light::DirectionalLightShadowMap { size: look.shadow_map });
     }
-    app.insert_resource(look.flags)
+    app.insert_resource(comfort::AuthoredProfile { json: v, shaders: Some(root.to_path_buf()) })
+        .insert_resource(look.flags)
         .insert_resource(graphics::Compare::new(look.clone()))
         .insert_resource(kit::Showing::default())
         .insert_resource(look)
+        .add_systems(OnEnter(crate::menu::Screen::Battle), comfort::on_battle)
         .add_systems(
             Update,
             (graphics::compare_key, graphics::compare_sun, graphics::present_meshes, graphics::present_exhaust)

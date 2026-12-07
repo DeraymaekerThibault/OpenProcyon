@@ -276,6 +276,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("audio") => menu::Screen::Audio,
             Some("display") => menu::Screen::Display,
             Some("graphics") => menu::Screen::Graphics,
+            Some("comfort") => menu::Screen::Comfort,
             Some("tutorial") => menu::Screen::Tutorial,
             Some("missions") => menu::Screen::Missions,
             Some("games") => menu::Screen::GameList,

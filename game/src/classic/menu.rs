@@ -68,16 +68,17 @@ fn build(
         _ => None,
     };
     let graphics_page = matches!((state.get(), ig.page()), (Screen::Graphics, _) | (Screen::Battle, Some(Page::Graphics)));
+    let comfort_page = matches!((state.get(), ig.page()), (Screen::Comfort, _) | (Screen::Battle, Some(Page::Comfort)));
     let mods_page = *state.get() == Screen::Mods;
     let missions_page = *state.get() == Screen::Missions;
     let file = match state.get() {
-        _ if page.is_some() || settings_page.is_some() || graphics_page || mods_page || missions_page => "",
+        _ if page.is_some() || settings_page.is_some() || graphics_page || comfort_page || mods_page || missions_page => "",
         Screen::Battle if ig.page() == Some(Page::Menu) => "ingamemenu_default",
         Screen::Battle if ig.page() == Some(Page::Summary) => "multiplayer_stats_screen",
         Screen::Battle if ig.page().is_some() => "ingamemenu_load_campaign",
         Screen::Load => "load_campaign_screen",
         Screen::Tutorial => "tutorial_screen",
-        Screen::Options | Screen::Mods | Screen::Missions | Screen::Controls | Screen::Audio | Screen::Display | Screen::Graphics => unreachable!(),
+        Screen::Options | Screen::Mods | Screen::Missions | Screen::Controls | Screen::Audio | Screen::Display | Screen::Graphics | Screen::Comfort => unreachable!(),
         Screen::Main => "mainmenu",
         Screen::SinglePlayer => "singleplayer_menu",
         Screen::CreateSkirmish => "create_skirmish_game_screen",
@@ -118,6 +119,9 @@ fn build(
                 }
                 if graphics_page {
                     graphics_options_page(&ctx, c, ingame, strings, settings);
+                }
+                if comfort_page {
+                    comfort_options_page(&ctx, c, ingame, strings, settings);
                 }
                 for e in &els {
                     element(&ctx, c, &model, e, strings, preview.as_deref());
@@ -504,16 +508,15 @@ fn options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, controls: bool, ingame:
     if !controls {
         ctx.text(c, "BlackChancery22", &s("IDGS_TPFRONTENDTEXT_SCREENS_OPTIONS"), 250.0, 300.0, if ingame { 190.0 } else { 195.0 }, true, gold);
         let to = |p: Page, s: Screen| Action::Goto(s).with_page(ingame.then_some(p));
-        // Comfort (camera shake, colour fringing, vignette, bloom, full-screen flashes) is the next page: add it here as
-        // `("Comfort".into(), Some(to(Page::Comfort, Screen::Comfort)))`. Four rows fill the in-game window; a fifth needs a
-        // shorter step, because the back arrow starts near y 397.
-        let items: [(String, Option<Action>); 4] = [
+        // Five rows. In game the back arrow starts near y 397, so the step is shorter than the front end's.
+        let items: [(String, Option<Action>); 5] = [
             (s("IDGS_TPFRONTENDTEXT_SCREENS_AUDIO_OPTIONS"), Some(to(Page::Audio, Screen::Audio))),
             (s("IDGS_TPFRONTENDTEXT_SCREENS_CONTROL_OPTIONS"), Some(to(Page::Controls, Screen::Controls))),
             (s("IDGS_TPFRONTENDTEXT_SCREENS_DISPLAY_OPTIONS"), Some(to(Page::Display, Screen::Display))),
             ("Graphics".into(), Some(to(Page::Graphics, Screen::Graphics))),
+            ("Comfort".into(), Some(to(Page::Comfort, Screen::Comfort))),
         ];
-        let (top, step) = if ingame { (214.0, 44.0) } else { (220.0, 48.0) };
+        let (top, step) = if ingame { (204.0, 36.0) } else { (214.0, 42.0) };
         for (i, (label, a)) in items.into_iter().enumerate() {
             let y = top + step * i as f32;
             let rect = [290.0, y, 508.0, y + 31.0];
@@ -604,7 +607,7 @@ fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, in
 
 /// Not retail: Options > Graphics. The same rows as Sound and Display (a label, a value that a click steps). Remaster look,
 /// Quality, and the five cost groups. The note is [`crate::render::apply_note`] (restart today; the apply point is
-/// `render::graphics::APPLY`). Comfort is not drawn here.
+/// `render::graphics::APPLY`). Comfort is the next page on the options list.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn graphics_options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, ingame: bool, strings: &Value, settings: &crate::menu::Settings) {
     let s = |id: &str| text_of(strings, id);
@@ -622,6 +625,34 @@ fn graphics_options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, ingame: bool, 
     }
     let rect = if ingame { [l, 400.0, l + 170.0, 426.0] } else { [l, 470.0, l + 220.0, 502.0] };
     ctx.text_button(c, rect, &s("IDGS_TPFRONTENDTEXT_SCREENS_RESTORE_DEFAULTS"), "BlackChancery16", Action::Setting(crate::menu::Setting::RestoreGraphics));
+}
+
+/// Not retail: Options > Comfort. The same rows as Graphics. Five toggles, each on until turned off. The note is
+/// [`crate::render::comfort_note`]: the next battle, not this frame and not a relaunch. While Remaster is off the
+/// page stays, with a second line, because these keys exist only on that look.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn comfort_options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, ingame: bool, strings: &Value, settings: &crate::menu::Settings) {
+    let s = |id: &str| text_of(strings, id);
+    settings_frame(ctx, c, ingame, (Page::Options, Screen::Options));
+    let title_y = if ingame { 158.0 } else { 148.0 };
+    ctx.text(c, "BlackChancery22", "Comfort", 250.0, 300.0, title_y, true, SETTINGS_GOLD);
+    let (l, r) = if ingame { (170.0, 630.0) } else { (60.0, 700.0) };
+    let note_y = title_y + 18.0;
+    ctx.text(c, "Univers10", crate::render::comfort_note(), l, r - l, note_y, false, Color::srgb(0.75, 0.82, 0.9));
+    let classic = !settings.remaster_on();
+    if classic {
+        ctx.text(c, "Univers10", crate::render::comfort_classic_note(), l, r - l, note_y + 14.0, false, Color::srgb(0.75, 0.82, 0.9));
+    }
+    let top = note_y + if classic { 32.0 } else { 18.0 };
+    let step = if ingame { 30.0_f32 } else { 36.0 };
+    let h = step.min(32.0) - 4.0;
+    for (i, (setting, label, value)) in settings.comfort_rows().iter().enumerate() {
+        let y = top + step * i as f32;
+        ctx.text(c, "UniversLightBold14", label, l, 240.0, y + h * 0.5, false, Color::WHITE);
+        ctx.text_button(c, [l + (r - l) * 0.5, y, r, y + h], value, "BlackChancery16", Action::Setting(*setting));
+    }
+    let rect = if ingame { [l, 400.0, l + 170.0, 426.0] } else { [l, 470.0, l + 220.0, 502.0] };
+    ctx.text_button(c, rect, &s("IDGS_TPFRONTENDTEXT_SCREENS_RESTORE_DEFAULTS"), "BlackChancery16", Action::Setting(crate::menu::Setting::RestoreComfort));
 }
 
 /// Not retail: the Display page's Relay row (front end, #833 phase D), drawn as the rows above it: its label, then a value pill that

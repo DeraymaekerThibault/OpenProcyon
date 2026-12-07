@@ -1396,5 +1396,12 @@
         1.0
       ]
     }
+  },
+  "comfort": {
+    "shake": ["bursts.effects[].shake"],
+    "fringe": ["camera.aberration", "camera.aberration_pulse"],
+    "vignette": ["camera.vignette"],
+    "bloom": ["camera.bloom"],
+    "flashes": ["sky.flash", "sky.events", "sky.skies.*.flash", "sky.skies.*.events", "nebulae.rules[].flash", "nebulae.bolt.brightness"]
   }
 }

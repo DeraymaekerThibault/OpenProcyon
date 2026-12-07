@@ -23,12 +23,14 @@ pub enum Setting {
     /// Not retail: Display screen, whether the console key opens the developer console (rules/console.rs).
     Console,
     /// Not retail: Graphics screen. The Remaster look, the quality preset, one cost group, or restoring those.
-    /// Comfort (shake, colour fringing, vignette, bloom, full-screen flashes) is not one of these: it is a later page,
-    /// added beside Graphics on the options list (`classic/menu.rs`), not as more rows here.
+    /// Comfort is not one of these: it is [`ComfortToggle`] on its own page.
     Remaster,
     Quality,
     Group(GraphicsGroup),
     RestoreGraphics,
+    /// Not retail: Comfort screen. One toggle, or restoring all five to on.
+    Comfort(ComfortToggle),
+    RestoreComfort,
 }
 
 /// Not retail: one cost group of the render profile (`render::graphics::BLOCKS`).
@@ -110,6 +112,42 @@ pub enum GraphicsQuality {
     Custom,
 }
 
+/// Not retail: one Comfort-page toggle. On leaves the profile as authored. Off writes zero to the keys that toggle owns
+/// (`render::comfort`). The `settings.json` name is [`ComfortToggle::key`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ComfortToggle {
+    Shake = 0,
+    Fringe = 1,
+    Vignette = 2,
+    Bloom = 3,
+    Flashes = 4,
+}
+
+impl ComfortToggle {
+    pub const ALL: [Self; 5] = [Self::Shake, Self::Fringe, Self::Vignette, Self::Bloom, Self::Flashes];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Shake => "shake",
+            Self::Fringe => "fringe",
+            Self::Vignette => "vignette",
+            Self::Bloom => "bloom",
+            Self::Flashes => "flashes",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shake => "Camera shake",
+            Self::Fringe => "Colour fringing",
+            Self::Vignette => "Vignette",
+            Self::Bloom => "Bloom",
+            Self::Flashes => "Screen flashes",
+        }
+    }
+}
+
 impl GraphicsQuality {
     fn name(self) -> &'static str {
         match self {
@@ -171,6 +209,9 @@ pub struct Settings {
     /// Cost of each [`GraphicsGroup`], Low / Medium / High. High is the profile as authored. Quality on the page is derived
     /// from these (all the same, or Custom).
     pub graphics: [GraphicsLevel; 5],
+    /// Comfort toggles, in [`ComfortToggle`] order. True is on: the profile key stays as authored. False writes zero to
+    /// the keys that toggle owns, at the next battle. All true is the default and is not written.
+    pub comfort: [bool; 5],
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -192,6 +233,7 @@ impl Default for Settings {
             relay: None,
             remaster: None,
             graphics: [GraphicsLevel::High; 5],
+            comfort: [true; 5],
         }
     }
 }
@@ -289,6 +331,7 @@ impl Settings {
             relay: v["relay"].as_str().map(clean_relay),
             remaster: v["graphics"]["remaster"].as_bool(),
             graphics: graphics_levels(&v["graphics"]),
+            comfort: comfort_flags(&v["comfort"]),
         }
     }
     pub(crate) fn save(&self) {
@@ -307,6 +350,9 @@ impl Settings {
         }
         if let Some(graphics) = self.graphics_json() {
             v["graphics"] = graphics;
+        }
+        if let Some(comfort) = self.comfort_json() {
+            v["comfort"] = comfort;
         }
         v
     }
@@ -334,6 +380,8 @@ impl Settings {
             Setting::Quality => self.graphics = [self.graphics_quality().next_level(); 5],
             Setting::Group(g) => self.graphics[g as usize] = self.graphics[g as usize].next(),
             Setting::RestoreGraphics => self.restore_graphics(),
+            Setting::Comfort(t) => self.comfort[t as usize] = !self.comfort[t as usize],
+            Setting::RestoreComfort => self.comfort = [true; 5],
         }
     }
     /// (label, value) rows a view shows for the Sound or Display screen.
@@ -417,6 +465,47 @@ impl Settings {
         }
         Some(serde_json::Value::Object(g))
     }
+
+    /// Whether this comfort toggle is on. Missing from `settings.json` is on.
+    pub fn comfort_on(&self, toggle: ComfortToggle) -> bool {
+        self.comfort[toggle as usize]
+    }
+
+    /// The toggles that are off, by their `settings.json` / profile-list name. Empty when every toggle is on.
+    pub fn comfort_off(&self) -> Vec<&'static str> {
+        ComfortToggle::ALL.into_iter().filter(|t| !self.comfort_on(*t)).map(ComfortToggle::key).collect()
+    }
+
+    /// Rows of the Comfort page. Every toggle starts on.
+    pub fn comfort_rows(&self) -> Vec<(Setting, &'static str, String)> {
+        ComfortToggle::ALL.into_iter().map(|t| (Setting::Comfort(t), t.label(), if self.comfort_on(t) { "On" } else { "Off" }.to_string())).collect()
+    }
+
+    /// `comfort` in `settings.json`, or nothing while every toggle is on. Only an off toggle is written, so a later
+    /// default still reaches a key the player has not touched.
+    fn comfort_json(&self) -> Option<serde_json::Value> {
+        if self.comfort.iter().all(|on| *on) {
+            return None;
+        }
+        let mut c = serde_json::Map::new();
+        for toggle in ComfortToggle::ALL {
+            if !self.comfort_on(toggle) {
+                c.insert(toggle.key().into(), serde_json::Value::Bool(false));
+            }
+        }
+        Some(serde_json::Value::Object(c))
+    }
+}
+
+/// Comfort flags of a `comfort` object. A missing key, or anything that is not `false`, is on.
+fn comfort_flags(c: &serde_json::Value) -> [bool; 5] {
+    let mut on = [true; 5];
+    for toggle in ComfortToggle::ALL {
+        if c.get(toggle.key()).and_then(serde_json::Value::as_bool) == Some(false) {
+            on[toggle as usize] = false;
+        }
+    }
+    on
 }
 
 /// Levels of a `graphics` object. A Low / Medium / High preset sets every group; Custom, or no preset, reads each group
@@ -592,5 +681,39 @@ mod tests {
         assert!(sync_remaster(&mut mods, Some(false)) && !mods[0].enabled);
         let mut other = vec![Installed { id: "speed".into(), enabled: true, ..Installed::default() }];
         assert!(!sync_remaster(&mut other, Some(true)) && other[0].enabled, "another mod is not the Remaster look");
+    }
+
+    #[test]
+    fn comfort_defaults_are_not_written_and_round_trip() {
+        let d = Settings::default();
+        assert!(d.to_json().get("comfort").is_none(), "all on: the profile stays as authored");
+        assert!(d.comfort_off().is_empty());
+        assert_eq!(d.comfort_rows().len(), 5);
+        assert!(d.comfort_rows().iter().all(|(_, _, value)| value == "On"));
+
+        let mut s = d.clone();
+        s.step(Setting::Comfort(ComfortToggle::Bloom));
+        s.step(Setting::Comfort(ComfortToggle::Flashes));
+        let saved = s.to_json();
+        assert_eq!(saved["comfort"]["bloom"], serde_json::json!(false));
+        assert_eq!(saved["comfort"]["flashes"], serde_json::json!(false));
+        assert!(saved["comfort"].get("shake").is_none(), "an on toggle is not written");
+        let back = Settings::from_json(&saved);
+        assert_eq!(back.comfort, s.comfort);
+        assert!(!back.comfort_on(ComfortToggle::Bloom) && back.comfort_on(ComfortToggle::Shake));
+
+        s.step(Setting::RestoreComfort);
+        assert!(s.comfort.iter().all(|on| *on));
+        assert!(s.to_json().get("comfort").is_none());
+
+        let odd = Settings::from_json(&serde_json::json!({"comfort": {"fringe": false, "bloom": "no"}}));
+        assert!(!odd.comfort_on(ComfortToggle::Fringe));
+        assert!(odd.comfort_on(ComfortToggle::Bloom), "a value that is not false stays on");
+        assert_eq!(Settings::from_json(&serde_json::json!({})).comfort, [true; 5]);
+
+        let mut kept = Settings::default();
+        kept.step(Setting::Comfort(ComfortToggle::Shake));
+        kept.step(Setting::RestoreGraphics);
+        assert!(!kept.comfort_on(ComfortToggle::Shake), "restoring graphics does not turn comfort back on");
     }
 }

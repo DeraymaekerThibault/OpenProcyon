@@ -7,7 +7,7 @@
 //! a block the profile does not have is never added, and a block that is off is never switched on.
 //!
 //! Comfort (camera shake, colour fringing, vignette, bloom, full-screen flashes) is not a group and not a key this
-//! module writes. It is a later page of its own. The options list in `classic/menu.rs` is where that page is added.
+//! module writes. That page is [`super::comfort`], applied when the next battle starts.
 
 use bevy::color::ColorToComponents;
 use bevy::prelude::Resource;
@@ -55,6 +55,17 @@ pub struct Compare {
 impl Compare {
     pub fn new(authored: super::Look) -> Self {
         Self { authored, classic: false }
+    }
+
+    /// The picture a new battle starts on: the loaded profile, with this battle's comfort choices.
+    pub(crate) fn show_battle(&mut self, look: super::Look) {
+        self.authored = look;
+        self.classic = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn battle_look(&self) -> &super::Look {
+        &self.authored
     }
 }
 
@@ -683,6 +694,10 @@ mod tests {
             assert!(keys.contains(name), "BLOCKS names `{name}`, which the look profile does not have");
         }
         for key in &keys {
+            // The comfort list names player toggles. It is not a drawing block and not a quality group.
+            if *key == "comfort" {
+                continue;
+            }
             assert!(BLOCKS.iter().any(|(name, _)| name == key), "look profile block `{key}` has no graphics group; add it to BLOCKS");
         }
         for group in GraphicsGroup::ALL {

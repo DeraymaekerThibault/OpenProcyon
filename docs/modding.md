@@ -905,7 +905,25 @@ In a battle, with Remaster on, Control Options' **Remaster / Classic** (L, unles
 | Crew, sails, deck life | `deckhands` `per_ship` and `per_scenery` halved or quartered, `range` and `lod_distance` at 75% or half. `sails` and `flags` stay as authored. |
 | Screen effects | `camera.contact_shadows` off at Medium and Low; `camera.ssao` off at Low. Bloom, vignette and colour fringing are not touched. |
 
-A block the profile does not have is left absent: a preset never switches a block on, and it never writes a key outside the ones above. Camera shake, colour fringing, vignette, bloom and full-screen flashes are comfort preferences. They are a later page, not these groups; the options list is where that page is added.
+A block the profile does not have is left absent: a preset never switches a block on, and it never writes a key outside the ones above.
+
+### Comfort options
+
+Not retail. Options > Comfort (and Esc > Options > Comfort during a battle) sits beside Graphics. It is five toggles, each on until the player turns it off: camera shake, colour fringing, vignette, bloom, and screen flashes. The choice is saved as `comfort` in `settings.json` (`shake`, `fringe`, `vignette`, `bloom`, `flashes`). A missing key is on, and the default (every toggle on) is not written, so a file with no `comfort` object leaves the picture as authored.
+
+A change applies when the next battle starts, including a restart of the battle, not on the click and not only the next time the game is launched. The profile's `comfort` list names the keys each toggle owns. Turning one off writes zero to those keys, and the battle's look is read from that copy. A profile with no `comfort` list is left as authored. A later full-screen flash joins the list; the page does not grow a row for it. A path is `camera.bloom` for one key, `effects[].shake` for every element of an array, and `skies.*.flash` for every value of an object. A number becomes 0. An object or array has its numbers set to 0 and its strings left, so an event's `match` stays. A path the profile does not have is skipped.
+
+The Remaster look's list:
+
+| Toggle | Keys set to zero |
+|---|---|
+| Camera shake | `bursts.effects[].shake` (the camera jolt). The classic look has no shake. |
+| Colour fringing | `camera.aberration`, `camera.aberration_pulse` |
+| Vignette | `camera.vignette` |
+| Bloom | `camera.bloom` (not `bloom_threshold`) |
+| Screen flashes | `sky.flash` (a storm bolt lights the gas), `sky.events` (a big explosion warms the gas), the same keys under `sky.skies` when a sky sets its own, `nebulae.rules[].flash` (that bolt's light in a nebula or a storm), `nebulae.bolt.brightness` (the bolt ribbon's light). Local muzzle and impact flashes are not these. |
+
+While Remaster is off the page still shows, with a note that the battle stays classic: these keys exist only on that look. The toggles are saved either way.
 
 Display > Effect Detail still scales retail particle emission on its own. It is not one of these groups.
 

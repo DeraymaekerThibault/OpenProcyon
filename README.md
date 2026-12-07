@@ -54,7 +54,9 @@ can be set on its own, and the page then shows Custom. Lighting and shadows, vol
 particles and smoke, crew and sails, and screen effects (contact shadows and ambient occlusion) are the five groups.
 Once Remaster is on, High leaves that profile as it was made. A change of Remaster or of a group applies the next time
 the game starts. In a battle, L (Control Options: Remaster / Classic) compares the two looks when Remaster is on, and
-does nothing while it is off. What that key can and cannot swap is in
+does nothing while it is off. Options > Comfort (also in the Esc menu), not retail, is separate from those
+groups: camera shake, colour fringing, vignette, bloom and screen flashes, each on until turned off. A change
+applies when the next battle starts. With nothing saved, the picture stays as it is. What each toggle turns off is in
 [docs/modding.md](docs/modding.md) under "Graphics mods".
 
 ## How to help
