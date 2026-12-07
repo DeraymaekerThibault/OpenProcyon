@@ -6,6 +6,7 @@
 //! (`commands::net::RELEASE_FILE`, written by `tools/package_release.py`), so a build without that file (a checkout, tests, CI, a
 //! fork that leaves the key out) never checks. The request carries nothing but a generic User-Agent. Every failure (offline,
 //! rate-limited, a bad reply) means "nothing newer", never an error.
+use bevy::prelude::*;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -14,6 +15,11 @@ use std::time::Duration;
 
 /// The environment variable that turns the check off (`0`, `false`, `off` or `no`), for scripted runs and CI; shared with the editor.
 pub const ENV: &str = "PROCYON_UPDATE_CHECK";
+/// Development only: `PROCYON_UPDATE_FAKE=v9.9.9` shows that release as newer without asking anything, so a screenshot run
+/// (`tools/shot.sh ... --menu main`) can picture the main menu's line.
+pub const FAKE_ENV: &str = "PROCYON_UPDATE_FAKE";
+/// All the request says about the program (GitHub refuses requests without a User-Agent).
+pub const USER_AGENT: &str = "OpenProcyon";
 /// The key of `release.json` that names the repository whose releases are checked (`owner/name`).
 pub const RELEASE_KEY: &str = "updates";
 /// How many releases one request lists. GitHub lists the newest first by date; the highest version among them wins, so the order
@@ -119,6 +125,12 @@ impl Check {
         Check::spawn_with(move || fetch(&releases_url(&repo), user_agent, TIMEOUT).and_then(|reply| newest(&repo, &reply, current)))
     }
 
+    /// A check that has already answered (`FAKE_ENV`, tests).
+    pub fn answered(answer: Option<Newer>) -> Check {
+        let (_, rx) = std::sync::mpsc::channel();
+        Check { rx: Mutex::new(rx), answer: OnceLock::from(answer) }
+    }
+
     fn spawn_with(work: impl FnOnce() -> Option<Newer> + Send + 'static) -> Check {
         let (tx, rx) = std::sync::mpsc::channel();
         // A thread that cannot start drops `tx` with its closure: the answer is then "nothing newer".
@@ -146,6 +158,73 @@ impl Check {
     pub fn done(&self) -> bool {
         let _ = self.newer();
         self.answer.get().is_some()
+    }
+}
+
+/// The update check of this run, while it runs and once it has answered; absent when this run does not check. The main menu shows
+/// [`Check::newer`] while the Check for Updates option is on.
+#[derive(Resource)]
+pub struct Notice(pub Check);
+
+impl Notice {
+    /// The release to show, if any.
+    pub fn newer(&self) -> Option<&Newer> {
+        self.0.newer()
+    }
+}
+
+/// Starts the check at start-up and opens the release page when the main menu's line is clicked.
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, start).add_systems(Update, open_page);
+}
+
+/// What a run does about updates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Plan {
+    /// [`FAKE_ENV`]: show this release, ask nothing.
+    Fake(Newer),
+    /// Ask about this repository's releases.
+    Ask(String),
+    Nothing,
+}
+
+/// The plan from [`FAKE_ENV`] and [`ENV`] (their values), whether the run is scripted, the player's option and the repository
+/// `release.json` names.
+fn plan(fake: Option<&str>, env: Option<&str>, scripted: bool, setting: bool, repo: Option<String>) -> Plan {
+    if let Some(v) = fake.and_then(tag_version) {
+        let version = format!("v{}.{}.{}", v[0], v[1], v[2]);
+        let url = repo.map(|r| format!("https://github.com/{r}/releases/tag/{version}")).unwrap_or_default();
+        return Plan::Fake(Newer { version, url });
+    }
+    match repo {
+        Some(repo) if enabled(env, scripted, setting) => Plan::Ask(repo),
+        _ => Plan::Nothing,
+    }
+}
+
+fn start(mut commands: Commands, settings: Option<Res<crate::menu::Settings>>) {
+    let setting = settings.is_none_or(|s| s.update_check);
+    let fake = std::env::var(FAKE_ENV).ok();
+    let env = std::env::var(ENV).ok();
+    let check = match plan(fake.as_deref(), env.as_deref(), crate::is_scripted(crate::cli::args()), setting, release_file_repo()) {
+        Plan::Fake(newer) => Check::answered(Some(newer)),
+        Plan::Ask(repo) => {
+            info!("update: asking GitHub for {repo}'s newest release");
+            Check::spawn(repo, env!("CARGO_PKG_VERSION"), USER_AGENT)
+        }
+        Plan::Nothing => return,
+    };
+    commands.insert_resource(Notice(check));
+}
+
+/// The main menu's line (`Action::OpenUpdate`): the release page in the system's browser.
+#[allow(deprecated)] // Interaction, see pointer.rs
+fn open_page(q: Query<(&Interaction, &crate::menu::Action), Changed<Interaction>>, notice: Option<Res<Notice>>) {
+    let Some(url) = notice.as_deref().and_then(Notice::newer).map(|n| n.url.clone()).filter(|u| !u.is_empty()) else { return };
+    if q.iter().any(|(i, a)| matches!(a, crate::menu::Action::OpenUpdate) && crate::pointer::down(i))
+        && let Err(e) = crate::report::open(std::path::Path::new(&url))
+    {
+        warn!("update: cannot open {url}: {e}");
     }
 }
 
@@ -309,6 +388,23 @@ mod tests {
         assert!(list.as_array().is_some_and(|l| l.iter().any(|r| r["tag_name"].as_str().and_then(tag_version).is_some())), "{reply:.200}");
         assert_eq!(newest(REPO, &reply, "999.0.0"), None);
         assert!(newest(REPO, &reply, "0.0.1").is_some());
+    }
+
+    #[test]
+    fn a_run_asks_only_as_a_release_with_the_check_on() {
+        let repo = || Some(REPO.to_string());
+        assert_eq!(plan(None, None, false, true, repo()), Plan::Ask(REPO.into()));
+        assert_eq!(plan(None, None, false, true, None), Plan::Nothing, "no release.json: a checkout, tests, CI");
+        assert_eq!(plan(None, Some("0"), false, true, repo()), Plan::Nothing);
+        assert_eq!(plan(None, None, true, true, repo()), Plan::Nothing, "a scripted run");
+        assert_eq!(plan(None, None, false, false, repo()), Plan::Nothing, "the option off");
+        let fake = plan(Some("9.9.9"), Some("0"), true, false, None);
+        assert_eq!(fake, Plan::Fake(Newer { version: "v9.9.9".into(), url: String::new() }), "the dev hook asks nothing, whatever else");
+        let Plan::Fake(n) = plan(Some("v9.9.9"), None, false, true, repo()) else { panic!() };
+        assert_eq!(n.url, format!("https://github.com/{REPO}/releases/tag/v9.9.9"));
+        assert_eq!(plan(Some("soon"), None, false, true, repo()), Plan::Ask(REPO.into()), "a bad fake is ignored");
+        assert_eq!(Check::answered(Some(n.clone())).newer(), Some(&n));
+        assert!(Check::answered(None).done());
     }
 
     #[test]

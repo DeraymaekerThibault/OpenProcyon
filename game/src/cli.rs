@@ -63,7 +63,7 @@ pub fn flag_named(arg: &str) -> Option<&'static Flag> {
 
 /// The environment variables the game reads, with what they do (a test checks each is still read somewhere in the sources).
 /// Reads stay where they are used; this is the one list.
-pub const ENV_VARS: [(&str, &str); 17] = [
+pub const ENV_VARS: [(&str, &str); 18] = [
     ("PROCYON_ASSETS", "folder of the imported assets (default: the checkout's assets/, else the per-user folder)"),
     ("PROCYON_OVERLAY", "where this launch builds its overlay of assets, content and mods"),
     ("PROCYON_FIXED_STEP", "1 or 0: one 33 ms tick per frame (also --fixed-step); 0 switches it off even for --shot"),
@@ -81,6 +81,7 @@ pub const ENV_VARS: [(&str, &str); 17] = [
     ("PROCYON_AUTOINVULN", "autopilot: the player's fleet cannot be sunk or boarded"),
     ("PROCYON_AUTOKILL", "autopilot: sink the pirate once the player is close"),
     ("PROCYON_UPDATE_CHECK", "0: never ask GitHub for a newer release (the main menu's update line)"),
+    ("PROCYON_UPDATE_FAKE", "<vX.Y.Z>: show that release as newer without asking GitHub (screenshots of the main menu's line)"),
 ];
 
 static ARGS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();

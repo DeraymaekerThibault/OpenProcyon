@@ -131,6 +131,12 @@ fn build(
                     // Not retail: the engine's version in the bottom-left corner.
                     let version = format!("OpenProcyon {}", env!("CARGO_PKG_VERSION"));
                     ctx.text(c, "Univers10", &version, 19.0, 212.0, 572.0, false, Color::srgb(0.6, 0.64, 0.7));
+                    // Not retail: a newer release (#894), above the version; a click opens its page. PROVISIONAL: its place and words
+                    // (no screenshot yet: `PROCYON_UPDATE_FAKE=v9.9.9 tools/shot.sh local/update.png --shot-frame 120 --menu main`).
+                    if let Some(newer) = model.update.as_deref().and_then(crate::update::Notice::newer).filter(|_| model.settings.update_check) {
+                        let label = format!("{} available", newer.version);
+                        ctx.text_button(c, [19.0, 521.0, 212.0, 549.0], &label, "BlackChancery16", Action::OpenUpdate);
+                    }
                 }
                 if *state.get() == Screen::SinglePlayer {
                     // Not retail: a small corner button, like Mods on the main menu; the retail Single Player menu has no Custom Missions entry.
@@ -646,8 +652,9 @@ fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, in
     settings_frame(ctx, c, ingame, (Page::Options, Screen::Options));
     let title = if display { "IDGS_TPFRONTENDTEXT_SCREENS_DISPLAY_OPTIONS" } else { "IDGS_TPFRONTENDTEXT_SCREENS_SOUND_OPTIONS" };
     ctx.text(c, "BlackChancery22", &s(title), 250.0, 300.0, if ingame { 190.0 } else { 160.0 }, true, SETTINGS_GOLD);
-    // Display has seven rows (three more than retail), eight on the front end with Relay, so they sit closer; in game the last must
-    // clear the back arrow.
+    // Display has eight rows (four more than retail), nine on the front end with Relay, so they sit closer; in game the last must
+    // clear the back arrow. PROVISIONAL: the eighth (Check for Updates, #894) is not yet checked on a screenshot
+    // (`tools/shot.sh local/display.png --shot-frame 120 --menu display`, and in game).
     let relay = display && !ingame;
     let (top, step, l, r) = match (ingame, display) {
         (true, false) => (215.0, 38.0_f32, 170.0, 630.0),
