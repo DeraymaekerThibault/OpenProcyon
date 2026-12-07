@@ -6,6 +6,9 @@
 //! ordered to All Stop, as the film's solar sails fold away. With `fan` a Navy sail does not fold like a roller blind but
 //! like a hand fan: its ribs swing in from both sides and up onto the mast while its hub slides onto the mast, so the shut sail
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
+//! `smooth` (off unless the profile sets it) keeps the welded shading normal across adjacent triangles of one layer, the back
+//! layer facing the other way, instead of each retail triangle's facet. The billow and the pleats still tilt that normal, and
+//! the cut mesh does not change.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
 //! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
@@ -62,6 +65,10 @@ pub struct Sails {
     pub billow: f32,
     /// Solid cloth instead of retail's see-through sails (they then also cast shadows).
     pub opaque: bool,
+    /// Welded shading normals across adjacent triangles of one layer, the back layer facing the other way. False (the
+    /// default, and what an absent key means) leaves each retail triangle a facet. Not retail. The cut shape does not change;
+    /// the billow and the pleats still tilt the normal.
+    pub smooth: bool,
     /// Share of a sail's height folded away while its ship is ordered to stop; 0 = never, as in classic.
     pub furl: f32,
     /// Sails that fold like a hand fan instead of a roller blind.
@@ -113,6 +120,7 @@ pub fn parse(s: &Value) -> Option<Sails> {
         transmission: num(&s["transmission"], 0.0),
         billow: num(&s["billow"], 0.0),
         opaque: s["opaque"].as_bool().unwrap_or(false),
+        smooth: s["smooth"].as_bool().unwrap_or(false),
         furl: num(&s["furl"], 0.0).clamp(0.0, 1.0),
         fan: s["fan"].is_object().then(|| Fan {
             matching: Names::parse(&s["fan"]["match"]),
@@ -406,9 +414,10 @@ pub(super) fn sails(
                 match (&cut, &rows) {
                     (Some((m, b)), Some(rows)) => {
                         let mut fine = m[k].clone();
-                        // shaded by the cut cloth's own facets at rest (the fold data keeps the way the cloth bellies); the bounds
-                        // hold the sail open, bellied and shut, so culling never cuts it off
-                        fine.compute_smooth_normals();
+                        // facets, or with `smooth` the welded normals (the back layer turned around). The fold rows keep the
+                        // belly direction, one way for both layers. The bounds hold the sail open, bellied and shut, so culling
+                        // never cuts it off
+                        shade_normals(&mut fine, &b.leader, b.parts[k].clone(), s.smooth);
                         add_fold(&mut fine, &rows[b.parts[k].clone()]);
                         entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
                     }
@@ -423,6 +432,26 @@ pub(super) fn sails(
                 }
                 entity.try_insert(sail);
             }
+        }
+    }
+}
+
+/// Shading normals of one cut part. With `smooth`, keep the welded normals `subdivide` stored (one value where adjacent
+/// retail triangles of a layer meet) and turn the back layer to face the other way: its vertices follow the layer that faces
+/// the way the sail bellies (`leader`), and the cloth is one-sided. Otherwise each retail triangle keeps the facet
+/// `compute_smooth_normals` gives on its own unwelded patch. Positions stay as they are either way. The fold rows are separate
+/// and still carry the belly direction, one way for both layers; `sail_fold.wesl`'s `tilted` then bends this shading normal for
+/// the billow and the pleats.
+fn shade_normals(mesh: &mut Mesh, leader: &[usize], part: std::ops::Range<usize>, smooth: bool) {
+    if !smooth {
+        mesh.compute_smooth_normals();
+        return;
+    }
+    let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else { return };
+    for (i, n) in nor.iter_mut().enumerate() {
+        let v = part.start + i;
+        if leader[v] != v {
+            *n = n.map(|c| -c);
         }
     }
 }

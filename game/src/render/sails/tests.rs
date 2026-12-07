@@ -60,6 +60,8 @@ fn each_sail_of_a_mesh_folds_up_to_its_own_top() {
         assert!((top - f.y - 0.1 * (top - p.y)).abs() < 1e-4 && f.x == p.x && f.z == p.z, "{p} -> {f}");
     }
     assert_eq!(parse(&serde_json::json!({})).unwrap().furl, 0.0, "classic unless asked");
+    assert!(!parse(&serde_json::json!({})).unwrap().smooth, "faceted unless asked");
+    assert!(parse(&serde_json::json!({"smooth": true})).unwrap().smooth);
 }
 
 /// A half disc of radius 10 standing on its straight edge (the yard, along x), 48 wedges from the centre, as many vertices as a
@@ -543,6 +545,100 @@ fn a_triangle_with_no_twin_gets_a_reversed_copy_so_the_sail_shows_from_behind() 
     assert!(front > 0 && front == behind, "{front} facing forward, {behind} back");
     // the copy is the same cloth: it moves with the original
     assert!((0..b.rest.len()).all(|i| b.pin[i] == b.pin[b.leader[i]] && b.normal[i] == b.normal[b.leader[i]]));
+}
+
+/// Two triangles sharing an edge, folded so they are not one plane.
+fn crease() -> Mesh {
+    let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    m.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 1.2]]);
+    m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    m.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    m.insert_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]));
+    m
+}
+
+fn float_bits(mesh: &Mesh, position: bool) -> Vec<[u32; 3]> {
+    let attr = if position { Mesh::ATTRIBUTE_POSITION } else { Mesh::ATTRIBUTE_NORMAL };
+    let Some(VertexAttributeValues::Float32x3(v)) = mesh.attribute(attr) else { panic!() };
+    v.iter().map(|c| c.map(f32::to_bits)).collect()
+}
+
+fn vecs(mesh: &Mesh, position: bool) -> Vec<Vec3> {
+    let attr = if position { Mesh::ATTRIBUTE_POSITION } else { Mesh::ATTRIBUTE_NORMAL };
+    let Some(VertexAttributeValues::Float32x3(v)) = mesh.attribute(attr) else { panic!() };
+    v.iter().map(|c| Vec3::from(*c)).collect()
+}
+
+/// `parts` are the layers of one cloth. Smooth-off normals match `compute_smooth_normals` bit for bit; smooth-on keeps the welded
+/// normal at a vertex shared by adjacent triangles of one layer, and the other layer faces the opposite way. Neither moves a vertex.
+fn layers_share_when_smooth(parts: &[&Mesh]) {
+    let (meshes, b) = subdivide(parts, None, &[]).unwrap();
+    assert!(b.normal.iter().zip(&b.leader).all(|(n, &l)| *n == b.normal[l]), "the belly direction stays one way for both layers");
+    let (mut at, mut facets_at) = (std::collections::HashMap::<([i64; 3], bool), Vec<Vec3>>::new(), std::collections::HashMap::<([i64; 3], bool), Vec<Vec3>>::new());
+    for (k, mesh) in meshes.iter().enumerate() {
+        let part = b.parts[k].clone();
+        let mut off = mesh.clone();
+        shade_normals(&mut off, &b.leader, part.clone(), false);
+        let mut facet = mesh.clone();
+        facet.compute_smooth_normals();
+        assert_eq!(float_bits(&off, false), float_bits(&facet, false), "smooth off is the facet normals, byte for byte");
+        assert_eq!(float_bits(&off, true), float_bits(mesh, true), "facets do not move a vertex");
+        let mut on = mesh.clone();
+        shade_normals(&mut on, &b.leader, part.clone(), true);
+        assert_eq!(float_bits(&on, true), float_bits(mesh, true), "smooth does not move a vertex");
+        let (pos, nor, was) = (vecs(&on, true), vecs(&on, false), vecs(mesh, false));
+        let fnor = vecs(&facet, false);
+        for i in 0..pos.len() {
+            let v = part.start + i;
+            let (got, src) = (nor[i], was[i]);
+            if b.leader[v] == v {
+                assert_eq!(got, src, "the leader layer keeps the welded normal");
+            } else {
+                assert_eq!(got, -src, "the back layer faces the other way");
+            }
+            let key = (spot(pos[i].to_array()), b.leader[v] == v);
+            at.entry(key).or_default().push(got);
+            facets_at.entry(key).or_default().push(fnor[i]);
+        }
+    }
+    let (mut welded, mut creased, mut opposed) = (0, 0, 0);
+    for (key, ns) in &at {
+        if ns.len() < 2 {
+            continue;
+        }
+        welded += 1;
+        assert!(ns.iter().all(|n| (*n - ns[0]).length() < 1e-5), "one layer shares a normal at {key:?}: {ns:?}");
+        let facets = &facets_at[key];
+        if facets.iter().any(|n| (*n - facets[0]).length() > 1e-3) {
+            creased += 1;
+        }
+    }
+    for ((p, leader), ns) in &at {
+        if !leader {
+            continue;
+        }
+        let Some(back) = at.get(&(*p, false)) else { continue };
+        assert!((ns[0] + back[0]).length() < 1e-4, "layers face apart at {p:?}: {} vs {}", ns[0], back[0]);
+        opposed += 1;
+    }
+    assert!(welded > 0 && creased > 0 && opposed > 0, "shared {welded}, creased when faceted {creased}, opposed {opposed}");
+}
+
+#[test]
+fn smooth_shading_welds_a_layer_and_turns_the_back_around_and_off_keeps_the_facets() {
+    let front = crease();
+    let back = back_of(&front);
+    layers_share_when_smooth(&[&two_layers(&front)]);
+    layers_share_when_smooth(&[&front, &back]);
+    // a fan's hub is where its wedges meet; smoothing must not move it
+    let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.02 };
+    let (meshes, b) = subdivide(&[&fan_mesh()], Some(&fan), &[]).unwrap();
+    let hub = |m: &Mesh| vecs(m, true).iter().any(|p| p.length() < 1e-5);
+    assert!(hub(&meshes[0]), "the cut keeps the hub");
+    let mut on = meshes[0].clone();
+    shade_normals(&mut on, &b.leader, b.parts[0].clone(), true);
+    assert_eq!(float_bits(&on, true), float_bits(&meshes[0], true), "smooth does not move the hub");
+    assert!(hub(&on));
 }
 
 #[test]

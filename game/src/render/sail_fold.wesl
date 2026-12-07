@@ -10,8 +10,9 @@
 //   fan point its fan's pivot, plane normal and where the pivot goes when the fan is shut (xyz each).
 // What is the sail's own is at its row (the mesh instance's tag) in two buffers shared by every sail, so sails of one texture
 // share one material and batch.
-// The mesh's own normals are the cut cloth's geometric ones at rest (so each fan wedge shades as a facet); the bulge and the fold
-// tilt and turn them.
+// The mesh's own normals are the cut cloth's geometric ones at rest (so each fan wedge shades as a facet), unless the profile sets
+// `sails.smooth`: then they are the welded normals across adjacent triangles of one layer, each layer facing its own way. Either
+// way the bulge and the fold tilt and turn them (`tilted`).
 // The normals follow the bulge and the fold analytically (gradients baked once), so nothing is rebuilt on the CPU.
 
 // What moves, a row for every sail (`STATE` in sails.rs): x the ship's smoothed share of full speed, y the sail's clock, z how far
