@@ -567,8 +567,19 @@ impl Checker<'_> {
     /// An error text of the loader with the folders taken out of its paths (the scratch overlay and the mod), and the
     /// `(source <path>)` the loader adds to a path it has already named.
     fn tidy(&self, text: &str) -> String {
-        // `join("")` ends a folder with the platform's separator (`\` on Windows), the one a joined path has after it.
-        let mut text = text.replace(&self.root.join("").display().to_string(), "").replace(&self.dir.join("").display().to_string(), "");
+        // `join("")` ends a folder with the platform's separator (`\` on Windows), the one a joined path has after it. Each folder
+        // as given and resolved: the overlay names its files by the resolved path, which on Windows has the `\\?\` prefix and the
+        // long names (`C:\Users\RUNNER~1` resolves to `C:\Users\runneradmin`); the longest spelling goes first.
+        let mut text = text.to_string();
+        for folder in [self.root.as_path(), self.dir] {
+            let resolved = std::fs::canonicalize(folder).ok();
+            let unprefixed = resolved.as_ref().and_then(|r| r.to_str()?.strip_prefix(r"\\?\").map(PathBuf::from));
+            let mut spellings: Vec<String> = [Some(folder.to_path_buf()), resolved, unprefixed].into_iter().flatten().map(|p| p.join("").display().to_string()).collect();
+            spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            for s in spellings {
+                text = text.replace(&s, "");
+            }
+        }
         while let Some(i) = text.find(" (source ") {
             let Some(len) = text[i..].find(')') else { break };
             text.replace_range(i..=i + len, "");
@@ -1064,6 +1075,13 @@ mod tests {
         assert_eq!(lines(&once), lines(&check_mod(&m, Some(&base))));
         assert!(has(&once, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown 'Ship_Gone'"), "{:?}", lines(&once));
         assert!(kept.join("overlay").is_dir(), "the folder is kept for the next check");
+        // The message names the file in the overlay, never where the overlay is, whatever spelling of the folder the tool gave
+        // (here not its resolved path, as with Windows short names like `C:\Users\RUNNER~1`, or the `\\?\` prefix).
+        let unresolved = check_mod_in(&m, Some(&base), &kept.join("."));
+        assert_eq!(lines(&unresolved), lines(&once));
+        let message = &once.iter().find(|f| f.file == "ships/Ship_B/ship.json").unwrap().message;
+        let named = message.strip_prefix("extends unknown 'Ship_Gone' (no ").and_then(|m| m.strip_suffix(')')).unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(named.replace('\\', "/"), "ships/Ship_Gone/ship.json", "{message}");
         put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_A"}));
         let again = check_mod_in(&m, Some(&base), &kept);
         assert_eq!(lines(&again), lines(&check_mod(&m, Some(&base))));
