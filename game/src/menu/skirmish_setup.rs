@@ -93,7 +93,7 @@ impl SlotKind {
             Kind::Closed => SlotKind::Closed,
         }
     }
-    fn kind(self) -> Kind {
+    pub(crate) fn kind(self) -> Kind {
         match self {
             SlotKind::Human => Kind::Human,
             SlotKind::Computer => Kind::Computer,

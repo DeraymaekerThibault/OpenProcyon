@@ -125,7 +125,15 @@ The joining machine sends its version, a count of its loaded game definitions, a
 - The "data" check compares a count of loaded definitions, not a checksum of files *(inferred)*.
 - A host that never answers gives *Connection Lost*.
 - Every one of these dialogs has one button, **OK**, back to the game list.
-- An accepted machine takes the first free slot, as a human who is not ready.
+- An accepted machine takes the **first free slot**, as a human who is not ready. A free slot is an Open row. A computer on another
+  row, including a computer on the other team, does not make the game full and does not hide an Open row after it. On Border
+  Dispute the rows are Navy, Procyon, Navy, Procyon; a computer in the first Procyon row (team 2) leaves the second Navy row
+  open, and the joiner takes that row.
+- **Flags on an open map.** Fleets of one type cannot share a flag (the skirmish lobby's rule, `skirmish-setup.md`). Every row
+  opens on flag 0, so the second live fleet of a type — the second Navy on Border Dispute, once a player takes it — takes the
+  lowest flag of that type that no other live row flies, the same rule as turning a row into a computer. A flag nobody else
+  flies is kept. Historical maps are not under this rule: they open with every row on flag 0. PROVISIONAL: not watched in a
+  retail two-machine game; it is the lobby's own flag rule applied when a row becomes a player.
 
 ## Leaving and losing the connection
 
@@ -149,6 +157,10 @@ The joining machine sends its version, a count of its loaded game definitions, a
 - Next on the stats screen goes to the main menu. This is the same path as a single-player skirmish; nothing returns to the
   lobby.
 - Not read: whether going back to the main menu closes the session.
+- A later Create Network Game opens its lobby on the **map's own rows** (historical: the other rows start as computers; open:
+  the other rows start Open, every flag 0), with that screen's victory points and fleet size. It does not keep the previous
+  match's seats, teams, fleets or player names. PROVISIONAL: the original's session close was not read; this is what "the lobby
+  opens from the map picked on Create Network Game" already requires. A second game in one retail run was not watched.
 
 ## Online-service parts: left out
 
@@ -192,7 +204,9 @@ Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready pl
 shows on every machine (ours loads first and waits after, so it appears once this machine has loaded, and its bar counts the
 machines that have); the chat area shows only the lobby's notices (no chat, #750 decision 7); on a free-for-all map a machine that
 joins takes the first team no other live row is on when its Open row's team (from the map file) is another row's, as a new
-computer does, so two ready players can never be stuck on one team with nothing left to change. All PROVISIONAL.
+computer does, so two ready players can never be stuck on one team with nothing left to change. On an open map a joiner whose
+row would share a flag with another live fleet of its type is given the lowest free flag before the lobby is sent, and a game
+hosted from the menus opens on the map's own rows rather than the previous match's seats. All PROVISIONAL.
 
 Two places where ours differs from the original:
 - The host leaving ends our match (ours relays every turn through the host); in the original another machine takes over as host.

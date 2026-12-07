@@ -707,6 +707,11 @@ impl Skirmish {
     }
     pub(super) fn load_map(&mut self) {
         self.map_doc = self.maps.get(self.selected).and_then(|m| MapDoc::load(&m.0)).unwrap_or_default();
+        self.opening_rows();
+    }
+    /// The selected map's rows as a lobby opens them (`new_slots`). A previous match's seats, teams and fleets are dropped:
+    /// Create Network Game picks the map, and the next hosted game starts from those rows again (`net::lobby`).
+    pub(crate) fn opening_rows(&mut self) {
         self.slots = new_slots(&self.map_doc);
         self.error = None;
         (self.ship_pick, self.fleet_pick, self.scroll) = (0, 0, 0);
@@ -715,6 +720,8 @@ impl Skirmish {
         self.flag_picker = false;
         self.slot_scroll = 0;
         self.arms_open = false;
+        self.seat_names.clear();
+        self.seat = None;
     }
     /// The hull the Ship Information panel and the preview show: the picked fleet slot after clicking it (or adding a ship), else the
     /// clicked type, else nothing. Retail: the fleet screen opens blank.
