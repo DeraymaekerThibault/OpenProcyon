@@ -4,8 +4,8 @@
 //!
 //! What it may contact is not built in: the repository comes from `updates` in `release.json` beside the program
 //! (`commands::net::RELEASE_FILE`, written by `tools/package_release.py`), so a build without that file (a checkout, tests, CI, a
-//! fork that leaves the key out) never checks. The request carries nothing but a generic User-Agent. Every failure (offline,
-//! rate-limited, a bad reply) means "nothing newer", never an error.
+//! fork that leaves the key out) never checks. The request carries no personal data: its User-Agent names the program, and GitHub
+//! sees the address it comes from, as for any web request. Every failure (offline, rate-limited, a bad reply) means "nothing newer", never an error.
 use bevy::prelude::*;
 use serde_json::Value;
 use std::sync::Arc;

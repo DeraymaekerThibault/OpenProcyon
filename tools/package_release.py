@@ -44,8 +44,9 @@ This download contains no game content: you need your own copy of the original g
 3. Optional HD skies: in Mods, pick "Remaster look" and press "Bake HD skies" (a few minutes, once). They are made from your
    own game files, so they cannot be part of the download. From a terminal: {importer} --bake-skies
 
-Updates: at start the game asks GitHub once whether a newer release exists, sending nothing but the name "OpenProcyon", and
-the main menu says so when there is one. To turn it off: Check for Updates in Options > Display Options (the game then
+Updates: at start the game asks GitHub once whether a newer release exists, and the main menu says so when there is
+one. The request carries no personal data: it names the program only as "OpenProcyon" (GitHub sees your
+address, as for any web request). To turn it off: Check for Updates in Options > Display Options (the game then
 asks nothing), or set PROCYON_UPDATE_CHECK=0.
 
 OpenProcyon is free software under the GNU GPL v3.0 or later (LICENSE); source code:
