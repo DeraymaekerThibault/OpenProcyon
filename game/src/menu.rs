@@ -133,6 +133,8 @@ pub enum Action {
     QuickLoad,
     /// Not retail: load the player's newest save (the main menu's Continue).
     Continue,
+    /// Not retail: the main menu's update line (#894) opens the newer release's page (`update::open_page`).
+    OpenUpdate,
     Rebind(usize),
     RestoreKeys,
     /// Step one Sound / Display option (`Settings`).
@@ -569,6 +571,8 @@ pub struct MenuModel<'w> {
     /// A network lobby's rules and what its screens show beyond the rows.
     pub seats: Option<Res<'w, NetSeats>>,
     pub lobby: Option<Res<'w, LobbyView>>,
+    /// The update check (#894), when this run checks.
+    pub update: Option<Res<'w, crate::update::Notice>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -756,7 +760,9 @@ impl MenuModel<'_> {
                 sk.map_scroll,
                 sk.slot_scroll
             ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
-                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref()),
+                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref())
+                // the update answer comes after the menu is drawn
+                + &format!("|{:?}", self.update.as_deref().and_then(crate::update::Notice::newer)),
         )
     }
 }

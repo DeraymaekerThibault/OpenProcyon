@@ -128,9 +128,17 @@ fn build(
                         let label = format!("Continue: {} · {} VP", crate::menu::mission_label(&s.mission), s.points);
                         ctx.text_button(c, [330.0, 553.0, 620.0, 581.0], &label, "BlackChancery16", Action::Continue);
                     }
-                    // Not retail: the engine's version in the bottom-left corner.
+                    // Not retail: the engine's version in the bottom-left corner and, when a newer release exists (#894), a button
+                    // for it right after: one row with Continue and Mods, centred on its middle. A click opens the release page.
+                    // Checked on a screenshot (`PROCYON_UPDATE_FAKE=v9.9.9 tools/shot.sh local/update.png --shot-frame 120 --menu main`).
+                    let (top, bottom) = (553.0, 581.0);
                     let version = format!("OpenProcyon {}", env!("CARGO_PKG_VERSION"));
-                    ctx.text(c, "Univers10", &version, 19.0, 212.0, 572.0, false, Color::srgb(0.6, 0.64, 0.7));
+                    ctx.text(c, "Univers10", &version, 19.0, 212.0, (top + bottom) / 2.0, false, Color::srgb(0.6, 0.64, 0.7));
+                    if let Some(newer) = model.update.as_deref().and_then(crate::update::Notice::newer).filter(|_| model.settings.update_check) {
+                        let left = 19.0 + ctx.text_width("Univers10", &version) + 10.0;
+                        let label = ctx.fit("BlackChancery16", &format!("{} available", newer.version), 136.0);
+                        ctx.text_button(c, [left, top, left + 150.0, bottom], &label, "BlackChancery16", Action::OpenUpdate);
+                    }
                 }
                 if *state.get() == Screen::SinglePlayer {
                     // Not retail: a small corner button, like Mods on the main menu; the retail Single Player menu has no Custom Missions entry.
@@ -646,14 +654,15 @@ fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, in
     settings_frame(ctx, c, ingame, (Page::Options, Screen::Options));
     let title = if display { "IDGS_TPFRONTENDTEXT_SCREENS_DISPLAY_OPTIONS" } else { "IDGS_TPFRONTENDTEXT_SCREENS_SOUND_OPTIONS" };
     ctx.text(c, "BlackChancery22", &s(title), 250.0, 300.0, if ingame { 190.0 } else { 160.0 }, true, SETTINGS_GOLD);
-    // Display has seven rows (three more than retail), eight on the front end with Relay, so they sit closer; in game the last must
-    // clear the back arrow.
+    // Display has eight rows (four more than retail), nine on the front end with Relay, so they sit closer: on the front end Restore
+    // Defaults below them must end above the bottom frame (ref y 507, as before Check for Updates, #894); in game the last row must
+    // clear the back arrow. PROVISIONAL: the in-game page with its eighth row is not checked on a screenshot yet.
     let relay = display && !ingame;
     let (top, step, l, r) = match (ingame, display) {
         (true, false) => (215.0, 38.0_f32, 170.0, 630.0),
         (true, true) => (190.0, 29.0, 170.0, 630.0),
         (false, false) => (205.0, 50.0, 60.0, 700.0),
-        (false, true) => (195.0, 35.0, 60.0, 700.0),
+        (false, true) => (188.0, 32.0, 60.0, 700.0),
     };
     let h = step.min(36.0) - 4.0;
     let font = if display { "UniversLightBold14" } else { "UniversBold14" };

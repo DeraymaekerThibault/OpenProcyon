@@ -758,6 +758,19 @@ fn the_developer_console_option_is_off_by_default_listed_on_display_and_saved() 
 }
 
 #[test]
+fn the_update_check_option_is_on_by_default_listed_on_display_and_saved() {
+    let mut s = Settings::default();
+    assert!(s.update_check, "on by default (#894)");
+    let row = |s: &Settings| s.rows(true).into_iter().find(|r| r.0 == Setting::UpdateCheck).map(|r| (r.1, r.2));
+    assert_eq!(row(&s), Some(("Check for Updates", "On".to_string())));
+    s.step(Setting::UpdateCheck);
+    assert!(!s.update_check && row(&s).unwrap().1 == "Off");
+    s.step(Setting::RestoreDisplay);
+    assert!(!s.update_check, "restoring the display defaults leaves it alone");
+    assert!(!s.rows(false).iter().any(|r| r.0 == Setting::UpdateCheck), "not on the Sound screen");
+}
+
+#[test]
 fn the_fps_counter_setting_is_off_by_default_and_not_a_menu_row() {
     let s = Settings::default();
     assert!(!s.fps, "off by default");

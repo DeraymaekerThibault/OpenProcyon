@@ -361,6 +361,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Game Summary: a line under each player with the ships they sank by class, ships they captured by boarding, lifeboats picked up and dockings | always | presentation | `game/src/stats.rs`, `game/src/lifeboats.rs`, `game/src/classic/menu.rs` |
 | Why under a network dialog (each item that differs, why the connection was lost) | always | control | `game/src/classic/net_dialog.rs` |
 | Reports of failed matches and crashes, sent to the relay only when the player says so (#833 phase C, `docs/relay-data.md`) | a relay set | control | `game/src/report.rs`, `game/src/classic/report.rs` |
+| Update check: one request to GitHub's release list at start, and a line when a newer release exists (#894; nothing but a generic User-Agent is sent) | a release whose `release.json` names `updates` (`tools/package_release.py` writes it), with Check for Updates on (Options > Display Options) and `PROCYON_UPDATE_CHECK` not `0`; never in a scripted run | control | `game/src/update.rs`, `game/src/menu/settings.rs`, `game/src/classic/menu.rs` |
 | Free camera | `data/camera.json` (the bundled `free-camera` mod, on by default) | presentation | `game/src/view.rs` |
 | Cube-map skies | `models/sky/<sky>_cube.png` | presentation | `game/src/view.rs` |
 | Wake tint per fleet type | `data/fx/wake_tint.json` | presentation | `game/src/wake.rs` |
