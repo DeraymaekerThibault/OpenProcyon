@@ -27,7 +27,7 @@ described in our own words.
   host/ready flags. Column titles use the Players / Race / Team strings.
 - Ship Selection Screen (`Ship Selection Screen.tst`, backdrop `ShipScreen`): tabs Ships/Crew/Arms, a ship viewport, Ship
   Information, Ship Victory Points, Ship Types Available (scrollable list), Add, Drop, Auto Assign, Fleet Select (the fleet being built),
-  Load/Save Fleet. Launching without a fleet gives "You must select a fleet to continue."; losing/changing team resets the fleet.
+  Load/Save Fleet. Launching without a fleet gives "You must select a fleet to continue."; changing fleet type resets the fleet (a team change does not, see the Lobby notes).
 - Ship Types Available (`ShipSelectionScrollableTextList`, populate): walks every registered entity type and lists the ship
   types whose `Ship Race` equals the player's fleet type. No other filter was found there.
 
@@ -47,10 +47,19 @@ Computer / Open / Close, an Open slot Open / Close / Computer (the current value
 fleet or team. *Launch Game* and *I'm Ready* are greyed until the setup is valid (a computer opponent and an assembled fleet; the
 exact trigger of each is PROVISIONAL).
 - Free-for-all maps (Diablo Strait ...): your fleet type starts as Navy, team 1. The fleet cell is a pull-down (Navy / Pirate /
-  Procyon) and the team cell a pull-down of Team 1 to Team 8, for you and for computers alike. A newly added computer takes the fleet type of its slot: slot 1 Pirate, 2 Procyon, 3 Navy and so on round (the player is
-  slot 0, Navy), and the lowest free team number (owner observation; the first computer was seen as Pirate, Team 2).
-  Fleets of one type cannot share a flag: a new fleet takes the lowest free flag of its type, a taken flag is dimmed in the picker. Changing a fleet type or team empties that
-  player's fleet (the game's own text: the host changed your team, resetting your fleet).
+  Procyon) and the team cell a pull-down of Team 1 to Team 8, for you and for computers alike. Read in the original's code and
+  checked on the lobby (2026-12-07, a computer put in row 4 first came up Navy, Team 4, Navy flag 4 of 10):
+  - A row turned into a Computer takes its map player's team, or when the map gives none (every free-for-all map), the team with
+    its own row number (row 1 = Team 1), whoever else is on it. Its fleet type is its map team's race when that team locks the
+    race, else Navy, Pirate, Procyon by row (row 1 Navy, row 2 Pirate, row 3 Procyon, row 4 Navy again). Its flag is the flag with
+    its own row number among its fleet type's ten. Its fleet is built then.
+  - Changing a row's fleet type puts it on the flag with its row number among the new type's ten; a computer's fleet is rebuilt,
+    your own fleet, crew and arms are emptied.
+  - Changing a team on a free-for-all map changes only the team: fleet, fleet type and flag stay (checked: a two-ship fleet stayed
+    after Team 1 to Team 3). Only on a map whose team list locks races does a team change bring the team's race, and with it
+    the fleet type reset above.
+  - Nothing keeps two fleets of one type off the same flag: computers differ only because their row numbers differ, and your own
+    picker offers all ten (checked: you can fly the flag of a Navy computer in row 7).
 - The map flag *Is Alliance Change Allowed* is what unlocks those pull-downs: true on exactly the free-for-all maps (Diablo Strait, Dragons' Nest, Shadow Dance, Zemyatin), false on every team map (checked against the lobby on both kinds).
 - Team maps (Border Dispute ...): fleet and team cells have no pull-down for anyone; the team column shows the map's team name
   (Navy, Procyon ...) and the fleet type is the team's race.
@@ -132,7 +141,8 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
   positions inside the frame.
 - Slot bar: five slots at a time with scroll arrows (`Skirmish::slot_scroll`), following the picked slot.
 - Posted crew move by dragging their face onto another post (the points come back and are re-spent; a failed drop puts them back).
-- Flag column: only your own flag is clickable; it opens a modal gold frame with your fleet type's ten flags (two rows of five); a pick sets
+- Flag column: only your own flag is clickable; it opens a modal gold frame with your fleet type's ten flags (two rows of five, filled column by column: flag k sits in
+  column k / 2, row k % 2, counting from 0), all drawn alike; a pick sets
   the flag and closes it, a click outside does nothing (measured). Computers' flags cannot be changed. The remake draws the same
   (`Skirmish::flag_picker`, `Slot::flag`); the frame art is the generic dialog frame stretched (PROVISIONAL).
 - Lobby pull-downs stay open only while the button is held on the original: press the cell, drag to an entry, release. The remake

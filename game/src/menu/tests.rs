@@ -353,7 +353,7 @@ fn lobby_actions_edit_slots_and_fleet() {
     apply(&mut sk, &lib, &Action::PickShip(0));
     apply(&mut sk, &lib, &Action::AddShip);
     sk.choose(Cell::Team(0), Choice::Team(4));
-    assert!(sk.slots[0].fleet.is_empty() && sk.slots[0].team == 4, "the original resets the fleet when the team changes");
+    assert!(sk.slots[0].fleet.len() == 1 && sk.slots[0].team == 4, "the original keeps the fleet when the team changes");
     sk.choose(Cell::Player(2), Choice::Computer);
     assert_eq!(sk.slots[2].kind, Kind::Computer);
 }
@@ -395,27 +395,31 @@ fn auto_assign_mixes_hulls_that_fit_and_spends_the_rest_on_crew() {
 }
 #[test]
 #[ignore = "needs imported assets"]
-fn computers_cycle_fleet_types_by_slot_and_fleets_never_share_a_flag() {
+fn computers_take_fleet_type_team_and_flag_from_their_slot() {
     let mut sk = skirmish("diablo_straight");
-    for i in 1..=4 {
+    // Retail, Diablo Strait: row 4 filled first is Navy, Team 4, Navy flag 3 (not the lowest free team or flag).
+    sk.choose(Cell::Player(3), Choice::Computer);
+    assert_eq!((sk.slots[3].race, sk.slots[3].team, sk.slots[3].flag), (Race::Navy, 3, 3));
+    // A fleet type change keeps the team and puts the slot on the new type's flag of the same number.
+    sk.choose(Cell::Fleet(3), Choice::Fleet(Race::Pirate));
+    assert_eq!((sk.slots[3].race, sk.slots[3].team, sk.slots[3].flag), (Race::Pirate, 3, 3));
+    for i in [1, 2, 4] {
         sk.choose(Cell::Player(i), Choice::Computer);
     }
     assert_eq!(
-        sk.slots.iter().take(5).map(|s| s.race).collect::<Vec<_>>(),
-        [Race::Navy, Race::Pirate, Race::Procyon, Race::Navy, Race::Pirate],
-        "Navy, Pirate, Procyon, then round again"
+        sk.slots.iter().take(5).map(|s| (s.race, s.team, s.flag)).collect::<Vec<_>>(),
+        [(Race::Navy, 0, 0), (Race::Pirate, 1, 1), (Race::Procyon, 2, 2), (Race::Pirate, 3, 3), (Race::Pirate, 4, 4)],
+        "Navy, Pirate, Procyon by slot, round again"
     );
-    // Two Navy fleets: the second gets the next flag, and the first cannot take it.
-    assert_eq!((sk.slots[0].flag, sk.slots[3].flag), (0, 1));
-    assert!(sk.flag_taken(0, Race::Navy, 1));
+    // The human may fly a flag another fleet of the type flies (retail: Navy flag 6 beside a row-7 Navy computer).
+    sk.choose(Cell::Player(6), Choice::Computer);
+    assert_eq!((sk.slots[6].race, sk.slots[6].flag), (Race::Navy, 6));
     let lib = crate::testutil::lib();
-    apply(&mut sk, &lib, &Action::PickFlag(1));
-    assert_eq!(sk.slots[0].flag, 0, "a taken flag is refused");
-    apply(&mut sk, &lib, &Action::PickFlag(5));
-    assert_eq!(sk.slots[0].flag, 5);
-    // Changing a fleet type moves it off a flag the new type's fleets already fly.
-    sk.choose(Cell::Fleet(3), Choice::Fleet(Race::Pirate));
-    assert_ne!(sk.slots[3].flag, sk.slots[4].flag);
+    apply(&mut sk, &lib, &Action::PickFlag(6));
+    assert_eq!(sk.slots[0].flag, 6);
+    // A team change keeps the flag.
+    sk.choose(Cell::Team(4), Choice::Team(0));
+    assert_eq!((sk.slots[4].team, sk.slots[4].flag), (0, 4));
 }
 #[test]
 #[ignore = "needs imported assets"]

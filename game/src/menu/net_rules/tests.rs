@@ -239,12 +239,11 @@ fn a_machine_joining_a_free_for_all_map_gets_a_team_of_its_own() {
     assert_ne!(sk.slots[1].team, sk.slots[0].team, "not on the host's team");
     sk.slots[1].fleet = vec!["Ship_Pirate_Sloop".into()];
     assert_eq!(seats(true, 0, [true, true, false, false]).launch_error(&sk), None);
-    // A new computer on such a map takes a team of its own the same way; picking Computer again keeps it.
+    // A new computer keeps its row's map team (the original), even one another row is on; picking Computer again keeps it.
     sk.choose(Cell::Player(3), Choice::Computer);
-    let team = sk.slots[3].team;
-    assert!(![sk.slots[0].team, sk.slots[1].team].contains(&team), "computer on team {team}");
+    assert_eq!(sk.slots[3].team, 0);
     sk.choose(Cell::Player(3), Choice::Computer);
-    assert_eq!(sk.slots[3].team, team);
+    assert_eq!(sk.slots[3].team, 0);
     // A row whose map team nobody else is on keeps it.
     sk.slots[1].team = 5;
     sk.own_team(1);

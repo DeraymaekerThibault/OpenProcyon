@@ -1178,24 +1178,17 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
         }
     }
     if sk.flag_picker {
-        // Retail: a modal gold frame over the lobby with the fleet type's ten flags, two rows of five 75 apart; only a pick closes it.
+        // Retail: a modal gold frame over the lobby with the fleet type's ten flags, two rows of five 75 apart, filled column by
+        // column (flag k at column k / 2, row k % 2); only a pick closes it.
         let base = sk.human().map_or(Race::Navy, |h| h.race).flag_base();
         modal_blocker(ctx, c, Action::FlagPicker(true));
         c.spawn((ctx.node(150.0, 175.0, 475.0, 245.0), ZIndex(2))).with_children(|c| {
             ctx.image(c, "menu/frontenddialogscreen.png", None, 0.0, 0.0, 475.0, 245.0, Color::WHITE);
             for k in 0..10usize {
-                let (x, y) = (87.0 + (k % 5) as f32 * 75.0 - 33.5, 76.0 + (k / 5) as f32 * 75.0 - 33.5);
-                // A flag another fleet of this type already flies is shown dimmed and cannot be taken.
-                let taken = sk.human().is_some_and(|h| sk.flag_taken(sk.me().unwrap_or(0), h.race, k as u8));
-                let mut b = c.spawn((ctx.node(x, y, 67.0, 67.0), Interaction::None, bevy::ui::FocusPolicy::Block));
-                if !taken {
-                    b.insert(Action::PickFlag(k as u8));
-                }
-                b.with_children(|c| {
+                let (x, y) = (87.0 + (k / 2) as f32 * 75.0 - 33.5, 76.0 + (k % 2) as f32 * 75.0 - 33.5);
+                // The original draws all ten alike and takes any (another fleet of the type may fly it too).
+                c.spawn((ctx.node(x, y, 67.0, 67.0), Interaction::None, bevy::ui::FocusPolicy::Block, Action::PickFlag(k as u8))).with_children(|c| {
                     piece(ctx, c, &format!("FrontEnd_Flag_Icon_{:02}", base + k), [0.0, 0.0, 67.0, 67.0]);
-                    if taken {
-                        c.spawn((ctx.node(0.0, 0.0, 67.0, 67.0), BackgroundColor(Color::srgba(0.0, 0.05, 0.15, 0.65))));
-                    }
                 });
             }
         });

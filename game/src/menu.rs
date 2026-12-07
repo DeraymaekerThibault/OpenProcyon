@@ -992,9 +992,8 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::FlagPicker(open) => sk.flag_picker = *open,
         Action::PickFlag(n) => {
             let n = (*n).min(9);
-            if let Some(i) = sk.me()
-                && !sk.flag_taken(i, sk.slots[i].race, n)
-            {
+            // The original takes any of the ten, one another fleet of the type flies included.
+            if let Some(i) = sk.me() {
                 sk.slots[i].flag = n;
                 sk.flag_picker = false;
             }

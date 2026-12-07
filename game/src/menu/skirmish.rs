@@ -32,6 +32,14 @@ pub enum Cell {
     Fleet(usize),
     Team(usize),
 }
+impl Cell {
+    /// The lobby row the cell belongs to.
+    pub fn row(self) -> usize {
+        match self {
+            Cell::Player(i) | Cell::Fleet(i) | Cell::Team(i) => i,
+        }
+    }
+}
 
 /// An entry of a lobby pull-down. Retail lists the current value first, then the others in a fixed order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -744,17 +752,16 @@ impl Skirmish {
         // The map's 'Is Alliance Change Allowed' (true on exactly the free-for-all maps); older imports fall back to 'no team list'.
         self.open() && self.map_doc.alliance_change.unwrap_or(self.map_doc.teams.is_empty())
     }
-    /// On a free-for-all map, row `i` takes the first team no other live row is on when it has no team or shares one: a new computer,
-    /// and a machine that joins the network lobby (its Open row keeps the map file's team, which can be the host's).
-    /// PROVISIONAL: the original gave the first computer on a free-for-all map Pirate, Team 2 beside a Navy, Team 1 player; the spec
-    /// does not say which team a joining machine starts on.
+    /// On a free-for-all map, a machine that joins the network lobby takes team number `i` (its slot, as a new computer does) when
+    /// its Open row has no team or shares one (that row keeps the map file's team, which can be the host's). PROVISIONAL: which team
+    /// the original gives a joining machine is not read.
     pub fn own_team(&mut self, i: usize) {
         let taken = |t: i32| self.slots.iter().enumerate().any(|(j, s)| j != i && s.kind.live() && s.team == t);
         if self.free_teams()
             && let Some(team) = self.slots.get(i).map(|s| s.team)
             && (team < 0 || taken(team))
         {
-            self.slots[i].team = (0..TEAMS).find(|&t| !taken(t)).unwrap_or(0);
+            self.slots[i].team = i as i32;
         }
     }
     /// The entries of a pull-down, the current value first (as the original lists them). Empty = the cell is not editable.
@@ -780,23 +787,16 @@ impl Skirmish {
             _ => vec![],
         }
     }
-    /// The lowest of the ten flags of slot `i`'s fleet type that no other live slot of that type flies (retail: fleets cannot share a flag).
-    pub fn free_flag(&self, i: usize) -> u8 {
-        let Some(me) = self.slots.get(i) else { return 0 };
-        (0..10).find(|&f| !self.flag_taken(i, me.race, f)).unwrap_or(0)
-    }
-    /// Another live slot of `race` flies flag `f`.
-    pub fn flag_taken(&self, i: usize, race: Race, f: u8) -> bool {
-        self.slots.iter().enumerate().any(|(j, s)| j != i && s.kind.live() && s.race == race && s.flag == f)
-    }
     pub fn choose(&mut self, cell: Cell, choice: Choice) {
+        let was = self.slots.get(cell.row()).map(|s| (s.kind, s.race));
         self.choose_inner(cell, choice);
-        // A slot that came alive or changed fleet type keeps its flag only while no other fleet of that type flies it.
-        if let Cell::Player(i) | Cell::Fleet(i) = cell
-            && let Some(s) = self.slots.get(i).filter(|s| s.kind.live())
-            && self.flag_taken(i, s.race, s.flag)
+        // The original: a slot that becomes a Computer, or changes fleet type, flies flag number `slot` of its type's ten
+        // (slots 8 and 9 never occur); nothing keeps two fleets of a type off one flag, the human's picker included.
+        if let Some(s) = self.slots.get_mut(cell.row())
+            && s.kind.live()
+            && was != Some((s.kind, s.race))
         {
-            self.slots[i].flag = self.free_flag(i);
+            s.flag = (cell.row() % 10) as u8;
         }
     }
     fn choose_inner(&mut self, cell: Cell, choice: Choice) {
@@ -810,10 +810,11 @@ impl Skirmish {
                     Choice::Computer if s.kind != Kind::Computer => {
                         s.kind = Kind::Computer;
                         if free && s.team < 0 {
-                            // Navy, Pirate, Procyon by slot, round again (the player is slot 0, Navy).
+                            // The original: Navy, Pirate, Procyon by slot, round again (the player is slot 0, Navy), and with no
+                            // map team the slot number is the team, whoever else is on it.
                             s.race = Race::PLAYABLE[i % 3];
+                            s.team = i as i32;
                         }
-                        self.own_team(i);
                     }
                     Choice::Computer => {}
                     _ => {
@@ -833,9 +834,9 @@ impl Skirmish {
             }
             (Cell::Team(i), Choice::Team(team)) if free => {
                 if let Some(s) = self.slots.get_mut(i).filter(|s| s.team != team) {
+                    // The original keeps the fleet on a free-for-all map (no team list fixes a race); its reset text belongs to
+                    // a fleet type change.
                     s.team = team;
-                    // The original: "The host has changed your team, resetting your fleet."
-                    s.clear_fleet();
                 }
             }
             _ => {}
