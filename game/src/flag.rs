@@ -302,11 +302,12 @@ fn retexture(
     }
 }
 
-/// A captured ship flies the new side's faction flag. The hull class stays (a pirate hull still says Pirate). The faction is the
-/// fleet type of that side: the roster row's flag icon (Procyon icons are 20-29), and only when the battle has no such row the
-/// class of a ship born on the side and still fighting for it. A hull already captured onto the side is not a source, and neither
-/// is a missing one: the icon stands in. Nothing is written on `MissionShip`. A mission `Set Ships Flag Texture` still wins when
-/// the string later changes (`retexture`); a capture does not leave the old string's cloth in place.
+/// A captured ship flies the new side's faction flag (confirmed on the original, owner 2026-12). PROVISIONAL: the hull and the
+/// sails are not recoloured; the class stays the hull it was built as. The faction is the fleet type of that side: the roster
+/// row's flag icon (Procyon icons are 20-29), and only when the battle has no such row the class of a ship born on the side and
+/// still fighting for it. A hull already captured onto the side is not a source, and neither is a missing one: the icon stands in.
+/// Nothing is written on `MissionShip`. A mission `Set Ships Flag Texture` still wins when the string later changes (`retexture`);
+/// a capture does not leave the old string's cloth in place.
 fn repaint(
     assets: Res<AssetServer>,
     lib: Option<Res<Library>>,
