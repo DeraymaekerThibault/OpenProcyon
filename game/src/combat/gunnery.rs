@@ -131,7 +131,14 @@ pub(super) fn spawn_gun(commands: &mut Commands, assets: &AssetServer, lib: &Lib
     let g = &lib.guns[gun];
     let root = commands.spawn((GunPart, Transform { translation: m.pos, rotation: m.rot, ..default() }, Visibility::default(), ChildOf(ship))).id();
     let base = commands.spawn((GunPart, Transform::default(), Visibility::default(), ChildOf(root))).id();
-    if let Some(b) = &g.base {
+    // The retail pivot is sometimes the scene root (NovaMortar.msb for Gun_NovaMortar, the StarHammer and
+    // Ice Fist mortar; Plasma2ndDeckMediumDestroyerSides.msb for Gun_IC_PlasmaMed2Deck_DestroyerSides).
+    // Those imports name one GLB as both base and barrel. Draw it once, on the pitching barrel: an empty
+    // base still yaws, and elevation no longer leaves a second copy flat on the deck. A separate base mesh
+    // (StarMortarHeavy.msb) is unchanged.
+    if let Some(b) = &g.base
+        && g.barrel.as_ref() != Some(b)
+    {
         commands.entity(base).insert(scene(b));
     }
     // The barrel pitches about its pivot, but its mesh and the muzzle points are authored in the base's frame (on 24 of 26 barrels
@@ -1439,5 +1446,88 @@ mod muzzle_tests {
         app.world_mut().get_mut::<Transform>(ship).unwrap().translation.x += 4.0;
         let stale = app.world().get::<GlobalTransform>(muzzle).unwrap().translation();
         assert!((pose(&mut app) - stale - Vec3::X * 4.0).length() < 1e-4, "follows the ship's tick pose");
+    }
+}
+
+#[cfg(test)]
+mod visual_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::world_serialization::WorldAssetRoot;
+
+    fn gun(base: &str, barrel: &str) -> GunDef {
+        crate::data::gun_def(&serde_json::json!({
+            "BulletsPerBurst": 1, "BulletAffectedByGravity": true, "BulletTypeName_Primary": "Bullet_X",
+            "EffectiveRange_Range": 100.0, "LongRange_Range": 200.0, "MaximumRange_Range": 400.0,
+            "EffectiveRange_AccuracyDeviation": 0.1, "LongRange_AccuracyDeviation": 0.2, "MaximumRange_AccuracyDeviation": 0.3,
+            "MuzzleSpeed": 25.0, "TimeBetweenBursts": 8.0, "DuringBurstReloadTime": 0.1,
+            "HorizontalRotationSpeed": 4.0, "VerticalRotationSpeed": 4.0,
+            "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.2,
+            "Is Lobbing Gun": true, "LobAngle": 0.785,
+            "visual": { "base": base, "barrel": barrel, "pivot": [0.0, 1.0, 0.0], "muzzles": [[0.0, 2.0, 0.0]] },
+        }))
+    }
+
+    /// Spawn `gun`, then yaw it off the bow and elevate it the way a lob gun does once the base is on target.
+    fn aimed(base: &str, barrel: &str) -> (App, Entity, Entity) {
+        let mut app = crate::testutil::asset_app();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let def = gun(base, barrel);
+        let lib = Library { classes: vec![], guns: [("Gun_X".into(), def.clone())].into(), bullets: default(), names: default(), clips: default() };
+        let ship = app.world_mut().spawn(Transform::default()).id();
+        let mount = crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_X".into(), bank: 0, parent: None };
+        let mut state = spawn_gun(&mut app.world_mut().commands(), &assets, &lib, ship, &mount, "Gun_X");
+        let (base_e, barrel_e) = (state.base, state.barrel);
+        app.update();
+        app.world_mut()
+            .run_system_once(move |mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>| {
+                let at = |z: f32, x: f32| AimTarget { entity: Entity::PLACEHOLDER, position: Vec3::new(x, 0.0, z), velocity: Vec3::ZERO };
+                // Ahead: the base is already on target, so the barrel elevates. Then off the bow: the empty base yaws and the pitch holds.
+                aim_turret(&mut state, &def, &mount, Quat::IDENTITY, Vec3::ZERO, Some(at(-180.0, 0.0)), 1.0, &mut parts);
+                aim_turret(&mut state, &def, &mount, Quat::IDENTITY, Vec3::ZERO, Some(at(0.0, 180.0)), 1.0, &mut parts);
+            })
+            .unwrap();
+        app.update();
+        (app, base_e, barrel_e)
+    }
+
+    fn scenes(world: &mut World) -> Vec<(Entity, Entity)> {
+        let mut q = world.query::<(Entity, &ChildOf, &WorldAssetRoot)>();
+        q.iter(world).map(|(e, p, _)| (e, p.parent())).collect()
+    }
+
+    #[test]
+    fn a_shared_base_and_barrel_mesh_is_drawn_once_and_pitches() {
+        // Gun_NovaMortar (NovaMortar.msb, the StarHammer and the Ice Fist) and
+        // Gun_IC_PlasmaMed2Deck_DestroyerSides: the scene root is the pivot, so one GLB is named as both.
+        let (mut app, base, barrel) = aimed("gun_NovaMortar.glb", "gun_NovaMortar.glb");
+        let drawn = scenes(app.world_mut());
+        assert_eq!(drawn.len(), 1, "one mesh, not a second copy on the base");
+        let (mesh, parent) = drawn[0];
+        assert_eq!(parent, barrel);
+        assert!(app.world().get::<WorldAssetRoot>(base).is_none(), "the base stays empty");
+        let base_rot = app.world().get::<Transform>(base).unwrap().rotation;
+        let barrel_rot = app.world().get::<Transform>(barrel).unwrap().rotation;
+        let mesh_rot = app.world().get::<GlobalTransform>(mesh).unwrap().rotation();
+        assert!(base_rot.to_euler(EulerRot::YXZ).0.abs() > 1.0, "the empty base still yaws");
+        assert!(barrel_rot.to_euler(EulerRot::XYZ).0 > 0.7, "the barrel elevates");
+        assert!(mesh_rot.angle_between(base_rot * barrel_rot) < 1e-3, "that one mesh yaws with the base and pitches with the barrel");
+    }
+
+    #[test]
+    fn a_two_layer_gun_keeps_its_base_and_its_barrel() {
+        // StarMortarHeavy.msb: a pedestal and a separate pitching barrel.
+        let (mut app, base, barrel) = aimed("gun_StarMortar_Base.glb", "gun_StarMortar_Barrel.glb");
+        let drawn = scenes(app.world_mut());
+        assert_eq!(drawn.len(), 2);
+        assert!(drawn.contains(&(base, app.world().get::<ChildOf>(base).unwrap().parent())), "the pedestal is the base node");
+        let barrel_mesh = drawn.iter().find(|(_, p)| *p == barrel).expect("the barrel mesh hangs under the pivot").0;
+        let base_rot = app.world().get::<Transform>(base).unwrap().rotation;
+        let barrel_rot = app.world().get::<Transform>(barrel).unwrap().rotation;
+        let base_mesh = app.world().get::<GlobalTransform>(base).unwrap().rotation();
+        let barrel_mesh_rot = app.world().get::<GlobalTransform>(barrel_mesh).unwrap().rotation();
+        assert!(barrel_rot.to_euler(EulerRot::XYZ).0 > 0.7, "the barrel elevates");
+        assert!(base_mesh.angle_between(base_rot) < 1e-3, "the pedestal yaws and stays on deck");
+        assert!(barrel_mesh_rot.angle_between(base_rot * barrel_rot) < 1e-3, "the barrel mesh follows the pitch");
     }
 }
