@@ -3,7 +3,7 @@ use bevy::math::ops;
 
 /// `subdivide` of one mesh.
 fn cut(mesh: &Mesh, fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Mesh, Billow)> {
-    subdivide(&[mesh], fan, mast, false).map(|(mut m, b)| (m.remove(0), b))
+    subdivide(&[mesh], fan, mast).map(|(mut m, b)| (m.remove(0), b))
 }
 
 fn quad(w: f32, h: f32) -> Mesh {
@@ -60,8 +60,6 @@ fn each_sail_of_a_mesh_folds_up_to_its_own_top() {
         assert!((top - f.y - 0.1 * (top - p.y)).abs() < 1e-4 && f.x == p.x && f.z == p.z, "{p} -> {f}");
     }
     assert_eq!(parse(&serde_json::json!({})).unwrap().furl, 0.0, "classic unless asked");
-    assert!(!parse(&serde_json::json!({})).unwrap().smooth, "faceted unless asked");
-    assert!(parse(&serde_json::json!({"smooth": true})).unwrap().smooth);
 }
 
 /// A half disc of radius 10 standing on its straight edge (the yard, along x), 48 wedges from the centre, as many vertices as a
@@ -514,7 +512,7 @@ fn both_layers_of_a_sail_belly_and_fold_as_one() {
         let back = back_of(&front);
         let one = two_layers(&front);
         for parts in [vec![&one], vec![&front, &back]] {
-            let (meshes, b) = subdivide(&parts, fan, &[], false).unwrap();
+            let (meshes, b) = subdivide(&parts, fan, &[]).unwrap();
             assert_eq!(meshes.len(), parts.len());
             assert_eq!(b.tris.len(), meshes.iter().map(|m| m.indices().unwrap().len() / 3).sum::<usize>(), "no copies: every triangle has its twin");
             let twins = (0..b.rest.len()).filter(|&i| b.leader[i] != i).count();
@@ -569,24 +567,20 @@ fn vecs(mesh: &Mesh, position: bool) -> Vec<Vec3> {
     v.iter().map(|c| Vec3::from(*c)).collect()
 }
 
-/// `parts` are the layers of one cloth. Smooth-off normals match `compute_smooth_normals` bit for bit; smooth-on keeps the welded
-/// normal at a vertex shared by adjacent triangles of one layer, and the other layer faces the opposite way. Neither moves a vertex.
-fn layers_share_when_smooth(parts: &[&Mesh]) {
-    let (meshes, b) = subdivide(parts, None, &[], false).unwrap();
+/// `parts` are the layers of one cloth. A cut keeps the welded normal at a vertex shared by adjacent triangles of one layer,
+/// and the other layer faces the opposite way. Shading does not move a vertex.
+fn layers_share_a_normal(parts: &[&Mesh]) {
+    let (meshes, b) = subdivide(parts, None, &[]).unwrap();
     assert!(b.normal.iter().zip(&b.leader).all(|(n, &l)| *n == b.normal[l]), "the belly direction stays one way for both layers");
     let (mut at, mut facets_at) = (std::collections::HashMap::<([i64; 3], bool), Vec<Vec3>>::new(), std::collections::HashMap::<([i64; 3], bool), Vec<Vec3>>::new());
     for (k, mesh) in meshes.iter().enumerate() {
         let part = b.parts[k].clone();
-        let mut off = mesh.clone();
-        shade_normals(&mut off, &b.leader, part.clone(), false);
         let mut facet = mesh.clone();
         facet.compute_smooth_normals();
-        assert_eq!(float_bits(&off, false), float_bits(&facet, false), "smooth off is the facet normals, byte for byte");
-        assert_eq!(float_bits(&off, true), float_bits(mesh, true), "facets do not move a vertex");
-        let mut on = mesh.clone();
-        shade_normals(&mut on, &b.leader, part.clone(), true);
-        assert_eq!(float_bits(&on, true), float_bits(mesh, true), "smooth does not move a vertex");
-        let (pos, nor, was) = (vecs(&on, true), vecs(&on, false), vecs(mesh, false));
+        let mut shaded = mesh.clone();
+        shade_normals(&mut shaded, &b.leader, part.clone());
+        assert_eq!(float_bits(&shaded, true), float_bits(mesh, true), "shading does not move a vertex");
+        let (pos, nor, was) = (vecs(&shaded, true), vecs(&shaded, false), vecs(mesh, false));
         let fnor = vecs(&facet, false);
         for i in 0..pos.len() {
             let v = part.start + i;
@@ -625,20 +619,20 @@ fn layers_share_when_smooth(parts: &[&Mesh]) {
 }
 
 #[test]
-fn smooth_shading_welds_a_layer_and_turns_the_back_around_and_off_keeps_the_facets() {
+fn cut_shading_welds_a_layer_and_turns_the_back_around() {
     let front = crease();
     let back = back_of(&front);
-    layers_share_when_smooth(&[&two_layers(&front)]);
-    layers_share_when_smooth(&[&front, &back]);
-    // a fan's hub is where its wedges meet; smoothing must not move it
+    layers_share_a_normal(&[&two_layers(&front)]);
+    layers_share_a_normal(&[&front, &back]);
+    // a fan's hub is where its wedges meet; the weld must not move it
     let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.02 };
-    let (meshes, b) = subdivide(&[&fan_mesh()], Some(&fan), &[], false).unwrap();
+    let (meshes, b) = subdivide(&[&fan_mesh()], Some(&fan), &[]).unwrap();
     let hub = |m: &Mesh| vecs(m, true).iter().any(|p| p.length() < 1e-5);
     assert!(hub(&meshes[0]), "the cut keeps the hub");
-    let mut on = meshes[0].clone();
-    shade_normals(&mut on, &b.leader, b.parts[0].clone(), true);
-    assert_eq!(float_bits(&on, true), float_bits(&meshes[0], true), "smooth does not move the hub");
-    assert!(hub(&on));
+    let mut shaded = meshes[0].clone();
+    shade_normals(&mut shaded, &b.leader, b.parts[0].clone());
+    assert_eq!(float_bits(&shaded, true), float_bits(&meshes[0], true), "shading does not move the hub");
+    assert!(hub(&shaded));
 }
 
 /// Two panels sharing a diagonal, with the edge's vertices duplicated so each panel has its own UVs.
@@ -697,7 +691,7 @@ fn edge_groups(b: &Billow, a: Vec3, c: Vec3) -> std::collections::HashMap<[i64; 
 }
 
 /// Shared-edge copies of one layer, at rest and after the fold the shader applies, are one point. `rows` is what the vertex
-/// stage reads (gradients welded when `smooth` is on).
+/// stage reads, with the gradients welded across the edge.
 fn assert_edge_shut(b: &Billow, rows: &[[Vec4; FOLD_ROWS]], a: Vec3, c: Vec3) {
     let groups = edge_groups(b, a, c);
     let mut mids = 0;
@@ -727,38 +721,21 @@ fn assert_edge_shut(b: &Billow, rows: &[[Vec4; FOLD_ROWS]], a: Vec3, c: Vec3) {
     }
 }
 
-fn rows_of(b: &Billow, smooth: bool) -> Vec<[Vec4; FOLD_ROWS]> {
+fn rows_of(b: &Billow) -> Vec<[Vec4; FOLD_ROWS]> {
     let mut rows = fold_rows(b);
-    if smooth {
-        weld_fold_edges(&mut rows, b);
-    }
+    weld_fold_edges(&mut rows, b);
     rows
 }
 
 #[test]
-fn smooth_shared_edges_stay_shut_when_the_cloth_moves() {
+fn shared_edges_stay_shut_when_the_cloth_moves() {
     let diagonal = (Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.6));
     let step = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0));
-    // smooth off is the old cut: normals match a plain compute_smooth_normals, and the seam still splits or leaves a T-junction
-    for (mesh, seg) in [(seam_panels(), diagonal), (stepped_panels(), step)] {
-        let (off, b) = subdivide(&[&mesh], None, &[], false).unwrap();
-        let mut facet = off[0].clone();
-        facet.compute_smooth_normals();
-        let mut shaded = off[0].clone();
-        shade_normals(&mut shaded, &b.leader, b.parts[0].clone(), false);
-        assert_eq!(float_bits(&shaded, false), float_bits(&facet, false), "smooth off normals stay the facets");
-        assert_eq!(float_bits(&shaded, true), float_bits(&off[0], true), "smooth off does not move a vertex");
-        let rows = rows_of(&b, false);
-        let groups = edge_groups(&b, seg.0, seg.1);
-        let splits = groups.values().any(|vs| vs.len() >= 2 && vs[1..].iter().any(|&i| bits3(shaped(&b, &rows, i, 0.45, 0.0)) != bits3(shaped(&b, &rows, vs[0], 0.45, 0.0))));
-        let lone = groups.values().filter(|vs| vs.len() == 1).count();
-        assert!(splits || lone > 0, "this mesh does not open a seam when smooth is off");
-    }
     for (mesh, seg) in [(seam_panels(), diagonal), (stepped_panels(), step)] {
         let back = back_of(&mesh);
         for parts in [vec![mesh.clone()], vec![mesh.clone(), back]] {
-            let (_, b) = subdivide(&parts.iter().collect::<Vec<_>>(), None, &[], true).unwrap();
-            let rows = rows_of(&b, true);
+            let (_, b) = subdivide(&parts.iter().collect::<Vec<_>>(), None, &[]).unwrap();
+            let rows = rows_of(&b);
             assert_edge_shut(&b, &rows, seg.0, seg.1);
             let groups = edge_groups(&b, seg.0, seg.1);
             for vs in groups.values() {
@@ -767,10 +744,10 @@ fn smooth_shared_edges_stay_shut_when_the_cloth_moves() {
             }
         }
     }
-    // a fan's ribs share an edge; smoothing must not open it, and the hub stays put
+    // a fan's ribs share an edge; the weld must not open it, and the hub stays put
     let fan = Fan { matching: Default::default(), races: vec![], pleats: 6.0, depth: 0.02 };
-    let (_, b) = subdivide(&[&fan_mesh()], Some(&fan), &[], true).unwrap();
-    let rows = rows_of(&b, true);
+    let (_, b) = subdivide(&[&fan_mesh()], Some(&fan), &[]).unwrap();
+    let rows = rows_of(&b);
     assert!(b.rest.iter().any(|p| p.length() < 1e-5), "the hub stays");
     let up = facing_up(&b);
     let mut at: std::collections::HashMap<[i64; 3], Vec<usize>> = std::collections::HashMap::new();
@@ -825,7 +802,7 @@ fn on_every_ship_the_cloth_stays_whole_however_it_bellies_and_folds() {
             let all: Vec<&Mesh> = meshes.iter().collect();
             for group in layer_groups(&all) {
                 let parts: Vec<&Mesh> = group.iter().map(|&k| all[k]).collect();
-                let Some((_, b)) = subdivide(&parts, fan.as_ref(), mast, false) else { continue };
+                let Some((_, b)) = subdivide(&parts, fan.as_ref(), mast) else { continue };
                 cloths += 1;
                 let d = fold_rows(&b);
                 let mut paired = vec![false; b.rest.len()];

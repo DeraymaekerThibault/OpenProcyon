@@ -3,13 +3,12 @@
 //! `shaders/sail.wesl`, which the mod ships. The engine feeds it the profile's numbers, the sun, the sail's UV
 //! stretch and its ship's speed (see `SailGlowUniform` for the contract); with `billow` the mesh is cut finer and bellies
 //! out between its edges, more with speed; with `furl` each sail folds up to its top edge (the yard) while its ship is
-//! ordered to All Stop, as the film's solar sails fold away. With `fan` a Navy sail does not fold like a roller blind but
+//! ordered to All Stop, as the film's solar sails fold away. A cut sail keeps the welded shading normal across adjacent
+//! triangles of one layer, the back layer facing the other way. The billow and the pleats still tilt that normal, and
+//! shared edges of a layer are cut to the same count and carry one fold, so the panels cannot part along a crease. The
+//! outline and the hub stay. With `fan` a Navy sail does not fold like a roller blind but
 //! like a hand fan: its ribs swing in from both sides and up onto the mast while its hub slides onto the mast, so the shut sail
 //! lies against it (side sails close flat), and the cloth between the ribs pleats.
-//! `smooth` (off unless the profile sets it) keeps the welded shading normal across adjacent triangles of one layer, the back
-//! layer facing the other way, instead of each retail triangle's facet. The billow and the pleats still tilt that normal.
-//! Shared edges of a layer are cut to the same count and carry one fold, so the panels cannot part along a crease. The
-//! outline and the hub stay.
 //!
 //! The bellying and folding run on the GPU: the engine's vertex stage (`sail_vertex.wesl`, `sail_prepass.wesl` for depth and shadows,
 //! both through `sail_fold.wesl`) moves the cut mesh from per-vertex data baked once into the mesh itself (`fold_rows`, attributes
@@ -66,11 +65,6 @@ pub struct Sails {
     pub billow: f32,
     /// Solid cloth instead of retail's see-through sails (they then also cast shadows).
     pub opaque: bool,
-    /// Welded shading normals across adjacent triangles of one layer, the back layer facing the other way. False (the
-    /// default, and what an absent key means) leaves each retail triangle a facet. Not retail. Shared edges of a layer are
-    /// cut alike so the cloth stays closed when it bellies; the outline and the hub stay. The billow and the pleats still
-    /// tilt the normal.
-    pub smooth: bool,
     /// Share of a sail's height folded away while its ship is ordered to stop; 0 = never, as in classic.
     pub furl: f32,
     /// Sails that fold like a hand fan instead of a roller blind.
@@ -122,7 +116,6 @@ pub fn parse(s: &Value) -> Option<Sails> {
         transmission: num(&s["transmission"], 0.0),
         billow: num(&s["billow"], 0.0),
         opaque: s["opaque"].as_bool().unwrap_or(false),
-        smooth: s["smooth"].as_bool().unwrap_or(false),
         furl: num(&s["furl"], 0.0).clamp(0.0, 1.0),
         fan: s["fan"].is_object().then(|| Fan {
             matching: Names::parse(&s["fan"]["match"]),
@@ -373,17 +366,15 @@ pub(super) fn sails(
             let fan = s.fan.as_ref().filter(|f| parts.iter().any(|p| f.applies(p.1, race)));
             let cut = if s.billow > 0.0 || s.furl > 0.0 {
                 let found: Option<Vec<&Mesh>> = parts.iter().map(|p| meshes.get(&p.3)).collect();
-                found.and_then(|m| subdivide(&m, fan, &mast, s.smooth))
+                found.and_then(|m| subdivide(&m, fan, &mast))
             } else {
                 None
             };
-            // the fold data rides in the cut meshes, made once. With `smooth`, edge copies share a gradient too, so the
+            // the fold data rides in the cut meshes, made once. Edge copies share a gradient too, so the
             // tilt does not draw a line where the panels meet.
             let rows = cut.as_ref().map(|(_, b)| {
                 let mut rows = fold_rows(b);
-                if s.smooth {
-                    weld_fold_edges(&mut rows, b);
-                }
+                weld_fold_edges(&mut rows, b);
                 rows
             });
             for (k, (e, name, mat, mesh)) in parts.iter().enumerate() {
@@ -423,10 +414,10 @@ pub(super) fn sails(
                 match (&cut, &rows) {
                     (Some((m, b)), Some(rows)) => {
                         let mut fine = m[k].clone();
-                        // facets, or with `smooth` the welded normals (the back layer turned around). The fold rows keep the
+                        // the welded normals, the back layer turned around. The fold rows keep the
                         // belly direction, one way for both layers. The bounds hold the sail open, bellied and shut, so culling
                         // never cuts it off
-                        shade_normals(&mut fine, &b.leader, b.parts[k].clone(), s.smooth);
+                        shade_normals(&mut fine, &b.leader, b.parts[k].clone());
                         add_fold(&mut fine, &rows[b.parts[k].clone()]);
                         entity.try_insert((Mesh3d(meshes.add(fine)), fold_bounds(b, s), NoAutoAabb));
                     }
@@ -445,17 +436,12 @@ pub(super) fn sails(
     }
 }
 
-/// Shading normals of one cut part. With `smooth`, keep the welded normals `subdivide` stored (one value where adjacent
-/// retail triangles of a layer meet) and turn the back layer to face the other way: its vertices follow the layer that faces
-/// the way the sail bellies (`leader`), and the cloth is one-sided. Otherwise each retail triangle keeps the facet
-/// `compute_smooth_normals` gives on its own unwelded patch. Positions stay as they are either way. The fold rows are separate
-/// and still carry the belly direction, one way for both layers; `sail_fold.wesl`'s `tilted` then bends this shading normal for
-/// the billow and the pleats.
-fn shade_normals(mesh: &mut Mesh, leader: &[usize], part: std::ops::Range<usize>, smooth: bool) {
-    if !smooth {
-        mesh.compute_smooth_normals();
-        return;
-    }
+/// Shading normals of one cut part. Keep the welded normals `subdivide` stored (one value where adjacent retail triangles
+/// of a layer meet) and turn the back layer to face the other way: its vertices follow the layer that faces the way the sail
+/// bellies (`leader`), and the cloth is one-sided. Positions stay as they are. The fold rows are separate and still carry the
+/// belly direction, one way for both layers; `sail_fold.wesl`'s `tilted` then bends this shading normal for the billow and the
+/// pleats.
+fn shade_normals(mesh: &mut Mesh, leader: &[usize], part: std::ops::Range<usize>) {
     let Some(VertexAttributeValues::Float32x3(nor)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else { return };
     for (i, n) in nor.iter_mut().enumerate() {
         let v = part.start + i;
@@ -626,10 +612,11 @@ fn layer_groups(meshes: &[&Mesh]) -> Vec<Vec<usize>> {
 /// the side the sail bellies to does (`Billow::leader`), so the layers stay together however the cloth bellies and folds. A
 /// triangle with no twin gets a reversed copy, so the one-sided sail (`sail_sides.rs`) has no holes from behind.
 ///
-/// With `smooth`, triangles that share an edge are cut to the same count, and the copies of that edge take one position, pin
-/// and facing. Otherwise a coarser neighbour leaves a T-junction, and a UV seam gives the two copies different pins, so the
-/// billow (`sail_fold.wesl`) pulls the panels apart along the crease. Off, the cut is unchanged.
-fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3], smooth: bool) -> Option<(Vec<Mesh>, Billow)> {
+/// Triangles that share an edge are cut to the same count, and the copies of that edge take one position, pin and facing, so
+/// the panels cannot part along a crease. A coarser neighbour would leave a T-junction, and a UV seam would give the two copies
+/// different pins, so the billow (`sail_fold.wesl`) would pull them apart. The outline and the hub stay. The shading normals
+/// stay welded across a layer; `shade_normals` turns the back layer around.
+fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3]) -> Option<(Vec<Mesh>, Billow)> {
     let (mut pos, mut nor, mut uv, mut own): (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<Vec<[usize; 3]>>) = (vec![], vec![], vec![], vec![]);
     for m in parts {
         let Some(VertexAttributeValues::Float32x3(p)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
@@ -731,9 +718,7 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3], smooth: bool) ->
             ((edge / (size / 14.0)).ceil() as usize).clamp(1, 12)
         })
         .collect();
-    if smooth {
-        match_edge_cuts(&mut cuts, &tris, &pos);
-    }
+    match_edge_cuts(&mut cuts, &tris, &pos);
     let firsts: Vec<usize> = cuts.iter().scan(0, |next, &n| Some(std::mem::replace(next, *next + (n + 1) * (n + 2) / 2))).collect();
     // row i from corner a toward b, column j toward c
     let at = |first: usize, n: usize, i: usize, j: usize| patch_at(first, n, i, j);
@@ -785,14 +770,12 @@ fn subdivide(parts: &[&Mesh], fan: Option<&Fan>, mast: &[Vec3], smooth: bool) ->
         let l = leader[v];
         (out_n[v], pin[v], out_sail[v]) = (out_n[l], pin[l], out_sail[l]);
     }
-    if smooth {
-        // one position and one fold along each shared edge, then the other layer sits on that
-        seal_shared_edges(&mut out_p, &mut out_n, &mut pin, &mut out_top, &leader, &tris, &pos, &lead, &firsts, &cuts);
-        for v in 0..out_p.len() {
-            let l = leader[v];
-            if l != v {
-                (out_p[v], out_n[v], pin[v], out_top[v]) = (out_p[l], out_n[l], pin[l], out_top[l]);
-            }
+    // one position and one fold along each shared edge, then the other layer sits on that
+    seal_shared_edges(&mut out_p, &mut out_n, &mut pin, &mut out_top, &leader, &tris, &pos, &lead, &firsts, &cuts);
+    for v in 0..out_p.len() {
+        let l = leader[v];
+        if l != v {
+            (out_p[v], out_n[v], pin[v], out_top[v]) = (out_p[l], out_n[l], pin[l], out_top[l]);
         }
     }
     while starts.len() <= parts.len() {
