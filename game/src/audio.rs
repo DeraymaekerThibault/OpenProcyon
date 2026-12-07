@@ -385,10 +385,16 @@ mod tests {
         let min = travel_min(max);
         assert!((min - 5.0).abs() < 1e-6, "a typical travel max of 50 is full volume within 5");
         let at = |d: f32| gain_from(Vec3::ZERO, Some(Vec3::X * d), min, max);
-        assert_eq!(at(4.0), 1.0, "inside the min distance: full volume");
-        assert!((at(10.0) - 0.5).abs() < 1e-6, "halves per doubling of distance from the min");
+        assert_eq!(at(4.0), 1.0, "inside travel_min: full volume");
+        assert_eq!(at(min), 1.0, "at travel_min the loop is still full volume");
+        assert!((at(10.0) - 0.5).abs() < 1e-6, "falloff after travel_min: halves per doubling of distance");
         assert!((at(25.0) - 0.2).abs() < 1e-6, "a shell beside the camera's ship is not at full volume");
-        assert_eq!(at(50.0), 0.0, "silent beyond the max distance");
+        assert_eq!(at(max), 0.0, "silent at max");
+        // One-shots keep the 25-unit full-volume distance. A point inside that distance is already in travel falloff.
+        let shot = |d: f32| gain(Vec3::ZERO, Some(Vec3::X * d), 200.0);
+        assert_eq!(shot(10.0), 1.0, "one-shot gain is unchanged: still full volume inside 25");
+        assert!((shot(50.0) - 0.5).abs() < 1e-6, "one-shot gain is unchanged: still halves from the 25-unit min");
+        assert_eq!(shot(200.0), 0.0, "one-shot gain is unchanged: still silent at its own max");
     }
 
     #[test]
