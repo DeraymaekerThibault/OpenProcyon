@@ -77,6 +77,30 @@ fn only_commands_that_change_the_game_count_as_cheats() {
 }
 
 #[test]
+fn altitude_toggles_the_sandbox_keys_as_a_cheat() {
+    assert_eq!(parse("altitude", "Hero", false), Ok(Command::Altitude(None)));
+    assert_eq!(parse("ALTITUDE on", "Hero", false), Ok(Command::Altitude(Some(true))));
+    assert_eq!(parse("altitude off", "Hero", false), Ok(Command::Altitude(Some(false))));
+    assert!(parse("altitude up", "Hero", false).is_err() && parse("altitude on off", "Hero", false).is_err());
+    let cmd = parse("altitude on", "Hero", false).unwrap();
+    assert!(cmd.cheats(), "it moves the ship: the session counts as cheated");
+    assert_eq!(cmd.needs(), Needs::World, "any singleplayer battle");
+    let mut w = vec![Unit { primary: true, ..unit(1, "Flagship", "Hero") }];
+    let (fx, o) = run_in(Caps::BARE, &mut bare(), "altitude", &mut w, None);
+    assert_eq!((o.view, o.rejected, fx.is_empty()), (vec![ViewChange::Altitude(None)], false, true));
+    let mut dev = DevView::default();
+    dev.apply(&ViewChange::Altitude(None));
+    assert!(dev.altitude, "no argument toggles");
+    dev.apply(&ViewChange::Altitude(Some(true)));
+    assert!(dev.altitude);
+    dev.apply(&ViewChange::Altitude(None));
+    assert!(!dev.altitude);
+    dev.apply(&ViewChange::Altitude(Some(true)));
+    dev.reset();
+    assert!(!dev.altitude, "a restart or leaving the battle turns it off");
+}
+
+#[test]
 fn god_runs_vulnerability_on_the_players_fleet() {
     let mut sc = script();
     let (fx, _) = run(&mut sc, "god", &mut world(), None);

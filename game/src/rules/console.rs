@@ -287,6 +287,8 @@ pub enum Command {
     Hud(bool),
     /// `fps [on|off]`: show or hide the frame-rate counter (no argument toggles).
     Fps(Option<bool>),
+    /// `altitude [on|off]`: the sandbox climb and dive of the player's ship (`DevView::altitude`); no argument toggles. Not retail.
+    Altitude(Option<bool>),
     /// The rule schema's entry for an action or condition Type (or the Types whose name contains the text): its fields.
     Schema(String),
 }
@@ -302,7 +304,7 @@ impl Command {
     pub fn cheats(&self) -> bool {
         matches!(
             self,
-            Command::Acts { .. } | Command::Reveal | Command::Kill | Command::Teleport(_) | Command::Repair(_) | Command::Fire(_) | Command::Skip | Command::Win | Command::Lose
+            Command::Acts { .. } | Command::Altitude(_) | Command::Reveal | Command::Kill | Command::Teleport(_) | Command::Repair(_) | Command::Fire(_) | Command::Skip | Command::Win | Command::Lose
         )
     }
 }
@@ -391,7 +393,8 @@ impl Command {
             | Command::Cam(CamMode::Player)
             | Command::Win
             | Command::Lose
-            | Command::Teleport(Dest::Xy(..)) => Needs::World,
+            | Command::Teleport(Dest::Xy(..))
+            | Command::Altitude(_) => Needs::World,
             Command::Cond(c) => {
                 if schema::lookup(Role::Condition, s(c, "Type")).is_some_and(|d| d.campaign_only) {
                     Needs::Mission
@@ -474,6 +477,14 @@ const fn entry(name: &'static str, group: Group, usage: &'static str, about: &'s
 }
 pub static TABLE: &[Entry] = &[
     entry("god", Group::Cheats, "god [on|off]", "the player's fleet takes no damage (Set Group/Unit Vulnerability); no argument toggles", "god on", true),
+    entry(
+        "altitude",
+        Group::Cheats,
+        "altitude [on|off]",
+        "sandbox, not retail: PageUp / PageDown climb and dive the player's ship (10 units/s, at most 200 up or down); no argument toggles",
+        "altitude on",
+        true,
+    ),
     entry("repair", Group::Cheats, "repair [group]", "full repair of the player's fleet, or of a group (no rule action exists for it)", "repair", true),
     entry("kill", Group::Cheats, "kill", "destroy the current target (Destroy Group/Unit)", "kill", true),
     entry("reveal", Group::Cheats, "reveal", "show every hidden unit (Set Group/Unit Visibility)", "reveal", true),
@@ -686,6 +697,11 @@ pub fn parse(line: &str, player: &str, god: bool) -> Result<Command, String> {
             };
             Command::Acts { acts: vec![vulnerability(player, if on { 1.0 } else { 0.0 })], god: Some(on) }
         }
+        "altitude" => match args.as_slice() {
+            [] => Command::Altitude(None),
+            [v] => Command::Altitude(Some(flag_word(v)?)),
+            _ => return Err("usage: altitude [on|off]".into()),
+        },
         "repair" => Command::Repair(if rest.is_empty() { player.to_string() } else { unquote(rest).to_string() }),
         "kill" => Command::Kill,
         "reveal" => Command::Reveal,
@@ -1049,6 +1065,7 @@ impl Script {
             | Command::Hide(..)
             | Command::Cam(_)
             | Command::Fps(_)
+            | Command::Altitude(_)
             | Command::Hud(_) => self.run_more(cmd, w, env, out, &mut o),
             Command::Counters => {
                 o.lines = self.counter_lines();

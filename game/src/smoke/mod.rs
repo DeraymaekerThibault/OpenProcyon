@@ -53,7 +53,7 @@ macro_rules! scripts {
 }
 
 scripts! {
-    Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
+    Altitude => "altitude", Animals => "animals", Asteroid => "asteroid", Board => "board", BriefingSkip => "briefing-skip",
     Cloak => "cloak", Commands => "commands", Console => "console", ConsoleView => "console-view", Course => "course", CurrentM3 => "current-m3", Damage => "damage", Defeat => "defeat", EndToMenu => "end-to-menu", ReportOffer => "report-offer",
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
@@ -92,6 +92,7 @@ pub fn plugin(app: &mut App) {
                 fire,
                 impacts,
                 console,
+                altitude,
                 orders::orders,
                 waiting_screen,
                 net_dialogs,
@@ -144,6 +145,33 @@ fn console(
         assert!(cheats.used && cheats.god, "the console's god command was not run");
         assert!(player.iter().all(|m| m.invuln >= 1.0), "god did not reach the player's ship");
         info!("console smoke: {} lines of output", console.log.len());
+    }
+}
+
+/// `--script altitude --mission 1`: submits `altitude on` at frame 30 (console closed), holds PageUp until frame 90, then checks that the
+/// player's ship climbed (the sandbox altitude keys, `ship::sandbox_altitude`; not retail). Shot frames after 90 show it raised.
+fn altitude(
+    cfg: Res<Config>,
+    mut console: ResMut<crate::rules::console::Console>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    player: Query<&Transform, With<crate::PlayerShip>>,
+    mut start: Local<Option<f32>>,
+) {
+    if cfg.script != Some(Script::Altitude) || cfg.frame < 30 {
+        return;
+    }
+    let Ok(tf) = player.single() else { return };
+    if start.is_none() {
+        *start = Some(tf.translation.y);
+        console.submit("altitude on");
+    }
+    if cfg.frame < 90 {
+        keys.press(KeyCode::PageUp);
+    } else if cfg.frame == 90 {
+        keys.release(KeyCode::PageUp);
+        let climbed = tf.translation.y - start.unwrap_or_default();
+        assert!(climbed > 5.0, "altitude on and PageUp did not raise the player's ship ({climbed:.2})");
+        info!("altitude smoke: climbed {climbed:.1}");
     }
 }
 

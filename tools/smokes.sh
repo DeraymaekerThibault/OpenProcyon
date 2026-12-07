@@ -29,6 +29,7 @@ out=$root/local/smokes; mkdir -p "$out"
 # kind: asserts = the script logs a PASS line when its checks held and the run fails without it (tools/smokes.py);
 #       visual  = exit status 0 and a picture that is not black; whatever the script asserts with panics shows as a crash.
 smokes=$(cat <<'EOF2'
+altitude|visual|--mission 1 --script altitude --shot-frame 120 --late-frame 0
 briefing-skip|visual|--mission 1 --script briefing-skip --shot-frame 180 --late-frame 0
 pause|visual|--map red_rover --script pause --shot-frame 50 --late-frame 0
 pause-restart|visual|--map red_rover --script pause-restart --shot-frame 90 --late-frame 0

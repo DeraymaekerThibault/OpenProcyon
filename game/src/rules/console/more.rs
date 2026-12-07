@@ -42,6 +42,8 @@ pub enum ViewChange {
     Hud(bool),
     /// The frame-rate counter: `None` toggles. The ECS side owns the setting (it is saved with the options).
     Fps(Option<bool>),
+    /// The sandbox altitude keys (`altitude`): `None` toggles.
+    Altitude(Option<bool>),
     FreeCam(bool),
     Show(ShapeKind, Option<String>),
     Hide(Option<ShapeKind>, Option<String>),
@@ -55,6 +57,8 @@ pub struct DevView {
     /// Set when the free camera was just switched on: the system takes the camera's place as its start.
     pub free_fresh: bool,
     pub shown: BTreeSet<(ShapeKind, Option<String>)>,
+    /// `altitude on`: PageUp / PageDown move the human's command ship up and down (`ship::sandbox_altitude`). Not retail.
+    pub altitude: bool,
 }
 static HUD_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static FREE_CAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -83,6 +87,7 @@ impl DevView {
                 HUD_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
             }
             ViewChange::Fps(_) => {}
+            ViewChange::Altitude(on) => self.altitude = on.unwrap_or(!self.altitude),
             ViewChange::FreeCam(on) => {
                 self.free_fresh = *on && !self.free_cam;
                 self.free_cam = *on;
@@ -292,6 +297,7 @@ impl Script {
                 }
             },
             Command::Fps(on) => o.view.push(ViewChange::Fps(*on)),
+            Command::Altitude(on) => o.view.push(ViewChange::Altitude(*on)),
             Command::Hud(on) => {
                 o.view.push(ViewChange::Hud(*on));
                 o.lines.push(format!("HUD {}", if *on { "on" } else { "off" }));

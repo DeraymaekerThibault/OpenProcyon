@@ -286,6 +286,9 @@ pub(super) fn run(
 fn apply_view(changes: &[ViewChange], console: &mut Console, dev: &mut DevView, mut settings: Option<&mut crate::menu::Settings>) {
     for c in changes {
         dev.apply(c);
+        if let ViewChange::Altitude(_) = c {
+            console.say(if dev.altitude { "altitude on (sandbox, not retail): PageUp climbs, PageDown dives" } else { "altitude off" });
+        }
         if let (ViewChange::Fps(want), Some(settings)) = (c, settings.as_deref_mut()) {
             settings.fps = want.unwrap_or(!settings.fps);
             settings.save();

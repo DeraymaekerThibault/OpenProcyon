@@ -196,7 +196,7 @@ fn systems(app: &mut App) {
                 ai.in_set(Step::Captains),
                 ship::fleet_follow.in_set(BattleSet::Fleet),
                 blackhole::pull.in_set(Step::Fields),
-                (briefing::halt_arrival, collision::sail, out_of_map).chain().in_set(Step::Ships),
+                (briefing::halt_arrival, collision::sail, ship::sandbox_altitude, out_of_map).chain().in_set(Step::Ships),
                 outcome.in_set(Step::End),
             )
                 .in_set(BattleActive),

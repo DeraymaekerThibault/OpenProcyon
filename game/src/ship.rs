@@ -1339,6 +1339,36 @@ pub fn fleet_follow(world: &mut World) {
     }
 }
 
+/// Climb or dive rate of the sandbox altitude keys, units/s. PROVISIONAL: not retail (the original's ships never change height).
+pub const SANDBOX_CLIMB: f32 = 10.0;
+/// The sandbox altitude keys keep the ship within this height above or below the plane.
+pub const SANDBOX_CEILING: f32 = 200.0;
+
+/// The console's `altitude on` sandbox (not retail): PageUp / PageDown move the local human's command ship (`PlayerShip`, which follows its `Commander`) up or down. Captain movement
+/// otherwise keeps altitude (the shared integrator has no vertical thrust, `collision::sail`); this is the only thing that changes it.
+/// Nothing runs while the mode is off or the console is open (its PageUp / PageDown scroll the output).
+pub fn sandbox_altitude(
+    dev: Option<Res<crate::rules::console::DevView>>,
+    console: Option<Res<crate::rules::console::Console>>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    time: Res<Time>,
+    mut ships: Query<(&mut Transform, &Health), With<PlayerShip>>,
+) {
+    let (Some(dev), Some(keys)) = (dev, keys) else { return };
+    if !dev.altitude || console.is_some_and(|c| c.open) {
+        return;
+    }
+    let dir = f32::from(keys.pressed(KeyCode::PageUp)) - f32::from(keys.pressed(KeyCode::PageDown));
+    if dir == 0.0 {
+        return;
+    }
+    for (mut tf, health) in &mut ships {
+        if !health.destroyed {
+            tf.translation.y = (tf.translation.y + dir * SANDBOX_CLIMB * time.delta_secs()).clamp(-SANDBOX_CEILING, SANDBOX_CEILING);
+        }
+    }
+}
+
 pub mod attack;
 #[cfg(test)]
 pub mod movement_tests;
