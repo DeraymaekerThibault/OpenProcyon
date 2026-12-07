@@ -220,7 +220,8 @@ fn a_machine_joining_past_a_computer_is_seated_on_the_next_open_row_with_a_free_
     h.open_lobby(hello("Host"), lobby);
     let mut bob = joiner(&addr, hello("Bob"));
     until(&mut [&mut h, &mut bob], "Bob on row 2 with flag 1", |p| {
-        p[1].seat() == Some((2, 1)) && p[0].lobby().is_some_and(|l| l.setup.slots[2].flag == 1 && l.seats[2].name == "Bob")
+        // Bob's own copy of the lobby can arrive after his seat (a slower machine): wait for it too.
+        p[1].seat() == Some((2, 1)) && p[1].lobby().is_some() && p[0].lobby().is_some_and(|l| l.setup.slots[2].flag == 1 && l.seats[2].name == "Bob")
     });
     assert_eq!(bob.lobby().unwrap().setup.slots[2].flag, 1, "the lobby Bob was sent already has the free flag");
 }
