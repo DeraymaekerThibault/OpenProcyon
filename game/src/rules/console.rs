@@ -287,7 +287,7 @@ pub enum Command {
     Hud(bool),
     /// `fps [on|off]`: show or hide the frame-rate counter (no argument toggles).
     Fps(Option<bool>),
-    /// `altitude [on|off]`: the sandbox climb and dive of the player's ship (`DevView::altitude`); no argument toggles. Not retail.
+    /// `altitude [on|off]`: the sandbox climb and dive of the player's ship (`DevView::altitude`); no argument toggles.
     Altitude(Option<bool>),
     /// The rule schema's entry for an action or condition Type (or the Types whose name contains the text): its fields.
     Schema(String),
@@ -304,7 +304,16 @@ impl Command {
     pub fn cheats(&self) -> bool {
         matches!(
             self,
-            Command::Acts { .. } | Command::Altitude(_) | Command::Reveal | Command::Kill | Command::Teleport(_) | Command::Repair(_) | Command::Fire(_) | Command::Skip | Command::Win | Command::Lose
+            Command::Acts { .. }
+                | Command::Altitude(_)
+                | Command::Reveal
+                | Command::Kill
+                | Command::Teleport(_)
+                | Command::Repair(_)
+                | Command::Fire(_)
+                | Command::Skip
+                | Command::Win
+                | Command::Lose
         )
     }
 }

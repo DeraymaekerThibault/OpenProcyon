@@ -341,7 +341,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Skirmish map scripts and their speech | `maps/<id>/script.json`, `maps/<id>/media.json` | simulation | `game/src/rules/skirmish.rs`, `game/src/layout/messages.rs` |
 | Custom missions a mod adds, and the Single Player > Custom Missions page (missions grouped under a folding heading per campaign, # and Map columns, a scrollbar, a count) | a mod's `maps/<id>/mission.json` + `media.json` (the button is always there) | control | `game/src/campaign.rs`, `game/src/menu.rs`, `game/src/menu/missions.rs`, `game/src/classic/menu.rs` |
 | Debug launch options `--fire-rule`, `--start-at` | the command line | control | `game/src/campaign.rs` |
-| Developer console | always (`~` or F12; in a release build Display Options > Developer Console or `--console`) | control (it runs rule actions) | `game/src/rules/console.rs`, `game/src/bindings.rs`, `game/src/menu/settings.rs` |
+| Developer console | always (`~` or F12; in a release build Display Options > Developer Console or `--console`) | control (it runs rule actions) | `game/src/rules/console.rs`, `game/src/bindings.rs`, `game/src/menu/settings.rs`, `game/src/ship.rs` (`altitude`) |
 | Game-speed buttons | `data/hud/speed.json` (the bundled `game-speed` mod, on by default) and the mod's `data/hud/layout.json` | control | `game/src/panels.rs`, `mods/game-speed/data/hud/layout.json` |
 | Data-drawn HUD layouts | `data/hud/layout.json` | presentation | `game/src/hud_layout.rs`, `game/src/layout/` |
 | Pause key | always | control | `game/src/view.rs` |
@@ -534,7 +534,7 @@ What a command needs decides where it runs, not the kind of battle (`rules/conso
 | needs | commands | runs in |
 |---|---|---|
 | nothing | `help`, `fps`, `hud`, `cam free`, `schema` | every battle |
-| the battle's ships | `god`, `repair`, `kill`, `reveal`, `tp <x> <y> [z]`, `damage`, `ships`, `inspect`, `where`, `mark`, `restart`, `cam player`, and `act` / `cond` of a Type that only changes or reads ships (`Destroy Group/Unit`, `Teleport Group/Unit`, ...) | every singleplayer battle, with or without rules |
+| the battle's ships | `god`, `altitude`, `repair`, `kill`, `reveal`, `tp <x> <y> [z]`, `damage`, `ships`, `inspect`, `where`, `mark`, `restart`, `cam player`, and `act` / `cond` of a Type that only changes or reads ships (`Destroy Group/Unit`, `Teleport Group/Unit`, ...) | every singleplayer battle, with or without rules |
 | a rules script | `tp <point set>`, `fire`, `why`, `rules`, `flags`, `timers`, `tasks`, `counters`, `set`, `timer`, `task`, `counter`, `skip`, `say`, `attack`, `stance`, `ally`, `hostile`, `tow`, `untow`, `list`, `find`, `show`, `hide`, and any other `act` | a campaign mission, or a skirmish map with a `script.json` |
 | a campaign mission | `win`, `lose`, `nis end`, `primary`, `music`, `cam follow`, and `act` / `cond` of a Type the schema marks `campaign_only` | a campaign mission (and tutorials) |
 

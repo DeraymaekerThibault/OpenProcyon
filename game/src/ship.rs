@@ -1339,12 +1339,12 @@ pub fn fleet_follow(world: &mut World) {
     }
 }
 
-/// Climb or dive rate of the sandbox altitude keys, units/s. PROVISIONAL: not retail (the original's ships never change height).
+/// Climb or dive rate of the sandbox altitude keys, units/s. PROVISIONAL (the original's ships never change height).
 pub const SANDBOX_CLIMB: f32 = 10.0;
 /// The sandbox altitude keys keep the ship within this height above or below the plane.
 pub const SANDBOX_CEILING: f32 = 200.0;
 
-/// The console's `altitude on` sandbox (not retail): PageUp / PageDown move the local human's command ship (`PlayerShip`, which follows its `Commander`) up or down. Captain movement
+/// Not retail: the console's `altitude on` sandbox. PageUp / PageDown move the local human's command ship (its `Commander`) up or down. Captain movement
 /// otherwise keeps altitude (the shared integrator has no vertical thrust, `collision::sail`); this is the only thing that changes it.
 /// Nothing runs while the mode is off or the console is open (its PageUp / PageDown scroll the output).
 pub fn sandbox_altitude(
@@ -1352,7 +1352,8 @@ pub fn sandbox_altitude(
     console: Option<Res<crate::rules::console::Console>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     time: Res<Time>,
-    mut ships: Query<(&mut Transform, &Health), With<PlayerShip>>,
+    players: Option<Res<crate::commands::Players>>,
+    mut ships: Query<(&mut Transform, &Commander, &Health)>,
 ) {
     let (Some(dev), Some(keys)) = (dev, keys) else { return };
     if !dev.altitude || console.is_some_and(|c| c.open) {
@@ -1362,8 +1363,10 @@ pub fn sandbox_altitude(
     if dir == 0.0 {
         return;
     }
-    for (mut tf, health) in &mut ships {
-        if !health.destroyed {
+    // The console is singleplayer only (off in a network match), so the keys are the local player's.
+    let local = players.map_or_else(PlayerId::default, |p| p.local);
+    for (mut tf, c, health) in &mut ships {
+        if c.0 == local && !health.destroyed {
             tf.translation.y = (tf.translation.y + dir * SANDBOX_CLIMB * time.delta_secs()).clamp(-SANDBOX_CEILING, SANDBOX_CEILING);
         }
     }

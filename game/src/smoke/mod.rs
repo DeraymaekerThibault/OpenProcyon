@@ -149,7 +149,7 @@ fn console(
 }
 
 /// `--script altitude --mission 1`: submits `altitude on` at frame 30 (console closed), holds PageUp until frame 90, then checks that the
-/// player's ship climbed (the sandbox altitude keys, `ship::sandbox_altitude`; not retail). Shot frames after 90 show it raised.
+/// player's ship climbed (the sandbox altitude keys, `ship::sandbox_altitude`). Shot frames after 90 show it raised.
 fn altitude(
     cfg: Res<Config>,
     mut console: ResMut<crate::rules::console::Console>,

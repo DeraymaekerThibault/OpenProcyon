@@ -57,7 +57,7 @@ pub struct DevView {
     /// Set when the free camera was just switched on: the system takes the camera's place as its start.
     pub free_fresh: bool,
     pub shown: BTreeSet<(ShapeKind, Option<String>)>,
-    /// `altitude on`: PageUp / PageDown move the human's command ship up and down (`ship::sandbox_altitude`). Not retail.
+    /// `altitude on`: PageUp / PageDown move the human's command ship up and down (`ship::sandbox_altitude`).
     pub altitude: bool,
 }
 static HUD_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
