@@ -8,7 +8,8 @@
 //!   `local/overlay` is never used, so several tools and game instances can run side by side (#136).
 //! - [`read_merged`] / [`read_map`]: a JSON file of such a root (or of the base folder), read like the game reads it, as a
 //!   [`DataError`] that names the file and the mod that provided it.
-//! - [`mission_files`]: the files of a map folder that are its mission's rather than its map's.
+//! - [`ship_classes`]: the ship class ids a root offers (what a mission ship's `type` may name); [`mission_files`]: the files of a map
+//!   folder that are its mission's rather than its map's.
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
 //! - [`RuleReport`] / [`rule_report_schema`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
 //! - [`sound_duration`]: how long a sound file (Ogg Vorbis) plays, read with the decoder the game plays it with.
@@ -128,6 +129,14 @@ pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
 /// `maps/<id>/map.json` of `root`, as [`read_merged`] reads it.
 pub fn read_map(root: &Path, id: &str) -> Result<Value, DataError> {
     read_merged(root, &format!("maps/{id}/map.json"))
+}
+
+/// The ship class ids `root` offers, sorted: every `ships/<id>/` folder with a `ship.json`, the loader's own list. `root` is the merged
+/// view the game plays (a folder [`overlay_into`] built from the import and the mods, or the import itself), so a mod's own ships count.
+/// What a mission ship's `type` may name (any other `type` drops the ship, docs/missions.md section 4). The list holds every class the
+/// loader loads, bases, islands and asteroids included, and the retail cutscene variants (`_NIS`, `_Wrecked`, ...).
+pub fn ship_classes(root: &Path) -> Vec<String> {
+    crate::data::ship_ids(root)
 }
 
 /// The files of the map folder `dir` (`maps/<id>/` of a merged root, or of a mod) that belong to its mission rather than its map, as
@@ -349,6 +358,19 @@ mod tests {
         std::fs::write(dir.join("script.json"), "{}").unwrap();
         assert_eq!(mission_files(&dir), ["mission.json"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ship_classes_are_the_folders_with_a_ship_json() {
+        let root = std::env::temp_dir().join(format!("procyon-authoring-ship-classes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, file) in [("Ship_B", "ship.json"), ("Ship_A", "ship.json"), ("Empty", "notes.txt")] {
+            std::fs::create_dir_all(root.join("ships").join(id)).unwrap();
+            std::fs::write(root.join("ships").join(id).join(file), "{}").unwrap();
+        }
+        assert_eq!(ship_classes(&root), ["Ship_A", "Ship_B"]);
+        assert!(ship_classes(&root.join("nowhere")).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

@@ -148,7 +148,7 @@ Each entry of `ships`:
 | field | meaning |
 |---|---|
 | `id` | an integer, unique in the mission (the game stops at the start on a ship without one) |
-| `type` | the ship class: the name of a folder in `assets/ships/` (`ls assets/ships`, or `%APPDATA%\openprocyon\assets\ships` for an installed game) or of a `ships/<Id>/` folder of an active mod. Names start with their fleet: `Ship_Navy_*`, `Ship_Pirate_*`, `Ship_Procyon_*`, `Ship_Civilian*`. Variants ending `_NIS`, `_Feather`, `_Tutorial`, `_Wrecked` belong to retail cutscenes: prefer the plain hulls. **A `type` that names no class drops the ship silently**: no error, no warning, and the checker does not look at it |
+| `type` | the ship class: the name of a folder in `assets/ships/` (`ls assets/ships`, or `%APPDATA%\openprocyon\assets\ships` for an installed game) or of a `ships/<Id>/` folder of an active mod (a tool lists them with `openprocyon::authoring::ship_classes(root)`, the loader's own list of the merged folders; it includes bases, islands and asteroids). Names start with their fleet: `Ship_Navy_*`, `Ship_Pirate_*`, `Ship_Procyon_*`, `Ship_Civilian*`. Variants ending `_NIS`, `_Feather`, `_Tutorial`, `_Wrecked` belong to retail cutscenes: prefer the plain hulls. **A `type` that names no class drops the ship silently**: no error, no warning, and the checker does not look at it |
 | `group` | the owning player (a name from `players`) |
 | `name` | what the ship's banner and fleet bar show, and what `"Group,Unit"` finds. A ship with no name shows its class (`Pirate Sloop`) and cannot be addressed alone |
 | `primary` | `true` marks the human's flagship (below) |
