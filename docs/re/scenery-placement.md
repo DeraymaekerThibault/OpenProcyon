@@ -130,6 +130,28 @@ rotations are not applied (PROVISIONAL for that station).
 PROVISIONAL: several ships also give the scene's root node a pivot (Weapon Barge z -0.99, Procyon Destroyer z -1.92, Procyon Tender
 z 1.2, Assault Cutters). Whether that moves the drawn ship is not read; it is not applied.
 
+## Mesh colours and translucency
+(Static reading of the original, not yet checked on a running game; #124.) All world meshes share one render setup:
+- **Vertex colours** are used. Each MDB vertex's colour bytes run R, G, B, A (the little-endian u32 is 0xAABBGGRR) and become the
+  vertex's diffuse colour; lighting is on, with ambient, diffuse and specular from the vertex colour and emissive from the material
+  (black in every file). Pixel = texture x lit vertex colour x a per-object tint, colour and alpha alike. 729 of 1395 MDBs have tinted
+  vertices: mostly the `...Damage_LayerN` and wreck meshes, whose dark tint is their burn. Unchecked: the setup also names a
+  hemispherical-lighting shader (two sky colours mixed by the normal) as its first choice; which path runs in practice is not settled.
+- **Material colours** (four RGBA colours per material: diffuse, ambient, specular, emissive) have no visible effect on world meshes,
+  so the grey of the 276 `NULL` materials and the green of the tug and wrecked carrack do not show.
+- **Texture addressing**: after its colours a material record holds the U and V addressing, 0 wrap, 1 mirror, 2 clamp (751 materials
+  clamp, 48 mirror, the rest wrap).
+- **Translucent meshes**: the byte just before the record stream's tag table at the end of an MDB is 1 in 53 files (nebulae, the
+  selection compasses, wreck layers, camp and depot layers). Such a mesh is left out of the opaque pass and drawn after the opaque
+  world, sorted farthest first, alpha blended with depth writes still on. Fading meshes (object alpha below 1) come after that.
+- **Sails** are opaque: mesh alpha = texture alpha x vertex alpha (always 255) x the object's fade, and no sail texture uses DXT1's
+  transparent texel.
+
+Remake (`tools/mdb.py`, `tools/mdb_to_glb.py`): `COLOR_0` (linear RGBA, so the product with the texture equals the original's
+gamma-space multiply) on meshes with a tinted vertex; glTF samplers for clamp and mirror; a translucent mesh's materials with
+see-through texels are blended (its opaque texels look the same with depth writes on, and Bevy's blended pass writes no depth, so
+they stay opaque); the 0.75 sail opacity is gone. Lighting is Bevy's PBR on the textured, vertex-coloured base colour.
+
 ## Validation and remaining acceptance
 
 - Default `tools/check.sh` passes: matrix/scenery regressions, all shipped dock-datum tests, Mission 2 abandoned-island approach and Coventry/Norville dock/repair tests pass. The retail-enabled Python gate exposes an unrelated unchanged critical-chance assertion; see [visibility.md](visibility.md) for the exact validation limits.
