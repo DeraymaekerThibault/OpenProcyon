@@ -106,9 +106,20 @@ glow's size is #752).
   The same routine forces D = 0 for an effect that is off screen, so it emits at its low-detail rate. Remake: `fx::sim::effect_distance`,
   a sphere of radius 1 at the effect's origin against the camera's view (PROVISIONAL: the radius is the one recorded for the off-screen
   freeze in `gunnery.md`, assumed to be the same test). The freeze itself is not modelled.
-* Rectangle2D render info: per particle it stores four floats evaluated at the particle's age (default -1, 1, 1, -1) and exposes them
-  through a getter (default infos return false). The consumer that builds the quad was not found, so the remake still
-  multiplies them by the size curve. The Damaged Section smoke texture is 32x128, matching its tall rectangle (about 1:4), so the tall plume itself is probably right.
+* Rectangle2D render info: per particle it stores four floats evaluated at the particle's age (default -1, 1, 1, -1); the quad
+  builder below reads them. The Damaged Section smoke texture is 32x128, matching its tall rectangle (about 1:4).
+
+## Particle quad
+(Static reading of the original, not yet checked on a running game; settles #752.) A particle's quad spans **-size .. +size** on
+both axes, so it is **2 x size** wide and high, with or without a Rectangle2D:
+* every quad starts from the corners (-1, 1), (-1, -1), (1, -1), (1, 1);
+* a primitive with a Rectangle2D replaces them with its four curves (defaults -1, 1, 1, -1, the same square); a rotation turns them;
+* the corners are turned into the view basis, then multiplied by the particle size: the size curve, or **0.08** when the primitive has
+  none, times a distance factor when the primitive uses distance size scaling.
+Remake: `fx::draw`. Distance size scaling (`DistanceSizeScaling`: min distance, max distance, the size multiply at the min
+distance; 20 primitives, cannonball and carronade trails, ship-death chunks, crater smoke, ...) shrinks a particle near the camera:
+the multiply at or inside the min distance, full size at or beyond the max. PROVISIONAL: linear in between (the curve is not read). Example: the Grav Charge's `GravCharge_Medium_Bullet` Core at size
+1.0-1.5 is 2.0-3.0 units across, which covers the 2.88-long charge mesh.
 
 ## Particle initialisation
 Position and velocity are sums of: position emitter, angle emitter, **source emitter** (adds only a *position*
@@ -240,8 +251,8 @@ destroyed. PROVISIONAL: the fraction is speed over Full (the original multiplies
 
 **Engine flame** (`NavyEngine_*`, one particle system): 2 particles per tick x the rate multiplier, life 1 s, size 0.4 (Medium) to
 1.6 (ExtraHeavy), launched astern at `LengthInterpolator` (4 to 16 units/s) x the velocity multiplier, so the plume length follows
-speed. Remake: `combat::engine_rate`, `fx::Fx::vel_scale`. Still provisional: `size_scale` 2.6 (the data sizes give a thread
-against the reference footage; whether a particle's quad is size or twice size without a Rectangle2D is undecided).
+speed. Remake: `combat::engine_rate`, `fx::Fx::vel_scale`. Still provisional: `size_scale` 1.3 (fitted as 2.6 against the reference
+footage while the remake drew quads half their size; to be checked again, 1 if the fit was also off).
 
 **Wake** (`Wake_Light/Medium/Heavy`, one Trail primitive): `BackDrift` 0.11 / 0.13 / 0.15, `OutDrift` 0.02 / 0.04 / 0.05,
 `InitialWidth` 30 / 40 / 50 (constructor defaults 0.15 / 0.05 / 3). Per engine tick, in world space:
@@ -523,11 +534,10 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
 * Unknown: strip UV mapping/blend (ours: additive, v = 0.5 per segment), the funnel mesh
   (not drawn: the reference video shows only the glow, beams and ribbons).
 
-## Plank sprites (Splintering_Wood, Boarding_Fight) - PROVISIONAL scale
-These effects' particles carry a 2D rectangle but no size entry (planks 2x20 up to 6x20, boarding sprites 2x11). Drawn at face value a splinter
-is a plank the length of a ship (owner playtest). The original sends no scale message when it plays them and the renderer was not decoded, so
-the remake multiplies such rectangles by 0.1 (`fx::Prim::rect_scale`); rectangles that have a size entry (ship-death streaks, debris smoke)
-keep their authored size. Tunable: confirm against retail footage.
+## Plank sprites (Splintering_Wood, Boarding_Fight)
+These effects' particles carry a 2D rectangle but no size entry (planks 2x20 up to 6x20, boarding sprites 2x11). With no size curve the
+size is 0.08 ("Particle quad"), so a 2x20 plank is 0.16 x 1.6 units (the remake's earlier guess, the rectangle x 0.1 at half size, gave
+0.2 x 2.0).
 
 ## Keys-only rate curves (decoded)
 A particle-rate curve flagged `UseValuesAtKeysOnly` (exported as `keys_only`) is not a per-tick rate: it returns its value only on the tick
