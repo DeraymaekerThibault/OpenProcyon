@@ -1385,7 +1385,7 @@ fn fleet_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, lib: &Libr
 /// A class's displayable name ('Displayable Shipname String ID'), else its WOT name tidied up.
 pub(super) fn class_name(lib: &Library, ci: usize, strings: &Value) -> String {
     let cl = &lib.classes[ci];
-    cl.display_name.as_deref().and_then(|id| strings[id].as_str()).map_or_else(|| pretty(&cl.name), String::from)
+    crate::menu::shown_ship_name(&cl.name, cl.display_name.as_deref(), strings)
 }
 
 /// Ship Information for the picked hull (`info_panel`): seven stat lines and the point cost, as retail.

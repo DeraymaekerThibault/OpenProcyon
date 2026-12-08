@@ -513,6 +513,48 @@ fn spawn_mines(commands: &mut Commands, map: &serde_json::Value) {
     }
 }
 
+/// What a scenery type (a map object's `type`) is, read from its name as the spawner and the campaign read it. PROVISIONAL: the retail
+/// naming (`Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`); the types carry no kind of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SceneryKind {
+    /// `Base_...`: a tower or camp; with a ship class that has guns it fires for its owner and can be boarded.
+    Base,
+    /// `Island...`: an `Island_...` type with an armed class (the volcanoes) fires on everyone and belongs to nobody.
+    Island,
+    /// `Asteroid...`: an `Asteroid_..._Armed` one with an armed class is owned like a base.
+    Asteroid,
+    /// A wrecked hull (`..._Wrecked`, `rules::refs::is_wrecked_hull`).
+    Wreck,
+    Other,
+}
+
+/// The kind of scenery type `ty` (see [`SceneryKind`]); a wreck first, then by prefix.
+pub fn scenery_kind(ty: &str) -> SceneryKind {
+    if crate::rules::refs::is_wrecked_hull(ty) {
+        SceneryKind::Wreck
+    } else if ty.starts_with("Base_") {
+        SceneryKind::Base
+    } else if ty.starts_with("Island") {
+        SceneryKind::Island
+    } else if ty.starts_with("Asteroid") {
+        SceneryKind::Asteroid
+    } else {
+        SceneryKind::Other
+    }
+}
+
+/// Whether a map object of type `ty` gets an owner from its `player` (an index into the map's `players`, or a mission's): a base, or
+/// an armed asteroid (`Asteroid_..._Armed`). Any other object ignores `player`. PROVISIONAL, as [`SceneryKind`].
+pub fn takes_owner(ty: &str) -> bool {
+    ty.starts_with("Base_") || (ty.starts_with("Asteroid_") && ty.ends_with("_Armed"))
+}
+
+/// Whether a map object of type `ty` is armed when a ship class of that name with guns exists: what [`takes_owner`] takes, and the
+/// `Island_...` types (armed islands, nobody's).
+pub fn may_be_armed(ty: &str) -> bool {
+    takes_owner(ty) || ty.starts_with("Island_")
+}
+
 /// Armed bases and islands of a skirmish map, with guns, damage and boarding state. A tower or camp belongs to the map object's
 /// player, unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
 /// or a rule's owner change moves it. One of NO PLAYER never fires. Armed islands (the volcanoes) belong to nobody: they fire on every ship
@@ -526,11 +568,7 @@ fn spawn_bases(
     setups: &std::collections::HashMap<i64, (Option<String>, Option<i32>)>,
 ) {
     for (e, o) in bases {
-        let Some(class) = o["type"]
-            .as_str()
-            .filter(|t| t.starts_with("Base_") || t.starts_with("Island_") || (t.starts_with("Asteroid_") && t.ends_with("_Armed")))
-            .and_then(|t| lib.classes.iter().position(|c| c.name == t))
-        else {
+        let Some(class) = o["type"].as_str().filter(|t| may_be_armed(t)).and_then(|t| lib.classes.iter().position(|c| c.name == t)) else {
             continue;
         };
         // PROVISIONAL: a gunless base (Convoy Raid's pirate stockade) stays scenery in skirmish, as before it had a class: whether the

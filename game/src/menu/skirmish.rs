@@ -663,6 +663,12 @@ pub fn pretty(name: &str) -> String {
     name.trim_start_matches("Ship_").replace('_', " ")
 }
 
+/// The name the menus show for the ship class `id`: the text its `display_name` (a string id) has in `strings` (the merged
+/// `menu/strings.json`), else the id without `Ship_`, `_` read as spaces (also for a `display_name` the strings do not have).
+pub fn shown_ship_name(id: &str, display_name: Option<&str>, strings: &Value) -> String {
+    display_name.and_then(|d| strings[d].as_str()).map_or_else(|| pretty(id), String::from)
+}
+
 pub(super) fn ships_of(map: &MapDoc, player: usize) -> Vec<String> {
     map.ships.iter().filter(|s| s.player == Some(player as u64)).filter_map(|s| s.kind.clone()).collect()
 }
@@ -943,7 +949,7 @@ impl Skirmish {
         None
     }
     pub(super) fn hostile(&self, a: &Slot, b: &Slot) -> bool {
-        b.kind.live() && !(a.team >= 0 && a.team == b.team) && a.player != b.player
+        b.kind.live() && rivals(a, b)
     }
     /// The battle: one group per open slot, each its own side in the alliance table (the human's first); slots of one team start
     /// allied (`scenario::spawn`), every other pair hostile (The Maw: Navy, Procyon and Pirates all fight each other).
@@ -1012,6 +1018,73 @@ impl Skirmish {
             .filter(|(t, _)| lib.classes.iter().any(|c| c.name == t.0))
             .unzip()
     }
+}
+
+/// Two rows that can fight: different players, not on one team (a team is shared only when it is 0 or more and equal).
+fn rivals(a: &Slot, b: &Slot) -> bool {
+    !(a.team >= 0 && a.team == b.team) && a.player != b.player
+}
+
+/// What the skirmish lobby makes of a map (`map.json`), read with the lobby's own rules (`skirmish_entry`, `new_slots`,
+/// `launch_error`): whether it lists, its rows, and why a listed map cannot start.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LobbyCheck {
+    /// `"skirmish": true`: the lobby lists the map.
+    pub listed: bool,
+    /// The lobby's rows: the indices into `players` of the playable players, in order; the first is the human's.
+    pub rows: Vec<usize>,
+    /// A row after the first is a different player on another team than the first's (or on none), so an opponent can be opened.
+    /// Without one the lobby refuses to start ("No opponent").
+    pub opponent: bool,
+    /// The rows of a historical map (`assemble` false, fleets placed by the map) whose player no placed `ships` entry names: their
+    /// fleet is empty. Always empty for an open map (`assemble` true), whose players assemble fleets in the lobby.
+    pub without_ships: Vec<usize>,
+    /// Why a listed map cannot start, each at its place in `map.json` with a message: no players, no playable player, no opponent,
+    /// a row without ships (above), and each team without a `race` on an open map whose teams are not free (the lobby takes the
+    /// human's fleet type from the team and stops at `PLEASE_SELECT_A_RACE`). Empty when the map is not listed.
+    pub problems: Vec<(crate::rules::check::JsonPath, String)>,
+}
+
+/// The [`LobbyCheck`] of a map's `map.json` value. Needs no assets.
+pub fn lobby_check(map: &Value) -> LobbyCheck {
+    use crate::rules::check::JsonPath;
+    let doc = MapDoc::from_value(map);
+    let slots = new_slots(&doc);
+    let rows: Vec<usize> = slots.iter().map(|s| s.player).collect();
+    let opponent = slots.first().is_some_and(|h| slots.iter().skip(1).any(|s| rivals(h, s)));
+    let without_ships: Vec<usize> = if doc.assemble.unwrap_or(false) { vec![] } else { rows.iter().copied().filter(|&i| ships_of(&doc, i).is_empty()).collect() };
+    let listed = doc.skirmish == Some(true);
+    let mut problems = vec![];
+    if listed {
+        let players = JsonPath::default().key("players");
+        if doc.players.is_empty() {
+            problems.push((players, "the map has no players: the lobby has no row and a battle on it cannot start (add players, at least two `playable`)".to_string()));
+        } else if rows.is_empty() {
+            problems.push((players, "no player is `playable`: the lobby's rows are the playable players, so nobody can take the map".to_string()));
+        } else if !opponent {
+            let message = "no opponent: the lobby needs a second playable player on another team than the first one's (or on none); it refuses to start with \"No opponent\"";
+            problems.push((players, message.to_string()));
+        }
+        for &i in &without_ships {
+            let name = doc.players[i].name.as_deref().map_or(String::new(), |n| format!(" ({n})"));
+            let message = format!(
+                "player {i}{name} is playable on a historical map (`assemble` false) but no entry of `ships` names it, so its fleet is empty (place ships with `\"player\": {i}`, or make the map open with `assemble`)"
+            );
+            problems.push((JsonPath::default().key("players").index(i), message));
+        }
+        // An open map whose fleet types are not free takes each row's fleet type from its team (free: `alliance_change`, or no teams).
+        let free = doc.alliance_change.unwrap_or(doc.teams.is_empty());
+        if doc.assemble == Some(true) && !free {
+            for (i, t) in map["teams"].as_array().into_iter().flatten().enumerate().filter(|(_, t)| t["race"].as_u64().is_none()) {
+                let name = t["name_id"].as_str().map_or(String::new(), |n| format!(" ({n})"));
+                let message = format!(
+                    "team {i}{name} has no `race`: the skirmish lobby takes each team's fleet type from it and cannot start the map (set the team's `race`, or make the map free-for-all with `alliance_change`)"
+                );
+                problems.push((JsonPath::default().key("teams").index(i).key("race"), message));
+            }
+        }
+    }
+    LobbyCheck { listed, rows, opponent, without_ships, problems }
 }
 
 /// The skirmish list: every `maps/<id>/map.json` flagged `"skirmish": true` (campaign maps are not offered), sorted by id, with
