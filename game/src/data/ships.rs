@@ -220,7 +220,8 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
 /// 0, `physics` as the Navy Cutter's numbers) with something a playable hull rarely wants, so `--check-mod` asks the author to say it.
 /// `race` must also be non-empty: the class's race picks its crew faces and voices, outfits, sails and trails, so an empty one finds none.
 /// The loader itself still accepts a file without them; a ship that extends a retail one inherits them. The annotation `x-required-new`
-/// on the published ship schema is this list.
+/// on the published ship schema is this list; the same keys keep their `default` / `x-default-from`, which say what the loader uses
+/// when they are left out (docs/data-format.md "Where a missing key comes from").
 pub const SHIP_REQUIRED_NEW: &[&str] =
     &["race", "core_hp", "points", "physics.Mass", "physics.MaxThrust", "physics.MaxSpeed", "physics.RotationalFriction", "physics.MaxAngularAcceleration"];
 /// What fills `key` (a path of [`SHIP_FILLS`]) when `ship.json` leaves it out.

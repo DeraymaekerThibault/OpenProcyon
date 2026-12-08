@@ -606,6 +606,21 @@ mod tests {
         assert!(manifest["properties"]["name"].get("x-multiline").is_none());
     }
 
+    /// A new ship's required keys are ones the loader would fill in: the schema says both (docs/data-format.md "Where a missing key
+    /// comes from"), and `--check-mod` is what refuses the fill for a new ship.
+    #[test]
+    fn every_key_a_new_ship_must_state_also_says_what_the_loader_would_use() {
+        let all = schemas();
+        let ship = &all[0].1;
+        for key in required_new("ships/X/ship.json") {
+            let mut parts = key.split('.');
+            let top = &ship["properties"][parts.next().unwrap()];
+            let node = parts.next().map_or(top, |sub| &resolve(ship, top)["properties"][sub]);
+            assert!(node.get("default").is_some() || node.get("x-default-from").is_some(), "{key}: {node}");
+        }
+        assert_eq!(resolve(ship, &ship["properties"]["physics"])["properties"]["Mass"]["default"], 4000.0);
+    }
+
     #[test]
     fn every_key_of_a_ship_gun_and_bullet_is_in_one_of_the_documents_groups() {
         let all = schemas();
