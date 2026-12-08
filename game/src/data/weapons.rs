@@ -215,7 +215,7 @@ impl GunDoc {
         let f = |v: f64| v as f32;
         let bullet = self.bullet;
         GunDef {
-            mount_type: self.mount_type.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+            mount_type: self.mount_type.as_deref().map(normal_mount_type),
             points: self.points,
             exclusion: self.exclusion.filter(|s| s != "None"),
             point_defense: self.point_defense.unwrap_or(FLAG),
@@ -382,6 +382,49 @@ impl BulletDoc {
             damage,
         })
     }
+}
+
+/// A `Mount Type` as the loader keeps it: runs of whitespace read as one space (`Heavy  Mount` is `Heavy Mount`).
+pub fn normal_mount_type(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a gun of mount type `mount_type` is part of the ship: a `Non-Selectable ...` mount, whose bank the Arms screen shows but
+/// never offers another gun for.
+pub fn is_fixed_mount(mount_type: &str) -> bool {
+    mount_type.contains("Non-Selectable")
+}
+
+/// A mount type in a word, as the Arms screen labels a bank: `Heavy`, `Medium`, `Light`, `Fixed` (a [`is_fixed_mount`] one), or empty
+/// for any other text.
+pub fn mount_class(mount_type: &str) -> &'static str {
+    if is_fixed_mount(mount_type) {
+        return "Fixed";
+    }
+    ["Heavy", "Medium", "Light"].into_iter().find(|k| mount_type.contains(k)).unwrap_or("")
+}
+
+/// What the Arms screen makes of a gun from its `guns.json` entry, as the loader reads the two keys it looks at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GunMount {
+    /// `Mount Type`, whitespace normalised ([`normal_mount_type`]); `None` when the entry has none (or not a string).
+    pub mount_type: Option<String>,
+    /// [`mount_class`] of the mount type (empty without one).
+    pub class: &'static str,
+    /// `Is PointDefense Gun`: fires by itself at torpedoes and mines; it has no bank on the Arms screen and is never offered.
+    pub point_defense: bool,
+    /// A stock gun of this kind can be swapped on the Arms screen: not a fixed mount and not point defence. A bank's replacement must
+    /// then have a `Victory Point Cost`, an `Exclusion Race` other than the ship's, and the same mount type text (a gun without a
+    /// mount type: the same name once `_Light`, `_Med`, `_Medium` or `_Heavy` is dropped; PROVISIONAL).
+    pub swappable: bool,
+}
+
+/// The [`GunMount`] of a gun's `guns.json` entry (merged, and with its `extends` resolved).
+pub fn gun_mount(entry: &Value) -> GunMount {
+    let mount_type = entry["Mount Type"].as_str().map(normal_mount_type);
+    let point_defense = entry["Is PointDefense Gun"].as_bool().unwrap_or(FLAG);
+    let fixed = mount_type.as_deref().is_some_and(is_fixed_mount);
+    GunMount { class: mount_type.as_deref().map_or("", mount_class), mount_type, point_defense, swappable: !fixed && !point_defense }
 }
 
 /// A gun entry as a def, the gun's name fixing its family. Errors name the entry and the field.

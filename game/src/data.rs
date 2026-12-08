@@ -19,7 +19,7 @@ pub use mission_doc::{MediaDoc, MissionDoc};
 pub(crate) use ships::mount_rotation;
 pub use ships::{CREW_POSTS, Fill, SHIP_FILLS, SHIP_REQUIRED_NEW, derive, fill_of, load_class, resolved, try_load_class, try_load_class_without_weapons};
 pub(crate) use weapons::lenient;
-pub use weapons::{GUN_FILLS, bullet_from_value, extend_entries, gun_from_value, try_load_weapons};
+pub use weapons::{GUN_FILLS, GunMount, bullet_from_value, extend_entries, gun_from_value, gun_mount, is_fixed_mount, mount_class, normal_mount_type, try_load_weapons};
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,
 /// `data/crew_nodes.json`, `data/lights.json`. `authoring::schemas` adds `mod.json` and `map.json` (`map_schema`).
@@ -816,7 +816,7 @@ mod legacy {
 
     pub fn gun_def(g: &Value) -> GunDef {
         GunDef {
-            mount_type: g["Mount Type"].as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+            mount_type: g["Mount Type"].as_str().map(normal_mount_type),
             points: g["Victory Point Cost"].as_u64().and_then(|v| u32::try_from(v).ok()),
             exclusion: g["Exclusion Race"].as_str().filter(|s| *s != "None").map(String::from),
             point_defense: g["Is PointDefense Gun"].as_bool().unwrap_or(false),

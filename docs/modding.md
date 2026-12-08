@@ -196,6 +196,19 @@ Tools that link the engine as a library (an editor, a checker) use `openprocyon:
 imported assets without side effects, builds a mod overlay into a folder of the tool's own (the game's `local/overlay` is not touched, so
 several instances can run at once), and returns the rule schema, the JSON Schemas of the mod files (`schemas()`), the mission checker's findings as values, the whole-mod check (`check_mod`, or `check_mod_in` into a folder the tool keeps, so checking again after an edit is quick), the names each kind of rule field accepts (`accepted_names`, next to `defined_names`; a `group` field also takes players and the groups of placed ships), a writer for the engine's JSON layout (`to_json_string`: the exact text `tools/jsonio.py` writes, so a saved file differs from the importer's only where its data does), the unknown-key warnings of any document (`unknown_key_findings`), how a mod file combines with the files below it (`merge_rule`, `extends_parent`, `MERGED`), and the files' axes and `rot` triples as the loader reads them (`game_to_bevy`, `bevy_to_game`, `mount_rotation`, `mount_rot`); a model's `Crew_*` nodes are `CrewNode` points of `data::derive::read`.
 
+Plain answers on the files, so an editor restates none of the engine's rules: `scenery_kind(type)` / `takes_owner(type)` /
+`may_be_armed(type)` (what a scenery type is from its name, whether a map object of it takes an owner from `player`, whether it is
+armed when a ship class of that name has guns; PROVISIONAL, from the retail naming) and `scenery_types(root)` (every scenery type a
+folder's maps and per-type tables name, with its scenes, uses, collision, docks, scene origin and whether it is armed);
+`gun_mount(entry)` (a gun's `Mount Type` normalised, its class Heavy / Medium / Light / Fixed, and whether the Arms screen can swap
+it: not `Non-Selectable`, not point defence); `lobby_check(map)` (whether the skirmish lobby lists a map, its rows, whether an
+opponent can be opened, the historical map's rows without ships, and every reason a listed map cannot start, located; the rules
+`--check-mod` reports); `Race` (the fleet types: `twt()` / `from_twt(n)` for a map's `race` number, `class_name()` /
+`from_class(name)` for a ship's `race`, `Race::PLAYABLE` the fleet races; `ship.json` `race` has no `enum` in the schema, since the
+retail ships also use `Civilian` and an empty race and the readers fall back for any other); `shown_ship_name(id, display_name,
+strings)` (the name the menus show); `mod_string_id(mod_id, key)` and `RETAIL_STRING_PREFIX` (below, "Strings and names");
+`merge_rule(rel, doc)` and `MERGED` (how a mod file combines with the files below it).
+
 The keyed-list merge and the map placement rules are `authoring` calls too, so an editor never restates them: `keyed_lists(rel)` returns the `(pointer, key field)` pairs of the lists of that file which merge by key (the table "Changing one entry of a list" describes; empty for other files), `extend(rel, parent, diff)` is the whole `extends` merge the loader runs (keyed lists, `merge`, `$remove`, then `set`; returns the merged document and the warnings, or the loader's error message) and `merge_keyed(base, pointer, field, entries)` is its keyed step alone. `scenery_transform(object, rotation, docks)` and `game_rotation(rot)` turn a map object's `pos` and `rot` into the world transform the spawner uses (the first-dock anchoring is PROVISIONAL), and `Formation` / `formation_slots(kind, radii)` give the fleet formation slots.
 
 `visit_fields(mission, f)` and `visit_fields_mut(mission, f)` are the checker's own walk over a mission's rules (conditions, actions, nested `OP Any Of` / `OP Not` conditions) and the `complete_when` / `fail_when` lists of its tasks: `f` gets a `FieldVisit` per string field of a known Type, with the field's JSON `pointer` (`/rules/3/actions/0/Group Name`), its `kind()` as the rule schema names it (`group`, `volume`, `point`, `point_set`, `speech_event`, `rule`, `flag`, ... or a plain `text`, `number`, `bool`, `enum`), `field()`, `item_type()`, `role()` (`condition` or `action`) and `text`; `visit_fields_mut` also lets `f` change a copy of the text, written back after the walk (a rename). A `group` field's text is `Group` or `Group,Unit`: `split_group(text)` splits it as the interpreter does. Definitions (`volumes`, `groups`, ...) are not walked: renaming one is the tool's own edit.
@@ -892,7 +905,9 @@ gun in a `--map` test (see "Testing a mod").
 ## Strings and names
 
 `menu/strings.json` is one flat object, string id to text (`{"IDGS_MY_SHIP": "Silver's Man-o'-War"}`). A mod's file is merged into
-the retail table key by key, so ship only your own ids and use a prefix no retail id has. Where an id is read: a ship's
+the retail table key by key, so ship only your own ids and use a prefix no retail id has: every retail id starts with `IDGS_`
+(`authoring::RETAIL_STRING_PREFIX`), and `authoring::mod_string_id("my-mod", "silver")` makes `MOD_MY_MOD_SILVER`, which names the
+mod so two mods' ids do not meet. Where an id is read: a ship's
 `display_name` (the name the front-end menus show: fleet and ship screens). A `display_name` with no entry, or a ship with
 none, shows the folder name with `Ship_` removed and `_` made a space (`Ship_Pirate_Silver` -> `Pirate Silver`); other screens read
 retail ids and show nothing for an id the table lacks. The table is read once at launch. Only the one table (the language the
