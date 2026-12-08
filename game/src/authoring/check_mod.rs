@@ -473,9 +473,8 @@ impl Checker<'_> {
         }
         self.out.extend(findings);
         // Every gun entry the mod touches fires a bullet that exists.
-        let merged = |rel: &str| crate::data::try_json(&self.root.join(rel)).unwrap_or_default();
-        let bullets: Vec<String> = merged("data/weapons/bullets.json").as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-        let guns = merged("data/weapons/guns.json");
+        let bullets: Vec<String> = resolved_table(&self.root, "data/weapons/bullets.json").0.keys().cloned().collect();
+        let guns = Value::Object(resolved_table(&self.root, "data/weapons/guns.json").0);
         if let Some(mine) = crate::data::try_json(&self.dir.join("data/weapons/guns.json")).filter(Value::is_object) {
             for gun in mine.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| *k != "$schema") {
                 if let Some(bullet) = guns[gun.as_str()]["BulletTypeName_Primary"].as_str().filter(|b| !bullets.iter().any(|x| x == b)) {
@@ -502,10 +501,18 @@ impl Checker<'_> {
         let schemas = crate::data::schemas();
         let before = self.out.iter().filter(|f| f.level == Level::Error).count();
         for (file, schema_file, is_bullet) in [("data/weapons/guns.json", "guns.schema.json", false), ("data/weapons/bullets.json", "bullets.schema.json", true)] {
-            let (Some(mine), Some(merged)) = (crate::data::try_json(&self.dir.join(file)).filter(Value::is_object), crate::data::try_json(&self.root.join(file))) else { continue };
+            let Some(mine) = crate::data::try_json(&self.dir.join(file)).filter(Value::is_object) else { continue };
+            let (merged, unresolved) = resolved_table(&self.root, file);
             let Some((_, schema)) = schemas.iter().find(|(n, _)| *n == schema_file) else { continue };
             for key in mine.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| *k != "$schema") {
-                let entry = &merged[key.as_str()];
+                if let Some((_, why)) = unresolved.iter().find(|(name, _)| name == key) {
+                    // An unknown parent gets the nearest entry name as a hint.
+                    let parent = merged.get(key.as_str()).and_then(|e| e["extends"].as_str()).filter(|p| !merged.contains_key(*p));
+                    let best = parent.and_then(|p| nearest(p, merged.keys().map(String::as_str).filter(|k| *k != key && *k != "$schema"))).map(String::from);
+                    self.with_hint(Level::Error, file, JsonPath::default().key(key.as_str()).key("extends"), why.clone(), best.as_deref());
+                    continue;
+                }
+                let entry = merged.get(key.as_str()).unwrap_or(&Value::Null);
                 if !entry.is_object() {
                     self.error(file, JsonPath::default().key(key.as_str()), format!("the entry must be an object, not {entry}"));
                     continue;
@@ -848,6 +855,15 @@ fn mark_inherited(found: &mut [Finding], base: &[Finding]) {
             f.inherited = true;
         }
     }
+}
+
+/// The merged weapons table `rel` of `root` with every entry's `extends` resolved as the loader resolves it, and the entries that
+/// cannot be resolved (`data::extend_entries`). Empty when the file is missing or no object.
+fn resolved_table(root: &Path, rel: &str) -> (serde_json::Map<String, Value>, Vec<(String, String)>) {
+    let mut table = crate::data::try_json(&root.join(rel)).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    table.remove("$schema");
+    let unresolved = crate::data::extend_entries(&mut table);
+    (table, unresolved)
 }
 
 /// What the skirmish lobby cannot start on a map's `teams` (the team list of a listed, open map whose fleet types are not free):
@@ -1398,7 +1414,8 @@ mod tests {
         put_json(
             &mod_dir,
             "data/weapons/guns.json",
-            json!({"Gun": {"MuzzleSpeed": 5}, "Gun_Scratch": {"BulletTypeName_Primary": "B", "visual": {"base": "a"}}, "Gun_Bad": bad_type, "Gun_Ok": gun()}),
+            json!({"Gun": {"MuzzleSpeed": 5}, "Gun_Scratch": {"BulletTypeName_Primary": "B", "visual": {"base": "a"}}, "Gun_Bad": bad_type, "Gun_Ok": gun(),
+                "Gun_Child": {"extends": "Gun_Ok", "MuzzleSpeed": 7, "set": {"/visual/pivot/0": 1}}, "Gun_Lost": {"extends": "Gun_Okk"}}),
         );
         put_json(&mod_dir, "data/weapons/bullets.json", json!({"B": {"lifetime": 2}, "B_New": {"lifetime": 1, "hit_fx": "H"}}));
         let found = check_mod_with(&mod_dir, Some(&base), &[]);
@@ -1423,6 +1440,11 @@ mod tests {
         let mut got: Vec<&str> = errors(bullets).iter().map(|f| f.pointer.as_str()).collect();
         got.sort();
         assert_eq!(got, ["/B_New/damage", "/B_New/impact_max", "/B_New/impact_snd", "/B_New/impact_vol"], "{all}");
+        // an entry that extends another is checked whole; an unknown parent is an error at its `extends`, with the nearest entry
+        assert!(found.iter().all(|f| !f.pointer.starts_with("/Gun_Child")), "{all}");
+        let lost = found.iter().find(|f| f.pointer == "/Gun_Lost/extends").unwrap_or_else(|| panic!("{all}"));
+        assert!(lost.level == Level::Error && lost.message.contains("extends unknown entry 'Gun_Okk'") && lost.suggestion.as_deref() == Some("Gun_Ok"), "{lost:?}");
+        assert_eq!(found.iter().filter(|f| f.pointer.starts_with("/Gun_Lost")).count(), 1, "{all}");
         // no finding is filed under the bare directory any more
         assert!(found.iter().all(|f| f.file != "data/weapons"), "{all}");
         std::fs::remove_dir_all(base).unwrap();

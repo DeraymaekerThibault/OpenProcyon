@@ -198,7 +198,9 @@ them), `engine` keys have no retail counterpart and exist for mods (`ENGINE_SHIP
 engine extensions, with what switches each on, is "Engine extensions (not retail)" in `docs/modding.md`.
 
 Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `beam` (a beam gun, `ENGINE_GUN_KEYS` in
-`game/src/data.rs`; its fields are in "A new weapon" in `docs/modding.md`).
+`game/src/data.rs`; its fields are in "A new weapon" in `docs/modding.md`). A gun or bullet entry may also carry the merge keys
+`extends` (another entry of the same file, laid under this one when the merged table is read) and `set`; they are dropped before the
+entry is read, like a file's (an optional addition to format 1: without them nothing changes).
 
 | Key | Source | Type | Required | Default when missing |
 |---|---|---|---|---|
