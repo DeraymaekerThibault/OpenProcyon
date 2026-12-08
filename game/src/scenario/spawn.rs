@@ -110,6 +110,12 @@ pub fn game_to_bevy(v: &serde_json::Value) -> Vec3 {
     data::conv(f(0), f(1), f(2))
 }
 
+/// Whether the map's islands play their own sounds: an island does only when its type has one and the map's "Islands Make Sounds"
+/// allows it (on unless the map says otherwise; off only in missions 7 and 8; docs/re/sound.md).
+fn islands_make_sounds(map: &serde_json::Value) -> bool {
+    map["islands_make_sounds"].as_bool().unwrap_or(true)
+}
+
 /// The map's scenery (`objects`): models with their collision bodies, dock points, island sounds, black holes and asteroids.
 /// Returns the objects with an id (candidates for rule-addressable bases).
 fn spawn_map_objects(
@@ -123,7 +129,7 @@ fn spawn_map_objects(
     let mut bases = vec![];
     let docks = crate::docking::load_docks();
     let scenery = load_scenery();
-    let island_sounds = data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default();
+    let island_sounds = if islands_make_sounds(map) { data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default() } else { serde_json::Value::Null };
     let mesh_effects = data::try_json(&crate::assets_dir().join("data/mesh_effects.json")).unwrap_or_default();
     for (i, o) in map["objects"].as_array().into_iter().flatten().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
@@ -628,4 +634,15 @@ pub fn game_rotation(r: &serde_json::Value) -> Quat {
     let game = Mat3::from_cols(Vec3::new(m(0), m(1), m(2)), Vec3::new(m(3), m(4), m(5)), Vec3::new(m(6), m(7), m(8)));
     let c = Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y);
     Quat::from_mat3(&(c * game * c.transpose())).normalize()
+}
+
+#[cfg(test)]
+mod island_sound_tests {
+    /// "Islands Make Sounds" is on unless the map turns it off (missions 7 and 8).
+    #[test]
+    fn islands_sound_unless_the_map_says_no() {
+        assert!(super::islands_make_sounds(&serde_json::json!({})));
+        assert!(super::islands_make_sounds(&serde_json::json!({"islands_make_sounds": true})));
+        assert!(!super::islands_make_sounds(&serde_json::json!({"islands_make_sounds": false})));
+    }
 }

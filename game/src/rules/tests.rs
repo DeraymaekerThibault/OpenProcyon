@@ -1171,7 +1171,7 @@ fn start_options_work_on_a_skirmish_style_script() {
 #[test]
 fn a_started_speech_line_with_text_is_handed_to_the_chat_history_once() {
     let media = serde_json::json!({"speech": {
-        "A": {"text": "First.", "duration": null, "color": [1.0, 0.0, 0.0, 1.0]},
+        "A": {"text": "First.", "duration": null, "color": [1.0, 0.0, 0.0, 1.0], "speaker_name": "Amelia"},
         "Mute": {"text": "", "duration": null},
         "B": {"text": "Second.", "duration": null}}});
     let mut sc = Script::new(&serde_json::json!({"rules": []}), media);
@@ -1181,7 +1181,11 @@ fn a_started_speech_line_with_text_is_handed_to_the_chat_history_once() {
     for _ in 0..8 {
         sc.speech_tick(5.0);
     }
-    assert_eq!(sc.started, vec![("First.".to_string(), Some([1.0, 0.0, 0.0, 1.0])), ("Second.".to_string(), None)], "in order, textless lines skipped");
+    assert_eq!(
+        sc.started,
+        vec![("[ Amelia ] First.".to_string(), Some([1.0, 0.0, 0.0, 1.0])), ("Second.".to_string(), None)],
+        "in order, textless lines skipped, the speaker's name in front when the event names one"
+    );
 }
 
 /// Needs no assets: the kill kind of 'Player Killed A Object' and the owner-keyed alliance and hold-fire state.
@@ -1288,4 +1292,22 @@ fn no_stance_is_aggressive_and_an_unknown_name_is_its_own_state() {
     for (name, st) in names {
         assert_eq!(Stance::parse(name), st, "{name:?}");
     }
+}
+
+/// The objective system's start state: missions 2, 3, 5 and 7 start with a current point (shown on the star map) before any rule runs;
+/// -1, an index past the points or no key at all leave none (#290). Asset-free.
+#[test]
+fn the_mission_starts_on_its_initial_objective_point() {
+    let points = serde_json::json!([{"Name": "A", "Position": [1, 2, 0]}, {"Name": "B", "Position": [3, 4, 0]}]);
+    let start = |extra: serde_json::Value| {
+        let mut data = serde_json::json!({"rules": [], "points": points});
+        data.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let sc = Script::new(&data, serde_json::json!({}));
+        (sc.point, sc.point_on_map)
+    };
+    assert_eq!(start(serde_json::json!({"objective_point": 1, "objective_on_map": true})), (Some(1), true));
+    assert_eq!(start(serde_json::json!({"objective_point": 0, "objective_on_map": false})), (Some(0), false));
+    assert_eq!(start(serde_json::json!({"objective_point": -1})), (None, true));
+    assert_eq!(start(serde_json::json!({"objective_point": 5})), (None, true), "no such point");
+    assert_eq!(start(serde_json::json!({})), (None, true));
 }

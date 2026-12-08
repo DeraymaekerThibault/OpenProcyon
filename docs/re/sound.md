@@ -22,6 +22,13 @@ into random pools. Six material groups in order Wood, Reinforced Wood, Iron, Clo
 The float is read as the pool's max distance (same field order as the WOT pools). Interface sounds such as
 `HUD_SpeedControl_Up/Down` and `HUD_FireAll` are also original-global names.
 
+**Island sounds.** An island plays its own sound only when its type has one (`data/island_sounds.json`) and the map's "Islands Make
+Sounds" flag allows it: on by default, off only in missions 7 and 8 (static reading, #290; `scenario::spawn`).
+
+**Sighting lines.** The lookout's line for a sighted Procyon ship follows its engine type (WOT `EngineType`, exported as `engine`):
+"Dark Matter" (the Cruiser, Destroyer, Destroyer FastTurn, Dreadnought, Dreadnought Feather and Submersible) says the ironclad line
+(`ironclad_spotted`), any other the Procyon vessel line; no other use of the engine type was found (static reading, #290).
+
 ## PROVISIONAL in the remake
 - Which event uses which original pool (unchecked against play, 2026-11-01; earlier recording: one `Explosion_Heavy` file about 2.3 s before a wreck stops).
   - Each pool plays one uniformly random item at a position; max distance as above, full volume inside a tenth of it. Volume field not decoded (1.0 used).

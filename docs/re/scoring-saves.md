@@ -31,9 +31,9 @@ Anything not marked otherwise is read directly from those files. Uncertain parts
   | Mission 12 | 27 | 0 | 0 |
 
   Totals go down between some missions, i.e. points were spent. The "crew list" / "arms list" are lists of unlocked crew
-  (`Crew_Arc_Navy_JEmdall`, ...) and unlocked guns (`Gun_CannonBall_Heavy`, `Gun_Carronade_Light`, `Gun_Gattling_Light`, ...). The alternating
-  0/non-0 pattern is probably an artefact of how those test saves were made (only some were saved after visiting the Arms/Crew screens);
-  PROVISIONAL.
+  (`Crew_Arc_Navy_JEmdall`, ...) and unlocked guns (`Gun_CannonBall_Heavy`, `Gun_Carronade_Light`, `Gun_Gattling_Light`, ...). They are
+  authored per mission (the mission file's `World Crew List` / `World Arms List`, exported as `crew_pool` / `arms_pool`): missions 3, 5, 7,
+  9 and 11 have them, the others none, which is the alternating pattern above; they are what that mission's Crew and Arms screens offer.
 - The retail rules also contain `Open Crew and Arms Screens` (a mission action, now handled by `crew_arms.rs`; see §7). Skirmish
   victory points (fleet budget, `Victory Limit`, `Ship Victory Points` buttons) are a separate feature of the lobby screens.
 - Difficulty: the player profile stores `Difficulty Level Int` (retail strings Easy / Normal / Hard; the campaign menu has a
@@ -202,8 +202,8 @@ Implemented behaviour:
   rule: retail snapshots do not need it.
 
 Explicit fallbacks / remaining probes:
-- An empty availability list offers the hull race's catalogue / compatible loaded guns; non-empty lists restrict it. The actual
-  campaign unlock flow is unresolved. One hire per named ID is provisional; no sale/refund mechanism was invented.
+- When the screens open, the availability lists become the mission's own (`crew_pool` / `arms_pool`) if it authors them. An empty
+  availability list offers the hull race's catalogue / compatible loaded guns; non-empty lists restrict it. One hire per named ID is provisional; no sale/refund mechanism was invented.
 - Assigned post skill is the mean of named members with that active skill; generic members are not included in this skill mean.
   Captain/first-mate bonuses and navigation/rigging/spotting effects are not invented; their assignment currently affects combat only.
 - Bank changes initially used name-derived weapon families; the shared skirmish batch replaced that fallback with exported `Mount Type`.

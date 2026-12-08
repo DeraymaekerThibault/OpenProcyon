@@ -140,6 +140,15 @@ fn screen(
     if !model.open {
         choice.paused_here = !vtime.is_paused();
         vtime.pause();
+        // The crew and guns on offer are the mission's own lists (authored per mission; docs/re/scoring-saves.md).
+        if let Some((crew, arms)) = mission_pools(&mission.data)
+            && (crew != points.crew || arms != points.arms)
+        {
+            (points.crew, points.arms) = (crew, arms);
+            if let Err(error) = points.persist() {
+                choice.message = error;
+            }
+        }
     }
     let mut fleet: Vec<_> = ships.iter().filter(|(_, _, h, m)| !h.destroyed && m.owner == mission.script.player()).collect();
     fleet.sort_by_key(|(e, _, _, m)| (!command.contains(*e), m.id)); // the command ship is always slot 1
@@ -548,6 +557,13 @@ fn skirmish_screen(
     if *model != next {
         *model = next;
     }
+}
+
+/// The crew and arms lists a mission's Crew and Arms screens offer (`crew_pool`, `arms_pool`); None when the mission authors neither.
+fn mission_pools(data: &serde_json::Value) -> Option<(Vec<String>, Vec<String>)> {
+    let list = |k: &str| data[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
+    let (crew, arms) = (list("crew_pool"), list("arms_pool"));
+    (!crew.is_empty() || !arms.is_empty()).then_some((crew, arms))
 }
 
 #[cfg(test)]

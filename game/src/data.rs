@@ -542,7 +542,9 @@ pub struct Physics {
 #[derive(Clone)]
 pub struct Class {
     pub name: String,
-    pub race: String,   // "Navy", "Pirate", ...
+    pub race: String, // "Navy", "Pirate", ...
+    /// A "Dark Matter" engine (ship.json `engine`): the Procyon ironclads.
+    pub dark_matter: bool,
     pub skirmish: bool, // offered in the skirmish ship pickers
     pub glb: String,
     /// Retail mesh scene name (`scene` in ship.json): keys the scene's animation clips.

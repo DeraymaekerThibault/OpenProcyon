@@ -473,6 +473,8 @@ def export(root, ship, outdir):
         entity=ship,
         scene=scene,
         race=p.get("Ship Race", ""),
+        # "Solar Sail" or "Dark Matter" (the Procyon ironclads): picks the lookout's line for a sighted Procyon ship.
+        engine=p.get("EngineType", "Solar Sail"),
         **lifeboat_fields(p, sections),
         physics=base_safe_physics(root, ship),
         core_hp=float(p["Core Damage Section Max HitPoints"]),
