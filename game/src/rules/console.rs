@@ -490,7 +490,7 @@ pub static TABLE: &[Entry] = &[
         "altitude",
         Group::Cheats,
         "altitude [on|off]",
-        "sandbox, not retail: PageUp / PageDown climb and dive the player's ship (10 units/s, at most 200 up or down); no argument toggles",
+        "sandbox, not retail: the player's ship sails on three levels; PageUp / PageDown go one up or down (40 units, a few seconds); off returns to the default; no argument toggles",
         "altitude on",
         true,
     ),

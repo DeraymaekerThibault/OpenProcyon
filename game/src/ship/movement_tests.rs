@@ -1276,3 +1276,23 @@ fn a_new_move_order_is_taken_at_once() {
     p.move_to(Vec3::X * 50.0);
     assert_eq!((p.destination, p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
 }
+
+#[test]
+fn the_sandbox_level_change_takes_a_few_seconds_and_eases_in() {
+    use crate::ship::{SANDBOX_LEVEL, sail_level_step};
+    let dt = 1.0 / 30.0;
+    let (mut y, mut t) = (0.0_f32, 0.0_f32);
+    let mut top = 0.0_f32;
+    while y != SANDBOX_LEVEL {
+        let next = sail_level_step(y, SANDBOX_LEVEL, dt);
+        assert!(next > y && next <= SANDBOX_LEVEL, "it climbs toward the level and never past it");
+        top = top.max((next - y) / dt);
+        (y, t) = (next, t + dt);
+        assert!(t < 10.0, "it arrives");
+    }
+    assert!((3.0..7.0).contains(&t), "a level takes a few seconds, not a jump: {t:.2}s");
+    assert!(top <= crate::ship::SANDBOX_CLIMB + 1e-3);
+    // Easing in: the last stretch is slower than the top rate; and down works the same way.
+    assert!(sail_level_step(SANDBOX_LEVEL - 1.0, SANDBOX_LEVEL, dt) - (SANDBOX_LEVEL - 1.0) < crate::ship::SANDBOX_CLIMB * dt);
+    assert!(sail_level_step(0.0, -SANDBOX_LEVEL, dt) < 0.0);
+}

@@ -1339,35 +1339,58 @@ pub fn fleet_follow(world: &mut World) {
     }
 }
 
-/// Climb or dive rate of the sandbox altitude keys, units/s. PROVISIONAL (the original's ships never change height).
-pub const SANDBOX_CLIMB: f32 = 10.0;
-/// The sandbox altitude keys keep the ship within this height above or below the plane.
-pub const SANDBOX_CEILING: f32 = 200.0;
+/// Height between the sandbox sailing levels, units. PROVISIONAL (the original's ships never change height).
+pub const SANDBOX_LEVEL: f32 = 40.0;
+/// Top climb or dive rate between sandbox levels, units/s: a full level takes about four and a half seconds, easing in at the end. PROVISIONAL.
+pub const SANDBOX_CLIMB: f32 = 12.0;
+/// How sharply the change eases into the new level (per second): the rate is this times the height still to go, up to `SANDBOX_CLIMB`.
+const SANDBOX_EASE: f32 = 3.0;
 
-/// Not retail: the console's `altitude on` sandbox. PageUp / PageDown move the local human's command ship (its `Commander`) up or down. Captain movement
-/// otherwise keeps altitude (the shared integrator has no vertical thrust, `collision::sail`); this is the only thing that changes it.
-/// Nothing runs while the mode is off or the console is open (its PageUp / PageDown scroll the output).
+/// Not retail: the default sailing level of the local human's command ship under the console's `altitude` sandbox: the height it
+/// sailed at when the mode was switched on. Removed once `altitude off` has brought it back there.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct SailLevel {
+    pub base: f32,
+}
+
+/// One step of the ease toward the level's height `want` from `y`, over `dt` seconds.
+pub fn sail_level_step(y: f32, want: f32, dt: f32) -> f32 {
+    let left = want - y;
+    let rate = (left.abs() * SANDBOX_EASE).min(SANDBOX_CLIMB);
+    if left.abs() <= rate * dt + 0.05 { want } else { y + left.signum() * rate * dt }
+}
+
+/// Not retail: the console's `altitude on` sandbox. The local human's command ship (its `Commander`) sails on one of three levels
+/// (`DevView::level`, set by PageUp / PageDown in `rules::systems::dev_console`): the height it had when the mode was switched on, one
+/// `SANDBOX_LEVEL` below and one above, and eases to the chosen one over a few seconds. `altitude off` brings it back to the default
+/// level. Captain movement otherwise keeps altitude (the shared integrator has no vertical thrust, `collision::sail`); this is the
+/// only thing that changes it.
 pub fn sandbox_altitude(
+    mut commands: Commands,
     dev: Option<Res<crate::rules::console::DevView>>,
-    console: Option<Res<crate::rules::console::Console>>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
     time: Res<Time>,
     players: Option<Res<crate::commands::Players>>,
-    mut ships: Query<(&mut Transform, &Commander, &Health)>,
+    mut ships: Query<(Entity, &mut Transform, &Commander, &Health, Option<&SailLevel>)>,
 ) {
-    let (Some(dev), Some(keys)) = (dev, keys) else { return };
-    if !dev.altitude || console.is_some_and(|c| c.open) {
-        return;
-    }
-    let dir = f32::from(keys.pressed(KeyCode::PageUp)) - f32::from(keys.pressed(KeyCode::PageDown));
-    if dir == 0.0 {
-        return;
-    }
-    // The console is singleplayer only (off in a network match), so the keys are the local player's.
+    let (on, level) = dev.map_or((false, 0), |d| (d.altitude, d.level));
+    // The console is singleplayer only (off in a network match), so this is the local player's ship.
     let local = players.map_or_else(PlayerId::default, |p| p.local);
-    for (mut tf, c, health) in &mut ships {
-        if c.0 == local && !health.destroyed {
-            tf.translation.y = (tf.translation.y + dir * SANDBOX_CLIMB * time.delta_secs()).clamp(-SANDBOX_CEILING, SANDBOX_CEILING);
+    for (e, mut tf, c, health, sail) in &mut ships {
+        if c.0 != local || health.destroyed {
+            continue;
+        }
+        let base = match sail {
+            Some(s) => s.base,
+            None if on => {
+                commands.entity(e).insert(SailLevel { base: tf.translation.y });
+                tf.translation.y
+            }
+            None => continue,
+        };
+        let want = base + f32::from(if on { level } else { 0 }) * SANDBOX_LEVEL;
+        tf.translation.y = sail_level_step(tf.translation.y, want, time.delta_secs());
+        if !on && tf.translation.y == want {
+            commands.entity(e).remove::<SailLevel>();
         }
     }
 }

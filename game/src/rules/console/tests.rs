@@ -89,15 +89,23 @@ fn altitude_toggles_the_sandbox_keys_as_a_cheat() {
     let (fx, o) = run_in(Caps::BARE, &mut bare(), "altitude", &mut w, None);
     assert_eq!((o.view, o.rejected, fx.is_empty()), (vec![ViewChange::Altitude(None)], false, true));
     let mut dev = DevView::default();
+    dev.change_level(true);
+    assert_eq!(dev.level, 0, "off, the keys change nothing");
     dev.apply(&ViewChange::Altitude(None));
     assert!(dev.altitude, "no argument toggles");
+    for (up, want) in [(true, 1), (true, 1), (false, 0), (false, -1), (false, -1)] {
+        dev.change_level(up);
+        assert_eq!(dev.level, want, "three levels: one below the default, the default and one above");
+    }
     dev.apply(&ViewChange::Altitude(Some(true)));
-    assert!(dev.altitude);
+    assert!(dev.altitude && dev.level == 0, "switching it on starts from the default level");
+    dev.change_level(true);
     dev.apply(&ViewChange::Altitude(None));
-    assert!(!dev.altitude);
+    assert!(!dev.altitude && dev.level == 0, "off goes back to the default level");
     dev.apply(&ViewChange::Altitude(Some(true)));
+    dev.change_level(true);
     dev.reset();
-    assert!(!dev.altitude, "a restart or leaving the battle turns it off");
+    assert!(!dev.altitude && dev.level == 0, "a restart or leaving the battle turns it off");
 }
 
 #[test]

@@ -148,8 +148,9 @@ fn console(
     }
 }
 
-/// `--script altitude --mission 1`: submits `altitude on` at frame 30 (console closed), holds PageUp until frame 90, then checks that the
-/// player's ship climbed (the sandbox altitude keys, `ship::sandbox_altitude`). Shot frames after 90 show it raised.
+/// `--script altitude --mission 1`: submits `altitude on` at frame 30 (console closed) and taps PageUp once at frame 31, then checks
+/// that the player's ship rises gradually (not there after a few frames) and reaches the level above (`ship::sandbox_altitude`).
+/// Shot frames after 220 show it on the upper level.
 fn altitude(
     cfg: Res<Config>,
     mut console: ResMut<crate::rules::console::Console>,
@@ -165,13 +166,16 @@ fn altitude(
         *start = Some(tf.translation.y);
         console.submit("altitude on");
     }
-    if cfg.frame < 90 {
-        keys.press(KeyCode::PageUp);
-    } else if cfg.frame == 90 {
-        keys.release(KeyCode::PageUp);
-        let climbed = tf.translation.y - start.unwrap_or_default();
-        assert!(climbed > 5.0, "altitude on and PageUp did not raise the player's ship ({climbed:.2})");
-        info!("altitude smoke: climbed {climbed:.1}");
+    let climbed = tf.translation.y - start.unwrap_or_default();
+    match cfg.frame {
+        31 => keys.press(KeyCode::PageUp),
+        32 => keys.release(KeyCode::PageUp),
+        40 => assert!(climbed < 0.5 * crate::ship::SANDBOX_LEVEL, "the level change is gradual, not a jump ({climbed:.2})"),
+        220 => {
+            assert!((climbed - crate::ship::SANDBOX_LEVEL).abs() < 1.0, "one PageUp did not bring the ship one level up ({climbed:.2})");
+            info!("altitude smoke: climbed {climbed:.1}");
+        }
+        _ => {}
     }
 }
 

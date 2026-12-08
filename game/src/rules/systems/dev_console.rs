@@ -32,6 +32,7 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<crate::rules::console::FrameStats>()
         .add_systems(Last, frame_stats)
         .add_systems(Update, free_camera.after(crate::camera).run_if(in_state(Screen::Battle)))
+        .add_systems(Update, altitude_keys.run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)))
         // One dispatch for every singleplayer battle: what a command needs decides whether it runs (`Command::needs`), not which rules resource exists.
         .add_systems(Update, (attach_ship_state, run).chain().after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
 }
@@ -287,12 +288,26 @@ fn apply_view(changes: &[ViewChange], console: &mut Console, dev: &mut DevView, 
     for c in changes {
         dev.apply(c);
         if let ViewChange::Altitude(_) = c {
-            console.say(if dev.altitude { "altitude on (sandbox, not retail): PageUp climbs, PageDown dives" } else { "altitude off" });
+            console.say(if dev.altitude { "altitude on (sandbox, not retail): PageUp sails one level higher, PageDown one lower" } else { "altitude off" });
         }
         if let (ViewChange::Fps(want), Some(settings)) = (c, settings.as_deref_mut()) {
             settings.fps = want.unwrap_or(!settings.fps);
             settings.save();
             console.say(format!("fps counter {}", if settings.fps { "on" } else { "off" }));
+        }
+    }
+}
+
+/// `altitude on`: PageUp goes one sailing level up, PageDown one down (`DevView::change_level`; the ship eases there in the battle's
+/// tick, `ship::sandbox_altitude`). Read every frame, so a press is never lost or counted twice by the fixed step. The console's own
+/// keys clear the keyboard while it is open, so its PageUp / PageDown scroll the output instead.
+fn altitude_keys(keys: Res<ButtonInput<KeyCode>>, mut dev: ResMut<DevView>) {
+    if !dev.altitude {
+        return;
+    }
+    for (key, up) in [(KeyCode::PageUp, true), (KeyCode::PageDown, false)] {
+        if keys.just_pressed(key) {
+            dev.change_level(up);
         }
     }
 }

@@ -57,8 +57,10 @@ pub struct DevView {
     /// Set when the free camera was just switched on: the system takes the camera's place as its start.
     pub free_fresh: bool,
     pub shown: BTreeSet<(ShapeKind, Option<String>)>,
-    /// `altitude on`: PageUp / PageDown move the human's command ship up and down (`ship::sandbox_altitude`).
+    /// `altitude on`: the human's command ship sails on one of three levels (`ship::sandbox_altitude`).
     pub altitude: bool,
+    /// The sandbox sailing level while `altitude` is on: -1 one below the default, 0 the default, 1 one above.
+    pub level: i8,
 }
 static HUD_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static FREE_CAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -72,6 +74,13 @@ pub fn free_cam() -> bool {
 }
 
 impl DevView {
+    /// PageUp (`up`) or PageDown under `altitude on`: one level up or down, at most one away from the default. Off, nothing.
+    pub fn change_level(&mut self, up: bool) {
+        if self.altitude {
+            self.level = (self.level + if up { 1 } else { -1 }).clamp(-1, 1);
+        }
+    }
+
     /// Back to the plain view (HUD drawn, orbit camera, nothing shown), including the statics the views read. The one place that
     /// clears them, so the resource and the statics cannot drift apart.
     pub fn reset(&mut self) {
@@ -87,7 +96,10 @@ impl DevView {
                 HUD_HIDDEN.store(!on, std::sync::atomic::Ordering::Relaxed);
             }
             ViewChange::Fps(_) => {}
-            ViewChange::Altitude(on) => self.altitude = on.unwrap_or(!self.altitude),
+            ViewChange::Altitude(on) => {
+                self.altitude = on.unwrap_or(!self.altitude);
+                self.level = 0; // on or off, start from (or go back to) the default level
+            }
             ViewChange::FreeCam(on) => {
                 self.free_fresh = *on && !self.free_cam;
                 self.free_cam = *on;
