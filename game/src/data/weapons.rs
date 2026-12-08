@@ -269,6 +269,8 @@ pub(super) struct BulletDoc {
     /// Impact sounds by material name: a list of sound names each.
     #[schemars(title = "Impact sounds", extend("x-group" = "Look and sound"))]
     impact_snd: HashMap<String, Vec<String>>,
+    /// Energy net: a ship it hits is slowed for `duration` seconds, its thrust and top speed times (1 - `dissipated`); nets stack. A
+    /// missing number is 0.
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Net", extend("x-group" = "Payload"))]
     net: Option<serde_json::Map<String, Value>>,
@@ -284,12 +286,17 @@ pub(super) struct BulletDoc {
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Kind", extend("x-group" = "Basics"))]
     kind: Option<String>,
+    /// An exploding shell: a blast sphere growing to `radius` over `duration` seconds. With `kind` `GravCharge`, a gravity well of
+    /// `radius` that pulls everything inside toward its centre for `duration` seconds, `magnitude` at its strongest (default 40000).
+    /// Not read with `mine` or with `kind` `NovaMortar`.
     #[serde(default)]
     #[schemars(title = "Blast", extend("x-group" = "Payload"))]
     blast: Value,
+    /// A mine, `sight` and `speed`: it drifts at `speed` toward ships within `sight` and bursts on contact. Wins over `blast`.
     #[serde(default)]
     #[schemars(title = "Mine", extend("x-group" = "Payload"))]
     mine: Value,
+    /// Looping sound of the flying shell: `[name, volume, max distance]`; any other value plays none.
     #[serde(default)]
     #[schemars(title = "Flight sound", extend("x-group" = "Look and sound"))]
     travel_snd: Value,
@@ -297,6 +304,7 @@ pub(super) struct BulletDoc {
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Damage decal", extend("x-group" = "Look and sound"))]
     decal: Option<String>,
+    /// Ricochet sound by material: one sound name each (the game plays it at volume 1, heard up to 600).
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Ricochet sounds", extend("x-group" = "Look and sound"))]
     ricochet_snd: Option<serde_json::Map<String, Value>>,

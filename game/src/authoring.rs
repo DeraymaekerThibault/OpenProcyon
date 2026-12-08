@@ -592,6 +592,9 @@ mod tests {
         titled(ship, &ship["properties"], "ship");
         titled(guns, &guns["$defs"]["entry"]["properties"], "gun");
         titled(bullets, &bullets["$defs"]["entry"]["properties"], "bullet");
+        for (k, v) in bullets["$defs"]["entry"]["properties"].as_object().unwrap() {
+            assert!(v["description"].as_str().is_some_and(|d| !d.is_empty()), "bullet `{k}` has no description");
+        }
         titled(manifest, &manifest["properties"], "mod.json");
         for part in ["physics", "sections", "guns", "engines", "wakes", "flags", "sphere", "tow"] {
             let def = resolve(ship, &ship["properties"][part]);
