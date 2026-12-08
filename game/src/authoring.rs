@@ -169,14 +169,14 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
     }
     // `extends` and `set` are consumed by the overlay merge before the loader reads a ship (docs/modding.md "Extending a file").
     if let Some(props) = all[0].1["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Extends ship", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Extends ship", "x-group": "Basics", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
         props.insert(
             "set".into(),
-            serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
+            serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "x-group": "Advanced", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
         );
         props.insert(
             "merge".into(),
-            serde_json::json!({"type": "object", "x-origin": "engine", "title": "Merge lists", "description": "Not part of the ship (PROVISIONAL spelling): with `extends`, a list merged by key instead of replaced, as {\"/crew_nodes\": \"name\"}: the file's list at that pointer changes, adds or (`\"$remove\": true`) removes single entries of the parent's list, matched by that field. Applied before `set`."}),
+            serde_json::json!({"type": "object", "x-origin": "engine", "title": "Merge lists", "x-group": "Advanced", "description": "Not part of the ship (PROVISIONAL spelling): with `extends`, a list merged by key instead of replaced, as {\"/crew_nodes\": \"name\"}: the file's list at that pointer changes, adds or (`\"$remove\": true`) removes single entries of the parent's list, matched by that field. Applied before `set`."}),
         );
     }
     all
@@ -604,6 +604,26 @@ mod tests {
         assert_eq!(manifest["properties"]["description"]["x-multiline"], true);
         assert_eq!(find("map.schema.json")["properties"]["description"]["x-multiline"], true);
         assert!(manifest["properties"]["name"].get("x-multiline").is_none());
+    }
+
+    #[test]
+    fn every_key_of_a_ship_gun_and_bullet_is_in_one_of_the_documents_groups() {
+        let all = schemas();
+        let (ship, guns, bullets) = (&all[0].1, &all[1].1, &all[2].1);
+        for (what, object) in [("ship", ship), ("gun", &guns["$defs"]["entry"]), ("bullet", &bullets["$defs"]["entry"])] {
+            let order: Vec<&str> = object["x-groups"].as_array().unwrap_or_else(|| panic!("{what} has no x-groups")).iter().map(|g| g.as_str().unwrap()).collect();
+            assert_eq!(order.first(), Some(&"Basics"), "{what}");
+            let mut used = vec![];
+            for (k, v) in object["properties"].as_object().unwrap() {
+                let group = v["x-group"].as_str().unwrap_or_else(|| panic!("{what} `{k}` has no x-group"));
+                assert!(order.contains(&group), "{what} `{k}`: {group} is not in x-groups {order:?}");
+                used.push(group);
+            }
+            assert!(order.iter().all(|g| used.contains(g)), "{what}: an empty group in {order:?}");
+        }
+        assert_eq!(ship["properties"]["core_hp"]["x-group"], "Combat");
+        assert_eq!(guns["$defs"]["entry"]["properties"]["LongRange_Range"]["x-group"], "Range and accuracy");
+        assert_eq!(bullets["$defs"]["entry"]["properties"]["physics"]["x-group"], "Flight");
     }
 
     #[test]

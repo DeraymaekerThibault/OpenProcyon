@@ -42,113 +42,114 @@ where
 
 /// `ships/<Id>/ship.json` (layout and defaults: docs/data-format.md "ship.json keys"). Unknown keys are allowed and ignored.
 #[derive(Deserialize, JsonSchema)]
-#[schemars(title = "ship.json")]
+// `x-groups`: the form sections, in order; each key names its own with `x-group` (`authoring::schemas` publishes both).
+#[schemars(title = "ship.json", extend("x-groups" = ["Basics", "Combat", "Movement", "Look and sound", "Advanced"]))]
 pub(super) struct ShipDoc {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default)]
-    #[schemars(title = "Schema")]
+    #[schemars(title = "Schema", extend("x-group" = "Advanced"))]
     _schema: Option<String>,
     /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder).
-    #[schemars(title = "Geometry from ship")]
+    #[schemars(title = "Geometry from ship", extend("x-group" = "Advanced"))]
     geometry: Option<String>,
     /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder).
-    #[schemars(title = "Model from ship")]
+    #[schemars(title = "Model from ship", extend("x-group" = "Look and sound"))]
     model: Option<String>,
     /// Name of the scene the ship appears in on the fleet screen; none when absent.
-    #[schemars(title = "Fleet screen scene")]
+    #[schemars(title = "Fleet screen scene", extend("x-group" = "Basics"))]
     scene: Option<String>,
     /// Race of the hull (empty when absent).
     #[serde(default)]
-    #[schemars(title = "Race")]
+    #[schemars(title = "Race", extend("x-group" = "Basics"))]
     race: String,
     /// `true`: the ship is offered on the fleet screen (default `false`).
     #[serde(default)]
-    #[schemars(title = "On the fleet screen")]
+    #[schemars(title = "On the fleet screen", extend("x-group" = "Basics"))]
     skirmish: bool,
     /// Core hit points. Default: with a model, a quarter of the hull sections' HP (at least 50); without one, 100.
-    #[schemars(title = "Core hit points")]
+    #[schemars(title = "Core hit points", extend("x-group" = "Combat"))]
     core_hp: Option<f64>,
     /// Physics; a missing value is the PROVISIONAL default (about a Navy Cutter's: Mass 4000, MaxThrust 60000, MaxSpeed 8, RotationalFriction 20, MaxAngularAcceleration 3).
     #[serde(default)]
-    #[schemars(title = "Physics")]
+    #[schemars(title = "Physics", extend("x-group" = "Movement"))]
     physics: ShipPhysics,
     /// Hull sections by label, in order. Default: built from the model's layers. Each needs `layer`, `material`, `hp`, `core_pct`, `vital_ship`, `vital_speed`, `vital_turn`.
     #[serde(default, deserialize_with = "ordered")]
     #[schemars(with = "BTreeMap<String, SectionDoc>")]
-    #[schemars(title = "Hull sections")]
+    #[schemars(title = "Hull sections", extend("x-group" = "Combat"))]
     sections: Vec<(String, SectionDoc)>,
     /// Gun mounts by label, in order. Each needs `gun` (a key of `guns.json`) and `arc_deg`; `pos`/`rot` default to the model's hardpoint node of that name.
     #[serde(default, deserialize_with = "ordered")]
     #[schemars(with = "BTreeMap<String, MountDoc>")]
-    #[schemars(title = "Gun mounts")]
+    #[schemars(title = "Gun mounts", extend("x-group" = "Combat"))]
     guns: Vec<(String, MountDoc)>,
     /// Engine ports. Default: from the model's `EnginePortPlacement` nodes.
-    #[schemars(title = "Engine ports")]
+    #[schemars(title = "Engine ports", extend("x-group" = "Movement"))]
     engines: Option<Vec<EngineDoc>>,
     /// Wake emitters. Default: from the model's `WakePlacement` nodes.
-    #[schemars(title = "Wakes")]
+    #[schemars(title = "Wakes", extend("x-group" = "Look and sound"))]
     wakes: Option<Vec<WakeDoc>>,
     /// Flag attachment points. Default: from the model's `FlagAttachmentPoint` nodes.
-    #[schemars(title = "Flags")]
+    #[schemars(title = "Flags", extend("x-group" = "Look and sound"))]
     flags: Option<Vec<FlagDoc>>,
     /// Effect played when the ship blows up. Default: by race and size.
-    #[schemars(title = "Explosion effect")]
+    #[schemars(title = "Explosion effect", extend("x-group" = "Look and sound"))]
     explosion_fx: Option<String>,
     /// Engine sound names. Default: by race and size.
-    #[schemars(title = "Engine sounds")]
+    #[schemars(title = "Engine sounds", extend("x-group" = "Look and sound"))]
     engine_snd: Option<Vec<Option<String>>>,
     /// Selection ring size (default 0.65).
-    #[schemars(title = "Selection ring size")]
+    #[schemars(title = "Selection ring size", extend("x-group" = "Look and sound"))]
     ring: Option<f64>,
     /// AI sight range (default 400).
-    #[schemars(title = "Sight range")]
+    #[schemars(title = "Sight range", extend("x-group" = "Combat"))]
     sight: Option<f64>,
     /// Effect played while the ship is repaired. Default: by race and size.
-    #[schemars(title = "Repair effect")]
+    #[schemars(title = "Repair effect", extend("x-group" = "Look and sound"))]
     repair_fx: Option<String>,
     /// Whether the ship can cloak. Default: `true` only for ids containing `Submersible`.
-    #[schemars(title = "Can cloak")]
+    #[schemars(title = "Can cloak", extend("x-group" = "Combat"))]
     cloakable: Option<bool>,
     /// Not retail: `true` for a hull that burns fuel, so a nebula's drain does not slow it (default `false`).
-    #[schemars(title = "Burns fuel")]
+    #[schemars(title = "Burns fuel", extend("x-group" = "Movement"))]
     fuel: Option<bool>,
     /// Fleet cost in victory points (default 0).
     #[serde(default)]
-    #[schemars(title = "Victory point cost")]
+    #[schemars(title = "Victory point cost", extend("x-group" = "Basics"))]
     points: u64,
     /// Crew posts by role (`Gunners`, `Captains`, `First Mates`, `Navigators`, `Engineers`, `Riggers`, `Fighters`, `Lookouts`). Default: one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two.
-    #[schemars(title = "Crew posts")]
+    #[schemars(title = "Crew posts", extend("x-group" = "Combat"))]
     crew_posts: Option<HashMap<String, u64>>,
     /// Name shown for the hull. Default: the hull's name string.
-    #[schemars(title = "Name")]
+    #[schemars(title = "Name", extend("x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
-    #[schemars(title = "Icon")]
+    #[schemars(title = "Icon", extend("x-group" = "Basics"))]
     icon: Option<String>,
     /// Number of lifeboats (default 0).
     #[serde(default)]
-    #[schemars(title = "Lifeboats")]
+    #[schemars(title = "Lifeboats", extend("x-group" = "Combat"))]
     lifeboats: u64,
     /// `true` for a lifeboat hull (default `false`).
     #[serde(default)]
-    #[schemars(title = "Is a lifeboat")]
+    #[schemars(title = "Is a lifeboat", extend("x-group" = "Combat"))]
     is_lifeboat: bool,
     /// Bounding sphere. Default: from the model.
-    #[schemars(title = "Bounding sphere")]
+    #[schemars(title = "Bounding sphere", extend("x-group" = "Advanced"))]
     sphere: Option<SphereDoc>,
     /// Not retail: crew places for deck crews, added to the model's `Crew_*` nodes (a node of the same name replaces the model's).
     #[serde(default)]
-    #[schemars(title = "Crew places")]
+    #[schemars(title = "Crew places", extend("x-group" = "Advanced"))]
     crew_nodes: Vec<crew_nodes::CrewNodeDoc>,
     /// Not retail: point lights on the ship (lanterns, lit windows), each optionally going out with the section it names.
     #[serde(default)]
-    #[schemars(title = "Lights")]
+    #[schemars(title = "Lights", extend("x-group" = "Look and sound"))]
     lights: Vec<lamps::LampDoc>,
     /// Not retail: where a tow line attaches, ship frame, game axes. When present it wins over the model's `TowerPoint` / `ToweePoint` nodes.
-    #[schemars(title = "Tow points")]
+    #[schemars(title = "Tow points", extend("x-group" = "Advanced"))]
     tow: Option<TowDoc>,
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
-    #[schemars(title = "Torpedo aim point")]
+    #[schemars(title = "Torpedo aim point", extend("x-group" = "Advanced"))]
     homing: Option<[f64; 3]>,
 }
 
