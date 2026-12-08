@@ -165,6 +165,13 @@ pub(super) fn skirmish(id: &str) -> Skirmish {
     sk.load_map();
     sk
 }
+/// A map with no playable player (or one the lobby cannot read) has no lobby row: Launch is refused with a message, not started.
+#[test]
+fn a_map_without_playable_players_cannot_launch() {
+    let sk = skirmish("no_such_map");
+    assert!(sk.slots.is_empty());
+    assert_eq!(sk.launch_error(), Some("This map has no playable player."));
+}
 #[test]
 #[ignore = "needs imported assets"]
 fn skirmish_ship_names_default_to_the_pool_and_follow_the_pull_down() {

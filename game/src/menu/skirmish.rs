@@ -928,7 +928,8 @@ impl Skirmish {
     }
     /// Why the game cannot launch yet (a string id, or plain text), if so.
     pub fn launch_error(&self) -> Option<&'static str> {
-        let h = self.human()?;
+        // A map with no playable player gives the lobby no row: nothing to start (the spawner would have no fleet to place).
+        let Some(h) = self.human() else { return Some("This map has no playable player.") };
         if !self.slots.iter().any(|s| s.kind.live() && self.hostile(h, s)) {
             return Some("No opponent: open another slot on a different team.");
         }

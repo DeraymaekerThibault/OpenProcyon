@@ -225,6 +225,11 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
             if campaign::is_custom(cfg.map.as_deref().unwrap()) {
                 spawn_mines(commands, map);
             }
+        } else if let Some(refusal) = skirmish_refusal(cfg.map.as_deref().unwrap_or_default(), map) {
+            // Not a panic: as a mission that cannot load (`campaign::spawn`), the log says why and the game goes back to the main
+            // menu (the lobby refuses such a map before this).
+            error!("{refusal}; back to the main menu");
+            commands.queue(|world: &mut World| world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Main));
         } else {
             spawn_skirmish(commands, assets, lib, fxl, cfg, map, &bases, &ours);
         }
@@ -270,6 +275,14 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
     table
 }
 
+/// Why skirmish map `id` cannot start a battle, or none: a map with no `players` has no start point for any fleet.
+pub(super) fn skirmish_refusal(id: &str, map: &serde_json::Value) -> Option<String> {
+    map["players"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+        .then(|| format!("map {id:?} has no players: no fleet can be placed, the battle does not start (maps/{id}/map.json `players`)"))
+}
+
 /// A skirmish map's battle: the fleets of its players at their start points, the victory rules, the map script, mines, animals and bases.
 #[expect(clippy::too_many_arguments, reason = "a step of the battle spawn system: takes the system's queries and resources")]
 fn spawn_skirmish(
@@ -284,7 +297,6 @@ fn spawn_skirmish(
 ) {
     commands.remove_resource::<campaign::Mission>();
     let players = map["players"].as_array().cloned().unwrap_or_default();
-    assert!(!players.is_empty(), "map {:?} has no players", cfg.map);
     let mut groups = if cfg.groups.is_empty() {
         // Command line: our fleet at the first player, the enemy fleet at the first player of another team.
         let us = &players[0];

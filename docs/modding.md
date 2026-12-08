@@ -1042,6 +1042,7 @@ before they look at it.
 | a gun never fires | the mount's `arc_deg` and heading (a firing arc of a few degrees), `parent_layer`/`pos` of the mount, the `*_Range` values (ranges are game units), and the gun's name in the ship's `guns` |
 | silence | the file is not Ogg Vorbis, the name differs from the file name, two files share a name, `SoundName` is `""`, or `SoundMaxDistance` is shorter than the camera distance |
 | a mod's map or mission is missing | see `docs/missions.md` |
+| the lobby says `This map has no playable player.` | the map's `players` has no entry with `"playable": true`, so the lobby has no row to start; with `--map <id>` a map with no `players` at all is not started: the log says `map "<id>" has no players ...; back to the main menu` and the main menu opens |
 
 If none of this explains it: open `<user data dir>/logs/openprocyon.log`, read from the bottom up for the first `WARN`, `ERROR`
 or panic line, then reduce the mod to the one file that shows it before asking anyone.
