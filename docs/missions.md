@@ -57,6 +57,12 @@ make run ARGS='--mod <path>/gates --check-mission gate_ambush'     # no game win
 make run ARGS='--mod <path>/gates --map gate_ambush'               # play it
 ```
 
+**The mission's files and the map's.** Of the folder, `mission.json` and `media.json` are the mission's; `map.json`, `backdrop.png` and
+`speech/` are the map's (a speech file is found by its name in any map's folder, so another mission may use it). A skirmish map with a
+`script.json` reads `media.json` too, so there it stays with the map. Removing a mission but keeping its map means removing just the
+mission's files (and the id from `mod.json` `"missions"`); a tool asks `openprocyon::authoring::mission_files(folder)` with the
+map's folder of the merged view, since the `script.json` may come from the import or another mod.
+
 Retail ids `mission01`..`mission13`, `tutorial` and `basic_tutorial` mean the retail missions: do not use them. The folder name is the
 id (`--map`, `--check-mission`, `"missions"`); the `id` key inside `map.json` is informational.
 
@@ -143,7 +149,7 @@ Each entry of `ships`:
 | field | meaning |
 |---|---|
 | `id` | an integer, unique in the mission (the game stops at the start on a ship without one) |
-| `type` | the ship class: the name of a folder in `assets/ships/` (`ls assets/ships`, or `%APPDATA%\openprocyon\assets\ships` for an installed game) or of a `ships/<Id>/` folder of an active mod. Names start with their fleet: `Ship_Navy_*`, `Ship_Pirate_*`, `Ship_Procyon_*`, `Ship_Civilian*`. Variants ending `_NIS`, `_Feather`, `_Tutorial`, `_Wrecked` belong to retail cutscenes: prefer the plain hulls. **A `type` that names no class drops the ship silently**: no error, no warning, and the checker does not look at it |
+| `type` | the ship class: the name of a folder in `assets/ships/` (`ls assets/ships`, or `%APPDATA%\openprocyon\assets\ships` for an installed game) or of a `ships/<Id>/` folder of an active mod (a tool lists them with `openprocyon::authoring::ship_classes(root)`, the loader's own list of the merged folders; it includes bases, islands and asteroids). Names start with their fleet: `Ship_Navy_*`, `Ship_Pirate_*`, `Ship_Procyon_*`, `Ship_Civilian*`. Variants ending `_NIS`, `_Feather`, `_Tutorial`, `_Wrecked` belong to retail cutscenes: prefer the plain hulls. **A `type` that names no class drops the ship silently**: no error, no warning, and the checker does not look at it |
 | `group` | the owning player (a name from `players`) |
 | `name` | what the ship's banner and fleet bar show, and what `"Group,Unit"` finds. A ship with no name shows its class (`Pirate Sloop`) and cannot be addressed alone |
 | `primary` | `true` marks the human's flagship (below) |

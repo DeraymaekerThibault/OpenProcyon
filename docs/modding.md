@@ -438,6 +438,9 @@ Expanding errors on a parameter the template does not declare, a required one le
 | `ambush-on-arrival` | rule 2 and 3 and the second task of `docs/examples/gate-ambush.mission.json` (a unit test compares them) |
 | `escort-to-gate` | a required task done when all of the escorted group is in an area, failed when it is destroyed; the group is made mission essential. No movement order is written (PROVISIONAL) |
 | `sink-group` | a required task done when a group is destroyed, failed when the player's group is |
+| `survive` | a required task done when a timer started with the mission passes a number of seconds, failed when the player's group is destroyed |
+
+**Endings.** A template is an ending when it writes `"victory": "objectives"` and a `required` task, so the mission is lost when its task fails and won when its task and every other required task are done: `Template::is_ending()` (today every `mission` template). `Template::needs()` lists the kinds of names the mission must define before it can be filled in (its parameters' kinds other than `text` and `number`, in order: `["group"]` for `sink-group`, `["group", "volume", "point"]` for `reach-point`), and `Template::needs_geometry()` says whether one of them is a place drawn on the map (`volume`, `point`, `point_set`). The endings that need no geometry (`sink-group`, `survive`) are the ones a new mission with only players and ships can take; a unit test fills each into such a mission and checks it clean. `Group Destroyed` needs members: on a group or player with no ships it never holds, so such an ending on a mission with no ships yet waits rather than ending the mission at once.
 
 The default names and texts are placeholders to edit, not retail text.
 
