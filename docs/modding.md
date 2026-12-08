@@ -239,14 +239,15 @@ How a file combines with the one below it depends on its path:
 ship or map id, for any other file such as `fx/<Name>.json` it is a sibling file `<parent>.json` in the same folder. It is one name,
 never a path: a value with `/`, `\`, `:` or that is `..` skips the file (`extends takes the name of ...`). The parent is read
 from the overlay as built so far, so it may come from the imported assets or from an earlier mod or the same mod. An unknown parent
-stops the game at launch (`mod <folder>: extends unknown '<parent>'`).
+does not stop the game: the file is skipped (the base file, if any, stays; a new ship is then missing) and the launch log lists it under
+the mod's `skipped` lines (`<file>: extends unknown '<parent>' (no ...)`); `--check-mod` reports it as an error.
 
 | Mod file | Effect |
 |---|---|
 | any file with a base path (`hud/sprites/MainBar_PanicButton/Navy/NoCursor.png`, `ships/Ship_X/model.glb`, `fonts/Sans.otf`, `sound/<kind>/*.ogg`) | replaces the base file: texture packs, upscaled art, new fonts, sounds. A replaced retail `model.glb` keeps that ship's retail `geometry.json` (hit meshes) and sections, so a ship that looks different but hits the same |
 | `textures/<retail texture name>.png` | replaces that retail texture in every `ships/` and `models/` model of the overlay that uses it, with no model shipped (see "Replacing a retail texture by name") |
 | `ships/<Id>/ship.json` containing `"extends": "Ship_Navy_Cutter"` | deep-merged over that ship: object keys override one by one, arrays and scalars replace (except the keyed lists of a map or mission, below); a new ship is a few lines (see `mods/silver-skirmish`) |
-| an `extends` file may also carry `"set": {"/engines/0/fx": "X"}` (JSON pointers, applied after the merge, keyed lists included) to change one value inside an array, which a merge cannot do; a pointer that does not exist stops the game at launch (`mod <folder>: <file> sets '<pointer>', which does not exist`). `mods/faction-colors` uses it to point a ship's four engines at recoloured effect copies |
+| an `extends` file may also carry `"set": {"/engines/0/fx": "X"}` (JSON pointers, applied after the merge, keyed lists included) to change one value inside an array, which a merge cannot do; a pointer that does not exist skips the file like an unknown parent (`<file>: sets '<pointer>', which does not exist` in the mod's `skipped` lines). `mods/faction-colors` uses it to point a ship's four engines at recoloured effect copies |
 | `data/collision.json` | merged key by key: a new scenery type's collision (an entry per `type` a map's `objects` name, layout in `docs/data-format.md`), so a mod's own island or rock blocks ships and shells. Without an entry the model is drawn but nothing collides with it. `openprocyon --scenery-collision <model.glb> [file]` (or `authoring::scenery_collision` in a tool) makes the entry from the model: its triangles where the model is drawn, every mesh but the damaged stand-ins, or only the meshes whose node name starts with `Collision` when it has any (a simpler shape of your own; PROVISIONAL naming). No box tree is written: ships touch the triangles |
 | `data/scenery.json` | merged key by key: `{"<scenery type>": {"scene_origin": [x, y, z]}}`, the point of your model that sits at a map object's `pos` (game axes); leave your type out when that is the model's origin |
 | `data/docks.json` | merged key by key: `{"<scenery type>": {"points": [{"label", "pos", "yaw"}], "tender": true}}` (layout in `docs/data-format.md`), so a mod's own base or island gets dock points; scenery no rule owns is dockable by the player's side like a retail island |
@@ -269,7 +270,7 @@ Limits (provisional):
 
 - The fleet screen lists, per fleet type (`race` Navy/Pirate/Procyon), every ship whose `ship.json` has `"skirmish": true` (the importer copies retail's "Available in Multiplayer?" flag; a mod can set it on any ship) and gives it `points`.
 - Weapons and bullets are shared files, `data/weapons/guns.json` and `bullets.json`, merged key by key across mods, so adding a gun is one entry in each ("A new weapon" below). A ship names a gun, it never contains one.
-- Computer captains fit only the guns retail computers were seen to fit (carronades, Gattling, plasma, light/medium cannons, star mortar) unless a mod ships `data/ai/weapons.json` (`{"Gun_Name": true|false}`, merged the same way) to restrict or extend what they may pick.
+- Computer captains fit only the guns retail computers were seen to fit (carronades, light Gattling, plasma, cannons, the heavy Arcturian fire launcher, star mortar; `RETAIL_COMPUTER_GUNS` in `game/src/menu/skirmish.rs`) unless a mod ships `data/ai/weapons.json` (`{"Gun_Name": true|false}`, merged the same way). That file is then the whole list: computers fit only the guns it marks `true`, so a mod that adds one gun lists the retail ones it wants kept as well.
 - A mod may ship sounds of its own under `sound/`, found by name ("Sounds and music" below).
 - The full layout of every file is in `docs/data-format.md`.
 
@@ -758,8 +759,8 @@ and in `ships/<Id>/ship.json` (`Forward_Mount` is an empty node of that name in 
 yours or the import's). `gun_Spark_Base.glb` and `gun_Spark_Barrel.glb` are your own models, shipped as `models/weapons/<name>.glb`;
 `Weapon_Spark_Fire` and `Weapon_Spark_Hit` are your sounds (see "Sounds and music").
 
-**Gun keys.** These must be present, or the game stops at launch with a bare `called Option::unwrap() on a None value` or
-`number in ship json` panic that does not name the key (the location is `game/src/data.rs`): `MuzzleSpeed`, `TimeBetweenBursts`
+**Gun keys.** These must be present, or the game stops at launch with an error naming `data/weapons/guns.json`, the gun and the
+missing key (`--check-mod` reports each missing key at its place): `MuzzleSpeed`, `TimeBetweenBursts`
 (seconds between bursts), `BulletsPerBurst`, `DuringBurstReloadTime` (between the shots of a burst), the three `*_Range` and three
 `*_AccuracyDeviation` keys (effective, long and maximum range band; deviation in radians), `BulletAffectedByGravity` (a JSON
 `true` / `false`; true makes the shell drop, with a gravity computed from `MuzzleSpeed` and the maximum range), the four turret keys
@@ -790,10 +791,12 @@ centred on the mount's heading: the engine allows the gun to fire up to half of 
 `bank` (`Bank00` and on, the weapon-panel slot: guns with the same bank fire together and are swapped together; with none each gun
 takes the free slot nearest its place on the outline); and `pos`, `rot` (`[heading in radians, 0, 0]`) and `parent_layer`, which the
 model's node supplies when left out. On the Arms screen a bank can be swapped to your gun when the gun has a `Victory Point Cost`
-(without one it cannot be bought), its `Mount Type` is the same string as the stock gun's (a stock gun whose type starts with
-`Non-Selectable` cannot be swapped at all) and its `Exclusion Race` is not the ship's race (`None` or absent: any); a gun marked
-`Is PointDefense Gun` is never offered. Computer captains fit it only when `data/ai/weapons.json` says
-`{"Gun_Spark_Light": true}`.
+(without one it cannot be bought), its `Mount Type` is the same string as the stock gun's on every mount of the bank (a stock gun
+whose type starts with `Non-Selectable` cannot be swapped at all; when either gun has no `Mount Type`, the two names must match once a
+`_Light`, `_Med`, `_Medium` or `_Heavy` ending is dropped, PROVISIONAL) and its `Exclusion Race` is not the ship's race (`None` or
+absent: any); a gun marked `Is PointDefense Gun` is never offered, and a bank of point-defence guns cannot be swapped. Computer
+captains fit it only when `data/ai/weapons.json` says `{"Gun_Spark_Light": true}`, and that file then replaces the retail list (see
+"What a mod can change").
 
 **Beam guns (not retail).** A gun with a `beam` block charges and then holds a beam instead of firing shells:
 `{"charge": s, "duration": s, "tick": s, "ramp": per s, "max_power": x, "width": units, "color": [r, g, b]}` (defaults 1.5, 3, 0.25, 0,
@@ -1033,10 +1036,10 @@ before they look at it.
 | the mod is not in the Mods list | the folder must be directly inside `<user data dir>/mods/` (or `mods/` of the game); a folder is listed even without `mod.json`, but a second folder with the same `id` is skipped. Run with `--mod <folder>` instead to rule the list out |
 | it is listed but nothing changes | it is not switched on (dropping a folder in never switches it on); or the files sit one folder too deep (`mods/name/name/mod.json`); or a path does not mirror the base (`ships/<Id>/ship.json`, `data/weapons/guns.json`: compare with your `assets/`); or you did not restart; or a later mod replaces the same file (replaced, not merged: `look.json`, `theme.json`, `slices.json`, images, models) |
 | `--mod` does nothing and no `mod <name> ...` line appears | the path is wrong: a folder that does not exist is silently ignored (no error), and a `mod.json` is needed for the line to print |
-| the game stops at launch with `extends unknown '<parent>'` or `sets '<pointer>', which does not exist` | the parent ship or sibling file is not in the overlay under that name; the `set` pointer (`/engines/0/fx`) names an array slot or key the merged file lacks |
+| the mod's `skipped` lines at launch say `extends unknown '<parent>'` or `sets '<pointer>', which does not exist` (the file is left out; a new ship is missing) | the parent ship or sibling file is not in the overlay under that name; the `set` pointer (`/engines/0/fx`) names an array slot or key the merged file lacks |
 | the game stops at launch with a ship message | see "If it will not load" under "A ship from a model" |
-| the game stops at launch with `called Option::unwrap() on a None value` in `data.rs`, or `number in ship json` | a required key of a gun or bullet is missing (lists under "A new weapon"), or your `guns.json` / `bullets.json` is not valid JSON: a mod's copy that does not parse as an object is merged in as `null` and wipes the whole table |
-| every menu text is blank | your `menu/strings.json` did not parse: the same wipe-out, for the string table |
+| the game stops at launch with a message naming `data/weapons/guns.json` or `bullets.json`, an entry and a key | a required key of a gun or bullet is missing or has the wrong type (lists under "A new weapon"). A mod's `guns.json` / `bullets.json` that is not valid JSON is skipped with an error line (the table stays as without it); one that is valid JSON but not an object (an array, say) replaces the whole merged table |
+| every menu text is blank | your `menu/strings.json` is valid JSON but not an object: it replaces the whole string table (a copy that is not valid JSON is skipped instead, with an error line) |
 | a JSON file seems ignored, with no message | optional files read with a forgiving loader ignore a syntax error silently: `data/render/look.json` (the whole profile stays classic), `data/hud/theme.json`, `data/hud/speed.json`, `data/fx/wake_tint.json`, `mod.json`. Validate the file with a JSON checker first. Inside `theme.json` a malformed colour (`#RRGGBB` or `#RRGGBBAA` only) leaves that value as shipped |
 | a graphics block does nothing | the log has `render profile: `<block>` needs shaders/<name>.wesl in the mod; left off` when the shader file is missing; `sky`, `nebulae` and `black_holes` effects also need their own parts (cube PNGs, `shaders/sky.wesl`); `data/render/skies.json` and `nebulae.json` do nothing without the matching block in a profile |
 | a model is untextured | the glTF material has no texture of its own and no `retail:<texture>` name, or the name is not in the import (the console says `mod model: retail texture ... is not in the import; the material stays untextured`); give the material a flat `baseColorFactor` and UV coordinates |

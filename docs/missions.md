@@ -98,7 +98,7 @@ numbers are not a quaternion, they read as a broken matrix.
 
 ## 3. `mission.json`: the story
 
-The top-level keys the engine reads. `ships` and `rules` must exist (the game stops at the start without them), `player_start` should.
+The top-level keys the engine reads. `ships` and `rules` must exist (without one the game does not stop: it logs `error: maps/<id>/mission.json has no "ships" list; no ships are placed` or `error: mission data has no "rules" list; it runs without rules` and plays the mission without them), `player_start` should.
 
 | key | meaning |
 |---|---|
@@ -317,8 +317,10 @@ Each entry of `objects`: `{"type", "id", "pos", "rot", "player": -1, "scene"}`.
 ## 10. The test loop
 
 1. `--check-mission <id>` (add `--mod <dir>`): every name a rule uses must be defined, every Type and field known, no flag read and never
-   set. Run it after every edit; fix errors, read warnings. It exits 1 on errors. `--dump-rule-schema` prints the vocabulary. It does
-   **not** check ship `type`s, that an `.ogg` exists, geometry or the keys of `map.json`.
+   set. Run it after every edit; fix errors, read warnings. It exits 1 on errors. `--dump-rule-schema` prints the vocabulary. With
+   imported assets it also checks that each ship `type` has a class and that the `.ogg` files the rules and `media.json` name exist, and
+   that the backdrop is there. It does **not** check geometry or the keys of `map.json` (`--check-mod` warns about unknown keys and
+   about objects outside `world_half`).
 2. Play it with the developer console on (`~`; `docs/modding.md` "The developer console"): `rules` shows what has fired, `why <rule>` says what
    a waiting rule waits for, `fire <rule>` runs a beat now, `tp`, `god`, `win`, `lose`, `skip` and `restart` get you around, `show
    volumes|paths|points` draws your geometry with its names, `where` and `mark <name>` give coordinates to paste back into the files.
@@ -352,7 +354,7 @@ problem, then `<id>: N errors, M warnings`.
 | no or broken `map.json` | `ERROR: rule "(mission)": files, field "map.json": missing or not valid JSON; the map cannot be played` | add it (section 1) |
 | `"victory": "objectives"` without a required task | `warning: ... field "victory": no task has "required": true, so the mission never ends this way`; `victory_message` without it: `is ignored unless "victory" is "objectives"` | mark a task `"required": true` |
 | a rule with no name, or two with one name | `warning: ... field "name": the rule has no name (--fire-rule and --why cannot address it)` / `another rule has the same name (--fire-rule and --why take the first)` | name each rule once |
-| wrong ship `type` | nothing: the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
+| wrong ship `type` | `ERROR: ... field "type": ship class '<type>' does not exist (no ships/<type>/ship.json)` (with imported assets); in the game the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
 | a ship without an integer `id`, a mission without `ships` or `rules` | the game panics at the start | give every ship an `id` |
 | a rule names something that is not there | in the log, once per rule and name: `mission rules: rule 'X': group 'Fleat' in field 'Group Name' of 'Group Destroyed' names no group, player or unit of the mission` (also `is no volume (or has fewer than 3 vertices)`, `is no point set (or has no points)`, `is no path (or has no points)`) | fix the name |
 | a speech line shows its text but is silent | the `<file>.ogg` is not among the sound files (misspelt, or named like another file) | check the name and that it is unique |

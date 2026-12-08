@@ -243,11 +243,15 @@ with the slowest live gun's reload progress, and dims the icon while the bank re
 ## Bases
 
 Maps with bases list them as scenery owned by non-playable players ("navybase", "procbase", "Piratebase", "navy port"...); the map
-data carries no side for them. Remake (PROVISIONAL): the owner's name (else the base's type: Grant, Montgomery and the shipyards and
-ports are Navy, `Base_Pirate*` Pirate, `Base_Procyon*` Procyon) gives a fleet type, and the base fights for the first fleet of that
-type in the battle, with that fleet's teammates. A base no fleet claims stays neutral and silent. A base fires on every ship of
-another side it can see, can be shot by them (its sections have hit points), and computer ships with nothing in sight go for the
-nearest hostile base (`ship::ai`). Not done: what destroying a base means for victory, base repair/docking by side, and bases
+data carries no side for them. Remake (PROVISIONAL): an armed base (a `Base_...` object whose ship class has guns; a gunless one stays
+scenery) belongs to the owner the map script's `Setup Island` names for its world-object id, else to the map player its object names;
+with neither it belongs to NO PLAYER and never fires. It fights for its owner's side in the battle's alliance table: a played slot's
+side, and for a player nobody plays a side of its own when the map lists its allied pairs, else its team's, else the side of the
+first fleet of the fleet type its name reads as ("navy", "grant", "montgomery", "shipyard", "port", "regina": Navy; "pirate",
+"privateer": Pirate; "proc": Procyon). A capture or a rule's owner change moves it to the new owner's side. Armed islands (the
+volcanoes) belong to nobody and fire on every ship. A base fires on every ship of another side it can see, can be shot by them (its
+sections have hit points), can be boarded (strength: the `Setup Island` 'Combat Strength', else 50), and computer ships with
+nothing in sight go for the nearest hostile base (`ship::ai`). Not done: what destroying a base means for victory, base repair/docking by side, and bases
 as part of the lobby (fleet type per base).
 
 ## Victory conditions (measured from the maps' own rules)
