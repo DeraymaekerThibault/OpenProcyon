@@ -196,7 +196,7 @@ pub(super) fn reeled(distance: f32, dt: f32) -> f32 {
 /// A bitten grapple is a rope of the length the ships were apart when the hook bit (checked in play).
 /// Each tick, if the centres are further apart than that, both hulls are moved toward each other along the line by the excess, split
 /// by mass (the lighter one moves more), positions only. The line snaps when the centres were already `GRAPPLE_SLACK` further apart
-/// than at the hit before that pull, which takes a relative speed of about 60 units/s. While a boarding is registered on the pair the
+/// than at the hit before that pull, which takes a relative speed of about 60 units/s. Once a boarding has been registered on the pair (even if it was dropped since) the
 /// length is set to the centre distance less `REEL_PER_TICK`, down to `REEL_MIN`. A grapple on a destroyed or vanished ship is let go.
 /// It also snaps when either ship's partner crosses to the other side of the hull it was grappled on.
 /// It is also let go when the two players become allied (here: no longer hostile, as the boarding fight's own test reads it).
@@ -240,16 +240,15 @@ pub(super) fn winch_upkeep(
             g.length = distance;
             g.sides = [side_of(atf, btf.translation), side_of(btf, atf.translation)];
         }
-        // PROVISIONAL: the axis is the nearer of bow-stern and beam; the original picks it from the hull's proportions.
-        let crossed = |tf: &Transform, other: Vec3, side: Vec3| (tf.rotation * side).dot(other - tf.translation) <= 0.0;
+        // The axis is the nearer of bow-stern and beam: the original's own pick rounds to an arbitrary one (docs/re/boarding.md §5).
         if distance > g.span + GRAPPLE_SLACK || crossed(atf, btf.translation, g.sides[0]) || crossed(btf, atf.translation, g.sides[1]) {
             info!("grapple: {e} loses {} (centres {distance:.1} apart, bit at {:.1})", g.target, g.span);
             sfx.write(Sfx { name: "rope_break_placeholder".into(), at: Some(atf.translation.lerp(btf.translation, 0.5)), vol: 1.0, max: 600.0 });
             commands.entity(hook).despawn();
             continue;
         }
-        let boarding = fighters.iter().any(|(f, fight)| (f == e && fight.target == g.target) || (f == g.target && fight.target == e));
-        if boarding && distance > REEL_MIN {
+        g.reeling |= fighters.iter().any(|(f, fight)| (f == e && fight.target == g.target) || (f == g.target && fight.target == e));
+        if g.reeling && distance > REEL_MIN {
             g.length = reeled(distance, dt);
         }
     }

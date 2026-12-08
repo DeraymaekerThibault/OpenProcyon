@@ -118,17 +118,27 @@ pub struct Grapple {
     length: f32,
     /// Per end (grappler, target): the hull axis the other ship lay along when the hook bit, pointing toward it.
     sides: [Vec3; 2],
+    /// The boarding mark: set once a fight is registered on the pair, and kept when that fight is dropped, so the line goes on
+    /// reeling the hulls in (docs/re/boarding.md §5).
+    reeling: bool,
 }
 impl Grapple {
     fn new(grappler: Entity, target: Entity, flight: f32) -> Self {
-        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2] }
+        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], reeling: false }
     }
 }
 
 /// The hull axis (local bow-stern or beam, signed) closest to the direction toward `other`: "grappled on the front" or "on the side".
+/// The sign is + only when the partner lies strictly on the axis's + side; on the dividing plane it is - (docs/re/boarding.md §5).
 fn side_of(tf: &Transform, other: Vec3) -> Vec3 {
     let d = tf.rotation.inverse() * (other - tf.translation);
-    if d.z.abs() >= d.x.abs() { Vec3::Z * d.z.signum() } else { Vec3::X * d.x.signum() }
+    let sign = |v: f32| if v > 0.0 { 1.0 } else { -1.0 };
+    if d.z.abs() >= d.x.abs() { Vec3::Z * sign(d.z) } else { Vec3::X * sign(d.x) }
+}
+/// Whether the partner at `other` now lies strictly on the other side of the hull axis `side` recorded at the bite: lying exactly on
+/// the dividing plane never breaks the line.
+fn crossed(tf: &Transform, other: Vec3, side: Vec3) -> bool {
+    (tf.rotation * side).dot(other - tf.translation) < 0.0
 }
 /// The Grapple order: steer for `target` until it is inside harpoon range, then fire.
 #[derive(Component)]

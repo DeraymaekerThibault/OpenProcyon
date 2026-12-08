@@ -562,3 +562,48 @@ fn a_captured_base_changes_owner_and_shows_the_captors_flag() {
     assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "player0", "the captor's fleet owner: its side now");
     assert_eq!(app.world().get::<BaseFlag>(base).unwrap().shows, "player0", "a capture repaints the flag");
 }
+
+/// The original never ends a fight over the grapple: once the crews have met it goes on, line or no line, until the range test fails
+/// or the players become allied (#836). A fight still waiting for the hulls to close gives up when the line goes (PROVISIONAL). Asset-free.
+#[test]
+fn a_fight_whose_crews_met_outlives_the_grapple() {
+    let class = crate::fixed_tests::synthetic_class();
+    let mut app = App::new();
+    app.add_message::<Settled>()
+        .add_message::<Sfx>()
+        .insert_resource(Time::<()>::default())
+        .insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+        .insert_resource(SimRng::new(3))
+        .add_systems(Update, fights);
+    let pair = |app: &mut App, live: bool| {
+        let hull = |app: &mut App, side: Side, at: Vec3| {
+            let health = Health::new(&app.world().resource::<Library>().classes[0]);
+            let boardable = Boardable { on: true, strength: Strength::ship(SCHOONER, Skill::Elite.member()), skill: Skill::Elite, counts: SCHOONER, points: vec![] };
+            app.world_mut().spawn((Transform::from_translation(at), Ship::new(0, side), health, Drift::default(), boardable)).id()
+        };
+        let (b, t) = (hull(app, Side::Player, Vec3::ZERO), hull(app, Side::Enemy, Vec3::new(0.0, 0.0, -5.0)));
+        app.world_mut().entity_mut(b).insert(Boarding { target: t, interval: 100.0, since: 0.0, live, fx: vec![] });
+        b
+    };
+    let met = pair(&mut app, true);
+    let waiting = pair(&mut app, false);
+    tick(&mut app, 0.033);
+    assert!(app.world().get::<Boarding>(met).is_some(), "no grapple, but the crews met and the hulls are in range: the fight goes on");
+    assert!(app.world().get::<Boarding>(waiting).is_none(), "no grapple to close the hulls: the waiting fight is given up");
+    let t = app.world().get::<Boarding>(met).unwrap().target();
+    app.world_mut().get_mut::<Transform>(t).unwrap().translation.z = -40.0;
+    tick(&mut app, 0.033);
+    assert!(app.world().get::<Boarding>(met).is_none(), "out of range: the range test ends it");
+}
+
+/// The side recorded at the bite is + only strictly on the + side, and the line breaks only when the partner is strictly across: a
+/// partner exactly on the dividing plane keeps it (#836). Asset-free.
+#[test]
+fn the_side_test_is_strict() {
+    let tf = Transform::default();
+    assert_eq!(side_of(&tf, Vec3::new(0.0, 0.0, -10.0)), Vec3::NEG_Z, "dead ahead: the bow-stern axis, - side");
+    assert_eq!(side_of(&tf, Vec3::new(10.0, 0.0, 3.0)), Vec3::X, "abeam: the beam axis");
+    assert_eq!(side_of(&tf, Vec3::new(0.0, 0.0, 0.0)), Vec3::NEG_Z, "on the plane: the - side");
+    assert!(!crossed(&tf, Vec3::new(10.0, 0.0, 0.0), Vec3::NEG_Z), "on the dividing plane: holds");
+    assert!(crossed(&tf, Vec3::new(10.0, 0.0, 0.1), Vec3::NEG_Z), "just across: breaks");
+}
