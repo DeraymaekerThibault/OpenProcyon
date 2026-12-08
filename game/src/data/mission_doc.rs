@@ -92,6 +92,12 @@ pub struct MissionDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<Value>")]
     pub arms_pool: Vec<Value>,
+    /// The current objective point at the start: an index into `points` (-1 or absent: none), before any rule sets one.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub objective_point: Option<i64>,
+    /// Whether the star map shows the current objective point at the start (default `true`).
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub objective_on_map: Option<bool>,
     /// Retail: play the end movie after the mission.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub play_end_movie: Option<bool>,
@@ -350,6 +356,9 @@ pub struct SpeechDoc {
     /// Retail exporter: the speaker id. Not read.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub speaker: Option<Value>,
+    /// The speaker's name: the Chat History shows the line as `[ name ] text` (none: the text alone).
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub speaker_name: Option<String>,
 }
 
 fn schema_of<T: JsonSchema>() -> Value {

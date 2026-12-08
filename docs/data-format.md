@@ -204,6 +204,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 |---|---|---|---|---|
 | `extends` | engine | ship id | no | none; deep-merged over that ship's file at overlay time, then dropped |
 | `race` | retail | string | no | empty |
+| `engine` | retail | string | no | `"Solar Sail"`; `"Dark Matter"` makes a Procyon hull an ironclad to the lookout |
 | `skirmish` | retail | bool | no | `false`: the ship is not offered on the fleet screen |
 | `points` | retail | integer | no | `0` (fleet cost) |
 | `display_name`, `icon` | retail | string | no | the id without `Ship_` (`_` as spaces), an icon named from the id |

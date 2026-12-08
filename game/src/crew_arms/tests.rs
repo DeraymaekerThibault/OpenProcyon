@@ -425,3 +425,21 @@ fn the_arms_table_and_bank_line_read_the_weapon_data() {
     assert_eq!(bank_note(&lib, &class, 5, "Gun_Light_Cannon", Some("Gun_Fixed")), "Bank 5 · Medium · Light Cannon → Fixed");
     assert_eq!(bank_note(&lib, &class, 5, "Gun_Light_Cannon", Some("Gun_Light_Cannon")), "Bank 5 · Medium · Light Cannon", "carrying the fitted gun");
 }
+
+/// A mission's Crew and Arms screens offer its own authored lists (mission 3: 11 crew, 11 guns); a mission with neither leaves the
+/// campaign's lists alone (#290). Asset-free.
+#[test]
+fn the_screens_offer_the_missions_own_lists() {
+    let data = serde_json::json!({"crew_pool": ["Crew_A", "Crew_B"], "arms_pool": ["Gun_X"]});
+    assert_eq!(super::mission_pools(&data), Some((vec!["Crew_A".to_string(), "Crew_B".to_string()], vec!["Gun_X".to_string()])));
+    assert_eq!(super::mission_pools(&serde_json::json!({"crew_pool": [], "arms_pool": []})), None);
+    assert_eq!(super::mission_pools(&serde_json::json!({})), None);
+    // What is offered is what the screens list, but it is not the roster: it crews no gun (the legacy roster-best fallback).
+    let mut p = CampaignPoints::default();
+    p.offer = super::mission_pools(&data);
+    assert_eq!((p.offered_crew(), p.offered_arms()), (&["Crew_A".to_string(), "Crew_B".to_string()][..], &["Gun_X".to_string()][..]));
+    assert!(p.crew.is_empty() && best(&p, "gunnery").is_none() && accuracy(Some(&p)) == 0.5, "offering crew changes no gunner");
+    let mut legacy = CampaignPoints::default();
+    legacy.crew = vec!["Crew_C".into()];
+    assert_eq!(legacy.offered_crew(), ["Crew_C".to_string()], "no mission offer: the availability list");
+}

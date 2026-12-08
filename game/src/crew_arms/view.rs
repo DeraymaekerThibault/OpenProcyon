@@ -305,7 +305,7 @@ pub(super) fn campaign_screen_model(
                     bank,
                     equipped.trim_start_matches("Gun_").replace('_', " ")
                 );
-                rows = weapon_rows(lib, class, *bank, equipped, &points.arms, true);
+                rows = weapon_rows(lib, class, *bank, equipped, points.offered_arms(), true);
             } else {
                 next.detail = "This hull has no editable weapon banks.".into();
             }
@@ -372,7 +372,7 @@ pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, rol
         .filter(|(id, d)| {
             (d["race"].as_str() == Some(&class.race) || points.outfit.hired.contains(id))
                 && d["points"].is_u64()
-                && (points.crew.is_empty() || points.crew.contains(id) || points.outfit.hired.contains(id))
+                && (points.offered_crew().is_empty() || points.offered_crew().contains(id) || points.outfit.hired.contains(id))
         })
         .collect();
     catalogue.sort_by(|a, b| name(a.0).cmp(name(b.0)));

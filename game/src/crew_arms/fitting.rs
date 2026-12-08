@@ -186,7 +186,8 @@ pub fn fitting_delta(lib: &Library, class: &crate::data::Class, fit: &BTreeMap<u
         .sum()
 }
 pub(super) fn upgrade(points: &mut CampaignPoints, lib: &Library, class: &crate::data::Class, key: &str, bank: usize, gun: &str) -> Result<(), String> {
-    if !points.arms.is_empty() && !points.arms.iter().any(|g| g == gun) {
+    let offered = points.offered_arms();
+    if !offered.is_empty() && !offered.iter().any(|g| g == gun) {
         return Err("This gun is not unlocked.".into());
     }
     let cost = bank_cost(lib, class, bank, gun).ok_or("Gun is incompatible or has no price.")?;

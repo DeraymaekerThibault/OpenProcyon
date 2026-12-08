@@ -195,7 +195,7 @@ pub(super) fn spend(points: &mut CampaignPoints, cost: u32) -> Result<(), String
 }
 pub(super) fn recruit(points: &mut CampaignPoints, id: &str, race: &str) -> Result<(), String> {
     let d = member(id);
-    if d.and_then(|m| m.race.as_deref()) != Some(race) || (!points.crew.is_empty() && !points.crew.iter().any(|c| c == id)) {
+    if d.and_then(|m| m.race.as_deref()) != Some(race) || (!points.offered_crew().is_empty() && !points.offered_crew().iter().any(|c| c == id)) {
         return Err("This crew member is not available to this fleet.".into());
     }
     if points.outfit.hired.iter().any(|c| c == id) {

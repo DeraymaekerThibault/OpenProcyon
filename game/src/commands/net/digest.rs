@@ -302,7 +302,9 @@ fn class(h: &mut H, c: &Class) {
         crew,
         boarding_points,
         // Looks: the model, its effects, sounds and decoration. `skirmish` is a menu flag (the lobby setup digest covers the fleets).
+        // `dark_matter` only picks a lookout's line.
         skirmish: _,
+        dark_matter: _,
         glb: _,
         flag: _,
         engines: _,

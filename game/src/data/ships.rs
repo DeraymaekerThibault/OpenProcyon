@@ -62,6 +62,11 @@ pub(super) struct ShipDoc {
     #[serde(default)]
     #[schemars(title = "Race", extend("x-group" = "Basics"))]
     race: String,
+    /// Engine type, retail `EngineType`: "Solar Sail" (the default) or "Dark Matter" (the Procyon ironclads). Only the lookout's line
+    /// for a sighted Procyon ship reads it.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Engine type", extend("x-group" = "Basics"))]
+    engine: Option<String>,
     /// `true`: the ship is offered on the fleet screen (default `false`).
     #[serde(default)]
     #[schemars(title = "On the fleet screen", extend("x-group" = "Basics"))]
@@ -665,6 +670,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
     let class = Class {
         name: name.into(),
         race: j.race,
+        dark_matter: j.engine.as_deref() == Some("Dark Matter"),
         skirmish: j.skirmish,
         glb,
         scene: j.scene,

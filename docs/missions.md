@@ -109,13 +109,15 @@ The top-level keys the engine reads. `ships` and `rules` must exist (the game st
 | `volumes` | `{"Name": [[x, y], ...]}` closed polygons (at least 3 points) for `Enter Volume`, `Is Group In Volume`. Optional |
 | `paths` | `{"Name": [[x, y, z], ...]}` for `Group to follow path` and the cutscene camera. Optional |
 | `points` | `[{"Name", "Position": [x, y, z]}]` objective markers for `Set Current Objective Point`. Optional |
+| `objective_point`, `objective_on_map` | the current objective point at the start (an index into `points`; -1 or absent: none) and whether the star map shows it (default `true`). Optional |
 | `environment` | `{"point_sets": {"Name": [{"pos": [x, y, z]}]}}` for `Teleport Group/Unit` and the like; `nebulae` (section 8); `animals` with `whale` (whales and their sounds: each animal needs a `group`, `game/src/environment.rs` has the keys) and `dragons`. Optional |
 | `tasks` | the objectives: `Name`, `text` (what the player reads), `Active` (a JSON boolean); engine-added `complete_when`, `fail_when`, `required` |
 | `rules` | the rule list (section 6) |
 | `map_text` | `[{"name", "text", "pos", "visible"}]`: labels on the star map (`Set Map Text Visibility`). Optional |
 | `victory`, `victory_message`, `defeat_message` | engine-added: `"victory": "objectives"` lets the required tasks end the mission. The messages are ids into `media.json` `messages` |
 | `landmarks` | **not read** for a custom mission (only the retail mission 1's opening uses it); keep your coordinates in a notes file |
-| `crew_pool`, `arms_pool`, `play_end_movie`, `journal*`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
+| `crew_pool`, `arms_pool` | the crew and guns the mission's Crew and Arms screens offer (`Open Crew and Arms Screens`). Optional |
+| `play_end_movie`, `journal*`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
 
 ### Naming a ship in a rule
 
