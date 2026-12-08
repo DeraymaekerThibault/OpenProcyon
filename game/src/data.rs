@@ -383,7 +383,7 @@ pub struct GunDef {
 /// Not retail: the `ship.json` keys the engine adds (no retail counterpart; `docs/data-format.md` "ship.json keys", Source
 /// `engine`). Every other key the ship loader reads carries a retail value. `tests/test_extensions.py` keeps this list, the loader
 /// and the docs in step.
-pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing"];
+pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing", "boarding"];
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam"];
 
@@ -601,7 +601,8 @@ pub struct Class {
     pub tow_points: [Vec3; 2], // TowerPoint (stern), ToweePoint (bow)
     pub homing_point: Vec3,
     /// Crew per post in boarding order (Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts) and the
-    /// BoardingEffectPoint nodes: `boarding::register` offers them for ships `data/boarding.json` does not list.
+    /// boarding points (`ship.json` `boarding`, else the model's BoardingEffectPoint nodes): `boarding::register` offers them for ships
+    /// `data/boarding.json` does not list.
     pub crew: [u32; 8],
     pub boarding_points: Vec<Vec3>,
     /// Not retail: the crew places the ship's `crew_nodes` key gives (`data/crew_nodes.rs`), combined with the model's by the deck crews.

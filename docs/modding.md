@@ -346,7 +346,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Data-drawn HUD layouts | `data/hud/layout.json` | presentation | `game/src/hud_layout.rs`, `game/src/layout/` |
 | Pause key | always | control | `game/src/view.rs` |
 | Replace a retail texture by name (`textures/<name>.png` swapped into every model that uses it) | `textures/<name>.png` in a mod | presentation | `game/src/retail_tex.rs`, `game/src/modding.rs` |
-| Tow and homing points in `ship.json` (`tow`, `homing`) | a `tow` / `homing` key in `ship.json` | simulation | `game/src/data/ships.rs` |
+| Tow, homing and boarding points in `ship.json` (`tow`, `homing`, `boarding`) | a `tow` / `homing` / `boarding` key in `ship.json` | simulation | `game/src/data/ships.rs` |
 | Point lights on scenery and ships (lanterns that light the deck and the town around them) | a `lights` key in `ship.json`, or `data/lights.json`, lit by a render profile's `placed_lights` block | presentation | `game/src/data/lamps.rs`, `game/src/lamps.rs` |
 | Crew places in JSON (deck crews and townsfolk without editing a model) | a `crew_nodes` key in `ship.json`, or `data/crew_nodes.json` | presentation | `game/src/data/crew_nodes.rs`, `game/src/render/deckhands.rs` |
 | Number keys: primary ship on 1, secondaries on 2..9, 0, `\` | always | control | `game/src/bindings.rs` |
@@ -591,7 +591,7 @@ engine can tell:
 | `EnginePortPlacement` | `engine` | an engine plume (`<Race>Engine_<Light/Medium/Heavy/ExtraHeavy>` for hulls shorter than 14 / 22 / 32 units, else the last; `NavyEngine`, `PirateEngine`, `ProcEngine`, `CivillianEngine` (sic)) |
 | `WakePlacement` | `wake` | a wake (`Wake_Light/Medium/Heavy` for hulls shorter than 14 / 28 units, else Heavy); with none, one at the stern's waterline |
 | `FlagAttachmentPoint` | `flag` | the flag pole's ends (names with `top` and `bottom`) |
-| `BoardingEffectPoint` | `boarding` | where boarders cross |
+| `BoardingEffectPoint` | `boarding` | where boarders cross (or list them in `ship.json` `boarding`, below) |
 | `ToweePoint`, `TowerPoint`, `TorpedoHomingPoint` | `tow` (front/back), `homing` | tow and homing points |
 | (none) | `Crew_Walk_<lane>_<k>`, `Crew_Gun_*`, `Crew_Post_*`, `Crew_Work_*`, `Crew_Climb_<shroud>_a`/`_b`, `Crew_Count_<n>`, `Crew_Race_<race>` (the whole name) | where deck crews and townsfolk walk, man guns, stand, work (and carry loads between work places) and climb, how many there are, and (scenery only) whose outfits the townsfolk wear (drawn only by a render profile's `deckhands` block, see below); the same nodes may instead be listed in JSON: `crew_nodes` in `ship.json`, `data/crew_nodes.json` for scenery, see below) |
 
@@ -666,7 +666,10 @@ quarter of the hull sections' HP, at least 50), `sections`, `engines`, `wakes`, 
 race and size), `crew_posts` (one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two),
 `sphere`, extents, `icon`. Other optional keys the loader reads: `sight` (default 400), `ring` (0.65), `cloakable` (true only for ids containing `Submersible`), `fuel`, `lifeboats`, `is_lifeboat`, `model` and `geometry` (another ship's folder to take `model.glb` / `geometry.json` from), `names.json` (a list of names open skirmish maps pick from). Unknown keys are ignored. `race` picks the engines, sounds and HUD skin; `display_name` is a string id the mod adds in
 `menu/strings.json`; `points` and `"skirmish": true` list the ship on the fleet screen. Crew and boarding points of a ship that
-`data/boarding.json` does not list come from `crew_posts` and the model.
+`data/boarding.json` does not list come from `crew_posts` and the model (its `BoardingEffectPoint` nodes), or from `ship.json`
+`boarding`, a list of `[x, y, z]` in the ship's own frame, game axes, which replaces the nodes. A ship is boarded from harpoon reach
+whatever its points: they only place the fight's effect. A base or island is boarded only within reach of one of its points, so a
+new base needs them (in its scenery model or in `boarding`). A type the table lists keeps the table's points (`--check-mod` warns).
 
 **Retail textures in a mod model.** A mod may not ship game art, but its models can use the player's own: name a glTF material
 `retail:<texture>` (the retail texture's file name without `.tga`: `retail:o_main_body`, `retail:proc_front_tri_sail`; the names are the

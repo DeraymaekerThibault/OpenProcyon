@@ -225,6 +225,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 | `lights` | engine | array of `{pos, color?, lumens?, range?, radius?, flicker?, view?, section?}` | no | none; point lights on the ship (lanterns, lit windows), `pos` as a gun's, ship frame; `section` names a section's `layer`, and the light goes out when that section is destroyed (`docs/modding.md` "Lights on scenery and ships") |
 | `tow` | engine | `{"tower": [x, y, z], "towee": [x, y, z]}` | no | the model's `TowerPoint` / `ToweePoint` nodes, else the hull ends; where the tow line is held (tower) and fastened (towee), ship frame, game axes as a gun's `pos`; wins over the nodes when present |
 | `homing` | engine | `[x, y, z]` | no | the model's `TorpedoHomingPoint` node, else the vital hull's centre; where homing torpedoes aim, ship frame, game axes; wins over the node when present |
+| `boarding` | engine | array of `[x, y, z]` | no | the model's `BoardingEffectPoint` nodes; where boarders cross, ship frame, game axes (the fight's effect plays there; a base or island is boarded within reach of one); replaces the nodes when present; a type `data/boarding.json` lists keeps the table's points |
 | `crew_posts` | retail | object | no | one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two |
 | `lifeboats` | retail | integer | no | `0` |
 | `is_lifeboat` | retail | bool | no | `false` |

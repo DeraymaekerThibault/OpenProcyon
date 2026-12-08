@@ -159,6 +159,11 @@ pub(super) struct ShipDoc {
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
     #[schemars(title = "Torpedo aim point", extend("x-group" = "Advanced"))]
     homing: Option<[f64; 3]>,
+    /// Not retail: where boarders cross, ship frame, game axes (x starboard, y forward, z up): the boarding fight's effect plays at each
+    /// point, and a base or island is boarded within reach of one. When present it replaces the model's `BoardingEffectPoint` nodes. A
+    /// type that `data/boarding.json` lists keeps that table's points, as it keeps the table's crew.
+    #[schemars(title = "Boarding points", extend("x-group" = "Advanced"))]
+    boarding: Option<Vec<[f64; 3]>>,
 }
 
 /// Where a value comes from when `ship.json` (or a `guns.json` entry) leaves its key out: the vocabulary of `x-default-from` in the
@@ -228,6 +233,7 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("engine_snd", Fill::RaceAndSize),
     ("tow", Fill::Hull),
     ("homing", Fill::Hull),
+    ("boarding", Fill::Model),
     ("cloakable", Fill::ShipId),
     ("display_name", Fill::ShipId),
     ("icon", Fill::ShipId),
@@ -719,7 +725,10 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         crew: CREW_POSTS.map(|k| j.crew_posts.as_ref().and_then(|v| v.get(k)).map_or(0, |n| *n as u32)),
         crew_nodes,
         lamps,
-        boarding_points: facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
+        boarding_points: match j.boarding {
+            Some(points) => points.into_iter().map(point).collect(),
+            None => facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
+        },
         display_name: j.display_name,
         icon: j.icon,
         length: ph.max_extents.as_ref().and_then(|v| v.get(1)).zip(ph.min_extents.as_ref().and_then(|v| v.get(1))).map_or((amx - amn).z, |(a, b)| (a - b) as f32),
