@@ -425,6 +425,7 @@ fn gun(h: &mut H, g: &GunDef) {
         deviation,
         gravity,
         bullet,
+        secondary,
         family,
         bullet_family,
         bullet_torpedo,
@@ -452,6 +453,7 @@ fn gun(h: &mut H, g: &GunDef) {
     h.f(*burst_reload);
     range.iter().chain(ricochet).chain(deviation).chain(pitch_limits).for_each(|x| h.f(*x));
     h.s(bullet);
+    h.opt(secondary, |h, s| h.s(s));
     h.s(&format!("{family:?}"));
     h.s(&format!("{bullet_family:?}"));
     // PROVISIONAL: the turret's parts count, as the shot leaves from their poses.

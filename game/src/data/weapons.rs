@@ -151,6 +151,11 @@ pub(super) struct GunDoc {
     #[serde(rename = "BulletTypeName_Primary")]
     #[schemars(title = "Bullet", extend("x-group" = "Basics"))]
     bullet: String,
+    /// The second bullet the gun can be switched to (`BulletTypeName_Secondary`): the harpoon guns' grappling harpoon, which carries
+    /// the grapple line. A key of `data/weapons/bullets.json`.
+    #[serde(rename = "BulletTypeName_Secondary", default, deserialize_with = "lenient")]
+    #[schemars(title = "Second bullet", extend("x-group" = "Basics"))]
+    secondary: Option<String>,
     /// Turret meshes: `base`, `barrel`, `pivot` and `muzzles` (points in the gun's frame, game axes).
     #[schemars(title = "Turret model", extend("x-group" = "Look and sound"))]
     visual: Visual,
@@ -229,6 +234,7 @@ impl GunDoc {
             bullet_torpedo: is_torpedo_bullet(&bullet),
             cloak_fire: self.cloak_fire.unwrap_or_else(|| is_torpedo_bullet(&bullet) || bullet == "Bullet_Gattling"),
             bullet,
+            secondary: self.secondary.filter(|b| b != "NoBulletType"),
             base: self.visual.base,
             barrel: self.visual.barrel,
             pivot: self.visual.pivot.0,

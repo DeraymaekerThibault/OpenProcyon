@@ -363,11 +363,13 @@ pub(super) fn shells(
     // Shells pass through lifeboats (no weapon-vs-lifeboat response is registered in the original; PROVISIONAL, docs/re/lifeboats.md §2.4).
     mut ships: ShipTargets,
     mut detonate: MessageWriter<Detonate>,
-    (mut dragons, mut scars, mut shoot, land): (
+    (mut dragons, mut scars, mut shoot, land, tethers, mut tethered): (
         Query<&mut crate::dragons::Dragon>,
         MessageWriter<crate::decals::Scar>,
         MessageWriter<Shoot>,
         Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>), (Without<Shell>, Without<Ship>, Without<Asteroid>)>,
+        Query<&Tether>,
+        MessageWriter<Tethered>,
     ),
 ) {
     let dt = time.delta_secs();
@@ -391,7 +393,7 @@ pub(super) fn shells(
             sfx.write(Sfx { name: "Weapon_Novamortar_Detonate".into(), at: Some(p0), vol: 1.0, max: 900.0 });
             for vel in lob::nova_split(s.vel) {
                 let (bullet, side, shooter, target, gravity, aim, ricochet) = (lob::NOVA_SECONDARY.into(), s.side, s.shooter, s.target, s.gravity, s.aim, s.ricochet);
-                shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet });
+                shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet, tether: None });
             }
             crate::queue_removal(&mut commands, e);
             continue;
@@ -615,6 +617,9 @@ pub(super) fn shells(
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
             let surface = Surface { body: Some(se), normal: hull_normal, material: Some(material_key(&target.class.sections[k].material)) };
             hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &s, target, &mut hp, &mut fires, k, at, 1.0, scale);
+            if let Ok(t) = tethers.get(e) {
+                tethered.write(Tethered { tether: t.0, victim: se, at });
+            }
             hit_fx(&mut commands, &fxl, bd, at, s.vel, Some((se, stf)), surface);
             if matches!(s.payload, Payload::Blast { .. }) {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some((s.side, s.base)) });

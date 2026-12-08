@@ -352,6 +352,8 @@ pub struct GunDef {
     pub deviation: [f32; 3], // per range band (effective, long, maximum): accuracy deviation (rad); PROVISIONAL: used as max cone half-angle
     pub gravity: bool,
     pub bullet: String,
+    /// The second bullet (`BulletTypeName_Secondary`): a harpoon gun's grappling harpoon.
+    pub secondary: Option<String>,
     /// Read once at load from the gun's name (`load_weapons`); `Cannon` for a def built without a name.
     pub family: GunFamily,
     /// Read once at load from `bullet`.
@@ -827,6 +829,7 @@ mod legacy {
             deviation: [num(&g["EffectiveRange_AccuracyDeviation"]), num(&g["LongRange_AccuracyDeviation"]), num(&g["MaximumRange_AccuracyDeviation"])],
             gravity: g["BulletAffectedByGravity"].as_bool().unwrap(),
             bullet: g["BulletTypeName_Primary"].as_str().unwrap().into(),
+            secondary: g["BulletTypeName_Secondary"].as_str().filter(|b| *b != "NoBulletType").map(String::from),
             family: GunFamily::Cannon,
             bullet_family: GunFamily::of(g["BulletTypeName_Primary"].as_str().unwrap()),
             bullet_torpedo: is_torpedo_bullet(g["BulletTypeName_Primary"].as_str().unwrap()),

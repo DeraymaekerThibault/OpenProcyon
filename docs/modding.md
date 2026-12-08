@@ -752,7 +752,8 @@ yours or the import's). `gun_Spark_Base.glb` and `gun_Spark_Barrel.glb` are your
 `true` / `false`; true makes the shell drop, with a gravity computed from `MuzzleSpeed` and the maximum range), the four turret keys
 (`HorizontalRotationSpeed`, `VerticalRotationSpeed` in rad/s, `VerticalMinAngle`, `VerticalMaxAngle` in rad), `BulletTypeName_Primary`
 (a key of `bullets.json`), and `visual.pivot` and `visual.muzzles` (a list of points; a shell leaves each muzzle). Optional:
-`MuzzleFlashEffect`, `SoundName` / `SoundVolume` (default 1) / `SoundMaxDistance` (600), `Is PointDefense Gun`,
+`BulletTypeName_Secondary` (a key of `bullets.json`: the grappling harpoon a harpoon gun fires for a Grapple; without one it fires its
+first bullet), `MuzzleFlashEffect`, `SoundName` / `SoundVolume` (default 1) / `SoundMaxDistance` (600), `Is PointDefense Gun`,
 `Is TorpedoLauncher Gun`, `Is Lobbing Gun` with `LobAngle` (a fixed high arc), `Can Be Fired While Cloaked`,
 `CalculateAccuracyDeviationDuringBurst`, the three `*_RicochetFactor` keys, and `visual.base` / `visual.barrel` (GLB file names,
 found by name anywhere under `models/`, so keep them unique). `pivot` is where the barrel pitches and `muzzles` are the shell origins,
