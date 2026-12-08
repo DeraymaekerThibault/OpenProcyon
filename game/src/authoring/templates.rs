@@ -77,10 +77,12 @@ pub const PARAMETER_KINDS: [&str; 8] = ["text", "number", "group", "volume", "po
 const GEOMETRY_KINDS: [&str; 3] = ["volume", "point", "point_set"];
 
 impl Template {
-    /// Whether the template is an ending: it writes `"victory": "objectives"` and a `required` task, so its task alone wins the
-    /// mission when done and loses it when failed. Read from the template's own content, not a separate flag, so it cannot drift.
+    /// Whether the template is an ending: it writes `"victory": "objectives"` and a `required` task, so the mission is lost when its
+    /// task fails and won when its task and every other required task of the mission are done. Read from the template's own content,
+    /// not a separate flag, so it cannot drift. `required` is read as the game reads it: `true`, or the string `"true"` in any case.
     pub fn is_ending(&self) -> bool {
-        self.mission.get("victory").and_then(Value::as_str) == Some("objectives") && self.tasks.iter().any(|t| t["required"] == Value::Bool(true))
+        let required = |v: &Value| v.as_bool().unwrap_or_else(|| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true")));
+        self.mission.get("victory").and_then(Value::as_str) == Some("objectives") && self.tasks.iter().any(|t| required(&t["required"]))
     }
 
     /// The kinds of names the mission must define before the template can be filled in: the [`PARAMETER_KINDS`] of its parameters other
@@ -249,6 +251,12 @@ mod tests {
         assert_eq!(endings, ["reach-point", "ambush-on-arrival", "escort-to-gate", "sink-group", "survive"]);
         // A block is never an ending; every whole-objective template is one.
         assert!(all.iter().all(|t| t.is_ending() == (t.kind == "mission")));
+        // `required` as a string counts, as the game reads it.
+        let mut quoted = all.iter().find(|t| t.id == "survive").unwrap().clone();
+        quoted.tasks[0]["required"] = json!("TRUE");
+        assert!(quoted.is_ending());
+        quoted.tasks[0]["required"] = json!("false");
+        assert!(!quoted.is_ending());
         let bare: Vec<&str> = all.iter().filter(|t| t.is_ending() && !t.needs_geometry()).map(|t| t.id.as_str()).collect();
         assert_eq!(bare, ["sink-group", "survive"]);
         let by_id = |id: &str| all.iter().find(|t| t.id == id).unwrap();

@@ -139,11 +139,12 @@ pub fn ship_classes(root: &Path) -> Vec<String> {
     crate::data::ship_ids(root)
 }
 
-/// The files of the map folder `dir` (`maps/<id>/` of a merged root, or of a mod) that belong to its mission rather than its map, as
-/// names inside the folder: `mission.json`, and `media.json` unless the folder has a skirmish `script.json` (which reads `media.json`
-/// too, so it stays with the map). Everything else is the map's: `map.json`, `script.json`, `backdrop.png` and `speech/` (the game
-/// finds a speech file by its name in any map's folder). What "delete the mission, keep the map" removes. Only looks at whether
-/// `script.json` is in `dir`.
+/// The files of the map folder `dir` that belong to its mission rather than its map, as names inside the folder: `mission.json`, and
+/// `media.json` unless the folder has a skirmish `script.json` (which reads `media.json` too, so it stays with the map). Everything
+/// else is the map's: `map.json`, `script.json`, `backdrop.png` and `speech/` (the game finds a speech file by its name in any map's
+/// folder). What "delete the mission, keep the map" removes (from the mod's folder; the id also leaves `mod.json` `"missions"`).
+/// Only looks at whether `script.json` is in `dir`, so pass `maps/<id>/` of the merged root ([`overlay_into`]): a mod's own folder
+/// lacks the `script.json` the import or another mod provides.
 pub fn mission_files(dir: &Path) -> Vec<&'static str> {
     crate::campaign::mission_files(dir)
 }
