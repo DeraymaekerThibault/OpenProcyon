@@ -60,6 +60,7 @@ pub(super) fn ai_boarding(
                 && rng.f() < per_tick(AI_HARPOON_CHANCE, dt)
             {
                 let tvel = velocity(&(ttf, Some(tship), tdrift));
+                // `harpoon_bears` checked a mount covers the target, so this fires.
                 fire_hook(&mut commands, &lib, (&mut shoot, &mut sfx), (e, ship, health, guns, tf), (t, ttf.translation, tvel));
             }
             if strong && boarders.can_board(e, t) && rng.f() < per_tick(AI_BOARD_CHANCE, dt) {

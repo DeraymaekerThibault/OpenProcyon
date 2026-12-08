@@ -2,6 +2,7 @@
 use super::*;
 use crate::EngineOrder;
 use crate::data::GunFamily;
+use bevy::math::ops;
 
 /// Boarder and target must be this close (hull surface to hull surface) and this slow relative to each other.
 pub(super) const SHIP_RANGE: f32 = 10.0;
@@ -148,33 +149,60 @@ pub(super) fn grapple_orders(
             commands.entity(e).remove::<GrappleOrder>();
             continue;
         }
-        // PROVISIONAL: the order fires from the reach the computer captains use, its harpoons' LongRange from the ship's centre.
-        if harpoons(&lib, &ship, health, guns).any(|(_, gun)| lib.guns.get(gun).is_some_and(|g| tf.translation.distance(ttf.translation) <= g.range[1])) {
-            ship.halt();
+        let reach = harpoons(&lib, &ship, health, guns).filter_map(|(_, gun)| lib.guns.get(gun).map(|g| g.range[1])).reduce(f32::max);
+        let Some(reach) = reach else {
+            warn!("grapple: {e} has no harpoon gun it can fire; the Grapple order is dropped");
             commands.entity(e).remove::<GrappleOrder>();
-            let tvel = velocity(&(ttf, Some(tship), tdrift));
-            fire_hook(&mut commands, &lib, (&mut shoot, &mut sfx), (e, &ship, health, guns, tf), (order.0, ttf.translation, tvel));
-        } else {
+            continue;
+        };
+        // PROVISIONAL: the order closes to its harpoons' LongRange, hull surface to hull surface (big hulls cannot bring their
+        // centres within it), then brings a harpoon to bear and fires.
+        let surface = tf.translation.distance(ttf.translation) - lib.classes[ship.class].radius - lib.classes[tship.class].radius;
+        if surface > reach {
             ship.waypoints = vec![ttf.translation];
             ship.order = EngineOrder::Full;
+            continue;
+        }
+        let tvel = velocity(&(ttf, Some(tship), tdrift));
+        if fire_hook(&mut commands, &lib, (&mut shoot, &mut sfx), (e, &ship, health, guns, tf), (order.0, ttf.translation, tvel)) {
+            ship.halt();
+            commands.entity(e).remove::<GrappleOrder>();
+        } else if let Some(heading) = bearing_heading(&lib, &ship, health, guns, tf.translation, ttf.translation) {
+            // No harpoon covers the target (they face the beam or the stern): turn slowly until the nearest one does.
+            ship.waypoints = vec![tf.translation + Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * TURN_LEG];
+            ship.order = EngineOrder::Slow;
         }
     }
 }
 
-/// Fires a grappling harpoon from the ship's live harpoon mount that bears on the target (else its first live one): the gun's second
-/// bullet, led and arced as its gunners aim, carrying the line (`combat::Tether`) of a new `Grapple` in flight. Nothing happens when
-/// the ship has no live harpoon mount. PROVISIONAL: the aim (no spread) and the mount pick.
+/// How far ahead the Grapple order sets its waypoint while it turns a harpoon onto the target.
+const TURN_LEG: f32 = 60.0;
+
+/// The heading (radians, `Ship::heading`'s convention) that points the live harpoon mount needing the smallest turn at `at`; None
+/// without a live harpoon mount.
+fn bearing_heading(lib: &Library, ship: &Ship, health: &Health, guns: Option<&crate::combat::GunStates>, from: Vec3, at: Vec3) -> Option<f32> {
+    let angle = |v: Vec3| ops::atan2(-v.x, -v.z);
+    let wrap = |a: f32| (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    let to_target = angle(at - from);
+    harpoons(lib, ship, health, guns)
+        .map(|(m, _)| wrap(to_target - angle(m.rot * Vec3::NEG_Z)))
+        .min_by(|a, b| wrap(a - ship.heading).abs().total_cmp(&wrap(b - ship.heading).abs()))
+}
+
+/// Fires a grappling harpoon from the ship's first live harpoon mount whose arc covers the target: the gun's second bullet, led and
+/// arced as its gunners aim, carrying the line (`combat::Tether`) of a new `Grapple` in flight. False (nothing fired) when no live
+/// harpoon mount with a known gun bears. PROVISIONAL: the aim (no spread) and the mount pick.
 pub(super) fn fire_hook(
     commands: &mut Commands,
     lib: &Library,
     (shoot, sfx): (&mut MessageWriter<crate::combat::Shoot>, &mut MessageWriter<Sfx>),
     (e, ship, health, guns, tf): (Entity, &Ship, &Health, Option<&crate::combat::GunStates>, &Transform),
     (target, at, target_velocity): (Entity, Vec3, Vec3),
-) {
+) -> bool {
     let bears = |m: &crate::data::Mount| crate::geom::arc_covers((tf.rotation * m.rot).inverse() * (at - tf.transform_point(m.pos)), m.arc);
-    let mounts: Vec<_> = harpoons(lib, ship, health, guns).collect();
-    let Some(&(m, gun)) = mounts.iter().find(|(m, _)| bears(m)).or(mounts.first()) else { return };
-    let Some(g) = lib.guns.get(gun) else { return };
+    let Some((m, g)) = harpoons(lib, ship, health, guns).filter(|(m, _)| bears(m)).find_map(|(m, gun)| lib.guns.get(gun).map(|g| (m, g))) else {
+        return false;
+    };
     let from = tf.transform_point(m.pos);
     let d = at - from;
     let band = g.range.iter().position(|r| d.length() <= *r).unwrap_or(2);
@@ -193,6 +221,7 @@ pub(super) fn fire_hook(
     });
     sfx.write(Sfx { name: "Weapon_GrapHarpoon_Fire".into(), at: Some(from), vol: 0.7, max: 600.0 });
     info!("grapple: {e} fires its harpoon at {target} ({:.1} away, target moving {:.1})", d.length(), target_velocity.length());
+    true
 }
 
 /// Grappling harpoons in flight, in the mission tick. One that struck a hull bites there: the line's far end moves to the hit point

@@ -232,7 +232,7 @@ fn grapple_then_board_captures_the_ship_and_tells_the_rules() {
     let mut app = app();
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, Vec3::ZERO, Skill::Elite);
     app.world_mut().entity_mut(me).insert(PlayerShip);
-    let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, -40.0), Skill::Green); // inside harpoon reach (45)
+    let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, 40.0), Skill::Green); // astern, where the cutter's harpoon faces, inside its reach
     app.world_mut().entity_mut(me).insert(crate::ship::FleetMember("Player".into(), 0));
     app.world_mut().entity_mut(foe).insert(crate::ship::FleetMember("Enemy".into(), 0));
     app.world_mut().get_mut::<Boardable>(foe).unwrap().strength.defend = 3; // a thin crew, so the seeded fight is short
@@ -714,4 +714,52 @@ fn the_grappling_harpoon_holds_the_ship_it_strikes() {
         let expected: &[(Entity, bool)] = if holds { &[(victim, true)] } else { &[] };
         assert_eq!(held(&mut app, a), expected, "{side:?}: a hostile ship it struck is held; a friend's hit lets the line go");
     }
+}
+
+/// The Grapple order's reach is hull surface to hull surface: big hulls whose centres can never come within the harpoon's
+/// LongRange (45) still fire once their surfaces are inside it. Asset-free.
+#[test]
+fn the_grapple_order_reaches_from_the_hull_surface() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.world_mut().resource_mut::<Library>().classes[0].radius = 20.0; // centres 40 + 20 apart is a surface of 20
+    app.world_mut().get_mut::<Transform>(b).unwrap().translation.z = -60.0;
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b), "centres 60 apart, surfaces 20: within reach, fired");
+}
+
+/// With no harpoon whose arc covers the target, the order does not fire through its own hull: it turns slowly to bring the
+/// nearest harpoon to bear, then fires from it. Asset-free.
+#[test]
+fn the_grapple_order_turns_a_harpoon_onto_the_target_before_firing() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    // One harpoon on the starboard beam (x), 60 degrees wide; the target dead ahead (-z).
+    let beam = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    app.world_mut().resource_mut::<Library>().classes[0].mounts[0].rot = beam;
+    app.world_mut().resource_mut::<Library>().classes[0].mounts[0].arc = 60f32.to_radians();
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).is_empty(), "nothing bears: no harpoon fired");
+    assert!(app.world().get::<GrappleOrder>(a).is_some(), "the order goes on");
+    let ship = app.world().get::<Ship>(a).unwrap();
+    assert_eq!(ship.order, crate::EngineOrder::Slow);
+    let to = ship.waypoints[0];
+    assert!(to.x < -1.0 && to.z.abs() < 1e-3, "turning to port puts the starboard harpoon on a target ahead, not {to}");
+    // Turned that way, the harpoon bears and fires.
+    *app.world_mut().get_mut::<Transform>(a).unwrap() = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b), "bearing now: fired");
+    assert!(app.world().get::<GrappleOrder>(a).is_none());
+}
+
+/// A ship whose harpoon gun is missing from the data drops the order (with a warning) instead of stopping dead. Asset-free.
+#[test]
+fn a_grapple_order_without_a_known_harpoon_gun_is_dropped_without_stopping() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.world_mut().resource_mut::<Library>().guns.clear();
+    app.world_mut().get_mut::<Ship>(a).unwrap().order = crate::EngineOrder::Full;
+    app.world_mut().entity_mut(a).insert(GrappleOrder(b));
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<GrappleOrder>(a).is_none() && held(&mut app, a).is_empty());
+    assert_eq!(app.world().get::<Ship>(a).unwrap().order, crate::EngineOrder::Full, "not halted");
 }

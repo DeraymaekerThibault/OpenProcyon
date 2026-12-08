@@ -147,7 +147,9 @@ the second bullet as a shell (`boarding::fire_hook`, through `combat::Shoot`) ca
 the struck ship and point (`combat::Tethered`) and the link is made there, on the ship struck (let go when that ship cannot be held:
 the shooter itself, a ship not hostile to it, or one it already holds). PROVISIONAL: the aim (led and arced as the gunners aim, no
 spread), the mount fired (the first live harpoon mount whose arc covers the target, else the first), the miss (the line goes with the
-harpoon), and the reach the order fires from (the harpoon's LongRange from the ship's centre, as for the computer captains).
+harpoon), and the Grapple order's approach: it closes until the hull surfaces are within the harpoon's LongRange (surface to surface,
+so big hulls whose centres cannot come that close still reach), then, if no harpoon's arc covers the target (most face the beam or
+the stern), turns slowly to bring the nearest one to bear, and fires only from a mount that bears.
 
 ## 6. HUD
 `ShipStatus_Icon_Boarding_Start / Frame0..5 / Stop` animate in the primary ship's status slot like the docking icon. A world "boarding info" panel
