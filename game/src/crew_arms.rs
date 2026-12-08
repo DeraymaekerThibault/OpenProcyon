@@ -129,6 +129,7 @@ fn screen(
     if !want {
         if model.open {
             *model = ScreenModel::default();
+            points.offer = None;
             if choice.paused_here && *state.get() == crate::menu::Screen::Battle {
                 vtime.unpause();
             }
@@ -141,14 +142,7 @@ fn screen(
         choice.paused_here = !vtime.is_paused();
         vtime.pause();
         // The crew and guns on offer are the mission's own lists (authored per mission; docs/re/scoring-saves.md).
-        if let Some((crew, arms)) = mission_pools(&mission.data)
-            && (crew != points.crew || arms != points.arms)
-        {
-            (points.crew, points.arms) = (crew, arms);
-            if let Err(error) = points.persist() {
-                choice.message = error;
-            }
-        }
+        points.offer = mission_pools(&mission.data);
     }
     let mut fleet: Vec<_> = ships.iter().filter(|(_, _, h, m)| !h.destroyed && m.owner == mission.script.player()).collect();
     fleet.sort_by_key(|(e, _, _, m)| (!command.contains(*e), m.id)); // the command ship is always slot 1
@@ -178,6 +172,7 @@ fn screen(
         }
         *choice = Choice::default();
         *model = ScreenModel::default();
+        points.offer = None;
         return;
     }
     if let Some(action) = action {

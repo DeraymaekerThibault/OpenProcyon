@@ -61,9 +61,13 @@ impl MissionBase {
 #[derive(Resource, Default)]
 pub struct CampaignPoints {
     pub total: u32,
-    /// Retail availability lists, distinct from purchased crew and equipped guns.
+    /// Retail availability lists, distinct from purchased crew and equipped guns. `crew` is also the roster whose best gunner crews
+    /// every gun of a legacy save without post assignments (`crew_arms::best`).
     pub crew: Vec<String>,
     pub arms: Vec<String>,
+    /// What the Crew and Arms screens open now offer: the mission's own lists (`crew_pool`, `arms_pool`), when it authors them. Not
+    /// saved and not part of the roster: what is merely offered crews no gun.
+    pub offer: Option<(Vec<String>, Vec<String>)>,
     pub outfit: crate::crew_arms::Outfit,
     /// Mission-start saves may carry purchases funded by points that the replay has not earned yet.
     replay_debt: u32,
@@ -72,6 +76,14 @@ pub struct CampaignPoints {
 }
 
 impl CampaignPoints {
+    /// The crew the screens offer: the mission's list while it authors one, else the availability list.
+    pub fn offered_crew(&self) -> &[String] {
+        self.offer.as_ref().map_or(&self.crew, |o| &o.0)
+    }
+    /// The guns the screens offer, as `offered_crew`.
+    pub fn offered_arms(&self) -> &[String] {
+        self.offer.as_ref().map_or(&self.arms, |o| &o.1)
+    }
     pub fn load() -> Self {
         campaign_points_path().map_or_else(Self::default, Self::load_from)
     }

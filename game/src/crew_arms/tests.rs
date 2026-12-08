@@ -434,4 +434,12 @@ fn the_screens_offer_the_missions_own_lists() {
     assert_eq!(super::mission_pools(&data), Some((vec!["Crew_A".to_string(), "Crew_B".to_string()], vec!["Gun_X".to_string()])));
     assert_eq!(super::mission_pools(&serde_json::json!({"crew_pool": [], "arms_pool": []})), None);
     assert_eq!(super::mission_pools(&serde_json::json!({})), None);
+    // What is offered is what the screens list, but it is not the roster: it crews no gun (the legacy roster-best fallback).
+    let mut p = CampaignPoints::default();
+    p.offer = super::mission_pools(&data);
+    assert_eq!((p.offered_crew(), p.offered_arms()), (&["Crew_A".to_string(), "Crew_B".to_string()][..], &["Gun_X".to_string()][..]));
+    assert!(p.crew.is_empty() && best(&p, "gunnery").is_none() && accuracy(Some(&p)) == 0.5, "offering crew changes no gunner");
+    let mut legacy = CampaignPoints::default();
+    legacy.crew = vec!["Crew_C".into()];
+    assert_eq!(legacy.offered_crew(), ["Crew_C".to_string()], "no mission offer: the availability list");
 }

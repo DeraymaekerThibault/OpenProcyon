@@ -202,7 +202,8 @@ Implemented behaviour:
   rule: retail snapshots do not need it.
 
 Explicit fallbacks / remaining probes:
-- When the screens open, the availability lists become the mission's own (`crew_pool` / `arms_pool`) if it authors them. An empty
+- While the screens are open they offer the mission's own lists (`crew_pool` / `arms_pool`) if it authors them
+  (`CampaignPoints::offer`, not saved). What is offered is not the roster: only hired crew and the legacy lists crew a gun. An empty
   availability list offers the hull race's catalogue / compatible loaded guns; non-empty lists restrict it. One hire per named ID is provisional; no sale/refund mechanism was invented.
 - Assigned post skill is the mean of named members with that active skill; generic members are not included in this skill mean.
   Captain/first-mate bonuses and navigation/rigging/spotting effects are not invented; their assignment currently affects combat only.
