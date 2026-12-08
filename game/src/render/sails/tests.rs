@@ -22,10 +22,45 @@ fn sail_rules_match_by_name_and_take_shader_numbers_either_way() {
     assert!(s.matches(&name("111front Sail.tga")) && !s.matches(&name("hull.tga")), "default rule: names containing 'sail'");
     assert!(s.is_plain(&name("sails pirate orange.tga")) && !s.is_plain(&name("sail.tga")));
     assert_eq!(s.params.x, 0.04);
+    assert_eq!((s.glow_strength, s.glow_vary, s.line_width, s.crest), (0.0, 0.0, 0.0, 0.0), "the energy line stays off");
+    assert!(s.colors.is_empty() && !s.energy_on());
     let own = parse(&serde_json::json!({"match": ["canvas"], "params": [1, 2, 3]})).unwrap();
     assert!(own.matches(&name("Canvas_01")) && !own.matches(&name("sail.tga")));
     assert_eq!(own.params, Vec4::new(1.0, 2.0, 3.0, 0.0), "a mod's own shader takes raw params");
+    assert_eq!(own.crest, 0.0, "no wave beside params: the crest spacing stays the shader's");
     assert!(parse(&Value::Null).is_none());
+}
+
+#[test]
+fn energy_colour_follows_the_race_and_each_sail_varies_on_its_own() {
+    let wave = parse(&serde_json::json!({"wave": 14.0, "line": 0.04})).unwrap();
+    assert_eq!(wave.params.y, 14.0, "`wave` without a params array stays the bolt alias");
+    assert_eq!(wave.crest, 0.0);
+    let s = parse(&serde_json::json!({
+        "glow": [1.0, 0.8, 0.6],
+        "params": [0.3, 0.55, 0.004, 0.06],
+        "wave": 5.0,
+        "colors": {"Navy": [1.0, 0.58, 0.1], "Pirate": [0.62, 0.02, 0.04]},
+        "glow_strength": 0.08,
+        "glow_vary": 0.25,
+        "line_width": 0.018,
+    }))
+    .unwrap();
+    assert_eq!(s.params, Vec4::new(0.3, 0.55, 0.004, 0.06), "a params array is not rewritten by wave");
+    assert_eq!(s.crest, 5.0);
+    assert!(s.energy_on());
+    assert_eq!(s.glow_for(Some("navy")), Vec3::new(1.0, 0.58, 0.1));
+    assert_eq!(s.glow_for(Some("Pirate")), Vec3::new(0.62, 0.02, 0.04));
+    assert_eq!(s.glow_for(Some("Procyon")), s.glow, "a race with no entry keeps glow");
+    assert_eq!(s.glow_for(None), s.glow);
+    let flat = parse(&serde_json::json!({"glow_strength": 0.08})).unwrap();
+    assert_eq!(glow_strength_for(&flat, 7), 0.08);
+    let varied = glow_strength_for(&s, 3);
+    assert_eq!(varied, glow_strength_for(&s, 3), "the shift is stable");
+    assert!((0.08 * 0.75..=0.08 * 1.25).contains(&varied), "{varied}");
+    assert_ne!(glow_strength_for(&s, 3), glow_strength_for(&s, 4));
+    let capped = parse(&serde_json::json!({"glow_strength": 9.0, "glow_vary": 4.0, "line_width": 1.0, "wave": 80.0, "params": [0]})).unwrap();
+    assert_eq!((capped.glow_strength, capped.glow_vary, capped.line_width, capped.crest), (2.0, 1.0, 0.2, 64.0));
 }
 
 #[test]
@@ -249,9 +284,9 @@ fn a_cut_sail_carries_its_rows_as_vertex_attributes_and_its_numbers_in_the_share
         assert_eq!(v.len(), fine.count_vertices());
         assert_eq!(v[3], rows[3][k].to_array());
     }
-    let [i0, i1] = info(1.5, Some(&b), Vec2::new(4.0, 2.0));
+    let [i0, i1] = info(1.5, Some(&b), Vec2::new(4.0, 2.0), 0.0);
     assert_eq!((i0, i1), (Vec4::new(1.5, b.size, 1.0, 0.0), Vec4::new(4.0, 2.0, b.pleats, b.depth * b.size)));
-    assert_eq!(info(0.0, None, Vec2::ONE)[0].z, 0.0, "an uncut sail is drawn as it is");
+    assert_eq!(info(0.0, None, Vec2::ONE, 0.08)[0], Vec4::new(0.0, 0.0, 0.0, 0.08), "an uncut sail keeps its energy strength");
 }
 
 #[test]
@@ -862,11 +897,15 @@ fn sails_of_one_texture_share_a_material_and_differ_only_by_their_row() {
     let mat = |e: Entity| w.get::<MeshMaterial3d<SailMaterial>>(e).expect("restyled").0.id();
     assert_eq!(mat(a), mat(b), "one material for both");
     assert_eq!(w.resource::<Assets<SailMaterial>>().len(), 1);
+    let id = mat(a);
+    let styled = w.resource::<Assets<SailMaterial>>().get(id).unwrap();
+    assert_eq!(styled.extension.u.energy, Vec4::new(0.0, 0.0, 0.9, 0.0), "the line is off; furl is stored and unread");
     let (ta, tb) = (w.get::<MeshTag>(a).unwrap().value, w.get::<MeshTag>(b).unwrap().value);
     assert_ne!(ta, tb, "each its own row");
     let rows = w.resource::<Assets<ShaderBuffer>>().get(&INFO).and_then(|t| t.cast_slice::<Vec4>()).expect("the shared table").to_vec();
     for t in [ta, tb] {
         assert_eq!(rows[2 * t as usize].z, 1.0, "row {t}: a cut sail");
+        assert_eq!(rows[2 * t as usize].w, 0.0, "row {t}: no energy unless the profile asks");
         assert!(rows[2 * t as usize + 1].x > 0.0, "row {t}: its pattern scale");
     }
     let meshes = w.resource::<Assets<Mesh>>();
