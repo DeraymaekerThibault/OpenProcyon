@@ -215,7 +215,7 @@ impl GunDoc {
         let f = |v: f64| v as f32;
         let bullet = self.bullet;
         GunDef {
-            mount_type: self.mount_type.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+            mount_type: self.mount_type.as_deref().map(normal_mount_type),
             points: self.points,
             exclusion: self.exclusion.filter(|s| s != "None"),
             point_defense: self.point_defense.unwrap_or(FLAG),
@@ -384,6 +384,49 @@ impl BulletDoc {
     }
 }
 
+/// A `Mount Type` as the loader keeps it: runs of whitespace read as one space (`Heavy  Mount` is `Heavy Mount`).
+pub fn normal_mount_type(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a gun of mount type `mount_type` is part of the ship: a `Non-Selectable ...` mount, whose bank the Arms screen shows but
+/// never offers another gun for.
+pub fn is_fixed_mount(mount_type: &str) -> bool {
+    mount_type.contains("Non-Selectable")
+}
+
+/// A mount type in a word, as the Arms screen labels a bank: `Heavy`, `Medium`, `Light`, `Fixed` (a [`is_fixed_mount`] one), or empty
+/// for any other text.
+pub fn mount_class(mount_type: &str) -> &'static str {
+    if is_fixed_mount(mount_type) {
+        return "Fixed";
+    }
+    ["Heavy", "Medium", "Light"].into_iter().find(|k| mount_type.contains(k)).unwrap_or("")
+}
+
+/// What the Arms screen makes of a gun from its `guns.json` entry, as the loader reads the two keys it looks at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GunMount {
+    /// `Mount Type`, whitespace normalised ([`normal_mount_type`]); `None` when the entry has none (or not a string).
+    pub mount_type: Option<String>,
+    /// [`mount_class`] of the mount type (empty without one).
+    pub class: &'static str,
+    /// `Is PointDefense Gun`: fires by itself at torpedoes and mines; it has no bank on the Arms screen and is never offered.
+    pub point_defense: bool,
+    /// A stock gun of this kind can be swapped on the Arms screen: not a fixed mount and not point defence. A bank's replacement must
+    /// then have a `Victory Point Cost`, an `Exclusion Race` other than the ship's, and the same mount type text (a gun without a
+    /// mount type: the same name once `_Light`, `_Med`, `_Medium` or `_Heavy` is dropped; PROVISIONAL).
+    pub swappable: bool,
+}
+
+/// The [`GunMount`] of a gun's `guns.json` entry (merged, and with its `extends` resolved).
+pub fn gun_mount(entry: &Value) -> GunMount {
+    let mount_type = entry["Mount Type"].as_str().map(normal_mount_type);
+    let point_defense = entry["Is PointDefense Gun"].as_bool().unwrap_or(FLAG);
+    let fixed = mount_type.as_deref().is_some_and(is_fixed_mount);
+    GunMount { class: mount_type.as_deref().map_or("", mount_class), mount_type, point_defense, swappable: !fixed && !point_defense }
+}
+
 /// A gun entry as a def, the gun's name fixing its family. Errors name the entry and the field.
 pub fn gun_from_value(name: &str, v: Value) -> Result<GunDef, String> {
     let doc: GunDoc = serde_json::from_value(v).map_err(|e| format!("gun {name:?}: {e}"))?;
@@ -420,11 +463,56 @@ pub(super) fn table_schema<T: JsonSchema>(title: &str) -> Value {
     file
 }
 
+/// Lays every entry of a weapons table (`guns.json` or `bullets.json`, the merged object of entries by name) that says
+/// `"extends": "<other entry>"` over that entry of the same table, as an `extends` file is laid over its parent (`modding::extend`:
+/// objects merge key by key, arrays and scalars replace, then the entry's `set` pointers apply; `extends` and `set` are dropped).
+/// Chains resolve from their end. It runs on the whole merged table, after every mod's file is merged in, so the parent may come from
+/// the base or any mod, and a later mod's change to the parent reaches the child. Returns `(entry, why)` for each entry that cannot be
+/// resolved (an unknown parent, a circle, an `extends` that is not a string); those are left as written. The entry's own name still
+/// decides its weapon family (`GunFamily::of`), never its parent's.
+pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    fn resolve(name: &str, written: &serde_json::Map<String, Value>, done: &mut HashMap<String, Result<Value, String>>, chain: &mut Vec<String>) -> Result<Value, String> {
+        if let Some(r) = done.get(name) {
+            return r.clone();
+        }
+        let entry = &written[name];
+        let Some(parent) = entry.get("extends") else { return Ok(entry.clone()) };
+        let result = match parent.as_str() {
+            None => Err(format!("`extends` must be the name of another entry, not {parent}")),
+            Some(p) if p == name || chain.iter().any(|c| c == p) => Err(format!("`extends` goes round in a circle through '{p}'")),
+            Some(p) if !written.contains_key(p) => Err(format!("extends unknown entry '{p}'")),
+            Some(p) => {
+                chain.push(name.to_string());
+                let base = resolve(p, written, done, chain);
+                chain.pop();
+                match base {
+                    Ok(base) => crate::modding::extend(base, entry, "").map(|(v, _)| v).map_err(|e| format!("extends '{p}': {e}")),
+                    Err(e) => Err(format!("extends '{p}', which cannot be resolved: {e}")),
+                }
+            }
+        };
+        done.insert(name.to_string(), result.clone());
+        result
+    }
+    let written = entries.clone();
+    let (mut done, mut problems) = (HashMap::new(), vec![]);
+    for (name, entry) in entries.iter_mut().filter(|(_, v)| v.get("extends").is_some()) {
+        match resolve(name, &written, &mut done, &mut vec![]) {
+            Ok(v) => *entry = v,
+            Err(e) => problems.push((name.clone(), e)),
+        }
+    }
+    problems
+}
+
 /// A weapons table (a JSON object of named entries) read through the typed path; errors name the file.
 fn table<T>(path: &std::path::Path, entry: fn(&str, Value) -> Result<T, String>) -> Result<HashMap<String, T>, String> {
-    let mut entries: BTreeMap<String, Value> = load(path).map_err(|e| e.to_string())?;
+    let mut entries: serde_json::Map<String, Value> = load(path).map_err(|e| e.to_string())?;
     entries.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not an entry
     let source = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some((name, why)) = extend_entries(&mut entries).into_iter().next() {
+        return Err(format!("{} (source {}): entry {name:?} {why}", path.display(), source.display()));
+    }
     entries.into_iter().map(|(name, v)| entry(&name, v).map(|t| (name, t)).map_err(|e| format!("{} (source {}): {e}", path.display(), source.display()))).collect()
 }
 
@@ -550,6 +638,39 @@ mod tests {
         std::fs::write(dir.join("data/weapons/guns.json"), json!({"Gun_X": gun()}).to_string()).unwrap();
         let (guns, bullets) = try_load_weapons(&dir).unwrap();
         assert!(guns.contains_key("Gun_X") && bullets.contains_key("Bullet_Ok"));
+        // an entry that extends another is read whole; one that extends nothing known stops the load, naming both
+        std::fs::write(dir.join("data/weapons/guns.json"), json!({"Gun_X": gun(), "Gun_Y": {"extends": "Gun_X", "MuzzleSpeed": 5}}).to_string()).unwrap();
+        let (guns, _) = try_load_weapons(&dir).unwrap();
+        assert_eq!((guns["Gun_Y"].muzzle, guns["Gun_Y"].bullet.as_str()), (5.0, "Bullet_Torpedo"));
+        std::fs::write(dir.join("data/weapons/guns.json"), json!({"Gun_X": gun(), "Gun_Y": {"extends": "Gun_Nope"}}).to_string()).unwrap();
+        let e = try_load_weapons(&dir).err().unwrap();
+        assert!(e.contains("guns.json") && e.contains("Gun_Y") && e.contains("extends unknown entry 'Gun_Nope'"), "{e}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_extends_another_entry_of_its_table_like_a_file_extends_its_parent() {
+        let mut table = json!({
+            "A": {"MuzzleSpeed": 1, "visual": {"pivot": [1, 2, 3], "muzzles": [[0, 1, 0], [0, 2, 0]]}, "SoundName": "a"},
+            "B": {"extends": "A", "visual": {"pivot": [9, 9, 9]}, "set": {"/visual/muzzles/1": [5, 5, 5]}},
+            "C": {"extends": "B", "MuzzleSpeed": 3},
+            "Lost": {"extends": "Nowhere"},
+            "Loop1": {"extends": "Loop2"}, "Loop2": {"extends": "Loop1"},
+            "Self": {"extends": "Self"},
+            "Odd": {"extends": 4},
+            "Child_Of_Lost": {"extends": "Lost"}
+        });
+        let problems = extend_entries(table.as_object_mut().unwrap());
+        // objects merge key by key, arrays replace, `set` reaches inside them, `extends` and `set` are dropped; a chain resolves from its end
+        assert_eq!(table["B"], json!({"MuzzleSpeed": 1, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
+        assert_eq!(table["C"], json!({"MuzzleSpeed": 3, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
+        assert_eq!(table["A"]["visual"]["pivot"], json!([1, 2, 3]), "the parent is unchanged");
+        let why = |n: &str| problems.iter().find(|(e, _)| e == n).map(|(_, w)| w.as_str()).unwrap_or_else(|| panic!("{n}: {problems:?}"));
+        assert_eq!(why("Lost"), "extends unknown entry 'Nowhere'");
+        assert!(why("Loop1").contains("circle") && why("Loop2").contains("circle") && why("Self").contains("circle"), "{problems:?}");
+        assert!(why("Odd").contains("must be the name"), "{problems:?}");
+        assert!(why("Child_Of_Lost").contains("extends 'Lost'"), "{problems:?}");
+        assert_eq!(problems.len(), 6, "{problems:?}");
+        assert_eq!(table["Lost"], json!({"extends": "Nowhere"}), "an entry that cannot be resolved stays as written");
     }
 }

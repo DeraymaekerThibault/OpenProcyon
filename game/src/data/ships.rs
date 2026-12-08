@@ -218,6 +218,7 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("engines.parent_layer", Fill::Model),
     ("engines.fx", Fill::RaceAndSize),
     ("wakes", Fill::Model),
+    ("wakes.fx", Fill::RaceAndSize),
     ("flags", Fill::Model),
     ("sphere", Fill::Model),
     ("crew_posts", Fill::RaceAndSize),
@@ -394,7 +395,8 @@ struct MountDoc {
     /// Rotation, as a crew node's `rot`. Default: the model's hardpoint node.
     #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
-    /// Firing arc in degrees.
+    /// Firing arc in degrees. Required, with no default: each retail mount carries its own arc (15 to 360 in the imported
+    /// ships), so the engine has no one value a new mount should start from.
     #[schemars(title = "Firing arc (degrees)")]
     arc_deg: f64,
     /// The gun fitted: a key of `data/weapons/guns.json`.
@@ -432,9 +434,10 @@ struct WakeDoc {
     /// Position, ship frame, game axes.
     #[schemars(title = "Position")]
     pos: [f64; 3],
-    /// Effect name.
+    /// Effect name. Default: by the hull's size (`Wake_Light`, `Wake_Medium`, `Wake_Heavy`), as a wake derived from the model gets;
+    /// a ship with no model gets no wake for an entry without one.
     #[schemars(title = "Effect")]
-    fx: String,
+    fx: Option<String>,
     /// Retail name of the emitter, as for guns and flags (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]
     #[schemars(title = "Name")]
@@ -685,7 +688,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
             max_ang_acc: ph.max_angular_acceleration as f32,
         },
         flag,
-        wake: j.wakes.iter().flatten().map(|w| (point(w.pos), w.fx.clone())).collect(),
+        wake: j.wakes.iter().flatten().filter_map(|w| Some((point(w.pos), w.fx.clone()?))).collect(),
         engines,
         explosion_fx: j.explosion_fx,
         engine_snd: std::array::from_fn(|i| j.engine_snd.as_ref().and_then(|v| v.get(i)).cloned().flatten()),
