@@ -207,6 +207,13 @@ pub(super) fn launch_velocity(dir: Vec3, speed: f32, torpedo: bool) -> Vec3 {
     if torpedo { dir.with_y(0.0).normalize_or_zero() * speed } else { dir * speed }
 }
 
+/// The launch velocity of gun `g` at a target at offset `d` moving at `target_velocity`, led and on the low arc as its gunners aim,
+/// without spread: what a harpoon gun gives its grappling harpoon.
+pub fn launch_at(g: &GunDef, d: Vec3, target_velocity: Vec3) -> Vec3 {
+    let off = aim_offset(d, target_velocity, g.muzzle, false);
+    launch_velocity(aim(off, g.muzzle, g.shell_gravity()), g.muzzle, false)
+}
+
 /// Launch direction for speed `s` to reach offset `d` under gravity `g`: the low arc, or straight when `g` is 0.
 pub(super) fn aim(d: Vec3, s: f32, g: f32) -> Vec3 {
     if g <= 0.0 {

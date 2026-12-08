@@ -121,9 +121,14 @@ a fight does **not** clear the mark: a computer captain's fight registered out o
 keeps reeling the hulls together until 12 or until it breaks. That is how grapple passes end with the hulls together (retail run: a
 Barque closed to 12-18 units on its passes before capturing us). Losing the grapple does not end a fight either: the fight update
 never looks at the grapple (§4). In a retail run, two reeled boardings ran about 30 s each without a side break.
-The line is drawn with the `Rope` effect: a 40-segment chain (each point mass 1, segment rest length = the gap at the hit / 40) whose
-two end points are pinned to the ships every frame and that carries a constant force; texture `rope.tga`, segment width 0.1,
-texture repeat every 2 units, alpha blended. Tow links use the same effect between the tow points.
+The line is drawn with the `Rope` effect: a 40-segment chain (each point mass 1) whose two end points are pinned to their objects every
+frame and that carries a constant force; texture `rope.tga`, segment width 0.1, texture repeat every 2 units, alpha blended. Tow links
+use the same effect between the tow points. The rope exists from the moment the grappling harpoon is **fired**: it runs from the firing
+gun's muzzle point (fixed in the firing ship's frame) to the flying harpoon, its points first laid from the gun toward the harpoon. On
+the hit the harpoon is removed and the rope's far end is **re-attached** to the struck ship at the hit point (fixed in that ship's
+frame); then the link is made with length = centre distance. If the link cannot be made, the rope is released. So the visible rope is
+one object, gun → harpoon, then gun → hit point, until the line breaks. **[?]** What removes the rope when the harpoon expires without
+a hit is not read (presumably it goes with the bullet), nor the segments' exact rest length at launch (the bitten rope uses gap / 40).
 
 Grapples are weapon hits: the harpoon guns (`Gun_Harpoon_Light`, bullet `Bullet_Harpoon`/GrapplingHarpoon, sound `Weapon_GrapHarpoon_*`) of the Navy
 cutter, frigate, man-o-war, sloop, tug and most pirate hulls; the link ("Grapple Type": front / right side) holds the two ships together.
@@ -137,8 +142,12 @@ grapple-and-board routine (every computer ship, target a hostile ship, a harpoon
 puts the harpoon banks back on the ordinary harpoon on 95 % of its updates and on 5 % switches them to the grappling harpoon and fires them at
 the target; with a target that is not a ship it always leaves them on the ordinary harpoon. A grappling harpoon carries a rope from the gun
 while it flies; the **grapple is made only when it hits** (its hit removes the bullet and links the two ships), so flight time and misses
-count. Remake: harpoon guns fire their first bullet with their bank (`combat::gunnery`). PROVISIONAL: the Grapple order and the computer's
-grapples still make the grapple without a projectile (below); the second bullet is not exported yet.
+count. Remake: harpoon guns fire their first bullet with their bank (`combat::gunnery`). The Grapple order and the computer's grapples fire
+the second bullet as a shell (`boarding::fire_hook`, through `combat::Shoot`) carrying the line (`combat::Tether`); a hull hit reports
+the struck ship and point (`combat::Tethered`) and the link is made there, on the ship struck (let go when that ship cannot be held:
+the shooter itself, a ship not hostile to it, or one it already holds). PROVISIONAL: the aim (led and arced as the gunners aim, no
+spread), the mount fired (the first live harpoon mount whose arc covers the target, else the first), the miss (the line goes with the
+harpoon), and the reach the order fires from (the harpoon's LongRange from the ship's centre, as for the computer captains).
 
 ## 6. HUD
 `ShipStatus_Icon_Boarding_Start / Frame0..5 / Stop` animate in the primary ship's status slot like the docking icon. A world "boarding info" panel
@@ -162,8 +171,7 @@ Done: strengths from the exported crew counts and the skill's generic combat abi
 the menu slots (Board / Grapple start and stop); range test; capture (new owner or skirmish side, stop, crewed afresh, base reset), `Captured` → rules'
 `Player Vs Player capture count` / `Team has captured a ship from Group/Unit` / `Set Group/Unit Boardable`; Setup Ship `Boardable` + `Crew Skill Level`, Setup
 Island `Combat Strength`; fight effect on the target's boarding nodes, fight sound, first-mate lines, the status bar and the status icon.
-PROVISIONAL: no leadership bonus for generic crews (ships with named crew get it) and no per-man crews (generic crew values); `Players` = Average; the harpoon is not a projectile (the order closes to
-100 units, stops and the hook bites after distance / 45 s) while the harpoon guns keep firing ordinary harpoons; a ship holds as many live grapples (flying or bitten) as its limit, counted as in the original (every gun bank whose first working gun fires the grappling harpoon adds all its guns), but at most one per target, which is our choice; the Grapple Stop item lets go of all of the ship's grapples; the grapple line as
+PROVISIONAL: no leadership bonus for generic crews (ships with named crew get it) and no per-man crews (generic crew values); `Players` = Average; the grappling harpoon's aim, mount, miss and the order's reach (above); the harpoon guns' bank fire keeps the ordinary harpoon; a ship holds as many live grapples (flying or bitten) as its limit, counted as in the original (every gun bank whose first working gun fires the grappling harpoon adds all its guns), but at most one per target, which is our choice; the Grapple Stop item lets go of all of the ship's grapples; the grapple line as
 above (no tow, snaps 2 units past its bite distance, reels in at 3 u/s to 12 while a fight is registered; the reel acts on the ships'
 velocities at a rate of our choosing, "allied" is read as "no longer hostile" and the side test takes the nearer of the bow-stern and beam axes, see above); a Board order on a grappled ship waits for
 the hulls to close instead of failing at once (that wait is given up when no grapple holds the pair any more; a fight whose crews met

@@ -108,6 +108,16 @@ pub fn live_tower_point(class: &Class, hp: &Health, tf: &Transform, visible: imp
     let step = points.len().div_ceil(TESTS).max(1);
     points.iter().step_by(step).map(|(_, p)| tf.transform_point(*p)).find(|p| visible(*p)).or_else(|| hit_test::base_aim_point(class, hp, None).map(|p| tf.transform_point(p)))
 }
+/// A line a shell carries from its gun while it flies (a grappling harpoon's rope): the entity that owns the line.
+#[derive(Component, Clone, Copy)]
+pub struct Tether(pub Entity);
+/// A shell carrying a `Tether` struck `victim`'s hull at `at` (world point, this tick's hull pose); the shell is spent.
+#[derive(Message)]
+pub struct Tethered {
+    pub tether: Entity,
+    pub victim: Entity,
+    pub at: Vec3,
+}
 /// A shell struck `victim` (counted even when the victim is invulnerable); fed to the mission rules.
 #[derive(Message)]
 pub struct Hit {
@@ -427,6 +437,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<Tethered>()
         .add_message::<Strike>()
         .add_message::<AsteroidSetup>()
         .init_resource::<crate::data::AsteroidDefs>()

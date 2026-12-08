@@ -54,11 +54,11 @@ impl Boarders<'_, '_> {
             )
     }
     pub fn grappled(&self, a: Entity, b: Entity) -> bool {
-        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
+        self.grapples.iter().any(|(_, g)| g.holds() && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
     }
     /// `e` is held in a link with another ship: a grapple whose hook has bitten, or a boarding fight, either end (the menu greys Tow).
     pub fn held(&self, e: Entity) -> bool {
-        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
+        self.grapples.iter().any(|(_, g)| g.holds() && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
     }
     pub fn boarding(&self, boarder: Entity, target: Entity) -> bool {
         self.fighters.iter().any(|(e, f)| e == boarder && f.target == target)
@@ -228,7 +228,7 @@ pub(super) fn fights(
         // The original drops a fight only on alliance or the range test, and never looks at the grapple: a fight whose crews have met
         // goes on after the line is lost. PROVISIONAL (the remake's wait below): a fight still waiting for the hulls to close is given
         // up when no grapple holds the pair any more, since nothing would bring them together.
-        let held = ti.1.is_none() || grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
+        let held = ti.1.is_none() || grapples.iter().any(|(_, g)| g.holds() && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
         if !alive(bi.4) || !alive(ti.4) || !hostile || (f.live && !near) || (!f.live && !held) {
             let (surface, rel) =
                 (bi.0.translation.distance(ti.0.translation) - radius(&lib, bi.1) - radius(&lib, ti.1), (velocity(&(bi.0, bi.1, bi.2)) - velocity(&(ti.0, ti.1, ti.2))).length());
