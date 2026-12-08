@@ -598,6 +598,16 @@ engine can tell:
 A node's heading about up is its rotation about glTF y (or the extra `rot_raw[0]`): 0 faces forward, a quarter turn to port is +90
 degrees. A gun entry may still give `pos`, `rot`, `parent_layer` itself; `parent_layer` otherwise is the nearest hull layer.
 
+**A base from its scenery model.** An armed base, tower or island is a map object whose `type` is also a ship class: `ships/<type>/`.
+It is drawn by the map with the scenery model its map object's `scene` names, so its class needs no `model.glb` of its own. When the
+class folder has neither `model.glb` nor `geometry.json` (and no `geometry` key), the class's own `scene` key names the model it takes
+its layers and hardpoints from: `<scene>.glb` anywhere under `models/`, the lookup a map object's `scene` goes through. Give it the same
+`scene` as the map object. A new base is then `ships/<type>/ship.json` with `scene`, `race`, `core_hp`, `points`, `physics`,
+`sections` (their `layer`s are the scenery model's mesh nodes) and `guns` (placed on the model's `GunPlacement` nodes, or with
+`pos`/`rot`), plus the type's entries in `data/collision.json` and `data/docks.json`. Everything else is derived as for a ship. A class
+with its own `geometry.json` (every retail base and volcano) reads only its own folder. PROVISIONAL: the derived values are a ship's,
+not a base's; state what matters.
+
 **Crew places in JSON.** The `Crew_*` nodes need not be in the model. A ship's `crew_nodes` key lists them as
 `{"name": "Crew_Walk_P_0", "pos": [x, y, z], "rot": [..]}` (`rot` optional; `pos` and `rot` are the ship's own frame and the
 convention of a gun's `pos` and `rot`, game axes: x starboard, y forward, z up), and `data/crew_nodes.json` does the same for map

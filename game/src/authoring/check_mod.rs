@@ -613,8 +613,8 @@ impl Checker<'_> {
     }
 
     fn ship_names(&mut self, id: &str, file: &str, ship: &Value) {
-        let model_id = ship["model"].as_str().unwrap_or(id);
-        let model_file = format!("ships/{model_id}/model.glb");
+        // The model the loader derives from: the ship's own, or a base's scenery model (`data::ship_models`).
+        let (_, model_file) = crate::data::ship_models(&self.root, id, ship["model"].as_str(), ship["geometry"].as_str(), ship["scene"].as_str());
         let facts = std::fs::read(self.root.join(&model_file)).ok().and_then(|b| derive::read(&b));
         let geometry = ship["geometry"].as_str().unwrap_or(id);
         // The layers a section may name: a `geometry.json` when there is one, else the model's meshes.
@@ -1456,6 +1456,15 @@ mod tests {
         );
         put(&mod_dir, "ships/Ship_S/model.glb", small_model(false));
         put(&mod_dir, "ships/Ship_Ok/model.glb", small_model(false));
+        // A new base: no model or geometry of its own; its layers are the scenery model's that its `scene` names.
+        put(&mod_dir, "models/bases/Fort.glb", small_model(false));
+        put_json(
+            &mod_dir,
+            "ships/Base_New/ship.json",
+            new_ship(
+                json!({"scene": "Fort", "sections": {"Deck": {"layer": "Hulll", "material": "Stone", "hp": 1, "core_pct": 1, "vital_ship": true, "vital_speed": false, "vital_turn": false}}}),
+            ),
+        );
         put_json(&mod_dir, "ships/Ship_Ok/ship.json", new_ship(json!({})));
         put(&mod_dir, "ships/Ship_Bad/model.glb", small_model(false));
         put_json(&mod_dir, "ships/Ship_Bad/ship.json", new_ship(json!({"core_hp": "lots"})));
@@ -1487,6 +1496,7 @@ mod tests {
             (Level::Warning, "ships/Ship_M/model.glb", "HullDamage_Two", "is a damaged variant of 'Hull_Two'"),
             (Level::Error, "ships/Ship_S/ship.json", "sections.Deck.layer", "layer 'Hulll' is not a layer of the model ships/Ship_S/model.glb"),
             (Level::Warning, "ships/Ship_S/ship.json", "sections.Deck.adjacent[1]", "'Ghost' is the layer of no section"),
+            (Level::Error, "ships/Base_New/ship.json", "sections.Deck.layer", "layer 'Hulll' is not a layer of the model models/bases/Fort.glb"),
             (Level::Error, "ships/Ship_Bad/ship.json", "", "the game cannot load this ship"),
             (Level::Error, "data/weapons/guns.json", "Gun_New.BulletTypeName_Primary", "bullet 'Bb' is not in data/weapons/bullets.json"),
             (Level::Warning, "data/weapons/guns.json", "Gun_New.MuzzleFlashEffect", "'Nope' is not a effect"),
