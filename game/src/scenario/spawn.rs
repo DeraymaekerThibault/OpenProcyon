@@ -214,7 +214,7 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
         let bases = spawn_map_objects(commands, assets, fxl, shapes, asteroids, map);
         nebula::spawn(commands, assets, fxl, map);
         if mission {
-            campaign::spawn(commands, assets, lib, fxl, cfg.map.as_deref().unwrap(), &bases);
+            campaign::spawn(commands, assets, lib, fxl, cfg.map.as_deref().unwrap(), &bases, cfg.mission_ship.as_deref());
             // Not retail: a custom mission's map places mines like a skirmish map does. Retail missions never read their `mines` key.
             if campaign::is_custom(cfg.map.as_deref().unwrap()) {
                 spawn_mines(commands, map);

@@ -207,6 +207,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     let cfg = Config {
         groups: vec![],
         player: arg("--ship").unwrap_or(ship::DEFAULT_SHIP.into()),
+        mission_ship: arg("--ship"),
         allies: arg("--allies").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default(),
         map: arg("--mission").map(|id| format!("mission{:02}", id.parse::<u32>().expect("--mission takes a number"))).or_else(|| arg("--map")),
         enemies: arg("--enemies").unwrap_or("Ship_Pirate_Schooner,Ship_Pirate_Sloop".into()).split(',').filter(|n| *n != "none").map(String::from).collect(),

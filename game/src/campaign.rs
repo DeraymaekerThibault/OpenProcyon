@@ -472,7 +472,8 @@ pub fn try_load_id(id: &str) -> Result<Mission, String> {
 }
 
 /// `bases`: the map's scenery entities with their exported object records (id, type); those that a rule sets up become `MissionBase`s.
-pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &crate::fx::FxLib, id: &str, bases: &[(Entity, Value)]) {
+/// `ship`: `--ship` from the command line, the class the human's own ship becomes (`human_ship`).
+pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &crate::fx::FxLib, id: &str, bases: &[(Entity, Value)], ship: Option<&str>) {
     let mission = match try_load_id(id) {
         Ok(m) => m,
         Err(why) => {
@@ -560,16 +561,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         has_id
     });
     let player_group = mission.data["player_start"]["name"].clone();
-    // The human's ship is the one the TWT flags primary; if none is (missions 9, 13) use the player group's first, else a stand-in cutter.
-    let primary_id = [|s: &Value, g: &Value| s["primary"] == true && s["group"] == *g, |s: &Value, g: &Value| s["group"] == *g]
-        .iter()
-        .find_map(|p| ships.iter().find(|s| p(s, &player_group)))
-        .map(|s| s["id"].as_i64().unwrap());
-    if primary_id.is_none() {
-        warn!("mission has no player ship; spawning a stand-in Ship_Navy_Cutter at the start point");
-        let st = &mission.data["player_start"];
-        ships.push(serde_json::json!({"id": -1, "type": crate::ship::DEFAULT_SHIP, "pos": st["start"], "rot": [st["forward"][1], -st["forward"][0].as_f64().unwrap_or(0.0), 0.0, st["forward"][0], st["forward"][1], 0.0, 0.0, 0.0, 1.0], "name": "RLS Stand-in", "group": player_group}));
-    }
+    let primary_id = human_ship(&mut ships, &mission.data["player_start"], ship);
     let local_owner: crate::names::Owner = player_group.as_str().unwrap_or_default().into();
     commands.queue(move |w: &mut World| {
         w.resource_mut::<crate::ship::Fleets>().local = local_owner.clone();
@@ -577,7 +569,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
     });
     for (slot, s) in ships.iter().enumerate() {
         let id = s["id"].as_i64().unwrap();
-        let primary = Some(id) == primary_id || (primary_id.is_none() && id == -1);
+        let primary = id == primary_id;
         // Jim spawns at his placed position and drives the retail 'Jim Arriving @ Start of Mission' path (rule 1).
         let pos = game_to_bevy(&s["pos"]);
         let forward = crate::scenario::game_rotation(&s["rot"]) * Vec3::NEG_Z;
@@ -620,6 +612,32 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
     });
 }
 
+/// Picks the human's own ship among a mission's `ships` (those with a known class and an id) and returns its world-object id: the
+/// ship of the player group (`player_start.name`) flagged primary; if none is (missions 9, 13), the group's first; else a stand-in
+/// of the default ship pushed at the player start (id -1).
+/// `class` (`--ship` on the command line, a play-test) replaces that one ship's class. Its id, name, group, position and the mission's
+/// per-id setup (crew skill, boardable) stay, so the rules and tasks still address it; what is fitted to it comes from the new class
+/// (campaign fits are kept per class and name, so a saved fit of the old hull does not apply: the new class's stock guns and default
+/// crew, plus the command crew every command ship gets). An unknown class is not checked here: spawning it stops the game with the
+/// same "unknown ship" message as `--ship` on a skirmish map.
+pub fn human_ship(ships: &mut Vec<Value>, start: &Value, class: Option<&str>) -> i64 {
+    let group = &start["name"];
+    let found =
+        [|s: &Value, g: &Value| s["primary"] == true && s["group"] == *g, |s: &Value, g: &Value| s["group"] == *g].iter().find_map(|p| ships.iter().position(|s| p(s, group)));
+    let index = found.unwrap_or_else(|| {
+        warn!("mission has no player ship; spawning a stand-in {} at the start point", crate::ship::DEFAULT_SHIP);
+        let f = &start["forward"];
+        let rot = serde_json::json!([f[1], -f[0].as_f64().unwrap_or(0.0), 0.0, f[0], f[1], 0.0, 0.0, 0.0, 1.0]);
+        ships.push(serde_json::json!({"id": -1, "type": crate::ship::DEFAULT_SHIP, "pos": start["start"], "rot": rot, "name": "RLS Stand-in", "group": group}));
+        ships.len() - 1
+    });
+    if let Some(class) = class {
+        info!("--ship: the mission's command ship {} is a {class}", ships[index]["type"]);
+        ships[index]["type"] = class.into();
+    }
+    ships[index]["id"].as_i64().unwrap_or(-1)
+}
+
 /// Position of the rules' current objective point (None for 'NO OBJECTIVE POINT').
 pub fn objective_point(m: &Mission) -> Option<Vec3> {
     m.script.point_pos.or_else(|| m.script.point.map(|i| game_to_bevy(&m.data["points"][i]["Position"])))
@@ -641,6 +659,33 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("mymission/mission.json: ERROR: rule \"R\"") && l.contains("unknown action Type")), "{lines:?}");
         assert!(lines.last().is_some_and(|l| l.ends_with("errors, 1 warnings") || l.contains(" errors, ")), "a count line closes the report: {lines:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `--ship` on a mission map: exactly the human's own ship changes class, keeping what the rules address it by.
+    #[test]
+    fn ship_flag_replaces_the_class_of_the_humans_own_ship_only() {
+        let start = json!({"name": "Navy", "start": [1.0, 2.0, 0.0], "forward": [0.0, 1.0, 0.0]});
+        let ship = |id: i64, group: &str, primary: bool| json!({"id": id, "type": "Ship_A", "name": format!("S{id}"), "group": group, "pos": [id, 0, 0], "primary": primary});
+        // The primary of the player group, not the group's first nor another group's primary.
+        let mut ships = vec![ship(1, "Pirates", true), ship(2, "Navy", false), ship(3, "Navy", true)];
+        assert_eq!(super::human_ship(&mut ships, &start, Some("Ship_B")), 3);
+        assert_eq!(ships.iter().map(|s| s["type"].as_str().unwrap()).collect::<Vec<_>>(), ["Ship_A", "Ship_A", "Ship_B"]);
+        assert_eq!((ships[2]["name"].as_str(), &ships[2]["group"], &ships[2]["pos"]), (Some("S3"), &json!("Navy"), &json!([3, 0, 0])));
+        // No primary: the group's first. No flag: nothing changes.
+        let mut ships = vec![ship(1, "Pirates", true), ship(2, "Navy", false), ship(4, "Navy", false)];
+        let before = ships.clone();
+        assert_eq!(super::human_ship(&mut ships, &start, None), 2);
+        assert_eq!(ships, before);
+        assert_eq!(super::human_ship(&mut ships, &start, Some("Ship_B")), 2);
+        assert_eq!(ships[1]["type"], "Ship_B");
+        assert_eq!(ships[2]["type"], "Ship_A");
+        // No ship of the player group: the stand-in at the start point takes the class (without the flag it is the default ship).
+        let mut ships = vec![ship(1, "Pirates", true)];
+        assert_eq!(super::human_ship(&mut ships, &start, None), -1);
+        assert_eq!((ships[1]["type"].as_str(), &ships[1]["pos"]), (Some(crate::ship::DEFAULT_SHIP), &start["start"]));
+        let mut ships = vec![ship(1, "Pirates", true)];
+        assert_eq!(super::human_ship(&mut ships, &start, Some("Ship_B")), -1);
+        assert_eq!((ships[1]["type"].as_str(), &ships[1]["group"]), (Some("Ship_B"), &json!("Navy")));
     }
 
     #[test]
@@ -671,7 +716,7 @@ mod tests {
         let pirate = bases.iter().find(|(_, o)| o["type"] == "Base_Pirate").unwrap().0;
         app.world_mut()
             .run_system_once(move |mut commands: Commands, assets: Res<AssetServer>, lib: Res<Library>, fxl: Res<crate::fx::FxLib>| {
-                spawn(&mut commands, &assets, &lib, &fxl, "mission05", &bases)
+                spawn(&mut commands, &assets, &lib, &fxl, "mission05", &bases, None)
             })
             .unwrap();
         let base = app.world().get::<MissionBase>(grant).expect("Base_Grant is a MissionBase");
@@ -705,7 +750,7 @@ mod tests {
         let ids: Vec<Entity> = bases.iter().map(|b| b.0).collect();
         app.world_mut()
             .run_system_once(move |mut commands: Commands, assets: Res<AssetServer>, lib: Res<Library>, fxl: Res<crate::fx::FxLib>| {
-                spawn(&mut commands, &assets, &lib, &fxl, "mission11", &bases)
+                spawn(&mut commands, &assets, &lib, &fxl, "mission11", &bases, None)
             })
             .unwrap();
         for e in ids {

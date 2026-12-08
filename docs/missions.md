@@ -153,6 +153,15 @@ The human sails the placed ship with `"primary": true` whose `group` is `player_
 ship. With no ship for that player at all the log says `mission has no player ship; spawning a stand-in Ship_Navy_Cutter at the start
 point` and a cutter appears at `player_start.start`. The other ships of the human's group are the fleet the human commands.
 
+To try another ship in a mission, start it from the command line with `--ship <class>` (`--mission N --ship Ship_Id`, or `--map
+<id> --ship Ship_Id`). That one ship (the primary, the first, or the stand-in) becomes the class and keeps its `id`, `name`,
+`group` and place, so the rules and tasks still address it, and its `Setup Ship` rule (crew skill, boardable) still applies. What
+it carries comes from its new class: Crew & Arms fittings are kept per class and ship name, so a fitting saved for the old hull
+does not carry over; the ship gets the class's stock guns, the command crew every command ship has and rating-1 hands. A class the
+game does not know stops the game when the battle starts, with `unknown ship <class>`, as `--ship` does on a skirmish map. Without
+`--ship`, and in battles started from the menus, the mission's own ship is used. PROVISIONAL: a mission written around its hull (a
+tender's dock points, a tow, a hull's size or speed) may not be winnable in another.
+
 ### Allies, enemies and stances
 
 - **Fleet ships**: more ships in the human's group.

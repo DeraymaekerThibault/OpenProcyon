@@ -154,7 +154,8 @@ Developer and smoke-test flags (docs/development.md):
   --shot <file.png>           play the battle and save a screenshot (1280x720), then exit; implies --fixed-step
   --shot-frame <n[,m,...]>    the frame(s) to picture (default 500); --late-frame <n> adds a _late picture
   --script <name>             run a scripted smoke scenario (fxtest, victory, defeat, restart, mission, console, ...)
-  --ship <class>              the human's ship of a --map battle without a lobby (a class name such as Ship_Navy_Frigate)
+  --ship <class>              the human's ship of a --map battle without a lobby (a class name such as Ship_Navy_Frigate); on a
+                              mission map (--mission N, or a map with a mission) the mission's own command ship becomes that class
   --allies <a,b,...>          allied computer ships of that battle; --enemies <a,b,...|none> the enemy ships
   --speed <x>                 game speed multiplier (default 1)
   --seed <n>                  replay a battle's random seed (also PROCYON_SEED); --fixed-step: one 33 ms tick per frame (PROCYON_FIXED_STEP=1)

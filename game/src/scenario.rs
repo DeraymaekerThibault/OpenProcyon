@@ -232,7 +232,7 @@ pub fn enter_battle(
     if sk.map.is_some() {
         cfg.map = sk.map.clone();
         cfg.groups = sk.plan(&lib);
-        cfg.ended = None;
+        (cfg.ended, cfg.mission_ship) = (None, None);
     }
     spawn_scenario(&mut commands, &assets, &lib, &fxl, &shapes, &asteroids, &cfg);
 }
