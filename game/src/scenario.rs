@@ -232,7 +232,7 @@ pub fn enter_battle(
     if sk.map.is_some() {
         cfg.map = sk.map.clone();
         cfg.groups = sk.plan(&lib);
-        cfg.ended = None;
+        (cfg.ended, cfg.mission_ship) = (None, None);
     }
     spawn_scenario(&mut commands, &assets, &lib, &fxl, &shapes, &asteroids, &cfg);
 }
@@ -351,7 +351,8 @@ pub fn restart(
     }
     let new_mission = next.is_some();
     if new_mission {
-        cfg.map = next;
+        // `--ship` play-tests the one mission it was given with.
+        (cfg.map, cfg.mission_ship) = (next, None);
     }
     cfg.ended = None;
     reset_console_state(&mut cheats, &mut dev, new_mission);

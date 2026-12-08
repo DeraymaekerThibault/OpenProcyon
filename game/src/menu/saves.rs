@@ -140,7 +140,7 @@ pub(super) fn save_actions(
             Action::DoLoad => {
                 let Some(save) = ui.selected.and_then(|n| ui.list.get(n)).map(|s| s.0.clone()) else { continue };
                 points.restore(&save);
-                (sk.map, cfg.map, cfg.ended) = (None, Some(save.mission), None);
+                (sk.map, cfg.map, cfg.ended, cfg.mission_ship) = (None, Some(save.mission), None, None);
                 if *state.get() == Screen::Battle {
                     for e in &old {
                         commands.entity(e).despawn();

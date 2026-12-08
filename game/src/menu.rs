@@ -1142,13 +1142,13 @@ fn buttons(
             Action::Campaign => {
                 sk.map = None;
                 cfg.map = Some("mission01".into());
-                cfg.ended = None;
+                (cfg.ended, cfg.mission_ship) = (None, None);
                 next.set(Screen::Battle);
             }
             Action::Tutorial(id) => {
                 sk.map = None;
                 cfg.map = Some((*id).into());
-                cfg.ended = None;
+                (cfg.ended, cfg.mission_ship) = (None, None);
                 next.set(Screen::Battle);
             }
             Action::PickMission(n) | Action::PlayMission(n) => {
@@ -1157,7 +1157,7 @@ fn buttons(
                 if let Some(id) = missions.id(*n).filter(|_| play) {
                     sk.map = None;
                     cfg.map = Some(id.into());
-                    cfg.ended = None;
+                    (cfg.ended, cfg.mission_ship) = (None, None);
                     next.set(Screen::Battle);
                 }
             }
