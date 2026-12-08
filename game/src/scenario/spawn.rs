@@ -89,6 +89,20 @@ pub fn spawn_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, 
     id
 }
 
+/// The crew of a ship placed without one (`class` is its ship class). A human's (or a lobby-built computer fleet's) ship has every post
+/// held by the rating-1 hand, which still gives the lookout factor 1.125 (retail saves). A computer's pre-placed ship has the measured
+/// crewed handling factor. Map ships and ships the rules spawn (`OP Spawn Ship`) get it alike.
+pub fn uncrewed(commands: &mut Commands, e: Entity, class: &str, human: bool) {
+    if human {
+        let scan = crate::crew_arms::CrewPosts(Default::default()).scan(&crate::boarding::counts(class));
+        commands.entity(e).insert(crate::environment::ScanFactor(scan));
+    } else {
+        commands.entity(e).entry::<Ship>().and_modify(|mut s| (s.crew_speed, s.crew_turn) = (ship::COMPUTER_CREW, ship::COMPUTER_CREW));
+        // PROVISIONAL: the crew factor matching the measured speed (Average-to-Elite, retail save scale)
+        commands.entity(e).insert(crate::environment::ScanFactor(1.35));
+    }
+}
+
 /// Game axes (x starboard, y forward, z up) to Bevy (x, z, -y), as in the GLB export.
 /// Missing components read as 0 (`data::conv_v` is the strict form for ship data).
 pub fn game_to_bevy(v: &serde_json::Value) -> Vec3 {
@@ -402,9 +416,7 @@ fn spawn_skirmish(
             // like ours (retail saves: factor 1.125, scan x1.125). Pre-placed computer ships keep the measured crewed factor.
             let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
             if !g.human && !built {
-                commands.entity(e).entry::<Ship>().and_modify(|mut s| (s.crew_speed, s.crew_turn) = (ship::COMPUTER_CREW, ship::COMPUTER_CREW));
-                // PROVISIONAL: the crew factor matching the measured speed (Average-to-Elite, retail save scale)
-                commands.entity(e).insert(crate::environment::ScanFactor(1.35));
+                uncrewed(commands, e, name, false);
             }
             if let Some(fit) = g.weapons.get(i).filter(|fit| !fit.is_empty()) {
                 commands.entity(e).insert(crate::crew_arms::WeaponFit(fit.clone()));
@@ -412,9 +424,7 @@ fn spawn_skirmish(
             if let Some(crew) = g.crew.get(i).filter(|c| c.iter().any(|r| !r.is_empty())) {
                 commands.entity(e).insert(crate::crew_arms::SkirmishCrew(crew.clone()));
             } else if g.human || built {
-                // No crew assigned: every post holds the rating-1 hand, which still gives the lookout factor 1.125 (retail saves).
-                let scan = crate::crew_arms::CrewPosts(Default::default()).scan(&crate::boarding::counts(name));
-                commands.entity(e).insert(crate::environment::ScanFactor(scan));
+                uncrewed(commands, e, name, true);
             }
             if g.human && i == 0 {
                 commands.entity(e).insert(crate::commands::Commander(player.unwrap_or_default()));

@@ -107,8 +107,9 @@ pub fn plugin(app: &mut App) {
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
 /// the free camera (which starts where the orbit camera was), for a screenshot of the drawing.
 /// `--script console --mission 1`: opens the developer console at frame 30 and submits a few lines (`god`, `tasks`, `flags`, `why`),
-/// then checks at frame 60 that `god` reached the player's ship and that the session is marked as cheated. Shot frames after 60
-/// show the open console. The batch has no `restart`: a restart clears the cheats and `god` (docs/development.md), so the checks
+/// then checks at frame 60 that `god` reached the player's ship and that the session is marked as cheated. It also spawns a pirate
+/// ship (`spawn`, through `OP Spawn Ship`), checks at frame 60 that it stands armed in its owner's fleet and despawns it, and at frame
+/// 75 that it is gone. Shot frames after 60 show the open console. The batch has no `restart`: a restart clears the cheats and `god` (docs/development.md), so the checks
 /// could not hold afterwards.
 fn console(
     cfg: Res<Config>,
@@ -116,6 +117,7 @@ fn console(
     mut console: ResMut<crate::rules::console::Console>,
     cheats: Res<crate::rules::console::Cheats>,
     player: Query<&crate::campaign::MissionShip, With<crate::PlayerShip>>,
+    spawned: Query<(&crate::campaign::MissionShip, Has<crate::combat::GunStates>, Has<crate::ship::FleetMember>)>,
     mut submitted: Local<bool>,
 ) {
     if cfg.script == Some(Script::ConsoleView) && mission.is_some() && cfg.frame >= 30 && !*submitted {
@@ -131,7 +133,20 @@ fn console(
     if !*submitted {
         *submitted = true;
         console.open = true;
-        for line in ["god", "tasks", "why Player Reaches Tender", "schema Set Flag Action", "kill", "rules", "ships", "where", "list groups", "list objects", "find a"] {
+        for line in [
+            "god",
+            "tasks",
+            "why Player Reaches Tender",
+            "schema Set Flag Action",
+            "kill",
+            "rules",
+            "ships",
+            "where",
+            "list groups",
+            "list objects",
+            "find a",
+            "spawn Ship_Pirate_Gunboat",
+        ] {
             console.submit(line);
         }
     }
@@ -143,7 +158,15 @@ fn console(
     if cfg.frame == 60 {
         assert!(cheats.used && cheats.god, "the console's god command was not run");
         assert!(player.iter().all(|m| m.invuln >= 1.0), "god did not reach the player's ship");
+        let new: Vec<_> = spawned.iter().filter(|(m, ..)| m.name == "Spawned 1").collect();
+        assert!(matches!(new[..], [(_, true, true)]), "spawn did not place one armed fleet ship ({} found)", new.len());
+        info!("console smoke: spawned a ship for {}", new[0].0.owner);
+        console.submit(&format!("despawn \"{},Spawned 1\"", new[0].0.owner));
         info!("console smoke: {} lines of output", console.log.len());
+    }
+    if cfg.frame == 75 {
+        assert!(!spawned.iter().any(|(m, ..)| m.name == "Spawned 1"), "despawn did not take the spawned ship out");
+        info!("console smoke: despawned it");
     }
 }
 

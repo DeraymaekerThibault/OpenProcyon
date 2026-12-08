@@ -760,6 +760,7 @@ fn check_mission_knows_the_ship_and_world_types() {
             {"Type": "OP Follow Group", "Group Name": "Fleet", "Target Group": "Fleet", "Station": "Astern"},
             {"Type": "OP Etherium Current", "Etherium Path": "lan"},
             {"Type": "OP Place Mines", "Point Set Name": "habour"},
+            {"Type": "OP Spawn Ship", "Ship Type": "Pirate_Sloop", "Player/Owner": "Player0 Group", "Point Set Name": "harbour", "Point Index": 3},
         ]),
     );
     for want in [
@@ -773,9 +774,25 @@ fn check_mission_knows_the_ship_and_world_types() {
         "field \"Station\": 'Behind' is not one of",
         "field \"Distance\": missing; reads as 0",
         "unknown path 'lan'",
+        "field \"Ship Type\": 'Pirate_Sloop' is no ship class",
+        "field \"Point Index\": point set 'harbour' has 2 points (0..1); index 3 is past its end, so nothing is moved or placed",
     ] {
         assert!(text.contains(want), "missing {want:?} in\n{text}");
     }
+}
+
+#[test]
+fn unnamed_spawned_ships_get_distinct_names_even_in_one_rule() {
+    let mut data = json!({"rules": [rule("go", true, json!([{"Type": "World Initialize"}]), json!([
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour"},
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Unit Name": "Cutlass"},
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Point Index": 1},
+    ]))]});
+    data["environment"] = json!({"point_sets": {"harbour": [{"pos": [0.0, 0.0, 0.0]}, {"pos": [9.0, 9.0, 0.0]}]}});
+    let mut s = script(data, Value::Null);
+    let (fx, _) = s.step(&[], 0.1, false);
+    let names: Vec<&str> = fx.iter().filter_map(|f| if let Fx::Spawn { name, .. } = f { Some(name.as_str()) } else { None }).collect();
+    assert_eq!(names, ["Spawned 1", "Cutlass", "Spawned 2"]);
 }
 
 #[test]

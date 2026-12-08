@@ -218,7 +218,7 @@ fn show_and_hide_change_the_developer_view() {
     assert!(view.shown.is_empty());
     let (_, o) = quick(&mut sc, "show volumes Gate Aera");
     assert!(o.rejected && o.lines[0].contains("did you mean 'Gate Area'"), "{:?}", o.lines);
-    assert!(parse("show everything", "Hero", false).is_err());
+    assert!(parse("show", "Hero", false).is_err());
 }
 
 /// `apply` and `reset` write process-wide statics: the tests that touch them take turns.
@@ -233,7 +233,7 @@ fn reset_clears_the_developer_view_and_the_statics_the_views_read() {
     view.apply(&ViewChange::Show(ShapeKind::Volumes, Some("Gate Area".into())));
     assert!(hud_hidden() && free_cam());
     view.reset();
-    assert!(!view.hud_hidden && !view.free_cam && !view.free_fresh && view.shown.is_empty());
+    assert!(!view.hud_hidden && !view.free_cam && view.shown.is_empty());
     assert!(!hud_hidden() && !free_cam());
 }
 
@@ -250,7 +250,7 @@ fn cam_and_hud_ask_for_view_changes_and_use_the_rule_action_for_following() {
     assert_eq!(quick(&mut sc, "hud on").1.view, [ViewChange::Hud(true)]);
     let mut view = DevView::default();
     view.apply(&ViewChange::FreeCam(true));
-    assert!(view.free_cam && view.free_fresh, "a new free camera starts where the camera is");
+    assert!(view.free_cam);
     view.apply(&ViewChange::FreeCam(false));
     assert!(!view.free_cam);
 }

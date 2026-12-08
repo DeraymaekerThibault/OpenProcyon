@@ -37,6 +37,10 @@ pub(in crate::rules) struct FxEnv<'a, 'w, 's> {
     pub detonate: &'a mut MessageWriter<'w, crate::combat::Detonate>,
     pub event_fx: &'a Query<'w, 's, (Entity, &'static EventFx)>,
     pub fxlib: Option<&'a crate::fx::FxLib>,
+    pub assets: Option<&'a AssetServer>,
+    /// Who plays which fleet, to tell a human's ship from a computer's (`ship::is_human_ship`).
+    pub players: Option<&'a crate::commands::Players>,
+    pub fleets: Option<&'a crate::ship::Fleets>,
     pub sfx: Option<&'a mut Messages<crate::audio::Sfx>>,
     pub toggles: Option<&'a mut crate::panels::Toggles>,
     /// The difficulty factor's inputs (`combat::difficulty`), for damage the rules deal.
@@ -67,6 +71,7 @@ pub(in crate::rules) struct FxParam<'w, 's> {
     pub detonate: MessageWriter<'w, crate::combat::Detonate>,
     pub event_fx: Query<'w, 's, (Entity, &'static EventFx)>,
     pub fxlib: Option<Res<'w, crate::fx::FxLib>>,
+    pub assets: Option<Res<'w, AssetServer>>,
     pub sfx: Option<ResMut<'w, Messages<crate::audio::Sfx>>>,
     pub toggles: Option<ResMut<'w, crate::panels::Toggles>>,
 }
@@ -87,6 +92,9 @@ impl<'w, 's> FxParam<'w, 's> {
             detonate: &mut self.detonate,
             event_fx: &self.event_fx,
             fxlib: self.fxlib.as_deref(),
+            assets: self.assets.as_deref(),
+            players: self.players.as_deref(),
+            fleets: self.fleets.as_deref(),
             sfx: self.sfx.as_deref_mut(),
             toggles: self.toggles.as_deref_mut(),
             difficulty: crate::combat::difficulty::Factors::new(self.difficulty.as_deref().copied().unwrap_or_default().0, self.players.as_deref(), self.fleets.as_deref()),
@@ -280,6 +288,27 @@ pub(in crate::rules) fn apply(
                     let mine = crate::combat::MapMine { id: -1, bullet: bullet.clone(), owner: owner.clone(), side };
                     commands.spawn((Scenario, mine, Transform::from_translation(game_to_bevy(&p["pos"]))));
                 }
+            }
+            // Not retail: `OP Spawn Ship`. The map's own ship spawn (`spawn_ship`), then what a scripted ship carries: its fleet slot, its
+            // rules identity, a computer fleet's crew. It stands where the rules put it, with no check for a hull already there.
+            Fx::Spawn { class, owner, pos, heading, name } => {
+                let (Some(assets), Some(fxl)) = (env.assets, env.fxlib) else {
+                    warn!("OP Spawn Ship: no asset server or effects library here");
+                    continue;
+                };
+                let Some(ci) = env.lib.classes.iter().position(|c| c.name == class && c.name.starts_with("Ship_") && !c.is_lifeboat) else {
+                    warn!("OP Spawn Ship: no ship class '{class}'");
+                    continue;
+                };
+                let side = ships.iter().find(|s| s.mission.owner == owner.as_str()).map_or_else(|| env.script.alliances.side_or_neutral(&owner), |s| s.ship.side);
+                // After the owner's ships in the roster; ships spawned in one frame share a slot and keep their spawn order.
+                let slot = ships.iter().filter(|s| s.mission.owner == owner.as_str()).count();
+                let class = &env.lib.classes[ci].name;
+                let e = crate::spawn_ship(commands, assets, env.lib, fxl, class, side, pos, heading.unwrap_or(0.0), Some(name.clone()));
+                let member = crate::ship::FleetMember(owner.as_str().into(), slot);
+                let human = crate::ship::is_human_ship(side, Some(&member), env.players, env.fleets);
+                commands.entity(e).insert((member, MissionShip::placed(-1, name, owner.as_str().into())));
+                crate::scenario::uncrewed(commands, e, class, human);
             }
             Fx::Dockable(u, on) => {
                 for e in u {

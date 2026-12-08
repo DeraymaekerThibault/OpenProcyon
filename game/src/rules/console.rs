@@ -253,6 +253,16 @@ pub enum Command {
     Reveal,
     /// 'Destroy Group/Unit' on the current target.
     Kill,
+    /// `spawn <class> [x y] [owner]`: 'OP Spawn Ship' with the console's defaults. `at` is in game units; no position means ahead of the
+    /// player's ship, no owner the first fleet hostile to the player.
+    Spawn {
+        class: String,
+        at: Option<(f32, f32)>,
+        owner: Option<String>,
+    },
+    /// `despawn [group]`: takes the target or a group out of the battle, with no wreck, no lifeboats and no kill credit. Not 'Destroy
+    /// Group/Unit': the ships are simply gone, so they are not counted dead (nor alive) by the rules.
+    Despawn(Option<String>),
     /// 'Teleport Group/Unit' for the player's ship to a point (game axes), or to the first point of a named point set.
     Teleport(Dest),
     /// Full repair of a group (not a rule action).
@@ -302,7 +312,17 @@ impl Command {
     pub fn cheats(&self) -> bool {
         matches!(
             self,
-            Command::Acts { .. } | Command::Reveal | Command::Kill | Command::Teleport(_) | Command::Repair(_) | Command::Fire(_) | Command::Skip | Command::Win | Command::Lose
+            Command::Acts { .. }
+                | Command::Reveal
+                | Command::Kill
+                | Command::Spawn { .. }
+                | Command::Despawn(_)
+                | Command::Teleport(_)
+                | Command::Repair(_)
+                | Command::Fire(_)
+                | Command::Skip
+                | Command::Win
+                | Command::Lose
         )
     }
 }
@@ -382,6 +402,8 @@ impl Command {
             Command::Nothing | Command::Help(_) | Command::Fps(_) | Command::Hud(_) | Command::Cam(CamMode::Free) | Command::Schema(_) => Needs::Nothing,
             Command::Reveal
             | Command::Kill
+            | Command::Spawn { .. }
+            | Command::Despawn(_)
             | Command::Repair(_)
             | Command::Restart
             | Command::Ships(_)
@@ -539,6 +561,22 @@ pub static TABLE: &[Entry] = &[
     entry("stance", Group::Ships, "stance <group> <stance>", "Set Group/Unit AI Stance: dummy, neutral, defensive, aggressive or persistent", "stance Pirates aggressive", true),
     entry("ally", Group::Ships, "ally <player> <player>", "Set alliance between two players to TRUE", "ally Hero Pirates", true),
     entry("hostile", Group::Ships, "hostile <player> <player>", "Set alliance between two players to FALSE", "hostile Hero Pirates", true),
+    entry(
+        "spawn",
+        Group::Ships,
+        "spawn <class> [x y] [owner]",
+        "a new ship of a library class (Ship_Pirate_Sloop), at game coordinates (default: ahead of the player's ship), for a map player (default: the first hostile to the player)",
+        "spawn Ship_Pirate_Sloop",
+        true,
+    ),
+    entry(
+        "despawn",
+        Group::Ships,
+        "despawn [group]",
+        "take the target (or a group) out of the battle: no wreck, no lifeboats, no kill credit; the rules do not count it dead",
+        "despawn Raiders",
+        true,
+    ),
     entry("tow", Group::Ships, "tow <tower> <ship>", "Tow Ship: the first group takes the second in tow", "tow Hero Raiders", true),
     entry("untow", Group::Ships, "untow <group> <group>", "Break Tow between two groups", "untow Hero Raiders", true),
     entry("where", Group::Authoring, "where", "the player's ship position in game units (x east, y north), as mission JSON writes them", "where", false),
@@ -553,13 +591,27 @@ pub static TABLE: &[Entry] = &[
     entry(
         "show",
         Group::Authoring,
-        "show volumes|paths|points [name]",
-        "draw the mission's volumes, paths or points (point sets and objective points) in the world, labelled",
+        "show volumes|paths|points [name] | show <group>",
+        "draw the mission's volumes, paths or points (point sets and objective points) in the world, labelled; `show <group>` is Set Group/Unit Visibility true for one group (`reveal`: every group): it changes the game, marks the session as cheated and runs in any singleplayer battle",
         "show volumes",
         false,
     ),
-    entry("hide", Group::Authoring, "hide volumes|paths|points|all [name]", "stop drawing them", "hide all", false),
-    entry("cam", Group::Camera, "cam free | player | follow <group>", "a free-flying camera, the orbit camera on the player, or on a group", "cam follow Raiders", false),
+    entry(
+        "hide",
+        Group::Authoring,
+        "hide volumes|paths|points|all [name] | hide <group>",
+        "stop drawing them; `hide <group>` is Set Group/Unit Visibility false (the group is neither drawn nor seen): it changes the game, marks the session as cheated and runs in any singleplayer battle",
+        "hide all",
+        false,
+    ),
+    entry(
+        "cam",
+        Group::Camera,
+        "cam free | player | follow <group>",
+        "a free camera (the battle camera's own controls, about a point of its own: middle drag moves it, PageUp / PageDown raise and lower it), the camera on the player, or on a group",
+        "cam follow Raiders",
+        false,
+    ),
     entry("hud", Group::Camera, "hud on|off", "hide or show the HUD, for clean screenshots", "hud off", false),
     entry(
         "fps",
@@ -603,9 +655,9 @@ pub static KEYS: &[(&str, &str)] = &[
     ("Escape or the console key", "close the console (the battle is paused while it is open)"),
 ];
 
-/// Commands the parser answers with a refusal, not an action: they have no table row on purpose.
+/// Commands the parser answers with a refusal, not an action: they have no table row on purpose (none at present).
 #[cfg(test)]
-const PLANNED: &[&str] = &["spawn"];
+const PLANNED: &[&str] = &[];
 
 fn entry_named(word: &str) -> Option<&'static Entry> {
     TABLE.iter().find(|e| e.name == word || e.alias.contains(&word))
@@ -697,7 +749,19 @@ pub fn parse(line: &str, player: &str, god: bool) -> Result<Command, String> {
             [] => return Err("usage: tp <x> <y> [z]  or  tp <point set name>".into()),
             _ => Command::Teleport(Dest::Set(unquote(rest).to_string())),
         },
-        "spawn" => return Err("spawn: no rule action creates ships yet, so there is nothing to run".into()),
+        "spawn" => match args.as_slice() {
+            [] => return Err("usage: spawn <class> [x y] [owner]".into()),
+            [class, rest @ ..] => {
+                let n = |s: &str| s.parse::<f32>().map_err(|_| format!("'{s}' is not a number"));
+                let (at, owner) = match rest {
+                    [x, y, owner @ ..] if x.parse::<f32>().is_ok() => (Some((n(x)?, n(y)?)), owner),
+                    [x] if x.parse::<f32>().is_ok() => return Err("spawn: a position is x and y; usage: spawn <class> [x y] [owner]".into()),
+                    owner => (None, owner),
+                };
+                Command::Spawn { class: class.to_string(), at, owner: (!owner.is_empty()).then(|| owner.join(" ")) }
+            }
+        },
+        "despawn" => Command::Despawn((!rest.is_empty()).then(|| unquote(rest).to_string())),
         "fire" if !rest.is_empty() => Command::Fire(unquote(rest).into()),
         "why" if !rest.is_empty() => Command::Why(unquote(rest).into()),
         "fire" | "why" => return Err(format!("usage: {word} <rule name>")),
@@ -775,7 +839,11 @@ pub fn parse(line: &str, player: &str, god: bool) -> Result<Command, String> {
                 (true, Some(k), _) => Command::Show(k, name),
                 (false, Some(k), _) => Command::Hide(Some(k), name),
                 (false, None, Some(a)) if a.eq_ignore_ascii_case("all") => Command::Hide(None, None),
-                _ => return Err(format!("usage: {word} volumes|paths|points{} [name]", if word.eq_ignore_ascii_case("hide") { "|all" } else { "" })),
+                (show, None, Some(_)) if !args.first().is_some_and(|a| a.eq_ignore_ascii_case("all")) => {
+                    let group = unquote(rest);
+                    Command::Acts { acts: vec![visibility(group, show)], god: None }
+                }
+                _ => return Err(format!("usage: {word} volumes|paths|points{} [name]  or  {word} <group>", if word.eq_ignore_ascii_case("hide") { "|all" } else { "" })),
             }
         }
         "cam" => match args.as_slice() {
@@ -912,6 +980,8 @@ pub struct Outcome {
     pub restart: bool,
     /// End the battle (outside a campaign mission): `Some(true)` as a victory for the human side, `Some(false)` as a defeat.
     pub end_battle: Option<bool>,
+    /// Ships to take out of the battle (`despawn`).
+    pub despawn: Vec<Entity>,
     /// Changes to the developer view (`DevView`).
     pub view: Vec<ViewChange>,
 }
@@ -976,6 +1046,77 @@ impl Script {
                 Some(_) => o.lines.push("the target has no unit name for a rule to address".into()),
                 None => o.lines.push("no target: click a ship first".into()),
             },
+            Command::Spawn { class, at, owner } => {
+                // The console is a wrapper of `OP Spawn Ship`: it works out the defaults the rule has no use for (ahead of the human's ship,
+                // the first fleet hostile to the human) and names the point through a one-point set.
+                let player = if env.player.is_empty() { player } else { env.player.clone() };
+                let class = match env.ship_classes.iter().find(|c| c.eq_ignore_ascii_case(class)) {
+                    Some(c) => c.clone(),
+                    None if env.ship_classes.is_empty() => class.clone(),
+                    None => {
+                        o.lines.push(format!("spawn: no ship class '{class}'{}", mean(class, env.ship_classes.iter().map(String::as_str))));
+                        o.rejected = true;
+                        return o;
+                    }
+                };
+                let human = w.iter().find(|u| u.primary).or_else(|| w.iter().find(|u| u.owner == player.as_str()));
+                let owner = match owner {
+                    Some(given) => {
+                        let name = given.trim().trim_matches('"').to_string();
+                        if self.alliances.side_of(&name).is_none() && !w.iter().any(|u| u.owner == name.as_str()) {
+                            let mut known: Vec<&str> = w.iter().map(|u| u.owner.as_str()).filter(|n| !n.is_empty()).collect();
+                            known.sort_unstable();
+                            known.dedup();
+                            o.lines.push(format!("spawn: no player '{name}' in this battle{}; the players are {}", mean(&name, known.iter().copied()), known.join(", ")));
+                            o.rejected = true;
+                            return o;
+                        }
+                        name
+                    }
+                    None => match w.iter().filter(|u| !u.owner.is_empty()).find(|u| self.hostile(&player, &u.owner)) {
+                        Some(u) => u.owner.to_string(),
+                        None => {
+                            o.lines.push("spawn: no fleet hostile to the player to own it; name an owner".into());
+                            return o;
+                        }
+                    },
+                };
+                let pos = match (at, human) {
+                    (Some((x, y)), _) => (*x, *y),
+                    (None, Some(h)) => {
+                        let ahead = h.pos + Quat::from_rotation_y(h.heading) * Vec3::NEG_Z * 150.0;
+                        (ahead.x, -ahead.z)
+                    }
+                    (None, None) => (0.0, 0.0),
+                };
+                let toward = human.map(|h| bevy::math::ops::atan2(h.pos.x - pos.0, -(h.pos.z + pos.1)).to_degrees());
+                self.point_sets[TP_SET] = json!([{"pos": [pos.0, pos.1, 0.0]}]);
+                let mut act = json!({"Type": "OP Spawn Ship", "Ship Type": class, "Player/Owner": owner, "Point Set Name": TP_SET});
+                if let Some(h) = toward {
+                    act["Heading"] = json!(h);
+                }
+                self.console_act(&act, w, out);
+                o.lines.push(format!("spawning {class} for {owner}{}", if at.is_some() { "" } else { " ahead of the player's ship" }));
+            }
+            Command::Despawn(spec) => {
+                // The human's own ship stays: the view, the HUD and the fleet roster hang on it.
+                let gone: Vec<Entity> = match spec {
+                    Some(spec) => ids(w, spec),
+                    None => target.into_iter().collect(),
+                };
+                let (human, gone): (Vec<_>, Vec<_>) = gone.into_iter().partition(|e| env.ships.iter().any(|s| s.e == Some(*e) && s.human));
+                // A tow it was part of ends (the lent table goes back to the battle); docking, boarding and targeting drop a ship that is gone.
+                self.tows.0.retain(|(a, b)| !gone.contains(a) && !gone.contains(b));
+                if !human.is_empty() {
+                    o.lines.push("the human's ship stays".into());
+                }
+                o.lines.push(match (gone.len(), spec) {
+                    (0, None) => "no target: click a ship first".into(),
+                    (0, Some(_)) => "no unit to remove".into(),
+                    (n, _) => format!("removed {n} unit(s) from the battle"),
+                });
+                o.despawn = gone;
+            }
             Command::Teleport(dest) => {
                 let set = match dest {
                     Dest::Xy(x, y, z) => {

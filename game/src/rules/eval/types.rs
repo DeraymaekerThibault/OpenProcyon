@@ -282,6 +282,15 @@ pub enum Fx {
         units: Vec<(Entity, Vec3)>,
         heading: Option<f32>,
     },
+    /// 'OP Spawn Ship' (engine-added): a new ship of library class `class` for player `owner` at `pos` (Bevy axes), heading `heading`
+    /// (radians about +Y, as `Place`; none: 0), named `name` for the rules (the rule's `Unit Name`, else "Spawned N").
+    Spawn {
+        class: String,
+        owner: String,
+        pos: Vec3,
+        heading: Option<f32>,
+        name: String,
+    },
     /// 'OP Follow Group' (engine-added): the ships keep `station` at `distance` from a ship of `group` (`MissionShip::follow`).
     Follow {
         units: Vec<Entity>,

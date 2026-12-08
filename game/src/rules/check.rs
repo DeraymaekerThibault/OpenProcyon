@@ -668,8 +668,15 @@ impl Checker<'_> {
             let holds_at_zero = e["Equivalence"].as_str().and_then(Equivalence::parse).is_some_and(|q| q.holds(0.0, value as f32, 1e-4));
             self.wants_true = !holds_at_zero;
         }
-        if def.name == "OP Teleport" {
+        if def.name == "OP Teleport" || def.name == "OP Spawn Ship" {
             self.teleport_index(e);
+        }
+        // The class is checked against the library only at run time (a mod may add ship classes); a name that is no ship class at all is
+        // caught here.
+        if def.name == "OP Spawn Ship"
+            && let Some(class) = e["Ship Type"].as_str().filter(|c| !c.starts_with("Ship_"))
+        {
+            self.err("Ship Type", format!("'{class}' is no ship class (ship classes start with Ship_, as `ships` in mission.json names them); nothing is placed"));
         }
         for key in obj.keys().filter(|k| k.as_str() != "Type") {
             if def.field(key).is_none() {
@@ -692,18 +699,19 @@ impl Checker<'_> {
         }
     }
 
-    /// `OP Teleport`: `Point Index` is a whole number inside the point set (the interpreter would skip the action with a warning).
+    /// `OP Teleport` and `OP Spawn Ship`: `Point Index` is a whole number inside the point set (the interpreter would skip the action with a
+    /// warning).
     fn teleport_index(&mut self, e: &Value) {
         let Some(index) = e["Point Index"].as_f64() else { return };
         if index < 0.0 || index.fract() != 0.0 {
-            self.err("Point Index", format!("{index} is not a whole number from 0 up; nothing is moved"));
+            self.err("Point Index", format!("{index} is not a whole number from 0 up; nothing is moved or placed"));
         } else if let Some(len) = e["Point Set Name"].as_str().and_then(|n| self.defs.point_set_len.get(n))
             && index as usize >= *len
         {
             self.err(
                 "Point Index",
                 format!(
-                    "point set '{}' has {len} points (0..{}); index {index} is past its end, so nothing is moved",
+                    "point set '{}' has {len} points (0..{}); index {index} is past its end, so nothing is moved or placed",
                     e["Point Set Name"].as_str().unwrap_or(""),
                     len.saturating_sub(1)
                 ),
