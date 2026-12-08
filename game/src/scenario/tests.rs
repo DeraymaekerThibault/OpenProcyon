@@ -11,6 +11,16 @@ mod ambient_tests {
     }
 }
 
+mod refusal_tests {
+    use super::skirmish_refusal;
+    #[test]
+    fn a_map_without_players_is_refused_with_a_message_not_a_panic() {
+        assert!(skirmish_refusal("m", &serde_json::json!({"players": []})).unwrap().contains("map \"m\" has no players"));
+        assert!(skirmish_refusal("m", &serde_json::json!({})).is_some(), "no `players` key at all");
+        assert_eq!(skirmish_refusal("m", &serde_json::json!({"players": [{"name": "P"}]})), None);
+    }
+}
+
 mod rule_pass_tests {
     use super::*;
     #[test]

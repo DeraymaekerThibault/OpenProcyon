@@ -319,13 +319,10 @@ pub fn offered(lib: &Library, race: Race) -> Vec<usize> {
     list
 }
 
-/// The guns computer captains may fit (`data/ai/weapons.json`, `{gun: true|false}`, merged key by key across mods). No file: the guns
-/// retail computers were seen to fit (`RETAIL_COMPUTER_GUNS`).
+/// The guns computer captains may fit: the guns retail computers were seen to fit (`RETAIL_COMPUTER_GUNS`), then `data/ai/weapons.json`
+/// (`{gun: true|false}`, merged key by key across mods) adds each gun it marks `true` and removes each it marks `false`.
 fn computer_guns() -> Option<std::collections::HashSet<String>> {
-    match crate::data::try_json(&crate::assets_dir().join("data/ai/weapons.json")) {
-        Some(list) => allowed_guns(&list),
-        None => Some(RETAIL_COMPUTER_GUNS.iter().map(|g| g.to_string()).collect()),
-    }
+    Some(allowed_guns(&crate::data::try_json(&crate::assets_dir().join("data/ai/weapons.json")).unwrap_or_default()))
 }
 
 /// The guns retail computers swapped in, read from 104 computer ships in 19 battle saves (docs/re/skirmish-setup.md): never a harpoon,
@@ -346,8 +343,17 @@ pub(super) const RETAIL_COMPUTER_GUNS: &[&str] = &[
     "Gun_StarMortar",
 ];
 
-fn allowed_guns(list: &Value) -> Option<std::collections::HashSet<String>> {
-    Some(list.as_object()?.iter().filter(|(_, on)| on.as_bool() == Some(true)).map(|(g, _)| g.clone()).collect())
+/// `RETAIL_COMPUTER_GUNS` with `list`'s changes: a gun marked `true` is added, one marked `false` removed, anything else ignored.
+fn allowed_guns(list: &Value) -> std::collections::HashSet<String> {
+    let mut guns: std::collections::HashSet<String> = RETAIL_COMPUTER_GUNS.iter().map(|g| g.to_string()).collect();
+    for (gun, on) in list.as_object().into_iter().flatten() {
+        match on.as_bool() {
+            Some(true) => guns.insert(gun.clone()),
+            Some(false) => guns.remove(gun),
+            None => false,
+        };
+    }
+    guns
 }
 
 /// A hull computers buy: armed, able to sail, and no Tender or Tug (none of these among 104 computer ships in retail battle saves; tenders
@@ -934,7 +940,8 @@ impl Skirmish {
     }
     /// Why the game cannot launch yet (a string id, or plain text), if so.
     pub fn launch_error(&self) -> Option<&'static str> {
-        let h = self.human()?;
+        // A map with no playable player gives the lobby no row: nothing to start (the spawner would have no fleet to place).
+        let Some(h) = self.human() else { return Some("This map has no playable player.") };
         if !self.slots.iter().any(|s| s.kind.live() && self.hostile(h, s)) {
             return Some("No opponent: open another slot on a different team.");
         }
@@ -1157,7 +1164,7 @@ pub fn flag_icon(race: Race, flag: u8) -> usize {
 
 #[cfg(test)]
 mod ai_weapon_tests {
-    use super::{allowed_guns, swap_pool};
+    use super::{RETAIL_COMPUTER_GUNS, allowed_guns, swap_pool};
     #[test]
     fn swap_pools_by_mount_size() {
         assert_eq!(swap_pool("Light Mount").len(), 4);
@@ -1169,10 +1176,14 @@ mod ai_weapon_tests {
         assert!(swap_pool("Non-Selectable Light Mount").is_empty());
         assert!(swap_pool("Non-Selectable Special Mount").is_empty());
     }
+    /// `data/ai/weapons.json` changes the retail list: `true` adds a gun, `false` removes one, the rest of the retail list stays.
     #[test]
-    fn only_guns_switched_on_are_allowed() {
-        let list = serde_json::json!({"Gun_A": true, "Gun_B": false});
-        assert_eq!(allowed_guns(&list), Some(["Gun_A".to_string()].into()));
-        assert_eq!(allowed_guns(&serde_json::Value::Null), None);
+    fn the_ai_weapons_file_adds_to_and_removes_from_the_retail_list() {
+        let retail: std::collections::HashSet<String> = RETAIL_COMPUTER_GUNS.iter().map(|g| g.to_string()).collect();
+        assert_eq!(allowed_guns(&serde_json::Value::Null), retail, "no file: the retail list");
+        let got = allowed_guns(&serde_json::json!({"Gun_Spark_Light": true, "Gun_StarMortar": false, "Gun_Gattling_Light": "yes"}));
+        assert!(got.contains("Gun_Spark_Light") && !got.contains("Gun_StarMortar"));
+        assert_eq!(got.len(), retail.len(), "one added, one removed, a value that is no bool changes nothing");
+        assert!(got.contains("Gun_Gattling_Light"));
     }
 }

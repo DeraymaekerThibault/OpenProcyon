@@ -16,7 +16,7 @@ pub use spawn::{
     scenery_transform, spawn_scenario, spawn_ship, takes_owner, uncrewed,
 };
 #[cfg(test)]
-use spawn::{ambient_effect, base_owner, setup_islands};
+use spawn::{ambient_effect, base_owner, setup_islands, skirmish_refusal};
 
 #[derive(Component)]
 pub struct Scenario;

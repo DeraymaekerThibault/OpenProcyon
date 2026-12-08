@@ -19,7 +19,8 @@ pub enum Source {
     Json { pointer: String },
     /// The model supplies it: the name of the hardpoint node, or of the mesh node (the section's `layer`).
     Model { name: String },
-    /// Neither does; the loader's default. `rule` says which (marked PROVISIONAL where the engine guessed).
+    /// Neither does; the loader's default, or for the boarding points of a type `data/boarding.json` lists, that table. `rule` says
+    /// which (marked PROVISIONAL where the engine guessed).
     Fallback { rule: String },
 }
 
@@ -213,7 +214,10 @@ impl Parts {
             wakes: j.wakes.iter().flatten().filter_map(|w| Some((w.pos, w.fx.clone()?))).collect(),
             wake_nodes: nodes("WakePlacement").map(|p| p.name.clone()).collect(),
             flags: j.flags.iter().flatten().map(|f| (f.label.clone(), f.pos)).collect(),
-            boarding: nodes("BoardingEffectPoint").map(|p| (p.name.clone(), p.pos)).collect(),
+            boarding: match &j.boarding {
+                Some(points) => points.iter().map(|p| (String::new(), *p)).collect(),
+                None => nodes("BoardingEffectPoint").map(|p| (p.name.clone(), p.pos)).collect(),
+            },
             crew: j.crew_nodes.iter().map(|c| (c.name.clone(), c.pos, c.rot)).collect(),
         }
     }
@@ -272,8 +276,10 @@ impl Parts {
         for (kind, (v, source)) in [(HardpointKind::TowTower, tower), (HardpointKind::TowTowee, towee), (HardpointKind::Homing, self.special.homing)] {
             hardpoints.push(Hardpoint { kind, name: String::new(), pos: at(v), rot: None, fx: None, source });
         }
-        for (name, pos) in &self.boarding {
-            hardpoints.push(Hardpoint { kind: HardpointKind::Boarding, name: name.clone(), pos: *pos, rot: None, fx: None, source: Source::Model { name: name.clone() } });
+        let boarding_stated = raw["boarding"].is_array();
+        for (i, (name, pos)) in self.boarding.iter().enumerate() {
+            let source = if boarding_stated { Source::Json { pointer: format!("/boarding/{i}") } } else { Source::Model { name: name.clone() } };
+            hardpoints.push(Hardpoint { kind: HardpointKind::Boarding, name: name.clone(), pos: *pos, rot: None, fx: None, source });
         }
         for (i, (name, pos, rot)) in self.crew.iter().enumerate() {
             hardpoints.push(Hardpoint {
@@ -313,7 +319,19 @@ pub fn resolved_ship(root: &Path, id: &str) -> Result<ResolvedShip, crate::data:
     let raw: Value = crate::data::load(&path)?;
     let (_, parts) =
         build(root, id, None).map_err(|message| crate::data::DataError::Read { path, source_mod: None, error: std::io::Error::new(std::io::ErrorKind::InvalidData, message) })?;
-    Ok(parts.finish(id, &raw))
+    let mut ship = parts.finish(id, &raw);
+    // A type `data/boarding.json` lists keeps the table's points (`boarding::register`), whatever `ship.json` or the model gives:
+    // an entry with no `points` (only `crew`) still leaves the type with none.
+    if let Some(entry) = crate::data::try_json(&root.join("data/boarding.json")).and_then(|t| t.get(id).filter(|e| !e.is_null()).cloned()) {
+        let points = entry["points"].as_array().cloned().unwrap_or_default();
+        ship.hardpoints.retain(|h| h.kind != HardpointKind::Boarding);
+        for (i, p) in points.iter().enumerate() {
+            let pos = std::array::from_fn(|k| p[k].as_f64().unwrap_or(0.0));
+            let rule = format!("data/boarding.json lists this type: /{}/points/{i}", id.replace('~', "~0").replace('/', "~1"));
+            ship.hardpoints.push(Hardpoint { kind: HardpointKind::Boarding, name: String::new(), pos, rot: None, fx: None, source: Source::Fallback { rule } });
+        }
+    }
+    Ok(ship)
 }
 
 #[cfg(test)]
@@ -395,6 +413,34 @@ mod tests {
         assert_eq!((of(&r, HardpointKind::Homing)[0].pos, of(&r, HardpointKind::Homing)[0].source.clone()), ([7.0, 8.0, 9.0], Source::json("/homing")));
         let crew = of(&r, HardpointKind::Crew)[0];
         assert_eq!((crew.name.as_str(), crew.pos, crew.rot, crew.source.clone()), ("Crew_Post_Captain", [0.0, 1.0, 2.0], Some([0.5, 0.0, 0.0]), Source::json("/crew_nodes/0")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `boarding` in `ship.json` replaces the model's `BoardingEffectPoint` nodes, in the class and in `resolved_ship` alike.
+    #[test]
+    fn stated_boarding_points_replace_the_models_nodes() {
+        let root = folder("boarding", json!({"boarding": [[1, 2, 3], [-1, 2, 3]]}));
+        let r = resolved_ship(&root, "S").unwrap();
+        let points: Vec<_> = of(&r, HardpointKind::Boarding).iter().map(|h| (h.pos, h.source.clone())).collect();
+        assert_eq!(points, [([1.0, 2.0, 3.0], Source::json("/boarding/0")), ([-1.0, 2.0, 3.0], Source::json("/boarding/1"))], "the model's 'Crew entry' node is not used");
+        let class = crate::data::try_load_class(&root, "S", &HashMap::new()).unwrap();
+        assert_eq!(class.boarding_points.iter().map(|p| crate::data::unconv(*p)).collect::<Vec<_>>(), [[1.0, 2.0, 3.0], [-1.0, 2.0, 3.0]]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A type `data/boarding.json` lists shows the table's points, as the game uses them, not `boarding` or the model's nodes.
+    #[test]
+    fn a_type_the_boarding_table_lists_shows_the_tables_points() {
+        let root = folder("table", json!({"boarding": [[1, 2, 3]]}));
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/boarding.json"), json!({"S": {"points": [[4, 5, 6], [7, 8, 9]]}}).to_string()).unwrap();
+        let r = resolved_ship(&root, "S").unwrap();
+        let points: Vec<_> = of(&r, HardpointKind::Boarding).iter().map(|h| h.pos).collect();
+        assert_eq!(points, [[4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+        assert!(matches!(&of(&r, HardpointKind::Boarding)[1].source, Source::Fallback { rule } if rule.contains("data/boarding.json") && rule.ends_with("/S/points/1")));
+        // An entry giving only the crew still lists the type: the game offers no points for it (`boarding::points`), nor does this.
+        std::fs::write(root.join("data/boarding.json"), json!({"S": {"crew": [1, 1, 1, 1, 1, 1, 1, 0]}}).to_string()).unwrap();
+        assert!(of(&resolved_ship(&root, "S").unwrap(), HardpointKind::Boarding).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

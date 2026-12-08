@@ -55,7 +55,9 @@ pub(super) struct ShipDoc {
     /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder).
     #[schemars(title = "Model from ship", extend("x-group" = "Look and sound"))]
     model: Option<String>,
-    /// Name of the scene the ship appears in on the fleet screen; none when absent.
+    /// Name of the scene the ship appears in on the fleet screen; none when absent. With no `model.glb` of its own the ship is drawn
+    /// with the model `<scene>.glb` under `models/`, and with no `geometry.json` either it takes its layers and hardpoints from that
+    /// model (a base drawn as map scenery).
     #[schemars(title = "Fleet screen scene", extend("x-group" = "Basics"))]
     scene: Option<String>,
     /// Race of the hull (empty when absent).
@@ -157,6 +159,11 @@ pub(super) struct ShipDoc {
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
     #[schemars(title = "Torpedo aim point", extend("x-group" = "Advanced"))]
     homing: Option<[f64; 3]>,
+    /// Not retail: where boarders cross, ship frame, game axes (x starboard, y forward, z up): the boarding fight's effect plays at each
+    /// point, and a base or island is boarded within reach of one. When present it replaces the model's `BoardingEffectPoint` nodes. A
+    /// type that `data/boarding.json` lists keeps that table's points, as it keeps the table's crew.
+    #[schemars(title = "Boarding points", extend("x-group" = "Advanced"))]
+    boarding: Option<Vec<[f64; 3]>>,
 }
 
 /// Where a value comes from when `ship.json` (or a `guns.json` entry) leaves its key out: the vocabulary of `x-default-from` in the
@@ -227,6 +234,7 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("engine_snd", Fill::RaceAndSize),
     ("tow", Fill::Hull),
     ("homing", Fill::Hull),
+    ("boarding", Fill::Model),
     ("cloakable", Fill::ShipId),
     ("display_name", Fill::ShipId),
     ("icon", Fill::ShipId),
@@ -544,14 +552,26 @@ fn special_points(j: &ShipDoc, nodes: Option<&Value>, bounds: [Vec3; 2], hull: (
     Special { tow, homing }
 }
 
-/// The model a ship is drawn with: its own `glb`, or, when that file is missing, the scenery model its `scene` names. The classes of
-/// retail's static objects (the armed asteroids) have no hull model: a mission draws them as map scenery, so a ship made of one (a
-/// mod marks it `skirmish`) would otherwise be invisible. Its hit meshes and hardpoints still come from its own folder.
+/// The model a ship is drawn with: its own `glb`, or, when that file is missing, the scenery model its `scene` names
+/// (`<scene>.glb` anywhere under `models/`, the lookup a map object's `scene` goes through). The classes of retail's static
+/// objects (bases, the volcanoes, the armed asteroids) have no hull model: a map draws them as scenery, so a ship made of one (a mod
+/// marks it `skirmish`) would otherwise be invisible.
 fn scenery_fallback(root: &Path, glb: String, scene: Option<&str>) -> String {
-    match scene.map(|s| format!("models/scenery/{s}.glb")) {
-        Some(scenery) if !root.join(&glb).is_file() && root.join(&scenery).is_file() => scenery,
-        _ => glb,
+    if root.join(&glb).is_file() {
+        return glb;
     }
+    scene.and_then(|s| crate::data::AssetIndex::scan_models(root).remove(&format!("{s}.glb"))).unwrap_or(glb)
+}
+
+/// The models of ship `name` whose `ship.json` gives `model`, `geometry` and `scene`, relative to `root`: the one it is drawn with
+/// (`scenery_fallback`) and the one its layers and hardpoints are derived from. A class with no model and no geometry of its own (a
+/// mod's new base) derives them from the scenery model it is drawn with; one with its own geometry.json (every retail base and
+/// volcano) reads only its own folder, so the model's derived defaults do not change it. The loader and `--check-mod` both ask here.
+pub(crate) fn ship_models(root: &Path, name: &str, model: Option<&str>, geometry: Option<&str>, scene: Option<&str>) -> (String, String) {
+    let own = format!("ships/{}/model.glb", model.unwrap_or(name));
+    let drawn = scenery_fallback(root, own.clone(), scene);
+    let source = if geometry.is_none() && !root.join(format!("ships/{name}/geometry.json")).is_file() { drawn.clone() } else { own };
+    (drawn, source)
 }
 
 /// The loader. With `guns` it checks each mount's gun and averages their ranges; without it (`authoring::resolved_ship`) it does
@@ -559,21 +579,21 @@ fn scenery_fallback(root: &Path, glb: String, scene: Option<&str>) -> String {
 pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDef>>) -> Result<(Class, resolved::Parts), String> {
     let path = root.join(format!("ships/{name}/ship.json"));
     let mut j: ShipDoc = read_typed(&path)?;
-    let glb = format!("ships/{}/model.glb", j.model.as_deref().unwrap_or(name));
-    let model_bytes = std::fs::read(root.join(&glb)).unwrap_or_default();
-    let facts = derive::read(&model_bytes);
     let geo_path = root.join(format!("ships/{}/geometry.json", j.geometry.as_deref().unwrap_or(name)));
+    let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
+    let source = &source;
+    let model_bytes = std::fs::read(root.join(source)).unwrap_or_default();
+    let facts = derive::read(&model_bytes);
     // A ship with no geometry.json of its own is built from its model (docs/modding.md "A ship from a model").
     let (geometry, geo_context): (HashMap<String, GeometryDoc>, String) = match &facts {
         Some(f) if j.geometry.is_none() && !geo_path.is_file() => {
-            (f.layers.iter().map(|l| (l.name.clone(), GeometryDoc { aabb: l.aabb, tris: l.tris.clone() })).collect(), format!("{glb} (derived)"))
+            (f.layers.iter().map(|l| (l.name.clone(), GeometryDoc { aabb: l.aabb, tris: l.tris.clone() })).collect(), format!("{source} (derived)"))
         }
         _ => (read_typed(&geo_path)?, asset_context(&geo_path)),
     };
     if let Some(f) = &facts {
         derive::complete(&mut j, f, root);
     }
-    let glb = scenery_fallback(root, glb, j.scene.as_deref());
     let context = asset_context(&path);
     let sections = j
         .sections
@@ -660,7 +680,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
     };
     let flag = flag_at("top").zip(flag_at("bot"));
     let special = special_points(&j, nodes.as_ref(), bounds, (hmn, hmx));
-    let parts = resolved::Parts::new(&j, facts.as_ref(), special, &glb);
+    let parts = resolved::Parts::new(&j, facts.as_ref(), special, source);
     let engines = j
         .engines
         .into_iter()
@@ -708,7 +728,10 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         crew: CREW_POSTS.map(|k| j.crew_posts.as_ref().and_then(|v| v.get(k)).map_or(0, |n| *n as u32)),
         crew_nodes,
         lamps,
-        boarding_points: facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
+        boarding_points: match j.boarding {
+            Some(points) => points.into_iter().map(point).collect(),
+            None => facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
+        },
         display_name: j.display_name,
         icon: j.icon,
         length: ph.max_extents.as_ref().and_then(|v| v.get(1)).zip(ph.min_extents.as_ref().and_then(|v| v.get(1))).map_or((amx - amn).z, |(a, b)| (a - b) as f32),
@@ -776,6 +799,29 @@ mod tests {
         assert_eq!(f.load().unwrap().glb, "models/scenery/Rock.glb");
         std::fs::write(f.0.join("ships/Synthetic/model.glb"), b"x").unwrap();
         assert_eq!(f.load().unwrap().glb, "ships/Synthetic/model.glb", "a model of its own wins");
+    }
+
+    /// A mod's new base: `ship.json` only (no model.glb, no geometry.json). Its sections' layers and its mounts' places come from the
+    /// scenery model its `scene` names, found anywhere under `models/` as a map object's model is; `resolved_ship` sees the same.
+    #[test]
+    fn a_base_without_model_or_geometry_takes_its_layers_and_hardpoints_from_its_scenery_model() {
+        let mut ship = ship();
+        ship["scene"] = "MyBase".into();
+        ship["sections"] =
+            serde_json::json!({"Keep": {"layer": "Bow", "material": "Stone", "hp": 500, "core_pct": 100, "vital_ship": true, "vital_speed": false, "vital_turn": false}});
+        ship["guns"] = serde_json::json!({"Gun_A": {"gun": "Gun", "arc_deg": 90}});
+        let f = Fixture::new(ship, geometry());
+        std::fs::remove_file(f.0.join("ships/Synthetic/geometry.json")).unwrap();
+        let load = || try_load_class_without_weapons(&f.0, "Synthetic");
+        assert!(load().is_err(), "no model anywhere: nothing gives the layer or the mount's place");
+        std::fs::create_dir_all(f.0.join("models/bases")).unwrap();
+        std::fs::write(f.0.join("models/bases/MyBase.glb"), derive::tests::model()).unwrap();
+        let class = load().unwrap();
+        assert_eq!(class.glb, "models/bases/MyBase.glb");
+        assert_eq!((class.sections[0].layer.as_str(), class.sections[0].tris.len()), ("Bow", 1), "the layer's hit mesh is the scenery model's");
+        assert_eq!(class.mounts[0].pos, point([0.0, 5.0, 1.0]), "the mount stands on the model's hardpoint node");
+        let r = resolved::resolved_ship(&f.0, "Synthetic").unwrap();
+        assert_eq!(r.model.as_deref(), Some("models/bases/MyBase.glb"));
     }
 
     #[test]

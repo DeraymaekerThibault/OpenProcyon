@@ -32,7 +32,7 @@ Short form first (paths by area), the full description of every path under "Deta
 | `data/weapons/guns.json` | Every gun: range, rate, accuracy, arcs, meshes, sounds, optional cost/race/mount |
 | `data/ai/weapons.json` | Optional, mods: the guns computer captains may fit |
 | `data/weapons/bullets.json` | Every projectile: lifetime, FX, impact sounds, damage per material |
-| `data/boarding.json` | Boarding points per type and crew maxima per ship |
+| `data/boarding.json` | Boarding points per type and crew maxima per ship (mods merge it key by key) |
 | `data/crew.json` | All 297 crew members: race, species, name, points, skills, portrait |
 
 **Maps and missions**
@@ -104,7 +104,7 @@ Short form first (paths by area), the full description of every path under "Deta
 **Weapons and AI**
 
 - `data/weapons/guns.json`: every gun: range, rate of fire, accuracy, arcs, turret meshes, sounds; optional `Victory Point Cost` (non-negative integer, per gun), `Exclusion Race` (`None` or a race), and `Mount Type` (e.g. `Medium Mount`, `Heavy  Mount`, `Non-Selectable Special Mount`, whitespace normalised on load), and `EffectiveRange_RicochetFactor` / `LongRange_RicochetFactor` / `MaximumRange_RicochetFactor` (numbers, 0 when absent; `docs/re/gunnery.md` Ricochet); ships reference them by name (`guns.<mount>.gun`). Missing cost disables purchasing rather than inventing a price
-- `data/ai/weapons.json`: optional, mod-supplied: the guns computer captains may fit when a computer fleet is built, `{"Gun_Name": true|false}` (merged key by key across mods like `guns.json`). Absent: the guns retail computers were seen to fit (light/medium/heavy carronades, Gattling, light/medium/heavy plasma, light/medium cannons, star mortar; PROVISIONAL, `docs/re/skirmish-setup.md`)
+- `data/ai/weapons.json`: optional, mod-supplied: the guns computer captains may fit when a computer fleet is built, `{"Gun_Name": true|false}` (merged key by key across mods like `guns.json`), applied to the guns retail computers were seen to fit (light/medium/heavy carronades, light Gattling, light/medium/heavy plasma, light/medium/heavy cannons, heavy Arcturian fire, star mortar; PROVISIONAL, `docs/re/skirmish-setup.md`): `true` adds a gun, `false` removes it, unnamed guns stay
 - `data/weapons/bullets.json`: every projectile: lifetime, FX, impact sounds, damage per material; torpedoes also carry optional `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) for guided flight
 - `data/boarding.json`: per Ship_/Base_/Island_ type: `points` (BoardingEffectPoint nodes, game frame) and, for ships, `crew` (WOT `Max number of` Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts); `tools/export_boarding.py`, see `docs/re/boarding.md`
 - `data/crew.json`: all 297 crew members: race, species, name, points, active skills, portrait; campaign recruitment uses `points`, assigned skills feed gunnery/repair/boarding (portrait UI remains open)
@@ -227,6 +227,7 @@ entry is read, like a file's (an optional addition to format 1: without them not
 | `lights` | engine | array of `{pos, color?, lumens?, range?, radius?, flicker?, view?, section?}` | no | none; point lights on the ship (lanterns, lit windows), `pos` as a gun's, ship frame; `section` names a section's `layer`, and the light goes out when that section is destroyed (`docs/modding.md` "Lights on scenery and ships") |
 | `tow` | engine | `{"tower": [x, y, z], "towee": [x, y, z]}` | no | the model's `TowerPoint` / `ToweePoint` nodes, else the hull ends; where the tow line is held (tower) and fastened (towee), ship frame, game axes as a gun's `pos`; wins over the nodes when present |
 | `homing` | engine | `[x, y, z]` | no | the model's `TorpedoHomingPoint` node, else the vital hull's centre; where homing torpedoes aim, ship frame, game axes; wins over the node when present |
+| `boarding` | engine | array of `[x, y, z]` | no | the model's `BoardingEffectPoint` nodes; where boarders cross, ship frame, game axes (the fight's effect plays there; a base or island is boarded within reach of one); replaces the nodes when present; a type `data/boarding.json` lists keeps the table's points |
 | `crew_posts` | retail | object | no | one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two |
 | `lifeboats` | retail | integer | no | `0` |
 | `is_lifeboat` | retail | bool | no | `false` |
