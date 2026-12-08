@@ -120,7 +120,7 @@ pub(super) struct ShipDoc {
     /// Crew posts by role (`Gunners`, `Captains`, `First Mates`, `Navigators`, `Engineers`, `Riggers`, `Fighters`, `Lookouts`). Default: one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two.
     #[schemars(title = "Crew posts", extend("x-group" = "Combat"))]
     crew_posts: Option<HashMap<String, u64>>,
-    /// Name shown for the hull. Default: the hull's name string.
+    /// Name shown for the hull: a key of the game's strings. Default: the ship id without `Ship_`, `_` read as spaces.
     #[schemars(title = "Name", extend("x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
@@ -167,6 +167,8 @@ pub enum Fill {
     Hull,
     /// The weapon-panel slot nearest the gun on the generated outline (`shipart.rs`).
     WeaponPanel,
+    /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`.
+    ShipId,
 }
 impl Fill {
     /// The name in the schema.
@@ -177,6 +179,7 @@ impl Fill {
             Fill::NavyCutter => "navy_cutter",
             Fill::Hull => "hull",
             Fill::WeaponPanel => "weapon_panel",
+            Fill::ShipId => "ship_id",
         }
     }
 }
@@ -214,6 +217,9 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("engine_snd", Fill::RaceAndSize),
     ("tow", Fill::Hull),
     ("homing", Fill::Hull),
+    ("cloakable", Fill::ShipId),
+    ("display_name", Fill::ShipId),
+    ("icon", Fill::ShipId),
 ];
 /// PROVISIONAL: what a NEW ship (one that extends no existing ship and has no retail entry of the same id) must state in `ship.json`,
 /// dotted. Each of these is a key the loader would otherwise fill in silently (`race` as "", `core_hp` from the model or 100, `points` as

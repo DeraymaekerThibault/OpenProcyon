@@ -145,7 +145,7 @@ pub fn rule_schema() -> Value {
 ///
 /// Every property of the ship, guns and bullets schemas carries `"x-origin"`: `"retail"` or `"engine"` (a key the engine adds; the
 /// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
-/// `model`, `race_and_size`, `navy_cutter`, `hull` or `weapon_panel` (`data::SHIP_FILLS`); so do the nested keys it fills (`guns` `pos`
+/// `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel` or `ship_id` (`data::SHIP_FILLS`); so do the nested keys it fills (`guns` `pos`
 /// `rot` `bank` `parent_layer`, `engines` `pos` `rot` `fx` `parent_layer`, `physics` `MinExtents` ...), on their definitions.
 pub fn schemas() -> Vec<(&'static str, Value)> {
     let mut all = crate::data::schemas();
@@ -694,6 +694,7 @@ mod tests {
         assert_eq!(ship["properties"]["engines"]["x-default-from"], "model");
         assert_eq!(ship["properties"]["crew_posts"]["x-default-from"], "race_and_size");
         assert_eq!(ship["properties"]["tow"]["x-default-from"], "hull");
+        assert_eq!(ship["properties"]["cloakable"]["x-default-from"], "ship_id");
         assert_eq!(resolve(ship, &ship["properties"]["guns"])["properties"]["bank"]["x-default-from"], "weapon_panel");
     }
 

@@ -206,7 +206,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 | `race` | retail | string | no | empty |
 | `skirmish` | retail | bool | no | `false`: the ship is not offered on the fleet screen |
 | `points` | retail | integer | no | `0` (fleet cost) |
-| `display_name`, `icon` | retail | string | no | the hull's name string, an icon named from the id |
+| `display_name`, `icon` | retail | string | no | the id without `Ship_` (`_` as spaces), an icon named from the id |
 | `model`, `geometry` | engine | string | no | the ship's own folder (`model.glb`, `geometry.json`); another ship's id takes that ship's file |
 | `scene` | retail | string | no | none |
 | `core_hp` | retail | number | no | with a model: a quarter of the hull sections' HP, at least 50; without one: 100 |
@@ -250,6 +250,7 @@ game would use instead, not as a value to rely on.
 | `navy_cutter` | the PROVISIONAL Navy Cutter numbers | `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) |
 | `hull` | the model's node, else the hull's ends or vital centre | `tow`, `homing` |
 | `weapon_panel` | the weapon-panel slot nearest the gun on the generated outline | a gun's `bank` |
+| `ship_id` | the ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking only for an id containing `Submersible` | `display_name`, `icon`, `cloakable` |
 | `bullet` | the gun's own bullet (`BulletTypeName_Primary`): `true` for a torpedo or `Bullet_Gattling` | `guns.json` `Can Be Fired While Cloaked` |
 
 ## Silently ignored

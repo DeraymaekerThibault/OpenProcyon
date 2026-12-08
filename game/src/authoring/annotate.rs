@@ -5,7 +5,7 @@
 //! - `x-required-new` (guns and bullets: set in `authoring::schemas`, on the entry; the ship: here, on the schema's root, from
 //!   `SHIP_REQUIRED_NEW`, PROVISIONAL): the fields a NEW entry must set.
 //! - `x-default-from`: where the engine takes the value when the file leaves the key out, from the `SHIP_FILLS` table next to the
-//!   ship loader (`data/ships.rs`): `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel`. The one gun key the loader
+//!   ship loader (`data/ships.rs`): `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel`, `ship_id`. The one gun key the loader
 //!   derives (`Can Be Fired While Cloaked`, `bullet`) is marked on its field in `data/weapons.rs`.
 use serde_json::Value;
 
