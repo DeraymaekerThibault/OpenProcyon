@@ -116,7 +116,9 @@ both axes, so it is **2 x size** wide and high, with or without a Rectangle2D:
 * a primitive with a Rectangle2D replaces them with its four curves (defaults -1, 1, 1, -1, the same square); a rotation turns them;
 * the corners are turned into the view basis, then multiplied by the particle size: the size curve, or **0.08** when the primitive has
   none, times a distance factor when the primitive uses distance size scaling.
-Remake: `fx::draw` (the distance size scaling is not modelled). Example: the Grav Charge's `GravCharge_Medium_Bullet` Core at size
+Remake: `fx::draw`. Distance size scaling (`DistanceSizeScaling`: min distance, max distance, the size multiply at the min
+distance; 20 primitives, cannonball and carronade trails, ship-death chunks, crater smoke, ...) shrinks a particle near the camera:
+the multiply at or inside the min distance, full size at or beyond the max. PROVISIONAL: linear in between (the curve is not read). Example: the Grav Charge's `GravCharge_Medium_Bullet` Core at size
 1.0-1.5 is 2.0-3.0 units across, which covers the 2.88-long charge mesh.
 
 ## Particle initialisation

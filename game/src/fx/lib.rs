@@ -155,6 +155,8 @@ pub(super) struct Prim {
     pub(super) rgb: [Curve; 3],
     pub(super) alpha: Curve,
     pub(super) rect: Option<[Curve; 4]>,
+    /// `DistanceSizeScaling`: (min distance, max distance, size multiply at the min distance), shrinking particles near the camera.
+    pub(super) distance_scale: Option<[f32; 3]>,
     pub(super) flat: bool,
     pub(super) along_velocity: bool,
     pub(super) pseudo_dir: Option<Vec3>, // fixed streak axis in effect space (PseudoBillboardChunk)
@@ -273,6 +275,9 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
     let size = Curve::from(get(cp, &["SizeChunk", "SizeInterpolatorChunk"]));
     let rect = get(cp, &["Rectangle2dChunk"])
         .map(|r| ["TopLeftXInterpolatorChunk", "TopLeftYInterpolatorChunk", "BottomRightXInterpolatorChunk", "BottomRightYInterpolatorChunk"].map(|k| Curve::from(r.get(k))));
+    let distance_scale = get(cp, &["DistanceSizeScaling"])
+        .map(|d| ["Min distance scaling", "Max distance scaling", "min distance size multiply"].map(|k| d[k].as_f64().unwrap_or(f64::NAN) as f32))
+        .filter(|d| d.iter().all(|v| v.is_finite()));
     let life = get(cp, &["ExpirationChunk", "ExpirationInterpolateChunk"]).map(|c| Curve::from(Some(c))).filter(|c| !c.is_empty());
     let attract = get(cp, &["AttractionChunk"]).map(|a| {
         (
@@ -353,6 +358,7 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
         rgb,
         alpha,
         rect,
+        distance_scale,
         flat: cp.get("Flat").is_some(),
         along_velocity: get(cp, &["PseudoBillboardChunk", "PseudoDirectionUseVelocity"]).and_then(|v| v.as_bool()).unwrap_or(false),
         pseudo_dir: get(cp, &["PseudoBillboardChunk", "DirectionInterpolator3Chunk"]).map(|d| {

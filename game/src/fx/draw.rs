@@ -117,7 +117,7 @@ pub(super) fn render_fx(
                     continue;
                 }
                 let (pos, vel) = if prim.world { (pos, p.vel) } else { (gt.transform_point(pos), gt.affine().transform_vector3(p.vel)) };
-                let size = particle_size(prim, age) * f.size_scale;
+                let size = particle_size(prim, age, cam_pos.distance(pos)) * f.size_scale;
                 let col = [prim.rgb[0].at(age, 1.0), prim.rgb[1].at(age, 1.0), prim.rgb[2].at(age, 1.0), prim.alpha.at(age, 1.0)];
                 let tag = [p.seed, age / p.life];
                 if prim.to_prev {
@@ -187,9 +187,17 @@ pub(super) fn render_fx(
     }
 }
 
-/// A particle's size at `age`: its size curve, or 0.08 when the primitive has none (docs/re/effects.md "Particle quad").
-fn particle_size(prim: &Prim, age: f32) -> f32 {
-    prim.size.at(age, super::lib::DEFAULT_SIZE)
+/// A particle's size at `age`, `distance` from the camera: its size curve, or 0.08 when the primitive has none, times its distance
+/// factor (docs/re/effects.md "Particle quad").
+fn particle_size(prim: &Prim, age: f32, distance: f32) -> f32 {
+    prim.size.at(age, super::lib::DEFAULT_SIZE) * distance_factor(prim.distance_scale, distance)
+}
+/// `DistanceSizeScaling`: the near multiply at or inside the min distance, 1 at or beyond the max distance. PROVISIONAL: linear in
+/// between; the reading names the three values but not the curve.
+fn distance_factor(scale: Option<[f32; 3]>, distance: f32) -> f32 {
+    let Some([near, far, multiply]) = scale else { return 1.0 };
+    let t = if far > near { ((distance - near) / (far - near)).clamp(0.0, 1.0) } else { 1.0 };
+    multiply + (1.0 - multiply) * t
 }
 /// The quad's corners (left, top, right, bottom) before the size: the Rectangle2D's curves (defaults -1, 1, 1, -1), else that same
 /// square, so a particle is 2 x size across.
@@ -247,7 +255,7 @@ mod tests {
     fn a_particle_is_twice_its_size_across() {
         let core = parse_prim(&serde_json::json!({"CommonPropertiesChunk": {"SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 1.0]]}}}}), &mut vec![]);
         let [x0, y0, x1, y1] = quad_corners(&core, 0.0);
-        assert_eq!(((x1 - x0) * particle_size(&core, 0.0), (y0 - y1) * particle_size(&core, 0.0)), (2.0, 2.0));
+        assert_eq!(((x1 - x0) * particle_size(&core, 0.0, 100.0), (y0 - y1) * particle_size(&core, 0.0, 100.0)), (2.0, 2.0));
         let plank = parse_prim(
             &serde_json::json!({"CommonPropertiesChunk": {"Rectangle2dChunk": {
                 "TopLeftXInterpolatorChunk": {"curve": [[0.0, -1.0]]}, "TopLeftYInterpolatorChunk": {"curve": [[0.0, 10.0]]},
@@ -255,7 +263,22 @@ mod tests {
             &mut vec![],
         );
         assert_eq!(quad_corners(&plank, 0.0), [-1.0, 10.0, 1.0, -10.0]);
-        assert_eq!(particle_size(&plank, 0.0), 0.08, "no size curve");
+        assert_eq!(particle_size(&plank, 0.0, 100.0), 0.08, "no size curve");
+    }
+
+    /// `DistanceSizeScaling` shrinks a particle near the camera: the near multiply inside the min distance, full size beyond the
+    /// max (a cannonball trail: 1, 50, 0.1).
+    #[test]
+    fn distance_size_scaling_shrinks_particles_near_the_camera() {
+        let trail = parse_prim(
+            &serde_json::json!({"CommonPropertiesChunk": {
+                "SizeChunk": {"SizeInterpolatorChunk": {"curve": [[0.0, 4.0]]}},
+                "DistanceSizeScaling": {"Min distance scaling": 1.0, "Max distance scaling": 50.0, "min distance size multiply": 0.1}}}),
+            &mut vec![],
+        );
+        assert!((particle_size(&trail, 0.0, 0.5) - 0.4).abs() < 1e-6, "inside the min distance");
+        assert!((particle_size(&trail, 0.0, 25.5) - 4.0 * 0.55).abs() < 1e-5, "halfway");
+        assert_eq!(particle_size(&trail, 0.0, 80.0), 4.0, "beyond the max distance: full size");
     }
 
     #[test]
