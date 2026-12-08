@@ -32,7 +32,7 @@ Short form first (paths by area), the full description of every path under "Deta
 | `data/weapons/guns.json` | Every gun: range, rate, accuracy, arcs, meshes, sounds, optional cost/race/mount |
 | `data/ai/weapons.json` | Optional, mods: the guns computer captains may fit |
 | `data/weapons/bullets.json` | Every projectile: lifetime, FX, impact sounds, damage per material |
-| `data/boarding.json` | Boarding points per type and crew maxima per ship |
+| `data/boarding.json` | Boarding points per type and crew maxima per ship (mods merge it key by key) |
 | `data/crew.json` | All 297 crew members: race, species, name, points, skills, portrait |
 
 **Maps and missions**

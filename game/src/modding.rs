@@ -651,6 +651,7 @@ pub const MERGED: &[&str] = &[
     "data/docks.json",
     "data/scenery.json",
     "data/crew_nodes.json",
+    "data/boarding.json",
     crate::data::lamps::SCENERY_LIGHTS,
     "data/weapons/guns.json",
     "data/weapons/bullets.json",
@@ -1700,6 +1701,24 @@ mod tests {
         std::fs::write(m.join("data/docks.json"), r#"{"FerrumTown": {"points": [{"label": "Berth1", "pos": [1, 2, 0], "yaw": 1.5}], "tender": true}}"#).unwrap();
         let c: Value = read(&overlay(&base, &[m], None).join("data/docks.json")).unwrap();
         assert!(c["Base_X"]["points"].is_array() && c["FerrumTown"]["points"].is_array(), "a mod's dock points are added beside the retail ones");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// A mod's `data/boarding.json` adds types beside the retail ones and changes only what it gives of a type it names.
+    #[test]
+    fn boarding_points_merge_by_type() {
+        let dir = std::env::temp_dir().join(format!("procyon-mod-boarding-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (base, m) = (dir.join("assets"), dir.join("mod"));
+        for d in [base.join("data"), m.join("data")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(base.join("data/boarding.json"), r#"{"Base_X": {"points": [[0, 0, 0]]}, "Ship_Y": {"points": [[1, 0, 0]], "crew": [1, 1, 1, 1, 1, 1, 1, 0]}}"#).unwrap();
+        std::fs::write(m.join("data/boarding.json"), r#"{"Base_New": {"points": [[5, 5, 0]]}, "Ship_Y": {"points": [[2, 0, 0], [3, 0, 0]]}}"#).unwrap();
+        let c: Value = read(&overlay(&base, &[m], None).join("data/boarding.json")).unwrap();
+        assert_eq!(c["Base_X"]["points"], serde_json::json!([[0, 0, 0]]), "a retail type the mod leaves alone stays");
+        assert_eq!(c["Base_New"]["points"], serde_json::json!([[5, 5, 0]]), "a new type is added");
+        assert_eq!(c["Ship_Y"]["points"].as_array().unwrap().len(), 2, "the points the mod gives replace the type's");
+        assert_eq!(c["Ship_Y"]["crew"][0], 1, "the type's crew it does not give stays");
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

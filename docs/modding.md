@@ -230,7 +230,7 @@ How a file combines with the one below it depends on its path:
 
 | Path | Rule |
 |---|---|
-| `data/weapons/guns.json`, `data/weapons/bullets.json`, `data/ai/weapons.json`, `data/collision.json`, `data/docks.json`, `data/scenery.json`, `data/crew_nodes.json`, `data/lights.json`, `menu/strings.json`, `hud/scales.json`, `data/render/skies.json`, `data/render/nebulae.json` | **merged**, deep: objects combine key by key, so a new key is added and an existing one changes only the keys you give; arrays and scalars replace. A file that is not valid JSON, or not an object, does not just get ignored: the merge replaces the whole table below it with that bad value and the game then fails or shows blank text (see "Troubleshooting") |
+| `data/weapons/guns.json`, `data/weapons/bullets.json`, `data/ai/weapons.json`, `data/collision.json`, `data/docks.json`, `data/scenery.json`, `data/crew_nodes.json`, `data/boarding.json`, `data/lights.json`, `menu/strings.json`, `hud/scales.json`, `data/render/skies.json`, `data/render/nebulae.json` | **merged**, deep: objects combine key by key, so a new key is added and an existing one changes only the keys you give; arrays and scalars replace. A file that is not valid JSON is skipped with an error line (the table stays as without it); one that is valid JSON but not an object does not just get ignored: the merge replaces the whole table below it with that value and the game then fails or shows blank text (see "Troubleshooting") |
 | a `.json` file containing `"extends"` | merged over its parent (below); the `extends` key is dropped |
 | `textures/<retail texture name>.png` | **not placed**: replaces that retail texture by name inside every model that uses it (below); the later mod wins for one name |
 | any other file (every other JSON such as `data/render/look.json`, `data/hud/theme.json`, `data/hud/slices.json`, `data/fx/wake_tint.json`, images, models, sounds, shaders) | **replaced** whole; with two mods the later one wins and the earlier one's file is gone |
@@ -668,7 +668,9 @@ race and size), `crew_posts` (one gunner per two guns, a captain, mate, navigato
 `sphere`, extents, `icon`. Other optional keys the loader reads: `sight` (default 400), `ring` (0.65), `cloakable` (true only for ids containing `Submersible`), `fuel`, `lifeboats`, `is_lifeboat`, `model` and `geometry` (another ship's folder to take `model.glb` / `geometry.json` from), `names.json` (a list of names open skirmish maps pick from). Unknown keys are ignored. `race` picks the engines, sounds and HUD skin; `display_name` is a string id the mod adds in
 `menu/strings.json`; `points` and `"skirmish": true` list the ship on the fleet screen. Crew and boarding points of a ship that
 `data/boarding.json` does not list come from `crew_posts` and the model (its `BoardingEffectPoint` nodes), or from `ship.json`
-`boarding`, a list of `[x, y, z]` in the ship's own frame, game axes, which replaces the nodes. A ship is boarded from harpoon reach
+`boarding`, a list of `[x, y, z]` in the ship's own frame, game axes, which replaces the nodes. `data/boarding.json` itself merges key
+by key (`{"<type>": {"points": [[x, y, z], ...], "crew": [8 numbers]}}`): a mod's copy adds types or changes the keys it gives of a
+listed one (a `points` list replaces that type's list), and the retail types it does not name stay. A ship is boarded from harpoon reach
 whatever its points: they only place the fight's effect. A base or island is boarded only within reach of one of its points, so a
 new base needs them (in its scenery model or in `boarding`). A type the table lists keeps the table's points (`--check-mod` warns).
 

@@ -19,7 +19,8 @@ pub enum Source {
     Json { pointer: String },
     /// The model supplies it: the name of the hardpoint node, or of the mesh node (the section's `layer`).
     Model { name: String },
-    /// Neither does; the loader's default. `rule` says which (marked PROVISIONAL where the engine guessed).
+    /// Neither does; the loader's default, or for the boarding points of a type `data/boarding.json` lists, that table. `rule` says
+    /// which (marked PROVISIONAL where the engine guessed).
     Fallback { rule: String },
 }
 
@@ -318,7 +319,17 @@ pub fn resolved_ship(root: &Path, id: &str) -> Result<ResolvedShip, crate::data:
     let raw: Value = crate::data::load(&path)?;
     let (_, parts) =
         build(root, id, None).map_err(|message| crate::data::DataError::Read { path, source_mod: None, error: std::io::Error::new(std::io::ErrorKind::InvalidData, message) })?;
-    Ok(parts.finish(id, &raw))
+    let mut ship = parts.finish(id, &raw);
+    // A type `data/boarding.json` lists keeps the table's points (`boarding::register`), whatever `ship.json` or the model gives.
+    if let Some(points) = crate::data::try_json(&root.join("data/boarding.json")).and_then(|t| t.get(id)?.get("points")?.as_array().cloned()) {
+        ship.hardpoints.retain(|h| h.kind != HardpointKind::Boarding);
+        for (i, p) in points.iter().enumerate() {
+            let pos = std::array::from_fn(|k| p[k].as_f64().unwrap_or(0.0));
+            let rule = format!("data/boarding.json lists this type: /{}/points/{i}", id.replace('~', "~0").replace('/', "~1"));
+            ship.hardpoints.push(Hardpoint { kind: HardpointKind::Boarding, name: String::new(), pos, rot: None, fx: None, source: Source::Fallback { rule } });
+        }
+    }
+    Ok(ship)
 }
 
 #[cfg(test)]
@@ -412,6 +423,19 @@ mod tests {
         assert_eq!(points, [([1.0, 2.0, 3.0], Source::json("/boarding/0")), ([-1.0, 2.0, 3.0], Source::json("/boarding/1"))], "the model's 'Crew entry' node is not used");
         let class = crate::data::try_load_class(&root, "S", &HashMap::new()).unwrap();
         assert_eq!(class.boarding_points.iter().map(|p| crate::data::unconv(*p)).collect::<Vec<_>>(), [[1.0, 2.0, 3.0], [-1.0, 2.0, 3.0]]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A type `data/boarding.json` lists shows the table's points, as the game uses them, not `boarding` or the model's nodes.
+    #[test]
+    fn a_type_the_boarding_table_lists_shows_the_tables_points() {
+        let root = folder("table", json!({"boarding": [[1, 2, 3]]}));
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("data/boarding.json"), json!({"S": {"points": [[4, 5, 6], [7, 8, 9]]}}).to_string()).unwrap();
+        let r = resolved_ship(&root, "S").unwrap();
+        let points: Vec<_> = of(&r, HardpointKind::Boarding).iter().map(|h| h.pos).collect();
+        assert_eq!(points, [[4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+        assert!(matches!(&of(&r, HardpointKind::Boarding)[1].source, Source::Fallback { rule } if rule.contains("data/boarding.json") && rule.ends_with("/S/points/1")));
         std::fs::remove_dir_all(root).unwrap();
     }
 
