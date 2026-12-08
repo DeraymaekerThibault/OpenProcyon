@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The files of `content/templates/`, in the order [`templates`] lists them: the three blocks, then the mission templates.
-const FILES: [&str; 7] = [
+const FILES: [&str; 8] = [
     include_str!("../../../content/templates/dialogue.json"),
     include_str!("../../../content/templates/cutscene.json"),
     include_str!("../../../content/templates/failsafe.json"),
@@ -20,6 +20,7 @@ const FILES: [&str; 7] = [
     include_str!("../../../content/templates/ambush-on-arrival.json"),
     include_str!("../../../content/templates/escort-to-gate.json"),
     include_str!("../../../content/templates/sink-group.json"),
+    include_str!("../../../content/templates/survive.json"),
 ];
 
 /// One template file.
@@ -70,6 +71,36 @@ pub struct Expansion {
 
 /// The kinds a parameter may have.
 pub const PARAMETER_KINDS: [&str; 8] = ["text", "number", "group", "volume", "point", "point_set", "speech_event", "rule"];
+
+/// The parameter kinds that name a place drawn on the map (an area, an objective point, a point set): what a mission with players and
+/// ships only does not have yet.
+const GEOMETRY_KINDS: [&str; 3] = ["volume", "point", "point_set"];
+
+impl Template {
+    /// Whether the template is an ending: it writes `"victory": "objectives"` and a `required` task, so its task alone wins the
+    /// mission when done and loses it when failed. Read from the template's own content, not a separate flag, so it cannot drift.
+    pub fn is_ending(&self) -> bool {
+        self.mission.get("victory").and_then(Value::as_str) == Some("objectives") && self.tasks.iter().any(|t| t["required"] == Value::Bool(true))
+    }
+
+    /// The kinds of names the mission must define before the template can be filled in: the [`PARAMETER_KINDS`] of its parameters other
+    /// than `text` and `number` (which the author types), in parameter order, each once. `["group"]` for `sink-group`.
+    pub fn needs(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = vec![];
+        for p in self.parameters.iter().filter(|p| p.kind != "text" && p.kind != "number") {
+            if !out.contains(&p.kind.as_str()) {
+                out.push(&p.kind);
+            }
+        }
+        out
+    }
+
+    /// Whether one of [`Template::needs`] is a place drawn on the map (`volume`, `point`, `point_set`). An ending without it is one a new
+    /// mission with only players and ships can take ("New mission" offers these).
+    pub fn needs_geometry(&self) -> bool {
+        self.needs().iter().any(|k| GEOMETRY_KINDS.contains(k))
+    }
+}
 
 /// Every template, blocks first. The files are compiled in and tested to parse, so this does not fail.
 pub fn templates() -> Vec<Template> {
@@ -196,7 +227,7 @@ mod tests {
     fn every_template_parses_and_is_listed() {
         let all = templates();
         let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["dialogue", "cutscene", "failsafe", "reach-point", "ambush-on-arrival", "escort-to-gate", "sink-group"]);
+        assert_eq!(ids, ["dialogue", "cutscene", "failsafe", "reach-point", "ambush-on-arrival", "escort-to-gate", "sink-group", "survive"]);
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content/templates");
         let on_disk = std::fs::read_dir(dir).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "json")).count();
         assert_eq!(on_disk, all.len(), "a file in content/templates/ is not listed in FILES");
@@ -209,6 +240,47 @@ mod tests {
             }
         }
         assert!(template_schema()["properties"]["parameters"].is_object());
+    }
+
+    #[test]
+    fn endings_and_what_they_need() {
+        let all = templates();
+        let endings: Vec<&str> = all.iter().filter(|t| t.is_ending()).map(|t| t.id.as_str()).collect();
+        assert_eq!(endings, ["reach-point", "ambush-on-arrival", "escort-to-gate", "sink-group", "survive"]);
+        // A block is never an ending; every whole-objective template is one.
+        assert!(all.iter().all(|t| t.is_ending() == (t.kind == "mission")));
+        let bare: Vec<&str> = all.iter().filter(|t| t.is_ending() && !t.needs_geometry()).map(|t| t.id.as_str()).collect();
+        assert_eq!(bare, ["sink-group", "survive"]);
+        let by_id = |id: &str| all.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(by_id("sink-group").needs(), ["group"]);
+        assert_eq!(by_id("survive").needs(), ["group"]);
+        assert_eq!(by_id("reach-point").needs(), ["group", "volume", "point"]);
+        assert_eq!(by_id("failsafe").needs(), ["group", "volume", "rule"]);
+    }
+
+    /// An ending that needs no geometry, filled in on a mission with players and ships only, checks clean.
+    #[test]
+    fn a_bare_ending_checks_clean_on_a_mission_with_only_players_and_ships() {
+        for t in templates().into_iter().filter(|t| t.is_ending() && !t.needs_geometry()) {
+            let mut mission = json!({
+                "players": ["Hero", "Raiders"], "alliances": [], "player_start": {"name": "Hero"},
+                "ships": [
+                    {"id": 1, "type": "Ship_Navy_Cutter", "group": "Hero", "name": "Dauntless", "primary": true, "pos": [0.0, 0.0, 0.0]},
+                    {"id": 2, "type": "Ship_Pirate_Sloop", "group": "Raiders", "name": "Raider", "pos": [400.0, 600.0, 0.0]}
+                ],
+                "tasks": [], "rules": []
+            });
+            let params: BTreeMap<String, String> =
+                t.parameters.iter().filter(|p| p.default.is_none()).map(|p| (p.name.clone(), if p.name == "target" { "Raiders" } else { "Hero" }.to_string())).collect();
+            let x = expand_template(&t, &params).unwrap_or_else(|e| panic!("{}: {e}", t.id));
+            mission["rules"] = x.rules.into();
+            mission["tasks"] = x.tasks.into();
+            for (k, v) in x.mission {
+                mission[k] = v;
+            }
+            let problems = check_mission(&mission, &json!({}), &json!({"speech": {}, "messages": {}, "ship_names": {}}), false);
+            assert!(problems.is_empty(), "{}: {problems:#?}", t.id);
+        }
     }
 
     #[test]

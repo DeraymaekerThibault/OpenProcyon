@@ -538,6 +538,19 @@ fn holds(cond: Value, w: &[Unit]) -> bool {
     s.flag("yes")
 }
 
+/// A group or player with no ships is never destroyed, so an ending on `Group Destroyed` does not end a mission that has no ships yet:
+/// it never holds while the group stays empty (until `OP Spawn Ship` or a transfer gives it a ship).
+#[test]
+fn group_destroyed_never_holds_for_a_group_with_no_ships() {
+    let cond = json!({"Type": "Group Destroyed", "Group Name": "Raiders"});
+    assert!(!holds(cond.clone(), &[]));
+    assert!(!holds(cond, &[unit(1, "Hero", 0.0, 0.0)]));
+    let mut s =
+        script(json!({"groups": {"Empty": []}, "rules": [rule("r", true, json!([{"Type": "Group Destroyed", "Group Name": "Empty"}]), json!([set_flag("yes")]))]}), Value::Null);
+    s.step(&[], 0.1, false);
+    assert!(!s.flag("yes"));
+}
+
 #[test]
 fn board_ship_hands_the_boarders_and_the_target_group_to_the_world() {
     let w = [unit(1, "Raiders", 0.0, 0.0), unit(2, "Raiders", 5.0, 0.0), unit(3, "Merchant", 50.0, 0.0), unit(4, "Merchant", 90.0, 0.0)];
