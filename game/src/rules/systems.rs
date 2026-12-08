@@ -238,8 +238,9 @@ fn update(
     let input = std::mem::take(&mut *input);
     let (campaign, opening, dt) = (mission.is_some(), mission.as_ref().is_some_and(|m| m.opening.is_some()), time.delta_secs());
     if let Some(m) = mission.as_deref_mut() {
-        // Tutorials and mods' custom missions run the same interpreter but do not count toward the retail campaign.
-        if crate::campaign::is_campaign(&m.id) && !extra.cheats.as_ref().is_some_and(|c| c.used) {
+        // Tutorials and mods' custom missions run the same interpreter but do not count toward the retail campaign; nor does a
+        // `--ship` play-test.
+        if crate::campaign::is_campaign(&m.id) && !extra.cheats.as_ref().is_some_and(|c| c.used) && cfg.mission_ship.is_none() {
             extra.campaign_points.record(&m.id, m.script.score);
         }
         crate::smoke::dock(&cfg, m, &mut extra.dock_smoke_skipped, &mut ships);

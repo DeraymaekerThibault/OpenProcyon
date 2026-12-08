@@ -561,6 +561,14 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         has_id
     });
     let player_group = mission.data["player_start"]["name"].clone();
+    // A lifeboat class would spawn the command ship as a lifeboat, outside the fleet.
+    let ship = ship.filter(|c| {
+        let boat = lib.classes.iter().any(|k| k.is_lifeboat && k.name == *c);
+        if boat {
+            error!("--ship {c}: a lifeboat cannot be the command ship; the mission's own ship is used");
+        }
+        !boat
+    });
     let primary_id = human_ship(&mut ships, &mission.data["player_start"], ship);
     let local_owner: crate::names::Owner = player_group.as_str().unwrap_or_default().into();
     commands.queue(move |w: &mut World| {
@@ -632,7 +640,7 @@ pub fn human_ship(ships: &mut Vec<Value>, start: &Value, class: Option<&str>) ->
         ships.len() - 1
     });
     if let Some(class) = class {
-        info!("--ship: the mission's command ship {} is a {class}", ships[index]["type"]);
+        info!("--ship: the mission's command ship, a {}, becomes a {class}", ships[index]["type"].as_str().unwrap_or_default());
         ships[index]["type"] = class.into();
     }
     ships[index]["id"].as_i64().unwrap_or(-1)

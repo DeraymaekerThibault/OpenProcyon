@@ -159,7 +159,8 @@ To try another ship in a mission, start it from the command line with `--ship <c
 it carries comes from its new class: Crew & Arms fittings are kept per class and ship name, so a fitting saved for the old hull
 does not carry over; the ship gets the class's stock guns, the command crew every command ship has and rating-1 hands. A class the
 game does not know stops the game when the battle starts, with `unknown ship <class>`, as `--ship` does on a skirmish map. Without
-`--ship`, and in battles started from the menus, the mission's own ship is used. PROVISIONAL: a mission written around its hull (a
+`--ship`, in battles started from the menus (Load included), in the next mission (N after a win) and with a lifeboat class, the
+mission's own ship is used. A `--ship` battle does not add to the campaign points. PROVISIONAL: a mission written around its hull (a
 tender's dock points, a tow, a hull's size or speed) may not be winnable in another.
 
 ### Allies, enemies and stances

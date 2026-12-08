@@ -351,7 +351,8 @@ pub fn restart(
     }
     let new_mission = next.is_some();
     if new_mission {
-        cfg.map = next;
+        // `--ship` play-tests the one mission it was given with.
+        (cfg.map, cfg.mission_ship) = (next, None);
     }
     cfg.ended = None;
     reset_console_state(&mut cheats, &mut dev, new_mission);
