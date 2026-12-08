@@ -327,20 +327,24 @@ pub(super) fn complete(j: &mut ShipDoc, facts: &Facts, root: &Path) {
             e.parent_layer = e.pos.and_then(|p| carrier(facts, &layer_refs, p));
         }
     }
+    let fx = if size < 14.0 {
+        "Wake_Light"
+    } else if size < 28.0 {
+        "Wake_Medium"
+    } else {
+        "Wake_Heavy"
+    };
+    // A wake the file lists without its effect takes the one a derived wake gets, as an engine does.
+    for w in j.wakes.iter_mut().flatten() {
+        w.fx.get_or_insert_with(|| fx.into());
+    }
     if j.wakes.is_none() {
-        let fx = if size < 14.0 {
-            "Wake_Light"
-        } else if size < 28.0 {
-            "Wake_Medium"
-        } else {
-            "Wake_Heavy"
-        };
-        let mut wakes: Vec<WakeDoc> = points(facts, "WakePlacement").map(|p| WakeDoc { pos: p.pos, fx: fx.into(), label: None, rot: None }).collect();
+        let mut wakes: Vec<WakeDoc> = points(facts, "WakePlacement").map(|p| WakeDoc { pos: p.pos, fx: Some(fx.into()), label: None, rot: None }).collect();
         if wakes.is_empty() && !intact.is_empty() {
             // PROVISIONAL: a wake at the stern's waterline when the model has no wake node.
             let low = intact.iter().map(|l| l.aabb[0][2]).fold(f64::MAX, f64::min);
             let back = intact.iter().map(|l| l.aabb[0][1]).fold(f64::MAX, f64::min);
-            wakes.push(WakeDoc { pos: [0.0, back, low + 0.5], fx: fx.into(), label: None, rot: None });
+            wakes.push(WakeDoc { pos: [0.0, back, low + 0.5], fx: Some(fx.into()), label: None, rot: None });
         }
         j.wakes = Some(wakes);
     }
@@ -478,10 +482,13 @@ pub(crate) mod tests {
     fn what_ship_json_states_is_kept() {
         let f = read(&model()).unwrap();
         let mut j: ShipDoc = serde_json::from_value(serde_json::json!({"core_hp": 7, "engines": [], "crew_posts": {"Gunners": 9},
-            "guns": {"Gun_A": {"gun": "Gun", "arc_deg": 60, "pos": [1, 2, 3], "rot": [0, 0, 0], "parent_layer": "Stern"}}}))
+            "guns": {"Gun_A": {"gun": "Gun", "arc_deg": 60, "pos": [1, 2, 3], "rot": [0, 0, 0], "parent_layer": "Stern"}},
+            "wakes": [{"pos": [0, -1, 0], "fx": "My_Wake"}, {"pos": [0, -2, 0]}]}))
         .unwrap();
         complete(&mut j, &f, Path::new(""));
         assert_eq!(j.core_hp, Some(7.0));
+        let wakes: Vec<_> = j.wakes.as_ref().unwrap().iter().map(|w| w.fx.as_deref()).collect();
+        assert_eq!(wakes, [Some("My_Wake"), Some("Wake_Light")], "a listed wake without `fx` gets the size's effect");
         assert!(j.engines.unwrap().is_empty());
         assert_eq!(j.crew_posts.unwrap()["Gunners"], 9);
         assert_eq!((j.guns[0].1.pos, j.guns[0].1.parent_layer.as_deref()), (Some([1.0, 2.0, 3.0]), Some("Stern")));

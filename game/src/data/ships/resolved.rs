@@ -210,7 +210,7 @@ impl Parts {
             sections,
             guns,
             engines,
-            wakes: j.wakes.iter().flatten().map(|w| (w.pos, w.fx.clone())).collect(),
+            wakes: j.wakes.iter().flatten().filter_map(|w| Some((w.pos, w.fx.clone()?))).collect(),
             wake_nodes: nodes("WakePlacement").map(|p| p.name.clone()).collect(),
             flags: j.flags.iter().flatten().map(|f| (f.label.clone(), f.pos)).collect(),
             boarding: nodes("BoardingEffectPoint").map(|p| (p.name.clone(), p.pos)).collect(),

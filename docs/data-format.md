@@ -215,8 +215,8 @@ entry is read, like a file's (an optional addition to format 1: without them not
 | `core_hp` | retail | number | no | with a model: a quarter of the hull sections' HP, at least 50; without one: 100 |
 | `physics` | retail | object | no | `Mass` 4000, `MaxThrust` 60000, `MaxSpeed` 8, `RotationalFriction` 20, `MaxAngularAcceleration` 3 (PROVISIONAL, about a Navy Cutter's); `MinExtents`, `MaxExtents`, `CenterOfMass` default to the model |
 | `sections` | retail | object by label | no | built from the model's layers; each section needs `layer`, `material`, `hp`, `core_pct`, `vital_ship`, `vital_speed`, `vital_turn`; optional `vital_mission` (`false`), `swappable` (`true`), `adjacent` and `criticals` (empty), `destruct`, `debris`, `debris_fx` |
-| `guns` | retail | object by mount | no | none; each mount needs `gun` (a key of `guns.json`) and `arc_deg`; `pos`/`rot` default to the model's hardpoint node of that name, `bank` to the nearest weapon-panel slot, `parent_layer` none |
-| `engines`, `wakes`, `flags` | retail | arrays | no | from the model's `EnginePortPlacement`, `WakePlacement`, `FlagAttachmentPoint` nodes |
+| `guns` | retail | object by mount | no | none; each mount needs `gun` (a key of `guns.json`) and `arc_deg` (no default: every retail mount has its own arc, so there is no value a new one should start from); `pos`/`rot` default to the model's hardpoint node of that name, `bank` to the nearest weapon-panel slot, `parent_layer` none |
+| `engines`, `wakes`, `flags` | retail | arrays | no | from the model's `EnginePortPlacement`, `WakePlacement`, `FlagAttachmentPoint` nodes; a listed wake without `fx` gets the size's wake effect, as an engine without `fx` gets its race and size's |
 | `explosion_fx`, `repair_fx` | retail | string | no | by race and size |
 | `engine_snd` | retail | array of names | no | by race and size |
 | `sight` | retail | number | no | `400` (AI sight range) |
@@ -251,7 +251,7 @@ game would use instead, not as a value to rely on.
 | `x-default-from` | Meaning | Keys |
 |---|---|---|
 | `model` | derived from the ship's `model.glb` (layers, hardpoint nodes, geometry) | `core_hp`, `sections`, `engines`, `wakes`, `flags`, `sphere`, `physics` extents and centre of mass, a gun's or engine's `pos`, `rot`, `parent_layer` |
-| `race_and_size` | a choice by the hull's race and size | `crew_posts`, `explosion_fx`, `repair_fx`, `engine_snd`, an engine's `fx` |
+| `race_and_size` | a choice by the hull's race and size | `crew_posts`, `explosion_fx`, `repair_fx`, `engine_snd`, an engine's `fx`, a wake's `fx` (by size only) |
 | `navy_cutter` | the PROVISIONAL Navy Cutter numbers | `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) |
 | `hull` | the model's node, else the hull's ends or vital centre | `tow`, `homing` |
 | `weapon_panel` | the weapon-panel slot nearest the gun on the generated outline | a gun's `bank` |
