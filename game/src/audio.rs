@@ -286,8 +286,9 @@ fn hud_sounds(
     player: Option<Single<(&Ship, Has<crate::docking::Docker>, Has<crate::docking::Tower>), With<PlayerShip>>>,
     toggles: Res<crate::panels::Toggles>,
     mission: Option<Res<crate::campaign::Mission>>,
+    mark: Option<Res<crate::course::LastMoveMark>>,
     mut last: Local<Option<(EngineOrder, bool)>>,
-    mut last_wp: Local<Option<Vec3>>,
+    mut last_mark: Local<Option<(Vec3, f32)>>,
     mut out: MessageWriter<Sfx>,
 ) {
     let Some(player) = player else { return };
@@ -307,12 +308,19 @@ fn hud_sounds(
         }
     }
     *last = Some(now);
-    // A new last waypoint means a click (replace or Shift-add); reaching waypoints only shortens the list. PROVISIONAL: HUD_Move is the move-order click.
-    let wp = p.waypoints.last().copied();
-    if !docking && wp.is_some() && wp != *last_wp {
+    // The click follows this player's own move and course orders (the green marker), never the ship's waypoints: grapple, dock,
+    // tow and mission steering rewrite those every tick. PROVISIONAL: HUD_Move is the move-order click.
+    if move_clicked(&mut last_mark, mark.as_deref()) {
         out.write(Sfx::ui("HUD_Move"));
     }
-    *last_wp = wp;
+}
+
+/// A newly placed move marker (`course::LastMoveMark`) is a move-order click.
+fn move_clicked(last: &mut Option<(Vec3, f32)>, mark: Option<&crate::course::LastMoveMark>) -> bool {
+    let now = mark.and_then(|m| m.point.map(|p| (p, m.at)));
+    let new = now.is_some() && now != *last;
+    *last = now;
+    new
 }
 
 /// Crew line (content/voice/events.json, grouping from the community remake; tools/export_voices.py) when the player's engine order changes.
@@ -401,6 +409,19 @@ mod tests {
         for name in ["Engine_NAVY_MED", "Damage_Wood01", "Explosion_Heavy08", "BTL_NavyBig_Full02", "Ambience_Nebula", "Animal_WhaleCall01", "mtutamelia49a"] {
             assert!(crate::assets_dir().join(sound(name)).is_file(), "{name}");
         }
+    }
+
+    #[test]
+    fn only_a_new_move_marker_clicks() {
+        let (mut last, mut mark) = (None, crate::course::LastMoveMark::default());
+        assert!(!move_clicked(&mut last, None) && !move_clicked(&mut last, Some(&mark)), "no marker, no click");
+        mark.place(Vec3::X, 1.0);
+        assert!(move_clicked(&mut last, Some(&mark)), "a move order clicks once");
+        for _ in 0..5 {
+            assert!(!move_clicked(&mut last, Some(&mark)), "steering (grapple, dock) rewrites waypoints, not the marker: silent");
+        }
+        mark.place(Vec3::X, 2.0);
+        assert!(move_clicked(&mut last, Some(&mark)), "the same point ordered again clicks again");
     }
 
     #[test]
