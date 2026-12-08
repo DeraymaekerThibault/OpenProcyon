@@ -6,6 +6,25 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 
+// What the loader uses when a gun or bullet key is left out (or has the wrong type). The published schemas give the same constants
+// as the key's `default` (`#[schemars(extend("default" = ...))]`), so the two cannot differ.
+/// Ricochet factor at a range whose `*_RicochetFactor` is missing.
+const RICOCHET: f64 = 0.0;
+/// `SoundVolume` of a gun with a fire sound.
+const SOUND_VOLUME: f64 = 1.0;
+/// `SoundMaxDistance` of a gun with a fire sound.
+const SOUND_DISTANCE: f64 = 600.0;
+/// `LobAngle` of a lobbing gun, radians.
+const LOB_ANGLE: f64 = 0.785;
+/// A bullet's `hitpoints`.
+const BULLET_HITPOINTS: f64 = 1.0;
+/// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
+const FLAG: bool = false;
+
+/// The gun keys `GunDoc::into_def` fills in when an entry leaves them out, and from what: the `x-default-from` of the published guns
+/// schema (`authoring::annotate`), as `SHIP_FILLS` is for ships.
+pub const GUN_FILLS: &[(&str, super::Fill)] = &[("Can Be Fired While Cloaked", super::Fill::Bullet)];
+
 /// A field the original reader took with `as_str()`, `as_f64()`, ... and a default: a missing value or one of the wrong type is `None`.
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     Ok(Value::deserialize(d).ok().and_then(|v| serde_json::from_value(v).ok()))
@@ -29,120 +48,160 @@ impl<'de> Deserialize<'de> for Point {
 struct Visual {
     /// Turret base mesh name.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Base mesh")]
     base: Option<String>,
     /// Barrel mesh name.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Barrel mesh")]
     barrel: Option<String>,
     /// Barrel pivot, in the base frame.
+    #[schemars(title = "Barrel pivot")]
     pivot: Point,
     /// Muzzle points, in the base frame.
+    #[schemars(title = "Muzzles")]
     muzzles: Vec<Point>,
 }
 
 /// One entry of `guns.json`.
 #[derive(Deserialize, JsonSchema)]
+// `x-groups`: the form sections, in order; each key names its own with `x-group`.
+#[schemars(extend("x-groups" = ["Basics", "Firing", "Range and accuracy", "Aiming", "Look and sound"]))]
 pub(super) struct GunDoc {
     /// Mount size class, e.g. `Medium Mount`, `Heavy  Mount`, `Non-Selectable Special Mount` (whitespace normalised on load).
     #[serde(rename = "Mount Type", default, deserialize_with = "lenient")]
+    #[schemars(title = "Mount type", extend("x-group" = "Basics"))]
     mount_type: Option<String>,
     /// Fleet cost in victory points (non-negative integer). Missing: the gun cannot be bought.
     #[serde(rename = "Victory Point Cost", default, deserialize_with = "lenient")]
+    #[schemars(title = "Victory point cost", extend("x-group" = "Basics"))]
     points: Option<u32>,
     /// `None` or a race that cannot fit this gun.
     #[serde(rename = "Exclusion Race", default, deserialize_with = "lenient")]
+    #[schemars(title = "Excluded race", extend("x-group" = "Basics"))]
     exclusion: Option<String>,
     /// `true` for a point-defence gun (shoots down torpedoes).
     #[serde(rename = "Is PointDefense Gun", default, deserialize_with = "lenient")]
+    #[schemars(title = "Point defence", extend("default" = FLAG, "x-group" = "Basics"))]
     point_defense: Option<bool>,
     /// `true` for a torpedo launcher.
     #[serde(rename = "Is TorpedoLauncher Gun", default, deserialize_with = "lenient")]
+    #[schemars(title = "Torpedo launcher", extend("default" = FLAG, "x-group" = "Basics"))]
     torpedo_launcher: Option<bool>,
     /// Shell speed leaving the muzzle.
     #[serde(rename = "MuzzleSpeed")]
+    #[schemars(title = "Muzzle speed", extend("x-group" = "Firing"))]
     muzzle: f64,
     /// Seconds between bursts (the reload).
     #[serde(rename = "TimeBetweenBursts")]
+    #[schemars(title = "Reload time", extend("x-group" = "Firing"))]
     reload: f64,
     /// Shots per burst.
     #[serde(rename = "BulletsPerBurst")]
+    #[schemars(title = "Shots per burst", extend("x-group" = "Firing"))]
     burst: u32,
     /// Seconds between shots inside a burst.
     #[serde(rename = "DuringBurstReloadTime")]
+    #[schemars(title = "Time between shots", extend("x-group" = "Firing"))]
     burst_reload: f64,
     /// Whether each shot of a burst gets its own deviation.
     #[serde(rename = "CalculateAccuracyDeviationDuringBurst", default, deserialize_with = "lenient")]
+    #[schemars(title = "Deviation per shot", extend("default" = FLAG, "x-group" = "Range and accuracy"))]
     dev_per_shot: Option<bool>,
     /// Effective range.
     #[serde(rename = "EffectiveRange_Range")]
+    #[schemars(title = "Effective range", extend("x-group" = "Range and accuracy"))]
     effective_range: f64,
     /// Long range.
     #[serde(rename = "LongRange_Range")]
+    #[schemars(title = "Long range", extend("x-group" = "Range and accuracy"))]
     long_range: f64,
     /// Maximum range.
     #[serde(rename = "MaximumRange_Range")]
+    #[schemars(title = "Maximum range", extend("x-group" = "Range and accuracy"))]
     maximum_range: f64,
     /// Ricochet factor at effective range (0 when absent).
     #[serde(rename = "EffectiveRange_RicochetFactor", default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet at effective range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     effective_ricochet: Option<f64>,
     /// Ricochet factor at long range (0 when absent).
     #[serde(rename = "LongRange_RicochetFactor", default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet at long range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     long_ricochet: Option<f64>,
     /// Ricochet factor at maximum range (0 when absent).
     #[serde(rename = "MaximumRange_RicochetFactor", default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet at maximum range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     maximum_ricochet: Option<f64>,
     /// Accuracy deviation at effective range.
     #[serde(rename = "EffectiveRange_AccuracyDeviation")]
+    #[schemars(title = "Deviation at effective range", extend("x-group" = "Range and accuracy"))]
     effective_deviation: f64,
     /// Accuracy deviation at long range.
     #[serde(rename = "LongRange_AccuracyDeviation")]
+    #[schemars(title = "Deviation at long range", extend("x-group" = "Range and accuracy"))]
     long_deviation: f64,
     /// Accuracy deviation at maximum range.
     #[serde(rename = "MaximumRange_AccuracyDeviation")]
+    #[schemars(title = "Deviation at maximum range", extend("x-group" = "Range and accuracy"))]
     maximum_deviation: f64,
     /// Whether the shell drops under gravity.
     #[serde(rename = "BulletAffectedByGravity")]
+    #[schemars(title = "Affected by gravity", extend("x-group" = "Firing"))]
     gravity: bool,
     /// The shell fired: a key of `data/weapons/bullets.json`.
     #[serde(rename = "BulletTypeName_Primary")]
+    #[schemars(title = "Bullet", extend("x-group" = "Basics"))]
     bullet: String,
     /// Turret meshes: `base`, `barrel`, `pivot` and `muzzles` (points in the gun's frame, game axes).
+    #[schemars(title = "Turret model", extend("x-group" = "Look and sound"))]
     visual: Visual,
     /// Turret turn rate, radians per second.
     #[serde(rename = "HorizontalRotationSpeed")]
+    #[schemars(title = "Turn rate", extend("x-group" = "Aiming"))]
     yaw_speed: f64,
     /// Barrel elevation rate, radians per second.
     #[serde(rename = "VerticalRotationSpeed")]
+    #[schemars(title = "Elevation rate", extend("x-group" = "Aiming"))]
     pitch_speed: f64,
     /// Lowest barrel elevation, radians.
     #[serde(rename = "VerticalMinAngle")]
+    #[schemars(title = "Lowest elevation", extend("x-group" = "Aiming"))]
     pitch_min: f64,
     /// Highest barrel elevation, radians.
     #[serde(rename = "VerticalMaxAngle")]
+    #[schemars(title = "Highest elevation", extend("x-group" = "Aiming"))]
     pitch_max: f64,
     /// Effect played at the muzzle.
     #[serde(rename = "MuzzleFlashEffect", default, deserialize_with = "lenient")]
+    #[schemars(title = "Muzzle flash", extend("x-group" = "Look and sound"))]
     muzzle_fx: Option<String>,
     /// Fire sound (a beam gun plays it once as the charge starts).
     #[serde(rename = "SoundName", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fire sound", extend("x-group" = "Look and sound"))]
     sound: Option<String>,
     /// Fire sound volume.
     #[serde(rename = "SoundVolume", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fire sound volume", extend("default" = SOUND_VOLUME, "x-group" = "Look and sound"))]
     sound_volume: Option<f64>,
     /// Distance beyond which the fire sound is not heard.
     #[serde(rename = "SoundMaxDistance", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fire sound range", extend("default" = SOUND_DISTANCE, "x-group" = "Look and sound"))]
     sound_distance: Option<f64>,
     /// `true` for mortars and gravity charges, which fire on the fixed high arc `LobAngle`.
     #[serde(rename = "Is Lobbing Gun", default, deserialize_with = "lenient")]
+    #[schemars(title = "Lobbing gun", extend("default" = FLAG, "x-group" = "Firing"))]
     lobbing: Option<bool>,
     /// Lob arc angle, radians.
     #[serde(rename = "LobAngle", default, deserialize_with = "lenient")]
+    #[schemars(title = "Lob angle", extend("default" = LOB_ANGLE, "x-group" = "Firing"))]
     lob_angle: Option<f64>,
-    /// `true` for torpedoes and gatlings.
+    /// `true` for torpedoes and gatlings. Default: from the bullet (`true` for a torpedo or `Bullet_Gattling`).
     #[serde(rename = "Can Be Fired While Cloaked", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing"))]
     cloak_fire: Option<bool>,
     /// Not retail: a beam gun's `beam` block (`charge`, `duration`, `tick`, `ramp`, `max_power`; see docs/modding.md "A new weapon").
     /// Not retail: the mod beam block (`BeamDef::from_json` keeps its own defaults).
     #[serde(default)]
+    #[schemars(title = "Beam", extend("x-group" = "Firing"))]
     beam: Value,
 }
 
@@ -154,15 +213,15 @@ impl GunDoc {
             mount_type: self.mount_type.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
             points: self.points,
             exclusion: self.exclusion.filter(|s| s != "None"),
-            point_defense: self.point_defense.unwrap_or(false),
-            torpedo_launcher: self.torpedo_launcher.unwrap_or(false),
+            point_defense: self.point_defense.unwrap_or(FLAG),
+            torpedo_launcher: self.torpedo_launcher.unwrap_or(FLAG),
             muzzle: f(self.muzzle),
             reload: f(self.reload),
             burst: self.burst,
             burst_reload: f(self.burst_reload),
-            dev_per_shot: self.dev_per_shot.unwrap_or(false),
+            dev_per_shot: self.dev_per_shot.unwrap_or(FLAG),
             range: [f(self.effective_range), f(self.long_range), f(self.maximum_range)],
-            ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(0.0) as f32),
+            ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(RICOCHET) as f32),
             deviation: [f(self.effective_deviation), f(self.long_deviation), f(self.maximum_deviation)],
             gravity: self.gravity,
             family: GunFamily::Cannon,
@@ -178,8 +237,8 @@ impl GunDoc {
             pitch_speed: f(self.pitch_speed),
             pitch_limits: [f(self.pitch_min), f(self.pitch_max)],
             muzzle_fx: self.muzzle_fx,
-            sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(1.0) as f32, self.sound_distance.unwrap_or(600.0) as f32)),
-            lob: (self.lobbing == Some(true)).then(|| self.lob_angle.unwrap_or(0.785) as f32),
+            sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(SOUND_VOLUME) as f32, self.sound_distance.unwrap_or(SOUND_DISTANCE) as f32)),
+            lob: self.lobbing.unwrap_or(FLAG).then(|| self.lob_angle.unwrap_or(LOB_ANGLE) as f32),
             beam: BeamDef::from_json(&self.beam),
         }
     }
@@ -187,47 +246,74 @@ impl GunDoc {
 
 /// One entry of `bullets.json`.
 #[derive(Deserialize, JsonSchema)]
+// `x-groups`: the form sections, in order; each key names its own with `x-group`.
+#[schemars(extend("x-groups" = ["Basics", "Flight", "Payload", "Look and sound"]))]
 pub(super) struct BulletDoc {
     /// Torpedoes only: `Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration` for guided flight.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Torpedo physics", extend("x-group" = "Flight"))]
     physics: Option<serde_json::Map<String, Value>>,
     /// Model of the shell.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Model", extend("x-group" = "Look and sound"))]
     glb: Option<String>,
     /// Seconds the shell flies before it expires.
+    #[schemars(title = "Lifetime", extend("x-group" = "Flight"))]
     lifetime: f64,
     /// Hit points of a shell that can be shot down.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Hit points", extend("default" = BULLET_HITPOINTS, "x-group" = "Basics"))]
     hitpoints: Option<f64>,
     /// Impact sound volume.
+    #[schemars(title = "Impact volume", extend("x-group" = "Look and sound"))]
     impact_vol: f64,
     /// Distance beyond which the impact sound is not heard.
+    #[schemars(title = "Impact sound range", extend("x-group" = "Look and sound"))]
     impact_max: f64,
     /// Impact sounds by material name: a list of sound names each.
+    #[schemars(title = "Impact sounds", extend("x-group" = "Look and sound"))]
     impact_snd: HashMap<String, Vec<String>>,
+    /// Energy net: a ship it hits is slowed for `duration` seconds, its thrust and top speed times (1 - `dissipated`); nets stack. A
+    /// missing number is 0.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Net", extend("x-group" = "Payload"))]
     net: Option<serde_json::Map<String, Value>>,
     /// Effect played where the shell hits.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Hit effect", extend("x-group" = "Look and sound"))]
     hit_fx: Option<String>,
     /// Effect carried by the flying shell.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Flight effect", extend("x-group" = "Look and sound"))]
     bullet_fx: Option<String>,
     /// Kind of projectile.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Kind", extend("x-group" = "Basics"))]
     kind: Option<String>,
+    /// An exploding shell: a blast sphere growing to `radius` over `duration` seconds. With `kind` `GravCharge`, a gravity well of
+    /// `radius` that pulls everything inside toward its centre for `duration` seconds, `magnitude` at its strongest (default 40000).
+    /// Not read with `mine` or with `kind` `NovaMortar`.
     #[serde(default)]
+    #[schemars(title = "Blast", extend("x-group" = "Payload"))]
     blast: Value,
+    /// A mine, `sight` and `speed`: it drifts at `speed` toward ships within `sight` and bursts on contact. Wins over `blast`.
     #[serde(default)]
+    #[schemars(title = "Mine", extend("x-group" = "Payload"))]
     mine: Value,
+    /// Looping sound of the flying shell: `[name, volume, max distance]`; any other value plays none.
     #[serde(default)]
+    #[schemars(title = "Flight sound", extend("x-group" = "Look and sound"))]
     travel_snd: Value,
     /// Damage decal size: `Small`, `Medium` or `Large`.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Damage decal", extend("x-group" = "Look and sound"))]
     decal: Option<String>,
+    /// Ricochet sound by material: one sound name each (the game plays it at volume 1, heard up to 600; PROVISIONAL range).
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet sounds", extend("x-group" = "Look and sound"))]
     ricochet_snd: Option<serde_json::Map<String, Value>>,
     /// Damage by material: `[lower, upper, crit chance, fire chance, initial fire strength]`; more numbers are ignored.
+    #[schemars(title = "Damage", extend("x-group" = "Basics"))]
     damage: BTreeMap<String, Vec<f64>>,
 }
 
@@ -274,7 +360,7 @@ impl BulletDoc {
             physics,
             glb: self.glb,
             lifetime: self.lifetime as f32,
-            hitpoints: self.hitpoints.unwrap_or(1.0) as f32,
+            hitpoints: self.hitpoints.unwrap_or(BULLET_HITPOINTS) as f32,
             impact_vol: self.impact_vol as f32,
             impact_max: self.impact_max as f32,
             impact_snd: self.impact_snd,

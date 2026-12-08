@@ -65,6 +65,7 @@ pub struct MapDoc {
     pub name: Option<String>,
     /// Description shown in the lists (default empty).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub description: Option<String>,
     /// `true`: the map is offered in the skirmish menu (default `false`).
     #[serde(default, deserialize_with = "crate::data::lenient")]

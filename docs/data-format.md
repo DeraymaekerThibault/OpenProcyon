@@ -206,7 +206,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 | `race` | retail | string | no | empty |
 | `skirmish` | retail | bool | no | `false`: the ship is not offered on the fleet screen |
 | `points` | retail | integer | no | `0` (fleet cost) |
-| `display_name`, `icon` | retail | string | no | the hull's name string, an icon named from the id |
+| `display_name`, `icon` | retail | string | no | the id without `Ship_` (`_` as spaces), an icon named from the id |
 | `model`, `geometry` | engine | string | no | the ship's own folder (`model.glb`, `geometry.json`); another ship's id takes that ship's file |
 | `scene` | retail | string | no | none |
 | `core_hp` | retail | number | no | with a model: a quarter of the hull sections' HP, at least 50; without one: 100 |
@@ -234,8 +234,16 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 The published ship schema (`authoring::schemas`, `--dump-schemas`) marks each key the engine fills in when `ship.json` leaves it out with
 `"x-default-from"`, on the key and, where the engine fills a part of an entry, on that part (`guns` `pos`, `rot`, `bank`, `parent_layer`;
 `engines` `pos`, `rot`, `fx`, `parent_layer`; `physics` `MinExtents`, ...). One table in `game/src/data/ships.rs` (`SHIP_FILLS`) says
-which, and a test keeps the schema equal to it. Every property of the ship, guns and bullets schemas also has `"x-origin"`, the *Source*
+which, and a test keeps the schema equal to it. The guns schema uses the same annotation for the one gun key the loader derives
+when it is left out (`Can Be Fired While Cloaked`, from the bullet; the table `GUN_FILLS` in `game/src/data/weapons.rs`), and such a
+key carries no `default`; every other missing gun or bullet key is a fixed value, published
+as the key's `default` from the constant the loader uses (ricochet factors 0, `SoundVolume` 1, `SoundMaxDistance` 600, `LobAngle`
+0.785, a bullet's `hitpoints` 1, the four gun flags `false`), or is needed and has no default. Every property of the ship, guns and bullets schemas also has `"x-origin"`, the *Source*
 column above: `retail` or `engine`. The entry of the guns and bullets schemas carries `"x-required-new"`, a list of the fields a new entry must set (dotted: `visual.pivot`); it is an annotation, not JSON Schema `required`, because the entries of a mod are merged key by key and a change to a retail entry needs none. The ship schema has the same list on its root (PROVISIONAL, `SHIP_REQUIRED_NEW` in `game/src/data/ships.rs`): `race`, `core_hp`, `points`, `physics.*`, for a ship that extends nothing.
+Each key of that list also carries a `default` or `x-default-from` (`race` is empty, `points` 0, `core_hp` from the model, `physics` the Navy Cutter's), and both are true: the
+default is what the loader uses for any ship that leaves the key out, so the game still loads it, while `--check-mod` reports each
+key of the list a new ship leaves out as an error. A form shows such a key as required on a new ship, with the default as what the
+game would use instead, not as a value to rely on.
 
 | `x-default-from` | Meaning | Keys |
 |---|---|---|
@@ -244,6 +252,8 @@ column above: `retail` or `engine`. The entry of the guns and bullets schemas ca
 | `navy_cutter` | the PROVISIONAL Navy Cutter numbers | `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) |
 | `hull` | the model's node, else the hull's ends or vital centre | `tow`, `homing` |
 | `weapon_panel` | the weapon-panel slot nearest the gun on the generated outline | a gun's `bank` |
+| `ship_id` | the ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking only for an id containing `Submersible` | `display_name`, `icon`, `cloakable` |
+| `bullet` | the gun's own bullet (`BulletTypeName_Primary`): `true` for a torpedo or `Bullet_Gattling` | `guns.json` `Can Be Fired While Cloaked` |
 
 ## Silently ignored
 
