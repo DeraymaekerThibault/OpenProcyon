@@ -6,6 +6,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 
+// What the loader uses when a gun or bullet key is left out (or has the wrong type). The published schemas give the same constants
+// as the key's `default` (`#[schemars(extend("default" = ...))]`), so the two cannot differ.
+/// Ricochet factor at a range whose `*_RicochetFactor` is missing.
+const RICOCHET: f64 = 0.0;
+/// `SoundVolume` of a gun with a fire sound.
+const SOUND_VOLUME: f64 = 1.0;
+/// `SoundMaxDistance` of a gun with a fire sound.
+const SOUND_DISTANCE: f64 = 600.0;
+/// `LobAngle` of a lobbing gun, radians.
+const LOB_ANGLE: f64 = 0.785;
+/// A bullet's `hitpoints`.
+const BULLET_HITPOINTS: f64 = 1.0;
+/// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
+const FLAG: bool = false;
+
 /// A field the original reader took with `as_str()`, `as_f64()`, ... and a default: a missing value or one of the wrong type is `None`.
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     Ok(Value::deserialize(d).ok().and_then(|v| serde_json::from_value(v).ok()))
@@ -62,11 +77,11 @@ pub(super) struct GunDoc {
     exclusion: Option<String>,
     /// `true` for a point-defence gun (shoots down torpedoes).
     #[serde(rename = "Is PointDefense Gun", default, deserialize_with = "lenient")]
-    #[schemars(title = "Point defence", extend("x-group" = "Basics"))]
+    #[schemars(title = "Point defence", extend("default" = FLAG, "x-group" = "Basics"))]
     point_defense: Option<bool>,
     /// `true` for a torpedo launcher.
     #[serde(rename = "Is TorpedoLauncher Gun", default, deserialize_with = "lenient")]
-    #[schemars(title = "Torpedo launcher", extend("x-group" = "Basics"))]
+    #[schemars(title = "Torpedo launcher", extend("default" = FLAG, "x-group" = "Basics"))]
     torpedo_launcher: Option<bool>,
     /// Shell speed leaving the muzzle.
     #[serde(rename = "MuzzleSpeed")]
@@ -86,7 +101,7 @@ pub(super) struct GunDoc {
     burst_reload: f64,
     /// Whether each shot of a burst gets its own deviation.
     #[serde(rename = "CalculateAccuracyDeviationDuringBurst", default, deserialize_with = "lenient")]
-    #[schemars(title = "Deviation per shot", extend("x-group" = "Range and accuracy"))]
+    #[schemars(title = "Deviation per shot", extend("default" = FLAG, "x-group" = "Range and accuracy"))]
     dev_per_shot: Option<bool>,
     /// Effective range.
     #[serde(rename = "EffectiveRange_Range")]
@@ -102,15 +117,15 @@ pub(super) struct GunDoc {
     maximum_range: f64,
     /// Ricochet factor at effective range (0 when absent).
     #[serde(rename = "EffectiveRange_RicochetFactor", default, deserialize_with = "lenient")]
-    #[schemars(title = "Ricochet at effective range", extend("x-group" = "Range and accuracy"))]
+    #[schemars(title = "Ricochet at effective range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     effective_ricochet: Option<f64>,
     /// Ricochet factor at long range (0 when absent).
     #[serde(rename = "LongRange_RicochetFactor", default, deserialize_with = "lenient")]
-    #[schemars(title = "Ricochet at long range", extend("x-group" = "Range and accuracy"))]
+    #[schemars(title = "Ricochet at long range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     long_ricochet: Option<f64>,
     /// Ricochet factor at maximum range (0 when absent).
     #[serde(rename = "MaximumRange_RicochetFactor", default, deserialize_with = "lenient")]
-    #[schemars(title = "Ricochet at maximum range", extend("x-group" = "Range and accuracy"))]
+    #[schemars(title = "Ricochet at maximum range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     maximum_ricochet: Option<f64>,
     /// Accuracy deviation at effective range.
     #[serde(rename = "EffectiveRange_AccuracyDeviation")]
@@ -161,19 +176,19 @@ pub(super) struct GunDoc {
     sound: Option<String>,
     /// Fire sound volume.
     #[serde(rename = "SoundVolume", default, deserialize_with = "lenient")]
-    #[schemars(title = "Fire sound volume", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Fire sound volume", extend("default" = SOUND_VOLUME, "x-group" = "Look and sound"))]
     sound_volume: Option<f64>,
     /// Distance beyond which the fire sound is not heard.
     #[serde(rename = "SoundMaxDistance", default, deserialize_with = "lenient")]
-    #[schemars(title = "Fire sound range", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Fire sound range", extend("default" = SOUND_DISTANCE, "x-group" = "Look and sound"))]
     sound_distance: Option<f64>,
     /// `true` for mortars and gravity charges, which fire on the fixed high arc `LobAngle`.
     #[serde(rename = "Is Lobbing Gun", default, deserialize_with = "lenient")]
-    #[schemars(title = "Lobbing gun", extend("x-group" = "Firing"))]
+    #[schemars(title = "Lobbing gun", extend("default" = FLAG, "x-group" = "Firing"))]
     lobbing: Option<bool>,
     /// Lob arc angle, radians.
     #[serde(rename = "LobAngle", default, deserialize_with = "lenient")]
-    #[schemars(title = "Lob angle", extend("x-group" = "Firing"))]
+    #[schemars(title = "Lob angle", extend("default" = LOB_ANGLE, "x-group" = "Firing"))]
     lob_angle: Option<f64>,
     /// `true` for torpedoes and gatlings. Default: from the bullet (`true` for a torpedo or `Bullet_Gattling`).
     #[serde(rename = "Can Be Fired While Cloaked", default, deserialize_with = "lenient")]
@@ -194,15 +209,15 @@ impl GunDoc {
             mount_type: self.mount_type.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
             points: self.points,
             exclusion: self.exclusion.filter(|s| s != "None"),
-            point_defense: self.point_defense.unwrap_or(false),
-            torpedo_launcher: self.torpedo_launcher.unwrap_or(false),
+            point_defense: self.point_defense.unwrap_or(FLAG),
+            torpedo_launcher: self.torpedo_launcher.unwrap_or(FLAG),
             muzzle: f(self.muzzle),
             reload: f(self.reload),
             burst: self.burst,
             burst_reload: f(self.burst_reload),
-            dev_per_shot: self.dev_per_shot.unwrap_or(false),
+            dev_per_shot: self.dev_per_shot.unwrap_or(FLAG),
             range: [f(self.effective_range), f(self.long_range), f(self.maximum_range)],
-            ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(0.0) as f32),
+            ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(RICOCHET) as f32),
             deviation: [f(self.effective_deviation), f(self.long_deviation), f(self.maximum_deviation)],
             gravity: self.gravity,
             family: GunFamily::Cannon,
@@ -218,8 +233,8 @@ impl GunDoc {
             pitch_speed: f(self.pitch_speed),
             pitch_limits: [f(self.pitch_min), f(self.pitch_max)],
             muzzle_fx: self.muzzle_fx,
-            sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(1.0) as f32, self.sound_distance.unwrap_or(600.0) as f32)),
-            lob: (self.lobbing == Some(true)).then(|| self.lob_angle.unwrap_or(0.785) as f32),
+            sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(SOUND_VOLUME) as f32, self.sound_distance.unwrap_or(SOUND_DISTANCE) as f32)),
+            lob: self.lobbing.unwrap_or(FLAG).then(|| self.lob_angle.unwrap_or(LOB_ANGLE) as f32),
             beam: BeamDef::from_json(&self.beam),
         }
     }
@@ -243,7 +258,7 @@ pub(super) struct BulletDoc {
     lifetime: f64,
     /// Hit points of a shell that can be shot down.
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Hit points", extend("x-group" = "Basics"))]
+    #[schemars(title = "Hit points", extend("default" = BULLET_HITPOINTS, "x-group" = "Basics"))]
     hitpoints: Option<f64>,
     /// Impact sound volume.
     #[schemars(title = "Impact volume", extend("x-group" = "Look and sound"))]
@@ -333,7 +348,7 @@ impl BulletDoc {
             physics,
             glb: self.glb,
             lifetime: self.lifetime as f32,
-            hitpoints: self.hitpoints.unwrap_or(1.0) as f32,
+            hitpoints: self.hitpoints.unwrap_or(BULLET_HITPOINTS) as f32,
             impact_vol: self.impact_vol as f32,
             impact_max: self.impact_max as f32,
             impact_snd: self.impact_snd,

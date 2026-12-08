@@ -621,6 +621,53 @@ mod tests {
         assert_eq!(resolve(ship, &ship["properties"]["physics"])["properties"]["Mass"]["default"], 4000.0);
     }
 
+    /// The `default` a gun or bullet key publishes is what the loader uses when the key is left out, and only a key the loader
+    /// tolerates missing has one.
+    #[test]
+    fn gun_and_bullet_defaults_are_the_loaders() {
+        let all = schemas();
+        let (guns, bullets) = (&all[1].1["$defs"]["entry"], &all[2].1["$defs"]["entry"]);
+        let default = |entry: &Value, k: &str| entry["properties"][k]["default"].clone();
+        let f = |entry: &Value, k: &str| default(entry, k).as_f64().unwrap_or_else(|| panic!("{k} publishes no number")) as f32;
+        let b = |entry: &Value, k: &str| default(entry, k).as_bool().unwrap_or_else(|| panic!("{k} publishes no bool"));
+        // a gun with only what a new one must set, plus a fire sound and lobbing so their defaults are used
+        let mut gun = json!({"visual": {"pivot": [0, 0, 0], "muzzles": [[0, 0, 0]]}, "SoundName": "s", "Is Lobbing Gun": true});
+        for k in required_new("data/weapons/guns.json").iter().filter(|k| !k.contains('.') && *k != "visual") {
+            gun[k.as_str()] = if k == "BulletTypeName_Primary" {
+                json!("B")
+            } else if k == "BulletAffectedByGravity" {
+                json!(false)
+            } else {
+                json!(1)
+            };
+        }
+        let g = crate::data::gun_from_value("G", gun).unwrap();
+        assert_eq!(g.ricochet, ["EffectiveRange", "LongRange", "MaximumRange"].map(|r| f(guns, &format!("{r}_RicochetFactor"))));
+        let sound = g.sound.unwrap();
+        assert_eq!((sound.1, sound.2), (f(guns, "SoundVolume"), f(guns, "SoundMaxDistance")));
+        assert_eq!(g.lob, Some(f(guns, "LobAngle")));
+        assert_eq!(g.point_defense, b(guns, "Is PointDefense Gun"));
+        assert_eq!(g.torpedo_launcher, b(guns, "Is TorpedoLauncher Gun"));
+        assert_eq!(g.dev_per_shot, b(guns, "CalculateAccuracyDeviationDuringBurst"));
+        // without the flag, a gun does not lob: the published `false`
+        assert!(!b(guns, "Is Lobbing Gun"));
+        let bullet = json!({"lifetime": 1, "impact_vol": 1, "impact_max": 1, "impact_snd": {}, "damage": {}});
+        assert_eq!(crate::data::bullet_from_value("B", bullet).unwrap().hitpoints, f(bullets, "hitpoints"));
+        // no required key has a default, and nothing else publishes a number or flag the loader does not use
+        let mut with: Vec<String> = vec![];
+        for (entry, file) in [(guns, "data/weapons/guns.json"), (bullets, "data/weapons/bullets.json")] {
+            let required = required_new(file);
+            for (k, v) in entry["properties"].as_object().unwrap() {
+                if v.get("default").is_some_and(|d| !d.is_null()) {
+                    assert!(!required.contains(k), "{k} is required and has a default");
+                    with.push(k.clone());
+                }
+            }
+        }
+        with.sort();
+        assert_eq!(with.len(), 11, "{with:?}");
+    }
+
     #[test]
     fn every_key_of_a_ship_gun_and_bullet_is_in_one_of_the_documents_groups() {
         let all = schemas();
