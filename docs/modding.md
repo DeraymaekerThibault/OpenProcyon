@@ -270,7 +270,7 @@ Limits (provisional):
 
 - The fleet screen lists, per fleet type (`race` Navy/Pirate/Procyon), every ship whose `ship.json` has `"skirmish": true` (the importer copies retail's "Available in Multiplayer?" flag; a mod can set it on any ship) and gives it `points`.
 - Weapons and bullets are shared files, `data/weapons/guns.json` and `bullets.json`, merged key by key across mods, so adding a gun is one entry in each ("A new weapon" below). A ship names a gun, it never contains one.
-- Computer captains fit only the guns retail computers were seen to fit (carronades, light Gattling, plasma, cannons, the heavy Arcturian fire launcher, star mortar; `RETAIL_COMPUTER_GUNS` in `game/src/menu/skirmish.rs`) unless a mod ships `data/ai/weapons.json` (`{"Gun_Name": true|false}`, merged the same way). That file is then the whole list: computers fit only the guns it marks `true`, so a mod that adds one gun lists the retail ones it wants kept as well.
+- Computer captains fit only the guns retail computers were seen to fit (carronades, light Gattling, plasma, cannons, the heavy Arcturian fire launcher, star mortar; `RETAIL_COMPUTER_GUNS` in `game/src/menu/skirmish.rs`) unless a mod ships `data/ai/weapons.json` (`{"Gun_Name": true|false}`, merged the same way) to restrict or extend what they may pick: starting from that retail list, a gun marked `true` is added and one marked `false` removed; guns the file does not name keep their place (a value that is no `true`/`false` is ignored).
 - A mod may ship sounds of its own under `sound/`, found by name ("Sounds and music" below).
 - The full layout of every file is in `docs/data-format.md`.
 
@@ -797,7 +797,7 @@ model's node supplies when left out. On the Arms screen a bank can be swapped to
 whose type starts with `Non-Selectable` cannot be swapped at all; when either gun has no `Mount Type`, the two names must match once a
 `_Light`, `_Med`, `_Medium` or `_Heavy` ending is dropped, PROVISIONAL) and its `Exclusion Race` is not the ship's race (`None` or
 absent: any); a gun marked `Is PointDefense Gun` is never offered, and a bank of point-defence guns cannot be swapped. Computer
-captains fit it only when `data/ai/weapons.json` says `{"Gun_Spark_Light": true}`, and that file then replaces the retail list (see
+captains fit it only when `data/ai/weapons.json` says `{"Gun_Spark_Light": true}`; the retail guns they fit stay as they are (see
 "What a mod can change").
 
 **Beam guns (not retail).** A gun with a `beam` block charges and then holds a beam instead of firing shells:
