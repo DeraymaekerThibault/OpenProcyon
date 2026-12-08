@@ -175,9 +175,9 @@ pub(super) struct GunDoc {
     #[serde(rename = "LobAngle", default, deserialize_with = "lenient")]
     #[schemars(title = "Lob angle", extend("x-group" = "Firing"))]
     lob_angle: Option<f64>,
-    /// `true` for torpedoes and gatlings.
+    /// `true` for torpedoes and gatlings. Default: from the bullet (`true` for a torpedo or `Bullet_Gattling`).
     #[serde(rename = "Can Be Fired While Cloaked", default, deserialize_with = "lenient")]
-    #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing"))]
+    #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing", "x-default-from" = "bullet"))]
     cloak_fire: Option<bool>,
     /// Not retail: a beam gun's `beam` block (`charge`, `duration`, `tick`, `ramp`, `max_power`; see docs/modding.md "A new weapon").
     /// Not retail: the mod beam block (`BeamDef::from_json` keeps its own defaults).

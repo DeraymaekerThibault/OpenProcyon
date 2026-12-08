@@ -673,7 +673,9 @@ mod tests {
             }
         }
         assert_eq!(count(ship), seen, "no annotation outside the table");
-        assert_eq!(count(guns) + count(bullets), 0);
+        // a gun derives one key from its bullet (`GunDoc::into_def`); a bullet derives none
+        assert_eq!((count(guns), count(bullets)), (1, 0));
+        assert_eq!(guns["$defs"]["entry"]["properties"]["Can Be Fired While Cloaked"]["x-default-from"], "bullet");
         assert_eq!(ship["properties"]["engines"]["x-default-from"], "model");
         assert_eq!(ship["properties"]["crew_posts"]["x-default-from"], "race_and_size");
         assert_eq!(ship["properties"]["tow"]["x-default-from"], "hull");
