@@ -92,7 +92,7 @@ files to `content/`, or anything that publishes (pushing tags, releases).
   history). Comments are discussion and progress notes, not the plan; fold a decision made in a comment into the body.
 - Know a system's rules before fixing in it: a fix built on a rule or an order that later turns out wrong is redone. A difference
   that is confirmed, small and independent of unknown rules may be fixed at once. Never tune a number to make a battle come out alike.
-- Whole-battle comparison (the parity rows listed in #377, label `parity`) is a smoke test that finds rules nobody knew to look for;
+- Whole-battle comparison (issues labelled `parity`) is a smoke test that finds rules nobody knew to look for;
   a difference it shows becomes a row on the board, not more runs. `PROCYON_TRACE` (`docs/development.md`) produces this engine's column.
 - Non-trivial changes need a regression test; ECS/UI changes also need a runtime smoke test (a `--script` or screenshot run).
 - Refactors that should not change behaviour: check a simulation refactor with `tools/tracediff.py` (same seed, `--fixed-step`, before and after) and a drawing change with `tools/visdiff.py` (`docs/development.md`).
