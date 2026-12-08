@@ -500,7 +500,8 @@ fn engine_rate(
         // The flames fade with the hull as a ship cloaks (1 - level), gone at full cloak.
         let open = 1.0 - cloak.map_or(0.0, |c| c.level());
         f.emitting = !h.destroyed && !section_lost && engine.mult > 0.0 && open > 0.0;
-        f.size_scale = 2.6; // PROVISIONAL: data size 1.6 gives a thread; the reference jet is about hull-wide
+        // PROVISIONAL: fitted against the reference jet as 2.6 when quads were half their size; halved with the quads fixed (#752).
+        f.size_scale = 1.3;
         let thin = particles.as_ref().filter(|p| engine.effect.contains(&p.matching)).map_or(1.0, |p| p.scale);
         (f.rate_scale, f.vel_scale) = (engine.mult * open * thin, engine.mult);
     }
