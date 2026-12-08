@@ -235,7 +235,8 @@ The published ship schema (`authoring::schemas`, `--dump-schemas`) marks each ke
 `"x-default-from"`, on the key and, where the engine fills a part of an entry, on that part (`guns` `pos`, `rot`, `bank`, `parent_layer`;
 `engines` `pos`, `rot`, `fx`, `parent_layer`; `physics` `MinExtents`, ...). One table in `game/src/data/ships.rs` (`SHIP_FILLS`) says
 which, and a test keeps the schema equal to it. The guns schema uses the same annotation for the one gun key the loader derives
-when it is left out (`Can Be Fired While Cloaked`, from the bullet); every other missing gun or bullet key is a fixed value, published
+when it is left out (`Can Be Fired While Cloaked`, from the bullet; the table `GUN_FILLS` in `game/src/data/weapons.rs`), and such a
+key carries no `default`; every other missing gun or bullet key is a fixed value, published
 as the key's `default` from the constant the loader uses (ricochet factors 0, `SoundVolume` 1, `SoundMaxDistance` 600, `LobAngle`
 0.785, a bullet's `hitpoints` 1, the four gun flags `false`), or is needed and has no default. Every property of the ship, guns and bullets schemas also has `"x-origin"`, the *Source*
 column above: `retail` or `engine`. The entry of the guns and bullets schemas carries `"x-required-new"`, a list of the fields a new entry must set (dotted: `visual.pivot`); it is an annotation, not JSON Schema `required`, because the entries of a mod are merged key by key and a change to a retail entry needs none. The ship schema has the same list on its root (PROVISIONAL, `SHIP_REQUIRED_NEW` in `game/src/data/ships.rs`): `race`, `core_hp`, `points`, `physics.*`, for a ship that extends nothing.

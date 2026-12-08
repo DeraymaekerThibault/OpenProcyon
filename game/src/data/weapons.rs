@@ -21,6 +21,10 @@ const BULLET_HITPOINTS: f64 = 1.0;
 /// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
 const FLAG: bool = false;
 
+/// The gun keys `GunDoc::into_def` fills in when an entry leaves them out, and from what: the `x-default-from` of the published guns
+/// schema (`authoring::annotate`), as `SHIP_FILLS` is for ships.
+pub const GUN_FILLS: &[(&str, super::Fill)] = &[("Can Be Fired While Cloaked", super::Fill::Bullet)];
+
 /// A field the original reader took with `as_str()`, `as_f64()`, ... and a default: a missing value or one of the wrong type is `None`.
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     Ok(Value::deserialize(d).ok().and_then(|v| serde_json::from_value(v).ok()))
@@ -192,7 +196,7 @@ pub(super) struct GunDoc {
     lob_angle: Option<f64>,
     /// `true` for torpedoes and gatlings. Default: from the bullet (`true` for a torpedo or `Bullet_Gattling`).
     #[serde(rename = "Can Be Fired While Cloaked", default, deserialize_with = "lenient")]
-    #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing", "x-default-from" = "bullet"))]
+    #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing"))]
     cloak_fire: Option<bool>,
     /// Not retail: a beam gun's `beam` block (`charge`, `duration`, `tick`, `ramp`, `max_power`; see docs/modding.md "A new weapon").
     /// Not retail: the mod beam block (`BeamDef::from_json` keeps its own defaults).
@@ -304,7 +308,7 @@ pub(super) struct BulletDoc {
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Damage decal", extend("x-group" = "Look and sound"))]
     decal: Option<String>,
-    /// Ricochet sound by material: one sound name each (the game plays it at volume 1, heard up to 600).
+    /// Ricochet sound by material: one sound name each (the game plays it at volume 1, heard up to 600; PROVISIONAL range).
     #[serde(default, deserialize_with = "lenient")]
     #[schemars(title = "Ricochet sounds", extend("x-group" = "Look and sound"))]
     ricochet_snd: Option<serde_json::Map<String, Value>>,

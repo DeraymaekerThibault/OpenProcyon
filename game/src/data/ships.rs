@@ -120,7 +120,8 @@ pub(super) struct ShipDoc {
     /// Crew posts by role (`Gunners`, `Captains`, `First Mates`, `Navigators`, `Engineers`, `Riggers`, `Fighters`, `Lookouts`). Default: one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two.
     #[schemars(title = "Crew posts", extend("x-group" = "Combat"))]
     crew_posts: Option<HashMap<String, u64>>,
-    /// Name shown for the hull: a key of the game's strings. Default: the ship id without `Ship_`, `_` read as spaces.
+    /// Name shown for the hull: a key of the game's strings. Default (also for a value that is not such a key): the ship id without
+    /// `Ship_`, `_` read as spaces.
     #[schemars(title = "Name", extend("x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
@@ -153,8 +154,8 @@ pub(super) struct ShipDoc {
     homing: Option<[f64; 3]>,
 }
 
-/// Where a value comes from when `ship.json` leaves its key out: the vocabulary of `x-default-from` in the published ship schema
-/// (`authoring::schemas`, docs/data-format.md "Where a missing key comes from").
+/// Where a value comes from when `ship.json` (or a `guns.json` entry) leaves its key out: the vocabulary of `x-default-from` in the
+/// published ship and guns schemas (`authoring::schemas`, docs/data-format.md "Where a missing key comes from").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
     /// Derived from the ship's model (`derive::complete`): its layers, hardpoint nodes and geometry.
@@ -169,6 +170,8 @@ pub enum Fill {
     WeaponPanel,
     /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`.
     ShipId,
+    /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`): guns only, see `GUN_FILLS`.
+    Bullet,
 }
 impl Fill {
     /// The name in the schema.
@@ -180,6 +183,7 @@ impl Fill {
             Fill::Hull => "hull",
             Fill::WeaponPanel => "weapon_panel",
             Fill::ShipId => "ship_id",
+            Fill::Bullet => "bullet",
         }
     }
 }

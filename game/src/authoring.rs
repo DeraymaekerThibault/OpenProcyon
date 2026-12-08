@@ -146,7 +146,13 @@ pub fn rule_schema() -> Value {
 /// Every property of the ship, guns and bullets schemas carries `"x-origin"`: `"retail"` or `"engine"` (a key the engine adds; the
 /// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
 /// `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel` or `ship_id` (`data::SHIP_FILLS`); so do the nested keys it fills (`guns` `pos`
-/// `rot` `bank` `parent_layer`, `engines` `pos` `rot` `fx` `parent_layer`, `physics` `MinExtents` ...), on their definitions.
+/// `rot` `bank` `parent_layer`, `engines` `pos` `rot` `fx` `parent_layer`, `physics` `MinExtents` ...), on their definitions, and the
+/// gun key `Can Be Fired While Cloaked` (`bullet`, `data::GUN_FILLS`). Every other gun or bullet key the loader tolerates missing
+/// publishes the loader's value as its `default`.
+///
+/// For a form: every key of `ship.json` and its parts, of a gun or bullet entry and of `mod.json` has a short `"title"` on the key
+/// itself; prose a player reads carries `"x-multiline": true`; each key of a ship, gun or bullet names its form section in
+/// `"x-group"`, and the root (the ship's, or `$defs.entry`) lists the sections in order in `"x-groups"` (docs/modding.md "JSON schemas").
 pub fn schemas() -> Vec<(&'static str, Value)> {
     let mut all = crate::data::schemas();
     annotate::all(&mut all);
@@ -596,7 +602,7 @@ mod tests {
             assert!(v["description"].as_str().is_some_and(|d| !d.is_empty()), "bullet `{k}` has no description");
         }
         titled(manifest, &manifest["properties"], "mod.json");
-        for part in ["physics", "sections", "guns", "engines", "wakes", "flags", "sphere", "tow"] {
+        for part in ["physics", "sections", "guns", "engines", "wakes", "flags", "sphere", "tow", "crew_nodes", "lights"] {
             let def = resolve(ship, &ship["properties"][part]);
             titled(ship, &def["properties"], part);
         }
@@ -644,7 +650,12 @@ mod tests {
                 json!(1)
             };
         }
-        let g = crate::data::gun_from_value("G", gun).unwrap();
+        let g = crate::data::gun_from_value("G", gun.clone()).unwrap();
+        // `Can Be Fired While Cloaked` (`x-default-from: bullet`) follows the bullet when left out
+        assert!(!g.cloak_fire, "an ordinary shell's gun does not fire cloaked");
+        gun["BulletTypeName_Primary"] = json!("Bullet_Gattling");
+        assert!(crate::data::gun_from_value("G", gun.clone()).unwrap().cloak_fire, "a gatling fires cloaked");
+        gun["BulletTypeName_Primary"] = json!("B");
         assert_eq!(g.ricochet, ["EffectiveRange", "LongRange", "MaximumRange"].map(|r| f(guns, &format!("{r}_RicochetFactor"))));
         let sound = g.sound.unwrap();
         assert_eq!((sound.1, sound.2), (f(guns, "SoundVolume"), f(guns, "SoundMaxDistance")));
@@ -738,9 +749,21 @@ mod tests {
             }
         }
         assert_eq!(count(ship), seen, "no annotation outside the table");
-        // a gun derives one key from its bullet (`GunDoc::into_def`); a bullet derives none
-        assert_eq!((count(guns), count(bullets)), (1, 0));
+        // a gun's derived keys are exactly `GUN_FILLS`; a bullet derives none
+        for (key, fill) in crate::data::GUN_FILLS {
+            assert_eq!(guns["$defs"]["entry"]["properties"][*key]["x-default-from"], fill.name(), "{key}");
+        }
+        assert_eq!((count(guns), count(bullets)), (crate::data::GUN_FILLS.len(), 0));
         assert_eq!(guns["$defs"]["entry"]["properties"]["Can Be Fired While Cloaked"]["x-default-from"], "bullet");
+        // a key filled from a source does not also say its value is null
+        fn null_beside_fill(v: &Value) -> usize {
+            match v {
+                Value::Object(m) => usize::from(m.contains_key("x-default-from") && m.get("default").is_some_and(Value::is_null)) + m.values().map(null_beside_fill).sum::<usize>(),
+                Value::Array(a) => a.iter().map(null_beside_fill).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!([ship, guns, bullets].map(null_beside_fill), [0, 0, 0], "a null default beside x-default-from");
         assert_eq!(ship["properties"]["engines"]["x-default-from"], "model");
         assert_eq!(ship["properties"]["crew_posts"]["x-default-from"], "race_and_size");
         assert_eq!(ship["properties"]["tow"]["x-default-from"], "hull");
