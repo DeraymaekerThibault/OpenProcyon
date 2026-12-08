@@ -8,6 +8,7 @@
 //!   `local/overlay` is never used, so several tools and game instances can run side by side (#136).
 //! - [`read_merged`] / [`read_map`]: a JSON file of such a root (or of the base folder), read like the game reads it, as a
 //!   [`DataError`] that names the file and the mod that provided it.
+//! - [`mission_files`]: the files of a map folder that are its mission's rather than its map's.
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
 //! - [`RuleReport`] / [`rule_report_schema`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
 //! - [`sound_duration`]: how long a sound file (Ogg Vorbis) plays, read with the decoder the game plays it with.
@@ -127,6 +128,15 @@ pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
 /// `maps/<id>/map.json` of `root`, as [`read_merged`] reads it.
 pub fn read_map(root: &Path, id: &str) -> Result<Value, DataError> {
     read_merged(root, &format!("maps/{id}/map.json"))
+}
+
+/// The files of the map folder `dir` (`maps/<id>/` of a merged root, or of a mod) that belong to its mission rather than its map, as
+/// names inside the folder: `mission.json`, and `media.json` unless the folder has a skirmish `script.json` (which reads `media.json`
+/// too, so it stays with the map). Everything else is the map's: `map.json`, `script.json`, `backdrop.png` and `speech/` (the game
+/// finds a speech file by its name in any map's folder). What "delete the mission, keep the map" removes. Only looks at whether
+/// `script.json` is in `dir`.
+pub fn mission_files(dir: &Path) -> Vec<&'static str> {
+    crate::campaign::mission_files(dir)
 }
 
 /// The mission rule schema (every condition and action `Type`, its fields and meaning) as the JSON `--dump-rule-schema` writes.
@@ -328,6 +338,17 @@ mod tests {
         assert!(keyed_lists("maps/x/script.json").contains(&("/rules", "name")));
         assert!(keyed_lists("ships/A/ship.json").is_empty());
         assert!(keyed_lists("maps/x/other.json").is_empty());
+    }
+
+    #[test]
+    fn mission_files_keep_media_while_a_skirmish_script_reads_it() {
+        let dir = std::env::temp_dir().join(format!("procyon-authoring-mission-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(mission_files(&dir), ["mission.json", "media.json"]);
+        std::fs::write(dir.join("script.json"), "{}").unwrap();
+        assert_eq!(mission_files(&dir), ["mission.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

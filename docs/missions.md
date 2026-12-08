@@ -57,6 +57,11 @@ make run ARGS='--mod <path>/gates --check-mission gate_ambush'     # no game win
 make run ARGS='--mod <path>/gates --map gate_ambush'               # play it
 ```
 
+**The mission's files and the map's.** Of the folder, `mission.json` and `media.json` are the mission's; `map.json`, `backdrop.png` and
+`speech/` are the map's (a speech file is found by its name in any map's folder, so another mission may use it). A skirmish map with a
+`script.json` reads `media.json` too, so there it stays with the map. Removing a mission but keeping its map means removing just the
+mission's files; a tool asks `openprocyon::authoring::mission_files(folder)`.
+
 Retail ids `mission01`..`mission13`, `tutorial` and `basic_tutorial` mean the retail missions: do not use them. The folder name is the
 id (`--map`, `--check-mission`, `"missions"`); the `id` key inside `map.json` is informational.
 

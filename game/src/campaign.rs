@@ -453,6 +453,14 @@ fn read_mission_files(dir: &std::path::Path) -> Result<(Value, Value), String> {
     Ok((read("mission")?, read("media")?))
 }
 
+/// The files of the map folder `dir` that belong to its mission, not to its map: `mission.json` ([`read_mission_files`] reads it), and
+/// `media.json` unless the folder has a skirmish `script.json`, whose script reads `media.json` too (`rules::skirmish`). The rest of
+/// the folder is the map's: `map.json`, `script.json`, `backdrop.png`, and the `speech/` files (found by name in any map's folder, so
+/// not tied to one mission).
+pub fn mission_files(dir: &std::path::Path) -> Vec<&'static str> {
+    if dir.join("script.json").is_file() { vec!["mission.json"] } else { vec!["mission.json", "media.json"] }
+}
+
 /// `try_load_id` for callers that cannot go on without the mission (the retail missions in tests).
 pub fn load_id(id: &str) -> Mission {
     try_load_id(id).unwrap_or_else(|e| panic!("{e}"))
