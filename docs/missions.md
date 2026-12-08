@@ -355,7 +355,7 @@ problem, then `<id>: N errors, M warnings`.
 | `"victory": "objectives"` without a required task | `warning: ... field "victory": no task has "required": true, so the mission never ends this way`; `victory_message` without it: `is ignored unless "victory" is "objectives"` | mark a task `"required": true` |
 | a rule with no name, or two with one name | `warning: ... field "name": the rule has no name (--fire-rule and --why cannot address it)` / `another rule has the same name (--fire-rule and --why take the first)` | name each rule once |
 | wrong ship `type` | `ERROR: ... field "type": ship class '<type>' does not exist (no ships/<type>/ship.json)` (with imported assets); in the game the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
-| a ship without an integer `id`, a mission without `ships` or `rules` | the game panics at the start | give every ship an `id` |
+| a ship without an integer `id`, a mission without `ships` or `rules` | an `error:` line in the log; the ship is skipped, the mission plays without the list | give every ship an `id`, add the list |
 | a rule names something that is not there | in the log, once per rule and name: `mission rules: rule 'X': group 'Fleat' in field 'Group Name' of 'Group Destroyed' names no group, player or unit of the mission` (also `is no volume (or has fewer than 3 vertices)`, `is no point set (or has no points)`, `is no path (or has no points)`) | fix the name |
 | a speech line shows its text but is silent | the `<file>.ogg` is not among the sound files (misspelt, or named like another file) | check the name and that it is unique |
 

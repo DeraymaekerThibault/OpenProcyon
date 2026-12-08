@@ -320,8 +320,10 @@ pub fn resolved_ship(root: &Path, id: &str) -> Result<ResolvedShip, crate::data:
     let (_, parts) =
         build(root, id, None).map_err(|message| crate::data::DataError::Read { path, source_mod: None, error: std::io::Error::new(std::io::ErrorKind::InvalidData, message) })?;
     let mut ship = parts.finish(id, &raw);
-    // A type `data/boarding.json` lists keeps the table's points (`boarding::register`), whatever `ship.json` or the model gives.
-    if let Some(points) = crate::data::try_json(&root.join("data/boarding.json")).and_then(|t| t.get(id)?.get("points")?.as_array().cloned()) {
+    // A type `data/boarding.json` lists keeps the table's points (`boarding::register`), whatever `ship.json` or the model gives:
+    // an entry with no `points` (only `crew`) still leaves the type with none.
+    if let Some(entry) = crate::data::try_json(&root.join("data/boarding.json")).and_then(|t| t.get(id).filter(|e| !e.is_null()).cloned()) {
+        let points = entry["points"].as_array().cloned().unwrap_or_default();
         ship.hardpoints.retain(|h| h.kind != HardpointKind::Boarding);
         for (i, p) in points.iter().enumerate() {
             let pos = std::array::from_fn(|k| p[k].as_f64().unwrap_or(0.0));
@@ -436,6 +438,9 @@ mod tests {
         let points: Vec<_> = of(&r, HardpointKind::Boarding).iter().map(|h| h.pos).collect();
         assert_eq!(points, [[4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
         assert!(matches!(&of(&r, HardpointKind::Boarding)[1].source, Source::Fallback { rule } if rule.contains("data/boarding.json") && rule.ends_with("/S/points/1")));
+        // An entry giving only the crew still lists the type: the game offers no points for it (`boarding::points`), nor does this.
+        std::fs::write(root.join("data/boarding.json"), json!({"S": {"crew": [1, 1, 1, 1, 1, 1, 1, 0]}}).to_string()).unwrap();
+        assert!(of(&resolved_ship(&root, "S").unwrap(), HardpointKind::Boarding).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -672,7 +672,9 @@ race and size), `crew_posts` (one gunner per two guns, a captain, mate, navigato
 by key (`{"<type>": {"points": [[x, y, z], ...], "crew": [8 numbers]}}`): a mod's copy adds types or changes the keys it gives of a
 listed one (a `points` list replaces that type's list), and the retail types it does not name stay. A ship is boarded from harpoon reach
 whatever its points: they only place the fight's effect. A base or island is boarded only within reach of one of its points, so a
-new base needs them (in its scenery model or in `boarding`). A type the table lists keeps the table's points (`--check-mod` warns).
+new base needs them (in its scenery model or in `boarding`). A type the table lists keeps the table's points (`--check-mod` warns)
+and its crew: an entry without `points` leaves it no points and one without `crew` no crew, whatever `ship.json` gives, so a
+ship a mod adds to the table gives both keys.
 
 **Retail textures in a mod model.** A mod may not ship game art, but its models can use the player's own: name a glTF material
 `retail:<texture>` (the retail texture's file name without `.tga`: `retail:o_main_body`, `retail:proc_front_tri_sail`; the names are the

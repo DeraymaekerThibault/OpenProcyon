@@ -691,7 +691,7 @@ impl Checker<'_> {
             }
         }
         // `boarding` of a type the retail boarding table lists: the table's points are used (`boarding::register`).
-        if ship["boarding"].is_array() && crate::data::try_json(&self.root.join("data/boarding.json")).is_some_and(|t| t.get(id).is_some()) {
+        if ship["boarding"].is_array() && crate::data::try_json(&self.root.join("data/boarding.json")).is_some_and(|t| !t[id].is_null()) {
             self.warn(file, JsonPath::from("boarding"), "data/boarding.json lists this type, so its points (and its crew) are used, not these".to_string());
         }
         // Mounts: the gun, and a hardpoint node for a mount that gives no place.
