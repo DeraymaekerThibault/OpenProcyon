@@ -169,14 +169,14 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
     }
     // `extends` and `set` are consumed by the overlay merge before the loader reads a ship (docs/modding.md "Extending a file").
     if let Some(props) = all[0].1["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Extends ship", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
         props.insert(
             "set".into(),
-            serde_json::json!({"type": "object", "x-origin": "engine", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
+            serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
         );
         props.insert(
             "merge".into(),
-            serde_json::json!({"type": "object", "x-origin": "engine", "description": "Not part of the ship (PROVISIONAL spelling): with `extends`, a list merged by key instead of replaced, as {\"/crew_nodes\": \"name\"}: the file's list at that pointer changes, adds or (`\"$remove\": true`) removes single entries of the parent's list, matched by that field. Applied before `set`."}),
+            serde_json::json!({"type": "object", "x-origin": "engine", "title": "Merge lists", "description": "Not part of the ship (PROVISIONAL spelling): with `extends`, a list merged by key instead of replaced, as {\"/crew_nodes\": \"name\"}: the file's list at that pointer changes, adds or (`\"$remove\": true`) removes single entries of the parent's list, matched by that field. Applied before `set`."}),
         );
     }
     all
@@ -571,6 +571,39 @@ mod tests {
             }
         }
         find(node).and_then(|r| r.strip_prefix("#/$defs/")).map_or(node, |n| &root["$defs"][n])
+    }
+
+    #[test]
+    fn every_key_a_modder_edits_has_a_title_on_the_key_itself() {
+        let all = schemas();
+        let find = |name: &str| &all.iter().find(|(n, _)| *n == name).unwrap().1;
+        let (ship, guns, bullets, manifest) = (find("ship.schema.json"), find("guns.schema.json"), find("bullets.schema.json"), find("mod.schema.json"));
+        let titled = |root: &Value, props: &Value, what: &str| {
+            for (k, v) in props.as_object().unwrap() {
+                let title = v["title"].as_str().unwrap_or_default();
+                assert!(!title.is_empty() && title.len() <= 32, "{what} `{k}` has no short title: {title:?}");
+                // a key holding another type keeps its own title next to the `$ref`, never only the type's
+                let def = resolve(root, v);
+                if !std::ptr::eq(def, v) {
+                    assert_ne!(def["title"].as_str(), Some(title), "{what} `{k}`");
+                }
+            }
+        };
+        titled(ship, &ship["properties"], "ship");
+        titled(guns, &guns["$defs"]["entry"]["properties"], "gun");
+        titled(bullets, &bullets["$defs"]["entry"]["properties"], "bullet");
+        titled(manifest, &manifest["properties"], "mod.json");
+        for part in ["physics", "sections", "guns", "engines", "wakes", "flags", "sphere", "tow"] {
+            let def = resolve(ship, &ship["properties"][part]);
+            titled(ship, &def["properties"], part);
+        }
+        titled(guns, &resolve(guns, &guns["$defs"]["entry"]["properties"]["visual"])["properties"], "visual");
+        assert_eq!(resolve(ship, &ship["properties"]["physics"])["properties"]["MaxSpeed"]["title"], "Top speed");
+        assert_eq!(guns["$defs"]["entry"]["properties"]["TimeBetweenBursts"]["title"], "Reload time");
+        // the long-text hint: on the prose a player reads, not on names
+        assert_eq!(manifest["properties"]["description"]["x-multiline"], true);
+        assert_eq!(find("map.schema.json")["properties"]["description"]["x-multiline"], true);
+        assert!(manifest["properties"]["name"].get("x-multiline").is_none());
     }
 
     #[test]

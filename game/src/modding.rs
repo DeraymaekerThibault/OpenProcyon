@@ -446,36 +446,47 @@ pub const MOD_FORMAT: u32 = 1;
 pub struct ModJson {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Schema")]
     pub schema: Option<String>,
     /// The mod's id, which `mods.json` and other mods' `requires` use. Default: the folder name.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Id")]
     pub id: Option<String>,
     /// The name shown in the Mods screen. Default: the id.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Name")]
     pub name: Option<String>,
     /// The mod's own version, shown in the Mods screen.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Version")]
     pub version: Option<String>,
     /// A line shown in the Mods screen.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Description", extend("x-multiline" = true))]
     pub description: Option<String>,
     /// The Mods screen's filter (`Ships`, `Visuals`, ...). Default `Other`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Category")]
     pub category: Option<String>,
     /// The order of a mod campaign's missions (map ids); missions not listed follow, by id.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Mission order")]
     pub missions: Option<Vec<String>>,
     /// Bundled mods only: on until the player switches it off. Ignored in user mods.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "On by default")]
     pub default: Option<bool>,
     /// The mod file-format version (an integer). The engine reads format 1; absent means 1.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Format")]
     pub format: Option<u32>,
     /// The oldest engine version the mod was made for, as `"x.y.z"`. A newer requirement logs a warning naming the mod; the mod still loads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Engine version")]
     pub game_version: Option<String>,
     /// Ids of mods this one needs. A missing or switched-off one logs a warning naming both; the mod still loads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Requires")]
     pub requires: Option<Vec<String>>,
 }
 

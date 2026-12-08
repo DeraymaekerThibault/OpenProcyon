@@ -46,78 +46,109 @@ where
 pub(super) struct ShipDoc {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default)]
+    #[schemars(title = "Schema")]
     _schema: Option<String>,
     /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder).
+    #[schemars(title = "Geometry from ship")]
     geometry: Option<String>,
     /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder).
+    #[schemars(title = "Model from ship")]
     model: Option<String>,
     /// Name of the scene the ship appears in on the fleet screen; none when absent.
+    #[schemars(title = "Fleet screen scene")]
     scene: Option<String>,
     /// Race of the hull (empty when absent).
     #[serde(default)]
+    #[schemars(title = "Race")]
     race: String,
     /// `true`: the ship is offered on the fleet screen (default `false`).
     #[serde(default)]
+    #[schemars(title = "On the fleet screen")]
     skirmish: bool,
     /// Core hit points. Default: with a model, a quarter of the hull sections' HP (at least 50); without one, 100.
+    #[schemars(title = "Core hit points")]
     core_hp: Option<f64>,
     /// Physics; a missing value is the PROVISIONAL default (about a Navy Cutter's: Mass 4000, MaxThrust 60000, MaxSpeed 8, RotationalFriction 20, MaxAngularAcceleration 3).
     #[serde(default)]
+    #[schemars(title = "Physics")]
     physics: ShipPhysics,
     /// Hull sections by label, in order. Default: built from the model's layers. Each needs `layer`, `material`, `hp`, `core_pct`, `vital_ship`, `vital_speed`, `vital_turn`.
     #[serde(default, deserialize_with = "ordered")]
     #[schemars(with = "BTreeMap<String, SectionDoc>")]
+    #[schemars(title = "Hull sections")]
     sections: Vec<(String, SectionDoc)>,
     /// Gun mounts by label, in order. Each needs `gun` (a key of `guns.json`) and `arc_deg`; `pos`/`rot` default to the model's hardpoint node of that name.
     #[serde(default, deserialize_with = "ordered")]
     #[schemars(with = "BTreeMap<String, MountDoc>")]
+    #[schemars(title = "Gun mounts")]
     guns: Vec<(String, MountDoc)>,
     /// Engine ports. Default: from the model's `EnginePortPlacement` nodes.
+    #[schemars(title = "Engine ports")]
     engines: Option<Vec<EngineDoc>>,
     /// Wake emitters. Default: from the model's `WakePlacement` nodes.
+    #[schemars(title = "Wakes")]
     wakes: Option<Vec<WakeDoc>>,
     /// Flag attachment points. Default: from the model's `FlagAttachmentPoint` nodes.
+    #[schemars(title = "Flags")]
     flags: Option<Vec<FlagDoc>>,
     /// Effect played when the ship blows up. Default: by race and size.
+    #[schemars(title = "Explosion effect")]
     explosion_fx: Option<String>,
     /// Engine sound names. Default: by race and size.
+    #[schemars(title = "Engine sounds")]
     engine_snd: Option<Vec<Option<String>>>,
     /// Selection ring size (default 0.65).
+    #[schemars(title = "Selection ring size")]
     ring: Option<f64>,
     /// AI sight range (default 400).
+    #[schemars(title = "Sight range")]
     sight: Option<f64>,
     /// Effect played while the ship is repaired. Default: by race and size.
+    #[schemars(title = "Repair effect")]
     repair_fx: Option<String>,
     /// Whether the ship can cloak. Default: `true` only for ids containing `Submersible`.
+    #[schemars(title = "Can cloak")]
     cloakable: Option<bool>,
     /// Not retail: `true` for a hull that burns fuel, so a nebula's drain does not slow it (default `false`).
+    #[schemars(title = "Burns fuel")]
     fuel: Option<bool>,
     /// Fleet cost in victory points (default 0).
     #[serde(default)]
+    #[schemars(title = "Victory point cost")]
     points: u64,
     /// Crew posts by role (`Gunners`, `Captains`, `First Mates`, `Navigators`, `Engineers`, `Riggers`, `Fighters`, `Lookouts`). Default: one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two.
+    #[schemars(title = "Crew posts")]
     crew_posts: Option<HashMap<String, u64>>,
     /// Name shown for the hull. Default: the hull's name string.
+    #[schemars(title = "Name")]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
+    #[schemars(title = "Icon")]
     icon: Option<String>,
     /// Number of lifeboats (default 0).
     #[serde(default)]
+    #[schemars(title = "Lifeboats")]
     lifeboats: u64,
     /// `true` for a lifeboat hull (default `false`).
     #[serde(default)]
+    #[schemars(title = "Is a lifeboat")]
     is_lifeboat: bool,
     /// Bounding sphere. Default: from the model.
+    #[schemars(title = "Bounding sphere")]
     sphere: Option<SphereDoc>,
     /// Not retail: crew places for deck crews, added to the model's `Crew_*` nodes (a node of the same name replaces the model's).
     #[serde(default)]
+    #[schemars(title = "Crew places")]
     crew_nodes: Vec<crew_nodes::CrewNodeDoc>,
     /// Not retail: point lights on the ship (lanterns, lit windows), each optionally going out with the section it names.
     #[serde(default)]
+    #[schemars(title = "Lights")]
     lights: Vec<lamps::LampDoc>,
     /// Not retail: where a tow line attaches, ship frame, game axes. When present it wins over the model's `TowerPoint` / `ToweePoint` nodes.
+    #[schemars(title = "Tow points")]
     tow: Option<TowDoc>,
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
+    #[schemars(title = "Torpedo aim point")]
     homing: Option<[f64; 3]>,
 }
 
@@ -207,8 +238,10 @@ pub(super) fn schema() -> Value {
 #[derive(Deserialize, JsonSchema)]
 struct TowDoc {
     /// Where this ship holds the line when it tows another (the tower).
+    #[schemars(title = "Towing point")]
     tower: [f64; 3],
     /// Where the line fastens when another ship tows this one (the towee).
+    #[schemars(title = "Towed point")]
     towee: [f64; 3],
 }
 
@@ -217,20 +250,28 @@ struct TowDoc {
 #[serde(rename_all = "PascalCase", default)]
 struct ShipPhysics {
     /// Mass (default 4000).
+    #[schemars(title = "Mass")]
     mass: f64,
     /// Maximum engine thrust (default 60000).
+    #[schemars(title = "Maximum thrust")]
     max_thrust: f64,
     /// Top speed (default 8).
+    #[schemars(title = "Top speed")]
     max_speed: f64,
     /// Rotational friction (default 20).
+    #[schemars(title = "Rotational friction")]
     rotational_friction: f64,
     /// Maximum angular acceleration (default 3).
+    #[schemars(title = "Maximum turn acceleration")]
     max_angular_acceleration: f64,
     /// Collision box minimum corner, up to 3 numbers (x, y, z; missing ones are 0). Default: from the model.
+    #[schemars(title = "Collision box minimum")]
     min_extents: Option<Vec<f64>>,
     /// Collision box maximum corner. Default: from the model.
+    #[schemars(title = "Collision box maximum")]
     max_extents: Option<Vec<f64>>,
     /// Centre of mass. Default: from the model.
+    #[schemars(title = "Centre of mass")]
     center_of_mass: Option<Vec<f64>>,
 }
 impl Default for ShipPhysics {
@@ -252,36 +293,50 @@ impl Default for ShipPhysics {
 #[derive(Deserialize, JsonSchema)]
 struct SectionDoc {
     /// The model layer (geometry.json key) this section covers.
+    #[schemars(title = "Layer")]
     layer: String,
     /// Material, which picks the damage multiplier.
+    #[schemars(title = "Material")]
     material: String,
     /// Hit points of the section.
+    #[schemars(title = "Hit points")]
     hp: f64,
     /// Share of the section's damage that also hits the core.
+    #[schemars(title = "Share to the core")]
     core_pct: f64,
     /// Losing it sinks the ship.
+    #[schemars(title = "Vital to the ship")]
     vital_ship: bool,
     /// Losing it stops the ship.
+    #[schemars(title = "Vital to speed")]
     vital_speed: bool,
     /// Losing it stops the ship turning.
+    #[schemars(title = "Vital to turning")]
     vital_turn: bool,
     /// Losing it fails a mission that asks for the section (default `false`).
     #[serde(default)]
+    #[schemars(title = "Vital to the mission")]
     vital_mission: bool,
     /// Absent in imports that predate it: every section swapped then (default `true`).
     #[serde(default = "yes")]
+    #[schemars(title = "Swappable")]
     swappable: bool,
     /// Break-up effect when the section is destroyed.
+    #[schemars(title = "Break-up effect")]
     destruct: Option<DestructDoc>,
     /// Debris model and pivot.
+    #[schemars(title = "Debris")]
     debris: Option<DebrisDoc>,
     /// Effect played by the debris.
+    #[schemars(title = "Debris effect")]
     debris_fx: Option<String>,
     /// Layers of the neighbouring sections (empty when absent).
     #[serde(default)]
+    #[schemars(title = "Adjacent sections")]
     adjacent: Vec<String>,
     /// Critical hits this section can suffer (empty when absent).
     #[serde(default)]
+    #[schemars(title = "Critical hits")]
     criticals: Vec<String>,
 }
 fn yes() -> bool {
@@ -291,84 +346,110 @@ fn yes() -> bool {
 #[derive(Deserialize, JsonSchema)]
 struct DestructDoc {
     /// Effect name.
+    #[schemars(title = "Effect")]
     fx: Option<String>,
     /// Seconds after destruction when the effect starts.
+    #[schemars(title = "Start (seconds)")]
     start: f64,
     /// Seconds after destruction when the effect ends.
+    #[schemars(title = "End (seconds)")]
     end: f64,
     /// Where it plays, ship frame, game axes.
+    #[schemars(title = "Point")]
     point: [f64; 3],
 }
 /// Debris a destroyed section leaves.
 #[derive(Deserialize, JsonSchema)]
 struct DebrisDoc {
     /// Debris model name.
+    #[schemars(title = "Model")]
     model: String,
     /// Pivot point, ship frame, game axes.
+    #[schemars(title = "Pivot")]
     pivot: [f64; 3],
 }
 /// One gun mount.
 #[derive(Deserialize, JsonSchema)]
 struct MountDoc {
     /// Position, ship frame, game axes (x starboard, y forward, z up). Default: the model's hardpoint node of the mount's label.
+    #[schemars(title = "Position")]
     pos: Option<[f64; 3]>,
     /// Rotation, as a crew node's `rot`. Default: the model's hardpoint node.
+    #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
     /// Firing arc in degrees.
+    #[schemars(title = "Firing arc (degrees)")]
     arc_deg: f64,
     /// The gun fitted: a key of `data/weapons/guns.json`.
+    #[schemars(title = "Gun")]
     gun: String,
     /// Weapon-panel bank (`Bank1`, ...). Default: the nearest weapon-panel slot.
+    #[schemars(title = "Weapon bank")]
     bank: Option<String>,
     /// The section layer the mount sits on (none when absent).
+    #[schemars(title = "Section layer")]
     parent_layer: Option<String>,
 }
 /// One engine port.
 #[derive(Deserialize, JsonSchema)]
 struct EngineDoc {
     /// Name of the port.
+    #[schemars(title = "Name")]
     label: Option<String>,
     /// The section layer it belongs to.
+    #[schemars(title = "Section layer")]
     parent_layer: Option<String>,
     /// Position, ship frame, game axes.
+    #[schemars(title = "Position")]
     pos: Option<[f64; 3]>,
     /// Rotation; the first number is the yaw about the up axis.
+    #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
     /// Exhaust effect.
+    #[schemars(title = "Exhaust effect")]
     fx: Option<String>,
 }
 /// One wake emitter.
 #[derive(Deserialize, JsonSchema)]
 struct WakeDoc {
     /// Position, ship frame, game axes.
+    #[schemars(title = "Position")]
     pos: [f64; 3],
     /// Effect name.
+    #[schemars(title = "Effect")]
     fx: String,
     /// Retail name of the emitter, as for guns and flags (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]
+    #[schemars(title = "Name")]
     label: Option<String>,
     /// Rotation, as a crew node's `rot` (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]
+    #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
 }
 /// One flag attachment point.
 #[derive(Deserialize, JsonSchema)]
 struct FlagDoc {
     /// Name; the pole's ends contain `flag` and `top` / `bot`.
+    #[schemars(title = "Name")]
     label: String,
     /// Position, ship frame, game axes.
+    #[schemars(title = "Position")]
     pos: [f64; 3],
 }
 /// A bounding sphere.
 #[derive(Deserialize, JsonSchema)]
 struct SphereDoc {
     /// Centre, ship frame, game axes.
+    #[schemars(title = "Centre")]
     center: [f64; 3],
     /// Radius.
+    #[schemars(title = "Radius")]
     radius: f64,
     /// Retail's "Distance to Start Sphere Picking": the camera distance (from the sphere's centre) at which the ship's own sails
     /// are solid. Default: none; the fade then uses 2.5 radii (PROVISIONAL).
     #[serde(default)]
+    #[schemars(title = "Solid sails distance")]
     pick_distance: Option<f64>,
 }
 #[derive(Deserialize)]

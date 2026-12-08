@@ -172,6 +172,7 @@ pub struct TaskDoc {
     pub name: Option<String>,
     /// What the player reads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub text: Option<String>,
     /// A JSON boolean: the task starts active.
     #[serde(rename = "Active", default, deserialize_with = "crate::data::lenient")]
@@ -329,6 +330,7 @@ impl MediaDoc {
 pub struct SpeechDoc {
     /// The subtitle.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub text: Option<String>,
     /// Seconds the line is held (the engine adds 0.3). Without it the line is text only: no sound.
     #[serde(default, deserialize_with = "crate::data::lenient")]
