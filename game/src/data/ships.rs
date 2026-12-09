@@ -574,23 +574,33 @@ pub(crate) fn ship_models(root: &Path, name: &str, model: Option<&str>, geometry
     (drawn, source)
 }
 
+/// The hit layers ship `name` is built from, and where they come from (for messages): its `geometry.json` (its own folder's, or that of
+/// the folder `geometry` names), sorted by layer name; or, for a class with neither, the layers of `facts`, the model `source` its
+/// points come from (`ship_models`), in the model's order (docs/modding.md "A ship from a model"). The loader and
+/// `authoring::class_geometry` both ask here.
+pub(crate) fn hit_layers(root: &Path, name: &str, geometry: Option<&str>, facts: Option<&derive::Facts>, source: &str) -> Result<(Vec<derive::Layer>, String), String> {
+    let geo_path = root.join(format!("ships/{}/geometry.json", geometry.unwrap_or(name)));
+    match facts {
+        Some(f) if geometry.is_none() && !geo_path.is_file() => {
+            Ok((f.layers.iter().map(|l| derive::Layer { name: l.name.clone(), aabb: l.aabb, tris: l.tris.clone() }).collect(), format!("{source} (derived)")))
+        }
+        _ => {
+            let doc: BTreeMap<String, GeometryDoc> = read_typed(&geo_path)?;
+            Ok((doc.into_iter().map(|(name, g)| derive::Layer { name, aabb: g.aabb, tris: g.tris }).collect(), asset_context(&geo_path)))
+        }
+    }
+}
+
 /// The loader. With `guns` it checks each mount's gun and averages their ranges; without it (`authoring::resolved_ship`) it does
 /// neither. Returns what `resolved` needs besides the class.
 pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDef>>) -> Result<(Class, resolved::Parts), String> {
     let path = root.join(format!("ships/{name}/ship.json"));
     let mut j: ShipDoc = read_typed(&path)?;
-    let geo_path = root.join(format!("ships/{}/geometry.json", j.geometry.as_deref().unwrap_or(name)));
     let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
     let source = &source;
     let model_bytes = std::fs::read(root.join(source)).unwrap_or_default();
     let facts = derive::read(&model_bytes);
-    // A ship with no geometry.json of its own is built from its model (docs/modding.md "A ship from a model").
-    let (geometry, geo_context): (HashMap<String, GeometryDoc>, String) = match &facts {
-        Some(f) if j.geometry.is_none() && !geo_path.is_file() => {
-            (f.layers.iter().map(|l| (l.name.clone(), GeometryDoc { aabb: l.aabb, tris: l.tris.clone() })).collect(), format!("{source} (derived)"))
-        }
-        _ => (read_typed(&geo_path)?, asset_context(&geo_path)),
-    };
+    let (geometry, geo_context) = hit_layers(root, name, j.geometry.as_deref(), facts.as_ref(), source)?;
     if let Some(f) = &facts {
         derive::complete(&mut j, f, root);
     }
@@ -599,7 +609,8 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         .sections
         .iter()
         .map(|(label, s)| {
-            let geo = geometry.get(&s.layer).ok_or_else(|| format!("{context}: sections.{label}.layer references missing layer {:?} in {geo_context}", s.layer))?;
+            let geo =
+                geometry.iter().find(|l| l.name == s.layer).ok_or_else(|| format!("{context}: sections.{label}.layer references missing layer {:?} in {geo_context}", s.layer))?;
             if geo.tris.len() % 9 != 0 {
                 return Err(format!("{geo_context}: {}.tris must contain a multiple of 9 coordinates, got {}", s.layer, geo.tris.len()));
             }

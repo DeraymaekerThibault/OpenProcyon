@@ -37,6 +37,8 @@
 //!   own island or rock blocks ships and shells.
 //! - [`class_models`] / [`ClassModels`]: the model a ship class is drawn with (its own, or a base's scenery model) and the one its
 //!   points are derived from, for a `ship.json` value that may be unsaved.
+//! - [`class_geometry`]: the hit layers (its `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as
+//!   `data::derive::Facts`.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
 //! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
@@ -65,6 +67,7 @@ use serde_json::Value;
 mod annotate;
 mod art;
 mod check_mod;
+mod classes;
 mod collision;
 mod extensions;
 mod json;
@@ -82,6 +85,7 @@ pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use art::{GunBank, ShipArt, ship_art};
 pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
+pub use classes::class_geometry;
 pub use collision::scenery_collision;
 pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;

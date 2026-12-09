@@ -225,6 +225,11 @@ build time.
 `class_models(root, id, ship)` gives the model a ship class is drawn with and the one its layers and hardpoints are derived from, for
 a `ship.json` value the tool holds (saved or not): its own `model.glb`, or for a base without one the scenery model its `scene` names
 (see "A ship from a model"), decided as the loader decides it.
+`class_geometry(root, id, ship)` gives the hit layers and model hardpoints the loader builds that class from, in the shape
+`data::derive::read` gives for a model (`Facts`): the layers of its `geometry.json` (its own folder's or the one `geometry` names;
+the game's bases, islands and asteroids have one), sorted by name, each with its box and triangles in game axes, or for a class without
+one its model's layers; the points are the hardpoint nodes of the model its points come from, none when it has no model of its own
+(the retail bases write their mounts' `pos` and `rot` in `ship.json`). Both answers come from the loader's own code.
 
 `weapon_users(root, table, name)` lists every place of a merged root that names a gun (`WeaponTable::Guns`) or bullet
 (`WeaponTable::Bullets`), each with its kind, owner, file and JSON pointer: a ship class's mount (`guns.<mount>.gun`), a gun that
