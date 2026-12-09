@@ -129,11 +129,6 @@ The joining machine sends its version, a count of its loaded game definitions, a
   row, including a computer on the other team, does not make the game full and does not hide an Open row after it. On Border
   Dispute the rows are Navy, Procyon, Navy, Procyon; a computer in the first Procyon row (team 2) leaves the second Navy row
   open, and the joiner takes that row.
-- **Flags on an open map.** Fleets of one type cannot share a flag (the skirmish lobby's rule, `skirmish-setup.md`). Every row
-  opens on flag 0, so the second live fleet of a type — the second Navy on Border Dispute, once a player takes it — takes the
-  lowest flag of that type that no other live row flies, the same rule as turning a row into a computer. A flag nobody else
-  flies is kept. Historical maps are not under this rule: they open with every row on flag 0. PROVISIONAL: not watched in a
-  retail two-machine game; it is the lobby's own flag rule applied when a row becomes a player.
 
 ## Leaving and losing the connection
 
