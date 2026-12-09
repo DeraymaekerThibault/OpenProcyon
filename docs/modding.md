@@ -230,6 +230,12 @@ a `ship.json` value the tool holds (saved or not): its own `model.glb`, or for a
 the game's bases, islands and asteroids have one), sorted by name, each with its box and triangles in game axes, or for a class without
 one its model's layers; the points are the hardpoint nodes of the model its points come from, none when it has no model of its own
 (the retail bases write their mounts' `pos` and `rot` in `ship.json`). Both answers come from the loader's own code.
+`class_role(root, id, ship)` says whether a class is a ship (`ClassRole::Ship`) or the class of a static object a map places by its
+`type` (`ClassRole::Scenery(kind)`). No field says it: the spawner and the mission setup decide what a map object of a class does by
+the class's name (`scenery_kind`: `Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`; PROVISIONAL), so that rule comes first and
+gives the kind; a class whose name it does not know is `Scenery(Other)` when the loader draws it with the scenery model its `scene`
+names because it has no `model.glb` of its own, and a ship otherwise. On the retail data both rules agree wherever the scenery model
+was imported.
 
 `weapon_users(root, table, name)` lists every place of a merged root that names a gun (`WeaponTable::Guns`) or bullet
 (`WeaponTable::Bullets`), each with its kind, owner, file and JSON pointer: a ship class's mount (`guns.<mount>.gun`), a gun that
