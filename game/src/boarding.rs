@@ -192,7 +192,7 @@ pub struct Captured {
     pub by: crate::names::Owner,
     pub victim: String,
     pub unit: Entity,
-    /// The ship whose crew won the fight (the summary credits its row).
+    /// The ship whose crew won the fight (the summary credits its row; a captured ship takes its cloth, `flag::recloth`).
     pub boarder: Entity,
 }
 #[derive(Message)]

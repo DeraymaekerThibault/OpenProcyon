@@ -132,6 +132,8 @@ panel just above the bar, centred on it, about 440 x 170 px at 1440x1080 (blue n
 A ship's name ribbon is tinted with the colour of the map player that owns it: in a Diablo Strait skirmish our banner is green, the same green as our name in the
 top-right roster (slots 1-3 green, navy blue, teal; `players[].color` in the map file gives all eight). The banner is fully opaque with the camera close to
 the deck. A rule's banner type ('Banner BlueTeam' ...) still overrides in missions. Not observed: enemy and allied banners in a frame.
+A capture retints the ribbon to the capturing team's colour (confirmed on the original by the owner, 2026-12: a blue Procyon banner taking a teal pirate banner).
+The remake copies the roster colour of the fleet the ship joins onto `PlayerColor` (`panels::sync_banner_colour`).
 
 **When a banner shows** (unchecked against play, 2026-11-20). The profile option "Ship Name Banners" has four
 values: 0 off, 1 "On When Close" (the default profile's value), 2 "On When Far", 3 always on. Every frame each ship's banner is opened or closed: with

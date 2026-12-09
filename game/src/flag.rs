@@ -40,6 +40,8 @@ struct Flag {
     wind: f32,
     /// The clock the mesh was last written at (`REDRAW`).
     drawn: f32,
+    /// The mission flag string last put on the cloth (`retexture`), so only a new string repaints it.
+    rule: String,
 }
 #[derive(Component)]
 struct Flagged;
@@ -48,7 +50,7 @@ struct Flagged;
 struct Unsnapped;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Cloth>().add_systems(Update, (spawn, snap, wave, retexture));
+    app.init_resource::<Cloth>().add_systems(Update, (spawn, snap, wave, (retexture, recloth).chain()));
 }
 
 fn spawn(
@@ -82,7 +84,7 @@ fn spawn(
         let mat = mats.add(material);
         commands.spawn((
             Scenario,
-            Flag { top, bottom, phase: e.index().index() as f32, clock: 0.0, wind: 0.0, drawn: f32::NEG_INFINITY },
+            Flag { top, bottom, phase: e.index().index() as f32, clock: 0.0, wind: 0.0, drawn: f32::NEG_INFINITY, rule: String::new() },
             Unsnapped,
             Mesh3d(meshes.add(m)),
             MeshMaterial3d(mat),
@@ -271,23 +273,49 @@ fn flutter(u: f32, v: f32, t: f32) -> f32 {
     u * (ripple * (0.3 + 0.7 * u) + belly)
 }
 
-/// Mission rules 'Set Ships Flag Texture': swap the cloth texture when the unit's flag name changes.
+/// Mission rules 'Set Ships Flag Texture': swap the cloth texture when the unit's flag name changes. Only a new name repaints, so a
+/// capture's cloth (`recloth`) stays when the ship's orders or owner change.
 fn retexture(
     assets: Res<AssetServer>,
     mut mats: ResMut<Assets<StandardMaterial>>,
-    flags: Query<(&ChildOf, &MeshMaterial3d<StandardMaterial>), With<Flag>>,
+    mut flags: Query<(&mut Flag, &ChildOf, &MeshMaterial3d<StandardMaterial>)>,
     ships: Query<&MissionShip, Changed<MissionShip>>,
 ) {
-    for (parent, mat) in &flags {
+    for (mut f, parent, mat) in &mut flags {
         let Ok(ms) = ships.get(parent.parent()) else { continue };
-        if ms.flag.is_empty() {
+        if ms.flag.is_empty() || ms.flag == f.rule {
             continue;
         }
+        f.rule.clone_from(&ms.flag);
         let tex = assets.load(format!("flags/{}.png", ms.flag.trim_end_matches(".tga").to_lowercase()));
         if let Some(mut m) = mats.get_mut(&mat.0)
             && m.base_color_texture.as_ref() != Some(&tex)
         {
             m.base_color_texture = Some(tex);
+        }
+    }
+}
+
+/// A ship captured by a ship flies the boarder's cloth as it is at the capture: a per-fleet lobby flag or a mission
+/// `Set Ships Flag Texture` included (confirmed on the original by the owner, 2026-12). A capture not made by a ship leaves the
+/// cloth alone. `MissionShip.flag` is not written; a later new flag string still repaints (`retexture`).
+fn recloth(
+    mut captures: MessageReader<crate::boarding::Captured>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+    flags: Query<(&ChildOf, &MeshMaterial3d<StandardMaterial>), With<Flag>>,
+    ships: Query<(), With<Ship>>,
+) {
+    for c in captures.read() {
+        if !ships.contains(c.boarder) {
+            continue;
+        }
+        let cloth = |e: Entity| flags.iter().find(|(p, _)| p.parent() == e).map(|(_, m)| m.0.clone());
+        let (Some(from), Some(to)) = (cloth(c.boarder), cloth(c.unit)) else { continue };
+        let tex = mats.get(&from).and_then(|m| m.base_color_texture.clone());
+        if let Some(mut m) = mats.get_mut(&to)
+            && m.base_color_texture != tex
+        {
+            m.base_color_texture = tex;
         }
     }
 }
@@ -329,7 +357,7 @@ mod tests {
         for m in [gone, staff] {
             app.world_mut().spawn((Mesh3d(m), GlobalTransform::IDENTITY, ChildOf(ship)));
         }
-        let flag = Flag { top: Vec3::new(0.0, 3.0, 0.0), bottom: Vec3::new(0.0, 1.0, 0.0), phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0 };
+        let flag = Flag { top: Vec3::new(0.0, 3.0, 0.0), bottom: Vec3::new(0.0, 1.0, 0.0), phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0, rule: String::new() };
         let f = app.world_mut().spawn((flag, Unsnapped, ChildOf(ship))).id();
         app.update();
         assert!(!app.world().entity(f).contains::<Unsnapped>(), "snapped");
@@ -361,7 +389,7 @@ mod tests {
     #[test]
     fn full_wind_is_the_classic_shape_and_no_wind_hangs_the_flag() {
         let (top, bottom, t) = (Vec3::new(0.0, 4.0, 0.0), Vec3::ZERO, 1.3);
-        let flag = |wind| Flag { top, bottom, phase: 0.5, clock: t, wind, drawn: 0.0 };
+        let flag = |wind| Flag { top, bottom, phase: 0.5, clock: t, wind, drawn: 0.0, rule: String::new() };
         let len = 1.6 * top.distance(bottom);
         let classic = |i: usize, j: usize| {
             let u = i as f32 / SEG as f32;
@@ -387,7 +415,7 @@ mod tests {
         let flag = app
             .world_mut()
             .spawn((
-                Flag { top: Vec3::Y * 4.0, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 1.0, drawn: f32::NEG_INFINITY },
+                Flag { top: Vec3::Y * 4.0, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 1.0, drawn: f32::NEG_INFINITY, rule: String::new() },
                 Mesh3d(mesh.clone()),
                 ChildOf(ship),
                 ViewVisibility::HIDDEN,
@@ -415,5 +443,56 @@ mod tests {
         assert!(app.world().get::<Flag>(flag).unwrap().clock > 0.03, "the clock ran on while it was not drawn");
         app.world_mut().resource_mut::<Cloth>().lit = true;
         assert!(frame(&mut app, 0.001, &mesh), "a change of look redraws at once");
+    }
+
+    /// A capture by a ship copies the boarder's cloth, whatever it flies (here a non-default Procyon flag), onto the captured
+    /// ship, and the old mission flag string does not come back when the ship's `MissionShip` changes again. A capture by
+    /// something that is not a ship leaves the cloth; a new flag string still repaints.
+    #[test]
+    fn a_captured_ship_flies_the_boarders_cloth() {
+        use crate::boarding::Captured;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<StandardMaterial>()
+            .init_asset::<Image>()
+            .add_message::<Captured>()
+            .add_systems(Update, (retexture, recloth).chain());
+        let load = |app: &App, name: &str| app.world().resource::<AssetServer>().load::<Image>(format!("flags/{name}.png"));
+        let (procyon, pirate) = (load(&app, "flag_procyon_03"), load(&app, "flag_pirate00"));
+        let ship_with = |app: &mut App, tex: &Handle<Image>, ms: MissionShip| {
+            let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(cloth_material(tex.clone()));
+            let ship = app.world_mut().spawn((Ship::new(0, crate::Side::Player), ms)).id();
+            let flag = Flag { top: Vec3::Y, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0, rule: String::new() };
+            let f = app.world_mut().spawn((flag, MeshMaterial3d(mat), ChildOf(ship))).id();
+            (ship, f)
+        };
+        let (boarder, _) = ship_with(&mut app, &procyon, MissionShip::default());
+        let (target, target_flag) = ship_with(&mut app, &pirate, MissionShip { flag: "Flag_Pirate00.tga".into(), ..default() });
+        let base = app.world_mut().spawn_empty().id();
+        let texture = |app: &App| {
+            let handle = app.world().get::<MeshMaterial3d<StandardMaterial>>(target_flag).unwrap().0.clone();
+            app.world().resource::<Assets<StandardMaterial>>().get(&handle).unwrap().base_color_texture.clone()
+        };
+        let capture = |app: &mut App, by: Entity| {
+            app.world_mut().write_message(Captured { by: "player0".into(), victim: "player1".into(), unit: target, boarder: by });
+            app.world_mut().get_mut::<MissionShip>(target).unwrap().owner = "player0".into();
+            app.update();
+        };
+        app.update();
+
+        capture(&mut app, base);
+        assert_eq!(texture(&app), Some(pirate.clone()), "a capture not made by a ship keeps the cloth");
+
+        capture(&mut app, boarder);
+        assert_eq!(texture(&app), Some(procyon.clone()), "the boarder's own flag, not the faction's first");
+        assert_eq!(app.world().get::<MissionShip>(target).unwrap().flag, "Flag_Pirate00.tga", "the rule-visible string stays");
+        app.world_mut().get_mut::<MissionShip>(target).unwrap().attack.clear();
+        app.update();
+        assert_eq!(texture(&app), Some(procyon.clone()), "a later change of orders keeps the captured cloth");
+
+        app.world_mut().get_mut::<MissionShip>(target).unwrap().flag = "Flag_Navy02.tga".into();
+        app.update();
+        assert_eq!(texture(&app), Some(load(&app, "flag_navy02")), "a new mission flag string still wins");
     }
 }
