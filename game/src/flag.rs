@@ -460,7 +460,7 @@ mod tests {
             .add_systems(Update, (retexture, recloth).chain());
         let load = |app: &App, name: &str| app.world().resource::<AssetServer>().load::<Image>(format!("flags/{name}.png"));
         let (procyon, pirate) = (load(&app, "flag_procyon_03"), load(&app, "flag_pirate00"));
-        let mut ship_with = |app: &mut App, tex: &Handle<Image>, ms: MissionShip| {
+        let ship_with = |app: &mut App, tex: &Handle<Image>, ms: MissionShip| {
             let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(cloth_material(tex.clone()));
             let ship = app.world_mut().spawn((Ship::new(0, crate::Side::Player), ms)).id();
             let flag = Flag { top: Vec3::Y, bottom: Vec3::ZERO, phase: 0.0, clock: 0.0, wind: 0.0, drawn: 0.0, rule: String::new() };
