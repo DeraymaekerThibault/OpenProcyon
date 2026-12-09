@@ -314,6 +314,56 @@ fn three_team_historical_map_is_a_three_way_battle() {
     assert_eq!(sides, [crate::Side::Player, crate::Side::Enemy, crate::Side(2)]);
 }
 #[test]
+fn a_new_lobby_opens_on_the_maps_rows_and_leaving_a_menu_match_restores_them() {
+    let doc = crate::data::MapDoc::from_value(&serde_json::json!({
+        "assemble": true,
+        "alliance_change": false,
+        "teams": [{"race": 0}, {"race": 3}],
+        "players": [
+            {"playable": true, "team": 0, "race": 0},
+            {"playable": true, "team": 1, "race": 3},
+            {"playable": true, "team": 0, "race": 0},
+            {"playable": true, "team": 1, "race": 3}
+        ]
+    }));
+    let mut sk = bare_skirmish(true, 1);
+    sk.map_doc = doc;
+    sk.opening_rows();
+    let points = sk.victory_limit;
+    // The previous match: a computer on team 2, the joiner on the second Navy row, the host's fleet, the seat names.
+    sk.slots[1].kind = Kind::Computer;
+    sk.slots[2].kind = Kind::Human;
+    sk.slots[0].fleet.push("Ship_Navy_Cutter".into());
+    sk.seat_names = vec!["accbar".into(), "".into(), "SYPIAC".into()];
+    sk.seat = Some(0);
+    sk.opening_rows();
+    assert_eq!(sk.victory_limit, points, "the Create screen's victory points stay");
+    assert!(sk.seat_names.is_empty() && sk.seat.is_none());
+    assert_eq!(
+        sk.slots.iter().map(|s| (s.kind, s.race, s.flag)).collect::<Vec<_>>(),
+        [(Kind::Human, Race::Navy, 0), (Kind::Open, Race::Procyon, 0), (Kind::Open, Race::Navy, 0), (Kind::Open, Race::Procyon, 0)]
+    );
+    assert!(sk.slots.iter().all(|s| s.fleet.is_empty()));
+
+    sk.slots[1].kind = Kind::Computer;
+    sk.seat_names = vec!["accbar".into()];
+    sk.seat = Some(2);
+    let mut world = bevy::prelude::World::new();
+    world.insert_resource(sk.clone());
+    world.insert_resource(crate::commands::net::MenuMatch);
+    crate::commands::net::end_match(&mut world);
+    let restored = world.resource::<Skirmish>();
+    assert_eq!(restored.slots[1].kind, Kind::Open, "a menu match ends on the map's own rows");
+    assert!(restored.seat_names.is_empty() && restored.seat.is_none());
+    assert!(!world.contains_resource::<crate::commands::net::MenuMatch>());
+    // A single-player skirmish keeps the lobby the player built.
+    let mut alone = bevy::prelude::World::new();
+    alone.insert_resource(sk);
+    crate::commands::net::end_match(&mut alone);
+    assert_eq!(alone.resource::<Skirmish>().slots[1].kind, Kind::Computer);
+}
+
+#[test]
 #[ignore = "needs imported assets"]
 fn open_map_locks_fleet_type_to_team_and_needs_a_fleet() {
     let mut sk = skirmish("red_rover");

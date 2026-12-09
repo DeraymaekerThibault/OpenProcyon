@@ -1072,12 +1072,19 @@ fn notice_clock(time: Res<Time<Real>>, state: Res<State<crate::menu::Screen>>, m
 pub struct MenuMatch;
 
 /// Leaving a battle (`OnExit(Screen::Battle)`; a match never restarts in place): a network match's lock-step, row, seed and
-/// connections go (`lobby::forget_match`), with its menu-match mark and Waiting For Players, so a later battle plays alone again.
+/// connections go (`lobby::forget_match`), with its menu-match mark, Waiting For Players and the lobby view, so a later battle
+/// plays alone again. A match started from the menus also drops the seats it left in `Skirmish` (`Skirmish::opening_rows`).
 pub(crate) fn end_match(world: &mut World) {
-    world.remove_resource::<MenuMatch>();
+    let from_menus = world.remove_resource::<MenuMatch>().is_some();
     world.remove_resource::<WaitingForPlayers>();
     world.remove_resource::<crate::report::MatchLabel>();
+    world.remove_resource::<crate::menu::NetSeats>();
+    world.remove_resource::<crate::menu::LobbyView>();
     lobby::forget_match(world);
+    // The next game hosted from the menus opens on the map's own rows. A single-player skirmish keeps its lobby.
+    if from_menus && let Some(mut sk) = world.get_resource_mut::<crate::menu::Skirmish>() {
+        sk.opening_rows();
+    }
 }
 
 /// Waiting For Players (#750 phase 4 J): from the Launch until tick 0 runs, each seated player's name and whether that machine's
