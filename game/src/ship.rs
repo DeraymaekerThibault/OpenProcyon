@@ -490,7 +490,7 @@ pub fn ai(
         }
         // What it could pick: hostile ships and dragons, and hostile bases. Armed volcano islands fire
         // on everyone but are no base to go for (retail Diablo Strait: the computer came for our ships).
-        let island = |b: &combat::ArmedBase| lib.classes[b.class].name.starts_with("Island_");
+        let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;
         type Base<'a> = (Entity, &'a Transform, Option<&'a combat::BaseSide>, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
         let hostile_base = |b: &Base| table.base_side(b.5, b.2).is_some_and(|o| table.hostile(o, s.side)) && !b.3.destroyed && !island(b.4);
         let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), s.side));

@@ -483,7 +483,7 @@ fn a_rock_broken_by_contact_is_credited_to_the_ship() {
 
 fn shape_with_tree(offset: Vec3) -> Shapes {
     let node = tree::BoxNode { b: tree::Box3 { centre: Vec3::ZERO, axes: [Vec3::X, Vec3::Y, Vec3::Z], half: Vec3::splat(5.0) }, level: 0, kids: vec![] };
-    let shape = Shape { layers: vec![Layer { offset, nodes: vec![node] }], min: [-5.0; 3], max: [5.0; 3], vertices: vec![], indices: vec![] };
+    let shape = Shape { layers: vec![Layer { offset, nodes: vec![node] }], min: [-5.0; 3], max: [5.0; 3], vertices: vec![], indices: vec![], rock: false };
     Shapes(HashMap::from([("Island_Test".to_string(), shape)]))
 }
 #[test]

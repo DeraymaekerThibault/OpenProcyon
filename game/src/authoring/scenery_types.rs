@@ -1,23 +1,29 @@
 //! The scenery types of an asset folder (`authoring::scenery_types`): every world object `type` the folder's files name, with what
 //! the engine has for it. Read from the files the spawner reads; nothing is written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use crate::scenario::SceneryKind;
+use serde_json::Value;
+
+use crate::scenario::{ClassKind, SceneryKind};
 
 /// One scenery type of a folder, as [`scenery_types`] finds it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SceneryType {
     /// The `type` of a map object (`objects[].type`), which keys the per-type tables.
     pub name: String,
-    /// What the type is, from its name (`scenario::scenery_kind`, PROVISIONAL).
+    /// What the type is: its ship class's kind (`kind`, else the class it extends, else its name), or for a type with no class its
+    /// name (`scenario::ClassKind`; the name rule is PROVISIONAL).
     pub kind: SceneryKind,
-    /// Whether an object of this type gets an owner from its `player` (`scenario::takes_owner`).
+    /// Whether an object of this type gets an owner from its `player` (`scenario::ClassKind`, as `kind`).
     pub takes_owner: bool,
     /// Every `scene` (the model, `models/<scene>.glb`) the maps of the folder pair with this type, sorted; the type itself names no
     /// model, so a type no map uses has none.
     pub scenes: Vec<String>,
+    /// The `scene` of the type's ship class (`ships/<type>/ship.json`): the scenery model the class is drawn with when it has no
+    /// `model.glb` of its own, and the one a new map object of the type can name. `None` with no class or no `scene`.
+    pub class_scene: Option<String>,
     /// Objects of this type in all the folder's maps.
     pub uses: usize,
     /// The type is a key of `data/collision.json`: ships and shells hit it.
@@ -26,27 +32,32 @@ pub struct SceneryType {
     pub has_docks: bool,
     /// The type is a key of `data/scenery.json`: its scene origin is known (`scenario::scenery_transform`).
     pub has_origin: bool,
-    /// A ship class of this name exists (`ships/<type>/ship.json`) and has guns, and the type is one the spawner arms
-    /// (`scenario::may_be_armed`): objects of it fire, take damage and (but for islands) can be boarded.
+    /// Every table of [`super::class_tables`] the type is a key of, in that list's order (entries a class inherits through `extends`
+    /// included: the overlay writes them).
+    pub tables: Vec<&'static str>,
+    /// A ship class of this name exists (`ships/<type>/ship.json`) and has guns, and the class is armed (`scenario::ClassKind`):
+    /// objects of it fire, take damage and (but for islands) can be boarded.
     pub armed: bool,
 }
 
-/// Whether map objects of the scenery type `ty` are armed ([`SceneryType::armed`]) when its ship class `ships/<ty>/ship.json` is
-/// `class` (a value the tool holds, saved or not; `None`: there is no such class): the type is one the spawner arms
-/// (`scenario::may_be_armed`) and the class has guns. Armed objects fire, take damage and (but for islands) can be boarded.
-pub fn is_armed(ty: &str, class: Option<&serde_json::Value>) -> bool {
-    crate::scenario::may_be_armed(ty) && class.is_some_and(|c| c["guns"].as_object().is_some_and(|g| !g.is_empty()))
+/// Whether map objects of the scenery type `ty` of `root` are armed ([`SceneryType::armed`]) when its ship class `ships/<ty>/ship.json`
+/// is `class` (a value the tool holds, saved or not, `extends` and all: resolved as [`super::class_kind`] does; `None`: there is no
+/// such class): the class is armed (its `armed`, else the class it extends, else its name) and has guns. Armed objects fire, take
+/// damage and (but for islands) can be boarded.
+pub fn is_armed(root: &Path, ty: &str, class: Option<&Value>) -> bool {
+    class.map(|c| super::classes::merged_class(root, ty, c)).is_some_and(|c| ClassKind::of(ty, &c).armed && c["guns"].as_object().is_some_and(|g| !g.is_empty()))
 }
 
 /// The scenery types of `root` (an overlay [`super::overlay_into`] built, or the imported assets), sorted by name: every `type` of
-/// the `objects` of its `maps/<id>/map.json` files and every key of `data/collision.json`, `data/docks.json` and
-/// `data/scenery.json`. A missing folder or file only makes the list shorter.
+/// the `objects` of its `maps/<id>/map.json` files, every key of the tables of [`super::class_tables`], and every ship class that is
+/// scenery ([`super::class_role`]), so a new class can be placed on a map before any map or table names it. A missing folder or file
+/// only makes the list shorter.
 pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
-    let table = |rel: &str| {
-        crate::data::try_json(&root.join(rel)).and_then(|v| v.as_object().map(|o| o.keys().filter(|k| *k != "$schema").cloned().collect::<Vec<_>>())).unwrap_or_default()
+    let table = |rel: &str| -> BTreeSet<String> {
+        crate::data::try_json(&root.join(rel)).and_then(|v| v.as_object().map(|o| o.keys().filter(|k| *k != "$schema").cloned().collect())).unwrap_or_default()
     };
-    let (collision, docks, origins) = (table("data/collision.json"), table("data/docks.json"), table("data/scenery.json"));
-    let mut found: BTreeMap<String, (std::collections::BTreeSet<String>, usize)> = BTreeMap::new();
+    let tables: Vec<(&'static str, BTreeSet<String>)> = super::class_tables().iter().map(|rel| (*rel, table(rel))).collect();
+    let mut found: BTreeMap<String, (BTreeSet<String>, usize)> = BTreeMap::new();
     let mut maps: Vec<_> = std::fs::read_dir(root.join("maps")).into_iter().flatten().flatten().map(|e| e.path().join("map.json")).filter(|p| p.is_file()).collect();
     maps.sort();
     for map in maps {
@@ -60,22 +71,34 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
             }
         }
     }
-    for name in collision.iter().chain(&docks).chain(&origins) {
-        found.entry(name.clone()).or_default();
+    for (_, keys) in &tables {
+        for name in keys {
+            found.entry(name.clone()).or_default();
+        }
     }
+    let class = |name: &str| crate::modding::is_name(name).then(|| crate::data::try_json(&root.join("ships").join(name).join("ship.json"))).flatten();
+    for id in crate::data::ship_ids(root) {
+        if class(&id).is_some_and(|ship| matches!(super::class_role(root, &id, &ship), super::ClassRole::Scenery(_))) {
+            found.entry(id).or_default();
+        }
+    }
+    let has = |rel: &str, name: &str| tables.iter().any(|(r, keys)| *r == rel && keys.contains(name));
     found
         .into_iter()
         .map(|(name, (scenes, uses))| {
-            let armed = is_armed(&name, crate::data::try_json(&root.join("ships").join(&name).join("ship.json")).as_ref());
+            let ship = class(&name);
+            let kind = ship.as_ref().map_or_else(|| ClassKind::by_name(&name), |s| ClassKind::of(&name, s));
             SceneryType {
-                kind: crate::scenario::scenery_kind(&name),
-                takes_owner: crate::scenario::takes_owner(&name),
+                kind: kind.kind,
+                takes_owner: kind.takes_owner,
                 scenes: scenes.into_iter().collect(),
+                class_scene: ship.as_ref().and_then(|s| s["scene"].as_str()).filter(|s| !s.is_empty()).map(String::from),
                 uses,
-                has_collision: collision.contains(&name),
-                has_docks: docks.contains(&name),
-                has_origin: origins.contains(&name),
-                armed,
+                has_collision: has("data/collision.json", &name),
+                has_docks: has("data/docks.json", &name),
+                has_origin: has("data/scenery.json", &name),
+                tables: tables.iter().filter(|(_, keys)| keys.contains(&name)).map(|(rel, _)| *rel).collect(),
+                armed: is_armed(root, &name, ship.as_ref()),
                 name,
             }
         })
@@ -85,7 +108,7 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     #[test]
     fn types_come_from_the_maps_and_the_per_type_tables() {
@@ -120,6 +143,8 @@ mod tests {
     #[test]
     fn armed_needs_an_armable_type_and_a_class_with_guns() {
         let guns = json!({"guns": {"M": {"gun": "G"}}});
+        let root = Path::new("no-such-folder");
+        let is_armed = |ty: &str, class: Option<&Value>| is_armed(root, ty, class);
         assert!(is_armed("Base_Tower", Some(&guns)) && is_armed("Asteroid_Big_Armed", Some(&guns)));
         assert!(!is_armed("Base_Tower", None) && !is_armed("Base_Tower", Some(&json!({"guns": {}}))) && !is_armed("Base_Tower", Some(&json!({}))));
         assert!(!is_armed("Rock_A", Some(&guns)), "a type the spawner never arms");

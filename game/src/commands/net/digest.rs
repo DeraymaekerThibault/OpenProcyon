@@ -274,6 +274,7 @@ fn finish(f: impl FnOnce(&mut H)) -> String {
 fn class(h: &mut H, c: &Class) {
     let Class {
         name,
+        kind,
         race,
         scene,
         mounts,
@@ -321,6 +322,10 @@ fn class(h: &mut H, c: &Class) {
         pick_distance: _,
     } = c;
     h.s(name);
+    // What a map object of the class is: armed or not, whose.
+    h.u(kind.kind as u64);
+    h.b(kind.takes_owner);
+    h.b(kind.armed);
     h.s(race);
     // The scene keys the break-apart clip, whose length decides when a destroyed ship is removed.
     h.opt(scene, |h, s| h.s(s));

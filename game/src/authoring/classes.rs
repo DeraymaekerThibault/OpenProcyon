@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::data::derive::Facts;
-use crate::scenario::SceneryKind;
+use crate::scenario::{ClassKind, SceneryKind};
 
 /// What a ship class of an asset folder is ([`class_role`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,17 +19,39 @@ pub enum ClassRole {
     Scenery(SceneryKind),
 }
 
+/// What a map object of the ship class `id` of `root` (an overlay [`super::overlay_into`] built, or the imported assets) is, when the
+/// class's `ship.json` is `ship`: a merged value, or the file as a tool holds it, saved or not, `extends` and all. A value that
+/// `extends` a class of `root` is merged over it first, by the overlay's own merge (`modding::extend`, [`super::extend`]), so the
+/// answer is the one the game gives once the file is saved: the class's own `kind` / `takes_owner` / `armed`, else the class it extends,
+/// else its id (`scenario::ClassKind`; the name rule is PROVISIONAL).
+pub fn class_kind(root: &Path, id: &str, ship: &Value) -> ClassKind {
+    ClassKind::of(id, &merged_class(root, id, ship))
+}
+
+/// `ship` (the `ship.json` of class `id`) merged over the class of `root` it `extends`, as the overlay merges it; `ship` itself when it
+/// extends nothing, or a class `root` has not (or the merge fails: the overlay then skips the file and reports why).
+pub(super) fn merged_class<'a>(root: &Path, id: &str, ship: &'a Value) -> std::borrow::Cow<'a, Value> {
+    let parent = ship["extends"].as_str().filter(|p| crate::modding::is_name(p));
+    let parent = parent.and_then(|p| crate::data::try_json(&root.join("ships").join(p).join("ship.json")));
+    match parent.and_then(|p| crate::modding::extend(p, ship, &format!("ships/{id}/ship.json")).ok()) {
+        Some((merged, _)) => std::borrow::Cow::Owned(merged),
+        None => std::borrow::Cow::Borrowed(ship),
+    }
+}
+
 /// What the ship class `id` of `root` (an overlay [`super::overlay_into`] built, or the imported assets) whose `ship.json` is `ship`
-/// (a merged value the tool holds, saved or not; only `model`, `geometry` and `scene` are read) is.
+/// (a merged value the tool holds, saved or not; `extends` is resolved as [`class_kind`] does; then only the kind keys, `model`,
+/// `geometry` and `scene` are read) is.
 ///
-/// The engine has no field that says it. The spawner and the mission setup decide what a map object of a class does by the class's
-/// name ([`crate::scenario::scenery_kind`]: `Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`; PROVISIONAL), so that rule comes
-/// first and gives the kind. A class whose name it does not know is scenery when the loader draws it with the scenery model its `scene`
-/// names because it has no `model.glb` of its own ([`super::class_models`]: `drawn` is not its own model); every other class is a ship.
-/// On the retail data both rules agree: the bases, volcanoes and armed asteroids are the classes without a hull model (drawn with their
-/// scenery model where the import has it), the wrecks have one. PROVISIONAL, as `scenery_kind`.
+/// The spawner and the mission setup decide what a map object of a class does by [`class_kind`] (the class's own `kind`, else the class
+/// it extends, else its name: `Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`; PROVISIONAL), so that comes first and gives the
+/// kind. A class of kind `other` is scenery when the loader draws it with the scenery model its `scene` names because it has no
+/// `model.glb` of its own ([`super::class_models`]: `drawn` is not its own model); every other class is a ship. On the retail data
+/// both rules agree: the bases, volcanoes and armed asteroids are the classes without a hull model (drawn with their scenery model
+/// where the import has it), the wrecks have one. PROVISIONAL, as the name rule.
 pub fn class_role(root: &Path, id: &str, ship: &Value) -> ClassRole {
-    match crate::scenario::scenery_kind(id) {
+    let ship = &merged_class(root, id, ship);
+    match ClassKind::of(id, ship).kind {
         SceneryKind::Other => {
             // With no `scene` the loader's lookup gives the class's own model path, so the comparison stays the loader's.
             let own = crate::data::ship_models(root, id, ship["model"].as_str(), ship["geometry"].as_str(), None).0;
@@ -90,6 +112,67 @@ mod tests {
         assert_eq!(role("Ship_A_Wrecked", json!({"model": "Ship_A"})), ClassRole::Scenery(SceneryKind::Wreck));
         assert_eq!(role("Pillar", json!({"scene": "Pillar"})), ClassRole::Scenery(SceneryKind::Other), "drawn with a scenery model");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// #927 and #928: a class that only `extends` an armed asteroid, under a name the name rule reads as nothing, is an owned, armed
+    /// asteroid with its parent's table entries, for the loader, the overlay and the authoring calls alike (an unsaved value too); a
+    /// class's own key wins over its parent, and its own table entry (a `null` one too) over the inherited one.
+    #[test]
+    fn a_class_that_extends_an_armed_asteroid_is_one_under_any_name() {
+        let dir = folder("extends-kind");
+        let (base, m, root) = (dir.join("base"), dir.join("mod"), dir.join("overlay"));
+        let armed = json!({"scene": "RockArmed", "geometry": "Asteroid_Big_Armed", "guns": {"M": {"gun": "G", "arc_deg": 90, "pos": [0, 0, 0], "rot": [0, 0, 0]}}});
+        put(&base, "ships/Asteroid_Big_Armed/ship.json", armed.to_string().as_bytes());
+        put(&base, "ships/Asteroid_Big_Armed/geometry.json", b"{}");
+        put(&base, "ships/Base_Fort/ship.json", b"{\"race\": \"Navy\"}");
+        let entry = |n: i64| json!({"Asteroid_Big_Armed": n, "Rock_Mine": 7, "Rock_Null": n});
+        for rel in super::super::class_tables() {
+            put(&base, rel, entry(1).to_string().as_bytes());
+        }
+        put(&base, "data/docks.json", json!({"Asteroid_Big_Armed": [1], "Rock_Null": null}).to_string().as_bytes());
+        put(&m, "ships/Rock_Gun/ship.json", b"{\"extends\": \"Asteroid_Big_Armed\"}");
+        put(&m, "ships/Rock_Calm/ship.json", b"{\"extends\": \"Rock_Gun\", \"armed\": false}");
+        put(&m, "ships/Rock_Mine/ship.json", b"{\"extends\": \"Asteroid_Big_Armed\"}");
+        put(&m, "ships/Rock_Null/ship.json", b"{\"extends\": \"Asteroid_Big_Armed\"}");
+        put(&m, "ships/Base_Fort/ship.json", b"{\"extends\": \"Base_Fort\", \"points\": 5}");
+        crate::authoring::overlay_into(&base, std::slice::from_ref(&m), &root).unwrap();
+        let ship = |id: &str| crate::data::try_json(&root.join(format!("ships/{id}/ship.json"))).unwrap();
+        let owned_armed_rock = ClassKind { kind: SceneryKind::Asteroid, takes_owner: true, armed: true };
+        assert_eq!(ClassKind::by_name("Rock_Gun"), ClassKind { kind: SceneryKind::Other, takes_owner: false, armed: false }, "the name says nothing");
+        // the loader, the overlay's merged file and the authoring calls, saved and unsaved
+        assert_eq!(crate::data::try_load_class_without_weapons(&root, "Rock_Gun").unwrap().kind, owned_armed_rock);
+        assert_eq!(ClassKind::in_root(&root, "Rock_Gun"), owned_armed_rock);
+        let unsaved = json!({"extends": "Asteroid_Big_Armed"});
+        for (r, v) in [(&root, ship("Rock_Gun")), (&root, unsaved.clone()), (&base, unsaved.clone())] {
+            assert_eq!(class_kind(r, "Rock_Gun", &v), owned_armed_rock, "{v}");
+            assert_eq!(class_role(r, "Rock_Gun", &v), ClassRole::Scenery(SceneryKind::Asteroid), "{v}");
+            assert!(super::super::is_armed(r, "Rock_Gun", Some(&v)), "the parent's guns and its armed: {v}");
+        }
+        // a key of the class wins over its parent, and the rest still comes down the chain
+        let calm = ClassKind { armed: false, ..owned_armed_rock };
+        assert_eq!(crate::data::try_load_class_without_weapons(&root, "Rock_Calm").unwrap().kind, calm);
+        assert_eq!(class_kind(&root, "Rock_Calm", &json!({"extends": "Rock_Gun", "armed": false})), calm);
+        assert_eq!(class_kind(&root, "Rock_Gun", &json!({"extends": "Asteroid_Big_Armed", "kind": "island"})).kind, SceneryKind::Island, "unsaved edit");
+        // a class extending its own id is changed in place: no keys written, the name rule as before
+        assert!(ship("Base_Fort").get("kind").is_none());
+        assert_eq!(ClassKind::in_root(&root, "Base_Fort"), ClassKind::by_name("Base_Fort"));
+        // the tables: inherited through the chain; an own entry, even null, stays
+        for rel in super::super::class_tables() {
+            let t = crate::data::try_json(&root.join(rel)).unwrap();
+            let parent = &t["Asteroid_Big_Armed"];
+            assert!(t["Rock_Gun"] == *parent && t["Rock_Calm"] == *parent && !parent.is_null(), "{rel}: {t}");
+            assert_eq!(t["Rock_Mine"], if *rel == "data/docks.json" { json!([1]) } else { json!(7) }, "{rel}");
+            assert!(t.get("Base_Fort").is_none(), "{rel}");
+        }
+        let docks = crate::data::try_json(&root.join("data/docks.json")).unwrap();
+        assert!(docks.get("Rock_Null").is_some_and(Value::is_null), "a null entry is the class's own");
+        let types = crate::authoring::scenery_types(&root);
+        let gun = types.iter().find(|t| t.name == "Rock_Gun").expect("a scenery class is listed");
+        assert_eq!((gun.kind, gun.takes_owner, gun.armed, gun.class_scene.as_deref()), (SceneryKind::Asteroid, true, true, Some("RockArmed")));
+        assert_eq!(gun.tables, super::super::class_tables(), "every table, through extends");
+        assert!(gun.has_collision && gun.has_docks && gun.has_origin && gun.uses == 0);
+        assert!(types.iter().all(|t| t.name != "Base_Fort" || t.kind == SceneryKind::Base));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

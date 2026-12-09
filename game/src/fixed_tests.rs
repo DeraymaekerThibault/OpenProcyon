@@ -110,6 +110,7 @@ fn messages_survive_zero_tick_frames_and_are_not_replayed_in_catch_up() {
 pub(crate) fn synthetic_class() -> data::Class {
     data::Class {
         name: "Synthetic".into(),
+        kind: crate::scenario::ClassKind::by_name("Synthetic"),
         race: String::new(),
         dark_matter: false,
         skirmish: false,

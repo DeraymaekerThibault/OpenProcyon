@@ -529,7 +529,8 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         .collect();
     for (e, o) in bases {
         // Wrecked hulls are scenery the rules address by their TWT group (mission 6 teleports them and turns their collision off).
-        if o["type"].as_str().is_some_and(crate::rules::refs::is_wrecked_hull) {
+        let kind = lib.kind_of(o["type"].as_str().unwrap_or_default()).kind;
+        if kind == crate::scenario::SceneryKind::Wreck {
             commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
             continue;
         }
@@ -540,7 +541,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         // PROVISIONAL: default gunnery (no skill level).
         let placed = o["player"].as_u64().and_then(|i| mission.data["players"].get(i as usize)).and_then(Value::as_str).unwrap_or_default().to_string();
         let unset_base = || (placed.clone(), 0, crate::combat::IslandGunnery { accuracy: 1.0, silent: false, neutral: false });
-        let Some((owner, combat, gunnery)) = setup.or_else(|| o["type"].as_str().is_some_and(|t| t.starts_with("Base_")).then(unset_base)) else {
+        let Some((owner, combat, gunnery)) = setup.or_else(|| (kind == crate::scenario::SceneryKind::Base).then(unset_base)) else {
             // Most volcanoes have no setup rule; they still fire (docs/re/volcanoes.md).
             if let Some(class) = o["type"].as_str().filter(|t| t.starts_with("Island_Volcano")).and_then(|t| lib.classes.iter().position(|c| c.name == t)) {
                 commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
