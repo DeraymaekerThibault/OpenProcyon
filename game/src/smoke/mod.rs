@@ -63,7 +63,7 @@ scripts! {
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", ModsPick => "mods-pick", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",

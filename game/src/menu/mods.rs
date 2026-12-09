@@ -207,6 +207,9 @@ pub struct ModList {
     pub bake: SkyBake,
     /// Each mod's gameplay check result, by its folder (`start_kind_check`); a mod not here is still being checked.
     pub kinds: std::collections::HashMap<std::path::PathBuf, ModKind>,
+    /// Not retail: the files each mod replaces whole (`modding::replaced_files`), by its folder, read when the list is: what two
+    /// switched-on mods conflict on.
+    pub files: std::collections::HashMap<std::path::PathBuf, std::collections::BTreeSet<String>>,
 }
 
 /// Rows of the list the view draws; the view, the wheel and the scrollbar drag share it.
@@ -217,11 +220,74 @@ impl ModList {
         Self::from(crate::modding::installed(crate::bundled_mods_dir().as_deref()))
     }
     pub fn from(mods: Vec<crate::modding::Installed>) -> Self {
-        ModList { mods, sort: (ModCol::Name, true), scroll: 0, picked: None, search: String::new(), collapsed: Default::default(), bake: SkyBake::Idle, kinds: Default::default() }
+        let files = Self::files_of(&mods);
+        ModList {
+            mods,
+            sort: (ModCol::Name, true),
+            scroll: 0,
+            picked: None,
+            search: String::new(),
+            collapsed: Default::default(),
+            bake: SkyBake::Idle,
+            kinds: Default::default(),
+            files,
+        }
     }
-    /// What is wrong with mod `i` against this engine and the other installed mods (`Installed::warnings`): empty when nothing.
+    fn files_of(mods: &[Installed]) -> std::collections::HashMap<std::path::PathBuf, std::collections::BTreeSet<String>> {
+        mods.iter().map(|m| (m.dir.clone(), crate::modding::replaced_files(&m.dir))).collect()
+    }
+    /// What is wrong with mod `i` against this engine and the other installed mods (`Installed::warnings`), then its conflicts
+    /// (`conflicts`): empty when nothing.
     pub fn warnings(&self, i: usize) -> Vec<String> {
-        self.mods.get(i).map(|m| m.warnings(&self.mods, crate::authoring::ENGINE_VERSION)).unwrap_or_default()
+        let mut out = self.mods.get(i).map(|m| m.warnings(&self.mods, crate::authoring::ENGINE_VERSION)).unwrap_or_default();
+        out.extend(self.conflicts(i));
+        out
+    }
+    /// Not retail: when mod `i` is on, one line per other switched-on mod that replaces some of the same files, saying which of the
+    /// two loads later and so has its copies used. Mods load in the order of `mods` (the `mods.json` order).
+    pub fn conflicts(&self, i: usize) -> Vec<String> {
+        let Some(me) = self.mods.get(i).filter(|m| m.enabled) else { return vec![] };
+        let Some(mine) = self.files.get(&me.dir).filter(|f| !f.is_empty()) else { return vec![] };
+        let mut out = vec![];
+        for (j, other) in self.mods.iter().enumerate().filter(|(j, m)| *j != i && m.enabled) {
+            let shared = self.files.get(&other.dir).map_or(0, |f| f.intersection(mine).count());
+            if shared == 0 {
+                continue;
+            }
+            let files = if shared == 1 { "1 file".to_string() } else { format!("{shared} files") };
+            let (winner, loser) = if j > i { (&other.name, &me.name) } else { (&me.name, &other.name) };
+            out.push(format!("Shares {files} with \"{}\"; \"{winner}\" loads later, so its copies are used over \"{loser}\"'s", other.name));
+        }
+        out
+    }
+    /// Not retail: mod `i`'s place in the load order, `(n, of)` counted from 1 among the switched-on mods; `None` when it is off.
+    pub fn load_order(&self, i: usize) -> Option<(usize, usize)> {
+        let on: Vec<usize> = (0..self.mods.len()).filter(|&k| self.mods[k].enabled).collect();
+        on.iter().position(|&k| k == i).map(|n| (n + 1, on.len()))
+    }
+    /// Not retail: moves switched-on mod `i` one place earlier or `later` in the load order (past the next switched-on mod; a later
+    /// mod's files win) and saves `mods.json`. The pick follows the mod.
+    pub fn move_mod(&mut self, i: usize, later: bool) {
+        if self.reorder(i, later)
+            && let Some(dir) = crate::campaign::user_dir()
+        {
+            crate::modding::save_enabled_in(&dir, &self.mods);
+        }
+    }
+    /// [`ModList::move_mod`] without the save: whether anything moved.
+    fn reorder(&mut self, i: usize, later: bool) -> bool {
+        if !self.mods.get(i).is_some_and(|m| m.enabled) {
+            return false;
+        }
+        let next = if later { (i + 1..self.mods.len()).find(|&k| self.mods[k].enabled) } else { (0..i).rev().find(|&k| self.mods[k].enabled) };
+        let Some(j) = next else { return false };
+        self.mods.swap(i, j);
+        if self.picked == Some(i) {
+            self.picked = Some(j);
+        } else if self.picked == Some(j) {
+            self.picked = Some(i);
+        }
+        true
     }
     /// Mod `i`'s gameplay badge for its panel (the Effect line; a mod's own `category` may say Gameplay for a camera mod, this is computed): `looks only`, `changes gameplay (N items)`, `checking...` or `not checked`.
     pub fn kind_label(&self, i: usize) -> String {
@@ -291,6 +357,7 @@ impl ModList {
     fn baked(&mut self, fresh: Vec<Installed>, user: Option<&Path>) {
         let picked = self.picked.and_then(|i| self.mods.get(i)).map(|m| m.id.clone());
         self.mods = fresh;
+        self.files = Self::files_of(&self.mods);
         self.picked = picked.and_then(|id| self.mods.iter().position(|m| m.id == id));
         match self.mods.iter_mut().find(|m| m.id == HD_SKIES) {
             Some(skies) => {
@@ -426,6 +493,56 @@ mod tests {
             game_version: String::new(),
             requires: vec![],
         }
+    }
+    /// Not retail: the load order is the switched-on mods in list order; a move skips switched-off mods and the pick follows.
+    #[test]
+    fn a_switched_on_mod_moves_earlier_or_later_past_the_next_switched_on_mod() {
+        let mut l = ModList::from(vec![m("a", "Ships", true), m("b", "Ships", true), m("off", "Ships", false), m("c", "Ships", true)]);
+        l.picked = Some(1);
+        assert_eq!((l.load_order(1), l.load_order(2)), (Some((2, 3)), None));
+        assert!(l.reorder(1, true), "b goes after c, past the switched-off mod");
+        let ids: Vec<&str> = l.mods.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!((ids, l.picked, l.load_order(3)), (vec!["a", "c", "off", "b"], Some(3), Some((3, 3))));
+        assert!(!l.reorder(3, true), "already last");
+        assert!(!l.reorder(2, false), "a switched-off mod has no place in the order");
+        assert!(l.reorder(1, false));
+        assert_eq!(l.mods[0].id, "c");
+    }
+    /// Not retail: two switched-on mods that replace the same file are flagged on both, naming the one whose copy is used.
+    #[test]
+    fn mods_that_replace_the_same_files_are_flagged_with_the_winner() {
+        let root = std::env::temp_dir().join(format!("procyon-mod-conflicts-{}", std::process::id()));
+        let put = |m: &str, rel: &str, text: &str| {
+            let p = root.join(m).join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        for d in ["a", "b", "c"] {
+            put(d, "mod.json", "{}");
+            put(d, "data/boarding.json", "{}"); // merged by key: never a conflict
+        }
+        put("a", "ships/S/ship.json", r#"{"speed": 1}"#);
+        put("a", "maps/m/map.json", "{}");
+        put("b", "ships/S/ship.json", r#"{"speed": 2}"#);
+        put("b", "maps/m/map.json", "{}");
+        put("c", "ships/S/ship.json", r#"{"extends": "S"}"#); // combines with the layer below: not a conflict
+        let mods: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|d| {
+                let mut x = m(d, "Ships", true);
+                x.dir = root.join(d);
+                x
+            })
+            .collect();
+        let mut l = ModList::from(mods);
+        assert_eq!(l.files[&root.join("a")].iter().collect::<Vec<_>>(), ["maps/m/map.json", "ships/S/ship.json"]);
+        let flag = r#"Shares 2 files with "b"; "b" loads later, so its copies are used over "a"'s"#;
+        assert_eq!(l.conflicts(0), [flag]);
+        assert_eq!(l.conflicts(1).len(), 1);
+        assert!(l.conflicts(2).is_empty() && l.warnings(0).contains(&flag.to_string()));
+        l.mods[1].enabled = false;
+        assert!(l.conflicts(0).is_empty() && l.conflicts(1).is_empty(), "only switched-on mods conflict");
+        let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
     fn mods_sort_and_reverse() {

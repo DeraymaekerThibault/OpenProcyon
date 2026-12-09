@@ -783,14 +783,24 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
             let subtitle = format!("{}  ·  version {}  ·  {}", m.category, m.version, if bundled { "bundled" } else { "installed" });
             ctx.text(c, "Univers10", &ctx.fit("Univers10", &subtitle, 230.0), 506.0, 230.0, 195.0, false, dim);
             let folder = m.dir.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
-            let lines = [("Default", (if m.default { "on" } else { "off" }).to_string()), ("Folder", folder), ("Effect", mods.kind_label(i))];
+            let order = mods.load_order(i).map_or_else(|| "off".to_string(), |(n, of)| format!("{n} of {of}"));
+            let lines = [("Default", (if m.default { "on" } else { "off" }).to_string()), ("Folder", folder), ("Effect", mods.kind_label(i)), ("Load order", order)];
             for (k, (label, value)) in lines.iter().enumerate() {
                 let cy = 214.0 + k as f32 * 16.0;
                 ctx.text(c, "Univers10", label, 506.0, 60.0, cy, false, Color::WHITE);
                 ctx.text(c, "Univers10", ":", 566.0, 8.0, cy, false, Color::WHITE);
                 ctx.text(c, "Univers10", &ctx.fit("Univers10", value, 160.0), 576.0, 170.0, cy, false, GOLD);
             }
-            let mut y = 256.0;
+            // Not retail: a switched-on mod moves in the load order (a later mod's files are used over an earlier one's).
+            if let Some((n, of)) = mods.load_order(i).filter(|&(_, of)| of > 1) {
+                if n > 1 {
+                    ctx.text_button(c, [622.0, 254.0, 678.0, 270.0], "Earlier", "Univers10", Action::MoveMod(i, false));
+                }
+                if n < of {
+                    ctx.text_button(c, [682.0, 254.0, 738.0, 270.0], "Later", "Univers10", Action::MoveMod(i, true));
+                }
+            }
+            let mut y = 276.0;
             let warnings = mods.warnings(i);
             if !warnings.is_empty() {
                 let h = 18.0 + 26.0 * warnings.len().min(3) as f32;

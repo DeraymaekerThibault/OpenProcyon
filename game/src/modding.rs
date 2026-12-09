@@ -654,6 +654,24 @@ pub fn installed(bundled: Option<&Path>) -> Vec<Installed> {
     crate::campaign::user_dir().map(|d| installed_in(&d, bundled)).unwrap_or_else(|| installed_in(Path::new(""), bundled))
 }
 
+/// The files of the mod folder `dir` that replace the file below them whole when the mod loads (`MergeRule::Replaced` and texture
+/// overrides), as `/`-separated paths: where two switched-on mods conflict, the later one's copy is used. Merged files and `extends`
+/// files combine with the layers below them, so they are left out. Empty for a folder that does not read.
+pub fn replaced_files(dir: &Path) -> std::collections::BTreeSet<String> {
+    let (mut files, mut links) = (vec![], vec![]);
+    if !dir.as_os_str().is_empty() {
+        walk_mod(dir, Path::new(""), &mut files, &mut links);
+    }
+    files
+        .into_iter()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .filter(|rel| {
+            let doc = if rel.ends_with(".json") { read(&dir.join(rel)) } else { None };
+            matches!(merge_rule(rel, doc.as_ref()), MergeRule::Replaced | MergeRule::Texture)
+        })
+        .collect()
+}
+
 /// Writes `mods.json` from the list's enabled mods, in list order, and the default mods switched off.
 pub fn save_enabled_in(dir: &Path, mods: &[Installed]) {
     let ids = |keep: fn(&Installed) -> bool| -> Vec<&str> { mods.iter().filter(|m| keep(m)).map(|m| m.id.as_str()).collect() };
