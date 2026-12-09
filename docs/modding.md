@@ -95,7 +95,8 @@ on with the Mods button in the corner of the main menu: a sortable list (the Cat
 row for its details; tick its box, double-click it or use Switch on / Switch off). The choice is stored in `mods.json` beside that
 folder (`{"enabled": ["id", ...], "disabled": ["id", ...]}`). The order of `enabled` is the load order, later wins: a switched-on
 mod's panel shows its place ("Load order: 2 of 3") with Earlier / Later buttons. When two switched-on mods replace the same files
-(merged files and `extends` files combine, so they do not count), both get the attention mark, and the panel names the other mod
+(merged files and `extends` files combine and the files at the top of the folder, such as `LICENSE`, are no asset, so they do not
+count; a texture override counts by the texture it replaces), both get the attention mark, and the panel names the other mod
 and which of the two has its copies used.
 Ids in `mods.json` that no folder has are ignored. A user mod stays off until switched on; dropping a folder in never switches
 anything on. A user mod replaces a bundled one with the same `id` (of two user folders with one `id`, the first found is kept).

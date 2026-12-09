@@ -654,9 +654,11 @@ pub fn installed(bundled: Option<&Path>) -> Vec<Installed> {
     crate::campaign::user_dir().map(|d| installed_in(&d, bundled)).unwrap_or_else(|| installed_in(Path::new(""), bundled))
 }
 
-/// The files of the mod folder `dir` that replace the file below them whole when the mod loads (`MergeRule::Replaced` and texture
-/// overrides), as `/`-separated paths: where two switched-on mods conflict, the later one's copy is used. Merged files and `extends`
-/// files combine with the layers below them, so they are left out. Empty for a folder that does not read.
+/// What the mod folder `dir` replaces whole when it loads, as keys two mods can share: where two switched-on mods share one, the later
+/// one's copy is used. A replaced file (`MergeRule::Replaced`) is its `/`-separated path in lower case (Windows paths ignore case); a
+/// texture override is `texture <key>`, the texture it replaces whatever its file name's case. Merged files and `extends` files combine
+/// with the layers below them, and the files at the top of the folder (`LICENSE`, a readme) are no asset, so all of those are left
+/// out. Read quietly: a file that does not parse is the overlay's to report when the mod loads. Empty for a folder that does not read.
 pub fn replaced_files(dir: &Path) -> std::collections::BTreeSet<String> {
     let (mut files, mut links) = (vec![], vec![]);
     if !dir.as_os_str().is_empty() {
@@ -665,9 +667,14 @@ pub fn replaced_files(dir: &Path) -> std::collections::BTreeSet<String> {
     files
         .into_iter()
         .map(|rel| rel.to_string_lossy().replace('\\', "/"))
-        .filter(|rel| {
-            let doc = if rel.ends_with(".json") { read(&dir.join(rel)) } else { None };
-            matches!(merge_rule(rel, doc.as_ref()), MergeRule::Replaced | MergeRule::Texture)
+        .filter(|rel| rel.contains('/'))
+        .filter_map(|rel| {
+            let doc = if rel.ends_with(".json") { std::fs::read(dir.join(&rel)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None };
+            match merge_rule(&rel, doc.as_ref()) {
+                MergeRule::Texture => texture_override(Path::new(&rel)).map(|key| format!("texture {key}")),
+                MergeRule::Replaced => Some(rel.to_lowercase()),
+                _ => None,
+            }
         })
         .collect()
 }

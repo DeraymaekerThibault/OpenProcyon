@@ -166,6 +166,14 @@ pub fn start_kind_check(mods: Res<ModList>, mut check: ResMut<KindCheck>) {
     }
 }
 
+/// Reads the replaced files of the mods not read yet (`ModList::scan_files`) while the Mods screen shows: only then are conflicts
+/// drawn, so a launch does not walk every mod folder.
+pub fn scan_mod_files(mut mods: ResMut<ModList>) {
+    if mods.mods.iter().any(|m| !mods.files.contains_key(&m.dir)) {
+        mods.scan_files();
+    }
+}
+
 /// Applies the gameplay check's results to the Mods screen (`ModList::kinds`).
 pub fn poll_kind_check(check: Res<KindCheck>, mut mods: ResMut<ModList>) {
     let Some(rx) = &check.rx else { return };
@@ -207,8 +215,8 @@ pub struct ModList {
     pub bake: SkyBake,
     /// Each mod's gameplay check result, by its folder (`start_kind_check`); a mod not here is still being checked.
     pub kinds: std::collections::HashMap<std::path::PathBuf, ModKind>,
-    /// Not retail: the files each mod replaces whole (`modding::replaced_files`), by its folder, read when the list is: what two
-    /// switched-on mods conflict on.
+    /// Not retail: what each mod replaces whole (`modding::replaced_files`), by its folder: what two switched-on mods conflict on.
+    /// Read while the Mods screen shows (`scan_mod_files`), not at launch; a mod not read yet shows no conflict.
     pub files: std::collections::HashMap<std::path::PathBuf, std::collections::BTreeSet<String>>,
 }
 
@@ -220,7 +228,6 @@ impl ModList {
         Self::from(crate::modding::installed(crate::bundled_mods_dir().as_deref()))
     }
     pub fn from(mods: Vec<crate::modding::Installed>) -> Self {
-        let files = Self::files_of(&mods);
         ModList {
             mods,
             sort: (ModCol::Name, true),
@@ -230,11 +237,16 @@ impl ModList {
             collapsed: Default::default(),
             bake: SkyBake::Idle,
             kinds: Default::default(),
-            files,
+            files: Default::default(),
         }
     }
-    fn files_of(mods: &[Installed]) -> std::collections::HashMap<std::path::PathBuf, std::collections::BTreeSet<String>> {
-        mods.iter().map(|m| (m.dir.clone(), crate::modding::replaced_files(&m.dir))).collect()
+    /// Reads the replaced files of every mod not read yet (`files`).
+    pub fn scan_files(&mut self) {
+        for m in &self.mods {
+            if !self.files.contains_key(&m.dir) {
+                self.files.insert(m.dir.clone(), crate::modding::replaced_files(&m.dir));
+            }
+        }
     }
     /// What is wrong with mod `i` against this engine and the other installed mods (`Installed::warnings`), then its conflicts
     /// (`conflicts`): empty when nothing.
@@ -255,8 +267,11 @@ impl ModList {
                 continue;
             }
             let files = if shared == 1 { "1 file".to_string() } else { format!("{shared} files") };
-            let (winner, loser) = if j > i { (&other.name, &me.name) } else { (&me.name, &other.name) };
-            out.push(format!("Shares {files} with \"{}\"; \"{winner}\" loads later, so its copies are used over \"{loser}\"'s", other.name));
+            out.push(if j > i {
+                format!("\"{}\" loads later and replaces {files} of this mod", other.name)
+            } else {
+                format!("Replaces {files} of \"{}\", which loads earlier", other.name)
+            });
         }
         out
     }
@@ -357,7 +372,7 @@ impl ModList {
     fn baked(&mut self, fresh: Vec<Installed>, user: Option<&Path>) {
         let picked = self.picked.and_then(|i| self.mods.get(i)).map(|m| m.id.clone());
         self.mods = fresh;
-        self.files = Self::files_of(&self.mods);
+        self.files.clear(); // read again while the screen shows (a new bake may change the skies' files)
         self.picked = picked.and_then(|id| self.mods.iter().position(|m| m.id == id));
         match self.mods.iter_mut().find(|m| m.id == HD_SKIES) {
             Some(skies) => {
@@ -534,11 +549,18 @@ mod tests {
                 x
             })
             .collect();
+        put("a", "LICENSE", "mine"); // the top of the folder is no asset: never a conflict
+        put("b", "LICENSE", "theirs");
+        put("a", "textures/Hull_Wood.png", "a");
+        put("b", "textures/hull_wood.PNG", "b"); // the same texture, whatever the case
         let mut l = ModList::from(mods);
-        assert_eq!(l.files[&root.join("a")].iter().collect::<Vec<_>>(), ["maps/m/map.json", "ships/S/ship.json"]);
-        let flag = r#"Shares 2 files with "b"; "b" loads later, so its copies are used over "a"'s"#;
+        assert!(l.conflicts(0).is_empty(), "not read until the Mods screen shows");
+        l.scan_files();
+        let key = format!("texture {}", crate::retail_tex::key("Hull_Wood"));
+        assert_eq!(l.files[&root.join("a")].iter().cloned().collect::<Vec<_>>(), ["maps/m/map.json".to_string(), "ships/s/ship.json".into(), key]);
+        let flag = r#""b" loads later and replaces 3 files of this mod"#;
         assert_eq!(l.conflicts(0), [flag]);
-        assert_eq!(l.conflicts(1).len(), 1);
+        assert_eq!(l.conflicts(1), [r#"Replaces 3 files of "a", which loads earlier"#]);
         assert!(l.conflicts(2).is_empty() && l.warnings(0).contains(&flag.to_string()));
         l.mods[1].enabled = false;
         assert!(l.conflicts(0).is_empty() && l.conflicts(1).is_empty(), "only switched-on mods conflict");
