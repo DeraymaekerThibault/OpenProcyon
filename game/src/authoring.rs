@@ -37,6 +37,9 @@
 //!   own island or rock blocks ships and shells.
 //! - [`class_models`] / [`ClassModels`]: the model a ship class is drawn with (its own, or a base's scenery model) and the one its
 //!   points are derived from, for a `ship.json` value that may be unsaved.
+//! - [`class_role`] / [`ClassRole`]: whether a ship class is a ship or the class of a base, island, asteroid or wreck (PROVISIONAL:
+//!   the spawner's name rule, then whether the loader draws it with a scenery model); [`class_geometry`]: the hit layers (its
+//!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as `data::derive::Facts`.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
 //! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
@@ -45,7 +48,7 @@
 //! - [`scenery_kind`] / [`SceneryKind`] / [`takes_owner`] / [`may_be_armed`]: what a scenery type is, whether a map object of it takes
 //!   an owner and whether it can be armed; [`scenery_types`]: every scenery type of a folder with what the engine has for it;
 //!   [`is_armed`]: whether a type is armed, from its class's `ship.json` value.
-//! - [`weapon_users`] / [`weapon_users_with`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
+//! - [`weapon_users`] / [`weapon_users_with`] / [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
 //!   firing it, a mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting
 //!   or renaming it breaks.
 //! - [`gun_mount`] / [`GunMount`] / [`mount_class`] / [`is_fixed_mount`] / [`normal_mount_type`]: a gun's mount class and whether the
@@ -65,6 +68,7 @@ use serde_json::Value;
 mod annotate;
 mod art;
 mod check_mod;
+mod classes;
 mod collision;
 mod extensions;
 mod json;
@@ -82,6 +86,7 @@ pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use art::{GunBank, ShipArt, ship_art};
 pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
+pub use classes::{ClassRole, class_geometry, class_role};
 pub use collision::scenery_collision;
 pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;
@@ -96,7 +101,7 @@ pub use crate::data::{GunMount, gun_mount, is_fixed_mount, mount_class, normal_m
 pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
 pub use crate::scenario::{Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
 pub use scenery_types::{SceneryType, is_armed, scenery_types};
-pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_with};
+pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_among, weapon_users_with};
 
 /// The prefix every retail string id of `menu/strings.json` has. A mod's file is merged into the retail table key by key, so an id
 /// of the mod's own must not start with it (docs/modding.md "Strings and names"); [`mod_string_id`] makes one that does not.

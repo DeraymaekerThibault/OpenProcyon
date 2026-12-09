@@ -17,7 +17,7 @@ pub use crew::{CrewMember, roster};
 pub use maps::{MapDoc, shape_problems};
 pub use mission_doc::{MediaDoc, MissionDoc};
 pub use ships::{CREW_POSTS, Fill, SHIP_FILLS, SHIP_REQUIRED_NEW, derive, fill_of, load_class, resolved, try_load_class, try_load_class_without_weapons};
-pub(crate) use ships::{mount_rotation, ship_models};
+pub(crate) use ships::{hit_layers, mount_rotation, ship_models};
 pub(crate) use weapons::lenient;
 pub use weapons::{
     BULLET_KEYS, GUN_FILLS, GunMount, bullet_from_value, extend_entries, gun_from_value, gun_mount, is_fixed_mount, mount_class, normal_mount_type, try_load_weapons,

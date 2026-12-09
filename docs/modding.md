@@ -225,13 +225,26 @@ build time.
 `class_models(root, id, ship)` gives the model a ship class is drawn with and the one its layers and hardpoints are derived from, for
 a `ship.json` value the tool holds (saved or not): its own `model.glb`, or for a base without one the scenery model its `scene` names
 (see "A ship from a model"), decided as the loader decides it.
+`class_geometry(root, id, ship)` gives the hit layers and model hardpoints the loader builds that class from, in the shape
+`data::derive::read` gives for a model (`Facts`): the layers of its `geometry.json` (its own folder's or the one `geometry` names;
+the game's bases, islands and asteroids have one), sorted by name, each with its box and triangles in game axes, or for a class without
+one its model's layers; the points are the hardpoint nodes of the model its points come from (for a class with neither `model.glb` nor `geometry.json`, the scenery
+model it is drawn with), none when that model is missing (the retail bases write their mounts' `pos` and `rot` in `ship.json`). Both answers come from the loader's own code.
+`class_role(root, id, ship)` says whether a class is a ship (`ClassRole::Ship`) or the class of a static object a map places by its
+`type` (`ClassRole::Scenery(kind)`). No field says it: the spawner and the mission setup decide what a map object of a class does by
+the class's name (`scenery_kind`: `Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`; PROVISIONAL), so that rule comes first and
+gives the kind; a class whose name it does not know is `Scenery(Other)` when the loader draws it with the scenery model its `scene`
+names because it has no `model.glb` of its own, and a ship otherwise. On the retail data both rules agree wherever the scenery model
+was imported.
 
 `weapon_users(root, table, name)` lists every place of a merged root that names a gun (`WeaponTable::Guns`) or bullet
 (`WeaponTable::Bullets`), each with its kind, owner, file and JSON pointer: a ship class's mount (`guns.<mount>.gun`), a gun that
 fires it (`BULLET_KEYS`: `BulletTypeName_Primary` and `BulletTypeName_Secondary`, after the gun's `extends` is resolved), a map's mine
 (`mines[].type`), an `OP Place Mines` action of a map's `mission.json` or `script.json` (its `Bullet`, or the field's default when it
 has none), an entry of the same table that `extends` it, and a `data/ai/weapons.json` key. What deleting or renaming the entry would
-break; `weapon_users_with(root, read, table, name)` takes unsaved files from `read` first.
+break; `weapon_users_with(root, read, table, name)` takes unsaved files from `read` first, and
+`weapon_users_among(root, read, classes, maps, table, name)` also looks at the ship classes and maps whose ids it is given, so a new
+class or map the tool has not saved yet (its files come from `read`) is covered.
 
 Restart the game after every change: the overlay, the merged tables, the string table, the sound index and the render profile are
 all read once at launch.
