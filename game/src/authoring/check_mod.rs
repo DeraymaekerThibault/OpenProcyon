@@ -1356,6 +1356,92 @@ mod tests {
         std::fs::remove_dir_all(mod_dir).unwrap();
     }
 
+    /// #935: a class's `geometry.json` and `model.glb` follow `extends` (own folder or key, else the nearest ancestor's): a bare
+    /// `extends` of a base with a geometry.json and no `geometry` key loads and checks clean, through a chain too, for the loader, the
+    /// overlay and the authoring calls (an unsaved value too); a class with its own file or key keeps it.
+    #[test]
+    fn class_folder_files_follow_extends() {
+        let (base, mod_dir, root) = (scratch("files-base"), scratch("files-mod"), scratch("files-overlay"));
+        let deck = json!({"Deck": {"layer": "Hull", "material": "Stone", "hp": 1, "core_pct": 1, "vital_ship": true, "vital_speed": false, "vital_turn": false}});
+        let hull = |x: i32| json!({"Hull": {"aabb": [[0, 0, 0], [x, 1, 1]], "tris": [0, 0, 0, x, 0, 0, 0, 1, 0]}});
+        put_json(&base, "ships/Base_P/ship.json", new_ship(json!({"scene": "Fort", "sections": deck})));
+        put_json(&base, "ships/Base_P/geometry.json", hull(1));
+        put_json(&base, "ships/Base_Other/geometry.json", hull(3));
+        put(&base, "ships/Ship_A/model.glb", small_model(false));
+        put_json(&base, "ships/Ship_A/ship.json", new_ship(json!({})));
+        put(&base, "ships/Ship_G/model.glb", small_model(false));
+        put_json(&base, "ships/Ship_G/geometry.json", hull(5));
+        put_json(&base, "ships/Ship_G/ship.json", new_ship(json!({})));
+        let extends = |p: &str| json!({"extends": p});
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(&mod_dir, "ships/Base_C/ship.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_D/ship.json", extends("Base_C"));
+        put_json(&mod_dir, "ships/Base_Own/ship.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_Own/geometry.json", hull(2));
+        put_json(&mod_dir, "ships/Base_Key/ship.json", json!({"extends": "Base_P", "geometry": "Base_Other"}));
+        put_json(&mod_dir, "ships/Ship_Copy/ship.json", extends("Ship_A"));
+        put_json(&mod_dir, "ships/Ship_Own/ship.json", extends("Ship_A"));
+        put(&mod_dir, "ships/Ship_Own/model.glb", small_model(true));
+        // a file of its own wins over a key the parent got this way, in the middle of a chain too
+        put_json(&mod_dir, "ships/Base_DOwn/ship.json", extends("Base_C"));
+        put_json(&mod_dir, "ships/Base_DOwn/geometry.json", hull(4));
+        put_json(&mod_dir, "ships/Ship_Mk2/ship.json", extends("Ship_Copy"));
+        put(&mod_dir, "ships/Ship_Mk2/model.glb", small_model(true));
+        // a class of the mod laid before (by name) a parent whose geometry.json extends another still sees that file
+        put_json(&mod_dir, "ships/Base_Q/ship.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_Q/geometry.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_A2/ship.json", extends("Base_Q"));
+        let found = check_mod_with(&mod_dir, Some(&base), &[]);
+        let all = lines(&found).join("\n");
+        for id in ["Base_C", "Base_D", "Base_Own", "Base_Key", "Ship_Copy", "Ship_Own", "Base_DOwn", "Ship_Mk2", "Base_A2"] {
+            assert!(found.iter().all(|f| f.file != format!("ships/{id}/ship.json")), "{id}: {all}");
+        }
+
+        crate::authoring::overlay_into(&base, std::slice::from_ref(&mod_dir), &root).unwrap();
+        let ship = |id: &str| crate::data::try_json(&root.join(format!("ships/{id}/ship.json"))).unwrap();
+        let width = |r: &Path, id: &str, v: &Value| crate::authoring::class_geometry(r, id, v).unwrap().layers[0].aabb[1][0];
+        for (id, key, w) in [("Base_C", "Base_P", 1.0), ("Base_D", "Base_P", 1.0), ("Base_Key", "Base_Other", 3.0)] {
+            assert_eq!(ship(id)["geometry"], key, "{id}");
+            assert!(ship(id).get("model").is_none(), "{id}: the parent has no model.glb");
+            assert_eq!(width(&root, id, &ship(id)), w, "{id}");
+            crate::data::try_load_class_without_weapons(&root, id).unwrap();
+        }
+        assert!(ship("Base_Own").get("geometry").is_none(), "a geometry.json of its own");
+        assert_eq!(width(&root, "Base_Own", &ship("Base_Own")), 2.0);
+        assert!(ship("Base_DOwn").get("geometry").is_none(), "its own geometry.json, not the key Base_C got");
+        assert_eq!(width(&root, "Base_DOwn", &ship("Base_DOwn")), 4.0);
+        assert!(ship("Base_Q").get("geometry").is_none());
+        assert_eq!((&ship("Base_A2")["geometry"], width(&root, "Base_A2", &ship("Base_A2"))), (&json!("Base_Q"), 1.0));
+        // unsaved values that still have `extends` answer as the overlay does; `authoring::extend` writes what the overlay writes
+        assert_eq!(width(&base, "Base_C", &extends("Base_P")), 1.0);
+        assert_eq!(width(&root, "Base_E", &extends("Base_D")), 1.0, "through the chain");
+        assert_eq!(width(&root, "Base_Own", &extends("Base_P")), 2.0);
+        assert_eq!(crate::authoring::extend(&base, "ships/Base_C/ship.json", ship("Base_P"), &extends("Base_P")).unwrap().0, ship("Base_C"));
+        // a model of its parent's: the model key, and the layers of that model; a model of its own: no key
+        assert_eq!(ship("Ship_Copy")["model"], "Ship_A");
+        assert!(ship("Ship_Copy").get("geometry").is_none(), "the parent derives from its model, so does the copy");
+        assert_eq!(crate::authoring::class_models(&root, "Ship_Copy", &ship("Ship_Copy")).points, "ships/Ship_A/model.glb");
+        assert_eq!(crate::authoring::class_models(&base, "Ship_Copy", &extends("Ship_A")).drawn, "ships/Ship_A/model.glb");
+        assert!(ship("Ship_Own").get("model").is_none() && ship("Ship_Own").get("geometry").is_none());
+        assert!(ship("Ship_Mk2").get("model").is_none(), "its own model.glb, not the key Ship_Copy got");
+        assert_eq!(crate::authoring::class_models(&root, "Ship_Mk2", &ship("Ship_Mk2")).drawn, "ships/Ship_Mk2/model.glb");
+        // a class that names a scene of its own keeps it: no model, and no geometry, of its parent's
+        let laid = |p: &Value, d: Value| crate::authoring::extend(&root, "ships/Base_S/ship.json", p.clone(), &d).unwrap().0;
+        let scenic = laid(&ship("Ship_Copy"), json!({"extends": "Ship_Copy", "scene": "Fort"}));
+        assert!(scenic.get("model").is_none() && scenic.get("geometry").is_none(), "{scenic}");
+        // the same model named or inherited reads the same layers; `unset` of the model drops the parent's geometry with it
+        assert_eq!(laid(&ship("Ship_G"), extends("Ship_G"))["geometry"], "Ship_G");
+        assert_eq!(laid(&ship("Ship_G"), json!({"extends": "Ship_G", "model": "Ship_G"}))["geometry"], "Ship_G");
+        let unset = laid(&ship("Ship_G"), json!({"extends": "Ship_G", "unset": ["/model"]}));
+        assert!(unset.get("model").is_none() && unset.get("geometry").is_none(), "{unset}");
+        crate::data::try_load_class_without_weapons(&root, "Ship_Copy").unwrap();
+        // `unset` drops an inherited key: the class reads its own folder again
+        assert!(crate::authoring::class_geometry(&root, "Base_F", &json!({"extends": "Base_Key", "unset": ["/geometry"]})).is_err(), "nothing of its own");
+        for dir in [base, mod_dir, root] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     /// A class's kind keys win over its name (#927): a key against what the name says is a warning; a free name is what they are for.
     #[test]
     fn kind_keys_against_the_name_rule_are_warned_and_decide_the_owner() {

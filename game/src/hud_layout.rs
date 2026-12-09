@@ -2594,7 +2594,7 @@ fn apply_edit(doc: &mut Json, e: &Json, at: &JsonPath, mark: bool, r: &mut Repor
 pub fn extend(parent: Json, doc: &Json, mark: bool) -> Result<(Json, Report), String> {
     let mut diff = doc.clone();
     let edits = diff.as_object_mut().and_then(|o| o.remove("edits"));
-    let (mut merged, _) = crate::modding::extend(parent, &diff, PATH)?;
+    let (mut merged, _) = crate::modding::extend(parent, &diff, PATH, None)?;
     let mut r = Report::default();
     if let (Some(edits), Some(o)) = (edits, merged.as_object_mut()) {
         o.insert("edits".into(), edits);
@@ -3085,7 +3085,7 @@ mod tests {
             "extends names the layout this file changes (\"layout\": the one below it)"
         );
         // The overlay runs the same edits when it lays the file over its base; one that cannot apply is a warning there.
-        let (merged, warnings) = crate::modding::extend(base(), &file, PATH).unwrap();
+        let (merged, warnings) = crate::modding::extend(base(), &file, PATH, None).unwrap();
         assert_eq!(merged["screens"]["battle"][0]["children"][0]["show"], "pasued");
         assert_eq!(warnings, ["edits[2].id: no widget with id 'nothing' in the base layout"]);
         assert!(merged.get(FROM_EDIT).is_none() && !merged.to_string().contains(SET_BY_EDIT), "the game's layout carries no check marks");
