@@ -243,7 +243,7 @@ fn saved_outfit_changes_live_posts_and_weapon_models_without_resetting_casualtie
 #[ignore = "needs imported assets"]
 fn roster_lists_the_races_crew_with_costs_and_sorts() {
     let navy = roster("Navy", 0);
-    assert!(navy.len() > 10 && navy.iter().all(|id| crew_data()[id]["race"] == "Navy"));
+    assert!(navy.len() > 10 && navy.iter().all(|id| member(id).and_then(|m| m.race.as_deref()) == Some("Navy")));
     assert!(navy.windows(2).all(|w| name(&w[0]) <= name(&w[1])), "sorted by name");
     let dear = roster("Navy", 1);
     assert!(dear.windows(2).all(|w| crew_points(&w[0]) >= crew_points(&w[1])), "Victory Points sort: dearest first");

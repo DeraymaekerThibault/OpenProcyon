@@ -48,7 +48,7 @@ pub struct Sensors {
 
 /// A nebula as sight and the crew see it: its outline, whether it blocks sight, and the crew's hazard word for it.
 struct SensorNebula {
-    outline: Value,
+    outline: crate::rules::Region,
     occludes: bool,
     hazard: Option<&'static str>,
 }
@@ -763,7 +763,7 @@ impl Sensors {
     }
     /// The crew's hazard words ("nebula", "solar_storm") for the nebulae a point is inside.
     pub fn hazards_at(&self, at: Vec3) -> impl Iterator<Item = &'static str> + '_ {
-        self.nebulae.iter().filter(move |n| crate::rules::in_game_volume(&n.outline, at.x, -at.z)).filter_map(|n| n.hazard)
+        self.nebulae.iter().filter(move |n| n.outline.contains(Vec2::new(at.x, -at.z))).filter_map(|n| n.hazard)
     }
     /// The battle's nebulae from its script's environment and volumes.
     fn set_nebulae(&mut self, environment: &Value, volumes: &Value) {
@@ -772,24 +772,23 @@ impl Sensors {
             .into_iter()
             .flatten()
             .map(|n| SensorNebula {
-                outline: volumes[n["Polygon Name"].as_str().unwrap_or("")].clone(),
+                outline: crate::rules::Region::from_json(&volumes[n["Polygon Name"].as_str().unwrap_or("")]),
                 occludes: crate::data::wot_flag(&n["Nebula Occlusion On/Off"]),
                 hazard: if n["Solar Storm Effect Name"] == "SolarStorm" { Some("solar_storm") } else { (n["Nebula Cloud Effect Name"] == "Nebula").then_some("nebula") },
             })
             .collect();
     }
 }
-fn crosses(polygon: &Value, a: Vec2, b: Vec2) -> bool {
-    let Some(points) = polygon.as_array().filter(|p| p.len() >= 3) else { return false };
-    let inside_a = crate::rules::in_game_volume(polygon, a.x, a.y);
-    let inside_b = crate::rules::in_game_volume(polygon, b.x, b.y);
-    if inside_a != inside_b {
+fn crosses(polygon: &crate::rules::Region, a: Vec2, b: Vec2) -> bool {
+    let points = &polygon.0;
+    if points.len() < 3 {
+        return false;
+    }
+    if polygon.contains(a) != polygon.contains(b) {
         return true;
     }
-    let point = |v: &Value| Vec2::new(v[0].as_f64().unwrap_or(0.0) as f32, v[1].as_f64().unwrap_or(0.0) as f32);
     (0..points.len()).any(|i| {
-        let c = point(&points[i]);
-        let d = point(&points[(i + 1) % points.len()]);
+        let (c, d) = (points[i], points[(i + 1) % points.len()]);
         let ab = b - a;
         let cd = d - c;
         let denominator = ab.perp_dot(cd);

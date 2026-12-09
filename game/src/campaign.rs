@@ -502,9 +502,15 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
             return;
         }
     };
-    let setups =
-        |kind: &'static str| mission.data["rules"].as_array().into_iter().flatten().flat_map(|r| r["actions"].as_array().into_iter().flatten()).filter(move |a| a["Type"] == kind);
-    let islands: Vec<(i64, String, i32, crate::combat::IslandGunnery)> = setups("*State Init* Setup Island")
+    let setups = |kind: crate::rules::RuleType| {
+        mission.data["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["actions"].as_array().into_iter().flatten())
+            .filter(move |a| crate::rules::RuleType::of(crate::rules::Role::Action, a) == Some(kind))
+    };
+    let islands: Vec<(i64, String, i32, crate::combat::IslandGunnery)> = setups(crate::rules::RuleType::StateInitSetupIsland)
         .filter_map(|a| {
             let stance = a["AI Stance"].as_str().unwrap_or_default().to_lowercase();
             let gunnery = crate::combat::IslandGunnery {
@@ -614,7 +620,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
             commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: s["group"].as_str().unwrap_or("").into() }).remove::<crate::ship::FleetMember>();
         }
         // Setup Ship: 'Crew Skill Level' and 'Boardable' (ships without one cannot be boarded).
-        let setup = setups("*State Init* Setup Ship").find(|a| a["World Object ID"].as_i64() == Some(id));
+        let setup = setups(crate::rules::RuleType::StateInitSetupShip).find(|a| a["World Object ID"].as_i64() == Some(id));
         let skill = crate::boarding::Skill::parse(setup.and_then(|a| a["Crew Skill Level"].as_str()).unwrap_or_default());
         let boardable = setup.is_some_and(|a| crate::data::wot_flag(&a["Boardable"]));
         commands.entity(e).insert(crate::boarding::Boardable::ship(s["type"].as_str().unwrap_or_default(), skill, boardable));

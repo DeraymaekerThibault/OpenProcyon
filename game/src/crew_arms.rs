@@ -15,7 +15,7 @@ pub use posts::{
     CrewPosts, ability, accuracy, auto_post, best, best_post, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post,
     species,
 };
-use posts::{crew_data, name, place_crew, recruit, spend, unpost};
+use posts::{member, name, place_crew, recruit, spend, unpost};
 pub use view::{Action, CrewSet, Detail, FitView, RowInfo, ScreenModel, crew_detail, roster, selectable_banks, weapon_banks, weapon_detail};
 use view::{campaign_screen_model, skirmish_screen_model};
 pub const ROLES: [&str; 8] = ["Gunners", "Captains", "First mates", "Navigators", "Engineers", "Riggers", "Fighters", "Lookouts"];

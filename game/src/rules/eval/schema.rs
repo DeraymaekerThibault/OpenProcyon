@@ -1027,22 +1027,6 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
-    /// The strings of the match arms of `src` (`"A" | "B" => ...`, `"C" if guard => ...`): the Types the interpreter handles.
-    fn arms(src: &str) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        for line in src.lines().map(str::trim).filter(|l| l.starts_with('"')) {
-            let Some((pattern, _)) = line.split_once("=>") else { continue };
-            let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-            for alt in pattern.split(" | ") {
-                let alt = alt.trim();
-                if alt.len() >= 2 && alt.starts_with('"') && alt.ends_with('"') {
-                    out.insert(alt[1..alt.len() - 1].to_string());
-                }
-            }
-        }
-        out
-    }
-
     fn names(role: Role, handler: Handler) -> BTreeSet<String> {
         RULE_TYPES.iter().filter(|t| t.role == role && t.handler == handler).map(|t| t.name.to_string()).collect()
     }
@@ -1183,9 +1167,10 @@ mod tests {
 
     #[test]
     fn victory_rs_and_the_victory_entries_agree() {
-        // The arms of victory.rs's `match c["Type"]`; its other `"..." =>` lines are not Types.
-        let read: BTreeSet<String> =
-            arms(include_str!("../../victory.rs")).into_iter().filter(|n| RULE_TYPES.iter().any(|t| t.name == n.as_str()) || !Equivalence::NAMES.contains(&n.as_str())).collect();
+        // The arms of victory.rs's `match T::of(Role::Condition, c)`: its `T::<Variant> =>` lines, by the Types' spellings.
+        let src = include_str!("../../victory.rs");
+        let read: BTreeSet<String> = RuleType::ALL.iter().filter(|t| src.lines().any(|l| l.trim().starts_with(&format!("T::{t:?} =>")))).map(|t| t.name().to_string()).collect();
+        assert!(read.len() >= 10, "victory.rs's arms were found: {read:?}");
         let declared = names(Role::Condition, Handler::Victory);
         // It also reads some Types the interpreter shares (Group Destroyed, Enter Volume, ...): those need an entry, of either handler.
         let all = names(Role::Condition, Handler::Interpreter).into_iter().chain(declared.iter().cloned()).collect::<BTreeSet<_>>();

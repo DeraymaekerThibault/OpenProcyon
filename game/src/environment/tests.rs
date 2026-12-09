@@ -145,12 +145,12 @@ fn mission4_current_pushes_the_way_nelsons_fleet_sails_out() {
 
 #[test]
 fn cloud_blocks_crossing_and_interior_not_exterior_segments() {
-    let polygon = serde_json::json!([[0, 0], [10, 0], [10, 10], [0, 10]]);
+    let polygon = crate::rules::Region::from_json(&serde_json::json!([[0, 0], [10, 0], [10, 10], [0, 10]]));
     assert!(crosses(&polygon, Vec2::new(-5.0, 5.0), Vec2::new(15.0, 5.0)));
     assert!(crosses(&polygon, Vec2::new(5.0, 5.0), Vec2::new(15.0, 5.0)));
     assert!(!crosses(&polygon, Vec2::new(3.0, 5.0), Vec2::new(7.0, 5.0)), "same cloud does not obscure its interior");
     assert!(!crosses(&polygon, Vec2::new(-5.0, 15.0), Vec2::new(15.0, 15.0)));
-    let concave = serde_json::json!([[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [4, 4], [4, 10], [0, 10]]);
+    let concave = crate::rules::Region::from_json(&serde_json::json!([[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [4, 4], [4, 10], [0, 10]]));
     assert!(crosses(&concave, Vec2::new(2.0, 8.0), Vec2::new(8.0, 8.0)), "same cloud endpoints can cross its boundary");
 }
 /// The nebulae come from the battle's script, a campaign mission's or a skirmish map's alike (skirmish maps used to have none).

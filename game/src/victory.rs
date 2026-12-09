@@ -290,22 +290,23 @@ fn condition(c: &Value, groups: &Value) -> Option<Cond> {
         }
         Some(ids)
     };
-    Some(match c["Type"].as_str()? {
-        "Group/Unit Vital Section has >,<,= X damage" => {
+    use crate::rules::{Role, RuleType as T};
+    Some(match T::of(Role::Condition, c)? {
+        T::GroupUnitVitalSectionHasXDamage => {
             Cond::BaseDamage { objects: objects()?, test: Equivalence::parse(c["Equivalence"].as_str()?)?, value: c["Damage Percent"].as_f64()? as f32 }
         }
-        "No Team Has Ships" => Cond::NoTeamHasShips,
-        "No Human Controlled Ships Remain" => Cond::NoHumanShips,
-        "Team X has no ships" => Cond::TeamHasNoShips(c["Team Name"].as_str()?.to_string()),
-        "Skirmish Game Complete" => Cond::SkirmishComplete,
-        "Team Game Complete" => Cond::TeamComplete,
+        T::NoTeamHasShips => Cond::NoTeamHasShips,
+        T::NoHumanControlledShipsRemain => Cond::NoHumanShips,
+        T::TeamXHasNoShips => Cond::TeamHasNoShips(c["Team Name"].as_str()?.to_string()),
+        T::SkirmishGameComplete => Cond::SkirmishComplete,
+        T::TeamGameComplete => Cond::TeamComplete,
         // a base's capture comes from the snapshot's captured bases
-        "Team has captured a ship from Group/Unit" => Cond::Captured(objects()?),
-        "Group Destroyed" => Cond::GroupDestroyed(objects()?),
-        "Does Group Contain Unit Name" => Cond::UnitPresent { objects: objects()?, exists: crate::data::wot_flag(&c["Exists?"]) },
-        "Enter Volume" => Cond::InVolume { objects: objects()?, polygon: Region::from_json(c.get("polygon").filter(|p| p.as_array().is_some_and(|a| a.len() > 2))?) },
-        "Team has destroyed a ship from Group/Unit" => Cond::DestroyedFrom(objects()?),
-        "Team has X points" => Cond::TeamPoints(c["Team Name"].as_str()?.to_string(), c["Points"].as_i64()? as i32),
+        T::TeamHasCapturedAShipFromGroupUnit => Cond::Captured(objects()?),
+        T::GroupDestroyed => Cond::GroupDestroyed(objects()?),
+        T::DoesGroupContainUnitName => Cond::UnitPresent { objects: objects()?, exists: crate::data::wot_flag(&c["Exists?"]) },
+        T::EnterVolume => Cond::InVolume { objects: objects()?, polygon: Region::from_json(c.get("polygon").filter(|p| p.as_array().is_some_and(|a| a.len() > 2))?) },
+        T::TeamHasDestroyedAShipFromGroupUnit => Cond::DestroyedFrom(objects()?),
+        T::TeamHasXPoints => Cond::TeamPoints(c["Team Name"].as_str()?.to_string(), c["Points"].as_i64()? as i32),
         _ => return None,
     })
 }

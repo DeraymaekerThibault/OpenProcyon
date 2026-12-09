@@ -11,17 +11,17 @@ fn weather_selection_uses_global_pulses_and_ship_size_hit_rolls() {
     assert_eq!(meteor_hit_chance(8.75), 17.5 / 80.0);
     assert_eq!(meteor_hit_chance(0.0), 0.0);
     assert_eq!(meteor_hit_chance(100.0), 1.0);
-    let poly = serde_json::json!([[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]]);
+    let poly = crate::rules::Region::from_json(&serde_json::json!([[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]]));
     assert!(lightning_point(&poly, Vec3::ZERO, &[Vec3::ZERO], &mut || 0.5).is_none(), "bolts must not spawn beside a ship");
     let at = lightning_point(&poly, Vec3::X * 500.0, &[], &mut || 0.5).unwrap();
     assert_eq!(at, Vec3::X * 500.0);
-    assert!(lightning_point(&serde_json::json!([]), Vec3::ZERO, &[], &mut || 0.5).is_none());
+    assert!(lightning_point(&crate::rules::Region::default(), Vec3::ZERO, &[], &mut || 0.5).is_none());
 }
 
 #[test]
 fn captains_avoid_storms_but_not_plain_clouds() {
     let square = serde_json::json!([[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]]);
-    let storms = Storms(serde_json::json!([
+    let storms = Storms::from_json(&serde_json::json!([
         {"name": "s", "polygon": square, "storm": {"effect": "SolarStorm"}, "meteors": {"on": false}},
         {"name": "c", "polygon": square, "storm": {"effect": "EFFECT"}, "meteors": {"on": false}},
     ]));
@@ -52,7 +52,7 @@ fn a_bolt_that_finds_no_ship_is_announced_with_its_segment_and_changes_nothing_e
         .init_resource::<InNebula>()
         .init_resource::<crate::combat::SimRng>()
         .insert_resource(WeatherDamage(serde_json::from_value(crate::data::read_json(&assets_dir().join("data/nebula.json"))).unwrap()))
-        .insert_resource(Storms(serde_json::json!([{
+        .insert_resource(Storms::from_json(&serde_json::json!([{
             "name":"test storm", "polygon":[[-1000.0,-1000.0],[1000.0,-1000.0],[1000.0,1000.0],[-1000.0,1000.0]],
             "storm":{"lightning":true,"lightning_recharge":3.0,"winds":false,"points":[{"pos":[0.0,0.0,0.0],"magnitude":1000.0}]},
             "meteors":{"on":false}
@@ -91,7 +91,7 @@ fn thirty_seconds_in_a_storm_does_not_guarantee_lightning_damage() {
         .init_resource::<InNebula>()
         .init_resource::<crate::combat::SimRng>()
         .insert_resource(WeatherDamage(serde_json::from_value(crate::data::read_json(&assets_dir().join("data/nebula.json"))).unwrap()))
-        .insert_resource(Storms(serde_json::json!([{
+        .insert_resource(Storms::from_json(&serde_json::json!([{
             "name":"test storm", "polygon":[[-1000.0,-1000.0],[1000.0,-1000.0],[1000.0,1000.0],[-1000.0,1000.0]],
             "storm":{"lightning":true,"lightning_recharge":3.0,"winds":false,"points":[{"pos":[0.0,0.0,0.0],"magnitude":1000.0}]},
             "meteors":{"on":false}
@@ -134,7 +134,7 @@ fn emitter(group: &str) -> MeteorEmitter {
 fn a_rule_moves_the_storm_whose_object_is_in_its_group() {
     let mut app = App::new();
     app.add_message::<MeteorRoute>().init_resource::<MeteorPlans>().add_systems(Update, route_meteors);
-    app.insert_resource(Storms(serde_json::json!([{ "name": "storm", "groups": ["stormgroup"] }, { "name": "other", "groups": [] }])));
+    app.insert_resource(Storms::from_json(&serde_json::json!([{ "name": "storm", "groups": ["stormgroup"] }, { "name": "other", "groups": [] }])));
     app.world_mut().write_message(MeteorRoute::Speed { group: "stormgroup".into(), speed: 10.0 });
     app.update();
     let plans = &app.world().resource::<MeteorPlans>().0;
@@ -210,7 +210,7 @@ fn a_fuel_burning_hull_is_not_slowed_by_a_draining_cloud() {
     })
     .init_resource::<StormShift>()
     .init_resource::<InNebula>()
-    .insert_resource(Storms(serde_json::json!([{ "name": "murk", "polygon": [[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]],
+    .insert_resource(Storms::from_json(&serde_json::json!([{ "name": "murk", "polygon": [[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]],
             "cloud": { "drain": true, "points": [{ "pos": [0.0, 0.0, 0.0], "magnitude": 100.0 }] } }])))
     .add_systems(Update, slowdown);
     let sail = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), Transform::from_xyz(30.0, 0.0, 0.0))).id();
@@ -218,4 +218,25 @@ fn a_fuel_burning_hull_is_not_slowed_by_a_draining_cloud() {
     app.update();
     assert!(app.world().get::<crate::Ship>(sail).unwrap().sail_energy < 0.5, "the sail hull loses the wind");
     assert_eq!(app.world().get::<crate::Ship>(burner).unwrap().sail_energy, 1.0, "the fuel hull does not");
+}
+
+/// A map's nebula setups are read once into typed layers; a missing or mistyped field reads as off or zero, as the per-tick reads did.
+#[test]
+fn nebula_setups_read_once_into_typed_layers() {
+    let storms = Storms::from_json(&serde_json::json!([
+        { "name": "N", "groups": ["G", 3], "polygon": [[0, 0], [10, 0], [10, 10]],
+          "cloud": { "drain": true, "points": [{ "pos": [1, 2, 3], "magnitude": 40 }] },
+          "storm": { "effect": "SolarStorm", "lightning": true, "lightning_recharge": 6.5, "winds": "yes", "wind_magnitude": 2 },
+          "meteors": { "on": true, "recharge": 4 } },
+        { "name": "bare" }
+    ]));
+    let n = &storms.0[0];
+    assert_eq!((n.name.as_str(), n.groups.as_slice(), n.region.0.len()), ("N", &["G".to_string()][..], 3));
+    assert!(n.cloud.drain && n.cloud.points == [(game_to_bevy(&serde_json::json!([1, 2, 3])), 40.0)]);
+    assert!(n.storm.lightning && !n.storm.winds, "only a JSON true switches a layer on");
+    assert_eq!((n.storm.effect.as_deref(), n.storm.lightning_recharge, n.storm.wind_magnitude), (Some("SolarStorm"), 6.5, 2.0));
+    assert!(n.meteors.on && n.meteors.recharge == 4.0);
+    assert!(n.holds(Vec3::new(5.0, 0.0, -2.0), Vec3::ZERO) && !n.holds(Vec3::new(5.0, 0.0, 2.0), Vec3::ZERO));
+    let bare = &storms.0[1];
+    assert!(bare.region.0.is_empty() && !bare.cloud.drain && !bare.storm.lightning && !bare.meteors.on && bare.storm.points.is_empty());
 }

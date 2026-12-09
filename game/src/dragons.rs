@@ -37,6 +37,50 @@ pub struct Dragon {
     face: Option<f32>,
     roar_in: f32,
     roars: usize,
+    /// The mission's `environment.dragon`, read once at spawn.
+    def: std::sync::Arc<DragonDef>,
+}
+
+/// A mission's `environment.dragon`: what every dragon of it flies, sees, breathes and roars with. Lenient, as the per-tick reads
+/// it replaces were: a missing or mistyped field takes its default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DragonDef {
+    pub max_speed: f32,
+    pub sight: f32,
+    pub muzzle: f32,
+    pub reload: f32,
+    pub range: f32,
+    pub bullet: String,
+    /// The breath's own sound, played at the mouth.
+    pub breath_sound: Option<String>,
+    /// Roars, played in turn.
+    pub sounds: Vec<String>,
+    pub sound_distance: f32,
+    /// Seconds between roars (low, high).
+    pub sound_interval: (f32, f32),
+}
+impl DragonDef {
+    pub fn from_json(def: &Value) -> Self {
+        let num = |v: &Value, d: f32| v.as_f64().map_or(d, |x| x as f32);
+        let gun = &def["gun"];
+        DragonDef {
+            max_speed: num(&def["physics"]["MaxSpeed"], 12.0),
+            sight: num(&def["sight"], 500.0),
+            muzzle: num(&gun["muzzle"], 40.0),
+            reload: num(&gun["reload"], 10.0),
+            range: num(&gun["range"][2], 60.0),
+            bullet: gun["bullet"].as_str().unwrap_or(BREATH).to_string(),
+            breath_sound: gun["sound"].as_str().map(String::from),
+            sounds: def["sounds"].as_array().into_iter().flatten().map(|s| s.as_str().unwrap_or_default().to_string()).collect(),
+            sound_distance: num(&def["sound_distance"], 700.0),
+            sound_interval: (num(&def["sound_interval"][0], 7.0), num(&def["sound_interval"][1], 13.0)),
+        }
+    }
+}
+impl Default for DragonDef {
+    fn default() -> Self {
+        DragonDef::from_json(&Value::Null)
+    }
 }
 impl Dragon {
     /// An Aggressive dragon of `hp` with no orders (test worlds).
@@ -59,6 +103,7 @@ impl Dragon {
             face: None,
             roar_in: 4.0,
             roars: 0,
+            def: default(),
         }
     }
     /// Its current target.
@@ -90,6 +135,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
     let Some(list) = env["dragons"].as_array().filter(|l| !l.is_empty()) else { return };
     let hp = def["hp"].as_f64().unwrap_or(500.0) as f32;
     let scene = def["scene"].as_str().unwrap_or("SpaceDragon");
+    let parsed = std::sync::Arc::new(DragonDef::from_json(def));
     for d in list {
         let group = d["group"].as_str().unwrap_or("Dragons");
         let pos = game_to_bevy(&d["pos"]);
@@ -97,7 +143,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
         let heading = crate::geom::heading_of(forward);
         let id = d["id"].as_i64().unwrap_or(-1);
         let mut animal = SpaceAnimal::new(group, 9.0, Vec3::ZERO, id.max(0) as u64, true);
-        animal.speed = def["physics"]["MaxSpeed"].as_f64().unwrap_or(12.0) as f32;
+        animal.speed = parsed.max_speed;
         commands.spawn((
             Scenario,
             animal,
@@ -118,6 +164,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
                 face: None,
                 roar_in: 4.0 + (id.rem_euclid(5)) as f32,
                 roars: id.max(0) as usize,
+                def: parsed.clone(),
             },
             crate::data::scene(assets, &format!("{scene}.glb")),
             crate::environment::Clip::load(assets, &format!("{scene}.glb")),
@@ -167,16 +214,11 @@ fn think(
     (mut shoot, table): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility),
 ) {
     let Some(sc) = active.script() else { return };
-    let def = &active.environment()["dragon"];
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
-    let max_speed = def["physics"]["MaxSpeed"].as_f64().unwrap_or(12.0) as f32;
-    let sight = def["sight"].as_f64().unwrap_or(500.0) as f32;
-    let gun = &def["gun"];
-    let num = |v: &Value, d: f32| v.as_f64().map_or(d, |x| x as f32);
-    let (muzzle, reload, range) = (num(&gun["muzzle"], 40.0), num(&gun["reload"], 10.0), num(&gun["range"][2], 60.0));
-    let bullet = gun["bullet"].as_str().unwrap_or(BREATH).to_string();
     for (e, mut d, mut animal, tf, mut vis, number) in &mut dragons {
+        let def = d.def.clone();
+        let DragonDef { max_speed, sight, muzzle, reload, range, .. } = *def;
         if animal.dead || !animal.visible {
             animal.paused = false;
             continue;
@@ -197,16 +239,11 @@ fn think(
         // Roars (WOT: every 7..13 s, heard within 700).
         d.roar_in -= dt;
         if d.roar_in <= 0.0 {
-            if let Some(sounds) = def["sounds"].as_array().filter(|a| !a.is_empty()) {
-                sfx.write(crate::audio::Sfx {
-                    name: sounds[d.roars % sounds.len()].as_str().unwrap_or_default().into(),
-                    at: Some(tf.translation),
-                    vol: 0.8,
-                    max: num(&def["sound_distance"], 700.0),
-                });
+            if !def.sounds.is_empty() {
+                sfx.write(crate::audio::Sfx { name: def.sounds[d.roars % def.sounds.len()].clone(), at: Some(tf.translation), vol: 0.8, max: def.sound_distance });
             }
             d.roars += 1;
-            let (lo, hi) = (num(&def["sound_interval"][0], 7.0), num(&def["sound_interval"][1], 13.0));
+            let (lo, hi) = def.sound_interval;
             d.roar_in = lo + (hi - lo) * ((d.roars * 37) % 101) as f32 / 100.0;
         }
         d.cooldown -= dt;
@@ -286,7 +323,7 @@ fn think(
                 // The breath fights for the dragon's player (hostile to every ship when it has none).
                 let side = table.side_of(&animal.owner).unwrap_or(crate::scenario::HOSTILE_TO_ALL);
                 shoot.write(crate::combat::Shoot {
-                    bullet: bullet.clone(),
+                    bullet: def.bullet.clone(),
                     from: mouth,
                     vel: breath_dir(aim, muzzle) * muzzle,
                     side,
@@ -298,8 +335,8 @@ fn think(
                     ricochet: -200.0,
                     tether: None,
                 });
-                if let Some(name) = gun["sound"].as_str() {
-                    sfx.write(crate::audio::Sfx { name: name.into(), at: Some(mouth), vol: 1.0, max: 700.0 });
+                if let Some(name) = &def.breath_sound {
+                    sfx.write(crate::audio::Sfx { name: name.clone(), at: Some(mouth), vol: 1.0, max: 700.0 });
                 }
             }
         }
@@ -309,6 +346,17 @@ fn think(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// `environment.dragon` is read once at spawn; what it leaves out takes the defaults the per-tick reads had.
+    #[test]
+    fn a_dragon_definition_reads_its_fields_and_defaults() {
+        let d = DragonDef::default();
+        assert_eq!((d.max_speed, d.sight, d.muzzle, d.reload, d.range, d.sound_distance, d.sound_interval), (12.0, 500.0, 40.0, 10.0, 60.0, 700.0, (7.0, 13.0)));
+        assert_eq!((d.bullet.as_str(), d.breath_sound.as_deref(), d.sounds.len()), (BREATH, None, 0));
+        let d = DragonDef::from_json(&serde_json::json!({"physics": {"MaxSpeed": 20}, "sight": 300, "sounds": ["Roar"], "sound_interval": [1, 2],
+            "gun": {"bullet": "Fire", "sound": "Whoosh", "muzzle": 50, "reload": 3, "range": [0, 0, 90]}}));
+        assert_eq!((d.max_speed, d.sight, d.muzzle, d.reload, d.range, d.sound_interval), (20.0, 300.0, 50.0, 3.0, 90.0, (1.0, 2.0)));
+        assert_eq!((d.bullet.as_str(), d.breath_sound.as_deref(), d.sounds.as_slice()), ("Fire", Some("Whoosh"), &["Roar".to_string()][..]));
+    }
     #[test]
     fn breath_arc_reaches_close_targets_and_falls_back_straight() {
         let d = Vec3::new(30.0, 0.0, -20.0);
@@ -335,6 +383,7 @@ mod tests {
             face: None,
             roar_in: 0.0,
             roars: 0,
+            def: default(),
         };
         d.hurt(374.0);
         assert!(!d.flees());
@@ -376,6 +425,7 @@ mod fly_tests {
             face: None,
             roar_in: 0.0,
             roars: 0,
+            def: default(),
         };
         let e = app.world_mut().spawn((dragon, SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 0, true), Transform::default())).id();
         // Stand-in for `think`: the decision, in the decision step.

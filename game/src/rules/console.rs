@@ -380,15 +380,21 @@ impl Default for Caps {
 }
 
 /// The action Types that only change the ships and the world; every other Type records into the rules' state or steers the rules' AI.
-const WORLD_ACTS: &[&str] =
-    &["Set Group/Unit Vulnerability", "Damage Group/Unit by X percent", "Destroy Group/Unit", "Set Group/Unit Visibility", "Teleport Group/Unit", "Set Group Throttle Percent"];
+const WORLD_ACTS: &[RuleType] = &[
+    RuleType::SetGroupUnitVulnerability,
+    RuleType::DamageGroupUnitByXPercent,
+    RuleType::DestroyGroupUnit,
+    RuleType::SetGroupUnitVisibility,
+    RuleType::TeleportGroupUnit,
+    RuleType::SetGroupThrottlePercent,
+];
 
 /// What one raw rule action needs: the schema marks the campaign-only Types; `Play Music Track` is read by the campaign's music system.
 fn act_needs(a: &Value) -> Needs {
-    let ty = s(a, "Type");
-    if ty == "Play Music Track" || schema::lookup(Role::Action, ty).is_some_and(|d| d.campaign_only) {
+    let ty = RuleType::of(Role::Action, a);
+    if ty == Some(RuleType::PlayMusicTrack) || schema::lookup(Role::Action, s(a, "Type")).is_some_and(|d| d.campaign_only) {
         Needs::Mission
-    } else if WORLD_ACTS.contains(&ty) {
+    } else if ty.is_some_and(|t| WORLD_ACTS.contains(&t)) {
         Needs::World
     } else {
         Needs::Rules

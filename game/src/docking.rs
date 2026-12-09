@@ -20,7 +20,7 @@ use crate::audio::Sfx;
 use crate::campaign::{Mission, MissionBase};
 use crate::combat::{Health, Library, ray_hit, ray_sphere};
 use crate::fx::FxLib;
-use crate::{PlayerShip, Ship, assets_dir, game_to_bevy};
+use crate::{PlayerShip, Ship, assets_dir};
 
 /// Docked once this close to the dock point (retail 10.0, also the approach-leg arrival tolerance here).
 const ARRIVE: f32 = 10.0;
@@ -111,35 +111,49 @@ fn repair_secs(class: Option<&str>) -> (f32, f32) {
     }
 }
 
-/// One ship's own `ships/<id>/docks.json`, if it has one.
-pub fn ship_docks(id: &str) -> Option<Value> {
-    crate::data::try_json(&assets_dir().join(format!("ships/{id}/docks.json")))
-}
+/// Dock entries by entity type: `data/docks.json` (bases, islands) plus each ship's own `ships/<id>/docks.json`.
+pub type Docks = std::collections::HashMap<String, crate::data::scenery_docs::DocksDoc>;
 
-/// Dock points by entity: `data/docks.json` (bases, islands) plus each ship's own `ships/<id>/docks.json`.
-pub fn load_docks() -> Value {
+/// Dock points by entity: `data/docks.json` (bases, islands) plus each ship's own `ships/<id>/docks.json`. A file that does not read,
+/// or an entry that is not a dock entry, is reported by file and field and left out: that type takes no docking ships.
+pub fn load_docks() -> Docks {
     let root = assets_dir();
-    let mut docks = crate::data::try_json(&root.join("data/docks.json")).unwrap_or_else(|| Value::Object(Default::default()));
+    let rel = "data/docks.json";
+    let mut docks = Docks::new();
+    if let Some(mut file) = crate::data::load_or_base::<std::collections::BTreeMap<String, Value>>(&root.join(rel), None, "no base or island takes docking ships") {
+        file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a type
+        for (ty, entry) in file {
+            match serde_json::from_value(entry) {
+                Ok(d) => {
+                    docks.insert(ty, d);
+                }
+                Err(e) => eprintln!("error: {rel}: {ty:?}: {e}; {ty:?} takes no docking ships"),
+            }
+        }
+    }
     for id in crate::data::ship_ids(root) {
         if let Some(d) = ship_docks(&id) {
-            docks[id] = d;
+            docks.insert(id, d);
         }
     }
     docks
 }
+/// One ship's own `ships/<id>/docks.json`, if it has one that reads (else one `error:` line and none).
+pub fn ship_docks(id: &str) -> Option<crate::data::scenery_docs::DocksDoc> {
+    crate::data::load_or_base(&assets_dir().join(format!("ships/{id}/docks.json")), None, "the ship takes no docking ships")
+}
 /// `Dockable` for an entity type from `load_docks` (tools/export_docks.py), if it has dock points. Non-ship types (bases,
 /// islands) are always dockable; ships only when they are tenders.
-pub fn dockable_for(docks: &Value, entity: &str) -> Option<Dockable> {
+pub fn dockable_for(docks: &Docks, entity: &str) -> Option<Dockable> {
     let d = docks.get(entity)?;
-    let points: Vec<DockPoint> = d["points"]
-        .as_array()?
+    let list = d.points.as_ref()?;
+    let points: Vec<DockPoint> = list
         .iter()
-        .map(|p| DockPoint { pos: game_to_bevy(&p["pos"]), fwd: Quat::from_rotation_y(p["yaw"].as_f64().unwrap_or(0.0) as f32) * Vec3::NEG_Z })
+        .map(|p| DockPoint { pos: crate::authoring::game_to_bevy(p.pos.unwrap_or_default()), fwd: Quat::from_rotation_y(p.yaw.unwrap_or(0.0) as f32) * Vec3::NEG_Z })
         .collect();
-    let enabled = !entity.starts_with("Ship_") || d["tender"].as_bool().unwrap_or(false);
-    let numbers: Vec<u32> =
-        d["points"].as_array()?.iter().map(|p| p["label"].as_str().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)).collect();
-    let layers = d["points"].as_array()?.iter().map(|p| p["layer"].as_str().map(String::from)).collect();
+    let enabled = !entity.starts_with("Ship_") || d.tender.unwrap_or(false);
+    let numbers: Vec<u32> = list.iter().map(|p| p.label.as_deref().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)).collect();
+    let layers = list.iter().map(|p| p.layer.clone()).collect();
     (!points.is_empty()).then(|| Dockable { numbers, layers, ..Dockable::new(points, enabled) })
 }
 

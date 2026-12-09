@@ -296,7 +296,7 @@ pub(super) fn apply_outfit(
             for (role, slot) in crew.iter_mut().enumerate() {
                 *slot = fit.crew[role]
                     .iter()
-                    .filter(|id| outfit.hired.contains(id) && crew_data()[id.as_str()].is_object() && used.insert((*id).clone()))
+                    .filter(|id| outfit.hired.contains(id) && member(id).is_some() && used.insert((*id).clone()))
                     .take(crate::boarding::counts(&class.name)[role] as usize)
                     .cloned()
                     .collect();
