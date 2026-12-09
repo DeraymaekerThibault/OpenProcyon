@@ -213,7 +213,7 @@ fn route_meteors(mut routes: MessageReader<MeteorRoute>, mut plans: ResMut<Meteo
             MeteorRoute::Speed { group, speed } => (group, Box::new(|p| p.speed = *speed)),
         };
         // A rule names a script group; the nebula follows under its own name when that group holds its object.
-        let held = storms.iter().flat_map(|s| &s.0).filter(|n| n.groups.iter().any(|x| x == group)).map(|n| n.name.as_str());
+        let held = storms.iter().flat_map(|s| &s.0).filter(|n| !n.name.is_empty() && n.groups.iter().any(|x| x == group)).map(|n| n.name.as_str());
         for key in std::iter::once(group.as_str()).chain(held) {
             apply(plans.0.entry(key.into()).or_default());
         }

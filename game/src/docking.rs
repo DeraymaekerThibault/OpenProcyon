@@ -122,7 +122,8 @@ pub fn load_docks() -> Docks {
     let mut docks = Docks::new();
     if let Some(mut file) = crate::data::load_or_base::<std::collections::BTreeMap<String, Value>>(&root.join(rel), None, "no base or island takes docking ships") {
         file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a type
-        for (ty, entry) in file {
+        // A null entry (a mod's `"Type": null` merged in) is no entry, as before the table was typed.
+        for (ty, entry) in file.into_iter().filter(|(_, e)| !e.is_null()) {
             match serde_json::from_value(entry) {
                 Ok(d) => {
                     docks.insert(ty, d);
@@ -138,9 +139,23 @@ pub fn load_docks() -> Docks {
     }
     docks
 }
-/// One ship's own `ships/<id>/docks.json`, if it has one that reads (else one `error:` line and none).
+/// One ship's own `ships/<id>/docks.json`, if it has one that reads. One that does not is reported once per file for the run (every
+/// ship of the class is spawned through here), and the ship takes no docking ships.
 pub fn ship_docks(id: &str) -> Option<crate::data::scenery_docs::DocksDoc> {
-    crate::data::load_or_base(&assets_dir().join(format!("ships/{id}/docks.json")), None, "the ship takes no docking ships")
+    static REPORTED: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let path = assets_dir().join(format!("ships/{id}/docks.json"));
+    if !path.is_file() {
+        return None;
+    }
+    match crate::data::load(&path) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            if REPORTED.lock().is_ok_and(|mut r| r.insert(path.clone())) {
+                eprintln!("error: {e}; the ship takes no docking ships");
+            }
+            None
+        }
+    }
 }
 /// `Dockable` for an entity type from `load_docks` (tools/export_docks.py), if it has dock points. Non-ship types (bases,
 /// islands) are always dockable; ships only when they are tenders.

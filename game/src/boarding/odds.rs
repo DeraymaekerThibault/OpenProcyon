@@ -143,29 +143,28 @@ pub fn interval(boarder: &Strength, target: &Strength, r: f32) -> f32 {
 }
 
 /// One type of `data/boarding.json`: its crew by station and its BoardingEffectPoint nodes (game axes).
-#[derive(serde::Deserialize, Default)]
+#[derive(Default)]
 struct BoardingEntry {
-    #[serde(default)]
     crew: Vec<u32>,
-    #[serde(default)]
     points: Vec<[f32; 3]>,
 }
+impl BoardingEntry {
+    /// Lenient, as the authoring tools read the table (`data/ships/resolved.rs`, `--check-mod`): a listed type keeps its place in the
+    /// table whatever its fields hold, and a count or coordinate that is not a number reads as 0.
+    fn from_json(v: &Value) -> Self {
+        let n = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
+        BoardingEntry {
+            crew: v["crew"].as_array().into_iter().flatten().map(|c| c.as_u64().unwrap_or(0) as u32).collect(),
+            points: v["points"].as_array().into_iter().flatten().map(|p| [n(&p[0]), n(&p[1]), n(&p[2])]).collect(),
+        }
+    }
+}
 static DATA: OnceLock<std::collections::HashMap<String, BoardingEntry>> = OnceLock::new();
-/// `data/boarding.json`, read once; a type whose entry does not read is reported by file and field and left out.
+/// `data/boarding.json`, read once. A null entry (a mod's `"Type": null` merged in) is no entry.
 fn data() -> &'static std::collections::HashMap<String, BoardingEntry> {
     DATA.get_or_init(|| {
-        let rel = "data/boarding.json";
-        let file = crate::data::load_or_base::<std::collections::BTreeMap<String, Value>>(&assets_dir().join(rel), None, "no type has boarding data from it");
-        let mut out = std::collections::HashMap::new();
-        for (ty, entry) in file.into_iter().flatten().filter(|(ty, _)| ty != "$schema") {
-            match serde_json::from_value(entry) {
-                Ok(e) => {
-                    out.insert(ty, e);
-                }
-                Err(e) => eprintln!("error: {rel}: {ty:?}: {e}; {ty:?} uses its own crew and boarding points"),
-            }
-        }
-        out
+        let file = crate::data::load_or_base::<std::collections::BTreeMap<String, Value>>(&assets_dir().join("data/boarding.json"), None, "no type has boarding data from it");
+        file.into_iter().flatten().filter(|(ty, e)| ty != "$schema" && !e.is_null()).map(|(ty, e)| (ty, BoardingEntry::from_json(&e))).collect()
     })
 }
 /// Crew and boarding points of ships `data/boarding.json` does not list (a mod's ships carry theirs in `ship.json` and the model).
@@ -194,4 +193,18 @@ pub(super) fn points(entity: &str) -> Vec<Vec3> {
         return p.clone();
     }
     data().get(entity).into_iter().flat_map(|e| &e.points).map(|&[x, y, z]| conv(x, y, z)).collect()
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    /// A listed type keeps its place in `data/boarding.json` whatever its fields hold (the authoring tools read it the same way):
+    /// a count or coordinate that is not a number reads as 0 instead of dropping the entry.
+    #[test]
+    fn a_boarding_entry_reads_leniently() {
+        let e = BoardingEntry::from_json(&serde_json::json!({"crew": [2, 3.5, -1, "x"], "points": [[1, 2, "z"], [4]]}));
+        assert_eq!(e.crew, [2, 0, 0, 0]);
+        assert_eq!(e.points, [[1.0, 2.0, 0.0], [4.0, 0.0, 0.0]]);
+        assert!(BoardingEntry::from_json(&serde_json::json!(5)).crew.is_empty());
+    }
 }

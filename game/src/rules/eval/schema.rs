@@ -1167,9 +1167,16 @@ mod tests {
 
     #[test]
     fn victory_rs_and_the_victory_entries_agree() {
-        // The arms of victory.rs's `match T::of(Role::Condition, c)`: its `T::<Variant> =>` lines, by the Types' spellings.
+        // The arms of victory.rs's `match T::of(Role::Condition, c)` (`T::A | T::B =>`, `T::C if guard =>`), by the Types' spellings.
         let src = include_str!("../../victory.rs");
-        let read: BTreeSet<String> = RuleType::ALL.iter().filter(|t| src.lines().any(|l| l.trim().starts_with(&format!("T::{t:?} =>")))).map(|t| t.name().to_string()).collect();
+        let variants: BTreeSet<&str> = src
+            .lines()
+            .filter_map(|l| l.trim().split_once("=>").map(|(pattern, _)| pattern))
+            .filter(|p| p.starts_with("T::"))
+            .flat_map(|p| p.split(" if ").next().unwrap_or(p).split(" | "))
+            .filter_map(|alt| alt.trim().strip_prefix("T::"))
+            .collect();
+        let read: BTreeSet<String> = RuleType::ALL.iter().filter(|t| variants.contains(format!("{t:?}").as_str())).map(|t| t.name().to_string()).collect();
         assert!(read.len() >= 10, "victory.rs's arms were found: {read:?}");
         let declared = names(Role::Condition, Handler::Victory);
         // It also reads some Types the interpreter shares (Group Destroyed, Enter Volume, ...): those need an entry, of either handler.
