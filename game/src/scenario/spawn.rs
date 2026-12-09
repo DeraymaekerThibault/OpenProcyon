@@ -78,7 +78,7 @@ pub fn spawn_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, 
         e.insert(ShipName(label));
     }
     // Tenders carry dock points on every map type (skirmish, historical, campaign).
-    let docks = serde_json::json!({ name: data::try_json(&assets_dir().join(format!("ships/{name}/docks.json"))) });
+    let docks: crate::docking::Docks = crate::docking::ship_docks(name).map(|d| (name.to_string(), d)).into_iter().collect();
     if let Some(d) = crate::docking::dockable_for(&docks, name) {
         e.insert(d);
     }

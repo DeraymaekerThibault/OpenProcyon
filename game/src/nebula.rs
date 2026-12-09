@@ -213,38 +213,104 @@ fn route_meteors(mut routes: MessageReader<MeteorRoute>, mut plans: ResMut<Meteo
             MeteorRoute::Speed { group, speed } => (group, Box::new(|p| p.speed = *speed)),
         };
         // A rule names a script group; the nebula follows under its own name when that group holds its object.
-        let held = storms
-            .iter()
-            .flat_map(|s| s.0.as_array().into_iter().flatten())
-            .filter(|n| n["groups"].as_array().is_some_and(|g| g.iter().any(|x| x == group.as_str())))
-            .filter_map(|n| n["name"].as_str());
+        let held = storms.iter().flat_map(|s| &s.0).filter(|n| !n.name.is_empty() && n.groups.iter().any(|x| x == group)).map(|n| n.name.as_str());
         for key in std::iter::once(group.as_str()).chain(held) {
             apply(plans.0.entry(key.into()).or_default());
         }
     }
 }
 
-/// The map's nebula/storm setups (`map["nebulae"]`), for the storm hazards.
+/// The map's nebula/storm setups (`map["nebulae"]`), for the storm hazards, read once when the battle starts.
 #[derive(Resource)]
-pub struct Storms(pub Value);
+pub struct Storms(pub Vec<Nebula>);
+impl Storms {
+    /// Reads `map["nebulae"]` (tools/export_nebulae.py). Lenient, as the per-tick reads it replaces were: a missing or mistyped
+    /// field reads as off, zero or empty.
+    pub fn from_json(nebulae: &Value) -> Self {
+        Storms(nebulae.as_array().into_iter().flatten().map(Nebula::from_json).collect())
+    }
+}
+
+/// One nebula setup of a map: its polygon and its cloud, solar storm and meteor layers.
+#[derive(Clone, Debug, Default)]
+pub struct Nebula {
+    pub name: String,
+    /// The script groups that hold its object (a rule moving one of them moves the nebula).
+    pub groups: Vec<String>,
+    /// The nebula's outline in game axes (x, y).
+    pub region: crate::rules::Region,
+    pub cloud: NebulaLayer,
+    pub storm: NebulaLayer,
+    pub meteors: NebulaLayer,
+}
+/// One layer of a nebula (`cloud`, `storm` or `meteors`); a layer reads only the fields it has.
+#[derive(Clone, Debug, Default)]
+pub struct NebulaLayer {
+    pub effect: Option<String>,
+    /// Its points: (centre in Bevy axes, magnitude).
+    pub points: Vec<(Vec3, f32)>,
+    /// `cloud.drain`: slows the ships inside.
+    pub drain: bool,
+    /// `meteors.on`.
+    pub on: bool,
+    /// `meteors.recharge`, seconds.
+    pub recharge: f32,
+    pub lightning: bool,
+    pub lightning_recharge: f32,
+    pub winds: bool,
+    pub wind_damage_frequency: f32,
+    pub wind_magnitude: f32,
+}
+impl NebulaLayer {
+    fn from_json(v: &Value) -> Self {
+        let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
+        let on = |k: &str| v[k] == true;
+        NebulaLayer {
+            effect: v["effect"].as_str().map(String::from),
+            points: v["points"].as_array().into_iter().flatten().map(|p| (game_to_bevy(&p["pos"]), p["magnitude"].as_f64().unwrap_or(0.0) as f32)).collect(),
+            drain: on("drain"),
+            on: on("on"),
+            recharge: f("recharge"),
+            lightning: on("lightning"),
+            lightning_recharge: f("lightning_recharge"),
+            winds: on("winds"),
+            wind_damage_frequency: f("wind_damage_frequency"),
+            wind_magnitude: f("wind_magnitude"),
+        }
+    }
+}
+impl Nebula {
+    fn from_json(n: &Value) -> Self {
+        Nebula {
+            name: n["name"].as_str().unwrap_or_default().into(),
+            groups: n["groups"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
+            region: crate::rules::Region::from_json(&n["polygon"]),
+            cloud: NebulaLayer::from_json(&n["cloud"]),
+            storm: NebulaLayer::from_json(&n["storm"]),
+            meteors: NebulaLayer::from_json(&n["meteors"]),
+        }
+    }
+    /// Whether the nebula, moved by `offset` (Bevy axes), holds the Bevy point `at` (its outline only; height is ignored).
+    fn holds(&self, at: Vec3, offset: Vec3) -> bool {
+        self.region.contains(Vec2::new(at.x - offset.x, -(at.z - offset.z)))
+    }
+}
 
 /// Damaging nebulae (a solar storm or meteors) as moving circles (bevy centre, mean vertex distance) for captains to keep out of
 /// (retail captains avoid nebulae, `ship::captain_steer`). PROVISIONAL: plain clouds are not avoided; the circle is a stand-in.
 pub fn storm_circles(storms: &Storms, shift: &StormShift) -> Vec<(Vec3, f32)> {
     storms
         .0
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|n| n["storm"]["effect"].as_str().is_some_and(|e| e != "EFFECT") || n["meteors"]["on"] == true)
+        .iter()
+        .filter(|n| n.storm.effect.as_deref().is_some_and(|e| e != "EFFECT") || n.meteors.on)
         .filter_map(|n| {
-            let pts: Vec<Vec2> = n["polygon"].as_array()?.iter().filter_map(|p| Some(Vec2::new(p[0].as_f64()? as f32, p[1].as_f64()? as f32))).collect();
+            let pts = &n.region.0;
             if pts.is_empty() {
                 return None;
             }
             let c = pts.iter().sum::<Vec2>() / pts.len() as f32;
             let r = pts.iter().map(|p| p.distance(c)).sum::<f32>() / pts.len() as f32;
-            let offset = shift.0.get(n["name"].as_str().unwrap_or_default()).map_or(Vec3::ZERO, |s| s.0);
+            let offset = shift.0.get(&n.name).map_or(Vec3::ZERO, |s| s.0);
             Some((Vec3::new(c.x, 0.0, -c.y) + offset, r))
         })
         .collect()
@@ -309,19 +375,18 @@ fn meteor_hit_chance(radius: f32) -> f32 {
 }
 
 /// PROVISIONAL sampler: uniform rejection in the polygon's bounds; retail samples weighted polygon vertices.
-fn lightning_point(poly: &Value, offset: Vec3, ships: &[Vec3], rnd: &mut impl FnMut() -> f32) -> Option<Vec3> {
-    let points = poly.as_array().filter(|p| p.len() >= 3)?;
+fn lightning_point(poly: &crate::rules::Region, offset: Vec3, ships: &[Vec3], rnd: &mut impl FnMut() -> f32) -> Option<Vec3> {
+    let points = Some(&poly.0).filter(|p| p.len() >= 3)?;
     let mut min = Vec2::splat(f32::INFINITY);
     let mut max = Vec2::splat(f32::NEG_INFINITY);
-    for p in points {
-        let p = Vec2::new(p[0].as_f64()? as f32, p[1].as_f64()? as f32);
+    for &p in points {
         min = min.min(p);
         max = max.max(p);
     }
     for _ in 0..50 {
         let p = min + (max - min) * Vec2::new(rnd(), rnd());
         let at = Vec3::new(p.x, (2.0 * rnd() - 1.0) * LIGHTNING_HEIGHT, -p.y) + offset;
-        if crate::rules::in_game_volume(poly, p.x, p.y) && ships.iter().all(|s| s.distance(at) >= LIGHTNING_MIN_SHIP_DISTANCE) {
+        if poly.contains(p) && ships.iter().all(|s| s.distance(at) >= LIGHTNING_MIN_SHIP_DISTANCE) {
             return Some(at);
         }
     }
@@ -356,20 +421,18 @@ fn storms(
     let trap = active.script().is_some_and(|s| s.nebula_trap);
     let dt = time.delta_secs();
     let mut rnd = || rng.nebula.f();
-    for n in map.0.as_array().into_iter().flatten() {
-        let name = n["name"].as_str().unwrap_or_default();
+    for n in &map.0 {
+        let name = n.name.as_str();
         let (offset, step) = shift.0.get(name).copied().unwrap_or_default();
-        let poly = &n["polygon"];
-        let storm = &n["storm"];
-        let meteors = &n["meteors"];
-        let centre = storm["points"].get(0).map(|p| game_to_bevy(&p["pos"]) + offset);
-        let f = |v: &Value| v.as_f64().unwrap_or(0.0) as f32;
-        let lightning = storm["lightning"] == true && storm_due(&mut timers, name, 0, f(&storm["lightning_recharge"]).max(3.0), dt) && rnd() < 0.5;
-        let wind = storm["winds"] == true && f(&storm["wind_damage_frequency"]) > 0.0 && storm_due(&mut timers, name, 1, f(&storm["wind_damage_frequency"]), dt);
-        let meteor = meteors["on"] == true && storm_due(&mut timers, name, 2, f(&meteors["recharge"]).max(2.0), dt);
+        let poly = &n.region;
+        let (storm, meteors) = (&n.storm, &n.meteors);
+        let centre = storm.points.first().map(|p| p.0 + offset);
+        let lightning = storm.lightning && storm_due(&mut timers, name, 0, storm.lightning_recharge.max(3.0), dt) && rnd() < 0.5;
+        let wind = storm.winds && storm.wind_damage_frequency > 0.0 && storm_due(&mut timers, name, 1, storm.wind_damage_frequency, dt);
+        let meteor = meteors.on && storm_due(&mut timers, name, 2, meteors.recharge.max(2.0), dt);
         // Meteor rolls and the strikes they write go ship by ship in creation order (#369 section 3), not query order.
         for (e, mut tf, ship, h, mut drift, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
-            if h.destroyed || ms.is_some_and(|m| !m.visible) || !crate::rules::in_game_volume(poly, tf.translation.x - offset.x, -(tf.translation.z - offset.z)) {
+            if h.destroyed || ms.is_some_and(|m| !m.visible) || !n.holds(tf.translation, offset) {
                 continue;
             }
             inside.0.insert(e);
@@ -378,13 +441,13 @@ fn storms(
             }
             let at = tf.translation;
             let class = &lib.classes[ship.class];
-            if storm["winds"] == true
+            if storm.winds
                 && let Some(c) = centre
             {
                 let radial = (at - c).with_y(0.0);
                 let tangent = Vec3::new(-radial.z, 0.0, radial.x).normalize_or_zero();
-                drift.0 += tangent * f(&storm["wind_magnitude"]) * 0.03 * dt;
-                if wind && at.distance(c) > 0.05 * f(&storm["points"][0]["magnitude"]) {
+                drift.0 += tangent * storm.wind_magnitude * 0.03 * dt;
+                if wind && at.distance(c) > 0.05 * storm.points[0].1 {
                     for (section, _) in class.sections.iter().enumerate().filter(|(_, s)| s.material.contains("Cloth")) {
                         strike.write(crate::combat::Strike { victim: e, damage: damage.0["wind"].clone(), section });
                     }
@@ -411,7 +474,7 @@ fn storms(
                     let hit = ships
                         .iter()
                         .filter_map(|(e, tf, ship, h, _, ms)| {
-                            if h.destroyed || ms.is_some_and(|m| !m.visible) || !crate::rules::in_game_volume(poly, tf.translation.x - offset.x, -(tf.translation.z - offset.z)) {
+                            if h.destroyed || ms.is_some_and(|m| !m.visible) || !n.holds(tf.translation, offset) {
                                 return None;
                             }
                             let inv = tf.to_matrix().inverse();
@@ -434,7 +497,7 @@ fn storms(
             }
         }
         // Sheet lightning inside the storm, heard when near.
-        if storm["lightning"] == true
+        if storm.lightning
             && let Some(c) = centre
         {
             let r = rnd();
@@ -585,7 +648,7 @@ pub fn reset(world: &mut World) {
 
 /// Spawns every nebula setup of a map (`map["nebulae"]`, tools/export_nebulae.py).
 pub fn spawn(commands: &mut Commands, assets: &AssetServer, fxl: &fx::FxLib, map: &Value) {
-    commands.insert_resource(Storms(map["nebulae"].clone()));
+    commands.insert_resource(Storms::from_json(&map["nebulae"]));
     let damage = crate::data::read_json(&assets_dir().join("data/nebula.json"));
     commands.insert_resource(WeatherDamage(serde_json::from_value(damage).expect("nebula weather damage tables")));
     commands.insert_resource(StormShift::default());
@@ -641,14 +704,13 @@ fn slowdown(storms: Option<Res<Storms>>, shift: Res<StormShift>, lib: Res<crate:
     for (mut ship, tf) in &mut ships {
         let mut q = 1.0f32;
         let fuel = lib.classes[ship.class].fuel;
-        for n in storms.0.as_array().into_iter().flatten() {
-            let Some(p) = n["cloud"]["points"].get(0).filter(|_| n["cloud"]["drain"] == true && !fuel) else { continue };
-            let offset = shift.0.get(n["name"].as_str().unwrap_or_default()).copied().unwrap_or_default().0;
-            if !crate::rules::in_game_volume(&n["polygon"], tf.translation.x - offset.x, -(tf.translation.z - offset.z)) {
+        for n in &storms.0 {
+            let Some(&(centre, radius)) = n.cloud.points.first().filter(|_| n.cloud.drain && !fuel) else { continue };
+            let offset = shift.0.get(&n.name).copied().unwrap_or_default().0;
+            if !n.holds(tf.translation, offset) {
                 continue;
             }
-            let radius = p["magnitude"].as_f64().unwrap_or(0.0) as f32;
-            q = q.min(depth_factor(tf.translation.distance(game_to_bevy(&p["pos"]) + offset), radius));
+            q = q.min(depth_factor(tf.translation.distance(centre + offset), radius));
         }
         if ship.sail_energy != q {
             ship.sail_energy = q;

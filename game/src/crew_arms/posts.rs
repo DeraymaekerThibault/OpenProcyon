@@ -1,13 +1,7 @@
 //! Crew data and posting rules: abilities, posts, recruitment and placement.
 use super::*;
 
-/// The roster as the JSON object the crew screens (`view.rs`, `fitting.rs`) still index: the typed entries, serialised once.
-/// PROVISIONAL shim until those files read `data::roster()` directly.
-pub(super) fn crew_data() -> &'static Value {
-    static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| serde_json::to_value(crate::data::roster()).unwrap_or_default())
-}
-fn member(id: &str) -> Option<&'static crate::data::CrewMember> {
+pub(super) fn member(id: &str) -> Option<&'static crate::data::CrewMember> {
     crate::data::roster().get(id)
 }
 pub fn ability(id: &str, skill: &str) -> Option<f32> {

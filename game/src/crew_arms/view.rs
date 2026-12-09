@@ -106,8 +106,7 @@ pub struct Detail {
 
 /// Named crew a race can field in skirmish (their cost is in victory points), in the given sort order (skills high to low).
 pub fn roster(race: &str, sort: usize) -> Vec<String> {
-    let mut ids: Vec<String> =
-        crew_data().as_object().into_iter().flatten().filter(|(_, d)| d["race"].as_str() == Some(race) && d["points"].is_u64()).map(|(id, _)| id.clone()).collect();
+    let mut ids: Vec<String> = crate::data::roster().iter().filter(|(_, d)| d.race.as_deref() == Some(race) && d.points.is_some()).map(|(id, _)| id.clone()).collect();
     let key = |id: &String| -> i64 {
         match SORTS[sort.min(SORTS.len() - 1)] {
             "Name" => 0,
@@ -134,7 +133,7 @@ pub fn crew_detail(id: &str) -> Detail {
     ];
     Detail {
         title: name(id).to_string(),
-        icon: crew_data()[id]["portrait"].as_str().unwrap_or_default().to_string(),
+        icon: portrait(id).unwrap_or_default().to_string(),
         cost: Some(crew_points(id)),
         lines: skills
             .iter()
@@ -191,10 +190,7 @@ fn posts_view(class: &crate::data::Class, assigned: Option<&[Vec<String>; 8]>) -
             (0..caps[r] as usize).map(|i| named.get(i).cloned()).collect()
         })
         .collect();
-    let view = ids
-        .iter()
-        .map(|role| role.iter().map(|id| id.as_ref().map(|id| (name(id).to_string(), crew_data()[id]["portrait"].as_str().unwrap_or_default().to_string()))).collect())
-        .collect();
+    let view = ids.iter().map(|role| role.iter().map(|id| id.as_ref().map(|id| (name(id).to_string(), portrait(id).unwrap_or_default().to_string()))).collect()).collect();
     (view, bars(&ids))
 }
 
@@ -356,13 +352,11 @@ pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, rol
     for id in assigned {
         rows.push((format!("Return {} to reserve", name(id)), Action::Reserve(id.clone())));
     }
-    let mut catalogue: Vec<_> = crew_data()
-        .as_object()
-        .into_iter()
-        .flatten()
+    let mut catalogue: Vec<_> = crate::data::roster()
+        .iter()
         .filter(|(id, d)| {
-            (d["race"].as_str() == Some(&class.race) || points.outfit.hired.contains(id))
-                && d["points"].is_u64()
+            (d.race.as_deref() == Some(&class.race) || points.outfit.hired.contains(id))
+                && d.points.is_some()
                 && (points.offered_crew().is_empty() || points.offered_crew().contains(id) || points.outfit.hired.contains(id))
         })
         .collect();
@@ -380,7 +374,7 @@ pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, rol
             ));
         } else {
             rows.push((
-                format!("Recruit {} — {} VP, {} {:.0}, combat {:.0}", name(id), d["points"], SKILLS[role], skill, ability(id, "combat").unwrap_or(0.0) * 10.0),
+                format!("Recruit {} — {} VP, {} {:.0}, combat {:.0}", name(id), d.points.unwrap_or(0), SKILLS[role], skill, ability(id, "combat").unwrap_or(0.0) * 10.0),
                 Action::Recruit(id.clone()),
             ));
         }
@@ -507,7 +501,7 @@ pub(super) fn skirmish_screen_model(
             sort: SORTS[sort],
             sort_open: sort_open && !choice.arms,
             carrying: carry.as_ref().map(|c| match c {
-                Carry::Crew(id) => crew_data()[id]["portrait"].as_str().unwrap_or_default().to_string(),
+                Carry::Crew(id) => portrait(id).unwrap_or_default().to_string(),
                 Carry::Gun(g) => crate::combat::gun_icon(g),
             }),
             scroll: choice.page,

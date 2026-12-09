@@ -10,7 +10,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
-use super::schema::{Equivalence, Field, Kind, Origin, RULE_TYPES, Role, TypeDef, lookup};
+use super::schema::{Equivalence, Field, Kind, Origin, RULE_TYPES, Role, RuleType, TypeDef, lookup};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -401,12 +401,12 @@ impl Defs {
         collect_strings(&mission["environment"], &mut d.other_groups);
         for r in mission["rules"].as_array().into_iter().flatten() {
             for a in r["actions"].as_array().into_iter().flatten() {
-                match a["Type"].as_str() {
-                    Some("*State Init* Setup Ship") => {
+                match RuleType::of(Role::Action, a) {
+                    Some(RuleType::StateInitSetupShip) => {
                         d.units.extend(a["Ship Name"].as_str().filter(|n| !n.is_empty()).map(String::from));
                         d.other_groups.extend(a["Player/Owner"].as_str().map(String::from));
                     }
-                    Some("*State Init* Setup Nebula") => {
+                    Some(RuleType::StateInitSetupNebula) => {
                         d.other_groups.extend(["New Nebula Name", "Polygon Name"].iter().filter_map(|k| a[*k].as_str()).map(String::from));
                     }
                     _ => {}

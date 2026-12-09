@@ -442,7 +442,7 @@ fn a_battle_start_forgets_the_last_battles_summary_roster_end_rules_and_nebula_s
     world.insert_resource(stats);
     world.insert_resource(crate::alliance::Roster::default());
     world.insert_resource(crate::victory::Victory::scripted(vec![]));
-    world.insert_resource(crate::nebula::Storms(serde_json::json!([{ "name": "old" }])));
+    world.insert_resource(crate::nebula::Storms::from_json(&serde_json::json!([{ "name": "old" }])));
     world.insert_resource(crate::nebula::InNebula([Entity::from_raw_u32(7).unwrap()].into_iter().collect()));
     reset_sim(&mut world);
     assert!(world.resource::<crate::stats::GameStats>().players.is_empty(), "a restart counts the new battle only");
