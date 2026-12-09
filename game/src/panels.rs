@@ -581,22 +581,20 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
 }
 
-/// The roster colour of the fleet a ship fights for now: the row of its `FleetMember` when that row is on its side, else the first
-/// row of the side. None when the battle has no such row.
-fn owner_colour(side: crate::Side, member: Option<&crate::ship::FleetMember>, roster: &crate::alliance::Roster) -> Option<Color> {
-    let row = member.and_then(|m| roster.rows.iter().find(|r| r.owner == m.0 && r.side == side)).or_else(|| roster.rows.iter().find(|r| r.side == side))?;
-    Some(row.colour)
-}
-
-/// A captured ship's name ribbon takes the capturing team's colour. `PlayerColor` is written at spawn from the map player and read
-/// only by the banner (`banner_tint`); this is the one place it changes, and it writes nothing the simulation reads.
-fn sync_banner_colour(roster: Option<Res<crate::alliance::Roster>>, mut ships: Query<(&Ship, Option<&crate::ship::FleetMember>, &mut crate::scenario::PlayerColor)>) {
+/// A captured ship's name ribbon takes the capturing team's colour: a capture gives the ship the captor's `FleetMember`, and the
+/// roster row of that owner has the colour. A fleet with no roster row (a scripted map's convoy) keeps the colour it spawned with.
+/// `PlayerColor` is written at spawn from the map player and read only by the banner (`banner_tint`); this is the one place it
+/// changes, and it writes nothing the simulation reads.
+fn sync_banner_colour(
+    roster: Option<Res<crate::alliance::Roster>>,
+    mut ships: Query<(&crate::ship::FleetMember, &mut crate::scenario::PlayerColor), Changed<crate::ship::FleetMember>>,
+) {
     let Some(roster) = roster else { return };
-    for (ship, member, mut colour) in &mut ships {
-        if let Some(next) = owner_colour(ship.side, member, &roster)
-            && colour.0 != next
+    for (member, mut colour) in &mut ships {
+        if let Some(row) = roster.rows.iter().find(|r| r.owner == member.0)
+            && colour.0 != row.colour
         {
-            colour.0 = next;
+            colour.0 = row.colour;
         }
     }
 }
@@ -1647,8 +1645,12 @@ pub mod tests {
         app.insert_resource(roster);
         let mission = crate::campaign::MissionShip { flag: "Flag_Pirate00.tga".into(), ..default() };
         let ship = app.world_mut().spawn((Ship { speed: 3.0, ..Ship::new(1, Side::Enemy) }, FleetMember("player1".into(), 0), PlayerColor(teal), mission)).id();
+        // A scripted map's convoy on the Procyon side: no roster row, so its own map colour stays.
+        let gold = Color::srgb(0.9, 0.7, 0.1);
+        let convoy = app.world_mut().spawn((Ship::new(0, Side::Player), FleetMember("Convoy".into(), 0), PlayerColor(gold))).id();
         app.update();
         assert_eq!(app.world().get::<PlayerColor>(ship).unwrap().0, teal, "its own team keeps the colour it spawned with");
+        assert_eq!(app.world().get::<PlayerColor>(convoy).unwrap().0, gold, "a fleet with no roster row keeps its map colour");
 
         app.world_mut().get_mut::<Ship>(ship).unwrap().side = Side::Player;
         app.world_mut().entity_mut(ship).insert(FleetMember("player0".into(), 1 << 32));
@@ -1657,5 +1659,6 @@ pub mod tests {
         let kept = app.world().get::<Ship>(ship).unwrap();
         assert_eq!((kept.class, kept.speed, kept.heading), (1, 3.0, 0.0));
         assert_eq!(app.world().get::<crate::campaign::MissionShip>(ship).unwrap().flag, "Flag_Pirate00.tga");
+        assert_eq!(app.world().get::<PlayerColor>(convoy).unwrap().0, gold);
     }
 }
