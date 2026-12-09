@@ -333,7 +333,6 @@ fn a_new_lobby_opens_on_the_maps_rows_and_leaving_a_menu_match_restores_them() {
     // The previous match: a computer on team 2, the joiner on the second Navy row, the host's fleet, the seat names.
     sk.slots[1].kind = Kind::Computer;
     sk.slots[2].kind = Kind::Human;
-    sk.slots[2].flag = 0;
     sk.slots[0].fleet.push("Ship_Navy_Cutter".into());
     sk.seat_names = vec!["accbar".into(), "".into(), "SYPIAC".into()];
     sk.seat = Some(0);

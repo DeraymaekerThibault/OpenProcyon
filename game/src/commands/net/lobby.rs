@@ -581,34 +581,25 @@ impl NetLobby {
         }
         world.resource_scope::<Skirmish, ()>(|world, mut sk| {
             let lib = world.resource::<crate::combat::Library>();
-            // The screen could not show the lobby's new rows: do not write those old rows back (that unseats the machine that just joined).
-            let mut screen_holds = false;
             if host {
                 // Rows the lobby changed itself since the last frame (a machine joined or left in `pump`) come to the lobby screen first,
                 // so the host's own edits and the requests below are made on them, not on rows that no longer are.
                 if let (Some(last), Some(now)) = (self.last.as_ref(), self.peer.lobby().map(|l| &l.setup))
                     && let Some(merged) = SkirmishSetup::capture(&sk, lib).and_then(|mine| lobby_rows_over(&mine, last, now))
                 {
-                    let mut shown = true;
                     if let Err(e) = merged.set(&mut sk, lib) {
                         // The host's edits do not fit the new rows: the lobby's rows stand, so no stale row goes back to it.
-                        match now.set(&mut sk, lib) {
-                            Ok(()) => bevy::log::warn!("network: the host's edits do not fit the lobby's new rows ({e}); they are dropped"),
-                            Err(_) => {
-                                bevy::log::warn!("network: the host's edits do not fit the lobby's new rows ({e}); the screen is not sent back over the lobby");
-                                shown = false;
-                            }
+                        bevy::log::warn!("network: the host's edits do not fit the lobby's new rows ({e}); they are dropped");
+                        if let Err(e) = now.set(&mut sk, lib) {
+                            bevy::log::warn!("network: the lobby screen cannot show the lobby's new rows ({e})");
                         }
                     }
-                    if shown {
-                        // A machine that took an Open row gets a team of its own on a free-for-all map (`Skirmish::own_team`); the change
-                        // goes to every machine below as a host edit.
-                        for (i, _) in last.slots.iter().zip(&now.slots).enumerate().filter(|(_, (was, is))| was.kind != SlotKind::Human && is.kind == SlotKind::Human) {
-                            sk.own_team(i);
-                        }
-                        self.last = Some(now.clone());
+                    // A machine that took an Open row gets a team of its own on a free-for-all map (`Skirmish::own_team`); the change
+                    // goes to every machine below as a host edit.
+                    for (i, _) in last.slots.iter().zip(&now.slots).enumerate().filter(|(_, (was, is))| was.kind != SlotKind::Human && is.kind == SlotKind::Human) {
+                        sk.own_team(i);
                     }
-                    screen_holds = !shown;
+                    self.last = Some(now.clone());
                 }
                 // What joined machines asked, by the rules (`menu::NetSeats`); a request let through changes the rows below.
                 for (machine, request) in self.peer.take_requests() {
@@ -630,10 +621,6 @@ impl NetLobby {
             }
             let mine = SkirmishSetup::capture(&sk, lib);
             let edited = mine.is_some() && self.last.is_some() && mine != self.last;
-            // Tried again next frame. Sending this screen, or storing it as `last`, would unseat the machine that just joined.
-            if screen_holds {
-                return;
-            }
             if host && edited {
                 self.peer.set_lobby_setup(mine.clone().expect("captured"));
             }
