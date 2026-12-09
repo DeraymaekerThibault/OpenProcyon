@@ -67,6 +67,7 @@ pub mod stats;
 #[cfg(test)]
 mod testutil;
 pub mod theme;
+pub mod update;
 pub mod victory;
 pub mod view;
 pub mod wake;
@@ -206,6 +207,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     let cfg = Config {
         groups: vec![],
         player: arg("--ship").unwrap_or(ship::DEFAULT_SHIP.into()),
+        mission_ship: arg("--ship"),
         allies: arg("--allies").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default(),
         map: arg("--mission").map(|id| format!("mission{:02}", id.parse::<u32>().expect("--mission takes a number"))).or_else(|| arg("--map")),
         enemies: arg("--enemies").unwrap_or("Ship_Pirate_Schooner,Ship_Pirate_Sloop".into()).split(',').filter(|n| *n != "none").map(String::from).collect(),
@@ -243,7 +245,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             options_menu::plugin,
             starmap::plugin,
         ))
-        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin, report::plugin))
+        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin, report::plugin, update::plugin))
         .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)

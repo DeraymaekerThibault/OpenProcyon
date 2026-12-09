@@ -538,6 +538,43 @@ fn holds(cond: Value, w: &[Unit]) -> bool {
     s.flag("yes")
 }
 
+/// A group or player with no ships is never destroyed, so an ending on `Group Destroyed` does not end a mission that has no ships yet:
+/// it never holds while the group stays empty (until `OP Spawn Ship` or a transfer gives it a ship).
+#[test]
+fn group_destroyed_never_holds_for_a_group_with_no_ships() {
+    let cond = json!({"Type": "Group Destroyed", "Group Name": "Raiders"});
+    assert!(!holds(cond.clone(), &[]));
+    assert!(!holds(cond, &[unit(1, "Hero", 0.0, 0.0)]));
+    let mut s =
+        script(json!({"groups": {"Empty": []}, "rules": [rule("r", true, json!([{"Type": "Group Destroyed", "Group Name": "Empty"}]), json!([set_flag("yes")]))]}), Value::Null);
+    s.step(&[], 0.1, false);
+    assert!(!s.flag("yes"));
+}
+
+/// The `survive` template, run: won once its timer passes the seconds, lost when the player's group sinks first.
+#[test]
+fn the_survive_template_wins_after_its_seconds_and_loses_with_the_players_group() {
+    let t = crate::authoring::templates().into_iter().find(|t| t.id == "survive").unwrap();
+    let params = [("group".to_string(), "Hero".to_string()), ("seconds".to_string(), "2".to_string())].into();
+    let x = crate::authoring::expand_template(&t, &params).unwrap();
+    let mut data = json!({"rules": x.rules, "tasks": x.tasks});
+    for (k, v) in x.mission {
+        data[k] = v;
+    }
+    let run = |hero_alive: bool, steps: usize| {
+        let mut s = script(data.clone(), Value::Null);
+        let mut w = [unit(1, "Hero", 0.0, 0.0), unit(2, "Raiders", 50.0, 0.0)];
+        w[0].alive = hero_alive;
+        for _ in 0..steps {
+            s.step(&w, 0.1, false);
+        }
+        s.ended.map(|e| e.1)
+    };
+    assert_eq!(run(true, 15), None, "1.5 s of 2: still going");
+    assert_eq!(run(true, 25), Some(true));
+    assert_eq!(run(false, 2), Some(false));
+}
+
 #[test]
 fn board_ship_hands_the_boarders_and_the_target_group_to_the_world() {
     let w = [unit(1, "Raiders", 0.0, 0.0), unit(2, "Raiders", 5.0, 0.0), unit(3, "Merchant", 50.0, 0.0), unit(4, "Merchant", 90.0, 0.0)];
@@ -760,6 +797,7 @@ fn check_mission_knows_the_ship_and_world_types() {
             {"Type": "OP Follow Group", "Group Name": "Fleet", "Target Group": "Fleet", "Station": "Astern"},
             {"Type": "OP Etherium Current", "Etherium Path": "lan"},
             {"Type": "OP Place Mines", "Point Set Name": "habour"},
+            {"Type": "OP Spawn Ship", "Ship Type": "Pirate_Sloop", "Player/Owner": "Player0 Group", "Point Set Name": "harbour", "Point Index": 3},
         ]),
     );
     for want in [
@@ -773,9 +811,25 @@ fn check_mission_knows_the_ship_and_world_types() {
         "field \"Station\": 'Behind' is not one of",
         "field \"Distance\": missing; reads as 0",
         "unknown path 'lan'",
+        "field \"Ship Type\": 'Pirate_Sloop' is no ship class",
+        "field \"Point Index\": point set 'harbour' has 2 points (0..1); index 3 is past its end, so nothing is moved or placed",
     ] {
         assert!(text.contains(want), "missing {want:?} in\n{text}");
     }
+}
+
+#[test]
+fn unnamed_spawned_ships_get_distinct_names_even_in_one_rule() {
+    let mut data = json!({"rules": [rule("go", true, json!([{"Type": "World Initialize"}]), json!([
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour"},
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Unit Name": "Cutlass"},
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Point Index": 1},
+    ]))]});
+    data["environment"] = json!({"point_sets": {"harbour": [{"pos": [0.0, 0.0, 0.0]}, {"pos": [9.0, 9.0, 0.0]}]}});
+    let mut s = script(data, Value::Null);
+    let (fx, _) = s.step(&[], 0.1, false);
+    let names: Vec<&str> = fx.iter().filter_map(|f| if let Fx::Spawn { name, .. } = f { Some(name.as_str()) } else { None }).collect();
+    assert_eq!(names, ["Spawned 1", "Cutlass", "Spawned 2"]);
 }
 
 #[test]

@@ -42,87 +42,132 @@ where
 
 /// `ships/<Id>/ship.json` (layout and defaults: docs/data-format.md "ship.json keys"). Unknown keys are allowed and ignored.
 #[derive(Deserialize, JsonSchema)]
-#[schemars(title = "ship.json")]
+// `x-groups`: the form sections, in order; each key names its own with `x-group` (`authoring::schemas` publishes both).
+#[schemars(title = "ship.json", extend("x-groups" = ["Basics", "Combat", "Movement", "Look and sound", "Advanced"]))]
 pub(super) struct ShipDoc {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default)]
+    #[schemars(title = "Schema", extend("x-group" = "Advanced"))]
     _schema: Option<String>,
     /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder).
+    #[schemars(title = "Geometry from ship", extend("x-group" = "Advanced"))]
     geometry: Option<String>,
     /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder).
+    #[schemars(title = "Model from ship", extend("x-group" = "Look and sound"))]
     model: Option<String>,
-    /// Name of the scene the ship appears in on the fleet screen; none when absent.
+    /// Name of the scene the ship appears in on the fleet screen; none when absent. With no `model.glb` of its own the ship is drawn
+    /// with the model `<scene>.glb` under `models/`, and with no `geometry.json` either it takes its layers and hardpoints from that
+    /// model (a base drawn as map scenery).
+    #[schemars(title = "Fleet screen scene", extend("x-group" = "Basics"))]
     scene: Option<String>,
     /// Race of the hull (empty when absent).
     #[serde(default)]
+    #[schemars(title = "Race", extend("x-group" = "Basics"))]
     race: String,
+    /// Engine type, retail `EngineType`: "Solar Sail" (the default) or "Dark Matter" (the Procyon ironclads). Only the lookout's line
+    /// for a sighted Procyon ship reads it.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Engine type", extend("x-group" = "Basics"))]
+    engine: Option<String>,
     /// `true`: the ship is offered on the fleet screen (default `false`).
     #[serde(default)]
+    #[schemars(title = "On the fleet screen", extend("x-group" = "Basics"))]
     skirmish: bool,
     /// Core hit points. Default: with a model, a quarter of the hull sections' HP (at least 50); without one, 100.
+    #[schemars(title = "Core hit points", extend("x-group" = "Combat"))]
     core_hp: Option<f64>,
     /// Physics; a missing value is the PROVISIONAL default (about a Navy Cutter's: Mass 4000, MaxThrust 60000, MaxSpeed 8, RotationalFriction 20, MaxAngularAcceleration 3).
     #[serde(default)]
+    #[schemars(title = "Physics", extend("x-group" = "Movement"))]
     physics: ShipPhysics,
     /// Hull sections by label, in order. Default: built from the model's layers. Each needs `layer`, `material`, `hp`, `core_pct`, `vital_ship`, `vital_speed`, `vital_turn`.
     #[serde(default, deserialize_with = "ordered")]
     #[schemars(with = "BTreeMap<String, SectionDoc>")]
+    #[schemars(title = "Hull sections", extend("x-group" = "Combat"))]
     sections: Vec<(String, SectionDoc)>,
     /// Gun mounts by label, in order. Each needs `gun` (a key of `guns.json`) and `arc_deg`; `pos`/`rot` default to the model's hardpoint node of that name.
     #[serde(default, deserialize_with = "ordered")]
     #[schemars(with = "BTreeMap<String, MountDoc>")]
+    #[schemars(title = "Gun mounts", extend("x-group" = "Combat"))]
     guns: Vec<(String, MountDoc)>,
     /// Engine ports. Default: from the model's `EnginePortPlacement` nodes.
+    #[schemars(title = "Engine ports", extend("x-group" = "Movement"))]
     engines: Option<Vec<EngineDoc>>,
     /// Wake emitters. Default: from the model's `WakePlacement` nodes.
+    #[schemars(title = "Wakes", extend("x-group" = "Look and sound"))]
     wakes: Option<Vec<WakeDoc>>,
     /// Flag attachment points. Default: from the model's `FlagAttachmentPoint` nodes.
+    #[schemars(title = "Flags", extend("x-group" = "Look and sound"))]
     flags: Option<Vec<FlagDoc>>,
     /// Effect played when the ship blows up. Default: by race and size.
+    #[schemars(title = "Explosion effect", extend("x-group" = "Look and sound"))]
     explosion_fx: Option<String>,
     /// Engine sound names. Default: by race and size.
+    #[schemars(title = "Engine sounds", extend("x-group" = "Look and sound"))]
     engine_snd: Option<Vec<Option<String>>>,
     /// Selection ring size (default 0.65).
+    #[schemars(title = "Selection ring size", extend("x-group" = "Look and sound"))]
     ring: Option<f64>,
     /// AI sight range (default 400).
+    #[schemars(title = "Sight range", extend("x-group" = "Combat"))]
     sight: Option<f64>,
     /// Effect played while the ship is repaired. Default: by race and size.
+    #[schemars(title = "Repair effect", extend("x-group" = "Look and sound"))]
     repair_fx: Option<String>,
     /// Whether the ship can cloak. Default: `true` only for ids containing `Submersible`.
+    #[schemars(title = "Can cloak", extend("x-group" = "Combat"))]
     cloakable: Option<bool>,
     /// Not retail: `true` for a hull that burns fuel, so a nebula's drain does not slow it (default `false`).
+    #[schemars(title = "Burns fuel", extend("x-group" = "Movement"))]
     fuel: Option<bool>,
     /// Fleet cost in victory points (default 0).
     #[serde(default)]
+    #[schemars(title = "Victory point cost", extend("x-group" = "Basics"))]
     points: u64,
     /// Crew posts by role (`Gunners`, `Captains`, `First Mates`, `Navigators`, `Engineers`, `Riggers`, `Fighters`, `Lookouts`). Default: one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two.
+    #[schemars(title = "Crew posts", extend("x-group" = "Combat"))]
     crew_posts: Option<HashMap<String, u64>>,
-    /// Name shown for the hull. Default: the hull's name string.
+    /// Name shown for the hull: a key of the game's strings. Default (also for a value that is not such a key): the ship id without
+    /// `Ship_`, `_` read as spaces.
+    #[schemars(title = "Name", extend("x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
+    #[schemars(title = "Icon", extend("x-group" = "Basics"))]
     icon: Option<String>,
     /// Number of lifeboats (default 0).
     #[serde(default)]
+    #[schemars(title = "Lifeboats", extend("x-group" = "Combat"))]
     lifeboats: u64,
     /// `true` for a lifeboat hull (default `false`).
     #[serde(default)]
+    #[schemars(title = "Is a lifeboat", extend("x-group" = "Combat"))]
     is_lifeboat: bool,
     /// Bounding sphere. Default: from the model.
+    #[schemars(title = "Bounding sphere", extend("x-group" = "Advanced"))]
     sphere: Option<SphereDoc>,
     /// Not retail: crew places for deck crews, added to the model's `Crew_*` nodes (a node of the same name replaces the model's).
     #[serde(default)]
+    #[schemars(title = "Crew places", extend("x-group" = "Advanced"))]
     crew_nodes: Vec<crew_nodes::CrewNodeDoc>,
     /// Not retail: point lights on the ship (lanterns, lit windows), each optionally going out with the section it names.
     #[serde(default)]
+    #[schemars(title = "Lights", extend("x-group" = "Look and sound"))]
     lights: Vec<lamps::LampDoc>,
     /// Not retail: where a tow line attaches, ship frame, game axes. When present it wins over the model's `TowerPoint` / `ToweePoint` nodes.
+    #[schemars(title = "Tow points", extend("x-group" = "Advanced"))]
     tow: Option<TowDoc>,
     /// Not retail: where homing torpedoes aim, ship frame, game axes (x starboard, y forward, z up). When present it wins over the model's `TorpedoHomingPoint` node.
+    #[schemars(title = "Torpedo aim point", extend("x-group" = "Advanced"))]
     homing: Option<[f64; 3]>,
+    /// Not retail: where boarders cross, ship frame, game axes (x starboard, y forward, z up): the boarding fight's effect plays at each
+    /// point, and a base or island is boarded within reach of one. When present it replaces the model's `BoardingEffectPoint` nodes. A
+    /// type that `data/boarding.json` lists keeps that table's points, as it keeps the table's crew.
+    #[schemars(title = "Boarding points", extend("x-group" = "Advanced"))]
+    boarding: Option<Vec<[f64; 3]>>,
 }
 
-/// Where a value comes from when `ship.json` leaves its key out: the vocabulary of `x-default-from` in the published ship schema
-/// (`authoring::schemas`, docs/data-format.md "Where a missing key comes from").
+/// Where a value comes from when `ship.json` (or a `guns.json` entry) leaves its key out: the vocabulary of `x-default-from` in the
+/// published ship and guns schemas (`authoring::schemas`, docs/data-format.md "Where a missing key comes from").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fill {
     /// Derived from the ship's model (`derive::complete`): its layers, hardpoint nodes and geometry.
@@ -135,6 +180,10 @@ pub enum Fill {
     Hull,
     /// The weapon-panel slot nearest the gun on the generated outline (`shipart.rs`).
     WeaponPanel,
+    /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`.
+    ShipId,
+    /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`): guns only, see `GUN_FILLS`.
+    Bullet,
 }
 impl Fill {
     /// The name in the schema.
@@ -145,6 +194,8 @@ impl Fill {
             Fill::NavyCutter => "navy_cutter",
             Fill::Hull => "hull",
             Fill::WeaponPanel => "weapon_panel",
+            Fill::ShipId => "ship_id",
+            Fill::Bullet => "bullet",
         }
     }
 }
@@ -174,6 +225,7 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("engines.parent_layer", Fill::Model),
     ("engines.fx", Fill::RaceAndSize),
     ("wakes", Fill::Model),
+    ("wakes.fx", Fill::RaceAndSize),
     ("flags", Fill::Model),
     ("sphere", Fill::Model),
     ("crew_posts", Fill::RaceAndSize),
@@ -182,13 +234,18 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("engine_snd", Fill::RaceAndSize),
     ("tow", Fill::Hull),
     ("homing", Fill::Hull),
+    ("boarding", Fill::Model),
+    ("cloakable", Fill::ShipId),
+    ("display_name", Fill::ShipId),
+    ("icon", Fill::ShipId),
 ];
 /// PROVISIONAL: what a NEW ship (one that extends no existing ship and has no retail entry of the same id) must state in `ship.json`,
 /// dotted. Each of these is a key the loader would otherwise fill in silently (`race` as "", `core_hp` from the model or 100, `points` as
 /// 0, `physics` as the Navy Cutter's numbers) with something a playable hull rarely wants, so `--check-mod` asks the author to say it.
 /// `race` must also be non-empty: the class's race picks its crew faces and voices, outfits, sails and trails, so an empty one finds none.
 /// The loader itself still accepts a file without them; a ship that extends a retail one inherits them. The annotation `x-required-new`
-/// on the published ship schema is this list.
+/// on the published ship schema is this list; the same keys keep their `default` / `x-default-from`, which say what the loader uses
+/// when they are left out (docs/data-format.md "Where a missing key comes from").
 pub const SHIP_REQUIRED_NEW: &[&str] =
     &["race", "core_hp", "points", "physics.Mass", "physics.MaxThrust", "physics.MaxSpeed", "physics.RotationalFriction", "physics.MaxAngularAcceleration"];
 /// What fills `key` (a path of [`SHIP_FILLS`]) when `ship.json` leaves it out.
@@ -207,8 +264,10 @@ pub(super) fn schema() -> Value {
 #[derive(Deserialize, JsonSchema)]
 struct TowDoc {
     /// Where this ship holds the line when it tows another (the tower).
+    #[schemars(title = "Towing point")]
     tower: [f64; 3],
     /// Where the line fastens when another ship tows this one (the towee).
+    #[schemars(title = "Towed point")]
     towee: [f64; 3],
 }
 
@@ -217,20 +276,28 @@ struct TowDoc {
 #[serde(rename_all = "PascalCase", default)]
 struct ShipPhysics {
     /// Mass (default 4000).
+    #[schemars(title = "Mass")]
     mass: f64,
     /// Maximum engine thrust (default 60000).
+    #[schemars(title = "Maximum thrust")]
     max_thrust: f64,
     /// Top speed (default 8).
+    #[schemars(title = "Top speed")]
     max_speed: f64,
     /// Rotational friction (default 20).
+    #[schemars(title = "Rotational friction")]
     rotational_friction: f64,
     /// Maximum angular acceleration (default 3).
+    #[schemars(title = "Maximum turn acceleration")]
     max_angular_acceleration: f64,
     /// Collision box minimum corner, up to 3 numbers (x, y, z; missing ones are 0). Default: from the model.
+    #[schemars(title = "Collision box minimum")]
     min_extents: Option<Vec<f64>>,
     /// Collision box maximum corner. Default: from the model.
+    #[schemars(title = "Collision box maximum")]
     max_extents: Option<Vec<f64>>,
     /// Centre of mass. Default: from the model.
+    #[schemars(title = "Centre of mass")]
     center_of_mass: Option<Vec<f64>>,
 }
 impl Default for ShipPhysics {
@@ -252,36 +319,50 @@ impl Default for ShipPhysics {
 #[derive(Deserialize, JsonSchema)]
 struct SectionDoc {
     /// The model layer (geometry.json key) this section covers.
+    #[schemars(title = "Layer")]
     layer: String,
     /// Material, which picks the damage multiplier.
+    #[schemars(title = "Material")]
     material: String,
     /// Hit points of the section.
+    #[schemars(title = "Hit points")]
     hp: f64,
     /// Share of the section's damage that also hits the core.
+    #[schemars(title = "Share to the core")]
     core_pct: f64,
     /// Losing it sinks the ship.
+    #[schemars(title = "Vital to the ship")]
     vital_ship: bool,
     /// Losing it stops the ship.
+    #[schemars(title = "Vital to speed")]
     vital_speed: bool,
     /// Losing it stops the ship turning.
+    #[schemars(title = "Vital to turning")]
     vital_turn: bool,
     /// Losing it fails a mission that asks for the section (default `false`).
     #[serde(default)]
+    #[schemars(title = "Vital to the mission")]
     vital_mission: bool,
     /// Absent in imports that predate it: every section swapped then (default `true`).
     #[serde(default = "yes")]
+    #[schemars(title = "Swappable")]
     swappable: bool,
     /// Break-up effect when the section is destroyed.
+    #[schemars(title = "Break-up effect")]
     destruct: Option<DestructDoc>,
     /// Debris model and pivot.
+    #[schemars(title = "Debris")]
     debris: Option<DebrisDoc>,
     /// Effect played by the debris.
+    #[schemars(title = "Debris effect")]
     debris_fx: Option<String>,
     /// Layers of the neighbouring sections (empty when absent).
     #[serde(default)]
+    #[schemars(title = "Adjacent sections")]
     adjacent: Vec<String>,
     /// Critical hits this section can suffer (empty when absent).
     #[serde(default)]
+    #[schemars(title = "Critical hits")]
     criticals: Vec<String>,
 }
 fn yes() -> bool {
@@ -291,84 +372,112 @@ fn yes() -> bool {
 #[derive(Deserialize, JsonSchema)]
 struct DestructDoc {
     /// Effect name.
+    #[schemars(title = "Effect")]
     fx: Option<String>,
     /// Seconds after destruction when the effect starts.
+    #[schemars(title = "Start (seconds)")]
     start: f64,
     /// Seconds after destruction when the effect ends.
+    #[schemars(title = "End (seconds)")]
     end: f64,
     /// Where it plays, ship frame, game axes.
+    #[schemars(title = "Point")]
     point: [f64; 3],
 }
 /// Debris a destroyed section leaves.
 #[derive(Deserialize, JsonSchema)]
 struct DebrisDoc {
     /// Debris model name.
+    #[schemars(title = "Model")]
     model: String,
     /// Pivot point, ship frame, game axes.
+    #[schemars(title = "Pivot")]
     pivot: [f64; 3],
 }
 /// One gun mount.
 #[derive(Deserialize, JsonSchema)]
 struct MountDoc {
     /// Position, ship frame, game axes (x starboard, y forward, z up). Default: the model's hardpoint node of the mount's label.
+    #[schemars(title = "Position")]
     pos: Option<[f64; 3]>,
     /// Rotation, as a crew node's `rot`. Default: the model's hardpoint node.
+    #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
-    /// Firing arc in degrees.
+    /// Firing arc in degrees. Required, with no default: each retail mount carries its own arc (15 to 360 in the imported
+    /// ships), so the engine has no one value a new mount should start from.
+    #[schemars(title = "Firing arc (degrees)")]
     arc_deg: f64,
     /// The gun fitted: a key of `data/weapons/guns.json`.
+    #[schemars(title = "Gun")]
     gun: String,
     /// Weapon-panel bank (`Bank1`, ...). Default: the nearest weapon-panel slot.
+    #[schemars(title = "Weapon bank")]
     bank: Option<String>,
     /// The section layer the mount sits on (none when absent).
+    #[schemars(title = "Section layer")]
     parent_layer: Option<String>,
 }
 /// One engine port.
 #[derive(Deserialize, JsonSchema)]
 struct EngineDoc {
     /// Name of the port.
+    #[schemars(title = "Name")]
     label: Option<String>,
     /// The section layer it belongs to.
+    #[schemars(title = "Section layer")]
     parent_layer: Option<String>,
     /// Position, ship frame, game axes.
+    #[schemars(title = "Position")]
     pos: Option<[f64; 3]>,
     /// Rotation; the first number is the yaw about the up axis.
+    #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
     /// Exhaust effect.
+    #[schemars(title = "Exhaust effect")]
     fx: Option<String>,
 }
 /// One wake emitter.
 #[derive(Deserialize, JsonSchema)]
 struct WakeDoc {
     /// Position, ship frame, game axes.
+    #[schemars(title = "Position")]
     pos: [f64; 3],
-    /// Effect name.
-    fx: String,
+    /// Effect name. Default: by the hull's size (`Wake_Light`, `Wake_Medium`, `Wake_Heavy`), as a wake derived from the model gets;
+    /// a ship with no model gets no wake for an entry without one.
+    #[schemars(title = "Effect")]
+    fx: Option<String>,
     /// Retail name of the emitter, as for guns and flags (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]
+    #[schemars(title = "Name")]
     label: Option<String>,
     /// Rotation, as a crew node's `rot` (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]
+    #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
 }
 /// One flag attachment point.
 #[derive(Deserialize, JsonSchema)]
 struct FlagDoc {
     /// Name; the pole's ends contain `flag` and `top` / `bot`.
+    #[schemars(title = "Name")]
     label: String,
     /// Position, ship frame, game axes.
+    #[schemars(title = "Position")]
     pos: [f64; 3],
 }
 /// A bounding sphere.
 #[derive(Deserialize, JsonSchema)]
 struct SphereDoc {
     /// Centre, ship frame, game axes.
+    #[schemars(title = "Centre")]
     center: [f64; 3],
     /// Radius.
+    #[schemars(title = "Radius")]
     radius: f64,
     /// Retail's "Distance to Start Sphere Picking": the camera distance (from the sphere's centre) at which the ship's own sails
     /// are solid. Default: none; the fade then uses 2.5 radii (PROVISIONAL).
     #[serde(default)]
+    #[schemars(title = "Solid sails distance")]
     pick_distance: Option<f64>,
 }
 #[derive(Deserialize)]
@@ -443,19 +552,42 @@ fn special_points(j: &ShipDoc, nodes: Option<&Value>, bounds: [Vec3; 2], hull: (
     Special { tow, homing }
 }
 
+/// The model a ship is drawn with: its own `glb`, or, when that file is missing, the scenery model its `scene` names
+/// (`<scene>.glb` anywhere under `models/`, the lookup a map object's `scene` goes through). The classes of retail's static
+/// objects (bases, the volcanoes, the armed asteroids) have no hull model: a map draws them as scenery, so a ship made of one (a mod
+/// marks it `skirmish`) would otherwise be invisible.
+fn scenery_fallback(root: &Path, glb: String, scene: Option<&str>) -> String {
+    if root.join(&glb).is_file() {
+        return glb;
+    }
+    scene.and_then(|s| crate::data::AssetIndex::scan_models(root).remove(&format!("{s}.glb"))).unwrap_or(glb)
+}
+
+/// The models of ship `name` whose `ship.json` gives `model`, `geometry` and `scene`, relative to `root`: the one it is drawn with
+/// (`scenery_fallback`) and the one its layers and hardpoints are derived from. A class with no model and no geometry of its own (a
+/// mod's new base) derives them from the scenery model it is drawn with; one with its own geometry.json (every retail base and
+/// volcano) reads only its own folder, so the model's derived defaults do not change it. The loader and `--check-mod` both ask here.
+pub(crate) fn ship_models(root: &Path, name: &str, model: Option<&str>, geometry: Option<&str>, scene: Option<&str>) -> (String, String) {
+    let own = format!("ships/{}/model.glb", model.unwrap_or(name));
+    let drawn = scenery_fallback(root, own.clone(), scene);
+    let source = if geometry.is_none() && !root.join(format!("ships/{name}/geometry.json")).is_file() { drawn.clone() } else { own };
+    (drawn, source)
+}
+
 /// The loader. With `guns` it checks each mount's gun and averages their ranges; without it (`authoring::resolved_ship`) it does
 /// neither. Returns what `resolved` needs besides the class.
 pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDef>>) -> Result<(Class, resolved::Parts), String> {
     let path = root.join(format!("ships/{name}/ship.json"));
     let mut j: ShipDoc = read_typed(&path)?;
-    let glb = format!("ships/{}/model.glb", j.model.as_deref().unwrap_or(name));
-    let model_bytes = std::fs::read(root.join(&glb)).unwrap_or_default();
-    let facts = derive::read(&model_bytes);
     let geo_path = root.join(format!("ships/{}/geometry.json", j.geometry.as_deref().unwrap_or(name)));
+    let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
+    let source = &source;
+    let model_bytes = std::fs::read(root.join(source)).unwrap_or_default();
+    let facts = derive::read(&model_bytes);
     // A ship with no geometry.json of its own is built from its model (docs/modding.md "A ship from a model").
     let (geometry, geo_context): (HashMap<String, GeometryDoc>, String) = match &facts {
         Some(f) if j.geometry.is_none() && !geo_path.is_file() => {
-            (f.layers.iter().map(|l| (l.name.clone(), GeometryDoc { aabb: l.aabb, tris: l.tris.clone() })).collect(), format!("{glb} (derived)"))
+            (f.layers.iter().map(|l| (l.name.clone(), GeometryDoc { aabb: l.aabb, tris: l.tris.clone() })).collect(), format!("{source} (derived)"))
         }
         _ => (read_typed(&geo_path)?, asset_context(&geo_path)),
     };
@@ -548,7 +680,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
     };
     let flag = flag_at("top").zip(flag_at("bot"));
     let special = special_points(&j, nodes.as_ref(), bounds, (hmn, hmx));
-    let parts = resolved::Parts::new(&j, facts.as_ref(), special, &glb);
+    let parts = resolved::Parts::new(&j, facts.as_ref(), special, source);
     let engines = j
         .engines
         .into_iter()
@@ -561,6 +693,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
     let class = Class {
         name: name.into(),
         race: j.race,
+        dark_matter: j.engine.as_deref() == Some("Dark Matter"),
         skirmish: j.skirmish,
         glb,
         scene: j.scene,
@@ -575,7 +708,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
             max_ang_acc: ph.max_angular_acceleration as f32,
         },
         flag,
-        wake: j.wakes.iter().flatten().map(|w| (point(w.pos), w.fx.clone())).collect(),
+        wake: j.wakes.iter().flatten().filter_map(|w| Some((point(w.pos), w.fx.clone()?))).collect(),
         engines,
         explosion_fx: j.explosion_fx,
         engine_snd: std::array::from_fn(|i| j.engine_snd.as_ref().and_then(|v| v.get(i)).cloned().flatten()),
@@ -595,7 +728,10 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         crew: CREW_POSTS.map(|k| j.crew_posts.as_ref().and_then(|v| v.get(k)).map_or(0, |n| *n as u32)),
         crew_nodes,
         lamps,
-        boarding_points: facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
+        boarding_points: match j.boarding {
+            Some(points) => points.into_iter().map(point).collect(),
+            None => facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "BoardingEffectPoint").map(|p| point(p.pos)).collect(),
+        },
         display_name: j.display_name,
         icon: j.icon,
         length: ph.max_extents.as_ref().and_then(|v| v.get(1)).zip(ph.min_extents.as_ref().and_then(|v| v.get(1))).map_or((amx - amn).z, |(a, b)| (a - b) as f32),
@@ -650,6 +786,44 @@ mod tests {
     fn geometry() -> Value {
         serde_json::json!({"Hull":{"aabb":[[-1,-2,-3],[1,2,3]],"tris":[1,2,3,4,5,6,7,8,9]}})
     }
+    /// A static object's class (the armed asteroids) has no `model.glb`: it is drawn with the scenery model its `scene` names,
+    /// while a ship with its own model, or with no such scenery, keeps its own path.
+    #[test]
+    fn a_ship_without_a_model_is_drawn_with_its_scenery_model() {
+        let mut ship = ship();
+        ship["scene"] = "Rock".into();
+        let f = Fixture::new(ship, geometry());
+        assert_eq!(f.load().unwrap().glb, "ships/Synthetic/model.glb", "no scenery model either: the path stays");
+        std::fs::create_dir_all(f.0.join("models/scenery")).unwrap();
+        std::fs::write(f.0.join("models/scenery/Rock.glb"), b"x").unwrap();
+        assert_eq!(f.load().unwrap().glb, "models/scenery/Rock.glb");
+        std::fs::write(f.0.join("ships/Synthetic/model.glb"), b"x").unwrap();
+        assert_eq!(f.load().unwrap().glb, "ships/Synthetic/model.glb", "a model of its own wins");
+    }
+
+    /// A mod's new base: `ship.json` only (no model.glb, no geometry.json). Its sections' layers and its mounts' places come from the
+    /// scenery model its `scene` names, found anywhere under `models/` as a map object's model is; `resolved_ship` sees the same.
+    #[test]
+    fn a_base_without_model_or_geometry_takes_its_layers_and_hardpoints_from_its_scenery_model() {
+        let mut ship = ship();
+        ship["scene"] = "MyBase".into();
+        ship["sections"] =
+            serde_json::json!({"Keep": {"layer": "Bow", "material": "Stone", "hp": 500, "core_pct": 100, "vital_ship": true, "vital_speed": false, "vital_turn": false}});
+        ship["guns"] = serde_json::json!({"Gun_A": {"gun": "Gun", "arc_deg": 90}});
+        let f = Fixture::new(ship, geometry());
+        std::fs::remove_file(f.0.join("ships/Synthetic/geometry.json")).unwrap();
+        let load = || try_load_class_without_weapons(&f.0, "Synthetic");
+        assert!(load().is_err(), "no model anywhere: nothing gives the layer or the mount's place");
+        std::fs::create_dir_all(f.0.join("models/bases")).unwrap();
+        std::fs::write(f.0.join("models/bases/MyBase.glb"), derive::tests::model()).unwrap();
+        let class = load().unwrap();
+        assert_eq!(class.glb, "models/bases/MyBase.glb");
+        assert_eq!((class.sections[0].layer.as_str(), class.sections[0].tris.len()), ("Bow", 1), "the layer's hit mesh is the scenery model's");
+        assert_eq!(class.mounts[0].pos, point([0.0, 5.0, 1.0]), "the mount stands on the model's hardpoint node");
+        let r = resolved::resolved_ship(&f.0, "Synthetic").unwrap();
+        assert_eq!(r.model.as_deref(), Some("models/bases/MyBase.glb"));
+    }
+
     #[test]
     fn a_mount_pitched_half_a_turn_faces_the_other_way_upside_down() {
         use std::f64::consts::PI;

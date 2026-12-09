@@ -116,6 +116,8 @@ screen. Not yet read: how a complete or failed task looks in the panel (the rema
 panel just above the bar, centred on it, about 440 x 170 px at 1440x1080 (blue nine-part frame, a scrollbar on its right, the thumb at the bottom while the list is at its end).
 - Content: every text line of the battle so far, one entry per wrapped line, each in the colour of the event that produced it. Sources in the original: crew speech
   (`[ Speaker ] text`), the critical-system-hit message of the primary ship (red), chat and alliance messages, and mission speech that has text.
+  A speech line whose event names a speaker enters the history as `[ ` + speaker + ` ] ` + text (static reading, #290); the subtitle is the
+  text alone. Remake: mission speech (`media.json` `speaker_name`, the speaker string resolved by the importer).
 - A line is added when its speech event starts playing, not when it is queued. Lines are word-wrapped to the panel width and kept for the whole battle (no cap found); a new battle starts empty.
   New lines scroll the list to its end. The panel is empty at battle start.
 - Opening it closes the fleet-commands bar; opening the star map closes it. Pressing the button again closes it.

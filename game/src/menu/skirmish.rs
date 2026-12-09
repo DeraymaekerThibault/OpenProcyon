@@ -32,6 +32,14 @@ pub enum Cell {
     Fleet(usize),
     Team(usize),
 }
+impl Cell {
+    /// The lobby row the cell belongs to.
+    pub fn row(self) -> usize {
+        match self {
+            Cell::Player(i) | Cell::Fleet(i) | Cell::Team(i) => i,
+        }
+    }
+}
 
 /// An entry of a lobby pull-down. Retail lists the current value first, then the others in a fixed order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -311,13 +319,10 @@ pub fn offered(lib: &Library, race: Race) -> Vec<usize> {
     list
 }
 
-/// The guns computer captains may fit (`data/ai/weapons.json`, `{gun: true|false}`, merged key by key across mods). No file: the guns
-/// retail computers were seen to fit (`RETAIL_COMPUTER_GUNS`).
+/// The guns computer captains may fit: the guns retail computers were seen to fit (`RETAIL_COMPUTER_GUNS`), then `data/ai/weapons.json`
+/// (`{gun: true|false}`, merged key by key across mods) adds each gun it marks `true` and removes each it marks `false`.
 fn computer_guns() -> Option<std::collections::HashSet<String>> {
-    match crate::data::try_json(&crate::assets_dir().join("data/ai/weapons.json")) {
-        Some(list) => allowed_guns(&list),
-        None => Some(RETAIL_COMPUTER_GUNS.iter().map(|g| g.to_string()).collect()),
-    }
+    Some(allowed_guns(&crate::data::try_json(&crate::assets_dir().join("data/ai/weapons.json")).unwrap_or_default()))
 }
 
 /// The guns retail computers swapped in, read from 104 computer ships in 19 battle saves (docs/re/skirmish-setup.md): never a harpoon,
@@ -338,8 +343,17 @@ pub(super) const RETAIL_COMPUTER_GUNS: &[&str] = &[
     "Gun_StarMortar",
 ];
 
-fn allowed_guns(list: &Value) -> Option<std::collections::HashSet<String>> {
-    Some(list.as_object()?.iter().filter(|(_, on)| on.as_bool() == Some(true)).map(|(g, _)| g.clone()).collect())
+/// `RETAIL_COMPUTER_GUNS` with `list`'s changes: a gun marked `true` is added, one marked `false` removed, anything else ignored.
+fn allowed_guns(list: &Value) -> std::collections::HashSet<String> {
+    let mut guns: std::collections::HashSet<String> = RETAIL_COMPUTER_GUNS.iter().map(|g| g.to_string()).collect();
+    for (gun, on) in list.as_object().into_iter().flatten() {
+        match on.as_bool() {
+            Some(true) => guns.insert(gun.clone()),
+            Some(false) => guns.remove(gun),
+            None => false,
+        };
+    }
+    guns
 }
 
 /// A hull computers buy: armed, able to sail, and no Tender or Tug (none of these among 104 computer ships in retail battle saves; tenders
@@ -655,6 +669,12 @@ pub fn pretty(name: &str) -> String {
     name.trim_start_matches("Ship_").replace('_', " ")
 }
 
+/// The name the menus show for the ship class `id`: the text its `display_name` (a string id) has in `strings` (the merged
+/// `menu/strings.json`), else the id without `Ship_`, `_` read as spaces (also for a `display_name` the strings do not have).
+pub fn shown_ship_name(id: &str, display_name: Option<&str>, strings: &Value) -> String {
+    display_name.and_then(|d| strings[d].as_str()).map_or_else(|| pretty(id), String::from)
+}
+
 pub(super) fn ships_of(map: &MapDoc, player: usize) -> Vec<String> {
     map.ships.iter().filter(|s| s.player == Some(player as u64)).filter_map(|s| s.kind.clone()).collect()
 }
@@ -744,17 +764,16 @@ impl Skirmish {
         // The map's 'Is Alliance Change Allowed' (true on exactly the free-for-all maps); older imports fall back to 'no team list'.
         self.open() && self.map_doc.alliance_change.unwrap_or(self.map_doc.teams.is_empty())
     }
-    /// On a free-for-all map, row `i` takes the first team no other live row is on when it has no team or shares one: a new computer,
-    /// and a machine that joins the network lobby (its Open row keeps the map file's team, which can be the host's).
-    /// PROVISIONAL: the original gave the first computer on a free-for-all map Pirate, Team 2 beside a Navy, Team 1 player; the spec
-    /// does not say which team a joining machine starts on.
+    /// On a free-for-all map, a machine that joins the network lobby takes team number `i` (its slot, as a new computer does) when
+    /// its Open row has no team or shares one (that row keeps the map file's team, which can be the host's). PROVISIONAL: which team
+    /// the original gives a joining machine is not read.
     pub fn own_team(&mut self, i: usize) {
         let taken = |t: i32| self.slots.iter().enumerate().any(|(j, s)| j != i && s.kind.live() && s.team == t);
         if self.free_teams()
             && let Some(team) = self.slots.get(i).map(|s| s.team)
             && (team < 0 || taken(team))
         {
-            self.slots[i].team = (0..TEAMS).find(|&t| !taken(t)).unwrap_or(0);
+            self.slots[i].team = i as i32;
         }
     }
     /// The entries of a pull-down, the current value first (as the original lists them). Empty = the cell is not editable.
@@ -780,23 +799,16 @@ impl Skirmish {
             _ => vec![],
         }
     }
-    /// The lowest of the ten flags of slot `i`'s fleet type that no other live slot of that type flies (retail: fleets cannot share a flag).
-    pub fn free_flag(&self, i: usize) -> u8 {
-        let Some(me) = self.slots.get(i) else { return 0 };
-        (0..10).find(|&f| !self.flag_taken(i, me.race, f)).unwrap_or(0)
-    }
-    /// Another live slot of `race` flies flag `f`.
-    pub fn flag_taken(&self, i: usize, race: Race, f: u8) -> bool {
-        self.slots.iter().enumerate().any(|(j, s)| j != i && s.kind.live() && s.race == race && s.flag == f)
-    }
     pub fn choose(&mut self, cell: Cell, choice: Choice) {
+        let was = self.slots.get(cell.row()).map(|s| (s.kind, s.race));
         self.choose_inner(cell, choice);
-        // A slot that came alive or changed fleet type keeps its flag only while no other fleet of that type flies it.
-        if let Cell::Player(i) | Cell::Fleet(i) = cell
-            && let Some(s) = self.slots.get(i).filter(|s| s.kind.live())
-            && self.flag_taken(i, s.race, s.flag)
+        // The original: a slot that becomes a Computer, or changes fleet type, flies flag number `slot` of its type's ten
+        // (slots 8 and 9 never occur); nothing keeps two fleets of a type off one flag, the human's picker included.
+        if let Some(s) = self.slots.get_mut(cell.row())
+            && s.kind.live()
+            && was != Some((s.kind, s.race))
         {
-            self.slots[i].flag = self.free_flag(i);
+            s.flag = (cell.row() % 10) as u8;
         }
     }
     fn choose_inner(&mut self, cell: Cell, choice: Choice) {
@@ -810,10 +822,11 @@ impl Skirmish {
                     Choice::Computer if s.kind != Kind::Computer => {
                         s.kind = Kind::Computer;
                         if free && s.team < 0 {
-                            // Navy, Pirate, Procyon by slot, round again (the player is slot 0, Navy).
+                            // The original: Navy, Pirate, Procyon by slot, round again (the player is slot 0, Navy), and with no
+                            // map team the slot number is the team, whoever else is on it.
                             s.race = Race::PLAYABLE[i % 3];
+                            s.team = i as i32;
                         }
-                        self.own_team(i);
                     }
                     Choice::Computer => {}
                     _ => {
@@ -833,9 +846,9 @@ impl Skirmish {
             }
             (Cell::Team(i), Choice::Team(team)) if free => {
                 if let Some(s) = self.slots.get_mut(i).filter(|s| s.team != team) {
+                    // The original keeps the fleet on a free-for-all map (no team list fixes a race); its reset text belongs to
+                    // a fleet type change.
                     s.team = team;
-                    // The original: "The host has changed your team, resetting your fleet."
-                    s.clear_fleet();
                 }
             }
             _ => {}
@@ -927,7 +940,8 @@ impl Skirmish {
     }
     /// Why the game cannot launch yet (a string id, or plain text), if so.
     pub fn launch_error(&self) -> Option<&'static str> {
-        let h = self.human()?;
+        // A map with no playable player gives the lobby no row: nothing to start (the spawner would have no fleet to place).
+        let Some(h) = self.human() else { return Some("This map has no playable player.") };
         if !self.slots.iter().any(|s| s.kind.live() && self.hostile(h, s)) {
             return Some("No opponent: open another slot on a different team.");
         }
@@ -942,7 +956,7 @@ impl Skirmish {
         None
     }
     pub(super) fn hostile(&self, a: &Slot, b: &Slot) -> bool {
-        b.kind.live() && !(a.team >= 0 && a.team == b.team) && a.player != b.player
+        b.kind.live() && rivals(a, b)
     }
     /// The battle: one group per open slot, each its own side in the alliance table (the human's first); slots of one team start
     /// allied (`scenario::spawn`), every other pair hostile (The Maw: Navy, Procyon and Pirates all fight each other).
@@ -1011,6 +1025,73 @@ impl Skirmish {
             .filter(|(t, _)| lib.classes.iter().any(|c| c.name == t.0))
             .unzip()
     }
+}
+
+/// Two rows that can fight: different players, not on one team (a team is shared only when it is 0 or more and equal).
+fn rivals(a: &Slot, b: &Slot) -> bool {
+    !(a.team >= 0 && a.team == b.team) && a.player != b.player
+}
+
+/// What the skirmish lobby makes of a map (`map.json`), read with the lobby's own rules (`skirmish_entry`, `new_slots`,
+/// `launch_error`): whether it lists, its rows, and why a listed map cannot start.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LobbyCheck {
+    /// `"skirmish": true`: the lobby lists the map.
+    pub listed: bool,
+    /// The lobby's rows: the indices into `players` of the playable players, in order; the first is the human's.
+    pub rows: Vec<usize>,
+    /// A row after the first is a different player on another team than the first's (or on none), so an opponent can be opened.
+    /// Without one the lobby refuses to start ("No opponent").
+    pub opponent: bool,
+    /// The rows of a historical map (`assemble` false, fleets placed by the map) whose player no placed `ships` entry names: their
+    /// fleet is empty. Always empty for an open map (`assemble` true), whose players assemble fleets in the lobby.
+    pub without_ships: Vec<usize>,
+    /// Why a listed map cannot start, each at its place in `map.json` with a message: no players, no playable player, no opponent,
+    /// a row without ships (above), and each team without a `race` on an open map whose teams are not free (the lobby takes the
+    /// human's fleet type from the team and stops at `PLEASE_SELECT_A_RACE`). Empty when the map is not listed.
+    pub problems: Vec<(crate::rules::check::JsonPath, String)>,
+}
+
+/// The [`LobbyCheck`] of a map's `map.json` value. Needs no assets.
+pub fn lobby_check(map: &Value) -> LobbyCheck {
+    use crate::rules::check::JsonPath;
+    let doc = MapDoc::from_value(map);
+    let slots = new_slots(&doc);
+    let rows: Vec<usize> = slots.iter().map(|s| s.player).collect();
+    let opponent = slots.first().is_some_and(|h| slots.iter().skip(1).any(|s| rivals(h, s)));
+    let without_ships: Vec<usize> = if doc.assemble.unwrap_or(false) { vec![] } else { rows.iter().copied().filter(|&i| ships_of(&doc, i).is_empty()).collect() };
+    let listed = doc.skirmish == Some(true);
+    let mut problems = vec![];
+    if listed {
+        let players = JsonPath::default().key("players");
+        if doc.players.is_empty() {
+            problems.push((players, "the map has no players: the lobby has no row and a battle on it cannot start (add players, at least two `playable`)".to_string()));
+        } else if rows.is_empty() {
+            problems.push((players, "no player is `playable`: the lobby's rows are the playable players, so nobody can take the map".to_string()));
+        } else if !opponent {
+            let message = "no opponent: the lobby needs a second playable player on another team than the first one's (or on none); it refuses to start with \"No opponent\"";
+            problems.push((players, message.to_string()));
+        }
+        for &i in &without_ships {
+            let name = doc.players[i].name.as_deref().map_or(String::new(), |n| format!(" ({n})"));
+            let message = format!(
+                "player {i}{name} is playable on a historical map (`assemble` false) but no entry of `ships` names it, so its fleet is empty (place ships with `\"player\": {i}`, or make the map open with `assemble`)"
+            );
+            problems.push((JsonPath::default().key("players").index(i), message));
+        }
+        // An open map whose fleet types are not free takes each row's fleet type from its team (free: `alliance_change`, or no teams).
+        let free = doc.alliance_change.unwrap_or(doc.teams.is_empty());
+        if doc.assemble == Some(true) && !free {
+            for (i, t) in map["teams"].as_array().into_iter().flatten().enumerate().filter(|(_, t)| t["race"].as_u64().is_none()) {
+                let name = t["name_id"].as_str().map_or(String::new(), |n| format!(" ({n})"));
+                let message = format!(
+                    "team {i}{name} has no `race`: the skirmish lobby takes each team's fleet type from it and cannot start the map (set the team's `race`, or make the map free-for-all with `alliance_change`)"
+                );
+                problems.push((JsonPath::default().key("teams").index(i).key("race"), message));
+            }
+        }
+    }
+    LobbyCheck { listed, rows, opponent, without_ships, problems }
 }
 
 /// The skirmish list: every `maps/<id>/map.json` flagged `"skirmish": true` (campaign maps are not offered), sorted by id, with
@@ -1083,7 +1164,7 @@ pub fn flag_icon(race: Race, flag: u8) -> usize {
 
 #[cfg(test)]
 mod ai_weapon_tests {
-    use super::{allowed_guns, swap_pool};
+    use super::{RETAIL_COMPUTER_GUNS, allowed_guns, swap_pool};
     #[test]
     fn swap_pools_by_mount_size() {
         assert_eq!(swap_pool("Light Mount").len(), 4);
@@ -1095,10 +1176,14 @@ mod ai_weapon_tests {
         assert!(swap_pool("Non-Selectable Light Mount").is_empty());
         assert!(swap_pool("Non-Selectable Special Mount").is_empty());
     }
+    /// `data/ai/weapons.json` changes the retail list: `true` adds a gun, `false` removes one, the rest of the retail list stays.
     #[test]
-    fn only_guns_switched_on_are_allowed() {
-        let list = serde_json::json!({"Gun_A": true, "Gun_B": false});
-        assert_eq!(allowed_guns(&list), Some(["Gun_A".to_string()].into()));
-        assert_eq!(allowed_guns(&serde_json::Value::Null), None);
+    fn the_ai_weapons_file_adds_to_and_removes_from_the_retail_list() {
+        let retail: std::collections::HashSet<String> = RETAIL_COMPUTER_GUNS.iter().map(|g| g.to_string()).collect();
+        assert_eq!(allowed_guns(&serde_json::Value::Null), retail, "no file: the retail list");
+        let got = allowed_guns(&serde_json::json!({"Gun_Spark_Light": true, "Gun_StarMortar": false, "Gun_Gattling_Light": "yes"}));
+        assert!(got.contains("Gun_Spark_Light") && !got.contains("Gun_StarMortar"));
+        assert_eq!(got.len(), retail.len(), "one added, one removed, a value that is no bool changes nothing");
+        assert!(got.contains("Gun_Gattling_Light"));
     }
 }

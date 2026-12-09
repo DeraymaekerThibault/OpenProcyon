@@ -22,6 +22,13 @@ into random pools. Six material groups in order Wood, Reinforced Wood, Iron, Clo
 The float is read as the pool's max distance (same field order as the WOT pools). Interface sounds such as
 `HUD_SpeedControl_Up/Down` and `HUD_FireAll` are also original-global names.
 
+**Island sounds.** An island plays its own sound only when its type has one (`data/island_sounds.json`) and the map's "Islands Make
+Sounds" flag allows it: on by default, off only in missions 7 and 8 (static reading, #290; `scenario::spawn`).
+
+**Sighting lines.** The lookout's line for a sighted Procyon ship follows its engine type (WOT `EngineType`, exported as `engine`):
+"Dark Matter" (the Cruiser, Destroyer, Destroyer FastTurn, Dreadnought, Dreadnought Feather and Submersible) says the ironclad line
+(`ironclad_spotted`), any other the Procyon vessel line; no other use of the engine type was found (static reading, #290).
+
 ## PROVISIONAL in the remake
 - Which event uses which original pool (unchecked against play, 2026-11-01; earlier recording: one `Explosion_Heavy` file about 2.3 s before a wreck stops).
   - Each pool plays one uniformly random item at a position; max distance as above, full volume inside a tenth of it. Volume field not decoded (1.0 used).
@@ -33,7 +40,7 @@ The float is read as the pool's max distance (same field order as the WOT pools)
   - **Ship-ship contact** plays only `Ship_Collision_*` (by section material), never `Damage_*`.
   - **Rock destroyed:** `Explosion_Heavy` if the rock's size value is above 10, else `Explosion_Med01` (our size mapping is not ported: we play Med01).
   - `Ship_Destroyed01-03`, `Damage_*06-10` and `Explosion_Med02-08` are named nowhere in the original's tables (dead assets); `Explosion_Med01-03` also appear in six bullet WOTs (data-driven impact).
-- Falloff (PROVISIONAL): inverse-distance rolloff like DirectSound 3D: full volume within 25 units of the camera, halving per doubling of distance, silent beyond the max distance; no stereo panning. The earlier linear falloff kept nearby collisions near full volume at normal zoom.
+- Falloff: every positional sound plays at full volume within a tenth of its max distance (shell travel loops, the sound pools and the rest alike), then halves per doubling of distance, silent beyond the max distance. PROVISIONAL: the rolloff factor (inverse distance, as DirectSound 3D) is assumed; no stereo panning. The earlier fixed 25-unit full-volume distance was ours: it left a shell's travel loop (max about 50) at full volume for half its reach.
 - Engine loops: no max distance in the data (300 used), level 0.25 (PROVISIONAL mix); silent at All Stop. Music level 0.35, one fixed track.
 - One fire sound per shell of a burst.
 

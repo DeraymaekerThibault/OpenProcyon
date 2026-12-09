@@ -345,6 +345,7 @@ rule_types! {
     OPBoardShip = Action "OP Board Ship",
     OPAbandonShip = Action "OP Abandon Ship",
     OPTeleport = Action "OP Teleport",
+    OPSpawnShip = Action "OP Spawn Ship",
     OPEtheriumCurrent = Action "OP Etherium Current",
     OPFade = Action "OP Fade",
     OPPlaceMines = Action "OP Place Mines",
@@ -765,6 +766,12 @@ pub static RULE_TYPES: &[TypeDef] = &[
     act(
         T::OPEtheriumCurrent,
         &[path("Etherium Path"), num("Strength").opt().dflt("").range(0.0, 1000.0), num("Width").opt().dflt("").range(0.0, 100000.0), boolean("Boolean").opt().dflt("")],
+    )
+    .engine(),
+    // A new ship of a library class (`Ship Type`) at the point `Point Index` of the set, for the player `Player/Owner`. Not retail.
+    act(
+        T::OPSpawnShip,
+        &[text("Ship Type"), plr("Player/Owner"), pset("Point Set Name"), num("Point Index").opt(), num("Heading").opt().dflt(""), text("Unit Name").opt().dflt("")],
     )
     .engine(),
     act(T::OPFade, &[num("Seconds").range(0.0, 600.0)]).engine().campaign(),

@@ -57,6 +57,7 @@ def pack(assets):
                 "entity",
                 "scene",
                 "race",
+                "engine",
                 "lifeboats",
                 "is_lifeboat",
                 "response",

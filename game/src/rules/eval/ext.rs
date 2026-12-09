@@ -46,6 +46,8 @@ pub(in crate::rules) struct Ext {
     campaign_committed: bool,
     /// `OP Fade`: (seconds in all, seconds so far). The view draws it (`Script::fade_alpha`); nothing in the simulation reads it.
     fade: Option<(f32, f32)>,
+    /// `OP Spawn Ship`: ships spawned so far, for the unit names of those a rule leaves unnamed ("Spawned N", never reused).
+    spawned: u32,
     /// Per rule (same order as `Script::rules`): evaluated at all? From the rule's `Is Active`, changed by `OP Set Rule Active`.
     active: Vec<bool>,
     names: Vec<String>,
@@ -84,6 +86,7 @@ impl Ext {
             campaign: HashMap::new(),
             campaign_committed: false,
             fade: None,
+            spawned: 0,
             // Every retail rule says true; a rule without the field is active.
             active: rules.iter().map(|r| flag(&r["Is Active"]).unwrap_or(true)).collect(),
             names: rules.iter().map(|r| s(r, "name").trim().to_string()).collect(),
@@ -230,6 +233,25 @@ impl Script {
             },
             // Presentation only: the picture goes to black and back over `Seconds` (half each way); a new fade replaces one that runs.
             T::OPFade => self.ext.fade = Some((f(a, "Seconds"), 0.0)).filter(|f| f.0 > 0.0),
+            // A new ship of the class at the point, owned by the player (its fleet, side and crew as a map's ships have them, see
+            // `apply`). It is not in any group until it exists: later actions of the same rule do not see it.
+            T::OPSpawnShip => {
+                let (set, class) = (s(a, "Point Set Name"), s(a, "Ship Type"));
+                let index = given(a, "Point Index").map_or(0.0, |_| f(a, "Point Index"));
+                let Some(pos) = Some(index).filter(|i| *i >= 0.0 && i.fract() == 0.0).and_then(|i| self.point_of(set, i as usize)) else {
+                    self.warn(&format!("point {index} of point set '{set}' in 'OP Spawn Ship' of rule '{rule}'"));
+                    return;
+                };
+                let heading = a["Heading"].as_f64().map(|h| -(h as f32).to_radians());
+                let name = match s(a, "Unit Name") {
+                    "" => {
+                        self.ext.spawned += 1;
+                        format!("Spawned {}", self.ext.spawned)
+                    }
+                    given => given.to_string(),
+                };
+                out.push(Fx::Spawn { class: class.into(), owner: s(a, "Player/Owner").into(), pos, heading, name });
+            }
             T::OPPlaceMines => {
                 let bullet = Some(s(a, "Bullet")).filter(|b| !b.is_empty()).unwrap_or("Bullet_StarMine_Med");
                 out.push(Fx::Mines { set: s(a, "Point Set Name").into(), bullet: bullet.into(), owner: s(a, "Player/Owner").into() });

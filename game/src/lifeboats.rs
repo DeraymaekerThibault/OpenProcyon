@@ -24,6 +24,9 @@ pub struct Abandoned;
 /// whether it starts the original's lifeboat-spawning explosion state is unverified (docs/re/lifeboats.md §4.3).
 #[derive(Message)]
 pub struct ShipLost(pub Entity);
+/// Not retail: for the summary's counts, a lifeboat was picked up by this ship.
+#[derive(Message)]
+pub struct PickedUp(pub Entity);
 
 pub const PICKUP_SOUND: &str = "HUD_Lifeboat_Pickup";
 /// Victory points for the local player collecting a lifeboat of a player it is not allied with.
@@ -53,7 +56,7 @@ fn world_sphere(lib: &Library, ship: &Ship, tf: &Transform) -> (Vec3, f32) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_message::<ShipLost>().add_systems(
+    app.add_message::<ShipLost>().add_message::<PickedUp>().add_systems(
         FixedUpdate,
         // Consume combat deaths before the next rules tick.
         lifeboats.in_set(crate::battle::Step::Boats).in_set(crate::battle::BattleActive),
@@ -69,12 +72,12 @@ fn lifeboats(
     (mut rng, spawn_order): (ResMut<crate::combat::SimRng>, Query<&crate::scenario::SpawnIndex>),
     mut lost: MessageReader<ShipLost>,
     (abandoned, new_abandoned): (Query<(), With<Abandoned>>, Query<Entity, Added<Abandoned>>),
-    mut sfx: MessageWriter<crate::audio::Sfx>,
+    (mut sfx, mut picked): (MessageWriter<crate::audio::Sfx>, MessageWriter<PickedUp>),
     (mission, mut table): (Option<ResMut<Mission>>, Option<ResMut<crate::alliance::Alliances>>),
     dying: Query<(&Ship, &Transform, Option<&MissionShip>), Without<Lifeboat>>,
     boats: Query<(Entity, &Ship, &Transform, &Lifeboat, Option<&MissionShip>)>,
     // Not retail: an abandoned hull (`OP Abandon Ship`) has nobody aboard to take a boat in, its own or anyone's.
-    ships: Query<(&Ship, &Transform, &Health, Option<&MissionShip>), (Without<Lifeboat>, Without<Abandoned>)>,
+    ships: Query<(Entity, &Ship, &Transform, &Health, Option<&MissionShip>), (Without<Lifeboat>, Without<Abandoned>)>,
 ) {
     let owner = |l: &Lifeboat, m: Option<&MissionShip>| m.map_or_else(|| l.owner.clone(), |m| m.owner.clone());
     let mut present: Vec<(Option<Entity>, crate::names::Owner)> = boats.iter().map(|(e, _, _, l, m)| (Some(e), owner(l, m))).collect();
@@ -93,8 +96,11 @@ fn lifeboats(
     // Each boat is tested against the nearest live non-lifeboat ship (any owner, human or AI); contact of the bounding spheres collects it.
     for (boat, bship, btf, l, bm) in &boats {
         let sphere = world_sphere(&lib, bship, btf);
-        let Some((d, cm)) =
-            ships.iter().filter(|(_, _, h, _)| !h.destroyed).map(|(s, tf, _, m)| (surface_distance(sphere, world_sphere(&lib, s, tf)), m)).min_by(|a, b| a.0.total_cmp(&b.0))
+        let Some((d, cm, by)) = ships
+            .iter()
+            .filter(|(_, _, _, h, _)| !h.destroyed)
+            .map(|(e, s, tf, _, m)| (surface_distance(sphere, world_sphere(&lib, s, tf)), m, e))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
         else {
             continue;
         };
@@ -105,6 +111,7 @@ fn lifeboats(
         crate::queue_removal(&mut commands, boat);
         present.retain(|p| p.0 != Some(boat));
         sfx.write(crate::audio::Sfx::ui(PICKUP_SOUND));
+        picked.write(PickedUp(by));
         if let Some(m) = mission.as_mut() {
             // The scoring reads the battle's alliance table, lent to the script for the call.
             if let Some(t) = table.as_deref_mut() {

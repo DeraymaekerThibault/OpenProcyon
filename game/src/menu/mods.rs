@@ -179,21 +179,31 @@ pub fn poll_kind_check(check: Res<KindCheck>, mut mods: ResMut<ModList>) {
 pub enum ModCol {
     Enabled,
     Name,
-    Category,
+    /// Not retail: the gameplay check's verdict (`ModKind`).
+    Effect,
     Version,
+}
+
+/// Not retail: a row of the Mods list: a category's heading (how many of its mods are on, whether its mods show) or a mod (an index
+/// into `ModList::mods`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ModRow<'a> {
+    Category { name: &'a str, on: usize, total: usize, open: bool },
+    Mod(usize),
 }
 
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct ModList {
     pub mods: Vec<crate::modding::Installed>,
     pub sort: (ModCol, bool),
-    /// Only this category is shown (`None`: all).
-    pub category: Option<String>,
+    /// First shown row of [`ModList::rows`].
     pub scroll: usize,
     /// The row picked for the right-hand panel (an index into `mods`, so sorting and filtering keep it).
     pub picked: Option<usize>,
-    /// The category pull-down is open.
-    pub filter_open: bool,
+    /// Not retail: only mods whose name or id holds this text show (typed on the page, case ignored).
+    pub search: String,
+    /// Not retail: categories whose mods are folded away under their heading (a search shows its matches all the same).
+    pub collapsed: std::collections::BTreeSet<String>,
     pub bake: SkyBake,
     /// Each mod's gameplay check result, by its folder (`start_kind_check`); a mod not here is still being checked.
     pub kinds: std::collections::HashMap<std::path::PathBuf, ModKind>,
@@ -207,7 +217,7 @@ impl ModList {
         Self::from(crate::modding::installed(crate::bundled_mods_dir().as_deref()))
     }
     pub fn from(mods: Vec<crate::modding::Installed>) -> Self {
-        ModList { mods, sort: (ModCol::Name, true), category: None, scroll: 0, picked: None, filter_open: false, bake: SkyBake::Idle, kinds: Default::default() }
+        ModList { mods, sort: (ModCol::Name, true), scroll: 0, picked: None, search: String::new(), collapsed: Default::default(), bake: SkyBake::Idle, kinds: Default::default() }
     }
     /// What is wrong with mod `i` against this engine and the other installed mods (`Installed::warnings`): empty when nothing.
     pub fn warnings(&self, i: usize) -> Vec<String> {
@@ -222,6 +232,10 @@ impl ModList {
             Some(ModKind::Gameplay(items)) => format!("changes gameplay ({} items)", items.len()),
             Some(ModKind::Unknown(_)) => "not checked".into(),
         }
+    }
+    /// Mod `i`'s gameplay check result; `None` while it is being checked.
+    pub fn kind(&self, i: usize) -> Option<&ModKind> {
+        self.mods.get(i).and_then(|m| self.kinds.get(&m.dir))
     }
     /// Whether mod `i`'s panel offers to bake the HD skies.
     pub fn offers_bake(&self, i: usize) -> bool {
@@ -304,27 +318,23 @@ impl ModList {
         self.sort = (col, if self.sort.0 == col { !self.sort.1 } else { true });
         self.scroll = 0;
     }
-    pub fn categories(&self) -> Vec<String> {
-        let mut c: Vec<String> = self.mods.iter().map(|m| m.category.clone()).collect();
-        c.sort();
-        c.dedup();
-        c
-    }
-    /// Filter by `n`: 0 is All, then each of `categories()`.
-    pub fn set_filter(&mut self, n: usize) {
-        self.category = n.checked_sub(1).and_then(|i| self.categories().get(i).cloned());
-        self.filter_open = false;
-        self.scroll = 0;
-    }
-    /// Indices into `mods` of the rows shown, filtered and sorted.
-    pub fn rows(&self) -> Vec<usize> {
-        let mut rows: Vec<usize> = (0..self.mods.len()).filter(|&i| self.category.as_ref().is_none_or(|c| *c == self.mods[i].category)).collect();
+    /// Indices into `mods` of the mods the search lets through, sorted by the picked column.
+    pub fn shown(&self) -> Vec<usize> {
+        let needle = self.search.trim().to_lowercase();
+        let mut rows: Vec<usize> =
+            (0..self.mods.len()).filter(|&i| needle.is_empty() || [&self.mods[i].name, &self.mods[i].id].iter().any(|t| t.to_lowercase().contains(&needle))).collect();
         let key = |i: usize| {
             let m = &self.mods[i];
             match self.sort.0 {
                 ModCol::Enabled => (!m.enabled).to_string(),
                 ModCol::Name => m.name.to_lowercase(),
-                ModCol::Category => m.category.to_lowercase(),
+                ModCol::Effect => match self.kind(i) {
+                    Some(ModKind::Gameplay(_)) => "0",
+                    Some(ModKind::Looks) => "1",
+                    Some(ModKind::Unknown(_)) => "2",
+                    None => "3",
+                }
+                .into(),
                 ModCol::Version => m.version.clone(),
             }
         };
@@ -333,6 +343,69 @@ impl ModList {
             rows.reverse();
         }
         rows
+    }
+    /// Not retail: the list as shown: each category with a mod the search lets through gets a heading (with how many of all its
+    /// mods are on), then its shown mods unless it is folded away.
+    pub fn rows(&self) -> Vec<ModRow<'_>> {
+        let shown = self.shown();
+        let mut rows = vec![];
+        for name in self.mods.iter().map(|m| m.category.as_str()).collect::<std::collections::BTreeSet<_>>() {
+            let mine: Vec<usize> = shown.iter().copied().filter(|&i| self.mods[i].category == name).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let all = self.mods.iter().filter(|m| m.category == name);
+            let (on, total) = all.fold((0, 0), |(on, total), m| (on + m.enabled as usize, total + 1));
+            let open = !self.collapsed.contains(name) || !self.search.trim().is_empty();
+            rows.push(ModRow::Category { name, on, total, open });
+            if open {
+                rows.extend(mine.into_iter().map(ModRow::Mod));
+            }
+        }
+        rows
+    }
+    /// Fold a category's mods away, or show them again.
+    /// While a search shows every group open, a heading does nothing (the fold would only show once the search is cleared).
+    pub fn toggle_group(&mut self, category: &str) {
+        if !self.search.trim().is_empty() {
+            return;
+        }
+        if !self.collapsed.remove(category) {
+            self.collapsed.insert(category.to_owned());
+        }
+        self.clamp_scroll();
+    }
+    /// A key typed on the page edits the search: characters add, Backspace removes the last one.
+    pub fn type_search(&mut self, key: &bevy::input::keyboard::Key) {
+        use bevy::input::keyboard::Key;
+        match key {
+            Key::Character(c) if self.search.chars().count() < 24 => self.search.extend(c.chars().filter(|c| !c.is_control())),
+            Key::Space if !self.search.is_empty() && self.search.chars().count() < 24 => self.search.push(' '),
+            Key::Backspace => {
+                self.search.pop();
+            }
+            _ => return,
+        }
+        self.clamp_scroll();
+    }
+    fn clamp_scroll(&mut self) {
+        self.scroll = self.scroll.min(self.rows().len().saturating_sub(MOD_ROWS));
+    }
+}
+
+/// Not retail: typing on the Mods page filters the list by name (`ModList::search`); keys held with Ctrl, Alt or Super are shortcuts,
+/// not text. (The developer console only opens in a battle, so it never types here.)
+pub(super) fn search_text(
+    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    held: Res<ButtonInput<KeyCode>>,
+    state: Res<State<super::Screen>>,
+    mut mods: ResMut<ModList>,
+) {
+    let modifier = held.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::AltLeft, KeyCode::AltRight, KeyCode::SuperLeft, KeyCode::SuperRight]);
+    for k in keys.read().filter(|k| k.state.is_pressed()) {
+        if *state.get() == super::Screen::Mods && !modifier {
+            mods.type_search(&k.logical_key);
+        }
     }
 }
 
@@ -355,27 +428,45 @@ mod tests {
         }
     }
     #[test]
-    fn rows_sort_filter_and_reverse() {
+    fn mods_sort_and_reverse() {
         let mut l = ModList::from(vec![m("b", "Ships", false), m("A", "Visuals", true), m("c", "Ships", true)]);
-        assert_eq!(l.rows(), [1, 0, 2], "by name, case-insensitive");
+        assert_eq!(l.shown(), [1, 0, 2], "by name, case-insensitive");
         l.sort_by(ModCol::Name);
-        assert_eq!(l.rows(), [2, 0, 1], "same column again reverses");
+        assert_eq!(l.shown(), [2, 0, 1], "same column again reverses");
         l.sort_by(ModCol::Enabled);
-        assert_eq!(l.rows()[2], 0, "enabled first, the disabled mod last");
-        l.set_filter(1);
-        assert_eq!(l.category.as_deref(), Some("Ships"));
-        assert_eq!(l.rows().len(), 2);
-        l.set_filter(0);
-        assert_eq!(l.category, None, "0 is All");
+        assert_eq!(l.shown()[2], 0, "enabled first, the disabled mod last");
     }
     #[test]
-    fn pick_survives_sort_and_filter() {
+    fn mods_group_by_category_fold_away_and_a_search_finds_them() {
+        let mut l = ModList::from(vec![m("b", "Ships", false), m("A", "Visuals", true), m("c", "Ships", true)]);
+        assert_eq!(
+            l.rows(),
+            [
+                ModRow::Category { name: "Ships", on: 1, total: 2, open: true },
+                ModRow::Mod(0),
+                ModRow::Mod(2),
+                ModRow::Category { name: "Visuals", on: 1, total: 1, open: true },
+                ModRow::Mod(1)
+            ]
+        );
+        l.toggle_group("Ships");
+        assert_eq!(l.rows().len(), 3);
+        l.type_search(&bevy::input::keyboard::Key::Character("C".into()));
+        assert_eq!(l.rows(), [ModRow::Category { name: "Ships", on: 1, total: 2, open: true }, ModRow::Mod(2)], "a search opens the folded group");
+        l.toggle_group("Ships");
+        assert!(l.collapsed.contains("Ships"), "a heading does nothing while searching");
+        l.type_search(&bevy::input::keyboard::Key::Backspace);
+        assert_eq!(l.search, "");
+        assert_eq!(l.rows().len(), 3, "folded again once the search is gone");
+    }
+    #[test]
+    fn pick_survives_sort_and_search() {
         let mut l = ModList::from(vec![m("b", "Ships", false), m("A", "Visuals", true)]);
         l.picked = Some(0);
         l.sort_by(ModCol::Name);
-        l.set_filter(1);
+        l.search = "a".into();
         assert_eq!(l.picked, Some(0));
-        assert_eq!(l.rows(), [0]);
+        assert_eq!(l.shown(), [1]);
     }
     #[test]
     fn bake_progress_and_the_reason_it_failed() {

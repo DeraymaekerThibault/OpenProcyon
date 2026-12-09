@@ -174,8 +174,19 @@ pub(super) fn unpost(crew: &mut [Vec<String>; 8], r: usize, k: usize) -> Option<
 /// post is selected. PROVISIONAL.
 pub fn auto_post(crew: &[Vec<String>; 8], class: &str, id: &str) -> Option<usize> {
     let caps = crate::boarding::counts(class);
-    let best = SKILLS.iter().filter_map(|s| ability(id, s).map(|v| (*s, v))).fold(None::<(&str, f32)>, |a, b| a.filter(|a| a.1 >= b.1).or(Some(b)))?.0;
+    let best = best_skill(id)?;
     (0..8).find(|&r| SKILLS[r] == best && (crew[r].len() as u32) < caps[r])
+}
+
+/// The crew member's highest skill (the first in `SKILLS` order on a tie), `None` without skills.
+fn best_skill(id: &str) -> Option<&'static str> {
+    SKILLS.iter().filter_map(|s| ability(id, s).map(|v| (*s, v))).fold(None::<(&str, f32)>, |a, b| a.filter(|a| a.1 >= b.1).or(Some(b))).map(|b| b.0)
+}
+
+/// Not retail: the first post (`ROLES` order) that counts the crew member's highest skill, for the info panel; `None` without skills.
+/// Leadership names only Captains (the First mates share it), so the line fits the panel's value column.
+pub fn best_post(id: &str) -> Option<&'static str> {
+    best_skill(id).and_then(|b| (0..8).find(|&r| SKILLS[r] == b)).map(|r| ROLES[r])
 }
 
 pub(super) fn spend(points: &mut CampaignPoints, cost: u32) -> Result<(), String> {
@@ -184,7 +195,7 @@ pub(super) fn spend(points: &mut CampaignPoints, cost: u32) -> Result<(), String
 }
 pub(super) fn recruit(points: &mut CampaignPoints, id: &str, race: &str) -> Result<(), String> {
     let d = member(id);
-    if d.and_then(|m| m.race.as_deref()) != Some(race) || (!points.crew.is_empty() && !points.crew.iter().any(|c| c == id)) {
+    if d.and_then(|m| m.race.as_deref()) != Some(race) || (!points.offered_crew().is_empty() && !points.offered_crew().iter().any(|c| c == id)) {
         return Err("This crew member is not available to this fleet.".into());
     }
     if points.outfit.hired.iter().any(|c| c == id) {

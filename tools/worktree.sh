@@ -14,6 +14,8 @@ unset CARGO_TARGET_DIR
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 profiles="debug fast"
 say() { echo "worktree.sh: $*"; }
+# git lists worktrees as C:/... under Git Bash, whose own paths read /c/...: compare in git's spelling.
+canon() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else printf '%s\n' "$1"; fi; }
 
 new() {
     local branch=$1 wt=${2:-$main/../openprocyon-$1}
@@ -45,13 +47,13 @@ new() {
 rm_wt() {
     local wt
     if [ ! -d "$1" ]; then # already deleted by hand: drop git's record of it
-        wt=$(realpath -m "$1")
+        wt=$(canon "$(realpath -m "$1")")
         git -C "$main" worktree list --porcelain | grep -qx "worktree $wt" || { say "$wt is not a worktree of $main"; exit 1; }
         git -C "$main" worktree prune
         say "removed $wt (its folder was already gone)"
         return
     fi
-    wt=$(cd "$1" && pwd)
+    wt=$(canon "$(cd "$1" && pwd)")
     [ "$wt" != "$main" ] || { say "refusing to remove the main checkout"; exit 1; }
     git -C "$main" worktree list --porcelain | grep -qx "worktree $wt" || { say "$wt is not a worktree of $main"; exit 1; }
     [ -z "$(git -C "$wt" status --porcelain)" ] || { say "$wt has uncommitted changes; commit or discard them first"; exit 1; }

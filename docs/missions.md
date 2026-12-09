@@ -57,6 +57,12 @@ make run ARGS='--mod <path>/gates --check-mission gate_ambush'     # no game win
 make run ARGS='--mod <path>/gates --map gate_ambush'               # play it
 ```
 
+**The mission's files and the map's.** Of the folder, `mission.json` and `media.json` are the mission's; `map.json`, `backdrop.png` and
+`speech/` are the map's (a speech file is found by its name in any map's folder, so another mission may use it). A skirmish map with a
+`script.json` reads `media.json` too, so there it stays with the map. Removing a mission but keeping its map means removing just the
+mission's files (and the id from `mod.json` `"missions"`); a tool asks `openprocyon::authoring::mission_files(folder)` with the
+map's folder of the merged view, since the `script.json` may come from the import or another mod.
+
 Retail ids `mission01`..`mission13`, `tutorial` and `basic_tutorial` mean the retail missions: do not use them. The folder name is the
 id (`--map`, `--check-mission`, `"missions"`); the `id` key inside `map.json` is informational.
 
@@ -98,7 +104,7 @@ numbers are not a quaternion, they read as a broken matrix.
 
 ## 3. `mission.json`: the story
 
-The top-level keys the engine reads. `ships` and `rules` must exist (the game stops at the start without them), `player_start` should.
+The top-level keys the engine reads. `ships` and `rules` must exist (without one the game does not stop: it logs `error: maps/<id>/mission.json has no "ships" list; no ships are placed` or `error: mission data has no "rules" list; it runs without rules` and plays the mission without them), `player_start` should.
 
 | key | meaning |
 |---|---|
@@ -109,13 +115,15 @@ The top-level keys the engine reads. `ships` and `rules` must exist (the game st
 | `volumes` | `{"Name": [[x, y], ...]}` closed polygons (at least 3 points) for `Enter Volume`, `Is Group In Volume`. Optional |
 | `paths` | `{"Name": [[x, y, z], ...]}` for `Group to follow path` and the cutscene camera. Optional |
 | `points` | `[{"Name", "Position": [x, y, z]}]` objective markers for `Set Current Objective Point`. Optional |
+| `objective_point`, `objective_on_map` | the current objective point at the start (an index into `points`; -1 or absent: none) and whether the star map shows it (default `true`). Optional |
 | `environment` | `{"point_sets": {"Name": [{"pos": [x, y, z]}]}}` for `Teleport Group/Unit` and the like; `nebulae` (section 8); `animals` with `whale` (whales and their sounds: each animal needs a `group`, `game/src/environment.rs` has the keys) and `dragons`. Optional |
 | `tasks` | the objectives: `Name`, `text` (what the player reads), `Active` (a JSON boolean); engine-added `complete_when`, `fail_when`, `required` |
 | `rules` | the rule list (section 6) |
 | `map_text` | `[{"name", "text", "pos", "visible"}]`: labels on the star map (`Set Map Text Visibility`). Optional |
 | `victory`, `victory_message`, `defeat_message` | engine-added: `"victory": "objectives"` lets the required tasks end the mission. The messages are ids into `media.json` `messages` |
 | `landmarks` | **not read** for a custom mission (only the retail mission 1's opening uses it); keep your coordinates in a notes file |
-| `crew_pool`, `arms_pool`, `play_end_movie`, `journal*`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
+| `crew_pool`, `arms_pool` | the crew and guns the mission's Crew and Arms screens offer (`Open Crew and Arms Screens`). Optional |
+| `play_end_movie`, `journal*`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
 
 ### Naming a ship in a rule
 
@@ -141,7 +149,7 @@ Each entry of `ships`:
 | field | meaning |
 |---|---|
 | `id` | an integer, unique in the mission (the game stops at the start on a ship without one) |
-| `type` | the ship class: the name of a folder in `assets/ships/` (`ls assets/ships`, or `%APPDATA%\openprocyon\assets\ships` for an installed game) or of a `ships/<Id>/` folder of an active mod. Names start with their fleet: `Ship_Navy_*`, `Ship_Pirate_*`, `Ship_Procyon_*`, `Ship_Civilian*`. Variants ending `_NIS`, `_Feather`, `_Tutorial`, `_Wrecked` belong to retail cutscenes: prefer the plain hulls. **A `type` that names no class drops the ship silently**: no error, no warning, and the checker does not look at it |
+| `type` | the ship class: the name of a folder in `assets/ships/` (`ls assets/ships`, or `%APPDATA%\openprocyon\assets\ships` for an installed game) or of a `ships/<Id>/` folder of an active mod (a tool lists them with `openprocyon::authoring::ship_classes(root)`, the loader's own list of the merged folders; it includes bases, islands and asteroids). Names start with their fleet: `Ship_Navy_*`, `Ship_Pirate_*`, `Ship_Procyon_*`, `Ship_Civilian*`. Variants ending `_NIS`, `_Feather`, `_Tutorial`, `_Wrecked` belong to retail cutscenes: prefer the plain hulls. **A `type` that names no class drops the ship silently**: no error, no warning, and the checker does not look at it |
 | `group` | the owning player (a name from `players`) |
 | `name` | what the ship's banner and fleet bar show, and what `"Group,Unit"` finds. A ship with no name shows its class (`Pirate Sloop`) and cannot be addressed alone |
 | `primary` | `true` marks the human's flagship (below) |
@@ -152,6 +160,16 @@ Each entry of `ships`:
 The human sails the placed ship with `"primary": true` whose `group` is `player_start.name`; with none marked, that player's first
 ship. With no ship for that player at all the log says `mission has no player ship; spawning a stand-in Ship_Navy_Cutter at the start
 point` and a cutter appears at `player_start.start`. The other ships of the human's group are the fleet the human commands.
+
+To try another ship in a mission, start it from the command line with `--ship <class>` (`--mission N --ship Ship_Id`, or `--map
+<id> --ship Ship_Id`). That one ship (the primary, the first, or the stand-in) becomes the class and keeps its `id`, `name`,
+`group` and place, so the rules and tasks still address it, and its `Setup Ship` rule (crew skill, boardable) still applies. What
+it carries comes from its new class: Crew & Arms fittings are kept per class and ship name, so a fitting saved for the old hull
+does not carry over; the ship gets the class's stock guns, the command crew every command ship has and rating-1 hands. A class the
+game does not know stops the game when the battle starts, with `unknown ship <class>`, as `--ship` does on a skirmish map. Without
+`--ship`, in battles started from the menus (Load included), in the next mission (N after a win) and with a lifeboat class, the
+mission's own ship is used. A `--ship` battle does not add to the campaign points. PROVISIONAL: a mission written around its hull (a
+tender's dock points, a tow, a hull's size or speed) may not be winnable in another.
 
 ### Allies, enemies and stances
 
@@ -305,8 +323,10 @@ Each entry of `objects`: `{"type", "id", "pos", "rot", "player": -1, "scene"}`.
 ## 10. The test loop
 
 1. `--check-mission <id>` (add `--mod <dir>`): every name a rule uses must be defined, every Type and field known, no flag read and never
-   set. Run it after every edit; fix errors, read warnings. It exits 1 on errors. `--dump-rule-schema` prints the vocabulary. It does
-   **not** check ship `type`s, that an `.ogg` exists, geometry or the keys of `map.json`.
+   set. Run it after every edit; fix errors, read warnings. It exits 1 on errors. `--dump-rule-schema` prints the vocabulary. With
+   imported assets it also checks that each ship `type` has a class and that the `.ogg` files the rules and `media.json` name exist, and
+   that the backdrop is there. It does **not** check geometry or the keys of `map.json` (`--check-mod` warns about unknown keys and
+   about objects outside `world_half`).
 2. Play it with the developer console on (`~`; `docs/modding.md` "The developer console"): `rules` shows what has fired, `why <rule>` says what
    a waiting rule waits for, `fire <rule>` runs a beat now, `tp`, `god`, `win`, `lose`, `skip` and `restart` get you around, `show
    volumes|paths|points` draws your geometry with its names, `where` and `mark <name>` give coordinates to paste back into the files.
@@ -340,8 +360,8 @@ problem, then `<id>: N errors, M warnings`.
 | no or broken `map.json` | `ERROR: rule "(mission)": files, field "map.json": missing or not valid JSON; the map cannot be played` | add it (section 1) |
 | `"victory": "objectives"` without a required task | `warning: ... field "victory": no task has "required": true, so the mission never ends this way`; `victory_message` without it: `is ignored unless "victory" is "objectives"` | mark a task `"required": true` |
 | a rule with no name, or two with one name | `warning: ... field "name": the rule has no name (--fire-rule and --why cannot address it)` / `another rule has the same name (--fire-rule and --why take the first)` | name each rule once |
-| wrong ship `type` | nothing: the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
-| a ship without an integer `id`, a mission without `ships` or `rules` | the game panics at the start | give every ship an `id` |
+| wrong ship `type` | `ERROR: ... field "type": ship class '<type>' does not exist (no ships/<type>/ship.json)` (with imported assets); in the game the ship is simply absent (the audit below may then complain about its group) | compare with `ls assets/ships` and your mod's `ships/` |
+| a ship without an integer `id`, a mission without `ships` or `rules` | an `error:` line in the log; the ship is skipped, the mission plays without the list | give every ship an `id`, add the list |
 | a rule names something that is not there | in the log, once per rule and name: `mission rules: rule 'X': group 'Fleat' in field 'Group Name' of 'Group Destroyed' names no group, player or unit of the mission` (also `is no volume (or has fewer than 3 vertices)`, `is no point set (or has no points)`, `is no path (or has no points)`) | fix the name |
 | a speech line shows its text but is silent | the `<file>.ogg` is not among the sound files (misspelt, or named like another file) | check the name and that it is unique |
 

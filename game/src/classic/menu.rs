@@ -1,6 +1,6 @@
 //! Classic (retail) front-end screens: the retail Screens/*.tst element rectangles (800x600 reference, scaled to the window), texts
-//! from the retail string table, button/list/arrow art from the hud.hdt FrontEnd_* sprites with their NoCursor/CursorOver/CursorDown
-//! states, the backdrop BD_GUITextures FrontEndScreen0. State and actions live in `menu.rs`; this only draws and scrolls.
+//! from the retail string table, list art from the hud.hdt FrontEnd_* sprites, buttons and the Prev / Next arrows drawn from
+//! theme.json (`widgets.rs`), the backdrop BD_GUITextures FrontEndScreen0. State and actions live in `menu.rs`; this only draws and scrolls.
 //! PROVISIONAL: which element shows the map picture (Lobby Information area), the description font, the fleet editor
 //! no transitions.
 
@@ -12,14 +12,14 @@ use serde_json::Value;
 use crate::bindings::Bindings;
 use crate::combat::Library;
 use crate::menu::{
-    Action, BuildMenu, Cell, Choice, CtrlUi, FLEET_SIZE, Kind, MAP_ROWS, MenuKey, MenuModel, MenuRoot, Page, RetailButton, SHIP_ROWS, SaveUi, Screen, ScrollKind, Skirmish,
-    SliderTrack, VICTORY_LIMIT, menu_active, offered, pretty, strings, text_of,
+    Action, BuildMenu, Cell, Choice, CtrlUi, FLEET_SIZE, GAME_ROWS, Kind, MAP_ROWS, MenuKey, MenuModel, MenuRoot, Page, RetailButton, SHIP_ROWS, SaveUi, Screen, ScrollKind,
+    Skirmish, SliderTrack, VICTORY_LIMIT, menu_active, offered, pretty, strings, text_of,
 };
 use crate::sprites::{BODY_FONT, Fonts, HudData};
 
 use super::widgets::{
-    Ctx, GOLD, Rest, arrow, canvas, cell, check_box, disabled, dropdown, fleet_bar, full_screen, heading, info_panel, list_row_cost, modal_blocker, pad, picked, piece,
-    piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, tinted_pulldown_cell, victory_points, wrapped,
+    Ctx, GOLD, Point, Rest, arrow, canvas, cell, check_box, chevron, disabled, dropdown, fleet_bar, full_screen, heading, info_panel, list_row_cost, modal_blocker, pad, picked,
+    piece, piece_flipped, pulldown_cell, radio, scrollbar, selected_tab, size_of, slider, stretched_window, tinted_pulldown_cell, victory_points, wrapped,
 };
 
 pub fn plugin(app: &mut App) {
@@ -119,8 +119,26 @@ fn build(
                     element(&ctx, c, &model, e, strings, preview.as_deref());
                 }
                 if *state.get() == Screen::Main {
-                    // Not retail: a small corner button; the retail main menu has no Mods entry.
-                    ctx.text_button(c, [670.0, 553.0, 780.0, 581.0], "Mods", "BlackChancery16", Action::Goto(Screen::Mods));
+                    // Not retail: a small corner button with how many mods are on; the retail main menu has no Mods entry.
+                    let on = model.mods.mods.iter().filter(|m| m.enabled).count();
+                    let label = if on == 0 { "Mods".to_string() } else { format!("Mods ({on} on)") };
+                    ctx.text_button(c, [640.0, 553.0, 780.0, 581.0], &label, "BlackChancery16", Action::Goto(Screen::Mods));
+                    // Not retail: Continue loads the player's newest campaign save (the retail menu goes through Load Campaign).
+                    if let Some((s, _)) = model.saves.newest().and_then(|n| model.saves.list.get(n)) {
+                        let label = format!("Continue: {} · {} VP", crate::menu::mission_label(&s.mission), s.points);
+                        ctx.text_button(c, [330.0, 553.0, 620.0, 581.0], &label, "BlackChancery16", Action::Continue);
+                    }
+                    // Not retail: the engine's version in the bottom-left corner and, when a newer release exists (#894), a button
+                    // for it right after: one row with Continue and Mods, centred on its middle. A click opens the release page.
+                    // Checked on a screenshot (`PROCYON_UPDATE_FAKE=v9.9.9 tools/shot.sh local/update.png --shot-frame 120 --menu main`).
+                    let (top, bottom) = (553.0, 581.0);
+                    let version = format!("OpenProcyon {}", env!("CARGO_PKG_VERSION"));
+                    ctx.text(c, "Univers10", &version, 19.0, 212.0, (top + bottom) / 2.0, false, Color::srgb(0.6, 0.64, 0.7));
+                    if let Some(newer) = model.update.as_deref().and_then(crate::update::Notice::newer).filter(|_| model.settings.update_check) {
+                        let left = 19.0 + ctx.text_width("Univers10", &version) + 10.0;
+                        let label = ctx.fit("BlackChancery16", &format!("{} available", newer.version), 136.0);
+                        ctx.text_button(c, [left, top, left + 150.0, bottom], &label, "BlackChancery16", Action::OpenUpdate);
+                    }
                 }
                 if *state.get() == Screen::SinglePlayer {
                     // Not retail: a small corner button, like Mods on the main menu; the retail Single Player menu has no Custom Missions entry.
@@ -163,7 +181,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
     let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome, net: Some(&m.net), net_lobby: m.net_lobby.is_some(), seats: m.seats.as_deref() };
     let action = match crate::menu::retail_button(*state.get(), impl_, &cx) {
         Some(RetailButton::Run(a)) if impl_.contains("Arrow") => {
-            arrow(ctx, c, rect, if impl_.contains("Prev") { "FrontEnd_Prev_Button" } else { "FrontEnd_Next_Button" }, a);
+            arrow(ctx, c, rect, !impl_.contains("Prev"), a);
             None
         }
         Some(RetailButton::Run(a)) => Some(a),
@@ -197,6 +215,9 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
             }
             (Screen::Load | Screen::Battle, "Saved Campaign Scrollable List") => {
                 save_list(ctx, c, rect, ui, strings);
+                if *state.get() == Screen::Load {
+                    save_details(ctx, c, ui);
+                }
                 None
             }
             (Screen::Battle, "Campaign Text Entry") if ig.page() == Some(Page::Save) => {
@@ -389,7 +410,14 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 None
             }
             (Screen::Fleet, "Ship Victory Points") => {
-                victory_points(ctx, c, rect, &format!("{} : ", text_of(strings, "IDGS_TPFRONTENDTEXT01_CURRENT_VICTORY_POINTS")), sk.points_left(lib));
+                let left = sk.points_left(lib);
+                victory_points(ctx, c, rect, &format!("{} : ", text_of(strings, "IDGS_TPFRONTENDTEXT01_CURRENT_VICTORY_POINTS")), left);
+                // Not retail: how much of the victory limit the fleet spends, as a bar under the points (red when over).
+                let limit = sk.victory_limit.max(1) as f32;
+                let spent = (limit - left as f32) / limit;
+                c.spawn((ctx.node(500.0, 110.0, 260.0, 5.0), BackgroundColor(Color::srgba(0.0, 0.05, 0.2, 0.8))));
+                let tint = if spent > 1.0 { Color::srgb(0.9, 0.25, 0.2) } else { GOLD };
+                c.spawn((ctx.node(500.0, 110.0, 260.0 * spent.clamp(0.0, 1.0), 5.0), BackgroundColor(tint)));
                 None
             }
             (Screen::Fleet, "Ship ViewPort Button") => {
@@ -450,7 +478,9 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
         }
     }
     let rows = stats.players.len().max(1) as f32;
-    stretched_window(ctx, c, [35.0, 160.0, 767.0, 190.0 + rows * 60.0 - 20.0]);
+    // Not retail: 14 px more at the bottom for the last row's details line.
+    let extra = if stats.players.values().any(|l| !l.details(pretty).is_empty()) { 14.0 } else { 0.0 };
+    stretched_window(ctx, c, [35.0, 160.0, 767.0, 190.0 + rows * 60.0 - 20.0 + extra]);
     c.spawn((ctx.node(39.0, 162.0, 724.0, 28.0), BackgroundColor(heading())));
     let columns = ["SHIPSSUNK", "SHIPSLEFT", "DAMAGEINFLICTED", "DAMAGETAKEN"].map(|k| s(&format!("IDGS_TPFRONTENDTEXT02_STATS_SCREEN_{k}")));
     for (i, title) in columns.iter().enumerate() {
@@ -475,17 +505,70 @@ fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameSt
             }
             ctx.text(c, "Univers10", cell, x, 128.0, cy, true, Color::WHITE);
         }
+        // Not retail: what the player sank by class, ships captured by boarding, lifeboats picked up and dockings, on one line under the row.
+        let details = ctx.fit("Univers10", &line.details(pretty), 686.0);
+        ctx.text(c, "Univers10", &details, 77.0, 686.0, cy + 21.0, false, Color::srgb(0.75, 0.78, 0.85));
     }
 }
 
-/// Rows of a save list (19 px each, mouse wheel scrolls): "name - N pts".
+/// Rows of a save list (19 px each, mouse wheel scrolls).
+/// Not retail: the rows read in columns (save name, mission, victory points, how long ago it was saved) under a title line, and a
+/// scrollbar appears when the list is longer than the box. Retail rows show only the save name.
+#[allow(deprecated)] // Interaction, see pointer.rs
 fn save_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ui: &SaveUi, strings: &Value) {
     let rows = ((b - t) / 19.0) as usize;
+    let bar = ui.list.len() > rows;
+    let right = if bar { r - 18.0 } else { r };
+    // Columns, right to left: Saved (90), VP (44), Mission (86); the name takes the rest.
+    let cols = [(right - 94.0, 90.0), (right - 140.0, 44.0), (right - 228.0, 86.0)];
+    let dim = Color::srgb(0.75, 0.75, 0.75);
+    let now = std::time::SystemTime::now();
     for (i, (s, _)) in ui.list.iter().enumerate().skip(ui.scroll).take(rows) {
-        cell(ctx, c, [l, t + (i - ui.scroll) as f32 * 19.0, r - l, 18.0], &format!("{}  -  {} pts", s.name, s.points), ui.selected == Some(i), Some(Action::PickSave(i)));
+        let y = t + (i - ui.scroll) as f32 * 19.0;
+        let name = ctx.fit(BODY_FONT, &s.name, cols[2].0 - l - 14.0);
+        cell(ctx, c, [l, y, right - l, 18.0], &name, ui.selected == Some(i), Some(Action::PickSave(i)));
+        let tint = if ui.selected == Some(i) { Color::srgb(1.0, 0.9, 0.4) } else { dim };
+        let mission = ctx.fit(BODY_FONT, &crate::menu::mission_label(&s.mission), cols[2].1);
+        for (text, (x, w)) in [(mission, cols[2]), (s.points.to_string(), cols[1]), (crate::menu::save_age(s.saved, now), cols[0])] {
+            ctx.text(c, BODY_FONT, &text, x, w, y + 9.0, false, tint);
+        }
+    }
+    if bar {
+        scrollbar(ctx, c, [r - 14.0, t, r, b], ScrollKind::Saves, ui.list.len(), rows, ui.scroll);
     }
     if let Some(m) = ui.status {
         ctx.text(c, BODY_FONT, strings[m].as_str().unwrap_or(m), l, r - l, t - 10.0, false, Color::srgb(1.0, 0.9, 0.4));
+    } else if !ui.list.is_empty() {
+        for (text, x, w) in [("Save", l + 8.0, 120.0), ("Mission", cols[2].0, cols[2].1), ("VP", cols[1].0, cols[1].1)] {
+            ctx.text(c, BODY_FONT, text, x, w, t - 10.0, false, dim);
+        }
+        // Not retail: clicking the Saved heading flips the list between newest and oldest first.
+        let saved = if ui.oldest_first { "Saved (old)" } else { "Saved (new)" };
+        c.spawn((ctx.node(cols[0].0, t - 19.0, cols[0].1, 18.0), Interaction::None, Action::SortSaves))
+            .with_children(|c| ctx.text(c, BODY_FONT, saved, 0.0, cols[0].1, 9.0, false, Color::WHITE));
+    }
+}
+
+/// Not retail: what the picked save holds, in the empty space under the Load / Remove buttons of the Load Campaign screen. Loading
+/// plays at the current difficulty, so it is not shown.
+fn save_details(ctx: &Ctx, c: &mut ChildSpawnerCommands, ui: &SaveUi) {
+    let Some((s, shipped)) = ui.selected.and_then(|n| ui.list.get(n)) else { return };
+    let mission = match crate::menu::mission_label(&s.mission) {
+        m if crate::campaign::is_campaign(&s.mission) => format!("{m} of 13"),
+        m => m,
+    };
+    let age = crate::menu::save_age(s.saved, std::time::SystemTime::now());
+    let when = if *shipped {
+        "Mission start".to_owned()
+    } else if age.is_empty() {
+        String::new()
+    } else {
+        format!("Saved {age}")
+    };
+    let name = ctx.fit(BODY_FONT, &s.name, 178.0);
+    for (i, line) in [name, mission, format!("{} VP", s.points), when].iter().enumerate() {
+        let tint = if i == 0 { Color::srgb(1.0, 0.9, 0.4) } else { Color::WHITE };
+        ctx.text(c, BODY_FONT, line, 50.0, 178.0, 360.0 + i as f32 * 20.0, true, tint);
     }
 }
 
@@ -543,8 +626,14 @@ fn options_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, controls: bool, ingame:
         row.with_children(|c| {
             // Measured on the original: rows in Univers10, the header in UniversBold14 (the widget declares Univers12).
             ctx.text(c, "Univers10", label, 12.0, 200.0, row_h / 2.0, false, Color::WHITE);
-            ctx.text(c, "Univers10", &key, (r - l) * 0.6, 100.0, row_h / 2.0, false, if cui.capture == Some(n) { gold } else { Color::WHITE });
+            let lit = cui.capture == Some(n) || cui.swapped == Some(n);
+            ctx.text(c, "Univers10", &key, (r - l) * 0.6, 100.0, row_h / 2.0, false, if lit { gold } else { Color::WHITE });
         });
+    }
+    // Not retail: a key taken from another control swaps that control onto the old key; say so, as the row may be out of view.
+    if let Some((_, label, key)) = cui.swapped.and_then(|n| binds.rows.get(n)) {
+        let note = format!("{label} moved to {}", crate::bindings::key_name(*key));
+        ctx.text(c, "Univers10", &note, l, r - l, b + 12.0, true, gold);
     }
     // Scroll thumb (the mouse wheel scrolls).
     let (sx, st, sh) = if ingame { (592.0, 239.0, 132.0) } else { (683.0, 189.0, 271.0) };
@@ -565,14 +654,15 @@ fn sound_display_page(ctx: &Ctx, c: &mut ChildSpawnerCommands, display: bool, in
     settings_frame(ctx, c, ingame, (Page::Options, Screen::Options));
     let title = if display { "IDGS_TPFRONTENDTEXT_SCREENS_DISPLAY_OPTIONS" } else { "IDGS_TPFRONTENDTEXT_SCREENS_SOUND_OPTIONS" };
     ctx.text(c, "BlackChancery22", &s(title), 250.0, 300.0, if ingame { 190.0 } else { 160.0 }, true, SETTINGS_GOLD);
-    // Display has seven rows (three more than retail), eight on the front end with Relay, so they sit closer; in game the last must
-    // clear the back arrow.
+    // Display has eight rows (four more than retail), nine on the front end with Relay, so they sit closer: on the front end Restore
+    // Defaults below them must end above the bottom frame (ref y 507, as before Check for Updates, #894); in game the last row must
+    // clear the back arrow. PROVISIONAL: the in-game page with its eighth row is not checked on a screenshot yet.
     let relay = display && !ingame;
     let (top, step, l, r) = match (ingame, display) {
         (true, false) => (215.0, 38.0_f32, 170.0, 630.0),
         (true, true) => (190.0, 29.0, 170.0, 630.0),
         (false, false) => (205.0, 50.0, 60.0, 700.0),
-        (false, true) => (195.0, 35.0, 60.0, 700.0),
+        (false, true) => (188.0, 32.0, 60.0, 700.0),
     };
     let h = step.min(36.0) - 4.0;
     let font = if display { "UniversLightBold14" } else { "UniversBold14" };
@@ -608,7 +698,7 @@ fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Se
         (true, _) => {
             let room = rect[2] - rect[0] - 24.0;
             match ctx.fonts.0.get("BlackChancery16") {
-                Some(f) => super::widgets::fit_start(&format!("{address}_"), room, |s| f.width(s)),
+                Some(f) => super::widgets::fit_start(&format!("{address}_"), room, |s| f.drawn_width(s)),
                 None => format!("{address}_"),
             }
         }
@@ -621,66 +711,106 @@ fn relay_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, settings: &crate::menu::Se
     }
 }
 
-/// Mods screen: the list on the left (sortable column titles, check boxes, scrollbar), the picked mod on the right, the category
-/// pull-down above it. PROVISIONAL: no retail screen, so the layout and the strings are ours.
+/// Mods screen: the list on the left (sortable column titles, category headings, check boxes, scrollbar), the picked mod on the
+/// right, the search above it. PROVISIONAL: no retail screen, so the layout and the strings are ours.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::ModList) {
-    use crate::menu::{MOD_ROWS, ModCol};
+    use crate::menu::{MOD_ROWS, ModCol, ModKind, ModRow};
     settings_frame(ctx, c, false, (Page::Options, Screen::Main));
     ctx.text(c, "BlackChancery22", "Mods", 250.0, 300.0, 120.0, true, SETTINGS_GOLD);
     let rows = mods.rows();
+    let dim = Color::srgb(0.75, 0.78, 0.85);
+    // Not retail: the page is the engine's own. Mods grouped under a folding heading per category with how many are on, an Effect
+    // column coloured by the gameplay check, a search typed on the page, and on the right a one-line summary under the name, a
+    // Needs attention box and what a gameplay mod changes.
+    let effect = |i: usize| match mods.kind(i) {
+        Some(ModKind::Gameplay(_)) => ("gameplay", Color::srgb(1.0, 0.62, 0.3)),
+        Some(ModKind::Looks) => ("looks", Color::srgb(0.55, 0.85, 0.55)),
+        Some(ModKind::Unknown(_)) => ("not checked", dim),
+        None => ("checking...", dim),
+    };
     // Left: the list.
     stretched_window(ctx, c, [48.0, 128.0, 470.0, 478.0]);
     ctx.fill(c, [52.0, 132.0, 414.0, 20.0], heading());
     let arrow = |col| if mods.sort.0 == col { if mods.sort.1 { " ^" } else { " v" } } else { "" };
-    let cols = [(ModCol::Enabled, "On", 52.0, 36.0), (ModCol::Name, "Name", 88.0, 200.0), (ModCol::Category, "Category", 288.0, 100.0), (ModCol::Version, "Version", 388.0, 78.0)];
+    let cols = [(ModCol::Enabled, "On", 52.0, 36.0), (ModCol::Name, "Name", 88.0, 200.0), (ModCol::Effect, "Effect", 288.0, 100.0), (ModCol::Version, "Version", 388.0, 78.0)];
     for (col, label, x, w) in cols {
         c.spawn((ctx.node(x, 132.0, w, 20.0), Interaction::None, Action::SortMods(col), BackgroundColor(Color::NONE), Rest(Color::NONE))).with_children(|c| {
             ctx.text(c, BODY_FONT, &format!("{label}{}", arrow(col)), 6.0, w - 6.0, 10.0, false, Color::WHITE);
         });
     }
-    for (n, &i) in rows.iter().enumerate().skip(mods.scroll).take(MOD_ROWS) {
-        let m = &mods.mods[i];
+    for (n, row) in rows.iter().enumerate().skip(mods.scroll).take(MOD_ROWS) {
         let (y, h) = (154.0 + (n - mods.scroll) as f32 * 19.5, 19.5);
-        let fill = BackgroundColor(if mods.picked == Some(i) { picked() } else { Color::NONE });
-        c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::PickMod(i), fill)).with_children(|c| {
-            c.spawn((ctx.node(12.0, 2.5, 14.0, 14.0), Interaction::None, Action::ToggleMod(i))).with_children(|c| check_box(ctx, c, [0.0, 0.0, 14.0, 14.0], m.enabled));
-            ctx.text(c, BODY_FONT, &m.name, 42.0, 196.0, h / 2.0, false, Color::WHITE);
-            ctx.text(c, BODY_FONT, &m.category, 242.0, 100.0, h / 2.0, false, Color::WHITE);
-            ctx.text(c, BODY_FONT, &m.version, 342.0, 70.0, h / 2.0, false, Color::WHITE);
-        });
+        match *row {
+            ModRow::Category { name, on, total, open } => {
+                let fill = BackgroundColor(heading().with_alpha(0.45));
+                c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::ToggleModGroup(name.to_owned()), fill)).with_children(|c| {
+                    chevron(ctx, c, if open { Point::Down } else { Point::Right }, 20.0, (14.0 * ctx.scale, h / 2.0 * ctx.scale), GOLD);
+                    ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", name, 280.0), 30.0, 280.0, h / 2.0, false, GOLD);
+                    ctx.text_end(c, "Univers10", &format!("{on} of {total} on"), 306.0, 100.0, h / 2.0, dim);
+                });
+            }
+            ModRow::Mod(i) => {
+                let m = &mods.mods[i];
+                let fill = BackgroundColor(if mods.picked == Some(i) { picked() } else { Color::NONE });
+                c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::PickMod(i), fill)).with_children(|c| {
+                    c.spawn((ctx.node(12.0, 2.5, 14.0, 14.0), Interaction::None, Action::ToggleMod(i))).with_children(|c| check_box(ctx, c, [0.0, 0.0, 14.0, 14.0], m.enabled));
+                    // Not retail: a mark between the check box and the name when the mod needs attention (the panel says why).
+                    if !mods.warnings(i).is_empty() {
+                        ctx.text(c, "UniversBold14", "!", 29.0, 10.0, h / 2.0, true, Color::srgb(1.0, 0.75, 0.55));
+                    }
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.name, 192.0), 42.0, 196.0, h / 2.0, false, Color::WHITE);
+                    let (label, tint) = effect(i);
+                    ctx.text(c, BODY_FONT, label, 242.0, 100.0, h / 2.0, false, tint);
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.version, 66.0), 342.0, 70.0, h / 2.0, false, Color::WHITE);
+                });
+            }
+        }
     }
     scrollbar(ctx, c, [472.0, 128.0, 488.0, 478.0], ScrollKind::Mods, rows.len(), MOD_ROWS, mods.scroll);
-    let note = if mods.mods.is_empty() { String::new() } else { format!("{} of {} shown. Changes apply the next time the game starts.", rows.len(), mods.mods.len()) };
+    let note = if mods.mods.is_empty() { String::new() } else { "Changes apply the next time the game starts.".to_string() };
     ctx.text(c, "Univers10", &note, 48.0, 422.0, 490.0, false, Color::WHITE);
-    // Right: the category filter and the picked mod.
-    let filter = format!("Category: {}", mods.category.as_deref().unwrap_or("All"));
-    pulldown_cell(ctx, c, [490.0, 128.0, 752.0, 150.0], &filter, mods.filter_open, Some(Action::ModFilterOpen), true);
+    // Right: the search and the picked mod.
+    let shown = mods.shown().len();
+    let find = if mods.search.is_empty() { "Find: type a name".to_string() } else { format!("Find: {}_", mods.search) };
+    cell(ctx, c, [490.0, 128.0, 180.0, 22.0], &find, !mods.search.is_empty(), None::<Action>);
+    ctx.text_end(c, "Univers10", &format!("{shown} of {}", mods.mods.len()), 672.0, 80.0, 139.0, dim);
     stretched_window(ctx, c, [490.0, 158.0, 752.0, 478.0]);
     match mods.picked.and_then(|i| mods.mods.get(i).map(|m| (i, m))) {
         Some((i, m)) => {
-            ctx.text(c, "UniversBold14", &m.name, 506.0, 230.0, 178.0, false, Color::WHITE);
+            ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", &m.name, 230.0), 506.0, 230.0, 178.0, false, Color::WHITE);
             let bundled = crate::bundled_mods_dir().is_some_and(|d| m.dir.starts_with(d));
+            let subtitle = format!("{}  ·  version {}  ·  {}", m.category, m.version, if bundled { "bundled" } else { "installed" });
+            ctx.text(c, "Univers10", &ctx.fit("Univers10", &subtitle, 230.0), 506.0, 230.0, 195.0, false, dim);
             let folder = m.dir.file_name().map_or(String::new(), |f| f.to_string_lossy().into_owned());
-            let lines = [
-                ("Category", m.category.clone()),
-                ("Version", m.version.clone()),
-                ("Source", (if bundled { "bundled" } else { "installed" }).into()),
-                ("Default", (if m.default { "on" } else { "off" }).into()),
-                ("Folder", folder),
-                ("Effect", mods.kind_label(i)),
-            ];
+            let lines = [("Default", (if m.default { "on" } else { "off" }).to_string()), ("Folder", folder), ("Effect", mods.kind_label(i))];
             for (k, (label, value)) in lines.iter().enumerate() {
-                let cy = 202.0 + k as f32 * 16.0;
+                let cy = 214.0 + k as f32 * 16.0;
                 ctx.text(c, "Univers10", label, 506.0, 60.0, cy, false, Color::WHITE);
                 ctx.text(c, "Univers10", ":", 566.0, 8.0, cy, false, Color::WHITE);
-                ctx.text(c, "Univers10", value, 576.0, 170.0, cy, false, GOLD);
+                ctx.text(c, "Univers10", &ctx.fit("Univers10", value, 160.0), 576.0, 170.0, cy, false, GOLD);
+            }
+            let mut y = 256.0;
+            let warnings = mods.warnings(i);
+            if !warnings.is_empty() {
+                let h = 18.0 + 26.0 * warnings.len().min(3) as f32;
+                ctx.fill(c, [500.0, y, 242.0, h], Color::srgba(0.55, 0.12, 0.08, 0.55));
+                ctx.text(c, "Univers12", "Needs attention", 508.0, 220.0, y + 9.0, false, Color::srgb(1.0, 0.75, 0.55));
+                for (k, w) in warnings.iter().take(3).enumerate() {
+                    let top = y + 18.0 + k as f32 * 26.0;
+                    wrapped(ctx, c, "Univers10", w, [508.0, top, 736.0, top + 26.0]);
+                }
+                y += h + 6.0;
+            }
+            if let Some(ModKind::Gameplay(items)) = mods.kind(i) {
+                wrapped(ctx, c, "Univers10", &format!("Changes: {}", items.join(", ")), [506.0, y, 736.0, y + 28.0]);
+                y += 32.0;
             }
             let label = if m.enabled { "Switch off" } else { "Switch on" };
             if mods.offers_bake(i) {
                 // The HD skies are baked here from the player's own copy (`menu::SkyBake`): a status line and a second button.
                 use crate::menu::SkyBake;
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 380.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, y, 736.0, 380.0]);
                 let status = match &mods.bake {
                     SkyBake::Idle => "HD skies are made once on this computer from your own game files. It takes a few minutes.".to_string(),
                     SkyBake::Running { percent: Some(p), .. } => format!("Baking the HD skies: {p}%"),
@@ -693,7 +823,7 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
                 ctx.text_button(c, [498.0, 440.0, 618.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
                 ctx.text_button(c, [624.0, 440.0, 744.0, 468.0], bake, "BlackChancery16", Action::BakeSkies);
             } else {
-                wrapped(ctx, c, "Univers10", &m.description, [506.0, 306.0, 736.0, 430.0]);
+                wrapped(ctx, c, "Univers10", &m.description, [506.0, y, 736.0, 430.0]);
                 ctx.text_button(c, [546.0, 440.0, 696.0, 468.0], label, "BlackChancery16", Action::ToggleMod(i));
             }
         }
@@ -708,31 +838,59 @@ fn mods_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, mods: &crate::menu::M
             wrapped(ctx, c, "Univers10", &dir, [506.0, 256.0, 736.0, 330.0]);
         }
     }
-    if mods.filter_open {
-        let entries = std::iter::once("All".to_string()).chain(mods.categories()).enumerate().map(|(k, f)| (f, Action::ModFilter(k))).collect();
-        dropdown(ctx, c, Action::ModFilterOpen, [490.0, 150.0, 262.0, 22.0], entries, None);
-    }
 }
 
 /// Not retail: Single Player > Custom Missions (laid out like the Mods page), the missions mods add, grouped by campaign (mod),
 /// and the picked one's description with Play.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn missions_page_view(ctx: &Ctx, c: &mut ChildSpawnerCommands, missions: &crate::menu::MissionList) {
-    use crate::menu::MISSION_ROWS;
+    use crate::menu::{MISSION_ROWS, MissionRow};
     settings_frame(ctx, c, false, (Page::Options, Screen::SinglePlayer));
     ctx.text(c, "BlackChancery22", "Custom Missions", 250.0, 300.0, 120.0, true, SETTINGS_GOLD);
     stretched_window(ctx, c, [48.0, 128.0, 470.0, 478.0]);
+    // Not retail: the page is the engine's own. Missions grouped under a heading per campaign that folds them away, a # and a Map
+    // column, a scrollbar past 16 rows and a count under the list.
+    let rows = missions.rows();
+    let bar = rows.len() > MISSION_ROWS;
+    let width = if bar { 396.0 } else { 414.0 };
     ctx.fill(c, [52.0, 132.0, 414.0, 20.0], heading());
-    for (label, x, w) in [("Mission", 64.0, 200.0), ("Campaign", 270.0, 190.0)] {
+    for (label, x, w) in [("#", 60.0, 20.0), ("Mission", 84.0, 190.0), ("Map", 290.0, 150.0)] {
         ctx.text(c, BODY_FONT, label, x, w, 142.0, false, Color::WHITE);
     }
-    for (n, m) in missions.list.iter().enumerate().skip(missions.scroll).take(MISSION_ROWS) {
-        let (y, h) = (154.0 + (n - missions.scroll) as f32 * 19.5, 19.5);
-        let fill = BackgroundColor(if missions.picked == Some(n) { picked() } else { Color::NONE });
-        c.spawn((ctx.node(52.0, y, 414.0, h), Interaction::None, Action::PickMission(n), fill)).with_children(|c| {
-            ctx.text(c, BODY_FONT, &m.name, 12.0, 200.0, h / 2.0, false, Color::WHITE);
-            ctx.text(c, BODY_FONT, &m.campaign, 218.0, 190.0, h / 2.0, false, Color::WHITE);
-        });
+    let dim = Color::srgb(0.75, 0.78, 0.85);
+    for (i, row) in rows.iter().enumerate().skip(missions.scroll).take(MISSION_ROWS) {
+        let (y, h) = (154.0 + (i - missions.scroll) as f32 * 19.5, 19.5);
+        match *row {
+            MissionRow::Campaign { name, count, open } => {
+                let fill = BackgroundColor(heading().with_alpha(0.45));
+                c.spawn((ctx.node(52.0, y, width, h), Interaction::None, Action::ToggleCampaign(name.to_owned()), fill)).with_children(|c| {
+                    let point = if open { Point::Down } else { Point::Right };
+                    chevron(ctx, c, point, 20.0, (14.0 * ctx.scale, h / 2.0 * ctx.scale), GOLD);
+                    let label = ctx.fit("UniversBold14", name, width - 110.0);
+                    ctx.text(c, "UniversBold14", &label, 30.0, width - 110.0, h / 2.0, false, GOLD);
+                    let n = if count == 1 { "1 mission".to_string() } else { format!("{count} missions") };
+                    ctx.text_end(c, "Univers10", &n, width - 108.0, 100.0, h / 2.0, dim);
+                });
+            }
+            MissionRow::Mission { n, place } => {
+                let m = &missions.list[n];
+                let fill = BackgroundColor(if missions.picked == Some(n) { picked() } else { Color::NONE });
+                c.spawn((ctx.node(52.0, y, width, h), Interaction::None, Action::PickMission(n), fill)).with_children(|c| {
+                    ctx.text(c, BODY_FONT, &place.to_string(), 8.0, 20.0, h / 2.0, false, dim);
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.name, 200.0), 32.0, 200.0, h / 2.0, false, Color::WHITE);
+                    ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &m.id, width - 246.0), 238.0, width - 246.0, h / 2.0, false, dim);
+                });
+            }
+        }
+    }
+    if bar {
+        scrollbar(ctx, c, [452.0, 154.0, 466.0, 466.0], ScrollKind::Missions, rows.len(), MISSION_ROWS, missions.scroll);
+    }
+    let campaigns = missions.campaigns().len();
+    if campaigns > 0 {
+        let plural = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+        let count = format!("{} from {}", plural(missions.list.len(), "mission"), plural(campaigns, "mod"));
+        ctx.text(c, "Univers10", &count, 56.0, 300.0, 488.0, false, dim);
     }
     stretched_window(ctx, c, [490.0, 128.0, 752.0, 478.0]);
     match missions.picked.and_then(|n| missions.list.get(n).map(|m| (n, m))) {
@@ -769,7 +927,7 @@ fn settings_frame(ctx: &Ctx, c: &mut ChildSpawnerCommands, ingame: bool, (page, 
     }
     let back = Action::Goto(if ingame { Screen::Battle } else { screen }).with_page(ingame.then_some(page));
     let ([cx, cy], r) = if ingame { ([402.0, 442.0], 45.0) } else { ([402.0, 551.0], 51.0) };
-    arrow(ctx, c, [cx - r, cy - r, cx + r, cy + r], "FrontEnd_Prev_Button", back);
+    arrow(ctx, c, [cx - r, cy - r, cx + r, cy + r], false, back);
 }
 
 /// The in-game window frame (top-left 672x446 of the 768x512 `fe_ingame_window` sheet) stretched over `[l, t, r, b]`.
@@ -834,9 +992,6 @@ fn map_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, strings: &Va
     scrollbar(ctx, c, [727.0, 155.0, 752.0, 322.0], ScrollKind::Maps, rows.len(), MAP_ROWS, sk.map_scroll);
 }
 
-/// Rows of the game list that fit its area (the original's list scrolls; a LAN rarely has more). PROVISIONAL.
-const GAME_ROWS: usize = 7;
-
 /// The game list (`menu::net_menu`): the original's Game Name / Map / Type / Players columns in its list area, plus our Status column
 /// (#750 section 3). A game that cannot be joined (map not installed, full, another version) is greyed: it can be picked to read why,
 /// not joined. Not retail: "Show all" shows the games of other versions the list hides (#833 phase D). PROVISIONAL: column positions
@@ -856,11 +1011,13 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         "Net".into(),
         "Status".into(),
     ];
-    let widths = [120.0, 105.0, 70.0, 70.0, 60.0, r - l - 445.0];
+    // Status leaves room for the scrollbar at the right.
+    let widths = [120.0, 105.0, 70.0, 70.0, 60.0, r - l - 470.0];
     for ((x, h), w) in cols.iter().zip(&heads).zip(widths) {
         ctx.text(c, "UniversBold14", &ctx.fit("UniversBold14", h, w - 4.0), l + x, w, t + 15.0, false, Color::WHITE);
     }
-    for (i, row) in net.rows.iter().enumerate().take(GAME_ROWS) {
+    let first = crate::menu::game_first(net);
+    for (i, row) in net.rows.iter().skip(first).take(GAME_ROWS).enumerate() {
         let y = t + 32.0 + i as f32 * 19.0;
         let tint = if row.greyed() { Color::srgb(0.5, 0.5, 0.5) } else { Color::WHITE };
         let mut cell = c.spawn((ctx.node(l + 4.0, y, r - l - 8.0, 19.0), BackgroundColor(if row.selected { picked() } else { Color::NONE })));
@@ -875,6 +1032,7 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
             }
         });
     }
+    scrollbar(ctx, c, [r - 26.0, t + 30.0, r - 6.0, t + 34.0 + GAME_ROWS as f32 * 19.0], ScrollKind::Games, net.rows.len(), GAME_ROWS, first);
     if net.rows.is_empty() {
         let none = if net.hidden > 0 { "No games of this version found yet." } else { "No games found yet." };
         ctx.text(c, BODY_FONT, none, l + 10.0, r - l - 20.0, t + 42.0, false, Color::srgb(0.75, 0.75, 0.75));
@@ -885,10 +1043,16 @@ fn game_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], ne
         ctx.text_button(c, [r - 150.0, b - 26.0, r - 10.0, b - 6.0], &label, BODY_FONT, Action::ShowAllGames);
     }
     // The relay cannot be asked: the local network's games still show (#833). The whole width unless Show all is there.
+    let w = if net.hidden > 0 || net.show_all { r - l - 170.0 } else { r - l - 20.0 };
     if let Some(why) = &net.internet_down {
-        let w = if net.hidden > 0 || net.show_all { r - l - 170.0 } else { r - l - 20.0 };
         let line = ctx.fit(BODY_FONT, &format!("Internet games unavailable: {why}"), w);
         ctx.text(c, BODY_FONT, &line, l + 10.0, w, b - 14.0, false, Color::srgb(1.0, 0.6, 0.5));
+    } else if !net.rows.is_empty() {
+        // Not retail: how many games the list holds and where they are.
+        let lan = net.rows.iter().filter(|r| r.code.is_none()).count();
+        let games = if net.rows.len() == 1 { "1 game".to_string() } else { format!("{} games", net.rows.len()) };
+        let line = format!("{games} · {lan} on your network{}", if net.relay { " · internet games listed" } else { "" });
+        ctx.text(c, BODY_FONT, &ctx.fit(BODY_FONT, &line, w), l + 10.0, w, b - 14.0, false, Color::srgb(0.75, 0.78, 0.85));
     }
 }
 
@@ -912,7 +1076,7 @@ fn text_box(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], cap
     // #750 M: a long address or name: while typing its end shows (the caret), else its beginning.
     let room = r - x - 16.0;
     let shown = match ctx.fonts.0.get(BODY_FONT) {
-        Some(f) if typing => super::widgets::fit_start(&format!("{text}_"), room, |s| f.width(s)),
+        Some(f) if typing => super::widgets::fit_start(&format!("{text}_"), room, |s| f.drawn_width(s)),
         _ => ctx.fit(BODY_FONT, text, room),
     };
     cell(ctx, c, [x, t + 4.0, r - x, b - t - 8.0], &shown, typing, Some(Action::Focus(Some(field))));
@@ -928,6 +1092,9 @@ fn team_label(s: &dyn Fn(&str) -> String, team: i32) -> String {
     s(&format!("IDGS_TPTEAMNAMES_TEAM_{}", team + 1))
 }
 
+/// Not retail: the right end of the lobby's Team column in a network lobby, which leaves room for the Ready column.
+const TEAM_END_NET: f32 = 735.0;
+
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Skirmish, net: Option<&crate::menu::NetSeats>, strings: &Value) {
     let s = |id: &str| strings[id].as_str().unwrap_or(id).to_string();
@@ -936,13 +1103,18 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
     let dy = rect[1] - 155.0;
     stretched_window(ctx, c, [222.0, 122.0 + dy, 782.0, 448.0 + dy]);
     c.spawn((ctx.node(226.0, 124.0 + dy, 552.0, 30.0), BackgroundColor(heading())));
+    // Not retail: a network lobby gives the Team column's right end to a Ready column (a tick per ready player).
+    let team_end = if net.is_some() { TEAM_END_NET } else { 779.0 };
     for (id, x0, x1) in [
         ("IDGS_TPFRONTENDTEXT03_FLAG", 236.0, 292.0),
         ("IDGS_TPFRONTENDTEXT_SCREENS_PLAYER", 287.0, 460.0),
         ("IDGS_TPFRONTENDTEXT03_FLEET", 470.0, 561.0),
-        ("IDGS_TPFRONTENDTEXT02_TEAM", 571.0, 779.0),
+        ("IDGS_TPFRONTENDTEXT02_TEAM", 571.0, team_end),
     ] {
         ctx.text(c, "UniversBold14", &s(id), x0, x1 - x0, 138.0 + dy, true, Color::WHITE);
+    }
+    if net.is_some() {
+        ctx.text(c, "UniversBold14", "Ready", team_end, 779.0 - team_end, 138.0 + dy, true, Color::WHITE);
     }
     let teams = &sk.map_doc.teams;
     for (i, slot) in sk.slots.iter().enumerate() {
@@ -991,7 +1163,10 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
             let arrows = |a: &Option<Action>| sk.free_teams() && (net.is_none() || a.is_some());
             let (fleet_arrow, team_arrow) = (arrows(&fleet_pull), arrows(&team_pull));
             cells.push((470.0, 561.0, race, fleet_pull, fleet_arrow));
-            cells.push((571.0, 772.0, team, team_pull, team_arrow));
+            cells.push((571.0, if net.is_some() { TEAM_END_NET } else { 772.0 }, team, team_pull, team_arrow));
+        }
+        if let Some(n) = net.filter(|_| slot.kind == Kind::Human) {
+            check_box(ctx, c, [(team_end + 779.0) / 2.0 - 9.0, cy - 9.0, 18.0, 18.0], n.ready(i));
         }
         // PROVISIONAL (the spec does not say how the original marks it): a ready player's name in gold.
         let ready = net.is_some_and(|n| n.ready(i));
@@ -1003,24 +1178,17 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
         }
     }
     if sk.flag_picker {
-        // Retail: a modal gold frame over the lobby with the fleet type's ten flags, two rows of five 75 apart; only a pick closes it.
+        // Retail: a modal gold frame over the lobby with the fleet type's ten flags, two rows of five 75 apart, filled column by
+        // column (flag k at column k / 2, row k % 2); only a pick closes it.
         let base = sk.human().map_or(Race::Navy, |h| h.race).flag_base();
         modal_blocker(ctx, c, Action::FlagPicker(true));
         c.spawn((ctx.node(150.0, 175.0, 475.0, 245.0), ZIndex(2))).with_children(|c| {
             ctx.image(c, "menu/frontenddialogscreen.png", None, 0.0, 0.0, 475.0, 245.0, Color::WHITE);
             for k in 0..10usize {
-                let (x, y) = (87.0 + (k % 5) as f32 * 75.0 - 33.5, 76.0 + (k / 5) as f32 * 75.0 - 33.5);
-                // A flag another fleet of this type already flies is shown dimmed and cannot be taken.
-                let taken = sk.human().is_some_and(|h| sk.flag_taken(sk.me().unwrap_or(0), h.race, k as u8));
-                let mut b = c.spawn((ctx.node(x, y, 67.0, 67.0), Interaction::None, bevy::ui::FocusPolicy::Block));
-                if !taken {
-                    b.insert(Action::PickFlag(k as u8));
-                }
-                b.with_children(|c| {
+                let (x, y) = (87.0 + (k / 2) as f32 * 75.0 - 33.5, 76.0 + (k % 2) as f32 * 75.0 - 33.5);
+                // The original draws all ten alike and takes any (another fleet of the type may fly it too).
+                c.spawn((ctx.node(x, y, 67.0, 67.0), Interaction::None, bevy::ui::FocusPolicy::Block, Action::PickFlag(k as u8))).with_children(|c| {
                     piece(ctx, c, &format!("FrontEnd_Flag_Icon_{:02}", base + k), [0.0, 0.0, 67.0, 67.0]);
-                    if taken {
-                        c.spawn((ctx.node(0.0, 0.0, 67.0, 67.0), BackgroundColor(Color::srgba(0.0, 0.05, 0.15, 0.65))));
-                    }
                 });
             }
         });
@@ -1030,7 +1198,7 @@ fn players_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], sk: &Sk
         let (x0, x1, row) = match cell {
             Cell::Player(i) => (287.0, 460.0, i),
             Cell::Fleet(i) => (470.0, 561.0, i),
-            Cell::Team(i) => (571.0, 779.0, i),
+            Cell::Team(i) => (571.0, if net.is_some() { TEAM_END_NET } else { 779.0 }, i),
         };
         let choices = net.map_or_else(|| sk.choices(cell), |n| n.choices(sk, cell));
         let entries = choices.into_iter().map(|choice| {
@@ -1180,15 +1348,17 @@ fn ship_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, _rect: [f32; 4], sk: &Skir
     let left = sk.points_left(lib);
     for (row, &ci) in list.iter().enumerate().skip(sk.scroll).take(SHIP_ROWS) {
         let y = 338.0 + (row - sk.scroll) as f32 * 19.0;
-        // Point cost right-aligned; hulls the points left cannot pay for are dimmed (retail shows neither: PROVISIONAL).
+        // Point cost right-aligned; hulls the points left cannot pay for are dimmed (retail shows neither: PROVISIONAL). Not retail:
+        // a dimmed hull says how many more points it needs.
         let cost = lib.classes[ci].points;
         let grey = i64::from(cost) > left;
+        let need = grey.then(|| format!("need {}", i64::from(cost) - left));
         list_row_cost(
             ctx,
             c,
             [505.0, y, 215.0, 19.0],
             &class_name(lib, ci, strings),
-            (None, Some(&cost.to_string())),
+            (None, need.as_deref(), Some(&cost.to_string())),
             sk.ship_chosen && row == sk.ship_pick,
             grey,
             Action::PickShip(row),
@@ -1204,12 +1374,18 @@ fn fleet_list(ctx: &Ctx, c: &mut ChildSpawnerCommands, sk: &Skirmish, lib: &Libr
     let icons: Vec<_> = fleet.iter().map(|n| lib.classes.iter().find(|cl| &cl.name == n).map(|cl| cl.icon("ShipBar"))).collect();
     let icons: Vec<_> = icons.iter().map(Option::as_deref).collect();
     fleet_bar(ctx, c, (sk.slot_scroll, sk.fleet_size), &icons, None, Action::SlotScroll, Action::PickFleet);
+    // Not retail: each ship's hull cost along the bottom of its slot (the bar's frame ends just under the slots).
+    for (k, name) in fleet.iter().enumerate().skip(sk.slot_scroll).take(crate::menu::SLOT_BAR) {
+        if let Some(cl) = lib.classes.iter().find(|cl| &cl.name == name) {
+            ctx.text(c, "Univers10", &cl.points.to_string(), 75.0 + (k - sk.slot_scroll) as f32 * 65.0, 60.0, 543.0, true, GOLD);
+        }
+    }
 }
 
 /// A class's displayable name ('Displayable Shipname String ID'), else its WOT name tidied up.
 pub(super) fn class_name(lib: &Library, ci: usize, strings: &Value) -> String {
     let cl = &lib.classes[ci];
-    cl.display_name.as_deref().and_then(|id| strings[id].as_str()).map_or_else(|| pretty(&cl.name), String::from)
+    crate::menu::shown_ship_name(&cl.name, cl.display_name.as_deref(), strings)
 }
 
 /// Ship Information for the picked hull (`info_panel`): seven stat lines and the point cost, as retail.

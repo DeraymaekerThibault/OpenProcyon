@@ -12,11 +12,11 @@ use outcome::end_line_id;
 pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{
-    HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, scenery_transform, spawn_scenario,
-    spawn_ship,
+    HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, SceneryKind, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, may_be_armed, scenery_kind,
+    scenery_transform, spawn_scenario, spawn_ship, takes_owner, uncrewed,
 };
 #[cfg(test)]
-use spawn::{ambient_effect, base_owner, setup_islands};
+use spawn::{ambient_effect, base_owner, setup_islands, skirmish_refusal};
 
 #[derive(Component)]
 pub struct Scenario;
@@ -232,7 +232,7 @@ pub fn enter_battle(
     if sk.map.is_some() {
         cfg.map = sk.map.clone();
         cfg.groups = sk.plan(&lib);
-        cfg.ended = None;
+        (cfg.ended, cfg.mission_ship) = (None, None);
     }
     spawn_scenario(&mut commands, &assets, &lib, &fxl, &shapes, &asteroids, &cfg);
 }
@@ -351,7 +351,8 @@ pub fn restart(
     }
     let new_mission = next.is_some();
     if new_mission {
-        cfg.map = next;
+        // `--ship` play-tests the one mission it was given with.
+        (cfg.map, cfg.mission_ship) = (next, None);
     }
     cfg.ended = None;
     reset_console_state(&mut cheats, &mut dev, new_mission);

@@ -12,6 +12,7 @@ fn app(mission: &str) -> App {
         .init_resource::<crate::scenario::Difficulty>()
         .insert_resource(crate::campaign::load_id(mission))
         .add_message::<ShipLost>()
+        .add_message::<PickedUp>()
         .add_message::<crate::audio::Sfx>()
         .add_systems(Update, (crate::tick_start, lifeboats).chain());
     app
@@ -167,6 +168,7 @@ fn abandon_app() -> App {
         .insert_resource(Library { classes: vec![hull, boat], guns: default(), bullets: default(), names: default(), clips: default() })
         .insert_resource(crate::combat::SimRng::new(5))
         .add_message::<ShipLost>()
+        .add_message::<PickedUp>()
         .add_message::<crate::audio::Sfx>()
         .add_systems(Update, (crate::tick_start, lifeboats).chain());
     app

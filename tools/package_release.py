@@ -3,6 +3,7 @@ usage: python -m tools.package_release NAME [--relay HOST:PORT]   (after `cargo 
 Writes dist/NAME/ (the folder players unpack) and, outside Windows, dist/NAME.tar.gz (keeps the executable bits).
 --relay: the relay the game list and internet games use unless the player sets another in Options, written to release.json beside
 the game (#833 phase D; release.yml gives the project's). Without it the package has no default relay.
+release.json always names the repository whose releases the game's update check asks about (`updates`, #894: REPO_URL's).
 Used by .github/workflows/release.yml; runs the same locally."""
 
 import importlib.metadata
@@ -28,6 +29,8 @@ IMPORTER_DATA = [
 
 # The one place that names the project repository (the text of PLAY.txt).
 REPO_URL = "https://github.com/DeraymaekerThibault/OpenProcyon"
+# The same repository as the update check names it (`owner/name`, `update::RELEASE_KEY` in release.json).
+UPDATES = REPO_URL.removeprefix("https://github.com/")
 PLAY = """OpenProcyon: an unofficial, open-source engine for Treasure Planet: Battle at Procyon (2002).
 This download contains no game content: you need your own copy of the original game.
 
@@ -40,6 +43,11 @@ This download contains no game content: you need your own copy of the original g
    Then run {game} (add --mission 1 to go straight into Mission 1).
 3. Optional HD skies: in Mods, pick "Remaster look" and press "Bake HD skies" (a few minutes, once). They are made from your
    own game files, so they cannot be part of the download. From a terminal: {importer} --bake-skies
+
+Updates: at start the game asks GitHub once whether a newer release exists, and the main menu says so when there is
+one. The request carries no personal data: it names the program only as "OpenProcyon" (GitHub sees your
+address, as for any web request). To turn it off: Check for Updates in Options > Display Options (the game then
+asks nothing), or set PROCYON_UPDATE_CHECK=0.
 
 OpenProcyon is free software under the GNU GPL v3.0 or later (LICENSE); source code:
 {repo}
@@ -190,8 +198,10 @@ def freeze_importer(work):
 
 
 def release_json(relay):
-    """release.json's text: the default relay."""
-    return json.dumps({"relay": relay}, indent=2) + "\n"
+    """release.json's text: the default relay (when given) and the repository the update check asks about."""
+    doc = {"relay": relay} if relay else {}
+    doc["updates"] = UPDATES
+    return json.dumps(doc, indent=2) + "\n"
 
 
 def main(argv):
@@ -220,8 +230,7 @@ def main(argv):
     # The bundled mods (JSON diffs of our own, no game content) are listed in the Mods screen, off until the player ticks them.
     shutil.copytree(REPO / "mods", out / "mods")
     windows = sys.platform == "win32"
-    if relay:
-        (out / RELEASE_FILE).write_text(release_json(relay), encoding="utf-8")
+    (out / RELEASE_FILE).write_text(release_json(relay), encoding="utf-8")
     internet = INTERNET.format(relay=relay, repo=REPO_URL) if relay else ""
     (out / "PLAY.txt").write_text(
         PLAY.format(

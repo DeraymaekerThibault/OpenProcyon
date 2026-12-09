@@ -27,7 +27,7 @@ described in our own words.
   host/ready flags. Column titles use the Players / Race / Team strings.
 - Ship Selection Screen (`Ship Selection Screen.tst`, backdrop `ShipScreen`): tabs Ships/Crew/Arms, a ship viewport, Ship
   Information, Ship Victory Points, Ship Types Available (scrollable list), Add, Drop, Auto Assign, Fleet Select (the fleet being built),
-  Load/Save Fleet. Launching without a fleet gives "You must select a fleet to continue."; losing/changing team resets the fleet.
+  Load/Save Fleet. Launching without a fleet gives "You must select a fleet to continue."; changing fleet type resets the fleet (a team change does not, see the Lobby notes).
 - Ship Types Available (`ShipSelectionScrollableTextList`, populate): walks every registered entity type and lists the ship
   types whose `Ship Race` equals the player's fleet type. No other filter was found there.
 
@@ -44,13 +44,24 @@ keep the letters.
 
 **Lobby on an open map.** You alone; the other seven slots start *Open*. Each slot's player cell is a pull-down: a Computer slot lists
 Computer / Open / Close, an Open slot Open / Close / Computer (the current value first). A slot turned back to Open or Closed shows no
-fleet or team. *Launch Game* and *I'm Ready* are greyed until the setup is valid (a computer opponent and an assembled fleet; the
-exact trigger of each is PROVISIONAL).
+fleet or team. *I'm Ready* is always greyed in single player. *Launch Game* (read in the original's code, 2026-12-07) is enabled
+when all three hold: some row is a Computer; on an open map your fleet has at least one ship; and some row has a team different from
+the first row's (yours), rows with no team (Open, Closed) not counting. On a historical map the last two always hold. Checked on
+Border Dispute with a fleet: a Navy computer beside you leaves it greyed, adding a Procyon computer enables it.
 - Free-for-all maps (Diablo Strait ...): your fleet type starts as Navy, team 1. The fleet cell is a pull-down (Navy / Pirate /
-  Procyon) and the team cell a pull-down of Team 1 to Team 8, for you and for computers alike. A newly added computer takes the fleet type of its slot: slot 1 Pirate, 2 Procyon, 3 Navy and so on round (the player is
-  slot 0, Navy), and the lowest free team number (owner observation; the first computer was seen as Pirate, Team 2).
-  Fleets of one type cannot share a flag: a new fleet takes the lowest free flag of its type, a taken flag is dimmed in the picker. Changing a fleet type or team empties that
-  player's fleet (the game's own text: the host changed your team, resetting your fleet).
+  Procyon) and the team cell a pull-down of Team 1 to Team 8, for you and for computers alike. Read in the original's code and
+  checked on the lobby (2026-12-07, a computer put in row 4 first came up Navy, Team 4, Navy flag 4 of 10):
+  - A row turned into a Computer takes its map player's team, or when the map gives none (every free-for-all map), the team with
+    its own row number (row 1 = Team 1), whoever else is on it. Its fleet type is its map team's race when that team locks the
+    race, else Navy, Pirate, Procyon by row (row 1 Navy, row 2 Pirate, row 3 Procyon, row 4 Navy again). Its flag is the flag with
+    its own row number among its fleet type's ten. Its fleet is built then.
+  - Changing a row's fleet type puts it on the flag with its row number among the new type's ten; a computer's fleet is rebuilt,
+    your own fleet, crew and arms are emptied.
+  - Changing a team on a free-for-all map changes only the team: fleet, fleet type and flag stay (checked: a two-ship fleet stayed
+    after Team 1 to Team 3). Only on a map whose team list locks races does a team change bring the team's race, and with it
+    the fleet type reset above.
+  - Nothing keeps two fleets of one type off the same flag: computers differ only because their row numbers differ, and your own
+    picker offers all ten (checked: you can fly the flag of a Navy computer in row 7).
 - The map flag *Is Alliance Change Allowed* is what unlocks those pull-downs: true on exactly the free-for-all maps (Diablo Strait, Dragons' Nest, Shadow Dance, Zemyatin), false on every team map (checked against the lobby on both kinds).
 - Team maps (Border Dispute ...): fleet and team cells have no pull-down for anyone; the team column shows the map's team name
   (Navy, Procyon ...) and the fleet type is the team's race.
@@ -132,7 +143,8 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
   positions inside the frame.
 - Slot bar: five slots at a time with scroll arrows (`Skirmish::slot_scroll`), following the picked slot.
 - Posted crew move by dragging their face onto another post (the points come back and are re-spent; a failed drop puts them back).
-- Flag column: only your own flag is clickable; it opens a modal gold frame with your fleet type's ten flags (two rows of five); a pick sets
+- Flag column: only your own flag is clickable; it opens a modal gold frame with your fleet type's ten flags (two rows of five, filled column by column: flag k sits in
+  column k / 2, row k % 2, counting from 0), all drawn alike; a pick sets
   the flag and closes it, a click outside does nothing (measured). Computers' flags cannot be changed. The remake draws the same
   (`Skirmish::flag_picker`, `Slot::flag`); the frame art is the generic dialog frame stretched (PROVISIONAL).
 - Lobby pull-downs stay open only while the button is held on the original: press the cell, drag to an entry, release. The remake
@@ -156,7 +168,7 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
   heavy decks) and Cannon Heavy (4); still no harpoon, lancer, energy net or gravity charge. Stock banks holding such guns were swapped away wherever the fleet could afford it (harpoons 15 of 15, light
   lancers 4 of 4, energy nets 4 of 4, gravity charge 1 of 1) and kept where the budget was spent (a two-ship fleet kept its lancers). Banks of stock cannons,
   carronades and Gattlings were swapped about half the time; two-deck banks, point-defence lancers, mines and torpedoes were never touched. The remake's
-  default list is exactly that set (`RETAIL_COMPUTER_GUNS`, overridable by `data/ai/weapons.json`); PROVISIONAL: a gun that never showed up may still be allowed.
+  default list is exactly that set (`RETAIL_COMPUTER_GUNS`; a mod's `data/ai/weapons.json` adds guns marked `true` and removes those marked `false`); PROVISIONAL: a gun that never showed up may still be allowed.
   Remake swap rule (unchecked against play, not yet checked against a single measured value): every light, medium or heavy
   bank gets exactly one random pick, no coin flip, from its mount size's pool: light {Cannon, Gattling, Carronade, Plasma}, medium {Cannon,
   Carronade, Plasma}, heavy {Cannon x2, Carronade x2, Plasma x2, Fire Launcher, Star Mortar} (a listed-twice gun weighs double). The pick may
@@ -231,11 +243,15 @@ with the slowest live gun's reload progress, and dims the icon while the bank re
 ## Bases
 
 Maps with bases list them as scenery owned by non-playable players ("navybase", "procbase", "Piratebase", "navy port"...); the map
-data carries no side for them. Remake (PROVISIONAL): the owner's name (else the base's type: Grant, Montgomery and the shipyards and
-ports are Navy, `Base_Pirate*` Pirate, `Base_Procyon*` Procyon) gives a fleet type, and the base fights for the first fleet of that
-type in the battle, with that fleet's teammates. A base no fleet claims stays neutral and silent. A base fires on every ship of
-another side it can see, can be shot by them (its sections have hit points), and computer ships with nothing in sight go for the
-nearest hostile base (`ship::ai`). Not done: what destroying a base means for victory, base repair/docking by side, and bases
+data carries no side for them. Remake (PROVISIONAL): an armed base (a `Base_...` object whose ship class has guns; a gunless one stays
+scenery) belongs to the owner the map script's `Setup Island` names for its world-object id, else to the map player its object names;
+with neither it belongs to NO PLAYER and never fires. It fights for its owner's side in the battle's alliance table: a played slot's
+side, and for a player nobody plays a side of its own when the map lists its allied pairs, else its team's, else the side of the
+first fleet of the fleet type its name reads as ("navy", "grant", "montgomery", "shipyard", "port", "regina": Navy; "pirate",
+"privateer": Pirate; "proc": Procyon). A capture or a rule's owner change moves it to the new owner's side. Armed islands (the
+volcanoes) belong to nobody and fire on every ship. A base fires on every ship of another side it can see, can be shot by them (its
+sections have hit points), can be boarded (strength: the `Setup Island` 'Combat Strength', else 50), and computer ships with
+nothing in sight go for the nearest hostile base (`ship::ai`). Not done: what destroying a base means for victory, base repair/docking by side, and bases
 as part of the lobby (fleet type per base).
 
 ## Victory conditions (measured from the maps' own rules)

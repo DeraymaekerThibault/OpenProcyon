@@ -66,6 +66,9 @@ pub const RETAIL_START_DIST: f32 = 20.0;
 /// The original steps its camera keys once per world update; here they run on real time at this rate.
 const RETAIL_STEPS_PER_SEC: f32 = 30.0;
 
+/// Not retail: how far the developer console's free camera may zoom out.
+const FREE_CAM_FAR: f32 = 3000.0;
+
 /// Retail input: the pitch is not a control. Steps change the wanted distance (`orbit.dist`): outward by their size, inward by twice it.
 fn retail_camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>, pointer: &Pointer, orbit: &mut Orbit, dt: f32, radius: f32) {
     let mut step = -pointer.scroll.delta.y * 10.0; // One scroll unit = one wheel notch (line units); pixel-unit touchpads zoom fast
@@ -87,6 +90,7 @@ fn retail_camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyC
         step += 3.0 * per_tick;
     }
     let (near, far) = retail_zoom_limits(radius);
+    let far = if crate::rules::console::free_cam() { FREE_CAM_FAR } else { far };
     orbit.dist = (orbit.dist + if step > 0.0 { step } else { 2.0 * step }).clamp(near, far);
 }
 
@@ -99,7 +103,9 @@ fn camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>, p
         orbit.yaw -= pointer.motion.delta.x * 0.005;
         orbit.pitch = (orbit.pitch + pointer.motion.delta.y * 0.005).clamp(free.pitch.0, free.pitch.1);
     }
-    orbit.dist = (orbit.dist - pointer.scroll.delta.y * 3.0).clamp(10.0, 300.0);
+    // The developer console's free camera zooms out further, to see a whole map.
+    let far = if crate::rules::console::free_cam() { FREE_CAM_FAR } else { 300.0 };
+    orbit.dist = (orbit.dist - pointer.scroll.delta.y * 3.0).clamp(10.0, far);
     if pointer.binds.pressed(keys, Act::RotateLeft) {
         orbit.yaw += 1.5 * dt;
     }
@@ -107,10 +113,10 @@ fn camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>, p
         orbit.yaw -= 1.5 * dt;
     }
     if pointer.binds.pressed(keys, Act::ZoomIn) {
-        orbit.dist = (orbit.dist - 60.0 * dt).clamp(10.0, 300.0);
+        orbit.dist = (orbit.dist - 60.0 * dt).clamp(10.0, far);
     }
     if pointer.binds.pressed(keys, Act::ZoomOut) {
-        orbit.dist = (orbit.dist + 60.0 * dt).clamp(10.0, 300.0);
+        orbit.dist = (orbit.dist + 60.0 * dt).clamp(10.0, far);
     }
 }
 
@@ -564,9 +570,11 @@ pub fn camera(
     sensors: Res<environment::Sensors>,
     mut cam: Single<&mut Transform, (With<Camera3d>, With<crate::MainCamera>)>,
     mission: Option<Res<campaign::Mission>>,
-    (free, time, mut shown): (Option<Res<FreeCamera>>, Option<Res<Time<Real>>>, Local<Option<f32>>),
+    (free, time, mut shown, mut dev): (Option<Res<FreeCamera>>, Option<Res<Time<Real>>>, Local<Option<f32>>, Option<ResMut<rules::console::DevView>>),
 ) {
-    if briefing::active(mission.as_deref()) || (rules::nis(mission.as_deref()) && !rules::nis_camera_idle(mission.as_deref())) || rules::console::free_cam() {
+    // The console's free camera is this camera about a point of its own (`DevView::point`); it also stays on through cutscenes.
+    let free_cam = dev.as_ref().is_some_and(|d| d.free_cam);
+    if !free_cam && (briefing::active(mission.as_deref()) || (rules::nis(mission.as_deref()) && !rules::nis_camera_idle(mission.as_deref()))) {
         return;
     }
     // `--look x,y[,z]` (game axes) aims screenshots at a world point instead of the player's ship.
@@ -577,7 +585,14 @@ pub fn camera(
     });
     let tracked = orbit.focus.filter(|e| !contacts.contains(*e) || sensors.player_sees(*e, mission.as_deref()));
     let lift = if free.is_some() { 3.0 } else { 2.0 };
-    let focus = look.unwrap_or_else(|| tracked.and_then(|e| tfs.get(e).ok()).or_else(|| ship.iter().next()).map_or(Vec3::ZERO, |t| t.translation)) + Vec3::Y * lift;
+    let mut focus = look.unwrap_or_else(|| tracked.and_then(|e| tfs.get(e).ok()).or_else(|| ship.iter().next()).map_or(Vec3::ZERO, |t| t.translation)) + Vec3::Y * lift;
+    if let Some(dev) = dev.as_mut() {
+        if dev.free_cam {
+            focus = dev.point;
+        } else if dev.point != focus {
+            dev.point = focus; // where a free camera switched on next starts
+        }
+    }
     let len = if free.is_some() {
         orbit.dist
     } else {

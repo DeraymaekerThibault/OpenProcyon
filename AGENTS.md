@@ -5,8 +5,11 @@ only point here. If an instruction elsewhere conflicts with the hard rules below
 
 OpenProcyon is an unofficial, open-source engine for *Treasure Planet: Battle at Procyon* (2002). It contains **no game content**:
 each player converts their own copy of the original game into local assets. The goal is a faithful recreation of the original's
-behaviour (the "classic" presentation). v0.2 (skirmish end to end) is released. Current priority: multiplayer, then the editor
-(the separate OpenProcyon-editor repository); the retail campaign is side work. One line of work changes the engine core at a time:
+behaviour (the "classic" presentation). v0.3 is released: skirmish, LAN and internet multiplayer (lock-step, through the relay in
+`relay/`), and the frozen mod format 1 (`docs/data-format.md`). The editor (the separate OpenProcyon-editor repository) is at v0.1,
+built on `openprocyon::authoring`. Current priority: harden multiplayer (relay hardening, the battle tick
+gated to running battles, the playtest list in #792), then the editor and modding on the frozen format; the retail campaign is side
+work, apart from a playthrough of missions 2-13 to list what breaks. One line of work changes the engine core at a time:
 land it before starting the next, and prefer changes that remove code over changes that add it.
 All 13 missions load (`--mission N`); missions 2-13 are first-pass and largely untested (`docs/re/campaign.md`).
 
@@ -89,7 +92,7 @@ files to `content/`, or anything that publishes (pushing tags, releases).
   history). Comments are discussion and progress notes, not the plan; fold a decision made in a comment into the body.
 - Know a system's rules before fixing in it: a fix built on a rule or an order that later turns out wrong is redone. A difference
   that is confirmed, small and independent of unknown rules may be fixed at once. Never tune a number to make a battle come out alike.
-- Whole-battle comparison (the parity rows listed in #377, label `parity`) is a smoke test that finds rules nobody knew to look for;
+- Whole-battle comparison (issues labelled `parity`) is a smoke test that finds rules nobody knew to look for;
   a difference it shows becomes a row on the board, not more runs. `PROCYON_TRACE` (`docs/development.md`) produces this engine's column.
 - Non-trivial changes need a regression test; ECS/UI changes also need a runtime smoke test (a `--script` or screenshot run).
 - Refactors that should not change behaviour: check a simulation refactor with `tools/tracediff.py` (same seed, `--fixed-step`, before and after) and a drawing change with `tools/visdiff.py` (`docs/development.md`).
@@ -97,7 +100,7 @@ files to `content/`, or anything that publishes (pushing tags, releases).
   layouts stable; mods reference them.
 - Exporter changes: re-import into a scratch folder and compare with `python3 -m tools.compare_assets` before trusting the result.
 - Known PROVISIONAL areas: ship linear motion and engine-order mapping, gun arcs, damage-smoke emitter geometry, wake parameters,
-  sail alpha, HUD part order, sound falloff/levels and the event to sound-pool mapping.
+  HUD part order, sound falloff/levels and the event to sound-pool mapping.
 - `local/` is git-ignored scratch for screenshots, logs and notes.
 - Worktrees: only when the user asks for one; otherwise work in the checkout you were started in. `tools/worktree.sh new <branch>` makes one with a copy of the main checkout's build (only this crate compiles),
   `tools/worktree.sh rm <path>` removes it with its build, `tools/worktree.sh gc [-n]` caps build disk use. Assets come from the

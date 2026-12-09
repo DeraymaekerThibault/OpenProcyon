@@ -248,6 +248,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -418,6 +419,7 @@ fn the_command_ship_holds_fire_until_an_enemy_is_clicked() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -466,6 +468,7 @@ fn a_humans_secondary_fires_at_its_captains_target_not_the_nearest_enemy() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -531,6 +534,7 @@ fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -580,6 +584,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -634,6 +639,7 @@ fn a_destroyed_base_part_blasts() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -1191,7 +1197,8 @@ fn side_point_defence_faces_outward() {
     }
 }
 
-/// A cannonball flying into an enemy hull goes through `shells` -> `hit_ship`: a Hit message, section damage and the shell gone.
+/// A cannonball flying into an enemy hull goes through `shells` -> `hit_ship`: a Hit message, section damage and the shell gone. It
+/// carries a line (`Tether`, as a grappling harpoon does), so the hit is also reported with the struck ship and point (`Tethered`).
 #[test]
 #[ignore = "needs imported assets"]
 fn shell_into_a_hull_damages_it_and_reports_the_hit() {
@@ -1208,6 +1215,7 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
@@ -1223,16 +1231,19 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
     let farther = app.world_mut().spawn((Transform::from_translation(-normal * 100.0), farther_ship, Health::new(&lib.classes[c]), Fires::default())).id();
     let at = (ta + tb + tc) / 3.0 + normal * 40.0;
     let shell = Shell { vel: -normal * 200.0, lifetime: 5.0, hp: 1.0, ..test_shell(&lib, &bullet, shooter) };
-    let id = app.world_mut().spawn((shell, Transform::from_translation(at))).id();
+    let line = app.world_mut().spawn_empty().id();
+    let id = app.world_mut().spawn((shell, Transform::from_translation(at), Tether(line))).id();
     app.insert_resource(lib);
     let full: f32 = app.world().get::<Health>(target).unwrap().sections.iter().sum();
     let mut hit = false;
+    let mut tethered = vec![];
     let mut impacted_material = None;
     for _ in 0..20 {
         // One segment crosses both hulls, so the nearest collision must win.
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
         app.update();
         hit |= app.world().resource::<Messages<Hit>>().iter_current_update_messages().any(|h| h.victim == target);
+        tethered.extend(app.world().resource::<Messages<Tethered>>().iter_current_update_messages().map(|t| (t.tether, t.victim, t.at)));
         impacted_material = impacted_material
             .or_else(|| app.world().resource::<Messages<crate::fx::EffectStarted>>().iter_current_update_messages().find_map(|fx| fx.material.filter(|_| fx.host == Some(target))));
     }
@@ -1241,6 +1252,9 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
     assert_eq!(app.world().get::<Health>(farther).unwrap().sections.iter().sum::<f32>(), full, "the farther ship must not be hit");
     assert!(app.world().get_entity(id).is_err(), "the shell is spent");
     assert!(hit, "a Hit names the ship");
+    assert_eq!(tethered.len(), 1, "one line-carrying hit");
+    assert_eq!((tethered[0].0, tethered[0].1), (line, target), "it names the line and the struck ship");
+    assert!(tethered[0].2.distance((ta + tb + tc) / 3.0) < 1.0, "at the point struck, not {}", tethered[0].2);
     assert!(impacted_material.is_some_and(|key| MATERIALS.contains(&key)), "the hit effect carries a material from the real collision");
 }
 
@@ -1267,6 +1281,7 @@ fn a_mine_glances_off_allied_hulls_and_strikes_others() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let shooter = app.world_mut().spawn_empty().id();
@@ -1314,6 +1329,7 @@ fn land_in_the_way_stops_a_shell_before_the_hull() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
@@ -1420,6 +1436,7 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
@@ -1578,6 +1595,7 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .insert_resource(Spawn(None))
         .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
@@ -1612,6 +1630,7 @@ fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
             .add_message::<Destroyed>()
             .add_message::<Detonate>()
             .add_message::<Shoot>()
+            .add_message::<crate::combat::Tethered>()
             .add_message::<crate::decals::Scar>()
             .insert_resource(Spawn(None))
             .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
@@ -1646,6 +1665,7 @@ fn a_torpedo_whose_target_is_despawned_flies_on_and_goes_off_at_its_lifetime() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .insert_resource(Spawn(None))
         .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
@@ -1767,6 +1787,7 @@ fn a_dual_mount_launches_a_shell_from_every_muzzle_on_each_shot() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -1854,6 +1875,7 @@ fn comet_and_sloop() -> (App, Entity, Entity, usize) {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()

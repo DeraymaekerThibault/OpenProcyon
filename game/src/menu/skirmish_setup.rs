@@ -220,12 +220,6 @@ impl SkirmishSetup {
                 }
             }
         }
-        // Fleets of a type fly different flags where players pick them (open maps); a historical map opens with every row on flag 0.
-        for (i, s) in sk.slots.iter().enumerate().filter(|_| open) {
-            if s.kind.live() && sk.flag_taken(i, s.race, s.flag) {
-                return Err(format!("lobby setup row {i}: another fleet of its type flies flag {}", s.flag));
-            }
-        }
         sk.map = None;
         Ok(())
     }

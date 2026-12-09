@@ -626,7 +626,7 @@ impl Script {
             self.speaking = Some((name.clone(), dur));
             if !text.is_empty() {
                 let colour = self.speech_colour();
-                self.started.push((text.into(), colour));
+                self.started.push((chat_line(text, m["speaker_name"].as_str()), colour));
             }
             // The sound file of the TWT speech event (media `file`); mission 1 names its events after their files.
             return m["duration"].as_f64().map(|_| m["file"].as_str().map_or(name, String::from));
@@ -656,6 +656,15 @@ impl Script {
         let now = !m.is_empty() && m.iter().any(|u| in_volume(vol, u.pos));
         let was = self.prev_inside.insert(key, now).unwrap_or(false);
         was && !now
+    }
+}
+
+/// A speech line as the Chat History shows it: `[ speaker ] text` when the event names a speaker, else the text alone (the subtitle
+/// stays the text).
+fn chat_line(text: &str, speaker: Option<&str>) -> String {
+    match speaker.filter(|s| !s.is_empty()) {
+        Some(s) => format!("[ {s} ] {text}"),
+        None => text.into(),
     }
 }
 
