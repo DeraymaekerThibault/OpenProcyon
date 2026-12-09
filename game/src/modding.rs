@@ -397,8 +397,13 @@ pub(crate) fn keyed_pointers(doc: &Value, file: &str) -> Vec<String> {
 /// an optional addition to format 1, absent changes nothing; a pointer with nothing to remove is a warning). `"merge": {"<pointer>":
 /// false}` makes a default list replace whole instead. `extends`, `merge`, `set` and `unset` are dropped from the result. Order: the
 /// whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed merge, then `unset`.
+/// A `ships/<id>/ship.json` that extends another class gets that class's kind keys it lacks (or holds as `null`) where they differ
+/// from what its own id says (`scenario::ClassKind::fill`), after `set` and before `unset`.
 /// Returns the result and the warnings.
 pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Value, Vec<String>), String> {
+    // A class based on another is what that one is unless it says otherwise (`scenario::ClassKind`, step 2): the merged `ship.json`
+    // gets the parent's resolved kind keys it does not set. A ship that extends its own id changes that class in place.
+    let kind = class_of(file).zip(diff["extends"].as_str()).filter(|(id, p)| id != p).map(|(id, p)| (id, crate::scenario::ClassKind::of(p, &parent)));
     let mut diff = diff.clone();
     // A `merge` that is not an object is not this feature: it stays data.
     let explicit = match diff.as_object_mut().filter(|o| o.get("merge").is_some_and(Value::is_object)).and_then(|o| o.remove("merge")) {
@@ -433,6 +438,10 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
                 None => return Err(format!("sets '{ptr}', which does not exist")),
             }
         }
+    }
+    // Before `unset`, so `"unset": ["/kind"]` drops an inherited kind key too: the class then reads its own id.
+    if let Some((id, kind)) = kind {
+        kind.fill(id, &mut parent);
     }
     for ptr in unset.into_iter().flatten().filter_map(|p| p.as_str().map(String::from)) {
         if let Some(w) = unset_key(&mut parent, &ptr) {
@@ -707,6 +716,41 @@ pub const MERGED: &[&str] = &[
     crate::render::SKIES,
     crate::render::NEBULAE,
 ];
+
+/// The [`MERGED`] tables keyed by ship class (a map object's `type`): the one list (`authoring::class_tables`). A class that `extends`
+/// another and has no entry of its own in one of them gets its parent's, through the chain (`inherit_class_tables`).
+pub const CLASS_TABLES: &[&str] =
+    &["data/collision.json", "data/docks.json", "data/scenery.json", "data/crew_nodes.json", "data/boarding.json", crate::data::lamps::SCENERY_LIGHTS];
+
+/// The class whose `ship.json` the overlay path `rel` (`/` separators) is: `ships/<id>/ship.json`.
+fn class_of(rel: &str) -> Option<&str> {
+    match rel.split('/').collect::<Vec<_>>()[..] {
+        ["ships", id, "ship.json"] => Some(id),
+        _ => None,
+    }
+}
+
+/// Gives each class of `parents` (class -> the class its `ship.json` extends, the last layer's word) that has no entry of its own in a
+/// table of [`CLASS_TABLES`] the entry of its nearest ancestor that has one (a `null` entry counts as one: it stops the chain).
+/// Run once every mod is laid, so a parent's entry from any layer is seen. A table `keep` leaves out, or that the overlay has not, is
+/// left alone.
+fn inherit_class_tables(out: &mut Writer, root: &Path, parents: &BTreeMap<String, String>, keep: Option<&dyn Fn(&Path) -> bool>) {
+    if parents.is_empty() {
+        return;
+    }
+    for rel in CLASS_TABLES.iter().filter(|rel| keep.is_none_or(|k| k(Path::new(rel)))) {
+        let path = root.join(rel);
+        let Some(Value::Object(mut table)) = path.is_file().then(|| read(&path)).flatten() else { continue };
+        // At most as many steps as there are classes, so a circle (the overlay breaks it, `--check-mod` reports it) ends.
+        let ancestor = |class: &String| std::iter::successors(parents.get(class), |p| parents.get(*p)).take(parents.len()).find_map(|p| table.get(p).cloned());
+        let inherited: Vec<(String, Value)> = parents.keys().filter(|c| !table.contains_key(*c)).filter_map(|c| Some((c.clone(), ancestor(c)?))).collect();
+        let changed = !inherited.is_empty();
+        table.extend(inherited);
+        if changed && let Err(e) = serde_json::to_vec(&table).map_err(io::Error::other).and_then(|b| out.write(&path, &b)) {
+            eprintln!("warning: mod overlay: cannot write {rel}: {e}");
+        }
+    }
+}
 
 fn read(p: &Path) -> Option<Value> {
     crate::data::try_json(p)
@@ -1039,6 +1083,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
     let mut images: HashMap<String, Vec<u8>> = HashMap::new();
     let mut owners: HashMap<String, (usize, String)> = HashMap::new();
     let mut models: BTreeSet<PathBuf> = files.iter().filter(|r| is_model(r)).cloned().collect();
+    let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for m in mods {
         let modname = m.file_name().map_or_else(|| m.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
         let mut entry = ModEntry { name: modname.clone(), dir: m.clone(), ..Default::default() };
@@ -1093,6 +1138,18 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
             let mut warned = vec![];
             let applied = apply_file(&mut out, &name, &from, &to, base, docs.get(&rel), &mut warned);
             entry.warnings.extend(warned.into_iter().map(|w| (name.clone(), w)));
+            // Which class a class's ship.json now extends, for the tables (`inherit_class_tables`): a whole file extends none.
+            if let Some(id) = class_of(&name) {
+                match (&applied, docs.get(&rel).and_then(|d| d["extends"].as_str())) {
+                    (Ok(Applied::Extends), Some(parent)) if parent != id => {
+                        parents.insert(id.to_string(), parent.to_string());
+                    }
+                    (Ok(Applied::Placed), _) => {
+                        parents.remove(id);
+                    }
+                    _ => {}
+                }
+            }
             if applied.as_ref().is_ok_and(|a| *a != Applied::Meta) {
                 record_origin(&to, m, &from);
             }
@@ -1112,6 +1169,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
         }
         report.mods.push(entry);
     }
+    inherit_class_tables(&mut out, root, &parents, keep);
     retexture_models(&mut out, root, &models, &images, &owners, &mut report);
     // Ships the mods bring get the UI art their model implies, unless they ship their own (shipart.rs).
     let mut ids: Vec<String> =
@@ -1812,6 +1870,19 @@ mod tests {
         let a: Value = read(&root.join("data/a.json")).unwrap();
         assert_eq!(a, serde_json::json!({"list": [{"fx": "x", "pos": 1}, {"fx": "z"}]}));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// #927: the kind a class inherits through `extends` is what resolving the chain gives: a `null` key is no key (the loader reads
+    /// it so), and `unset` drops an inherited kind key, so the class reads its own id.
+    #[test]
+    fn an_inherited_kind_fills_a_null_key_and_yields_to_unset() {
+        use crate::scenario::ClassKind;
+        let parent = serde_json::json!({"race": "Navy"});
+        let file = "ships/Rock_Gun/ship.json";
+        let (null, _) = extend(parent.clone(), &serde_json::json!({"extends": "Asteroid_Big_Armed", "kind": null}), file).unwrap();
+        assert_eq!(null["kind"], "asteroid", "{null}");
+        assert_eq!(ClassKind::of("Rock_Gun", &null), ClassKind::by_name("Asteroid_Big_Armed"));
+        let (unset, _) = extend(parent, &serde_json::json!({"extends": "Asteroid_Big_Armed", "unset": ["/kind"]}), file).unwrap();
+        assert!(unset.get("kind").is_none() && unset["armed"] == true, "{unset}");
     }
     #[test]
     fn unset_removes_an_inherited_key_and_only_a_list_of_pointers_is_the_feature() {

@@ -164,6 +164,21 @@ pub(super) struct ShipDoc {
     /// type that `data/boarding.json` lists keeps that table's points, as it keeps the table's crew.
     #[schemars(title = "Boarding points", extend("x-group" = "Advanced"))]
     boarding: Option<Vec<[f64; 3]>>,
+    /// Not retail: what a map object of this class is: `"base"`, `"island"`, `"asteroid"`, `"wreck"` or `"other"`
+    /// (`scenario::ClassKind`). Default: the class it `extends` says, else its id (`Base_...`, `Island...`, `Asteroid...`,
+    /// `..._Wrecked`; PROVISIONAL).
+    #[schemars(title = "Scenery kind", extend("x-group" = "Basics"))]
+    kind: Option<crate::scenario::SceneryKind>,
+    /// Not retail: `true` when a map object of this class belongs to the player its `player` names (a base, an armed asteroid);
+    /// `false`: the object ignores `player` and has no owner (NO PLAYER: armed, it never fires) unless a mission's or map script's Setup
+    /// Island names one. An armed object whose `kind` is `island` is nobody's either way: it fires on everyone (PROVISIONAL). Default:
+    /// the class it `extends` says, else its id (`Base_...`, `Asteroid_..._Armed`; PROVISIONAL).
+    #[schemars(title = "Takes an owner", extend("x-group" = "Basics"))]
+    takes_owner: Option<bool>,
+    /// Not retail: `true` when a map object of this class fires its `guns` (it needs some), takes damage and, unless it is an island,
+    /// can be boarded. Default: the class it `extends` says, else its id (what takes an owner, and `Island_...`; PROVISIONAL).
+    #[schemars(title = "Armed as scenery", extend("x-group" = "Basics"))]
+    armed: Option<bool>,
 }
 
 /// Where a value comes from when `ship.json` (or a `guns.json` entry) leaves its key out: the vocabulary of `x-default-from` in the
@@ -180,7 +195,8 @@ pub enum Fill {
     Hull,
     /// The weapon-panel slot nearest the gun on the generated outline (`shipart.rs`).
     WeaponPanel,
-    /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`.
+    /// The ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking for a `Submersible`,
+    /// what a map object of the class is (`kind`, `takes_owner`, `armed`; an extending class gets its parent's from the overlay).
     ShipId,
     /// The gun's own bullet (`BulletTypeName_Primary`, `GunDoc::into_def`): guns only, see `GUN_FILLS`.
     Bullet,
@@ -238,6 +254,9 @@ pub const SHIP_FILLS: &[(&str, Fill)] = &[
     ("cloakable", Fill::ShipId),
     ("display_name", Fill::ShipId),
     ("icon", Fill::ShipId),
+    ("kind", Fill::ShipId),
+    ("takes_owner", Fill::ShipId),
+    ("armed", Fill::ShipId),
 ];
 /// PROVISIONAL: what a NEW ship (one that extends no existing ship and has no retail entry of the same id) must state in `ship.json`,
 /// dotted. Each of these is a key the loader would otherwise fill in silently (`race` as "", `core_hp` from the model or 100, `points` as
@@ -701,7 +720,9 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
             Some((point(e.pos?), Quat::from_rotation_y(e.rot.map_or(0.0, |r| r[0] as f32)), e.fx?, section))
         })
         .collect();
+    use crate::scenario::ClassKind;
     let class = Class {
+        kind: ClassKind::keys_over(j.kind, j.takes_owner, j.armed, ClassKind::by_name(name)),
         name: name.into(),
         race: j.race,
         dark_matter: j.engine.as_deref() == Some("Dark Matter"),

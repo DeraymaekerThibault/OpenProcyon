@@ -567,6 +567,7 @@ impl Checker<'_> {
             let before = self.out.iter().filter(|f| f.level == Level::Error).count();
             self.ship_names(&id, &file, &ship);
             self.ship_listing(&id, &file, &ship);
+            self.ship_kind(&id, &file);
             let new = self.base.as_ref().is_some_and(|b| !b.join(&file).is_file()) && !crate::data::try_json(&self.dir.join(&file)).is_some_and(|m| m.get("extends").is_some());
             if new {
                 self.new_ship_fields(&file, &ship);
@@ -583,6 +584,26 @@ impl Checker<'_> {
                 let message = self.tidy(&e);
                 self.error(&file, "", format!("the game cannot load this ship: {message}"));
             }
+        }
+    }
+
+    /// A kind key (`kind`, `takes_owner`, `armed`: `scenario::ClassKind`) the mod's own `ship.json` sets against what the class's name
+    /// says: a warning, where the name says something (a kind other than `other`, or `true`). The key wins; a free name that the
+    /// name rule reads as nothing is what the keys are for, and is not reported.
+    fn ship_kind(&mut self, id: &str, file: &str) {
+        use crate::scenario::{ClassKind, SceneryKind};
+        let Some(own) = crate::data::try_json(&self.dir.join(file)) else { return };
+        let (named, set) = (ClassKind::by_name(id), ClassKind::over(&own, ClassKind::by_name(id)));
+        let says = |key: &'static str, a: Value, b: Value| (own.get(key).is_some() && a != b && b != Value::Bool(false) && b != "other").then_some((key, a, b));
+        let to = |k: SceneryKind| serde_json::to_value(k).unwrap_or_default();
+        let found = [
+            says("kind", to(set.kind), to(named.kind)),
+            says("takes_owner", set.takes_owner.into(), named.takes_owner.into()),
+            says("armed", set.armed.into(), named.armed.into()),
+        ];
+        for (key, value, by_name) in found.into_iter().flatten() {
+            let message = format!("`{key}` is {value} here, but the name '{id}' reads as {by_name} (PROVISIONAL name rule); the key wins");
+            self.warn(file, key, message);
         }
     }
 
@@ -903,7 +924,7 @@ fn mark_inherited(found: &mut [Finding], base: &[Finding]) {
 }
 
 /// What the `map.json` of map `id` (`map`, merged, under `root`) points at: a player's `team` that is no index of `teams` and the
-/// `player` of an object that takes an owner (`scenario::takes_owner`) that is no index of the owners (the map's `players`, or its
+/// `player` of an object that takes an owner (`scenario::ClassKind`) that is no index of the owners (the map's `players`, or its
 /// `mission.json` `players` when it has one) are errors. With `lookups` (the imported assets are there): a mine `type` that is no
 /// bullet of the merged `bullets.json` is an error; a base (an object that takes an owner) whose type is no ship class, or a class
 /// with no guns, stays plain scenery (it never fires and cannot be boarded), and one with no `id` cannot be named by a script:
@@ -928,7 +949,7 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
     let objects = list(&map["objects"]);
     for (i, o) in objects.iter().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
-        if !crate::scenario::takes_owner(ty) {
+        if !crate::scenario::ClassKind::in_root(root, ty).takes_owner {
             continue;
         }
         if let Some(p) = o["player"].as_i64().filter(|&p| p >= 0 && p as usize >= owners) {
@@ -1333,6 +1354,29 @@ mod tests {
         assert!(has(&found, Level::Error, placed, "objects[0].player", "owner 2 is not an index of the map's `players`"), "{all}");
         assert!(found.iter().all(|f| f.pointer != "/objects/1/player"), "a rock takes no owner: {all}");
         assert!(found.iter().all(|f| f.file != "maps/quest/map.json"), "owner 1 of two mission players is fine: {all}");
+        std::fs::remove_dir_all(mod_dir).unwrap();
+    }
+
+    /// A class's kind keys win over its name (#927): a key against what the name says is a warning; a free name is what they are for.
+    #[test]
+    fn kind_keys_against_the_name_rule_are_warned_and_decide_the_owner() {
+        let mod_dir = scratch("kind");
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(&mod_dir, "ships/Asteroid_X_Armed/ship.json", new_ship(json!({"kind": "other", "armed": true})));
+        put_json(&mod_dir, "ships/Fort/ship.json", new_ship(json!({"kind": "base", "takes_owner": true, "armed": true})));
+        put_json(
+            &mod_dir,
+            "maps/m1/map.json",
+            json!({"players": [{"name": "A"}], "objects": [{"type": "Fort", "id": 1, "player": 4}, {"type": "Fort_Old", "id": 2, "player": 4}]}),
+        );
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let all = lines(&found).join("\n");
+        let rock = "ships/Asteroid_X_Armed/ship.json";
+        assert!(has(&found, Level::Warning, rock, "kind", "reads as \"asteroid\""), "{all}");
+        assert!(!has(&found, Level::Warning, rock, "armed", ""), "the key agrees with the name: {all}");
+        assert!(found.iter().all(|f| f.file != "ships/Fort/ship.json" || f.pointer != "/kind"), "a free name says nothing: {all}");
+        assert!(has(&found, Level::Error, "maps/m1/map.json", "objects[0].player", "owner 4"), "Fort takes an owner by its key: {all}");
+        assert!(found.iter().all(|f| f.pointer != "/objects/1/player"), "a type with no class and a plain name takes none: {all}");
         std::fs::remove_dir_all(mod_dir).unwrap();
     }
 

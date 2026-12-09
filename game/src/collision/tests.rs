@@ -483,7 +483,7 @@ fn a_rock_broken_by_contact_is_credited_to_the_ship() {
 
 fn shape_with_tree(offset: Vec3) -> Shapes {
     let node = tree::BoxNode { b: tree::Box3 { centre: Vec3::ZERO, axes: [Vec3::X, Vec3::Y, Vec3::Z], half: Vec3::splat(5.0) }, level: 0, kids: vec![] };
-    let shape = Shape { layers: vec![Layer { offset, nodes: vec![node] }], min: [-5.0; 3], max: [5.0; 3], vertices: vec![], indices: vec![] };
+    let shape = Shape { layers: vec![Layer { offset, nodes: vec![node] }], min: [-5.0; 3], max: [5.0; 3], vertices: vec![], indices: vec![], rock: false };
     Shapes(HashMap::from([("Island_Test".to_string(), shape)]))
 }
 #[test]
@@ -810,4 +810,12 @@ fn the_avoider_sees_land_only_where_the_collision_pass_has_contact() {
     // A few units further in, the tree touches: both see it.
     let tf = Transform::from_translation(stuck + (centre - stuck).normalize() * 6.0).with_rotation(Quat::from_rotation_y(0.7));
     assert!(in_contact(bounds, &tf, &island) && avoider_hits(bounds, &tf, &island));
+}
+
+/// A `null` entry in `data/collision.json` (a mod's way to give a class no entry, and to stop it inheriting one through `extends`) is no
+/// entry, as in the other per-class tables: it does not fail the load.
+#[test]
+fn a_null_collision_entry_is_no_entry() {
+    let shapes = Shapes::from_doc(&serde_json::json!({"Rock_Ours": null}), None);
+    assert!(shapes.obstacle("Rock_Ours", &Transform::default()).is_none());
 }

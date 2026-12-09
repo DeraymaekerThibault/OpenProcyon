@@ -107,7 +107,7 @@ mod tests {
     fn the_entry_loads_as_a_shape_that_ships_hit() {
         let e = scenery_collision(&model(&[("Rock", [0.0, 0.0, 0.0])])).unwrap();
         // with the editor hint `$schema`, which is no scenery type (the loader skips it; it would fail as a shape)
-        let shapes = crate::collision::Shapes::from_doc(&json!({"$schema": "collision.schema.json", "Rock_Ours": e}));
+        let shapes = crate::collision::Shapes::from_doc(&json!({"$schema": "collision.schema.json", "Rock_Ours": e}), None);
         let tf = bevy::prelude::Transform::default();
         let obstacle = shapes.obstacle("Rock_Ours", &tf).expect("the type has a shape");
         // a ship box across the triangle's plane at z = 0 touches it; one far away does not

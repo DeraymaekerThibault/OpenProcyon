@@ -525,9 +525,12 @@ fn spawn_mines(commands: &mut Commands, map: &serde_json::Value) {
     }
 }
 
-/// What a scenery type (a map object's `type`) is, read from its name as the spawner and the campaign read it. PROVISIONAL: the retail
-/// naming (`Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`); the types carry no kind of their own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// What a scenery type (a map object's `type`) is: for a type with a ship class, that class's [`ClassKind`] (its `ship.json` key
+/// `kind`, spelled in lower case: `"base"`, `"island"`, `"asteroid"`, `"wreck"`, `"other"`); otherwise, and for a class that says
+/// nothing, read from its name ([`scenery_kind`]). PROVISIONAL: the retail naming (`Base_...`, `Island...`, `Asteroid...`,
+/// `..._Wrecked`); the retail types carry no kind of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum SceneryKind {
     /// `Base_...`: a tower or camp; with a ship class that has guns it fires for its owner and can be boarded.
     Base,
@@ -567,8 +570,70 @@ pub fn may_be_armed(ty: &str) -> bool {
     takes_owner(ty) || ty.starts_with("Island_")
 }
 
+/// What a ship class is as map scenery (#927): its [`SceneryKind`], whether a map object of it gets an owner from its `player`, and
+/// whether one is armed when the class has guns (`spawn_bases`). Each of the three is decided on its own, in this order:
+///
+/// 1. the class's own optional `ship.json` key (`kind`, `takes_owner`, `armed`; Not retail: an optional addition to format 1);
+/// 2. for a class that `extends` another, that class's resolved value: the mod overlay writes it into the merged `ship.json`
+///    ([`ClassKind::fill`]), so `{"extends": "Asteroid_Large_Armed"}` under any name is an owned, armed asteroid;
+/// 3. the name rule ([`scenery_kind`], [`takes_owner`], [`may_be_armed`]; PROVISIONAL), the only rule for a type with no class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ClassKind {
+    pub kind: SceneryKind,
+    pub takes_owner: bool,
+    pub armed: bool,
+}
+
+impl ClassKind {
+    /// The `ship.json` keys that say it, in the order of the fields.
+    pub const KEYS: [&'static str; 3] = ["kind", "takes_owner", "armed"];
+
+    /// Step 3: what the name `ty` says.
+    pub fn by_name(ty: &str) -> Self {
+        Self { kind: scenery_kind(ty), takes_owner: takes_owner(ty), armed: may_be_armed(ty) }
+    }
+
+    /// Each key of `ship.json` the class gives, over the same value of `fallback`. A value of the wrong type counts as absent (the loader
+    /// refuses such a ship).
+    pub fn over(ship: &serde_json::Value, fallback: Self) -> Self {
+        Self::keys_over(serde_json::from_value(ship["kind"].clone()).ok(), ship["takes_owner"].as_bool(), ship["armed"].as_bool(), fallback)
+    }
+
+    /// The three keys, as the loader has them read, each over the same value of `fallback`.
+    pub(crate) fn keys_over(kind: Option<SceneryKind>, takes_owner: Option<bool>, armed: Option<bool>, fallback: Self) -> Self {
+        Self { kind: kind.unwrap_or(fallback.kind), takes_owner: takes_owner.unwrap_or(fallback.takes_owner), armed: armed.unwrap_or(fallback.armed) }
+    }
+
+    /// The type `ty` of the asset folder `root` (an overlay, or the imported assets): its class's (`ships/<ty>/ship.json`, which in an
+    /// overlay carries what it inherits) where it has one that reads, else the name rule.
+    pub fn in_root(root: &std::path::Path, ty: &str) -> Self {
+        let ship = crate::modding::is_name(ty).then(|| crate::data::try_json(&root.join("ships").join(ty).join("ship.json"))).flatten();
+        ship.map_or_else(|| Self::by_name(ty), |s| Self::of(ty, &s))
+    }
+
+    /// The class `ty` whose merged `ship.json` (as the overlay leaves it: an extending class carries its parent's values) is `ship`.
+    /// What the loader decides.
+    pub fn of(ty: &str, ship: &serde_json::Value) -> Self {
+        Self::over(ship, Self::by_name(ty))
+    }
+
+    /// Writes this value into `ship` (an object), the `ship.json` of class `ty`, for each key it does not have (or has as `null`) and whose value is not
+    /// what the name `ty` gives anyway: what the overlay does to the merged `ship.json` of a class that extends a class of this kind
+    /// (step 2). So a class whose parent says what its own name says gets no key, and its file stays as before.
+    pub fn fill(self, ty: &str, ship: &mut serde_json::Value) {
+        let Some(o) = ship.as_object_mut() else { return };
+        let json = |k: Self| [serde_json::to_value(k.kind).unwrap_or_default(), k.takes_owner.into(), k.armed.into()];
+        for ((key, value), named) in Self::KEYS.into_iter().zip(json(self)).zip(json(Self::by_name(ty))) {
+            // A `null` key is no key, as the loader reads it.
+            if value != named && o.get(key).is_none_or(serde_json::Value::is_null) {
+                o.insert(key.into(), value);
+            }
+        }
+    }
+}
+
 /// Armed bases and islands of a skirmish map, with guns, damage and boarding state. A tower or camp belongs to the map object's
-/// player, unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
+/// player when its class takes an owner (`ClassKind::takes_owner`), unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
 /// or a rule's owner change moves it. One of NO PLAYER never fires. Armed islands (the volcanoes) belong to nobody: they fire on every ship
 /// and cannot be boarded. The armed asteroids (Convoy Raid's belong to the pirate base's player) are owned like a base. PROVISIONAL.
 fn spawn_bases(
@@ -580,7 +645,7 @@ fn spawn_bases(
     setups: &std::collections::HashMap<i64, (Option<String>, Option<i32>)>,
 ) {
     for (e, o) in bases {
-        let Some(class) = o["type"].as_str().filter(|t| may_be_armed(t)).and_then(|t| lib.classes.iter().position(|c| c.name == t)) else {
+        let Some(class) = o["type"].as_str().and_then(|t| lib.classes.iter().position(|c| c.name == t)).filter(|&c| lib.classes[c].kind.armed) else {
             continue;
         };
         // PROVISIONAL: a gunless base (Convoy Raid's pirate stockade) stays scenery in skirmish, as before it had a class: whether the
@@ -588,10 +653,10 @@ fn spawn_bases(
         if lib.classes[class].mounts.is_empty() {
             continue;
         }
-        let island = lib.classes[class].name.starts_with("Island_");
+        let island = lib.classes[class].kind.kind == SceneryKind::Island;
         let id = o["id"].as_i64().unwrap_or(-1);
         let setup = setups.get(&id);
-        let owner = base_owner(o, players, setup);
+        let owner = base_owner(o, players, setup, lib.classes[class].kind.takes_owner);
         let states = combat::spawn_guns(commands, assets, lib, *e, class);
         commands.entity(*e).insert((
             combat::ArmedBase { class },
@@ -638,9 +703,9 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
 }
 
 /// The owner of a map's tower or camp: its Setup Island's 'Player/Owner' when the map script names one, else the map object's player
-/// (none: NO PLAYER). PROVISIONAL.
-pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Value], setup: Option<&(Option<String>, Option<i32>)>) -> String {
-    let placed = || object["player"].as_u64().and_then(|i| players.get(i as usize)).and_then(|p| p["name"].as_str()).unwrap_or_default().to_string();
+/// when its class `takes_owner` (`ClassKind`; none, or a class that takes no owner: NO PLAYER). PROVISIONAL.
+pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Value], setup: Option<&(Option<String>, Option<i32>)>, takes_owner: bool) -> String {
+    let placed = || object["player"].as_u64().filter(|_| takes_owner).and_then(|i| players.get(i as usize)).and_then(|p| p["name"].as_str()).unwrap_or_default().to_string();
     setup.and_then(|s| s.0.clone()).unwrap_or_else(placed)
 }
 

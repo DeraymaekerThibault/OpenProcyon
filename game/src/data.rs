@@ -385,7 +385,7 @@ pub struct GunDef {
 /// Not retail: the `ship.json` keys the engine adds (no retail counterpart; `docs/data-format.md` "ship.json keys", Source
 /// `engine`). Every other key the ship loader reads carries a retail value. `tests/test_extensions.py` keeps this list, the loader
 /// and the docs in step.
-pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing", "boarding"];
+pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing", "boarding", "kind", "takes_owner", "armed"];
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam"];
 
@@ -544,6 +544,8 @@ pub struct Physics {
 #[derive(Clone)]
 pub struct Class {
     pub name: String,
+    /// What the class is as map scenery (`ship.json` `kind`, `takes_owner`, `armed`, else the name rule: `scenario::ClassKind`).
+    pub kind: crate::scenario::ClassKind,
     pub race: String, // "Navy", "Pirate", ...
     /// A "Dark Matter" engine (ship.json `engine`): the Procyon ironclads.
     pub dark_matter: bool,
@@ -635,6 +637,11 @@ impl Library {
     /// The family of the gun fitted under `gun` (its def's field, read at load). A name with no def (a test's) is parsed on the spot.
     pub fn family(&self, gun: &str) -> GunFamily {
         self.guns.get(gun).map_or_else(|| GunFamily::of(gun), |g| g.family)
+    }
+    /// What the map object type `ty` is: its class's resolved kind, or for a type with no class (most scenery, the wrecks) the
+    /// name rule (`scenario::ClassKind`).
+    pub fn kind_of(&self, ty: &str) -> crate::scenario::ClassKind {
+        self.classes.iter().find(|c| c.name == ty).map_or_else(|| crate::scenario::ClassKind::by_name(ty), |c| c.kind)
     }
     pub fn index(&self, name: &str) -> usize {
         self.classes

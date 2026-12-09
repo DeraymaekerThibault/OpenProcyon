@@ -37,8 +37,10 @@
 //!   own island or rock blocks ships and shells.
 //! - [`class_models`] / [`ClassModels`]: the model a ship class is drawn with (its own, or a base's scenery model) and the one its
 //!   points are derived from, for a `ship.json` value that may be unsaved.
-//! - [`class_role`] / [`ClassRole`]: whether a ship class is a ship or the class of a base, island, asteroid or wreck (PROVISIONAL:
-//!   the spawner's name rule, then whether the loader draws it with a scenery model); [`class_geometry`]: the hit layers (its
+//! - [`class_kind`] / [`ClassKind`]: what a map object of a ship class is (scenery kind, takes an owner, armed): the class's own
+//!   `ship.json` keys, else the class it `extends`, else its name (PROVISIONAL), for a `ship.json` value that may be unsaved.
+//! - [`class_role`] / [`ClassRole`]: whether a ship class is a ship or the class of a base, island, asteroid or wreck (its
+//!   [`class_kind`], then whether the loader draws it with a scenery model); [`class_geometry`]: the hit layers (its
 //!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as `data::derive::Facts`.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
@@ -46,8 +48,9 @@
 //!   reach a point, ambush on arrival, escort, sink a group) and their expansion into plain rules and tasks.
 //! - [`crew_kind`] / [`CREW_KINDS`] / [`CREW_NODE`]: crew node names, and the kind of a model's crew nodes in `data::derive::Facts`.
 //! - [`scenery_kind`] / [`SceneryKind`] / [`takes_owner`] / [`may_be_armed`]: what a scenery type is, whether a map object of it takes
-//!   an owner and whether it can be armed; [`scenery_types`]: every scenery type of a folder with what the engine has for it;
-//!   [`is_armed`]: whether a type is armed, from its class's `ship.json` value.
+//!   an owner and whether it can be armed, by the name rule alone (what a type with no class gets); [`scenery_types`]: every scenery
+//!   type and scenery class of a folder with what the engine has for it; [`is_armed`]: whether a type is armed, from its class's
+//!   `ship.json` value; [`class_tables`]: the per-class tables, whose entries a class inherits through `extends`.
 //! - [`weapon_users`] / [`weapon_users_with`] / [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
 //!   firing it, a mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting
 //!   or renaming it breaks.
@@ -86,7 +89,7 @@ pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use art::{GunBank, ShipArt, ship_art};
 pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
-pub use classes::{ClassRole, class_geometry, class_role};
+pub use classes::{ClassRole, class_geometry, class_kind, class_role};
 pub use collision::scenery_collision;
 pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;
@@ -99,7 +102,7 @@ pub use crate::data::BULLET_KEYS;
 pub use crate::data::DataError;
 pub use crate::data::{GunMount, gun_mount, is_fixed_mount, mount_class, normal_mount_type};
 pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
-pub use crate::scenario::{Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
+pub use crate::scenario::{ClassKind, Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
 pub use scenery_types::{SceneryType, is_armed, scenery_types};
 pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_among, weapon_users_with};
 
@@ -383,6 +386,14 @@ pub fn mount_rot(rotation: bevy::math::Quat) -> [f64; 3] {
     [y as f64, x as f64, -z as f64]
 }
 
+/// The tables keyed by ship class (a map object's `type`): `data/collision.json`, `data/docks.json`, `data/scenery.json`,
+/// `data/crew_nodes.json`, `data/boarding.json`, `data/lights.json`; all of them [`MERGED`]. A class whose `ship.json` `extends`
+/// another and that has no entry of its own in one of them gets the entry of the nearest class up its chain that has one (a `null`
+/// entry counts as one); the overlay writes those entries, so a tool reading an overlay sees them.
+pub fn class_tables() -> &'static [&'static str] {
+    crate::modding::CLASS_TABLES
+}
+
 /// The lists of the file `rel` (its path inside the assets, `/` separators: `maps/<id>/map.json`) that an `extends` file merges by
 /// key rather than replacing whole, as `(JSON pointer, key field)` pairs: `("/objects", "id")`. Empty for every other file. The very
 /// table [`extend`] uses (PROVISIONAL, docs/modding.md "Changing one entry of a list"); a `merge` key in the diff can add lists to it
@@ -394,8 +405,9 @@ pub fn keyed_lists(rel: &str) -> Vec<(&'static str, &'static str)> {
 /// What an `extends` file `diff` makes of its `parent` (the parsed file it extends), for the file `rel`: the merge the loader runs on
 /// a mod file. Objects merge deep, everything else replaces, except the [`keyed_lists`] of `rel` and those the diff names in `merge`,
 /// which merge by key (`$remove` drops an entry); then `set` pointers apply, and `extends`, `merge` and `set` are dropped. Returns the
-/// merged document and the warnings (a `$remove` of an entry the parent lacks). The error is the loader's message; the loader then
-/// skips the file.
+/// merged document and the warnings (a `$remove` of an entry the parent lacks). A `ships/<id>/ship.json` that extends another class
+/// also gets the keys `kind`, `takes_owner` and `armed` it does not set, with that class's values ([`class_kind`]). The error is the
+/// loader's message; the loader then skips the file.
 pub fn extend(rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), String> {
     crate::modding::extend(parent, diff, rel)
 }

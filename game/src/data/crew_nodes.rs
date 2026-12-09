@@ -76,7 +76,8 @@ pub fn load_scenery(root: &std::path::Path) -> HashMap<String, Vec<CrewNode>> {
     let Some(mut file) = load_or_base::<BTreeMap<String, Value>>(&root.join(rel), None, "no crews on scenery from it") else { return HashMap::new() };
     file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
     let mut out = HashMap::new();
-    for (ty, list) in file {
+    // A null entry (a mod's `"Type": null` merged in) is no entry.
+    for (ty, list) in file.into_iter().filter(|(_, l)| !l.is_null()) {
         let docs = match serde_json::from_value::<Vec<CrewNodeDoc>>(list) {
             Ok(d) => d,
             Err(e) => {
