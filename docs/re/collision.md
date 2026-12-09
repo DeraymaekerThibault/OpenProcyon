@@ -39,13 +39,17 @@ Source: observed behaviour of the original game, WOT collision definitions and t
 - **Spill (every hit, shells too):** a hit that leaves its section at 0 hit points (already dead or not) passes 0.4 x its damage
   on to each of the section's neighbours (the WOT section's `adjacent` list), and on again from any neighbour left at 0, each
   section at most once per hit. Base parts (towers, defence rings) take shells through the same routine, so they spill too.
-- **Sound:** each tick a touching pair has a 7 % chance of a collision sound: a coin picks one of the two hulls, and its section
-  nearest the contact plays `Ship_Collision_Wood` or `_Metal` by material (cloth, stone and others are silent), heard to 700 units.
-  A damaging ram plays the struck section's `Damage_<material>` sound at the contact (once when both struck sections share a
-  material). Lifeboats pass through ships.
-- Remake: the ram factor follows ownership (`ram_scale`); a damaging ram plays the struck section's `Damage_<material>` sound once
-  per shared material, with the shell hit's per-material pool. `collision::sail`, `combat::lob::ram_damage`, `combat::shells::apply_ship_hit` and `apply_base_hit` (spill). PROVISIONAL:
-  a rock touch plays the ship's collision sound (the rock's own impact sound is not read); shells on bases take no difficulty factor
+- **Contact effect:** each tick a touching pair has a 7 % chance of a contact effect, with no sound: a coin picks one of the two
+  hulls, and its section nearest the contact throws wood splinters or metal sparks (effects `Ship_Collision_Wood` / `_Metal`;
+  cloth, stone and the rest show nothing).
+- **Sound:** played with the ram hit, so at most once per 3.5 s per ship (the same clock as the damage, started when the ship is
+  created). Allies get the hit too: no damage, but it restarts their clock and sounds. Each ship's section nearest the contact plays
+  its material's collision pool at the contact: `Ship_Collision_Wood01-05` (wood and reinforced wood) or `Ship_Collision_Metal01-05`
+  (metal); cloth, stone and the rest are silent. The pool carries 200 units (full volume within 20). The second ship stays quiet
+  when both struck sections are of the same material. No `Damage_*` sound on a ship's ram. Lifeboats pass through ships.
+- Remake: the ram factor follows ownership (`ram_scale`); the contact effect and the ram's collision sound are in `collision::sail`. `collision::sail`, `combat::lob::ram_damage`, `combat::shells::apply_ship_hit` and `apply_base_hit` (spill). PROVISIONAL:
+  a rock touch throws the ship's contact effect and plays the struck section's `Damage_` sound every touching tick (the original's
+  ship-rock routine is not read for either); shells on bases take no difficulty factor
   (the original applies one on the same routine, but its value for bases is not measured).
 
 ## A shell's rejection list (unchecked against play; the reset timing measured on retail, 2026-11)
@@ -254,5 +258,4 @@ The rope also turns the towee about its tow point so it trails the rope: PROVISI
   (0.16-0.18/s), so it coasts further, and its hull is longer, so resting against the base is plausible for it in the original too.
 - Obstacle avoidance for AI ships: the original's avoider, see [movement.md](movement.md#collision-avoidance-read-from-the-originals-code-2026-10-31).
 - Course preview (`course.rs`) is clipped at the first pose whose box touches visible scenery (`collision::clear_prefix`). It still uses free motion (no drift, no steer-away) and 0.1 s samples, so very thin walls can be stepped over in the preview.
-- Collision sound: not wired. `audio.rs` has only the generic `Sfx` message and no collision event; the `Ship_Collision_*` pools stay unused until the response/sound trigger is recovered.
 - This is discrete contact, not continuous collision detection. Extreme modded speeds/very thin modded boxes and ships spawned completely inside a closed island are not validated. Large fleet/contact stress tests and all 13 missions' changed routes still need playtesting.

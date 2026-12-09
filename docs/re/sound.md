@@ -37,7 +37,7 @@ Sounds" flag allows it: on by default, off only in missions 7 and 8 (static read
     data) also plays `Explosion_Med01` and then the section material's `Damage_*` pool as each entry's time passes; which hulls have such entries is not read yet (not implemented).
   - **`Damage_*` is played by:** that death list, nebula lightning (struck section's material), meteor hits (`Damage_Stone`, then a random section's material), storm wind (`Damage_Sail`),
     and rocks (`Damage_Stone` when a shot damages a destructible rock, when it is destroyed, and on ship-rock or rock-rock contact). Ordinary shell hits on ships use only the bullet's own impact sounds.
-  - **Ship-ship contact** plays only `Ship_Collision_*` (by section material), never `Damage_*`.
+  - **Ship-ship contact** plays only `Ship_Collision_*` (by section material, with the ram hit: at most once per 3.5 s per ship, heard to 200), never `Damage_*`; see [collision.md](collision.md).
   - **Rock destroyed:** `Explosion_Heavy` if the rock's size value is above 10, else `Explosion_Med01` (our size mapping is not ported: we play Med01).
   - `Ship_Destroyed01-03`, `Damage_*06-10` and `Explosion_Med02-08` are named nowhere in the original's tables (dead assets); `Explosion_Med01-03` also appear in six bullet WOTs (data-driven impact).
 - Falloff: every positional sound plays at full volume within a tenth of its max distance (shell travel loops, the sound pools and the rest alike), then halves per doubling of distance, silent beyond the max distance. PROVISIONAL: the rolloff factor (inverse distance, as DirectSound 3D) is assumed; no stereo panning. The earlier fixed 25-unit full-volume distance was ours: it left a shell's travel loop (max about 50) at full volume for half its reach.

@@ -309,8 +309,8 @@ pub fn strikes(
 /// Contact damage (collision.rs `Ram`): one hit on the victim's section nearest the contact,
 /// through the normal hit path. The difficulty factor follows who owns the two ships, not their side: a human-owned victim takes
 /// the incoming factor, else a human-owned rammer gives the outgoing one, else x1 (a rock is a computer attacker; an allied
-/// computer ship is not the human's). A damaging ram also plays the struck section's `Damage_` sound at the contact, but only once
-/// when both ships' struck sections share a sound pool.
+/// computer ship is not the human's). A ship's ram plays no `Damage_` sound (its collision sound is `collision::sail`'s); a rock's
+/// touch plays the struck section's `Damage_` sound at the contact.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn ram_damage(
     lib: Res<Library>,
@@ -324,7 +324,6 @@ pub fn ram_damage(
 ) {
     let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
     let human = |s: &Ship, ms: Option<&crate::campaign::MissionShip>, m: Option<&crate::ship::FleetMember>| factors.human(ms.map(|x| &x.owner), m, s.side);
-    let mut sounded: Vec<(Entity, Entity, &'static str)> = vec![];
     for r in msgs.read() {
         let rammer = ships.get(r.b).ok().map(|(s, _, _, ms, m)| human(s, ms, m));
         let Ok((ship, tf, mut hp, ms, member)) = ships.get_mut(r.a) else { continue };
@@ -339,12 +338,9 @@ pub fn ram_damage(
         apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
         if rammer.is_some() {
             last.0.insert(r.a, r.b); // a rock's touch has no owner to credit
-        }
-        if let Some(pool) = class.sections.get(k).and_then(|s| super::shells::damage_pool(material_key(&s.material))) {
-            if !sounded.contains(&(r.b, r.a, pool)) {
-                sfx.write(super::shells::damage_sfx(pool, r.at, &mut rng));
-            }
-            sounded.push((r.a, r.b, pool));
+        } else if let Some(pool) = class.sections.get(k).and_then(|s| super::shells::damage_pool(material_key(&s.material))) {
+            // PROVISIONAL: the original's ship-rock routine plays the stone pool; which pool and how often is not read here.
+            sfx.write(super::shells::damage_sfx(pool, r.at, &mut rng));
         }
     }
 }
