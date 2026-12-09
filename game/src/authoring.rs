@@ -229,7 +229,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
         }
         strip_required(schema);
     }
-    // `extends` and `set` are consumed by the overlay merge before the loader reads a ship (docs/modding.md "Extending a file").
+    // `extends`, `set`, `unset` and `merge` are consumed by the overlay merge before the loader reads a ship (docs/modding.md "Extending a file").
     if let Some(props) = all[0].1["properties"].as_object_mut() {
         props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Extends ship", "x-group": "Basics", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
         props.insert(
@@ -237,11 +237,15 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "x-group": "Advanced", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
         );
         props.insert(
+            "unset".into(),
+            serde_json::json!({"type": "array", "items": {"type": "string"}, "x-origin": "engine", "title": "Removed keys", "x-group": "Advanced", "description": "Not part of the ship: with `extends`, JSON pointers (`/tow`, `/guns/Mount_2`) of keys the ship inherits and should not have; they are removed from the merged ship, after `set`."}),
+        );
+        props.insert(
             "merge".into(),
             serde_json::json!({"type": "object", "x-origin": "engine", "title": "Merge lists", "x-group": "Advanced", "description": "Not part of the ship (PROVISIONAL spelling): with `extends`, a list merged by key instead of replaced, as {\"/crew_nodes\": \"name\"}: the file's list at that pointer changes, adds or (`\"$remove\": true`) removes single entries of the parent's list, matched by that field. Applied before `set`."}),
         );
     }
-    // A gun or bullet entry's `extends` and `set` are consumed when the merged table is read (`data::extend_entries`).
+    // A gun or bullet entry's `extends`, `set` and `unset` are consumed when the merged table is read (`data::extend_entries`).
     for (name, schema) in &mut all {
         let what = match *name {
             "guns.schema.json" => "gun",
@@ -257,6 +261,13 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
                 "Not part of the {what}: with `extends`, JSON pointers inside this entry (`/visual/muzzles/0`) mapped to the value that replaces what the merge left there; reaches inside arrays."
             );
             props.insert("set".into(), serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "x-group": "Basics", "description": set}));
+            let unset = format!(
+                "Not part of the {what}: with `extends`, JSON pointers inside this entry (`/SoundName`) of keys it inherits and should not have; they are removed from the merged entry, after `set`."
+            );
+            props.insert(
+                "unset".into(),
+                serde_json::json!({"type": "array", "items": {"type": "string"}, "x-origin": "engine", "title": "Removed keys", "x-group": "Basics", "description": unset}),
+            );
         }
     }
     all
@@ -866,17 +877,17 @@ mod tests {
             (engine, retail)
         };
         let (engine, retail) = origins(&ship["properties"]);
-        let mut want: Vec<String> = ENGINE_SHIP_KEYS.iter().map(|s| s.to_string()).chain(["$schema", "set", "merge"].map(String::from)).collect();
+        let mut want: Vec<String> = ENGINE_SHIP_KEYS.iter().map(|s| s.to_string()).chain(["$schema", "set", "unset", "merge"].map(String::from)).collect();
         want.sort();
         assert_eq!(engine, want, "the ship keys marked engine are ENGINE_SHIP_KEYS (plus the file-only `$schema`, `set` and `merge`)");
         assert!(["race", "core_hp", "sections", "guns", "physics"].iter().all(|k| retail.contains(&k.to_string())), "{retail:?}");
         let (engine, retail) = origins(&guns["$defs"]["entry"]["properties"]);
-        let mut want: Vec<String> = ENGINE_GUN_KEYS.iter().map(|s| s.to_string()).chain(["extends", "set"].map(String::from)).collect();
+        let mut want: Vec<String> = ENGINE_GUN_KEYS.iter().map(|s| s.to_string()).chain(["extends", "set", "unset"].map(String::from)).collect();
         want.sort();
-        assert_eq!(engine, want, "only `beam` is ours (plus the entry merge's `extends` and `set`)");
+        assert_eq!(engine, want, "only `beam` is ours (plus the entry merge's `extends`, `set` and `unset`)");
         assert!(retail.contains(&"MuzzleSpeed".to_string()));
         let (engine, retail) = origins(&bullets["$defs"]["entry"]["properties"]);
-        assert!(engine == ["extends", "set"] && retail.contains(&"lifetime".to_string()), "every bullet key is retail but the entry merge's: {engine:?}");
+        assert!(engine == ["extends", "set", "unset"] && retail.contains(&"lifetime".to_string()), "every bullet key is retail but the entry merge's: {engine:?}");
         // x-default-from: exactly the table, at the top level and below it
         let mut seen = 0;
         for (path, fill) in SHIP_FILLS {

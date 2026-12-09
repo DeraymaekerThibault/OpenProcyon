@@ -178,7 +178,7 @@ schemas `openprocyon --dump-schemas` writes at the v0.3 tag plus the rule vocabu
 - **What frozen means:** a key keeps its name, its type and its meaning (units, axes, what 0 means, the default when it is missing).
   A new optional key whose absence means the old behaviour, or a new value in an open list (a rule Type, a template), is allowed
   without a new format. Any other change is format 2: the engine then reads format 1 and upgrades every file of a mod as it loads it,
-  with a test on a format-1 file. The merge rules are frozen too: `extends`, `set`, `merge`, and the keyed lists (map `objects`,
+  with a test on a format-1 file. The merge rules are frozen too: `extends`, `set`, `merge`, `unset` (an optional addition: absent, nothing changes), and the keyed lists (map `objects`,
   `ships` and `mines` by `id`, mission tasks by `Name`, rules by `name`).
 - **One version per mod:** `mod.json` `format` is the only version that counts (missing means 1). A file has no `format` of its own:
   one still loads, the key is not read, and `--check-mod` warns.
@@ -199,7 +199,7 @@ engine extensions, with what switches each on, is "Engine extensions (not retail
 
 Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `beam` (a beam gun, `ENGINE_GUN_KEYS` in
 `game/src/data.rs`; its fields are in "A new weapon" in `docs/modding.md`). A gun or bullet entry may also carry the merge keys
-`extends` (another entry of the same file, laid under this one when the merged table is read) and `set`; they are dropped before the
+`extends` (another entry of the same file, laid under this one when the merged table is read), `set` and `unset`; they are dropped before the
 entry is read, like a file's (an optional addition to format 1: without them nothing changes).
 
 | Key | Source | Type | Required | Default when missing |

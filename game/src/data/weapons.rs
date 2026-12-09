@@ -658,6 +658,7 @@ mod tests {
             "A": {"MuzzleSpeed": 1, "visual": {"pivot": [1, 2, 3], "muzzles": [[0, 1, 0], [0, 2, 0]]}, "SoundName": "a"},
             "B": {"extends": "A", "visual": {"pivot": [9, 9, 9]}, "set": {"/visual/muzzles/1": [5, 5, 5]}},
             "C": {"extends": "B", "MuzzleSpeed": 3},
+            "Quiet": {"extends": "A", "unset": ["/SoundName"]},
             "Lost": {"extends": "Nowhere"},
             "Loop1": {"extends": "Loop2"}, "Loop2": {"extends": "Loop1"},
             "Self": {"extends": "Self"},
@@ -669,6 +670,7 @@ mod tests {
         assert_eq!(table["B"], json!({"MuzzleSpeed": 1, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
         assert_eq!(table["C"], json!({"MuzzleSpeed": 3, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
         assert_eq!(table["A"]["visual"]["pivot"], json!([1, 2, 3]), "the parent is unchanged");
+        assert!(table["Quiet"].get("SoundName").is_none() && table["Quiet"].get("unset").is_none() && table["A"]["SoundName"] == "a", "`unset` drops an inherited key");
         let why = |n: &str| problems.iter().find(|(e, _)| e == n).map(|(_, w)| w.as_str()).unwrap_or_else(|| panic!("{n}: {problems:?}"));
         assert_eq!(why("Lost"), "extends unknown entry 'Nowhere'");
         assert!(why("Loop1").contains("circle") && why("Loop2").contains("circle") && why("Self").contains("circle"), "{problems:?}");
