@@ -337,8 +337,6 @@ fn a_new_lobby_opens_on_the_maps_rows_and_leaving_a_menu_match_restores_them() {
     sk.slots[0].fleet.push("Ship_Navy_Cutter".into());
     sk.seat_names = vec!["accbar".into(), "".into(), "SYPIAC".into()];
     sk.seat = Some(0);
-    // What the lobby screen refuses: two live Navy rows on flag 0.
-    assert!(sk.flag_taken(2, Race::Navy, 0));
     sk.opening_rows();
     assert_eq!(sk.victory_limit, points, "the Create screen's victory points stay");
     assert!(sk.seat_names.is_empty() && sk.seat.is_none());
@@ -347,12 +345,6 @@ fn a_new_lobby_opens_on_the_maps_rows_and_leaving_a_menu_match_restores_them() {
         [(Kind::Human, Race::Navy, 0), (Kind::Open, Race::Procyon, 0), (Kind::Open, Race::Navy, 0), (Kind::Open, Race::Procyon, 0)]
     );
     assert!(sk.slots.iter().all(|s| s.fleet.is_empty()));
-
-    // Seating the joiner on that second Navy row, with a free flag, is a lobby the screen can show.
-    sk.slots[1].kind = Kind::Computer;
-    sk.slots[2].kind = Kind::Human;
-    sk.slots[2].flag = 1;
-    assert!(sk.slots.iter().enumerate().all(|(i, s)| !s.kind.live() || !sk.flag_taken(i, s.race, s.flag)));
 
     sk.slots[1].kind = Kind::Computer;
     sk.seat_names = vec!["accbar".into()];

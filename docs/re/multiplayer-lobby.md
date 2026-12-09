@@ -199,9 +199,9 @@ Ours on the lobby screens (#750 phase 4 J), where the spec is silent: a ready pl
 shows on every machine (ours loads first and waits after, so it appears once this machine has loaded, and its bar counts the
 machines that have); the chat area shows only the lobby's notices (no chat, #750 decision 7); on a free-for-all map a machine that
 joins takes the first team no other live row is on when its Open row's team (from the map file) is another row's, as a new
-computer does, so two ready players can never be stuck on one team with nothing left to change. On an open map a joiner whose
-row would share a flag with another live fleet of its type is given the lowest free flag before the lobby is sent, and a game
-hosted from the menus opens on the map's own rows rather than the previous match's seats. All PROVISIONAL.
+computer does, so two ready players can never be stuck on one team with nothing left to change. A joiner keeps its row's flag (the
+original lets two fleets of a type fly one flag, `skirmish-setup.md`), and a game hosted from the menus opens on
+the map's own rows rather than the previous match's seats. All PROVISIONAL.
 
 Two places where ours differs from the original:
 - The host leaving ends our match (ours relays every turn through the host); in the original another machine takes over as host.

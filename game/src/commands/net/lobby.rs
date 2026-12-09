@@ -7,7 +7,7 @@
 //! machine digests that map's data, opens the lobby screen and sends `join` with its hello on the same connection. The host
 //! checks in the original's order, the first failure deciding: versions, the match has started, the lobby is full, the simulation
 //! data (`Refusal`). An accepted machine takes the first Open row (a computer on another row does not block a later one), as a human
-//! who is not ready. On an open map a taken flag of that fleet type becomes the lowest free one, as for a new computer. A machine that leaves the lobby
+//! who is not ready. A machine that leaves the lobby
 //! frees its row (a machine started with `--as-player N` asks for row N). The map is fixed for the lobby's life (the original picks
 //! it on Create Network Game, before hosting): a host that picks another map sends every joined machine away.
 //!
@@ -52,9 +52,6 @@ pub struct Lobby {
     pub seats: Vec<Seat>,
     /// The game's name (Create Network Game), for the lobby screens' information panel.
     pub game: String,
-    /// Open map: a row that becomes human takes a free flag of its fleet type (`seat`). Host-local; the sent lobby already has the flag.
-    #[serde(default, skip)]
-    pub(super) separate_flags: bool,
 }
 
 /// Why a host turns a joining machine away, in the original's order (each has its own dialog, phase 4 K).
@@ -97,12 +94,7 @@ impl Lobby {
             seats[row] = Seat { name: name_for(name, row), machine: Some(HOST), ..Seat::default() };
         }
         let game = seats.iter().find(|s| s.machine == Some(HOST)).map(|s| super::discovery::default_name(&s.name)).unwrap_or_default();
-        Lobby { setup, seats, game, separate_flags: false }
-    }
-
-    /// Open maps give each fleet of a type its own flag (`Skirmish::free_flag`). Historical maps share flag 0.
-    pub(crate) fn separate_flags(&mut self, open: bool) {
-        self.separate_flags = open;
+        Lobby { setup, seats, game }
     }
 
     /// Every player name and the game's name in this lobby are names reports hide (`report::seen`).
@@ -125,14 +117,10 @@ impl Lobby {
         (want < self.setup.slots.len() && free(want)).then_some(want).or_else(|| (0..self.setup.slots.len()).find(|&i| free(i)))
     }
 
-    /// Machine `machine` takes row `row` as a human who is not ready. On an open map, a flag already flown by another live fleet of
-    /// that type becomes the lowest free one (`Skirmish::choose` does this for a new computer). A flag nobody else flies is kept,
-    /// including one a `--lobby` setup set.
+    /// Machine `machine` takes row `row` as a human who is not ready. The row keeps its flag: in the original a joining player picks
+    /// their own, and two fleets of a type may fly one flag (`docs/re/skirmish-setup.md`).
     pub fn seat(&mut self, row: usize, machine: u32, name: &str) {
         self.setup.slots[row].kind = SlotKind::Human;
-        if self.separate_flags && flag_taken(&self.setup.slots, row, self.setup.slots[row].flag) {
-            self.setup.slots[row].flag = free_flag(&self.setup.slots, row);
-        }
         self.seats[row] = Seat { name: name_for(name, row), machine: Some(machine), ..Seat::default() };
     }
 
@@ -175,17 +163,6 @@ impl Lobby {
         let rows = self.seats.iter().map(|s| crate::menu::RowState { remote: s.machine.is_some_and(|m| m != HOST), ready: s.ready }).collect();
         crate::menu::NetSeats { rows, host: machine == HOST, me: self.row_of(machine).unwrap_or(usize::MAX) }
     }
-}
-
-/// Another live row of this row's fleet type flies `flag` (`Skirmish::flag_taken`).
-fn flag_taken(slots: &[SlotSetup], row: usize, flag: u8) -> bool {
-    let race = slots[row].race;
-    slots.iter().enumerate().any(|(j, s)| j != row && s.kind.kind().live() && s.race == race && s.flag == flag)
-}
-
-/// The lowest flag of this row's fleet type that no other live row flies (`Skirmish::free_flag`).
-fn free_flag(slots: &[SlotSetup], row: usize) -> u8 {
-    (0..10).find(|&f| !flag_taken(slots, row, f)).unwrap_or(0)
 }
 
 /// The host's verdict on a machine joining `lobby` (the host's hello `host`, the machine's `joiner`): the row it takes, or why not
@@ -574,7 +551,6 @@ impl NetLobby {
             let hello = Hello::lobby(world, &self.name, &setup.map);
             self.local = Some((setup.map.clone(), super::discovery::Local::of(&hello)));
             let mut lobby = Lobby::new(setup, &self.name);
-            lobby.separate_flags(world.resource::<Skirmish>().open());
             if let Some(game) = self.game.clone() {
                 lobby.game = game;
             }

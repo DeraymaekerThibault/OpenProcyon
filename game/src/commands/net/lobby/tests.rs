@@ -121,27 +121,13 @@ fn border_dispute() -> SkirmishSetup {
 }
 
 #[test]
-fn a_computer_on_the_other_team_leaves_the_next_open_row_and_that_row_takes_a_free_flag() {
-    // The host filled team 2 (row 1, Procyon). The joiner takes row 2, the second Navy, not the computer.
+fn a_computer_on_the_other_team_leaves_the_next_open_row() {
+    // The host filled team 2 (row 1, Procyon). The joiner takes row 2, the second Navy, not the computer, and keeps its flag.
     let mut lobby = Lobby::new(border_dispute(), "Host");
-    lobby.separate_flags(true);
     lobby.setup.slots[1].kind = SlotKind::Computer;
     assert_eq!(lobby.free_row(0), Some(2));
     lobby.seat(2, 1, "SYPIAC");
-    assert_eq!((lobby.setup.slots[2].kind, lobby.setup.slots[2].flag, lobby.seats[2].machine), (SlotKind::Human, 1, Some(1)));
-    assert_eq!(lobby.setup.slots[0].flag, 0, "the host's flag stays");
-    // A flag the setup already chose, that no other live fleet of that type flies, is kept.
-    let mut kept = Lobby::new(border_dispute(), "Host");
-    kept.separate_flags(true);
-    kept.setup.slots[1].kind = SlotKind::Computer;
-    kept.setup.slots[2].flag = 3;
-    kept.seat(2, 1, "SYPIAC");
-    assert_eq!(kept.setup.slots[2].flag, 3);
-    // Historical maps share flag 0 (`separate_flags` stays off).
-    let mut historical = Lobby::new(border_dispute(), "Host");
-    historical.setup.slots[1].kind = SlotKind::Computer;
-    historical.seat(2, 1, "SYPIAC");
-    assert_eq!(historical.setup.slots[2].flag, 0);
+    assert_eq!((lobby.setup.slots[2].kind, lobby.setup.slots[2].flag, lobby.seats[2].machine), (SlotKind::Human, 0, Some(1)));
 }
 
 #[test]
@@ -209,21 +195,20 @@ fn until(peers: &mut [&mut NetPeer], what: &str, done: impl Fn(&[&mut NetPeer]) 
 }
 
 #[test]
-fn a_machine_joining_past_a_computer_is_seated_on_the_next_open_row_with_a_free_flag() {
+fn a_machine_joining_past_a_computer_is_seated_on_the_next_open_row() {
     let mut setup = border_dispute();
     setup.slots[1].kind = SlotKind::Computer;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let mut h = NetPeer::host(listener);
     let mut lobby = Lobby::new(setup, "Host");
-    lobby.separate_flags(true);
     h.open_lobby(hello("Host"), lobby);
     let mut bob = joiner(&addr, hello("Bob"));
-    until(&mut [&mut h, &mut bob], "Bob on row 2 with flag 1", |p| {
+    until(&mut [&mut h, &mut bob], "Bob on row 2", |p| {
         // Bob's own copy of the lobby can arrive after his seat (a slower machine): wait for it too.
-        p[1].seat() == Some((2, 1)) && p[1].lobby().is_some() && p[0].lobby().is_some_and(|l| l.setup.slots[2].flag == 1 && l.seats[2].name == "Bob")
+        p[1].seat() == Some((2, 1)) && p[1].lobby().is_some() && p[0].lobby().is_some_and(|l| l.seats[2].name == "Bob")
     });
-    assert_eq!(bob.lobby().unwrap().setup.slots[2].flag, 1, "the lobby Bob was sent already has the free flag");
+    assert_eq!(bob.lobby().unwrap().setup.slots[2].kind, SlotKind::Human, "the lobby Bob was sent has him on row 2");
 }
 
 #[test]

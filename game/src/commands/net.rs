@@ -334,10 +334,8 @@ impl NetPeer {
             let all = lobby.seats.iter().filter_map(|s| s.machine).filter(|&m| m != lobby::HOST).collect();
             let name = lobby.row_of(lobby::HOST).map(|r| lobby.seats[r].name.clone()).unwrap_or_default();
             let game = std::mem::take(&mut lobby.game);
-            let separate_flags = lobby.separate_flags;
             *lobby = Lobby::new(setup, &name);
             lobby.game = game;
-            lobby.separate_flags = separate_flags;
             (all, "the host chose another map")
         };
         for m in gone {
