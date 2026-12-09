@@ -20,8 +20,8 @@ impl WeaponTable {
     /// The table's file, relative to the asset root.
     pub fn rel(self) -> &'static str {
         match self {
-            WeaponTable::Guns => "data/weapons/guns.json",
-            WeaponTable::Bullets => "data/weapons/bullets.json",
+            WeaponTable::Guns => crate::data::GUNS,
+            WeaponTable::Bullets => crate::data::BULLETS,
         }
     }
 }
@@ -120,8 +120,7 @@ pub fn weapon_users_among(root: &Path, read: &dyn Fn(&str) -> Option<Value>, cla
             let guns = WeaponTable::Guns.rel();
             let written = doc(guns);
             let mut table = written.as_object().cloned().unwrap_or_default();
-            table.remove("$schema");
-            crate::data::extend_entries(&mut table);
+            crate::data::resolve_entries(guns, &mut table);
             for (gun, entry) in &table {
                 for key in crate::data::BULLET_KEYS {
                     if entry[key].as_str() == Some(name) {

@@ -509,12 +509,32 @@ pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(Stri
     problems
 }
 
-/// A weapons table (a JSON object of named entries) read through the typed path; errors name the file.
-fn table<T>(path: &std::path::Path, entry: fn(&str, Value) -> Result<T, String>) -> Result<HashMap<String, T>, String> {
+/// The gun table, relative to the asset root.
+pub const GUNS: &str = "data/weapons/guns.json";
+/// The bullet table, relative to the asset root.
+pub const BULLETS: &str = "data/weapons/bullets.json";
+/// The files (relative to the asset root, `/` separators) whose entries may `extends` another entry of the same file
+/// ([`extend_entries`]): the one list, read by the loader ([`try_load_weapons`]) and by `authoring::read_resolved` /
+/// `authoring::resolve_doc` through [`resolve_entries`].
+pub const ENTRY_EXTENDS: &[&str] = &[GUNS, BULLETS];
+
+/// The merged file `rel` (`/` separators) as the loader reads its entries: for a file of [`ENTRY_EXTENDS`], `$schema` (an editor
+/// hint, `docs/modding.md` "JSON schemas", not an entry) dropped and every entry's `extends` resolved ([`extend_entries`], whose
+/// problems it returns; those entries stay as written). Any other file, or one that is no object, is left alone.
+pub fn resolve_entries(rel: &str, doc: &mut serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    if !ENTRY_EXTENDS.contains(&rel) {
+        return vec![];
+    }
+    doc.shift_remove("$schema");
+    extend_entries(doc)
+}
+
+/// The weapons table `rel` of `root` (a JSON object of named entries) read through the typed path; errors name the file.
+fn table<T>(root: &std::path::Path, rel: &str, entry: fn(&str, Value) -> Result<T, String>) -> Result<HashMap<String, T>, String> {
+    let path = &root.join(rel);
     let mut entries: serde_json::Map<String, Value> = load(path).map_err(|e| e.to_string())?;
-    entries.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not an entry
     let source = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if let Some((name, why)) = extend_entries(&mut entries).into_iter().next() {
+    if let Some((name, why)) = resolve_entries(rel, &mut entries).into_iter().next() {
         return Err(format!("{} (source {}): entry {name:?} {why}", path.display(), source.display()));
     }
     entries.into_iter().map(|(name, v)| entry(&name, v).map(|t| (name, t)).map_err(|e| format!("{} (source {}): {e}", path.display(), source.display()))).collect()
@@ -522,8 +542,7 @@ fn table<T>(path: &std::path::Path, entry: fn(&str, Value) -> Result<T, String>)
 
 /// Every gun and bullet definition (`data/weapons/*.json`), shared by all ships.
 pub fn try_load_weapons(root: &std::path::Path) -> Result<(HashMap<String, GunDef>, HashMap<String, BulletDef>), String> {
-    let dir = root.join("data/weapons");
-    Ok((table(&dir.join("guns.json"), gun_from_value)?, table(&dir.join("bullets.json"), bullet_from_value)?))
+    Ok((table(root, GUNS, gun_from_value)?, table(root, BULLETS, bullet_from_value)?))
 }
 
 /// Ships fit only guns that exist and fire only bullets that exist: a mod that renames or omits an entry gets this error,

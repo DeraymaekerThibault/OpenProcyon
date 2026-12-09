@@ -758,7 +758,7 @@ fn read(p: &Path) -> Option<Value> {
 
 /// What one mod file did to the overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Applied {
+pub(crate) enum Applied {
     /// `mod.json`: metadata only.
     Meta,
     /// A plain file put in place: an override when the overlay already had one, else a new file (the caller tells which).
@@ -1316,6 +1316,36 @@ pub fn extends_parent(rel: &str, parent: &str) -> Option<String> {
     }
 }
 
+/// What the mod's JSON file `name` (`/` separators; `doc`, its parsed content) becomes when laid over the overlay `root` built so far
+/// (the base and the layers below it): a [`MERGED`] file merged into `root`'s (a missing or non-object one starts empty), a file with
+/// `extends` laid over its parent in `root` ([`extends_parent`], [`extend`]). `None`: neither, the file is placed as it is. An `Err`
+/// is why the overlay skips the file (the layer below's stays). The overlay's own step (`apply_file`), and `authoring::resolve_doc`'s.
+pub(crate) fn lay_json(root: &Path, name: &str, doc: Option<&Value>, warnings: &mut Vec<String>) -> Result<Option<(Value, Applied)>, String> {
+    if MERGED.contains(&name) {
+        // The file earlier layers left in the overlay; a missing one starts empty, an unreadable one is an error.
+        let to = root.join(name);
+        let mut b = if to.exists() { crate::data::load_as::<Value>(&to, None).map_err(|e| e.to_string())? } else { Value::Null };
+        if !b.is_object() {
+            b = Value::Object(Default::default())
+        }
+        merge(&mut b, doc.unwrap_or(&Value::Null));
+        return Ok(Some((b, Applied::Merged)));
+    }
+    let Some(v) = doc.filter(|v| name.ends_with(".json") && v.get("extends").is_some()) else { return Ok(None) };
+    let parent = v["extends"].as_str().unwrap_or_default();
+    if !is_name(parent) {
+        return Err(format!("extends takes the name of a ship, a map or a file beside this one, not a path: {}", v["extends"]));
+    }
+    let parent_path = extends_parent(name, parent).map(|rel| root.join(rel)).ok_or_else(|| format!("cannot place the file extended by '{parent}'"))?;
+    if !parent_path.exists() {
+        return Err(format!("extends unknown '{parent}' (no {})", parent_path.display()));
+    }
+    let b = crate::data::load_as::<Value>(&parent_path, None).map_err(|e| format!("extends '{parent}': {e}"))?;
+    let (b, found) = extend(b, v, name)?;
+    warnings.extend(found);
+    Ok(Some((b, Applied::Extends)))
+}
+
 /// Puts one mod file into the overlay at `to`. An `Err` leaves the base file in place; the caller logs it and goes on.
 /// `doc`: the file's parsed JSON, for a `.json` file. `warnings`: what went wrong without stopping the file (a keyed removal of an
 /// entry the list has not).
@@ -1327,32 +1357,13 @@ fn apply_file(out: &mut Writer, name: &str, from: &Path, to: &Path, base: &Path,
     if name == "mod.json" {
         return Ok(Applied::Meta);
     }
-    if MERGED.contains(&name) {
-        // The file earlier layers left in the overlay; a missing one starts empty, an unreadable one is an error.
-        let mut b = if to.exists() { crate::data::load_as::<Value>(to, None).map_err(|e| e.to_string())? } else { Value::Null };
-        if !b.is_object() {
-            b = Value::Object(Default::default())
+    if MERGED.contains(&name) || (name.ends_with(".json") && doc.is_some_and(|v| v.get("extends").is_some())) {
+        // The overlay's root is `to` minus `name`.
+        let root = name.split('/').try_fold(to, |p, _| p.parent()).ok_or("cannot place the file")?;
+        if let Some((b, applied)) = lay_json(root, name, doc, warnings)? {
+            out.write(to, &json(&b)?).map_err(io("cannot write the merged file"))?;
+            return Ok(applied);
         }
-        merge(&mut b, doc.unwrap_or(&Value::Null));
-        out.write(to, &json(&b)?).map_err(io("cannot write the merged file"))?;
-        return Ok(Applied::Merged);
-    }
-    if let (true, Some(v)) = (name.ends_with(".json"), doc.filter(|v| v.get("extends").is_some())) {
-        let parent = v["extends"].as_str().unwrap_or_default();
-        if !is_name(parent) {
-            return Err(format!("extends takes the name of a ship, a map or a file beside this one, not a path: {}", v["extends"]));
-        }
-        // The overlay's root is `to` minus `name`; the parent is found there (`extends_parent` has the rule).
-        let root = name.split('/').try_fold(to, |p, _| p.parent()).ok_or_else(|| format!("cannot place the file extended by '{parent}'"))?;
-        let parent_path = extends_parent(name, parent).map(|rel| root.join(rel)).ok_or_else(|| format!("cannot place the file extended by '{parent}'"))?;
-        if !parent_path.exists() {
-            return Err(format!("extends unknown '{parent}' (no {})", parent_path.display()));
-        }
-        let b = crate::data::load_as::<Value>(&parent_path, None).map_err(|e| format!("extends '{parent}': {e}"))?;
-        let (b, found) = extend(b, v, name)?;
-        warnings.extend(found);
-        out.write(to, &json(&b)?).map_err(io("cannot write the merged file"))?;
-        return Ok(Applied::Extends);
     }
     // A model that names retail textures (`retail:<name>`) gets them from the player's import (retail_tex.rs).
     let model = name.ends_with(".glb") && (name.starts_with("ships/") || name.starts_with("models/"));

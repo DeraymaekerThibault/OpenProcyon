@@ -816,7 +816,7 @@ as `"/visual/muzzles/0"`, then its `unset` pointers; `extends`, `set` and `unset
 merged in, so the parent may come from any layer and a later mod's change to the parent reaches the variant too; chains work. The
 entry's own name still decides its weapon family (a name with `Mortar` in it is a mortar, whatever its parent). An unknown parent, or
 a circle, stops the game at launch (`data/weapons/guns.json: entry "Gun_X" extends unknown entry 'Gun_Y'`); `--check-mod` reports it
-at the entry's `extends`, and `authoring::extend_entries` resolves a table as the game does (PROVISIONAL spelling, like `set`).
+at the entry's `extends`, and `authoring::read_resolved` (a file) or `authoring::resolve_doc` (an unsaved document) reads the table as the game does (PROVISIONAL spelling, like `set`).
 
 `PlasmaCannon_Heavy_Muzzle` and `Lancer_Medium_Impact` are retail effect names, used by reference (an effect is a file `fx/<name>.json`,
 yours or the import's). `gun_Spark_Base.glb` and `gun_Spark_Barrel.glb` are your own models, shipped as `models/weapons/<name>.glb`;

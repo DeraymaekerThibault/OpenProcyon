@@ -8,6 +8,8 @@
 //!   `local/overlay` is never used, so several tools and game instances can run side by side (#136).
 //! - [`read_merged`] / [`read_map`]: a JSON file of such a root (or of the base folder), read like the game reads it, as a
 //!   [`DataError`] that names the file and the mod that provided it.
+//! - [`read_resolved`] / [`resolve_doc`]: a file as the game loads it, entry-level `extends` of the weapon tables resolved too, read
+//!   from such a root or made from a document a tool holds unsaved.
 //! - [`ship_classes`]: the ship class ids a root offers (what a mission ship's `type` may name); [`mission_files`]: the files of a map
 //!   folder that are its mission's rather than its map's.
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
@@ -26,7 +28,7 @@
 //! - [`merge_rule`] / [`extends_parent`] / [`MERGED`]: how a mod file combines with the overlay below it, and what an `extends` file
 //!   is laid over.
 //! - [`keyed_lists`] / [`extend`] / [`merge_keyed`]: which lists of a map or mission file merge by key (and by which field), and the
-//!   whole `extends` merge (keyed lists, `merge`, `$remove`, `set`) a mod file gets over its parent.
+//!   whole `extends` merge (keyed lists, `merge`, `$remove`, `set`, `unset`) a mod file gets over its parent.
 //! - [`scenery_transform`] / [`game_rotation`]: a map object's `pos` / `rot` as the world transform the map spawner places it at.
 //! - [`Formation`] / [`formation_slots`]: the fleet formations and their slot offsets in the leader's frame.
 //! - [`game_to_bevy`] / [`bevy_to_game`] / [`mount_rotation`] / [`mount_rot`]: the files' axes and `rot` triples as the loader reads them.
@@ -118,7 +120,7 @@ pub fn mod_string_id(mod_id: &str, key: &str) -> String {
     format!("MOD_{}_{}", part(mod_id), part(key))
 }
 /// A gun or bullet entry's `"extends": "<other entry>"`, resolved over the merged table as the loader does; `(entry, why)` for each
-/// entry it cannot resolve (an unknown parent, a circle). Read `data/weapons/guns.json` with [`read_merged`], then call this.
+/// entry it cannot resolve (an unknown parent, a circle). [`read_resolved`] and [`resolve_doc`] call it for the files that need it.
 pub use crate::data::extend_entries;
 pub use crate::modding::{MERGED, MergeRule, ModEntry, ModReport, extends_parent, merge_rule};
 pub use crate::rules::check::{FieldVisit, Finding, JsonPath, Level, Problem, Segment, accepted_names, defined_names, split_group};
@@ -191,6 +193,49 @@ pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
         return Err(DataError::Read { path, source_mod: None, error });
     }
     crate::data::load_as(&path, None)
+}
+
+/// The JSON file `rel` (`/` separators) of `root` as the game loads it: [`read_merged`], then, for the files whose entries may `extends` another entry
+/// of the same file (`guns.json` and `bullets.json` of `data/weapons/`; the loader's own list, `data::ENTRY_EXTENDS`), `$schema`
+/// dropped and every entry's `extends` resolved ([`extend_entries`]). The one call for "what the game reads", so a caller never has to
+/// know which files have entry-level `extends`. An entry that cannot be resolved (an unknown parent, a circle) is left as written
+/// and is no error here, though the game refuses to load the table: the value then shows a table the game will not load. To know,
+/// run [`extend_entries`] on [`read_merged`]'s table (it returns those entries and why), or `--check-mod`. Errors are [`read_merged`]'s.
+pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
+    let mut doc = read_merged(root, rel)?;
+    if let Some(entries) = doc.as_object_mut() {
+        crate::data::resolve_entries(rel, entries);
+    }
+    Ok(doc)
+}
+
+/// [`read_resolved`] for a document a tool holds unsaved: what `read_resolved` of the rebuilt overlay gives once `doc` is saved as
+/// the mod's file `rel` (`/` separators, like every `rel` here). `below` is the tree the file is laid over: the overlay as it stands
+/// before this file is laid, that is the base, the mods below this one and this mod's other saved files ([`overlay_into`]). Each
+/// simpler tree differs in one way. The overlay of only the base and the mods below misses a parent this mod provides itself: a file
+/// extending another file of the mod gets `extends unknown`, or the lower layers' version of a parent the mod changes. The overlay
+/// that also holds this very file (a tool's project overlay) differs only for this file: a [`MERGED`] file still has the saved
+/// entries the document has since dropped, and a file that extends its own id is laid over the saved result rather than the layer
+/// below. Unsaved edits to other files are never seen. The overlay's own step lays the document down: a [`MERGED`] file (the weapon
+/// tables, `menu/strings.json` ...) is merged key by key into `below`'s, a file with a file-level `extends` is laid over its parent
+/// in `below` ([`extends_parent`], [`extend`]: keyed lists, `merge`, `set`, `unset`), any other file stands as it is; then
+/// entry-level `extends` resolve as in [`read_resolved`] (an entry that cannot be resolved stays as written, no error). Not applied:
+/// what the overlay adds once every mod is laid (a class's inherited [`class_tables`] entries, generated ship art). Not returned:
+/// the warnings the overlay reports for the file (a `$remove` or `unset` with nothing to remove; [`extend`] returns them). The error
+/// is the message the overlay logs when it skips the file (an unknown or unreadable parent, a `set` pointer that does not exist), or
+/// a `rel` that leaves `below`.
+pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, String> {
+    if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("{rel}: the path must stay inside the asset folder"));
+    }
+    let mut out = match crate::modding::lay_json(below, rel, Some(doc), &mut vec![])? {
+        Some((laid, _)) => laid,
+        None => doc.clone(),
+    };
+    if let Some(entries) = out.as_object_mut() {
+        crate::data::resolve_entries(rel, entries);
+    }
+    Ok(out)
 }
 
 /// `maps/<id>/map.json` of `root`, as [`read_merged`] reads it.
@@ -404,10 +449,11 @@ pub fn keyed_lists(rel: &str) -> Vec<(&'static str, &'static str)> {
 
 /// What an `extends` file `diff` makes of its `parent` (the parsed file it extends), for the file `rel`: the merge the loader runs on
 /// a mod file. Objects merge deep, everything else replaces, except the [`keyed_lists`] of `rel` and those the diff names in `merge`,
-/// which merge by key (`$remove` drops an entry); then `set` pointers apply, and `extends`, `merge` and `set` are dropped. Returns the
-/// merged document and the warnings (a `$remove` of an entry the parent lacks). A `ships/<id>/ship.json` that extends another class
-/// also gets the keys `kind`, `takes_owner` and `armed` it does not set, with that class's values ([`class_kind`]). The error is the
-/// loader's message; the loader then skips the file.
+/// which merge by key (`$remove` drops an entry); then `set` pointers apply, then the object keys named by the `unset` pointers are
+/// removed, and `extends`, `merge`, `set` and `unset` are dropped. Returns the merged document and the warnings (a `$remove` of an
+/// entry the parent lacks, an `unset` pointer with no key to remove). A `ships/<id>/ship.json` that extends another class also gets
+/// the keys `kind`, `takes_owner` and `armed` it does not set (or holds as `null`), with that class's values ([`class_kind`]), after
+/// `set` and before `unset`. The error is the loader's message; the loader then skips the file.
 pub fn extend(rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), String> {
     crate::modding::extend(parent, diff, rel)
 }
@@ -706,6 +752,62 @@ mod tests {
         assert!(read_merged(&out, "../assets/maps/red/map.json").is_err());
         assert!(read_merged(&out, "/etc/hostname").is_err());
         assert!(!base.join("../local").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_resolved_resolves_entry_extends_and_resolve_doc_is_what_saving_gives() {
+        let dir = scratch("resolved");
+        let put = |root: &Path, rel: &str, v: &Value| {
+            std::fs::create_dir_all(root.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(root.join(rel), v.to_string()).unwrap();
+        };
+        let (base, lower) = (dir.join("assets"), dir.join("lower"));
+        put(&base, "data/weapons/guns.json", &json!({"$schema": "x", "Gun_M": {"visual": "Mortar", "Mount Type": "Heavy", "Range": 5}}));
+        put(&base, "data/weapons/bullets.json", &json!({"Shot": {"lifetime": 4, "damage": 2}}));
+        put(&base, "ships/Ship_A/ship.json", &json!({"points": 10, "tow": true, "crew_nodes": [{"name": "a", "hp": 1}]}));
+        put(&base, "maps/red/map.json", &json!({"name": "Red", "objects": [{"id": "o1", "type": "Rock"}, {"id": "o2", "type": "Rock"}]}));
+        put(&lower, "data/weapons/guns.json", &json!({"Gun_L": {"extends": "Gun_M", "Range": 6}}));
+
+        // read_resolved: entry-level `extends` of the weapon tables, nothing for other files
+        let below = dir.join("below");
+        overlay_into(&base, std::slice::from_ref(&lower), &below).unwrap();
+        let guns = read_resolved(&below, "data/weapons/guns.json").unwrap();
+        assert_eq!(guns["Gun_L"], json!({"visual": "Mortar", "Mount Type": "Heavy", "Range": 6}));
+        assert!(guns.get("$schema").is_none() && read_merged(&below, "data/weapons/guns.json").unwrap().get("$schema").is_some());
+        assert_eq!(read_resolved(&below, "ships/Ship_A/ship.json").unwrap(), read_merged(&below, "ships/Ship_A/ship.json").unwrap());
+        assert!(read_resolved(&below, "../assets/maps/red/map.json").is_err() && read_resolved(&below, "maps/nowhere/map.json").is_err());
+
+        let docs = [
+            // a merged table: a new entry based on one of the base, another on one of the mod below, and a change to a parent
+            ("data/weapons/guns.json", json!({"Gun_N": {"extends": "Gun_L", "Mount Type": "Light"}, "Gun_M": {"Range": 9}, "Gun_Q": {"extends": "Gun_M", "unset": ["/visual"]}})),
+            ("data/weapons/bullets.json", json!({"Shot2": {"extends": "Shot", "set": {"/damage": 3}}, "Lost": {"extends": "Nowhere"}})),
+            // a file-level `extends` with `set` and `unset`
+            ("ships/Ship_B/ship.json", json!({"extends": "Ship_A", "set": {"/points": 3}, "unset": ["/tow"], "speed": 2})),
+            // a file extending its own id extends the layer below
+            ("ships/Ship_A/ship.json", json!({"extends": "Ship_A", "points": 4})),
+            // a keyed list
+            ("maps/red/map.json", json!({"extends": "red", "objects": [{"id": "o2", "type": "Tree"}, {"id": "o1", "$remove": true}]})),
+            // a whole file
+            ("maps/blue/map.json", json!({"name": "Blue", "objects": []})),
+        ];
+        for (i, (rel, doc)) in docs.iter().enumerate() {
+            let (m, after) = (dir.join(format!("mod{i}")), dir.join(format!("after{i}")));
+            put(&m, rel, doc);
+            overlay_into(&base, &[lower.clone(), m], &after).unwrap();
+            let saved = read_resolved(&after, rel).unwrap();
+            assert_eq!(resolve_doc(&below, rel, doc).unwrap(), saved, "{rel}");
+        }
+        let guns = resolve_doc(&below, "data/weapons/guns.json", &docs[0].1).unwrap();
+        assert_eq!(guns["Gun_N"], json!({"visual": "Mortar", "Mount Type": "Light", "Range": 6}), "a chain through the mod below");
+        assert_eq!((guns["Gun_M"]["Range"].as_i64(), guns["Gun_Q"].get("visual")), (Some(9), None), "merged into the table below, `unset` applies");
+        assert_eq!(resolve_doc(&below, "data/weapons/bullets.json", &docs[1].1).unwrap()["Lost"], json!({"extends": "Nowhere"}), "left as written");
+        let ship = resolve_doc(&below, "ships/Ship_B/ship.json", &docs[2].1).unwrap();
+        assert_eq!((ship["points"].as_i64(), ship.get("tow"), ship.get("unset"), ship["speed"].as_i64()), (Some(3), None, None, Some(2)));
+        // the errors the overlay skips the file for
+        assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_Nope"})).unwrap_err().contains("Ship_Nope"));
+        assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_A", "set": {"/no/where": 1}})).unwrap_err().contains("/no/where"));
+        assert!(resolve_doc(&below, "../x.json", &json!({})).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
