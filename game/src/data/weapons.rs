@@ -21,6 +21,10 @@ const BULLET_HITPOINTS: f64 = 1.0;
 /// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
 const FLAG: bool = false;
 
+/// The keys of a gun entry that name a bullet (a key of `data/weapons/bullets.json`), the ones the loader reads (`GunDoc`):
+/// the bullet it fires and the second one it can switch to. `NoBulletType` in the second means none.
+pub const BULLET_KEYS: [&str; 2] = ["BulletTypeName_Primary", "BulletTypeName_Secondary"];
+
 /// The gun keys `GunDoc::into_def` fills in when an entry leaves them out, and from what: the `x-default-from` of the published guns
 /// schema (`authoring::annotate`), as `SHIP_FILLS` is for ships.
 pub const GUN_FILLS: &[(&str, super::Fill)] = &[("Can Be Fired While Cloaked", super::Fill::Bullet)];
@@ -654,6 +658,7 @@ mod tests {
             "A": {"MuzzleSpeed": 1, "visual": {"pivot": [1, 2, 3], "muzzles": [[0, 1, 0], [0, 2, 0]]}, "SoundName": "a"},
             "B": {"extends": "A", "visual": {"pivot": [9, 9, 9]}, "set": {"/visual/muzzles/1": [5, 5, 5]}},
             "C": {"extends": "B", "MuzzleSpeed": 3},
+            "Quiet": {"extends": "A", "unset": ["/SoundName"]},
             "Lost": {"extends": "Nowhere"},
             "Loop1": {"extends": "Loop2"}, "Loop2": {"extends": "Loop1"},
             "Self": {"extends": "Self"},
@@ -665,6 +670,7 @@ mod tests {
         assert_eq!(table["B"], json!({"MuzzleSpeed": 1, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
         assert_eq!(table["C"], json!({"MuzzleSpeed": 3, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
         assert_eq!(table["A"]["visual"]["pivot"], json!([1, 2, 3]), "the parent is unchanged");
+        assert!(table["Quiet"].get("SoundName").is_none() && table["Quiet"].get("unset").is_none() && table["A"]["SoundName"] == "a", "`unset` drops an inherited key");
         let why = |n: &str| problems.iter().find(|(e, _)| e == n).map(|(_, w)| w.as_str()).unwrap_or_else(|| panic!("{n}: {problems:?}"));
         assert_eq!(why("Lost"), "extends unknown entry 'Nowhere'");
         assert!(why("Loop1").contains("circle") && why("Loop2").contains("circle") && why("Self").contains("circle"), "{problems:?}");

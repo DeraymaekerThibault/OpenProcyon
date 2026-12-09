@@ -31,6 +31,13 @@ pub struct SceneryType {
     pub armed: bool,
 }
 
+/// Whether map objects of the scenery type `ty` are armed ([`SceneryType::armed`]) when its ship class `ships/<ty>/ship.json` is
+/// `class` (a value the tool holds, saved or not; `None`: there is no such class): the type is one the spawner arms
+/// (`scenario::may_be_armed`) and the class has guns. Armed objects fire, take damage and (but for islands) can be boarded.
+pub fn is_armed(ty: &str, class: Option<&serde_json::Value>) -> bool {
+    crate::scenario::may_be_armed(ty) && class.is_some_and(|c| c["guns"].as_object().is_some_and(|g| !g.is_empty()))
+}
+
 /// The scenery types of `root` (an overlay [`super::overlay_into`] built, or the imported assets), sorted by name: every `type` of
 /// the `objects` of its `maps/<id>/map.json` files and every key of `data/collision.json`, `data/docks.json` and
 /// `data/scenery.json`. A missing folder or file only makes the list shorter.
@@ -59,8 +66,7 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
     found
         .into_iter()
         .map(|(name, (scenes, uses))| {
-            let armed = crate::scenario::may_be_armed(&name)
-                && crate::data::try_json(&root.join("ships").join(&name).join("ship.json")).is_some_and(|c| c["guns"].as_object().is_some_and(|g| !g.is_empty()));
+            let armed = is_armed(&name, crate::data::try_json(&root.join("ships").join(&name).join("ship.json")).as_ref());
             SceneryType {
                 kind: crate::scenario::scenery_kind(&name),
                 takes_owner: crate::scenario::takes_owner(&name),
@@ -109,5 +115,13 @@ mod tests {
         assert_eq!((base.kind, base.takes_owner, base.armed, base.has_docks, base.uses), (SceneryKind::Base, true, true, true, 1));
         assert_eq!((types[1].kind, types[1].uses, types[1].scenes.len()), (SceneryKind::Island, 0, 0));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn armed_needs_an_armable_type_and_a_class_with_guns() {
+        let guns = json!({"guns": {"M": {"gun": "G"}}});
+        assert!(is_armed("Base_Tower", Some(&guns)) && is_armed("Asteroid_Big_Armed", Some(&guns)));
+        assert!(!is_armed("Base_Tower", None) && !is_armed("Base_Tower", Some(&json!({"guns": {}}))) && !is_armed("Base_Tower", Some(&json!({}))));
+        assert!(!is_armed("Rock_A", Some(&guns)), "a type the spawner never arms");
     }
 }

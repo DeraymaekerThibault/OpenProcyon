@@ -525,12 +525,16 @@ pub struct VictoryConditionDoc {
 /// The JSON Schema of `map.json`, generated from [`MapDoc`].
 pub fn schema() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<MapDoc>()).expect("schema is JSON");
-    // `extends` and `set` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
+    // `extends`, `set` and `unset` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
         props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "description": "Not part of the map: with `extends`, JSON pointers (`/objects/0/pos`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
+        );
+        props.insert(
+            "unset".into(),
+            serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Not part of the map: with `extends`, JSON pointers of object keys the merged map should not have; removed after `set`."}),
         );
     }
     v
@@ -772,6 +776,7 @@ mod tests {
             "victory",
             "extends",
             "set",
+            "unset",
         ] {
             assert!(s["properties"][key].is_object(), "{key}");
         }

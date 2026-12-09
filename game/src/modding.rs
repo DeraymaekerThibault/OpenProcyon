@@ -393,9 +393,11 @@ pub(crate) fn keyed_pointers(doc: &Value, file: &str) -> Vec<String> {
 
 /// What an `extends` file does to its parent: `diff` merged over `parent` (objects deep, everything else replaced), except the lists
 /// of `keyed_defaults(file)` and those named by `"merge": {"<pointer>": "<key field>"}`, which merge by key (`merge_keyed`); then
-/// `"set"`. `"merge": {"<pointer>": false}` makes a default list replace whole instead. `extends`, `merge` and `set` are dropped from
-/// the result. Order: the whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed
-/// merge. Returns the result and the warnings.
+/// `"set"`, then `"unset": ["<pointer>", ...]`, which removes those object keys (what a ship or entry inherits and should not have;
+/// an optional addition to format 1, absent changes nothing; a pointer with nothing to remove is a warning). `"merge": {"<pointer>":
+/// false}` makes a default list replace whole instead. `extends`, `merge`, `set` and `unset` are dropped from the result. Order: the
+/// whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed merge, then `unset`.
+/// Returns the result and the warnings.
 pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Value, Vec<String>), String> {
     let mut diff = diff.clone();
     // A `merge` that is not an object is not this feature: it stays data.
@@ -415,6 +417,11 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
     let obj = parent.as_object_mut().ok_or("the merged file is not a JSON object")?;
     obj.remove("extends");
     let set = obj.remove("set");
+    // Like `merge`, an `unset` that is not a list of pointers is not this feature: it stays data.
+    let unset = obj.get("unset").and_then(Value::as_array).filter(|l| l.iter().all(Value::is_string)).cloned();
+    if unset.is_some() {
+        obj.remove("unset");
+    }
     let mut warnings = vec![];
     for (ptr, field, list) in lists {
         merge_keyed(&mut parent, &ptr, &field, &list, &mut warnings)?;
@@ -427,6 +434,11 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
             }
         }
     }
+    for ptr in unset.into_iter().flatten().filter_map(|p| p.as_str().map(String::from)) {
+        if let Some(w) = unset_key(&mut parent, &ptr) {
+            warnings.push(w);
+        }
+    }
     // A HUD layout's edits by widget id (docs/hud-layout.md "Changing another layout"): an edit that cannot apply is left out.
     if file.starts_with("data/hud/") && parent.get("edits").is_some() {
         let mut r = crate::hud_layout::Report::default();
@@ -434,6 +446,16 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
         warnings.extend(r.problems.into_iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)));
     }
     Ok((parent, warnings))
+}
+
+/// Removes the object key the JSON pointer `ptr` names from `doc` (an `unset` entry of an `extends` file); the warning when there is
+/// none to remove (the parent no longer has it, a list entry, not a pointer): the file still loads.
+fn unset_key(doc: &mut Value, ptr: &str) -> Option<String> {
+    let removed = ptr.rsplit_once('/').filter(|_| ptr.starts_with('/')).and_then(|(parent, last)| {
+        let key = last.replace("~1", "/").replace("~0", "~");
+        doc.pointer_mut(parent)?.as_object_mut()?.remove(&key)
+    });
+    removed.is_none().then(|| format!("unsets '{ptr}', which is no key of an object here: nothing removed"))
 }
 
 /// The file-format version of `mod.json` and of the mod layout this engine reads. A `mod.json` without `format` is version 1.
@@ -1764,6 +1786,32 @@ mod tests {
         let root = overlay(&base, &[m], None);
         let a: Value = read(&root.join("data/a.json")).unwrap();
         assert_eq!(a, serde_json::json!({"list": [{"fx": "x", "pos": 1}, {"fx": "z"}]}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn unset_removes_an_inherited_key_and_only_a_list_of_pointers_is_the_feature() {
+        let (dir, root) = bad_mod(
+            "unset",
+            &[("ships/Ship_X/ship.json", r#"{"race": "Navy", "tow": {"tower": [0, 1, 0]}, "guns": {"G": {"gun": "Y"}, "H": {"gun": "Z"}}, "a/b": 1}"#)],
+            &[
+                ("ships/Ship_Y/ship.json", r#"{"extends": "Ship_X", "core_hp": 5, "unset": ["/tow", "/guns/H", "/a~1b", "/nope", "/race/0"]}"#),
+                ("ships/Ship_Z/ship.json", r#"{"extends": "Ship_X", "unset": "data"}"#),
+            ],
+        );
+        let y: Value = read(&root.join("ships/Ship_Y/ship.json")).unwrap();
+        assert_eq!(y, serde_json::json!({"race": "Navy", "guns": {"G": {"gun": "Y"}}, "core_hp": 5}));
+        let z: Value = read(&root.join("ships/Ship_Z/ship.json")).unwrap();
+        assert_eq!(z["unset"], "data", "not a list of pointers: plain data, as before");
+        // the warnings name each pointer with nothing to remove; the file still loads
+        let parent: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("assets/ships/Ship_X/ship.json")).unwrap()).unwrap();
+        let diff = serde_json::json!({"extends": "Ship_X", "unset": ["/tow", "/nope", "/race/0", "", "x"], "set": {"/tow/tower": [1, 1, 1]}});
+        let (out, warnings) = extend(parent, &diff, "ships/Ship_Y/ship.json").unwrap();
+        assert!(out.get("tow").is_none() && out.get("unset").is_none(), "set first, then unset: {out}");
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings[0].contains("'/nope'"), "{warnings:?}");
+        // RFC 6901: `/a/` names the key "" of `a`
+        let (out, warnings) = extend(serde_json::json!({"a": {"": 1, "b": 2}}), &serde_json::json!({"extends": "x", "unset": ["/a/"]}), "x.json").unwrap();
+        assert!(out == serde_json::json!({"a": {"b": 2}}) && warnings.is_empty(), "{out} {warnings:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A synthetic base + one mod in a temp dir; `files` are the mod's (path, text). Returns the overlay root and the stderr-free state.

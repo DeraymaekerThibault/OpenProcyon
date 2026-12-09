@@ -81,6 +81,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, fly.in_set(crate::battle::Step::Move).after(crate::collision::update_asteroids).run_if(in_state(crate::menu::Screen::Battle)));
 }
 
+/// The bullet a dragon breathes when the mission's `environment.dragon.gun` names none.
+pub(crate) const BREATH: &str = "Bullet_DragonBreath";
+
 pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
     let env = &data["environment"];
     let def = &env["dragon"];
@@ -172,7 +175,7 @@ fn think(
     let gun = &def["gun"];
     let num = |v: &Value, d: f32| v.as_f64().map_or(d, |x| x as f32);
     let (muzzle, reload, range) = (num(&gun["muzzle"], 40.0), num(&gun["reload"], 10.0), num(&gun["range"][2], 60.0));
-    let bullet = gun["bullet"].as_str().unwrap_or("Bullet_DragonBreath").to_string();
+    let bullet = gun["bullet"].as_str().unwrap_or(BREATH).to_string();
     for (e, mut d, mut animal, tf, mut vis, number) in &mut dragons {
         if animal.dead || !animal.visible {
             animal.paused = false;

@@ -363,7 +363,7 @@ pub struct SpeechDoc {
 
 fn schema_of<T: JsonSchema>() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<T>()).expect("schema is JSON");
-    // `extends`, `merge` and `set` are consumed by the overlay merge before the loader reads the file (docs/modding.md "Extending a file").
+    // `extends`, `merge`, `set` and `unset` are consumed by the overlay merge before the loader reads the file (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
         props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the file: the id of the map whose file this one extends. The mod merge lays this file over it before the game reads it."}));
         props.insert(
@@ -371,6 +371,10 @@ fn schema_of<T: JsonSchema>() -> Value {
             serde_json::json!({"type": "object", "description": "Not part of the file (PROVISIONAL spelling): with `extends`, lists merged by key, as {\"/rules\": \"name\"}."}),
         );
         props.insert("set".into(), serde_json::json!({"type": "object", "description": "Not part of the file: with `extends`, JSON pointers mapped to the value that replaces what the merge left there."}));
+        props.insert(
+            "unset".into(),
+            serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Not part of the file: with `extends`, JSON pointers of object keys the merged file should not have; removed after `set`."}),
+        );
     }
     v
 }
