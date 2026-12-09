@@ -201,7 +201,7 @@ fn a_machine_joining_past_a_computer_is_seated_on_the_next_open_row() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let mut h = NetPeer::host(listener);
-    let mut lobby = Lobby::new(setup, "Host");
+    let lobby = Lobby::new(setup, "Host");
     h.open_lobby(hello("Host"), lobby);
     let mut bob = joiner(&addr, hello("Bob"));
     until(&mut [&mut h, &mut bob], "Bob on row 2", |p| {
