@@ -54,7 +54,9 @@ pub fn is_armed(root: &Path, ty: &str, class: Option<&Value>) -> bool {
 /// only makes the list shorter.
 pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
     let table = |rel: &str| -> BTreeSet<String> {
-        crate::data::try_json(&root.join(rel)).and_then(|v| v.as_object().map(|o| o.keys().filter(|k| *k != "$schema").cloned().collect())).unwrap_or_default()
+        crate::data::try_json(&root.join(rel))
+            .and_then(|v| v.as_object().map(|o| o.iter().filter(|(k, v)| *k != "$schema" && !v.is_null()).map(|(k, _)| k.clone()).collect()))
+            .unwrap_or_default()
     };
     let tables: Vec<(&'static str, BTreeSet<String>)> = super::class_tables().iter().map(|rel| (*rel, table(rel))).collect();
     let mut found: BTreeMap<String, (BTreeSet<String>, usize)> = BTreeMap::new();
@@ -86,7 +88,8 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
     found
         .into_iter()
         .map(|(name, (scenes, uses))| {
-            let ship = class(&name);
+            // `extends` resolved once, as `class_role` and `is_armed` resolve it (a root whose files are not merged yet).
+            let ship = class(&name).map(|s| super::classes::merged_class(root, &name, &s).into_owned());
             let kind = ship.as_ref().map_or_else(|| ClassKind::by_name(&name), |s| ClassKind::of(&name, s));
             SceneryType {
                 kind: kind.kind,

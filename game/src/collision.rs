@@ -92,6 +92,7 @@ impl Shapes {
                 .expect("Collision type map")
                 .iter()
                 .filter(|(name, _)| *name != "$schema") // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
+                .filter(|(_, s)| !s.is_null()) // a mod's `"Type": null`: no entry (`docs/modding.md`), as in the other per-class tables
                 .map(|(name, s)| {
                     let shape = Shape {
                         layers: s["layers"].as_array().map_or_else(Vec::new, |l| l.iter().map(|l| layer(l, name)).collect()),

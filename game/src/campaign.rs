@@ -529,19 +529,20 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         .collect();
     for (e, o) in bases {
         // Wrecked hulls are scenery the rules address by their TWT group (mission 6 teleports them and turns their collision off).
-        let kind = lib.kind_of(o["type"].as_str().unwrap_or_default()).kind;
-        if kind == crate::scenario::SceneryKind::Wreck {
+        let kind = lib.kind_of(o["type"].as_str().unwrap_or_default());
+        if kind.kind == crate::scenario::SceneryKind::Wreck {
             commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
             continue;
         }
         let setup = islands.iter().find(|(i, ..)| Some(*i) == o["id"].as_i64()).map(|(_, o, c, g)| (o.clone(), *c, *g));
         // A base no rule sets up (mission 5's Grant and pirate base, 7's Regina, 8's Mining Camp) is still a rules unit with its class's guns
         // and hit points: the rules address it by its TWT group for docking, owner and dockable changes, and mission 5's pirate base must be
-        // destroyed. It belongs to the map object's player (none: NO PLAYER, and it shoots nobody) until a rule gives it another.
+        // destroyed. It belongs to the map object's player (none: NO PLAYER, and it shoots nobody) until a rule gives it another. What
+        // counts as a base here is a class that takes an owner (`ClassKind::takes_owner`: the `Base_...` and armed asteroid classes), never an island.
         // PROVISIONAL: default gunnery (no skill level).
         let placed = o["player"].as_u64().and_then(|i| mission.data["players"].get(i as usize)).and_then(Value::as_str).unwrap_or_default().to_string();
         let unset_base = || (placed.clone(), 0, crate::combat::IslandGunnery { accuracy: 1.0, silent: false, neutral: false });
-        let Some((owner, combat, gunnery)) = setup.or_else(|| (kind == crate::scenario::SceneryKind::Base).then(unset_base)) else {
+        let Some((owner, combat, gunnery)) = setup.or_else(|| (kind.takes_owner && kind.kind != crate::scenario::SceneryKind::Island).then(unset_base)) else {
             // Most volcanoes have no setup rule; they still fire (docs/re/volcanoes.md).
             if let Some(class) = o["type"].as_str().filter(|t| t.starts_with("Island_Volcano")).and_then(|t| lib.classes.iter().position(|c| c.name == t)) {
                 commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
@@ -559,8 +560,9 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: owner.clone() });
         // Bases are boarded only once a rule sets them Boardable (their 'Combat Strength' is what the boarders must wear down).
         commands.entity(*e).insert(crate::boarding::Boardable::base(o["type"].as_str().unwrap_or_default(), combat, false));
-        // Island gun towers: a `Base_*` class with mounts makes the base a shooter and a target (combat::base_fire).
-        if let Some(class) = lib.classes.iter().position(|c| Some(c.name.as_str()) == o["type"].as_str()) {
+        // Island gun towers: a `Base_*` class with mounts makes the base a shooter and a target (combat::base_fire); a class that is
+        // not armed (`ClassKind::armed`) stays scenery, as in skirmish.
+        if let Some(class) = lib.classes.iter().position(|c| Some(c.name.as_str()) == o["type"].as_str()).filter(|&c| lib.classes[c].kind.armed) {
             let states = crate::combat::spawn_guns(commands, assets, lib, *e, class);
             commands.entity(*e).insert((
                 crate::combat::ArmedBase { class },

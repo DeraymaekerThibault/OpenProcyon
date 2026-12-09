@@ -123,7 +123,8 @@ pub fn read_scenery(root: &std::path::Path) -> (HashMap<String, Vec<Lamp>>, Vec<
         Err(e) => return (out, vec![format!("{SCENERY_LIGHTS}: {e}; no scenery lights")]),
     };
     file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
-    for (ty, list) in file {
+    // A null entry (a mod's `"Type": null` merged in) is no entry.
+    for (ty, list) in file.into_iter().filter(|(_, l)| !l.is_null()) {
         let parsed =
             serde_json::from_value::<Vec<LampDoc>>(list).map_err(|e| format!("{SCENERY_LIGHTS}: {ty:?}: {e}")).and_then(|d| lamps(&d, None, &format!("{SCENERY_LIGHTS}: {ty:?}")));
         match parsed {

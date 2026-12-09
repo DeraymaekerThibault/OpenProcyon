@@ -617,14 +617,15 @@ impl ClassKind {
         Self::over(ship, Self::by_name(ty))
     }
 
-    /// Writes this value into `ship` (an object), the `ship.json` of class `ty`, for each key it does not have and whose value is not
+    /// Writes this value into `ship` (an object), the `ship.json` of class `ty`, for each key it does not have (or has as `null`) and whose value is not
     /// what the name `ty` gives anyway: what the overlay does to the merged `ship.json` of a class that extends a class of this kind
     /// (step 2). So a class whose parent says what its own name says gets no key, and its file stays as before.
     pub fn fill(self, ty: &str, ship: &mut serde_json::Value) {
         let Some(o) = ship.as_object_mut() else { return };
         let json = |k: Self| [serde_json::to_value(k.kind).unwrap_or_default(), k.takes_owner.into(), k.armed.into()];
         for ((key, value), named) in Self::KEYS.into_iter().zip(json(self)).zip(json(Self::by_name(ty))) {
-            if value != named && !o.contains_key(key) {
+            // A `null` key is no key, as the loader reads it.
+            if value != named && o.get(key).is_none_or(serde_json::Value::is_null) {
                 o.insert(key.into(), value);
             }
         }
@@ -632,7 +633,7 @@ impl ClassKind {
 }
 
 /// Armed bases and islands of a skirmish map, with guns, damage and boarding state. A tower or camp belongs to the map object's
-/// player, unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
+/// player when its class takes an owner (`ClassKind::takes_owner`), unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
 /// or a rule's owner change moves it. One of NO PLAYER never fires. Armed islands (the volcanoes) belong to nobody: they fire on every ship
 /// and cannot be boarded. The armed asteroids (Convoy Raid's belong to the pirate base's player) are owned like a base. PROVISIONAL.
 fn spawn_bases(
@@ -655,7 +656,7 @@ fn spawn_bases(
         let island = lib.classes[class].kind.kind == SceneryKind::Island;
         let id = o["id"].as_i64().unwrap_or(-1);
         let setup = setups.get(&id);
-        let owner = base_owner(o, players, setup);
+        let owner = base_owner(o, players, setup, lib.classes[class].kind.takes_owner);
         let states = combat::spawn_guns(commands, assets, lib, *e, class);
         commands.entity(*e).insert((
             combat::ArmedBase { class },
@@ -702,9 +703,9 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
 }
 
 /// The owner of a map's tower or camp: its Setup Island's 'Player/Owner' when the map script names one, else the map object's player
-/// (none: NO PLAYER). PROVISIONAL.
-pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Value], setup: Option<&(Option<String>, Option<i32>)>) -> String {
-    let placed = || object["player"].as_u64().and_then(|i| players.get(i as usize)).and_then(|p| p["name"].as_str()).unwrap_or_default().to_string();
+/// when its class `takes_owner` (`ClassKind`; none, or a class that takes no owner: NO PLAYER). PROVISIONAL.
+pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Value], setup: Option<&(Option<String>, Option<i32>)>, takes_owner: bool) -> String {
+    let placed = || object["player"].as_u64().filter(|_| takes_owner).and_then(|i| players.get(i as usize)).and_then(|p| p["name"].as_str()).unwrap_or_default().to_string();
     setup.and_then(|s| s.0.clone()).unwrap_or_else(placed)
 }
 

@@ -169,10 +169,10 @@ pub(super) struct ShipDoc {
     /// `..._Wrecked`; PROVISIONAL).
     #[schemars(title = "Scenery kind", extend("x-group" = "Basics"))]
     kind: Option<crate::scenario::SceneryKind>,
-    /// Not retail: `true` when a map object of this class belongs to the player its `player` names (a base, an armed asteroid): what
-    /// `--check-mod` checks the `player` of such an object against. The spawner gives an armed object the owner its `player` names unless
-    /// its `kind` is `island` (nobody's: it fires on everyone; PROVISIONAL). Default: the class it `extends` says, else its id
-    /// (`Base_...`, `Asteroid_..._Armed`; PROVISIONAL).
+    /// Not retail: `true` when a map object of this class belongs to the player its `player` names (a base, an armed asteroid);
+    /// `false`: the object ignores `player` and has no owner (NO PLAYER: armed, it never fires) unless a mission's or map script's Setup
+    /// Island names one. An armed object whose `kind` is `island` is nobody's either way: it fires on everyone (PROVISIONAL). Default:
+    /// the class it `extends` says, else its id (`Base_...`, `Asteroid_..._Armed`; PROVISIONAL).
     #[schemars(title = "Takes an owner", extend("x-group" = "Basics"))]
     takes_owner: Option<bool>,
     /// Not retail: `true` when a map object of this class fires its `guns` (it needs some), takes damage and, unless it is an island,

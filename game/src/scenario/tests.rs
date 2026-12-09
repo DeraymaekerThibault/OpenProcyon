@@ -308,15 +308,18 @@ mod lighting_tests {
     fn a_tower_belongs_to_its_map_player_unless_its_setup_names_another() {
         let players = [serde_json::json!({"name": "navy"}), serde_json::json!({"name": "pirate base"})];
         let tower = serde_json::json!({"id": 4, "player": 1});
-        assert_eq!(base_owner(&tower, &players, None), "pirate base", "the map object's player, played or not");
-        assert_eq!(base_owner(&tower, &players, Some(&(Some("navy".into()), None))), "navy", "a Setup Island's Player wins");
-        assert_eq!(base_owner(&serde_json::json!({"id": 5, "player": -1}), &players, None), "", "no player: NO PLAYER");
+        assert_eq!(base_owner(&tower, &players, None, true), "pirate base", "the map object's player, played or not");
+        assert_eq!(base_owner(&tower, &players, Some(&(Some("navy".into()), None)), true), "navy", "a Setup Island's Player wins");
+        assert_eq!(base_owner(&serde_json::json!({"id": 5, "player": -1}), &players, None, true), "", "no player: NO PLAYER");
+        // A class with `"takes_owner": false` ignores `player` (#927); a Setup Island still names its owner.
+        assert_eq!(base_owner(&tower, &players, None, false), "", "takes no owner: NO PLAYER");
+        assert_eq!(base_owner(&tower, &players, Some(&(Some("navy".into()), None)), false), "navy");
         // Border Dispute's base players are slots nobody plays: with the map's pairs each fights for its own side, hostile to the
         // other team, so the fleets go for it; a tower of NO PLAYER is everyone's ally and never fires.
         let group = |player, side, team| crate::Group { player, side: Side(side), team, ..default() };
         let players = [serde_json::json!({"name": "navy", "team": 0}), serde_json::json!({"name": "pirates", "team": 1}), serde_json::json!({"name": "pirate base", "team": 1})];
         let t = battle_alliances(&[group(0, 0, 0), group(1, 1, 1)], &players, Some(&serde_json::json!([["pirates", "pirate base"]])));
-        let base = t.side_or_neutral(&base_owner(&tower, &players, None));
+        let base = t.side_or_neutral(&base_owner(&tower, &players, None, true));
         assert!(t.hostile(base, Side(0)) && t.allied(base, Side(1)), "the camp of an unplayed slot: the navy's foe, the pirates' ally");
         assert!(t.allied(t.side_or_neutral(""), Side(0)) && t.allied(t.side_or_neutral(""), Side(1)));
     }

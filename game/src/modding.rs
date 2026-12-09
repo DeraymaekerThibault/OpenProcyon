@@ -397,8 +397,8 @@ pub(crate) fn keyed_pointers(doc: &Value, file: &str) -> Vec<String> {
 /// an optional addition to format 1, absent changes nothing; a pointer with nothing to remove is a warning). `"merge": {"<pointer>":
 /// false}` makes a default list replace whole instead. `extends`, `merge`, `set` and `unset` are dropped from the result. Order: the
 /// whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed merge, then `unset`.
-/// A `ships/<id>/ship.json` that extends another class then gets that class's kind keys it lacks where they differ from what its own
-/// id says (`scenario::ClassKind::fill`).
+/// A `ships/<id>/ship.json` that extends another class gets that class's kind keys it lacks (or holds as `null`) where they differ
+/// from what its own id says (`scenario::ClassKind::fill`), after `set` and before `unset`.
 /// Returns the result and the warnings.
 pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Value, Vec<String>), String> {
     // A class based on another is what that one is unless it says otherwise (`scenario::ClassKind`, step 2): the merged `ship.json`
@@ -439,13 +439,14 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
             }
         }
     }
+    // Before `unset`, so `"unset": ["/kind"]` drops an inherited kind key too: the class then reads its own id.
+    if let Some((id, kind)) = kind {
+        kind.fill(id, &mut parent);
+    }
     for ptr in unset.into_iter().flatten().filter_map(|p| p.as_str().map(String::from)) {
         if let Some(w) = unset_key(&mut parent, &ptr) {
             warnings.push(w);
         }
-    }
-    if let Some((id, kind)) = kind {
-        kind.fill(id, &mut parent);
     }
     // A HUD layout's edits by widget id (docs/hud-layout.md "Changing another layout"): an edit that cannot apply is left out.
     if file.starts_with("data/hud/") && parent.get("edits").is_some() {
@@ -1869,6 +1870,19 @@ mod tests {
         let a: Value = read(&root.join("data/a.json")).unwrap();
         assert_eq!(a, serde_json::json!({"list": [{"fx": "x", "pos": 1}, {"fx": "z"}]}));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// #927: the kind a class inherits through `extends` is what resolving the chain gives: a `null` key is no key (the loader reads
+    /// it so), and `unset` drops an inherited kind key, so the class reads its own id.
+    #[test]
+    fn an_inherited_kind_fills_a_null_key_and_yields_to_unset() {
+        use crate::scenario::ClassKind;
+        let parent = serde_json::json!({"race": "Navy"});
+        let file = "ships/Rock_Gun/ship.json";
+        let (null, _) = extend(parent.clone(), &serde_json::json!({"extends": "Asteroid_Big_Armed", "kind": null}), file).unwrap();
+        assert_eq!(null["kind"], "asteroid", "{null}");
+        assert_eq!(ClassKind::of("Rock_Gun", &null), ClassKind::by_name("Asteroid_Big_Armed"));
+        let (unset, _) = extend(parent, &serde_json::json!({"extends": "Asteroid_Big_Armed", "unset": ["/kind"]}), file).unwrap();
+        assert!(unset.get("kind").is_none() && unset["armed"] == true, "{unset}");
     }
     #[test]
     fn unset_removes_an_inherited_key_and_only_a_list_of_pointers_is_the_feature() {
