@@ -20,7 +20,8 @@ pub use ships::{CREW_POSTS, Fill, SHIP_FILLS, SHIP_REQUIRED_NEW, derive, fill_of
 pub(crate) use ships::{hit_layers, mount_rotation, ship_models};
 pub(crate) use weapons::lenient;
 pub use weapons::{
-    BULLET_KEYS, GUN_FILLS, GunMount, bullet_from_value, extend_entries, gun_from_value, gun_mount, is_fixed_mount, mount_class, normal_mount_type, try_load_weapons,
+    BULLET_KEYS, BULLETS, ENTRY_EXTENDS, GUN_FILLS, GUNS, GunMount, bullet_from_value, extend_entries, gun_from_value, gun_mount, is_fixed_mount, mount_class, normal_mount_type,
+    resolve_entries, try_load_weapons,
 };
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,

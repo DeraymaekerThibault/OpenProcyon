@@ -1000,8 +1000,7 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
 /// cannot be resolved (`data::extend_entries`). Empty when the file is missing or no object.
 fn resolved_table(root: &Path, rel: &str) -> (serde_json::Map<String, Value>, Vec<(String, String)>) {
     let mut table = crate::data::try_json(&root.join(rel)).and_then(|v| v.as_object().cloned()).unwrap_or_default();
-    table.remove("$schema");
-    let unresolved = crate::data::extend_entries(&mut table);
+    let unresolved = crate::data::resolve_entries(rel, &mut table);
     (table, unresolved)
 }
 
