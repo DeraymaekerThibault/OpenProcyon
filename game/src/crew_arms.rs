@@ -12,7 +12,8 @@ mod view;
 pub use fitting::{COMMAND_CREW, Outfit, ShipFit, SkirmishCrew, WeaponFit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
 use fitting::{Carry, apply_outfit, apply_skirmish_crew, apply_skirmish_weapons, bank_delta, banks_for, fit_guns, fit_message, ship_key, signed, upgrade};
 pub use posts::{
-    CrewPosts, ability, accuracy, auto_post, best, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species,
+    CrewPosts, ability, accuracy, auto_post, best, best_post, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post,
+    species,
 };
 use posts::{crew_data, name, place_crew, recruit, spend, unpost};
 pub use view::{Action, CrewSet, Detail, FitView, RowInfo, ScreenModel, crew_detail, roster, selectable_banks, weapon_banks, weapon_detail};
@@ -128,6 +129,7 @@ fn screen(
     if !want {
         if model.open {
             *model = ScreenModel::default();
+            points.offer = None;
             if choice.paused_here && *state.get() == crate::menu::Screen::Battle {
                 vtime.unpause();
             }
@@ -139,6 +141,8 @@ fn screen(
     if !model.open {
         choice.paused_here = !vtime.is_paused();
         vtime.pause();
+        // The crew and guns on offer are the mission's own lists (authored per mission; docs/re/scoring-saves.md).
+        points.offer = mission_pools(&mission.data);
     }
     let mut fleet: Vec<_> = ships.iter().filter(|(_, _, h, m)| !h.destroyed && m.owner == mission.script.player()).collect();
     fleet.sort_by_key(|(e, _, _, m)| (!command.contains(*e), m.id)); // the command ship is always slot 1
@@ -168,6 +172,7 @@ fn screen(
         }
         *choice = Choice::default();
         *model = ScreenModel::default();
+        points.offer = None;
         return;
     }
     if let Some(action) = action {
@@ -547,6 +552,13 @@ fn skirmish_screen(
     if *model != next {
         *model = next;
     }
+}
+
+/// The crew and arms lists a mission's Crew and Arms screens offer (`crew_pool`, `arms_pool`); None when the mission authors neither.
+fn mission_pools(data: &serde_json::Value) -> Option<(Vec<String>, Vec<String>)> {
+    let list = |k: &str| data[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
+    let (crew, arms) = (list("crew_pool"), list("arms_pool"));
+    (!crew.is_empty() || !arms.is_empty()).then_some((crew, arms))
 }
 
 #[cfg(test)]

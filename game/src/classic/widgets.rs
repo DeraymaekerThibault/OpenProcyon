@@ -27,10 +27,6 @@ const CELL: Color = Color::srgba(0.0, 0.05, 0.2, 0.7);
 const CELL_ON: Color = Color::srgba(0.35, 0.28, 0.05, 0.75);
 const CELL_HOVER: Color = Color::srgba(0.1, 0.25, 0.55, 0.85);
 
-/// Hover/press art: a widget's sprites (by name), swapped between NoCursor / CursorOver / CursorDown by `hover`.
-#[derive(Component)]
-struct Art(Vec<(Entity, String)>);
-
 /// Which drawn control family a node belongs to (`hover_drawn` restyles it with the cursor).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Family {
@@ -94,11 +90,13 @@ fn hover_drawn(q: Query<(&Interaction, &Drawn), Changed<Interaction>>, mut fills
 pub(super) struct Rest(pub(super) Color);
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (hover, hover_drawn).after(RunButtons).run_if(menu_active)).add_systems(Update, fit_cover.after(crate::menu::BuildMenu));
+    app.add_systems(Update, (hover, hover_drawn).after(RunButtons).run_if(menu_active)).add_systems(PostUpdate, fit_cover.before(bevy::ui::UiSystems::Layout));
 }
 
 /// A backdrop picture that covers its frame: scaled up (never distorted) until both sides are filled, centre-cropped. The picture's
-/// size is only known once it has loaded, so `fit_cover` sizes the node then. `ratio` is the height of the part of the picture to
+/// size is only known once it has loaded, so `fit_cover` sizes the node then. It runs in PostUpdate, after every screen's builder, so
+/// a rebuilt screen's backdrop is sized in the frame it appears (in Update it could run before the Crew / Arms builder, and each
+/// rebuild, every wheel step over the crew list, showed a frame with no backdrop). `ratio` is the height of the part of the picture to
 /// show per unit of its width (retail files carry spare rows below their picture; a mod's picture of any aspect shows whole).
 #[derive(Component)]
 pub(super) struct Cover {
@@ -127,30 +125,12 @@ fn cover_size(shown: Vec2, frame: Vec2) -> Vec2 {
     shown * (frame.x / shown.x).max(frame.y / shown.y)
 }
 
-/// Hover/press art of the retail buttons and list cells.
+/// Hover fill of the list cells.
 #[allow(deprecated)] // Interaction, see pointer.rs
-fn hover(
-    q: Query<(Entity, &Interaction, Option<&Art>, Option<&Rest>), Changed<Interaction>>,
-    mut fills: Query<&mut BackgroundColor>,
-    assets: Res<AssetServer>,
-    window: Single<&Window, With<bevy::window::PrimaryWindow>>,
-    mut imgs: Query<(&mut ImageNode, &mut Node)>,
-) {
-    let scale = canvas(&window).1;
-    for (e, i, art, rest) in &q {
-        if let (Some(rest), Ok(mut bg)) = (rest, fills.get_mut(e)) {
+fn hover(q: Query<(Entity, &Interaction, &Rest), Changed<Interaction>>, mut fills: Query<&mut BackgroundColor>) {
+    for (e, i, rest) in &q {
+        if let Ok(mut bg) = fills.get_mut(e) {
             bg.0 = if !crate::pointer::over(i) { rest.0 } else { CELL_HOVER };
-        }
-        let state = match crate::pointer::of(i) {
-            Pointer::Down => "CursorDown",
-            Pointer::Over => "CursorOver",
-            Pointer::Off => IDLE,
-        };
-        for (e, name) in art.map(|a| a.0.as_slice()).unwrap_or(&[]) {
-            let Ok((mut img, mut node)) = imgs.get_mut(*e) else { continue };
-            if let Some(art) = sprite_in(&assets, MENU_SKIN, name, state) {
-                art.show(&mut img, &mut node, scale);
-            }
         }
     }
 }
@@ -255,11 +235,15 @@ impl Ctx<'_> {
     pub(super) fn text(&self, c: &mut ChildSpawnerCommands, font: &str, s: &str, x: f32, w: f32, cy: f32, centre: bool, tint: Color) {
         self.text_aligned(c, font, s, x, w, cy, if centre { JustifyContent::Center } else { JustifyContent::FlexStart }, tint);
     }
+    /// How wide `s` is drawn in `font`, in reference px (0 without the font).
+    pub(super) fn text_width(&self, font: &str, s: &str) -> f32 {
+        self.fonts.0.get(font).map_or(0.0, |f| f.drawn_width(s))
+    }
     /// `s` cut to fit `w` reference px in `font`, ending in "..." when cut (`fit_end`). Text this game makes up (names, addresses,
     /// reasons) can be any length; the retail layout's boxes are not (#750 M).
     pub(super) fn fit(&self, font: &str, s: &str, w: f32) -> String {
         match self.fonts.0.get(font) {
-            Some(f) => fit_end(s, w, |t| f.width(t)),
+            Some(f) => fit_end(s, w, |t| f.drawn_width(t)),
             None => s.to_string(),
         }
     }
@@ -542,14 +526,22 @@ pub(super) fn selected_tab(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]
     ctx.text(c, font, label, l, r - l, (t + b) / 2.0, true, Color::WHITE);
 }
 
-/// A round retail arrow button (`FrontEnd_Prev_Button`, `FrontEnd_Next_Button`, ...).
+/// The sphere of a Prev / Next arrow, as a share of the smaller side of its retail area.
+const ARROW_SPHERE: f32 = 0.6;
+
+/// A Prev / Next arrow over its retail area `[l, t, r, b]`. Not retail: drawn like the slider's step buttons (a sphere in a gold ring
+/// with a chevron, `ARROW_SPHERE` of the area, centred) instead of the original's `FrontEnd_Prev_Button` / `FrontEnd_Next_Button`
+/// sprites; the whole area stays the hit box.
 #[allow(deprecated)] // Interaction, see pointer.rs
-pub(super) fn arrow(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], name: &str, action: impl Bundle) {
-    let forward = name.contains("Next") || name.contains("Right");
-    let mut root = c.spawn((Interaction::None, action, ArrowButton { forward }, ctx.node(l, t, r - l, b - t)));
-    let mut parts = vec![];
-    root.with_children(|c| parts.extend(piece(ctx, c, name, [0.0, 0.0, r - l, b - t]).map(|e| (e, name.to_string()))));
-    root.insert(Art(parts));
+pub(super) fn arrow(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32; 4], forward: bool, action: impl Bundle) {
+    let (w, h) = (r - l, b - t);
+    let d = ARROW_SPHERE * w.min(h);
+    let mut root = c.spawn((Interaction::None, action, ArrowButton { forward }, ctx.node(l, t, w, h)));
+    let mut fill = None;
+    root.with_children(|c| fill = Some(sphere(ctx, c, !forward, [(w - d) / 2.0, (h - d) / 2.0, d, d], State::Idle).1));
+    if let Some(fill) = fill {
+        root.insert(Drawn { family: Family::Button, selected: false, fill, round: true });
+    }
 }
 
 /// A framed window (the map list, the Game Summary table, the Arms help box, the lobby player list): a drawn translucent panel with a
@@ -620,28 +612,48 @@ pub(super) fn slider(ctx: &Ctx, c: &mut ChildSpawnerCommands, [l, t, r, b]: [f32
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn step_button(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, rect: [f32; 4], action: Option<impl Bundle>) {
     let state = if action.is_some() { State::Idle } else { State::Disabled };
+    let (root, fill) = sphere(ctx, c, left, rect, state);
+    if let Some(a) = action {
+        c.commands().entity(root).insert((Interaction::None, Drawn { family: Family::Button, selected: false, fill, round: true }, a));
+    }
+}
+
+/// The art of a round button over `[x, y, w, h]` in `state`: a sphere in a gold ring with a chevron pointing left or right.
+/// Returns (root, fill node).
+fn sphere(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, rect: [f32; 4], state: State) -> (Entity, Entity) {
     let (root, fill) = ctx.pill(c, Family::Button, state, rect, true);
     let [_, _, w, h, ..] = panel_geometry([rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]], PanelKind::Band, ctx.theme, ctx.scale);
     let outline = tube_layers(ctx.theme, ctx.theme.button.rim_width, ctx.scale, None)[0].w;
     let (cx, cy) = ((w - 2.0 * outline) / 2.0, (h - 2.0 * outline) / 2.0);
     let tint = if state == State::Disabled { Color::srgb(0.55, 0.55, 0.55) } else { Color::WHITE };
-    let mut cmds = c.commands();
-    let mut e = cmds.entity(root);
-    if let Some(a) = action {
-        e.insert((Interaction::None, Drawn { family: Family::Button, selected: false, fill, round: true }, a));
-    }
-    e.with_children(|c| chevron(ctx, c, left, rect[2].min(rect[3]), (cx, cy), tint));
+    let point = if left { Point::Left } else { Point::Right };
+    c.commands().entity(root).with_children(|c| chevron(ctx, c, point, rect[2].min(rect[3]), (cx, cy), tint));
+    (root, fill)
+}
+
+/// Which way a chevron points.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Point {
+    Left,
+    Right,
+    Down,
 }
 
 /// A chevron of two rotated bars centred on `(cx, cy)` physical px; `size` (reference px) is the button it sits on.
-fn chevron(ctx: &Ctx, c: &mut ChildSpawnerCommands, left: bool, size: f32, (cx, cy): (f32, f32), tint: Color) {
+pub(super) fn chevron(ctx: &Ctx, c: &mut ChildSpawnerCommands, point: Point, size: f32, (cx, cy): (f32, f32), tint: Color) {
     let s = ctx.scale * size / 33.0;
-    let (len, thick, dx, dy) = (9.0 * s, 3.0 * s, if left { -1.0 } else { 1.0 } * 0.8 * s, 3.2 * s);
-    // "<": the upper bar runs up-right ("/", anticlockwise), the lower down-right ("\"); ">" is the mirror.
-    for (up, deg) in [(true, if left { -45.0 } else { 45.0 }), (false, if left { 45.0 } else { -45.0 })] {
-        let y = cy + if up { -dy } else { dy };
-        let n = Node { border_radius: BorderRadius::all(Val::Px(thick / 2.0)), ..bare(cx + dx - len / 2.0, y - thick / 2.0, len, thick) };
-        c.spawn((n, BackgroundColor(tint), UiTransform::from_rotation(Rot2::degrees(deg))));
+    let (len, thick) = (9.0 * s, 3.0 * s);
+    // ">" is two bars 0.8 right of the centre and 3.2 above and below it: the upper one turned 45 degrees clockwise (""), the lower
+    // one 45 anticlockwise ("/"). "<" and "v" are that turned about the centre by 180 and 90 degrees clockwise (screen y is down).
+    let turn = Rot2::degrees(match point {
+        Point::Right => 0.0,
+        Point::Down => 90.0,
+        Point::Left => 180.0,
+    });
+    for (dy, deg) in [(-3.2, 45.0), (3.2, -45.0)] {
+        let at = turn * Vec2::new(0.8 * s, dy * s);
+        let n = Node { border_radius: BorderRadius::all(Val::Px(thick / 2.0)), ..bare(cx + at.x - len / 2.0, cy + at.y - thick / 2.0, len, thick) };
+        c.spawn((n, BackgroundColor(tint), UiTransform::from_rotation(turn * Rot2::degrees(deg))));
     }
 }
 
@@ -708,10 +720,17 @@ pub(super) fn info_panel(ctx: &Ctx, c: &mut ChildSpawnerCommands, title: &str, i
 
 /// One clickable Univers12 row of a list (`[x, y, w, h]`, text 20 in), on the teal bar when `picked`.
 pub(super) fn list_row(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], label: &str, picked: bool, action: impl Bundle) {
-    list_row_cost(ctx, c, rect, label, (None, None), picked, false, action);
+    list_row_cost(ctx, c, rect, label, (None, None, None), picked, false, action);
 }
 
-/// A list row with a price column: `cost` is right-aligned, `grey` dims the whole row (a hull the points left cannot pay for).
+/// Where a list row's columns end, from its right edge: the extra column, the value, the cost.
+pub(super) const LIST_COLUMNS: [f32; 3] = [92.0, 52.0, 12.0];
+/// Not retail: the Arms list's columns (range, damage, cost), packed tighter than `LIST_COLUMNS` so a weapon's name keeps about
+/// 100 px; the crew and ship lists keep the measured value and cost places.
+pub(super) const ARMS_COLUMNS: [f32; 3] = [64.0, 36.0, 6.0];
+
+/// A list row with up to three right-aligned columns, ending at `LIST_COLUMNS` from the row's right edge: an extra one (a weapon's
+/// range), a value (a skill rating, a weapon's damage) and a cost; `grey` dims the whole row (a hull the points left cannot pay for).
 #[expect(clippy::too_many_arguments, reason = "one list row: its box, labels, state and click action, all set per call")]
 #[allow(deprecated)] // Interaction, see pointer.rs
 pub(super) fn list_row_cost(
@@ -719,20 +738,25 @@ pub(super) fn list_row_cost(
     c: &mut ChildSpawnerCommands,
     [x, y, w, h]: [f32; 4],
     label: &str,
-    (value, cost): (Option<&str>, Option<&str>),
+    (extra, value, cost): (Option<&str>, Option<&str>, Option<&str>),
     picked: bool,
     grey: bool,
     action: impl Bundle,
 ) {
     let fill = BackgroundColor(if picked { self::picked() } else { Color::NONE });
     let tint = if grey { Color::srgba(1.0, 1.0, 1.0, 0.4) } else { Color::WHITE };
+    // The label is cut short of the first column right of it (#750 M: names can be any length).
+    let width = |t: &str| ctx.fonts.0.get(BODY_FONT).map_or(0.0, |f| f.drawn_width(t));
+    let columns = [extra, value, cost];
+    let ends = if extra.is_some() { ARMS_COLUMNS } else { LIST_COLUMNS };
+    let column = columns.iter().zip(ends).find_map(|(t, end)| t.map(|t| w - end - width(t))).unwrap_or(w);
+    let label = ctx.fit(BODY_FONT, label, column - 26.0);
     c.spawn((Interaction::None, action, fill, ctx.node(x, y, w, h))).with_children(|c| {
-        ctx.text(c, BODY_FONT, label, 20.0, w - 20.0, h / 2.0, false, tint);
-        if let Some(value) = value {
-            ctx.text_end(c, BODY_FONT, value, 0.0, w - 52.0, h / 2.0, tint);
-        }
-        if let Some(cost) = cost {
-            ctx.text_end(c, BODY_FONT, cost, 0.0, w - 12.0, h / 2.0, tint);
+        ctx.text(c, BODY_FONT, &label, 20.0, w - 20.0, h / 2.0, false, tint);
+        for (t, end) in columns.iter().zip(ends) {
+            if let Some(t) = t {
+                ctx.text_end(c, BODY_FONT, t, 0.0, w - end, h / 2.0, tint);
+            }
         }
     });
 }
@@ -783,12 +807,29 @@ pub(super) fn fit_end(s: &str, w: f32, width: impl Fn(&str) -> f32) -> String {
     if width(s) <= w {
         return s.to_string();
     }
+    cut_end(s, w, width)
+}
+
+/// The longest beginning of `s` that fits `w` with "..." after it, even when `s` itself fits.
+fn cut_end(s: &str, w: f32, width: impl Fn(&str) -> f32) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut n = chars.len();
     while n > 0 && width(&format!("{}{CUT}", chars[..n].iter().collect::<String>().trim_end())) > w {
         n -= 1;
     }
     format!("{}{CUT}", chars[..n].iter().collect::<String>().trim_end())
+}
+
+/// The first `room` of `lines` (at least one); when some are left out, the last one shown ends in "...".
+pub(super) fn cut_lines(mut lines: Vec<String>, room: usize, w: f32, width: impl Fn(&str) -> f32) -> Vec<String> {
+    let room = room.max(1);
+    if lines.len() > room {
+        lines.truncate(room);
+        if let Some(last) = lines.last_mut() {
+            *last = cut_end(last, w, width);
+        }
+    }
+    lines
 }
 
 /// `s` if it fits `w`, else "..." and its longest end that fits: a text box being typed in keeps its caret in sight.
@@ -839,25 +880,14 @@ pub(super) fn wrap_lines(s: &str, w: f32, width: impl Fn(&str) -> f32) -> Vec<St
     out
 }
 
-/// White text word-wrapped inside `[l, t, r, b]`, cut off at the bottom.
+/// White text word-wrapped inside `[l, t, r, b]`; what does not fit is cut, the last line shown ending in "...".
 pub(super) fn wrapped(ctx: &Ctx, c: &mut ChildSpawnerCommands, font: &str, s: &str, [l, t, r, b]: [f32; 4]) {
     let Some(f) = ctx.fonts.0.get(font) else { return };
-    let mut line = String::new();
-    let mut y = t + f.height / 2.0;
-    for word in s.split_whitespace() {
-        let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-        if f.width(&next) > r - l && !line.is_empty() {
-            ctx.text(c, font, &line, l, r - l, y, false, Color::WHITE);
-            y += f.height;
-            line = word.to_string();
-            if y > b {
-                return;
-            }
-        } else {
-            line = next;
-        }
+    // A line is drawn while its centre is inside the box; text that does not fit ends in "..." (#750 M) instead of stopping unseen.
+    let room = ((b - t - f.height / 2.0) / f.height).floor().max(0.0) as usize + 1;
+    for (i, line) in cut_lines(wrap_lines(s, r - l, |t| f.width(t)), room, r - l, |t| f.width(t)).iter().enumerate() {
+        ctx.text(c, font, line, l, r - l, t + f.height / 2.0 + i as f32 * f.height, false, Color::WHITE);
     }
-    ctx.text(c, font, &line, l, r - l, y, false, Color::WHITE);
 }
 
 /// A list cell with left-aligned text, highlighted when `on`; clickable when it has an action.
@@ -879,7 +909,7 @@ pub(super) fn cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, [x, y, w, h]: [f32; 
 }
 
 /// A drawn pull-down box (theme.json `pulldown`, its selected look for the local player) with centred Univers10 text and, for
-/// drop-downs, the retail `FrontEnd_PullDown_Arrow` at its right end.
+/// drop-downs, a downward chevron at its right end (Not retail: drawn in place of the original's `FrontEnd_PullDown_Arrow` sprite).
 #[allow(deprecated)] // Interaction, see pointer.rs
 pub(super) fn pulldown_cell(ctx: &Ctx, c: &mut ChildSpawnerCommands, rect: [f32; 4], label: &str, selected: bool, action: Option<impl Bundle>, arrow: bool) {
     tinted_pulldown_cell(ctx, c, rect, label, Color::WHITE, selected, action, arrow);
@@ -910,7 +940,8 @@ pub(super) fn tinted_pulldown_cell(
         let text_w = if arrow { w - 24.0 } else { w };
         ctx.text(c, "Univers10", label, 0.0, text_w, h / 2.0, true, tint);
         if arrow {
-            piece(ctx, c, "FrontEnd_PullDown_Arrow", [w - 20.0, h / 2.0 - 8.5, w, h / 2.0 + 8.5]);
+            // In the retail arrow's 20 x 17 box at the right end, sized like the chevron of a 26 px step button.
+            chevron(ctx, c, Point::Down, 26.0, ((w - 10.0) * ctx.scale, h / 2.0 * ctx.scale), Color::WHITE);
         }
     });
 }
@@ -958,6 +989,15 @@ mod tests {
         assert!(chars(&super::fit_end("x".repeat(50).as_str(), 10.0, chars)) <= 10.0);
         assert_eq!(super::fit_start("192.168.100.200:7777_", 12.0, chars), "...200:7777_", "the caret end stays");
         assert_eq!(super::fit_start("ok", 12.0, chars), "ok");
+    }
+
+    #[test]
+    fn wrapped_text_that_runs_out_of_room_ends_in_dots() {
+        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::cut_lines(lines(&["one two", "three"]), 2, 10.0, chars), lines(&["one two", "three"]), "it fits: unchanged");
+        assert_eq!(super::cut_lines(lines(&["one two", "three", "four"]), 2, 10.0, chars), lines(&["one two", "three..."]));
+        assert_eq!(super::cut_lines(lines(&["abcdefghij", "k"]), 1, 10.0, chars), lines(&["abcdefg..."]), "a full line makes room for the dots");
+        assert_eq!(super::cut_lines(lines(&["a", "b"]), 0, 10.0, chars), lines(&["a..."]), "at least one line");
     }
 
     #[test]

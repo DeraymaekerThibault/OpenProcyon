@@ -89,11 +89,31 @@ pub fn spawn_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, 
     id
 }
 
+/// The crew of a ship placed without one (`class` is its ship class). A human's (or a lobby-built computer fleet's) ship has every post
+/// held by the rating-1 hand, which still gives the lookout factor 1.125 (retail saves). A computer's pre-placed ship has the measured
+/// crewed handling factor. Map ships and ships the rules spawn (`OP Spawn Ship`) get it alike.
+pub fn uncrewed(commands: &mut Commands, e: Entity, class: &str, human: bool) {
+    if human {
+        let scan = crate::crew_arms::CrewPosts(Default::default()).scan(&crate::boarding::counts(class));
+        commands.entity(e).insert(crate::environment::ScanFactor(scan));
+    } else {
+        commands.entity(e).entry::<Ship>().and_modify(|mut s| (s.crew_speed, s.crew_turn) = (ship::COMPUTER_CREW, ship::COMPUTER_CREW));
+        // PROVISIONAL: the crew factor matching the measured speed (Average-to-Elite, retail save scale)
+        commands.entity(e).insert(crate::environment::ScanFactor(1.35));
+    }
+}
+
 /// Game axes (x starboard, y forward, z up) to Bevy (x, z, -y), as in the GLB export.
 /// Missing components read as 0 (`data::conv_v` is the strict form for ship data).
 pub fn game_to_bevy(v: &serde_json::Value) -> Vec3 {
     let f = |i: usize| v[i].as_f64().unwrap_or(0.0) as f32;
     data::conv(f(0), f(1), f(2))
+}
+
+/// Whether the map's islands play their own sounds: an island does only when its type has one and the map's "Islands Make Sounds"
+/// allows it (on unless the map says otherwise; off only in missions 7 and 8; docs/re/sound.md).
+fn islands_make_sounds(map: &serde_json::Value) -> bool {
+    map["islands_make_sounds"].as_bool().unwrap_or(true)
 }
 
 /// The map's scenery (`objects`): models with their collision bodies, dock points, island sounds, black holes and asteroids.
@@ -109,7 +129,7 @@ fn spawn_map_objects(
     let mut bases = vec![];
     let docks = crate::docking::load_docks();
     let scenery = load_scenery();
-    let island_sounds = data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default();
+    let island_sounds = if islands_make_sounds(map) { data::try_json(&crate::assets_dir().join("data/island_sounds.json")).unwrap_or_default() } else { serde_json::Value::Null };
     let mesh_effects = data::try_json(&crate::assets_dir().join("data/mesh_effects.json")).unwrap_or_default();
     for (i, o) in map["objects"].as_array().into_iter().flatten().enumerate() {
         let ty = o["type"].as_str().unwrap_or_default();
@@ -200,11 +220,16 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
         let bases = spawn_map_objects(commands, assets, fxl, shapes, asteroids, map);
         nebula::spawn(commands, assets, fxl, map);
         if mission {
-            campaign::spawn(commands, assets, lib, fxl, cfg.map.as_deref().unwrap(), &bases);
+            campaign::spawn(commands, assets, lib, fxl, cfg.map.as_deref().unwrap(), &bases, cfg.mission_ship.as_deref());
             // Not retail: a custom mission's map places mines like a skirmish map does. Retail missions never read their `mines` key.
             if campaign::is_custom(cfg.map.as_deref().unwrap()) {
                 spawn_mines(commands, map);
             }
+        } else if let Some(refusal) = skirmish_refusal(cfg.map.as_deref().unwrap_or_default(), map) {
+            // Not a panic: as a mission that cannot load (`campaign::spawn`), the log says why and the game goes back to the main
+            // menu (the lobby refuses such a map before this).
+            error!("{refusal}; back to the main menu");
+            commands.queue(|world: &mut World| world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Main));
         } else {
             spawn_skirmish(commands, assets, lib, fxl, cfg, map, &bases, &ours);
         }
@@ -250,6 +275,14 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
     table
 }
 
+/// Why skirmish map `id` cannot start a battle, or none: a map with no `players` has no start point for any fleet.
+pub(super) fn skirmish_refusal(id: &str, map: &serde_json::Value) -> Option<String> {
+    map["players"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+        .then(|| format!("map {id:?} has no players: no fleet can be placed, the battle does not start (maps/{id}/map.json `players`)"))
+}
+
 /// A skirmish map's battle: the fleets of its players at their start points, the victory rules, the map script, mines, animals and bases.
 #[expect(clippy::too_many_arguments, reason = "a step of the battle spawn system: takes the system's queries and resources")]
 fn spawn_skirmish(
@@ -264,7 +297,6 @@ fn spawn_skirmish(
 ) {
     commands.remove_resource::<campaign::Mission>();
     let players = map["players"].as_array().cloned().unwrap_or_default();
-    assert!(!players.is_empty(), "map {:?} has no players", cfg.map);
     let mut groups = if cfg.groups.is_empty() {
         // Command line: our fleet at the first player, the enemy fleet at the first player of another team.
         let us = &players[0];
@@ -402,9 +434,7 @@ fn spawn_skirmish(
             // like ours (retail saves: factor 1.125, scan x1.125). Pre-placed computer ships keep the measured crewed factor.
             let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
             if !g.human && !built {
-                commands.entity(e).entry::<Ship>().and_modify(|mut s| (s.crew_speed, s.crew_turn) = (ship::COMPUTER_CREW, ship::COMPUTER_CREW));
-                // PROVISIONAL: the crew factor matching the measured speed (Average-to-Elite, retail save scale)
-                commands.entity(e).insert(crate::environment::ScanFactor(1.35));
+                uncrewed(commands, e, name, false);
             }
             if let Some(fit) = g.weapons.get(i).filter(|fit| !fit.is_empty()) {
                 commands.entity(e).insert(crate::crew_arms::WeaponFit(fit.clone()));
@@ -412,9 +442,7 @@ fn spawn_skirmish(
             if let Some(crew) = g.crew.get(i).filter(|c| c.iter().any(|r| !r.is_empty())) {
                 commands.entity(e).insert(crate::crew_arms::SkirmishCrew(crew.clone()));
             } else if g.human || built {
-                // No crew assigned: every post holds the rating-1 hand, which still gives the lookout factor 1.125 (retail saves).
-                let scan = crate::crew_arms::CrewPosts(Default::default()).scan(&crate::boarding::counts(name));
-                commands.entity(e).insert(crate::environment::ScanFactor(scan));
+                uncrewed(commands, e, name, true);
             }
             if g.human && i == 0 {
                 commands.entity(e).insert(crate::commands::Commander(player.unwrap_or_default()));
@@ -497,6 +525,48 @@ fn spawn_mines(commands: &mut Commands, map: &serde_json::Value) {
     }
 }
 
+/// What a scenery type (a map object's `type`) is, read from its name as the spawner and the campaign read it. PROVISIONAL: the retail
+/// naming (`Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`); the types carry no kind of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SceneryKind {
+    /// `Base_...`: a tower or camp; with a ship class that has guns it fires for its owner and can be boarded.
+    Base,
+    /// `Island...`: an `Island_...` type with an armed class (the volcanoes) fires on everyone and belongs to nobody.
+    Island,
+    /// `Asteroid...`: an `Asteroid_..._Armed` one with an armed class is owned like a base.
+    Asteroid,
+    /// A wrecked hull (`..._Wrecked`, `rules::refs::is_wrecked_hull`).
+    Wreck,
+    Other,
+}
+
+/// The kind of scenery type `ty` (see [`SceneryKind`]); a wreck first, then by prefix.
+pub fn scenery_kind(ty: &str) -> SceneryKind {
+    if crate::rules::refs::is_wrecked_hull(ty) {
+        SceneryKind::Wreck
+    } else if ty.starts_with("Base_") {
+        SceneryKind::Base
+    } else if ty.starts_with("Island") {
+        SceneryKind::Island
+    } else if ty.starts_with("Asteroid") {
+        SceneryKind::Asteroid
+    } else {
+        SceneryKind::Other
+    }
+}
+
+/// Whether a map object of type `ty` gets an owner from its `player` (an index into the map's `players`, or a mission's): a base, or
+/// an armed asteroid (`Asteroid_..._Armed`). Any other object ignores `player`. PROVISIONAL, as [`SceneryKind`].
+pub fn takes_owner(ty: &str) -> bool {
+    ty.starts_with("Base_") || (ty.starts_with("Asteroid_") && ty.ends_with("_Armed"))
+}
+
+/// Whether a map object of type `ty` is armed when a ship class of that name with guns exists: what [`takes_owner`] takes, and the
+/// `Island_...` types (armed islands, nobody's).
+pub fn may_be_armed(ty: &str) -> bool {
+    takes_owner(ty) || ty.starts_with("Island_")
+}
+
 /// Armed bases and islands of a skirmish map, with guns, damage and boarding state. A tower or camp belongs to the map object's
 /// player, unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
 /// or a rule's owner change moves it. One of NO PLAYER never fires. Armed islands (the volcanoes) belong to nobody: they fire on every ship
@@ -510,11 +580,7 @@ fn spawn_bases(
     setups: &std::collections::HashMap<i64, (Option<String>, Option<i32>)>,
 ) {
     for (e, o) in bases {
-        let Some(class) = o["type"]
-            .as_str()
-            .filter(|t| t.starts_with("Base_") || t.starts_with("Island_") || (t.starts_with("Asteroid_") && t.ends_with("_Armed")))
-            .and_then(|t| lib.classes.iter().position(|c| c.name == t))
-        else {
+        let Some(class) = o["type"].as_str().filter(|t| may_be_armed(t)).and_then(|t| lib.classes.iter().position(|c| c.name == t)) else {
             continue;
         };
         // PROVISIONAL: a gunless base (Convoy Raid's pirate stockade) stays scenery in skirmish, as before it had a class: whether the
@@ -618,4 +684,15 @@ pub fn game_rotation(r: &serde_json::Value) -> Quat {
     let game = Mat3::from_cols(Vec3::new(m(0), m(1), m(2)), Vec3::new(m(3), m(4), m(5)), Vec3::new(m(6), m(7), m(8)));
     let c = Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y);
     Quat::from_mat3(&(c * game * c.transpose())).normalize()
+}
+
+#[cfg(test)]
+mod island_sound_tests {
+    /// "Islands Make Sounds" is on unless the map turns it off (missions 7 and 8).
+    #[test]
+    fn islands_sound_unless_the_map_says_no() {
+        assert!(super::islands_make_sounds(&serde_json::json!({})));
+        assert!(super::islands_make_sounds(&serde_json::json!({"islands_make_sounds": true})));
+        assert!(!super::islands_make_sounds(&serde_json::json!({"islands_make_sounds": false})));
+    }
 }

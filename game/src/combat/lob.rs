@@ -29,6 +29,8 @@ pub struct Shoot {
     /// A lob's aim point (it bursts coming down through its height).
     pub aim: Option<Vec3>,
     pub ricochet: f32,
+    /// The line the shell carries (`Tether`), if any.
+    pub tether: Option<Entity>,
 }
 
 pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msgs: MessageReader<Shoot>) {
@@ -63,6 +65,9 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
                 Visibility::default(),
             ))
             .id();
+        if let Some(t) = m.tether {
+            commands.entity(shell).insert(Tether(t));
+        }
         if let Some(n) = &b.bullet_fx {
             let started = fx::spawn_with(&mut commands, &fxl, n, Some(shell), Transform::default(), stf, false, fx::Origin { shell: Some(shell), ..default() });
             debug!(effect = %n, shell = ?shell, attached = started.is_some(), "shell flight effect");

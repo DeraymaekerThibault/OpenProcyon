@@ -109,8 +109,40 @@ fn computer_captain_grapples_and_boards_its_target() {
         assert_eq!(boarded, boards, "attack {attack:?}: boarding needs an attacking strength above {AI_MIN_ATTACK}");
     }
 }
-fn held(app: &mut App, ship: Entity) -> Vec<(Entity, f32)> {
-    app.world_mut().query::<&Grapple>().iter(app.world()).filter(|g| g.grappler == ship).map(|g| (g.target, g.flight)).collect()
+/// The ship's grapples: (target, whether the harpoon bit).
+fn held(app: &mut App, ship: Entity) -> Vec<(Entity, bool)> {
+    app.world_mut().query::<&Grapple>().iter(app.world()).filter(|g| g.grappler == ship).map(|g| (g.target, g.holds())).collect()
+}
+/// Stands in for the combat shell path (`combat::shells`, tested there): a grappling harpoon is a shell carrying its line that strikes
+/// its target's centre `HOOK_FLIGHT` seconds after it was fired, unless `MissAll` is set, when it is spent without a hit.
+const HOOK_FLIGHT: f32 = 1.0;
+#[derive(Component)]
+struct TestHook(f32, Entity);
+#[derive(Resource, Default)]
+struct MissAll(bool);
+fn fly_hooks(
+    mut commands: Commands,
+    time: Res<Time>,
+    miss: Option<Res<MissAll>>,
+    mut shots: MessageReader<crate::combat::Shoot>,
+    mut flying: Query<(Entity, &crate::combat::Tether, &mut TestHook)>,
+    ships: Query<&Transform, With<Ship>>,
+    mut struck: MessageWriter<crate::combat::Tethered>,
+) {
+    for s in shots.read() {
+        if let (Some(t), Some(target)) = (s.tether, s.target) {
+            commands.spawn((crate::combat::Tether(t), TestHook(HOOK_FLIGHT, target), Transform::from_translation(s.from)));
+        }
+    }
+    for (e, t, mut h) in &mut flying {
+        h.0 -= time.delta_secs();
+        if h.0 <= 0.0 {
+            if let Some(tf) = ships.get(h.1).ok().filter(|_| !miss.as_ref().is_some_and(|m| m.0)) {
+                struck.write(crate::combat::Tethered { tether: t.0, victim: h.1, at: tf.translation });
+            }
+            commands.entity(e).despawn();
+        }
+    }
 }
 fn drop_grapples(app: &mut App, ship: Entity) {
     let hooks: Vec<Entity> = app.world_mut().query::<(Entity, &Grapple)>().iter(app.world()).filter(|(_, g)| g.grappler == ship).map(|(e, _)| e).collect();
@@ -134,6 +166,8 @@ fn app() -> App {
         .add_message::<Captured>()
         .add_message::<Settled>()
         .add_message::<Sfx>()
+        .add_message::<crate::combat::Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .insert_resource(Time::<()>::default())
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<BoardStatus>()
@@ -141,7 +175,7 @@ fn app() -> App {
         .insert_resource(crate::testutil::lib())
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
-        .add_systems(Update, (handle_messages, set_flags, grapple_orders, hook_flight, winch_upkeep, winch_pull, drive, fights, settled, status, collect).chain());
+        .add_systems(Update, (handle_messages, set_flags, grapple_orders, fly_hooks, hook_flight, winch_upkeep, winch_pull, drive, fights, settled, status, collect).chain());
     app
 }
 fn tick(app: &mut App, secs: f32) {
@@ -198,7 +232,7 @@ fn grapple_then_board_captures_the_ship_and_tells_the_rules() {
     let mut app = app();
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, Vec3::ZERO, Skill::Elite);
     app.world_mut().entity_mut(me).insert(PlayerShip);
-    let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, -60.0), Skill::Green);
+    let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, 40.0), Skill::Green); // astern, where the cutter's harpoon faces, inside its reach
     app.world_mut().entity_mut(me).insert(crate::ship::FleetMember("Player".into(), 0));
     app.world_mut().entity_mut(foe).insert(crate::ship::FleetMember("Enemy".into(), 0));
     app.world_mut().get_mut::<Boardable>(foe).unwrap().strength.defend = 3; // a thin crew, so the seeded fight is short
@@ -212,13 +246,13 @@ fn grapple_then_board_captures_the_ship_and_tells_the_rules() {
     assert_eq!(app.world().resource::<BoardStatus>().grapple(foe), (false, true), "the cutter has a harpoon");
     app.world_mut().write_message(BoardMsg::Grapple { grappler: me, target: foe });
     tick(&mut app, 0.1);
-    assert!(held(&mut app, me).iter().any(|g| g.1 > 0.0), "harpoon in the air");
+    assert!(held(&mut app, me).iter().any(|g| !g.1), "harpoon in the air");
     let surface = |app: &App| {
         let lib = app.world().resource::<Library>();
         let r = |e: Entity| lib.classes[app.world().get::<Ship>(e).unwrap().class].radius;
         app.world().get::<Transform>(me).unwrap().translation.distance(app.world().get::<Transform>(foe).unwrap().translation) - r(me) - r(foe)
     };
-    while held(&mut app, me).iter().any(|g| g.1 > 0.0) {
+    while held(&mut app, me).iter().any(|g| !g.1) {
         tick(&mut app, 0.1);
     }
     let bit = surface(&app);
@@ -264,7 +298,7 @@ fn boarding_needs_a_grapple_and_ends_when_the_ships_drift_apart() {
     let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, -14.0), Skill::Average);
     tick(&mut app, 0.1);
     assert!(!app.world().resource::<BoardStatus>().board(foe).1, "close, but not grappled");
-    app.world_mut().spawn(Grapple::new(me, foe, 0.0));
+    app.world_mut().spawn(Grapple::bitten(me, foe, Vec3::ZERO));
     tick(&mut app, 0.1);
     assert!(app.world().resource::<BoardStatus>().board(foe).1);
     app.world_mut().write_message(BoardMsg::Board { boarder: me, target: foe });
@@ -275,7 +309,7 @@ fn boarding_needs_a_grapple_and_ends_when_the_ships_drift_apart() {
     tick(&mut app, 0.1);
     assert!(app.world().get::<Boarding>(me).is_none(), "no grapple, no fight");
     app.world_mut().get_mut::<Boardable>(foe).unwrap().on = false;
-    app.world_mut().spawn(Grapple::new(me, foe, 0.0));
+    app.world_mut().spawn(Grapple::bitten(me, foe, Vec3::ZERO));
     tick(&mut app, 0.1);
     assert!(!app.world().resource::<BoardStatus>().board(foe).1, "a ship that is not Boardable cannot be boarded");
 }
@@ -287,7 +321,7 @@ fn a_grapple_is_a_rope_that_pulls_both_hulls_back_and_snaps_only_past_a_jump_or_
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, Vec3::ZERO, Skill::Average);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, -40.0), Skill::Average);
-    app.world_mut().spawn(Grapple::new(foe, me, 0.0));
+    app.world_mut().spawn(Grapple::bitten(foe, me, Vec3::ZERO));
     tick(&mut app, 0.1);
     let apart = |app: &App| app.world().get::<Transform>(me).unwrap().translation.distance(app.world().get::<Transform>(foe).unwrap().translation);
     let (m_me, m_foe) = {
@@ -312,7 +346,7 @@ fn a_grapple_is_a_rope_that_pulls_both_hulls_back_and_snaps_only_past_a_jump_or_
     app.world_mut().get_mut::<Ship>(me).unwrap().speed = 0.0;
     app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::ZERO;
     app.world_mut().get_mut::<Transform>(foe).unwrap().translation = Vec3::new(0.0, 0.0, -30.0);
-    app.world_mut().spawn(Grapple::new(foe, me, 0.0));
+    app.world_mut().spawn(Grapple::bitten(foe, me, Vec3::ZERO));
     tick(&mut app, 0.1);
     assert!(!held(&mut app, foe).is_empty());
     app.world_mut().get_mut::<Transform>(foe).unwrap().translation = Vec3::new(5.0, 0.0, 25.0);
@@ -327,7 +361,7 @@ fn becoming_allied_releases_the_grapple() {
     let mut app = app();
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, Vec3::ZERO, Skill::Average);
     let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, -40.0), Skill::Average);
-    app.world_mut().spawn(Grapple::new(foe, me, 0.0));
+    app.world_mut().spawn(Grapple::bitten(foe, me, Vec3::ZERO));
     tick(&mut app, 0.1);
     assert!(!held(&mut app, foe).is_empty(), "hostile ships stay grappled");
     app.world_mut().get_mut::<Ship>(foe).unwrap().side = Side::Player;
@@ -335,7 +369,7 @@ fn becoming_allied_releases_the_grapple() {
     assert!(held(&mut app, foe).is_empty(), "allied now: the line is let go");
     // The other direction: the hook is on our ship.
     app.world_mut().get_mut::<Ship>(foe).unwrap().side = Side::Enemy;
-    app.world_mut().spawn(Grapple::new(me, foe, 0.0));
+    app.world_mut().spawn(Grapple::bitten(me, foe, Vec3::ZERO));
     tick(&mut app, 0.1);
     assert!(!held(&mut app, me).is_empty());
     app.world_mut().get_mut::<Ship>(foe).unwrap().side = Side::Player;
@@ -398,6 +432,20 @@ fn the_reel_takes_a_tenth_of_a_unit_per_0_033_s_tick() {
 
 // ---- `OP Board Ship` (boarding/order.rs): the order a mission rule gives, with synthetic ships (no imported assets).
 
+/// A harpoon gun as retail's: 45 units/s, arcing, firing `Bullet_Harpoon` and switching to `Bullet_GrapplingHarpoon`.
+fn harpoon_gun() -> std::collections::HashMap<String, crate::data::GunDef> {
+    let g = crate::data::gun_def(&serde_json::json!({
+        "BulletsPerBurst": 1, "BulletAffectedByGravity": true, "BulletTypeName_Primary": "Bullet_Harpoon",
+        "BulletTypeName_Secondary": "Bullet_GrapplingHarpoon",
+        "EffectiveRange_Range": 30.0, "LongRange_Range": 45.0, "MaximumRange_Range": 100.0,
+        "EffectiveRange_AccuracyDeviation": 0.0, "LongRange_AccuracyDeviation": 0.0, "MaximumRange_AccuracyDeviation": 0.0,
+        "MuzzleSpeed": 45.0, "TimeBetweenBursts": 5.0, "DuringBurstReloadTime": 0.1, "HorizontalRotationSpeed": 1.0,
+        "VerticalRotationSpeed": 1.0, "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.0,
+        "visual": { "muzzles": [], "pivot": [0.0, 0.0, 0.0] },
+    }));
+    [("Gun_Harpoon".to_string(), crate::data::GunDef { family: crate::data::GunFamily::Harpoon, ..g })].into()
+}
+
 /// Two ships 40 units apart, `a` (side Player) with or without a harpoon, `b` (side `foe`) a boardable hull.
 fn order_world(harpoon: bool, foe: Side) -> (App, Entity, Entity) {
     let mut class = crate::fixed_tests::synthetic_class();
@@ -409,10 +457,12 @@ fn order_world(harpoon: bool, foe: Side) -> (App, Entity, Entity) {
         .add_message::<Captured>()
         .add_message::<Settled>()
         .add_message::<Sfx>()
+        .add_message::<crate::combat::Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .insert_resource(Time::<()>::default())
-        .insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+        .insert_resource(Library { classes: vec![class], guns: harpoon_gun(), bullets: default(), names: default(), clips: default() })
         .insert_resource(SimRng::new(7))
-        .add_systems(Update, (handle_messages, set_flags, grapple_orders, board_orders, hook_flight).chain());
+        .add_systems(Update, (handle_messages, set_flags, grapple_orders, board_orders, fly_hooks, hook_flight).chain());
     let hull = |app: &mut App, at: Vec3, side: Side| {
         let health = Health::new(&app.world().resource::<Library>().classes[0]);
         let boardable = Boardable { on: true, strength: Strength::ship(SCHOONER, Skill::Average.member()), skill: Skill::Average, counts: SCHOONER, points: vec![] };
@@ -429,7 +479,7 @@ fn a_board_order_grapples_and_boards_when_the_hook_holds() {
     app.world_mut().write_message(BoardMsg::Order { boarder: a, target: b });
     tick(&mut app, 0.1);
     assert!(app.world().get::<order::BoardOrder>(a).is_some(), "waiting for the hook");
-    assert!(held(&mut app, a).iter().any(|g| g.0 == b && g.1 > 0.0), "the harpoon is in the air: the Grapple order a player gives");
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b && !g.1), "the harpoon is in the air: the Grapple order a player gives");
     assert!(app.world().get::<Boarding>(a).is_none(), "no boarding before the hook bites");
     for _ in 0..30 {
         tick(&mut app, 0.1);
@@ -485,7 +535,7 @@ fn a_board_order_ends_when_the_target_is_no_longer_an_enemy_and_an_abandoned_shi
     for _ in 0..30 {
         tick(&mut app, 0.1);
     }
-    assert!(app.world().get::<order::BoardOrder>(a).is_some() && held(&mut app, a).iter().any(|g| g.0 == b && g.1 <= 0.0), "hooked and waiting");
+    assert!(app.world().get::<order::BoardOrder>(a).is_some() && held(&mut app, a).iter().any(|g| g.0 == b && g.1), "hooked and waiting");
     app.world_mut().get_mut::<Ship>(b).unwrap().side = Side::Player;
     tick(&mut app, 0.1);
     assert!(app.world().get::<order::BoardOrder>(a).is_none(), "not an enemy any more: the order does not wait forever");
@@ -527,7 +577,7 @@ fn two_fights_at_once_draw_in_spawn_order_not_query_order() {
                 app.world_mut().spawn((Transform::from_translation(at), Ship::new(0, side), health, Drift::default(), boardable, crate::scenario::SpawnIndex(index))).id()
             };
             let (b, t) = (hull(app, Side::Player, n), hull(app, Side::Enemy, 10 + n));
-            app.world_mut().spawn(Grapple::new(b, t, 0.0));
+            app.world_mut().spawn(Grapple::bitten(b, t, Vec3::ZERO));
             app.world_mut().entity_mut(b).insert(Boarding { target: t, interval: 0.0, since: 0.0, live: true, fx: vec![] });
             (b, t)
         };
@@ -561,4 +611,155 @@ fn a_captured_base_changes_owner_and_shows_the_captors_flag() {
     app.update();
     assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "player0", "the captor's fleet owner: its side now");
     assert_eq!(app.world().get::<BaseFlag>(base).unwrap().shows, "player0", "a capture repaints the flag");
+}
+
+/// The original never ends a fight over the grapple: once the crews have met it goes on, line or no line, until the range test fails
+/// or the players become allied (#836). A fight still waiting for the hulls to close gives up when the line goes (PROVISIONAL). Asset-free.
+#[test]
+fn a_fight_whose_crews_met_outlives_the_grapple() {
+    let class = crate::fixed_tests::synthetic_class();
+    let mut app = App::new();
+    app.add_message::<Settled>()
+        .add_message::<Sfx>()
+        .insert_resource(Time::<()>::default())
+        .insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+        .insert_resource(SimRng::new(3))
+        .add_systems(Update, fights);
+    let pair = |app: &mut App, live: bool| {
+        let hull = |app: &mut App, side: Side, at: Vec3| {
+            let health = Health::new(&app.world().resource::<Library>().classes[0]);
+            let boardable = Boardable { on: true, strength: Strength::ship(SCHOONER, Skill::Elite.member()), skill: Skill::Elite, counts: SCHOONER, points: vec![] };
+            app.world_mut().spawn((Transform::from_translation(at), Ship::new(0, side), health, Drift::default(), boardable)).id()
+        };
+        let (b, t) = (hull(app, Side::Player, Vec3::ZERO), hull(app, Side::Enemy, Vec3::new(0.0, 0.0, -5.0)));
+        app.world_mut().entity_mut(b).insert(Boarding { target: t, interval: 100.0, since: 0.0, live, fx: vec![] });
+        b
+    };
+    let met = pair(&mut app, true);
+    let waiting = pair(&mut app, false);
+    tick(&mut app, 0.033);
+    assert!(app.world().get::<Boarding>(met).is_some(), "no grapple, but the crews met and the hulls are in range: the fight goes on");
+    assert!(app.world().get::<Boarding>(waiting).is_none(), "no grapple to close the hulls: the waiting fight is given up");
+    let t = app.world().get::<Boarding>(met).unwrap().target();
+    app.world_mut().get_mut::<Transform>(t).unwrap().translation.z = -40.0;
+    tick(&mut app, 0.033);
+    assert!(app.world().get::<Boarding>(met).is_none(), "out of range: the range test ends it");
+}
+
+/// The side recorded at the bite is + only strictly on the + side, and the line breaks only when the partner is strictly across: a
+/// partner exactly on the dividing plane keeps it (#836). Asset-free.
+#[test]
+fn the_side_test_is_strict() {
+    let tf = Transform::default();
+    assert_eq!(side_of(&tf, Vec3::new(0.0, 0.0, -10.0)), Vec3::NEG_Z, "dead ahead: the bow-stern axis, - side");
+    assert_eq!(side_of(&tf, Vec3::new(10.0, 0.0, 3.0)), Vec3::X, "abeam: the beam axis");
+    assert_eq!(side_of(&tf, Vec3::new(0.0, 0.0, 0.0)), Vec3::NEG_Z, "on the plane: the - side");
+    assert!(!crossed(&tf, Vec3::new(10.0, 0.0, 0.0), Vec3::NEG_Z), "on the dividing plane: holds");
+    assert!(crossed(&tf, Vec3::new(10.0, 0.0, 0.1), Vec3::NEG_Z), "just across: breaks");
+}
+
+/// The Grapple order fires the harpoon's second bullet, the grappling harpoon, as a shell from the mount carrying the line (#885).
+/// The line is drawn from the gun to the shell while it flies, and the grapple is made only when the shell strikes: there, at the hit
+/// point, fixed in the struck ship's frame. A harpoon spent without a hit takes its line with it. Asset-free.
+#[test]
+fn the_grappling_harpoon_flies_and_bites_where_it_strikes() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.init_resource::<Ropes>().add_systems(Update, ropes.after(hook_flight));
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    let fired: Vec<_> =
+        app.world().resource::<Messages<crate::combat::Shoot>>().iter_current_update_messages().map(|s| (s.bullet.clone(), s.tether.is_some(), s.vel.length())).collect();
+    assert_eq!(fired, [("Bullet_GrapplingHarpoon".to_string(), true, 45.0)], "the second bullet, at the gun's muzzle speed, carrying the line");
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b && !g.1), "in flight: no link yet");
+    assert_eq!(app.world().resource::<Ropes>().0.len(), 1, "the line is drawn to the harpoon in flight");
+    // It strikes a point on the target's hull: the far end is fixed there in the target's frame.
+    let line = app.world_mut().query::<(Entity, &Grapple)>().iter(app.world()).find(|(_, g)| g.grappler == a).unwrap().0;
+    let flying: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<TestHook>>().iter(app.world()).collect();
+    for e in flying {
+        app.world_mut().despawn(e);
+    }
+    let local = Vec3::new(1.0, 0.5, 2.0);
+    app.world_mut().write_message(crate::combat::Tethered { tether: line, victim: b, at: Vec3::new(0.0, 0.0, -40.0) + local });
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b && g.1), "it struck: the link is made");
+    app.world_mut().get_mut::<Transform>(b).unwrap().rotate_y(1.0);
+    tick(&mut app, 0.1);
+    let rope = app.world().resource::<Ropes>().0[0];
+    let tf = *app.world().get::<Transform>(b).unwrap();
+    assert!(rope.1.distance(tf.transform_point(local)) < 1e-3, "the line ends at the hit point, turning with the hull");
+    // A harpoon that is spent without a hit lets its line go.
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.insert_resource(MissAll(true));
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    for _ in 0..(HOOK_FLIGHT / 0.1) as usize + 3 {
+        tick(&mut app, 0.1);
+    }
+    assert!(held(&mut app, a).is_empty(), "missed: no grapple, the line went with the harpoon");
+}
+
+/// A grappling harpoon that strikes another hostile ship holds that one; one that strikes a friend lets its line go. Asset-free.
+#[test]
+fn the_grappling_harpoon_holds_the_ship_it_strikes() {
+    for (side, holds) in [(Side::Enemy, true), (Side::Player, false)] {
+        let (mut app, a, b) = order_world(true, Side::Enemy);
+        let health = Health::new(&app.world().resource::<Library>().classes[0]);
+        let victim = app.world_mut().spawn((Transform::from_xyz(30.0, 0.0, -30.0), Ship::new(0, side), health, Drift::default())).id();
+        app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+        tick(&mut app, 0.1);
+        let line = app.world_mut().query::<(Entity, &Grapple)>().iter(app.world()).find(|(_, g)| g.grappler == a).unwrap().0;
+        let at = app.world().get::<Transform>(victim).unwrap().translation;
+        app.world_mut().write_message(crate::combat::Tethered { tether: line, victim, at });
+        tick(&mut app, 0.1);
+        let expected: &[(Entity, bool)] = if holds { &[(victim, true)] } else { &[] };
+        assert_eq!(held(&mut app, a), expected, "{side:?}: a hostile ship it struck is held; a friend's hit lets the line go");
+    }
+}
+
+/// The Grapple order's reach is hull surface to hull surface: big hulls whose centres can never come within the harpoon's
+/// LongRange (45) still fire once their surfaces are inside it. Asset-free.
+#[test]
+fn the_grapple_order_reaches_from_the_hull_surface() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.world_mut().resource_mut::<Library>().classes[0].radius = 20.0; // centres 40 + 20 apart is a surface of 20
+    app.world_mut().get_mut::<Transform>(b).unwrap().translation.z = -60.0;
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b), "centres 60 apart, surfaces 20: within reach, fired");
+}
+
+/// With no harpoon whose arc covers the target, the order does not fire through its own hull: it turns slowly to bring the
+/// nearest harpoon to bear, then fires from it. Asset-free.
+#[test]
+fn the_grapple_order_turns_a_harpoon_onto_the_target_before_firing() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    // One harpoon on the starboard beam (x), 60 degrees wide; the target dead ahead (-z).
+    let beam = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    app.world_mut().resource_mut::<Library>().classes[0].mounts[0].rot = beam;
+    app.world_mut().resource_mut::<Library>().classes[0].mounts[0].arc = 60f32.to_radians();
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).is_empty(), "nothing bears: no harpoon fired");
+    assert!(app.world().get::<GrappleOrder>(a).is_some(), "the order goes on");
+    let ship = app.world().get::<Ship>(a).unwrap();
+    assert_eq!(ship.order, crate::EngineOrder::Slow);
+    let to = ship.waypoints[0];
+    assert!(to.x < -1.0 && to.z.abs() < 1e-3, "turning to port puts the starboard harpoon on a target ahead, not {to}");
+    // Turned that way, the harpoon bears and fires.
+    *app.world_mut().get_mut::<Transform>(a).unwrap() = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b), "bearing now: fired");
+    assert!(app.world().get::<GrappleOrder>(a).is_none());
+}
+
+/// A ship whose harpoon gun is missing from the data drops the order (with a warning) instead of stopping dead. Asset-free.
+#[test]
+fn a_grapple_order_without_a_known_harpoon_gun_is_dropped_without_stopping() {
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.world_mut().resource_mut::<Library>().guns.clear();
+    app.world_mut().get_mut::<Ship>(a).unwrap().order = crate::EngineOrder::Full;
+    app.world_mut().entity_mut(a).insert(GrappleOrder(b));
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<GrappleOrder>(a).is_none() && held(&mut app, a).is_empty());
+    assert_eq!(app.world().get::<Ship>(a).unwrap().order, crate::EngineOrder::Full, "not halted");
 }

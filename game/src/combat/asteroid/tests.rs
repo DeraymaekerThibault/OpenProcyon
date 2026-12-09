@@ -250,6 +250,7 @@ fn asteroid_breakup_is_once_only_recursive_and_cleans_target() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<Strike>()
         .add_message::<Sfx>()
         .add_systems(Update, (crate::tick_start, asteroid_deaths).chain());

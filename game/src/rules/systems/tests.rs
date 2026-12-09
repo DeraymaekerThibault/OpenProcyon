@@ -476,6 +476,52 @@ fn op_teleport_places_a_mixed_group_in_its_layout_turned_to_the_heading_and_at_r
 }
 
 #[test]
+fn op_spawn_ship_places_a_ship_of_the_class_in_its_owners_fleet_and_skips_an_unknown_class() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group", "Pirates"],
+        "environment": {"point_sets": {"harbour": [{"pos": [0.0, 0.0, 0.0]}, {"pos": [100.0, 200.0, 0.0]}]}},
+        "rules": [once("reinforce", init(), serde_json::json!([
+            {"Type": "OP Spawn Ship", "Ship Type": "Ship_Synthetic", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Point Index": 1, "Heading": 90, "Unit Name": "Reinforcement"},
+            {"Type": "OP Spawn Ship", "Ship Type": "Ship_Nonexistent", "Player/Owner": "Pirates", "Point Set Name": "harbour"},
+        ]))],
+    }));
+    app.world_mut().resource_mut::<Library>().classes[0].name = "Ship_Synthetic".into();
+    app.init_resource::<crate::fx::FxLib>();
+    let raider = order_ship(&mut app, 1, "Pirates", Vec3::ZERO);
+    app.world_mut().get_mut::<Ship>(raider).unwrap().side = Side::Enemy;
+    app.update();
+    let mut q = app.world_mut().query::<(&MissionShip, &Ship, &Transform, &crate::ship::FleetMember)>();
+    let spawned: Vec<_> = q.iter(app.world()).filter(|(m, ..)| m.id == -1).collect();
+    assert_eq!(spawned.len(), 1, "the unknown class places nothing");
+    let (ms, ship, tf, member) = spawned[0];
+    assert_eq!((ms.name.as_str(), ms.owner.as_str(), member.0.as_str(), member.1), ("Reinforcement", "Pirates", "Pirates", 1), "in the owner's fleet after its ship");
+    assert_eq!(ship.side, Side::Enemy, "it fights for its owner's side");
+    assert!(tf.translation.distance(Vec3::new(100.0, 0.0, -200.0)) < 1e-3, "{:?}", tf.translation);
+    assert_eq!(ship.heading, -std::f32::consts::FRAC_PI_2, "bearing 90 as OP Teleport reads it");
+    assert_eq!(ship.crew_speed, crate::ship::COMPUTER_CREW, "a computer player's crew");
+}
+
+#[test]
+fn op_spawn_ship_for_the_humans_fleet_has_the_humans_crew() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group"],
+        "environment": {"point_sets": {"harbour": [{"pos": [0.0, 0.0, 0.0]}]}},
+        "rules": [once("reinforce", init(), serde_json::json!([{"Type": "OP Spawn Ship", "Ship Type": "Ship_Synthetic", "Player/Owner": "player0", "Point Set Name": "harbour"}]))],
+    }));
+    app.world_mut().resource_mut::<Library>().classes[0].name = "Ship_Synthetic".into();
+    app.init_resource::<crate::fx::FxLib>();
+    // A skirmish: the human's fleet is `player0`, not the script's "Player0 Group".
+    app.world_mut().resource_mut::<crate::ship::Fleets>().local = "player0".into();
+    order_ship(&mut app, 1, "player0", Vec3::ZERO);
+    app.update();
+    let mut q = app.world_mut().query::<(&MissionShip, &Ship, Has<crate::environment::ScanFactor>)>();
+    let (ms, ship, scan) = q.iter(app.world()).find(|(m, ..)| m.id == -1).expect("spawned");
+    assert_eq!(ms.name, "Spawned 1");
+    assert_ne!(ship.crew_speed, crate::ship::COMPUTER_CREW, "not a computer crew");
+    assert!(scan, "the empty posts' lookout factor");
+}
+
+#[test]
 fn hiding_a_ship_makes_it_pass_through_everything_and_showing_it_undoes_set_collidable() {
     let mut app = order_app(serde_json::json!({
         "players": ["Player0 Group"],

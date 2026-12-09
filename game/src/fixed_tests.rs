@@ -111,6 +111,7 @@ pub(crate) fn synthetic_class() -> data::Class {
     data::Class {
         name: "Synthetic".into(),
         race: String::new(),
+        dark_matter: false,
         skirmish: false,
         glb: String::new(),
         scene: None,

@@ -648,7 +648,9 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         // 1/s; retail settles with this rate for every order change. A towed hull keeps it: it brakes itself and the tow keeper
         // drags it along (collision.rs). Thrust divided by both masses against a drag set by the hull's own lowers a tower's
         // terminal speed to M / (M + tow mass) of its top speed.
-        let drag = ph.thrust / ph.mass / ph.max_speed;
+        // A hull with no top speed has no engine (a static object such as the armed asteroids, which a mod may make playable):
+        // it holds still instead of dividing by zero, which made its position NaN and blanked the whole view.
+        let drag = if ph.max_speed > 0.0 { ph.thrust / ph.mass / ph.max_speed } else { f32::INFINITY };
         let fraction = ship.ordered();
         let target = fraction * max_speed(ship, class, health) * ship.avoid * ph.mass / (ph.mass + ship.tow_mass);
         let mut want = None;
@@ -694,7 +696,7 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         a = a.clamp(-60.0, 60.0);
         ship.ang_vel += a * dt;
         ship.heading += ship.ang_vel * dt;
-        ship.speed = approach_speed(ship.speed, target, drag, dt);
+        ship.speed = if drag.is_finite() { approach_speed(ship.speed, target, drag, dt) } else { 0.0 };
         let fwd = Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading));
         tf.translation += fwd * ship.speed * dt;
         // Roll about the bow axis toward the rudder, rate-limited; none at Emergency Speed (measured, docs/re/movement.md) and none

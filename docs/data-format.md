@@ -32,7 +32,7 @@ Short form first (paths by area), the full description of every path under "Deta
 | `data/weapons/guns.json` | Every gun: range, rate, accuracy, arcs, meshes, sounds, optional cost/race/mount |
 | `data/ai/weapons.json` | Optional, mods: the guns computer captains may fit |
 | `data/weapons/bullets.json` | Every projectile: lifetime, FX, impact sounds, damage per material |
-| `data/boarding.json` | Boarding points per type and crew maxima per ship |
+| `data/boarding.json` | Boarding points per type and crew maxima per ship (mods merge it key by key) |
 | `data/crew.json` | All 297 crew members: race, species, name, points, skills, portrait |
 
 **Maps and missions**
@@ -104,7 +104,7 @@ Short form first (paths by area), the full description of every path under "Deta
 **Weapons and AI**
 
 - `data/weapons/guns.json`: every gun: range, rate of fire, accuracy, arcs, turret meshes, sounds; optional `Victory Point Cost` (non-negative integer, per gun), `Exclusion Race` (`None` or a race), and `Mount Type` (e.g. `Medium Mount`, `Heavy  Mount`, `Non-Selectable Special Mount`, whitespace normalised on load), and `EffectiveRange_RicochetFactor` / `LongRange_RicochetFactor` / `MaximumRange_RicochetFactor` (numbers, 0 when absent; `docs/re/gunnery.md` Ricochet); ships reference them by name (`guns.<mount>.gun`). Missing cost disables purchasing rather than inventing a price
-- `data/ai/weapons.json`: optional, mod-supplied: the guns computer captains may fit when a computer fleet is built, `{"Gun_Name": true|false}` (merged key by key across mods like `guns.json`). Absent: the guns retail computers were seen to fit (light/medium/heavy carronades, Gattling, light/medium/heavy plasma, light/medium cannons, star mortar; PROVISIONAL, `docs/re/skirmish-setup.md`)
+- `data/ai/weapons.json`: optional, mod-supplied: the guns computer captains may fit when a computer fleet is built, `{"Gun_Name": true|false}` (merged key by key across mods like `guns.json`), applied to the guns retail computers were seen to fit (light/medium/heavy carronades, light Gattling, light/medium/heavy plasma, light/medium/heavy cannons, heavy Arcturian fire, star mortar; PROVISIONAL, `docs/re/skirmish-setup.md`): `true` adds a gun, `false` removes it, unnamed guns stay
 - `data/weapons/bullets.json`: every projectile: lifetime, FX, impact sounds, damage per material; torpedoes also carry optional `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) for guided flight
 - `data/boarding.json`: per Ship_/Base_/Island_ type: `points` (BoardingEffectPoint nodes, game frame) and, for ships, `crew` (WOT `Max number of` Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts); `tools/export_boarding.py`, see `docs/re/boarding.md`
 - `data/crew.json`: all 297 crew members: race, species, name, points, active skills, portrait; campaign recruitment uses `points`, assigned skills feed gunnery/repair/boarding (portrait UI remains open)
@@ -198,22 +198,25 @@ them), `engine` keys have no retail counterpart and exist for mods (`ENGINE_SHIP
 engine extensions, with what switches each on, is "Engine extensions (not retail)" in `docs/modding.md`.
 
 Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `beam` (a beam gun, `ENGINE_GUN_KEYS` in
-`game/src/data.rs`; its fields are in "A new weapon" in `docs/modding.md`).
+`game/src/data.rs`; its fields are in "A new weapon" in `docs/modding.md`). A gun or bullet entry may also carry the merge keys
+`extends` (another entry of the same file, laid under this one when the merged table is read) and `set`; they are dropped before the
+entry is read, like a file's (an optional addition to format 1: without them nothing changes).
 
 | Key | Source | Type | Required | Default when missing |
 |---|---|---|---|---|
 | `extends` | engine | ship id | no | none; deep-merged over that ship's file at overlay time, then dropped |
 | `race` | retail | string | no | empty |
+| `engine` | retail | string | no | `"Solar Sail"`; `"Dark Matter"` makes a Procyon hull an ironclad to the lookout |
 | `skirmish` | retail | bool | no | `false`: the ship is not offered on the fleet screen |
 | `points` | retail | integer | no | `0` (fleet cost) |
-| `display_name`, `icon` | retail | string | no | the hull's name string, an icon named from the id |
+| `display_name`, `icon` | retail | string | no | the id without `Ship_` (`_` as spaces), an icon named from the id |
 | `model`, `geometry` | engine | string | no | the ship's own folder (`model.glb`, `geometry.json`); another ship's id takes that ship's file |
 | `scene` | retail | string | no | none |
 | `core_hp` | retail | number | no | with a model: a quarter of the hull sections' HP, at least 50; without one: 100 |
 | `physics` | retail | object | no | `Mass` 4000, `MaxThrust` 60000, `MaxSpeed` 8, `RotationalFriction` 20, `MaxAngularAcceleration` 3 (PROVISIONAL, about a Navy Cutter's); `MinExtents`, `MaxExtents`, `CenterOfMass` default to the model |
 | `sections` | retail | object by label | no | built from the model's layers; each section needs `layer`, `material`, `hp`, `core_pct`, `vital_ship`, `vital_speed`, `vital_turn`; optional `vital_mission` (`false`), `swappable` (`true`), `adjacent` and `criticals` (empty), `destruct`, `debris`, `debris_fx` |
-| `guns` | retail | object by mount | no | none; each mount needs `gun` (a key of `guns.json`) and `arc_deg`; `pos`/`rot` default to the model's hardpoint node of that name, `bank` to the nearest weapon-panel slot, `parent_layer` none |
-| `engines`, `wakes`, `flags` | retail | arrays | no | from the model's `EnginePortPlacement`, `WakePlacement`, `FlagAttachmentPoint` nodes |
+| `guns` | retail | object by mount | no | none; each mount needs `gun` (a key of `guns.json`) and `arc_deg` (no default: every retail mount has its own arc, so there is no value a new one should start from); `pos`/`rot` default to the model's hardpoint node of that name, `bank` to the nearest weapon-panel slot, `parent_layer` none |
+| `engines`, `wakes`, `flags` | retail | arrays | no | from the model's `EnginePortPlacement`, `WakePlacement`, `FlagAttachmentPoint` nodes; a listed wake without `fx` gets the size's wake effect, as an engine without `fx` gets its race and size's |
 | `explosion_fx`, `repair_fx` | retail | string | no | by race and size |
 | `engine_snd` | retail | array of names | no | by race and size |
 | `sight` | retail | number | no | `400` (AI sight range) |
@@ -224,6 +227,7 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 | `lights` | engine | array of `{pos, color?, lumens?, range?, radius?, flicker?, view?, section?}` | no | none; point lights on the ship (lanterns, lit windows), `pos` as a gun's, ship frame; `section` names a section's `layer`, and the light goes out when that section is destroyed (`docs/modding.md` "Lights on scenery and ships") |
 | `tow` | engine | `{"tower": [x, y, z], "towee": [x, y, z]}` | no | the model's `TowerPoint` / `ToweePoint` nodes, else the hull ends; where the tow line is held (tower) and fastened (towee), ship frame, game axes as a gun's `pos`; wins over the nodes when present |
 | `homing` | engine | `[x, y, z]` | no | the model's `TorpedoHomingPoint` node, else the vital hull's centre; where homing torpedoes aim, ship frame, game axes; wins over the node when present |
+| `boarding` | engine | array of `[x, y, z]` | no | the model's `BoardingEffectPoint` nodes; where boarders cross, ship frame, game axes (the fight's effect plays there; a base or island is boarded within reach of one); replaces the nodes when present; a type `data/boarding.json` lists keeps the table's points |
 | `crew_posts` | retail | object | no | one gunner per two guns, a captain, mate, navigator, engineer, a rigger per sail, a fighter or two |
 | `lifeboats` | retail | integer | no | `0` |
 | `is_lifeboat` | retail | bool | no | `false` |
@@ -234,16 +238,26 @@ Gun entries in `data/weapons/guns.json` are retail apart from one engine key, `b
 The published ship schema (`authoring::schemas`, `--dump-schemas`) marks each key the engine fills in when `ship.json` leaves it out with
 `"x-default-from"`, on the key and, where the engine fills a part of an entry, on that part (`guns` `pos`, `rot`, `bank`, `parent_layer`;
 `engines` `pos`, `rot`, `fx`, `parent_layer`; `physics` `MinExtents`, ...). One table in `game/src/data/ships.rs` (`SHIP_FILLS`) says
-which, and a test keeps the schema equal to it. Every property of the ship, guns and bullets schemas also has `"x-origin"`, the *Source*
+which, and a test keeps the schema equal to it. The guns schema uses the same annotation for the one gun key the loader derives
+when it is left out (`Can Be Fired While Cloaked`, from the bullet; the table `GUN_FILLS` in `game/src/data/weapons.rs`), and such a
+key carries no `default`; every other missing gun or bullet key is a fixed value, published
+as the key's `default` from the constant the loader uses (ricochet factors 0, `SoundVolume` 1, `SoundMaxDistance` 600, `LobAngle`
+0.785, a bullet's `hitpoints` 1, the four gun flags `false`), or is needed and has no default. Every property of the ship, guns and bullets schemas also has `"x-origin"`, the *Source*
 column above: `retail` or `engine`. The entry of the guns and bullets schemas carries `"x-required-new"`, a list of the fields a new entry must set (dotted: `visual.pivot`); it is an annotation, not JSON Schema `required`, because the entries of a mod are merged key by key and a change to a retail entry needs none. The ship schema has the same list on its root (PROVISIONAL, `SHIP_REQUIRED_NEW` in `game/src/data/ships.rs`): `race`, `core_hp`, `points`, `physics.*`, for a ship that extends nothing.
+Each key of that list also carries a `default` or `x-default-from` (`race` is empty, `points` 0, `core_hp` from the model, `physics` the Navy Cutter's), and both are true: the
+default is what the loader uses for any ship that leaves the key out, so the game still loads it, while `--check-mod` reports each
+key of the list a new ship leaves out as an error. A form shows such a key as required on a new ship, with the default as what the
+game would use instead, not as a value to rely on.
 
 | `x-default-from` | Meaning | Keys |
 |---|---|---|
 | `model` | derived from the ship's `model.glb` (layers, hardpoint nodes, geometry) | `core_hp`, `sections`, `engines`, `wakes`, `flags`, `sphere`, `physics` extents and centre of mass, a gun's or engine's `pos`, `rot`, `parent_layer` |
-| `race_and_size` | a choice by the hull's race and size | `crew_posts`, `explosion_fx`, `repair_fx`, `engine_snd`, an engine's `fx` |
+| `race_and_size` | a choice by the hull's race and size | `crew_posts`, `explosion_fx`, `repair_fx`, `engine_snd`, an engine's `fx`, a wake's `fx` (by size only) |
 | `navy_cutter` | the PROVISIONAL Navy Cutter numbers | `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) |
 | `hull` | the model's node, else the hull's ends or vital centre | `tow`, `homing` |
 | `weapon_panel` | the weapon-panel slot nearest the gun on the generated outline | a gun's `bank` |
+| `ship_id` | the ship's id (its folder name): the shown name made from it, the HUD icon art named after it, cloaking only for an id containing `Submersible` | `display_name`, `icon`, `cloakable` |
+| `bullet` | the gun's own bullet (`BulletTypeName_Primary`): `true` for a torpedo or `Bullet_Gattling` | `guns.json` `Can Be Fired While Cloaked` |
 
 ## Silently ignored
 

@@ -6,6 +6,25 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 
+// What the loader uses when a gun or bullet key is left out (or has the wrong type). The published schemas give the same constants
+// as the key's `default` (`#[schemars(extend("default" = ...))]`), so the two cannot differ.
+/// Ricochet factor at a range whose `*_RicochetFactor` is missing.
+const RICOCHET: f64 = 0.0;
+/// `SoundVolume` of a gun with a fire sound.
+const SOUND_VOLUME: f64 = 1.0;
+/// `SoundMaxDistance` of a gun with a fire sound.
+const SOUND_DISTANCE: f64 = 600.0;
+/// `LobAngle` of a lobbing gun, radians.
+const LOB_ANGLE: f64 = 0.785;
+/// A bullet's `hitpoints`.
+const BULLET_HITPOINTS: f64 = 1.0;
+/// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
+const FLAG: bool = false;
+
+/// The gun keys `GunDoc::into_def` fills in when an entry leaves them out, and from what: the `x-default-from` of the published guns
+/// schema (`authoring::annotate`), as `SHIP_FILLS` is for ships.
+pub const GUN_FILLS: &[(&str, super::Fill)] = &[("Can Be Fired While Cloaked", super::Fill::Bullet)];
+
 /// A field the original reader took with `as_str()`, `as_f64()`, ... and a default: a missing value or one of the wrong type is `None`.
 pub(crate) fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
     Ok(Value::deserialize(d).ok().and_then(|v| serde_json::from_value(v).ok()))
@@ -29,120 +48,165 @@ impl<'de> Deserialize<'de> for Point {
 struct Visual {
     /// Turret base mesh name.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Base mesh")]
     base: Option<String>,
     /// Barrel mesh name.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Barrel mesh")]
     barrel: Option<String>,
     /// Barrel pivot, in the base frame.
+    #[schemars(title = "Barrel pivot")]
     pivot: Point,
     /// Muzzle points, in the base frame.
+    #[schemars(title = "Muzzles")]
     muzzles: Vec<Point>,
 }
 
 /// One entry of `guns.json`.
 #[derive(Deserialize, JsonSchema)]
+// `x-groups`: the form sections, in order; each key names its own with `x-group`.
+#[schemars(extend("x-groups" = ["Basics", "Firing", "Range and accuracy", "Aiming", "Look and sound"]))]
 pub(super) struct GunDoc {
     /// Mount size class, e.g. `Medium Mount`, `Heavy  Mount`, `Non-Selectable Special Mount` (whitespace normalised on load).
     #[serde(rename = "Mount Type", default, deserialize_with = "lenient")]
+    #[schemars(title = "Mount type", extend("x-group" = "Basics"))]
     mount_type: Option<String>,
     /// Fleet cost in victory points (non-negative integer). Missing: the gun cannot be bought.
     #[serde(rename = "Victory Point Cost", default, deserialize_with = "lenient")]
+    #[schemars(title = "Victory point cost", extend("x-group" = "Basics"))]
     points: Option<u32>,
     /// `None` or a race that cannot fit this gun.
     #[serde(rename = "Exclusion Race", default, deserialize_with = "lenient")]
+    #[schemars(title = "Excluded race", extend("x-group" = "Basics"))]
     exclusion: Option<String>,
     /// `true` for a point-defence gun (shoots down torpedoes).
     #[serde(rename = "Is PointDefense Gun", default, deserialize_with = "lenient")]
+    #[schemars(title = "Point defence", extend("default" = FLAG, "x-group" = "Basics"))]
     point_defense: Option<bool>,
     /// `true` for a torpedo launcher.
     #[serde(rename = "Is TorpedoLauncher Gun", default, deserialize_with = "lenient")]
+    #[schemars(title = "Torpedo launcher", extend("default" = FLAG, "x-group" = "Basics"))]
     torpedo_launcher: Option<bool>,
     /// Shell speed leaving the muzzle.
     #[serde(rename = "MuzzleSpeed")]
+    #[schemars(title = "Muzzle speed", extend("x-group" = "Firing"))]
     muzzle: f64,
     /// Seconds between bursts (the reload).
     #[serde(rename = "TimeBetweenBursts")]
+    #[schemars(title = "Reload time", extend("x-group" = "Firing"))]
     reload: f64,
     /// Shots per burst.
     #[serde(rename = "BulletsPerBurst")]
+    #[schemars(title = "Shots per burst", extend("x-group" = "Firing"))]
     burst: u32,
     /// Seconds between shots inside a burst.
     #[serde(rename = "DuringBurstReloadTime")]
+    #[schemars(title = "Time between shots", extend("x-group" = "Firing"))]
     burst_reload: f64,
     /// Whether each shot of a burst gets its own deviation.
     #[serde(rename = "CalculateAccuracyDeviationDuringBurst", default, deserialize_with = "lenient")]
+    #[schemars(title = "Deviation per shot", extend("default" = FLAG, "x-group" = "Range and accuracy"))]
     dev_per_shot: Option<bool>,
     /// Effective range.
     #[serde(rename = "EffectiveRange_Range")]
+    #[schemars(title = "Effective range", extend("x-group" = "Range and accuracy"))]
     effective_range: f64,
     /// Long range.
     #[serde(rename = "LongRange_Range")]
+    #[schemars(title = "Long range", extend("x-group" = "Range and accuracy"))]
     long_range: f64,
     /// Maximum range.
     #[serde(rename = "MaximumRange_Range")]
+    #[schemars(title = "Maximum range", extend("x-group" = "Range and accuracy"))]
     maximum_range: f64,
     /// Ricochet factor at effective range (0 when absent).
     #[serde(rename = "EffectiveRange_RicochetFactor", default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet at effective range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     effective_ricochet: Option<f64>,
     /// Ricochet factor at long range (0 when absent).
     #[serde(rename = "LongRange_RicochetFactor", default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet at long range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     long_ricochet: Option<f64>,
     /// Ricochet factor at maximum range (0 when absent).
     #[serde(rename = "MaximumRange_RicochetFactor", default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet at maximum range", extend("default" = RICOCHET, "x-group" = "Range and accuracy"))]
     maximum_ricochet: Option<f64>,
     /// Accuracy deviation at effective range.
     #[serde(rename = "EffectiveRange_AccuracyDeviation")]
+    #[schemars(title = "Deviation at effective range", extend("x-group" = "Range and accuracy"))]
     effective_deviation: f64,
     /// Accuracy deviation at long range.
     #[serde(rename = "LongRange_AccuracyDeviation")]
+    #[schemars(title = "Deviation at long range", extend("x-group" = "Range and accuracy"))]
     long_deviation: f64,
     /// Accuracy deviation at maximum range.
     #[serde(rename = "MaximumRange_AccuracyDeviation")]
+    #[schemars(title = "Deviation at maximum range", extend("x-group" = "Range and accuracy"))]
     maximum_deviation: f64,
     /// Whether the shell drops under gravity.
     #[serde(rename = "BulletAffectedByGravity")]
+    #[schemars(title = "Affected by gravity", extend("x-group" = "Firing"))]
     gravity: bool,
     /// The shell fired: a key of `data/weapons/bullets.json`.
     #[serde(rename = "BulletTypeName_Primary")]
+    #[schemars(title = "Bullet", extend("x-group" = "Basics"))]
     bullet: String,
+    /// The second bullet the gun can be switched to (`BulletTypeName_Secondary`): the harpoon guns' grappling harpoon, which carries
+    /// the grapple line. A key of `data/weapons/bullets.json`.
+    #[serde(rename = "BulletTypeName_Secondary", default, deserialize_with = "lenient")]
+    #[schemars(title = "Second bullet", extend("x-group" = "Basics"))]
+    secondary: Option<String>,
     /// Turret meshes: `base`, `barrel`, `pivot` and `muzzles` (points in the gun's frame, game axes).
+    #[schemars(title = "Turret model", extend("x-group" = "Look and sound"))]
     visual: Visual,
     /// Turret turn rate, radians per second.
     #[serde(rename = "HorizontalRotationSpeed")]
+    #[schemars(title = "Turn rate", extend("x-group" = "Aiming"))]
     yaw_speed: f64,
     /// Barrel elevation rate, radians per second.
     #[serde(rename = "VerticalRotationSpeed")]
+    #[schemars(title = "Elevation rate", extend("x-group" = "Aiming"))]
     pitch_speed: f64,
     /// Lowest barrel elevation, radians.
     #[serde(rename = "VerticalMinAngle")]
+    #[schemars(title = "Lowest elevation", extend("x-group" = "Aiming"))]
     pitch_min: f64,
     /// Highest barrel elevation, radians.
     #[serde(rename = "VerticalMaxAngle")]
+    #[schemars(title = "Highest elevation", extend("x-group" = "Aiming"))]
     pitch_max: f64,
     /// Effect played at the muzzle.
     #[serde(rename = "MuzzleFlashEffect", default, deserialize_with = "lenient")]
+    #[schemars(title = "Muzzle flash", extend("x-group" = "Look and sound"))]
     muzzle_fx: Option<String>,
     /// Fire sound (a beam gun plays it once as the charge starts).
     #[serde(rename = "SoundName", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fire sound", extend("x-group" = "Look and sound"))]
     sound: Option<String>,
     /// Fire sound volume.
     #[serde(rename = "SoundVolume", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fire sound volume", extend("default" = SOUND_VOLUME, "x-group" = "Look and sound"))]
     sound_volume: Option<f64>,
     /// Distance beyond which the fire sound is not heard.
     #[serde(rename = "SoundMaxDistance", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fire sound range", extend("default" = SOUND_DISTANCE, "x-group" = "Look and sound"))]
     sound_distance: Option<f64>,
     /// `true` for mortars and gravity charges, which fire on the fixed high arc `LobAngle`.
     #[serde(rename = "Is Lobbing Gun", default, deserialize_with = "lenient")]
+    #[schemars(title = "Lobbing gun", extend("default" = FLAG, "x-group" = "Firing"))]
     lobbing: Option<bool>,
     /// Lob arc angle, radians.
     #[serde(rename = "LobAngle", default, deserialize_with = "lenient")]
+    #[schemars(title = "Lob angle", extend("default" = LOB_ANGLE, "x-group" = "Firing"))]
     lob_angle: Option<f64>,
-    /// `true` for torpedoes and gatlings.
+    /// `true` for torpedoes and gatlings. Default: from the bullet (`true` for a torpedo or `Bullet_Gattling`).
     #[serde(rename = "Can Be Fired While Cloaked", default, deserialize_with = "lenient")]
+    #[schemars(title = "Fires while cloaked", extend("x-group" = "Firing"))]
     cloak_fire: Option<bool>,
     /// Not retail: a beam gun's `beam` block (`charge`, `duration`, `tick`, `ramp`, `max_power`; see docs/modding.md "A new weapon").
     /// Not retail: the mod beam block (`BeamDef::from_json` keeps its own defaults).
     #[serde(default)]
+    #[schemars(title = "Beam", extend("x-group" = "Firing"))]
     beam: Value,
 }
 
@@ -151,18 +215,18 @@ impl GunDoc {
         let f = |v: f64| v as f32;
         let bullet = self.bullet;
         GunDef {
-            mount_type: self.mount_type.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+            mount_type: self.mount_type.as_deref().map(normal_mount_type),
             points: self.points,
             exclusion: self.exclusion.filter(|s| s != "None"),
-            point_defense: self.point_defense.unwrap_or(false),
-            torpedo_launcher: self.torpedo_launcher.unwrap_or(false),
+            point_defense: self.point_defense.unwrap_or(FLAG),
+            torpedo_launcher: self.torpedo_launcher.unwrap_or(FLAG),
             muzzle: f(self.muzzle),
             reload: f(self.reload),
             burst: self.burst,
             burst_reload: f(self.burst_reload),
-            dev_per_shot: self.dev_per_shot.unwrap_or(false),
+            dev_per_shot: self.dev_per_shot.unwrap_or(FLAG),
             range: [f(self.effective_range), f(self.long_range), f(self.maximum_range)],
-            ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(0.0) as f32),
+            ricochet: [self.effective_ricochet, self.long_ricochet, self.maximum_ricochet].map(|r| r.unwrap_or(RICOCHET) as f32),
             deviation: [f(self.effective_deviation), f(self.long_deviation), f(self.maximum_deviation)],
             gravity: self.gravity,
             family: GunFamily::Cannon,
@@ -170,6 +234,7 @@ impl GunDoc {
             bullet_torpedo: is_torpedo_bullet(&bullet),
             cloak_fire: self.cloak_fire.unwrap_or_else(|| is_torpedo_bullet(&bullet) || bullet == "Bullet_Gattling"),
             bullet,
+            secondary: self.secondary.filter(|b| b != "NoBulletType"),
             base: self.visual.base,
             barrel: self.visual.barrel,
             pivot: self.visual.pivot.0,
@@ -178,8 +243,8 @@ impl GunDoc {
             pitch_speed: f(self.pitch_speed),
             pitch_limits: [f(self.pitch_min), f(self.pitch_max)],
             muzzle_fx: self.muzzle_fx,
-            sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(1.0) as f32, self.sound_distance.unwrap_or(600.0) as f32)),
-            lob: (self.lobbing == Some(true)).then(|| self.lob_angle.unwrap_or(0.785) as f32),
+            sound: self.sound.filter(|s| !s.is_empty()).map(|s| (s, self.sound_volume.unwrap_or(SOUND_VOLUME) as f32, self.sound_distance.unwrap_or(SOUND_DISTANCE) as f32)),
+            lob: self.lobbing.unwrap_or(FLAG).then(|| self.lob_angle.unwrap_or(LOB_ANGLE) as f32),
             beam: BeamDef::from_json(&self.beam),
         }
     }
@@ -187,47 +252,74 @@ impl GunDoc {
 
 /// One entry of `bullets.json`.
 #[derive(Deserialize, JsonSchema)]
+// `x-groups`: the form sections, in order; each key names its own with `x-group`.
+#[schemars(extend("x-groups" = ["Basics", "Flight", "Payload", "Look and sound"]))]
 pub(super) struct BulletDoc {
     /// Torpedoes only: `Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration` for guided flight.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Torpedo physics", extend("x-group" = "Flight"))]
     physics: Option<serde_json::Map<String, Value>>,
     /// Model of the shell.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Model", extend("x-group" = "Look and sound"))]
     glb: Option<String>,
     /// Seconds the shell flies before it expires.
+    #[schemars(title = "Lifetime", extend("x-group" = "Flight"))]
     lifetime: f64,
     /// Hit points of a shell that can be shot down.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Hit points", extend("default" = BULLET_HITPOINTS, "x-group" = "Basics"))]
     hitpoints: Option<f64>,
     /// Impact sound volume.
+    #[schemars(title = "Impact volume", extend("x-group" = "Look and sound"))]
     impact_vol: f64,
     /// Distance beyond which the impact sound is not heard.
+    #[schemars(title = "Impact sound range", extend("x-group" = "Look and sound"))]
     impact_max: f64,
     /// Impact sounds by material name: a list of sound names each.
+    #[schemars(title = "Impact sounds", extend("x-group" = "Look and sound"))]
     impact_snd: HashMap<String, Vec<String>>,
+    /// Energy net: a ship it hits is slowed for `duration` seconds, its thrust and top speed times (1 - `dissipated`); nets stack. A
+    /// missing number is 0.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Net", extend("x-group" = "Payload"))]
     net: Option<serde_json::Map<String, Value>>,
     /// Effect played where the shell hits.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Hit effect", extend("x-group" = "Look and sound"))]
     hit_fx: Option<String>,
     /// Effect carried by the flying shell.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Flight effect", extend("x-group" = "Look and sound"))]
     bullet_fx: Option<String>,
     /// Kind of projectile.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Kind", extend("x-group" = "Basics"))]
     kind: Option<String>,
+    /// An exploding shell: a blast sphere growing to `radius` over `duration` seconds. With `kind` `GravCharge`, a gravity well of
+    /// `radius` that pulls everything inside toward its centre for `duration` seconds, `magnitude` at its strongest (default 40000).
+    /// Not read with `mine` or with `kind` `NovaMortar`.
     #[serde(default)]
+    #[schemars(title = "Blast", extend("x-group" = "Payload"))]
     blast: Value,
+    /// A mine, `sight` and `speed`: it drifts at `speed` toward ships within `sight` and bursts on contact. Wins over `blast`.
     #[serde(default)]
+    #[schemars(title = "Mine", extend("x-group" = "Payload"))]
     mine: Value,
+    /// Looping sound of the flying shell: `[name, volume, max distance]`; any other value plays none.
     #[serde(default)]
+    #[schemars(title = "Flight sound", extend("x-group" = "Look and sound"))]
     travel_snd: Value,
     /// Damage decal size: `Small`, `Medium` or `Large`.
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Damage decal", extend("x-group" = "Look and sound"))]
     decal: Option<String>,
+    /// Ricochet sound by material: one sound name each (the game plays it at volume 1, heard up to 600; PROVISIONAL range).
     #[serde(default, deserialize_with = "lenient")]
+    #[schemars(title = "Ricochet sounds", extend("x-group" = "Look and sound"))]
     ricochet_snd: Option<serde_json::Map<String, Value>>,
     /// Damage by material: `[lower, upper, crit chance, fire chance, initial fire strength]`; more numbers are ignored.
+    #[schemars(title = "Damage", extend("x-group" = "Basics"))]
     damage: BTreeMap<String, Vec<f64>>,
 }
 
@@ -274,7 +366,7 @@ impl BulletDoc {
             physics,
             glb: self.glb,
             lifetime: self.lifetime as f32,
-            hitpoints: self.hitpoints.unwrap_or(1.0) as f32,
+            hitpoints: self.hitpoints.unwrap_or(BULLET_HITPOINTS) as f32,
             impact_vol: self.impact_vol as f32,
             impact_max: self.impact_max as f32,
             impact_snd: self.impact_snd,
@@ -290,6 +382,49 @@ impl BulletDoc {
             damage,
         })
     }
+}
+
+/// A `Mount Type` as the loader keeps it: runs of whitespace read as one space (`Heavy  Mount` is `Heavy Mount`).
+pub fn normal_mount_type(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a gun of mount type `mount_type` is part of the ship: a `Non-Selectable ...` mount, whose bank the Arms screen shows but
+/// never offers another gun for.
+pub fn is_fixed_mount(mount_type: &str) -> bool {
+    mount_type.contains("Non-Selectable")
+}
+
+/// A mount type in a word, as the Arms screen labels a bank: `Heavy`, `Medium`, `Light`, `Fixed` (a [`is_fixed_mount`] one), or empty
+/// for any other text.
+pub fn mount_class(mount_type: &str) -> &'static str {
+    if is_fixed_mount(mount_type) {
+        return "Fixed";
+    }
+    ["Heavy", "Medium", "Light"].into_iter().find(|k| mount_type.contains(k)).unwrap_or("")
+}
+
+/// What the Arms screen makes of a gun from its `guns.json` entry, as the loader reads the two keys it looks at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GunMount {
+    /// `Mount Type`, whitespace normalised ([`normal_mount_type`]); `None` when the entry has none (or not a string).
+    pub mount_type: Option<String>,
+    /// [`mount_class`] of the mount type (empty without one).
+    pub class: &'static str,
+    /// `Is PointDefense Gun`: fires by itself at torpedoes and mines; it has no bank on the Arms screen and is never offered.
+    pub point_defense: bool,
+    /// A stock gun of this kind can be swapped on the Arms screen: not a fixed mount and not point defence. A bank's replacement must
+    /// then have a `Victory Point Cost`, an `Exclusion Race` other than the ship's, and the same mount type text (a gun without a
+    /// mount type: the same name once `_Light`, `_Med`, `_Medium` or `_Heavy` is dropped; PROVISIONAL).
+    pub swappable: bool,
+}
+
+/// The [`GunMount`] of a gun's `guns.json` entry (merged, and with its `extends` resolved).
+pub fn gun_mount(entry: &Value) -> GunMount {
+    let mount_type = entry["Mount Type"].as_str().map(normal_mount_type);
+    let point_defense = entry["Is PointDefense Gun"].as_bool().unwrap_or(FLAG);
+    let fixed = mount_type.as_deref().is_some_and(is_fixed_mount);
+    GunMount { class: mount_type.as_deref().map_or("", mount_class), mount_type, point_defense, swappable: !fixed && !point_defense }
 }
 
 /// A gun entry as a def, the gun's name fixing its family. Errors name the entry and the field.
@@ -328,11 +463,56 @@ pub(super) fn table_schema<T: JsonSchema>(title: &str) -> Value {
     file
 }
 
+/// Lays every entry of a weapons table (`guns.json` or `bullets.json`, the merged object of entries by name) that says
+/// `"extends": "<other entry>"` over that entry of the same table, as an `extends` file is laid over its parent (`modding::extend`:
+/// objects merge key by key, arrays and scalars replace, then the entry's `set` pointers apply; `extends` and `set` are dropped).
+/// Chains resolve from their end. It runs on the whole merged table, after every mod's file is merged in, so the parent may come from
+/// the base or any mod, and a later mod's change to the parent reaches the child. Returns `(entry, why)` for each entry that cannot be
+/// resolved (an unknown parent, a circle, an `extends` that is not a string); those are left as written. The entry's own name still
+/// decides its weapon family (`GunFamily::of`), never its parent's.
+pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(String, String)> {
+    fn resolve(name: &str, written: &serde_json::Map<String, Value>, done: &mut HashMap<String, Result<Value, String>>, chain: &mut Vec<String>) -> Result<Value, String> {
+        if let Some(r) = done.get(name) {
+            return r.clone();
+        }
+        let entry = &written[name];
+        let Some(parent) = entry.get("extends") else { return Ok(entry.clone()) };
+        let result = match parent.as_str() {
+            None => Err(format!("`extends` must be the name of another entry, not {parent}")),
+            Some(p) if p == name || chain.iter().any(|c| c == p) => Err(format!("`extends` goes round in a circle through '{p}'")),
+            Some(p) if !written.contains_key(p) => Err(format!("extends unknown entry '{p}'")),
+            Some(p) => {
+                chain.push(name.to_string());
+                let base = resolve(p, written, done, chain);
+                chain.pop();
+                match base {
+                    Ok(base) => crate::modding::extend(base, entry, "").map(|(v, _)| v).map_err(|e| format!("extends '{p}': {e}")),
+                    Err(e) => Err(format!("extends '{p}', which cannot be resolved: {e}")),
+                }
+            }
+        };
+        done.insert(name.to_string(), result.clone());
+        result
+    }
+    let written = entries.clone();
+    let (mut done, mut problems) = (HashMap::new(), vec![]);
+    for (name, entry) in entries.iter_mut().filter(|(_, v)| v.get("extends").is_some()) {
+        match resolve(name, &written, &mut done, &mut vec![]) {
+            Ok(v) => *entry = v,
+            Err(e) => problems.push((name.clone(), e)),
+        }
+    }
+    problems
+}
+
 /// A weapons table (a JSON object of named entries) read through the typed path; errors name the file.
 fn table<T>(path: &std::path::Path, entry: fn(&str, Value) -> Result<T, String>) -> Result<HashMap<String, T>, String> {
-    let mut entries: BTreeMap<String, Value> = load(path).map_err(|e| e.to_string())?;
+    let mut entries: serde_json::Map<String, Value> = load(path).map_err(|e| e.to_string())?;
     entries.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not an entry
     let source = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some((name, why)) = extend_entries(&mut entries).into_iter().next() {
+        return Err(format!("{} (source {}): entry {name:?} {why}", path.display(), source.display()));
+    }
     entries.into_iter().map(|(name, v)| entry(&name, v).map(|t| (name, t)).map_err(|e| format!("{} (source {}): {e}", path.display(), source.display()))).collect()
 }
 
@@ -458,6 +638,39 @@ mod tests {
         std::fs::write(dir.join("data/weapons/guns.json"), json!({"Gun_X": gun()}).to_string()).unwrap();
         let (guns, bullets) = try_load_weapons(&dir).unwrap();
         assert!(guns.contains_key("Gun_X") && bullets.contains_key("Bullet_Ok"));
+        // an entry that extends another is read whole; one that extends nothing known stops the load, naming both
+        std::fs::write(dir.join("data/weapons/guns.json"), json!({"Gun_X": gun(), "Gun_Y": {"extends": "Gun_X", "MuzzleSpeed": 5}}).to_string()).unwrap();
+        let (guns, _) = try_load_weapons(&dir).unwrap();
+        assert_eq!((guns["Gun_Y"].muzzle, guns["Gun_Y"].bullet.as_str()), (5.0, "Bullet_Torpedo"));
+        std::fs::write(dir.join("data/weapons/guns.json"), json!({"Gun_X": gun(), "Gun_Y": {"extends": "Gun_Nope"}}).to_string()).unwrap();
+        let e = try_load_weapons(&dir).err().unwrap();
+        assert!(e.contains("guns.json") && e.contains("Gun_Y") && e.contains("extends unknown entry 'Gun_Nope'"), "{e}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_extends_another_entry_of_its_table_like_a_file_extends_its_parent() {
+        let mut table = json!({
+            "A": {"MuzzleSpeed": 1, "visual": {"pivot": [1, 2, 3], "muzzles": [[0, 1, 0], [0, 2, 0]]}, "SoundName": "a"},
+            "B": {"extends": "A", "visual": {"pivot": [9, 9, 9]}, "set": {"/visual/muzzles/1": [5, 5, 5]}},
+            "C": {"extends": "B", "MuzzleSpeed": 3},
+            "Lost": {"extends": "Nowhere"},
+            "Loop1": {"extends": "Loop2"}, "Loop2": {"extends": "Loop1"},
+            "Self": {"extends": "Self"},
+            "Odd": {"extends": 4},
+            "Child_Of_Lost": {"extends": "Lost"}
+        });
+        let problems = extend_entries(table.as_object_mut().unwrap());
+        // objects merge key by key, arrays replace, `set` reaches inside them, `extends` and `set` are dropped; a chain resolves from its end
+        assert_eq!(table["B"], json!({"MuzzleSpeed": 1, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
+        assert_eq!(table["C"], json!({"MuzzleSpeed": 3, "visual": {"pivot": [9, 9, 9], "muzzles": [[0, 1, 0], [5, 5, 5]]}, "SoundName": "a"}));
+        assert_eq!(table["A"]["visual"]["pivot"], json!([1, 2, 3]), "the parent is unchanged");
+        let why = |n: &str| problems.iter().find(|(e, _)| e == n).map(|(_, w)| w.as_str()).unwrap_or_else(|| panic!("{n}: {problems:?}"));
+        assert_eq!(why("Lost"), "extends unknown entry 'Nowhere'");
+        assert!(why("Loop1").contains("circle") && why("Loop2").contains("circle") && why("Self").contains("circle"), "{problems:?}");
+        assert!(why("Odd").contains("must be the name"), "{problems:?}");
+        assert!(why("Child_Of_Lost").contains("extends 'Lost'"), "{problems:?}");
+        assert_eq!(problems.len(), 6, "{problems:?}");
+        assert_eq!(table["Lost"], json!({"extends": "Nowhere"}), "an entry that cannot be resolved stays as written");
     }
 }

@@ -52,8 +52,9 @@ pub enum ViewChange {
 pub struct DevView {
     pub hud_hidden: bool,
     pub free_cam: bool,
-    /// Set when the free camera was just switched on: the system takes the camera's place as its start.
-    pub free_fresh: bool,
+    /// The point the camera orbits (Bevy axes): the focus `view::camera` last used, and while the free camera is on, a point of its own
+    /// that it starts from.
+    pub point: Vec3,
     pub shown: BTreeSet<(ShapeKind, Option<String>)>,
 }
 static HUD_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -62,7 +63,7 @@ static FREE_CAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub fn hud_hidden() -> bool {
     HUD_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
 }
-/// `cam free`: the orbit camera leaves the camera alone (`view::camera`).
+/// `cam free`: the orbit camera turns about `DevView::point` instead of a ship (`view::camera`), and zooms out further.
 pub fn free_cam() -> bool {
     FREE_CAM.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -84,7 +85,6 @@ impl DevView {
             }
             ViewChange::Fps(_) => {}
             ViewChange::FreeCam(on) => {
-                self.free_fresh = *on && !self.free_cam;
                 self.free_cam = *on;
                 FREE_CAM.store(*on, std::sync::atomic::Ordering::Relaxed);
             }
@@ -132,6 +132,10 @@ pub struct Env {
     pub word: String,
     /// What the battle offers (`Caps`); a campaign mission by default.
     pub caps: super::Caps,
+    /// The human's fleet owner as the battle names it (a skirmish's `player0`, a mission's player group); empty: the script's player.
+    pub player: String,
+    /// The ship classes `spawn` may place (the library's `Ship_` classes but lifeboats); empty: not checked (unit tests).
+    pub ship_classes: Vec<String>,
 }
 
 /// Game units of a Bevy position: x east, y north (mission JSON), z up.

@@ -160,7 +160,7 @@ pub fn bank_compatible(lib: &Library, class: &crate::data::Class, bank: usize, g
                 return false;
             }
             match (&original.mount_type, &g.mount_type) {
-                (Some(a), Some(b)) => !a.starts_with("Non-Selectable") && a == b,
+                (Some(a), Some(b)) => !crate::data::is_fixed_mount(a) && a == b,
                 // shortcut: legacy/mod guns without mount metadata keep the old family check; export mount types to remove it.
                 _ => family(&m.gun) == family(gun),
             }
@@ -186,7 +186,8 @@ pub fn fitting_delta(lib: &Library, class: &crate::data::Class, fit: &BTreeMap<u
         .sum()
 }
 pub(super) fn upgrade(points: &mut CampaignPoints, lib: &Library, class: &crate::data::Class, key: &str, bank: usize, gun: &str) -> Result<(), String> {
-    if !points.arms.is_empty() && !points.arms.iter().any(|g| g == gun) {
+    let offered = points.offered_arms();
+    if !offered.is_empty() && !offered.iter().any(|g| g == gun) {
         return Err("This gun is not unlocked.".into());
     }
     let cost = bank_cost(lib, class, bank, gun).ok_or("Gun is incompatible or has no price.")?;

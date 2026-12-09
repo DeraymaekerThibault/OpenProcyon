@@ -31,7 +31,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(PreUpdate, keys.after(bevy::input::InputSystems).run_if(in_state(Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(not(crate::commands::in_match)))
         .init_resource::<crate::rules::console::FrameStats>()
         .add_systems(Last, frame_stats)
-        .add_systems(Update, free_camera.after(crate::camera).run_if(in_state(Screen::Battle)))
+        .add_systems(Update, free_camera.before(crate::camera).run_if(in_state(Screen::Battle)))
         // One dispatch for every singleplayer battle: what a command needs decides whether it runs (`Command::needs`), not which rules resource exists.
         .add_systems(Update, (attach_ship_state, run).chain().after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
 }
@@ -226,6 +226,8 @@ pub(super) fn run(
             marks: marks_path(),
             word: line.split_whitespace().next().unwrap_or_default().to_lowercase(),
             caps,
+            player: player.clone(),
+            ship_classes: lib.classes.iter().filter(|c| c.name.starts_with("Ship_") && !c.is_lifeboat).map(|c| c.name.clone()).collect(),
             ships: ships
                 .iter()
                 .map(|s| ShipInfo {
@@ -271,6 +273,10 @@ pub(super) fn run(
         }
         apply_view(&outcome.view, &mut console, &mut dev, settings.as_deref_mut());
         each_ship(&mut ships, outcome.repair, |s| crate::docking::repair(&lib, &s.ship, &mut s.health, true));
+        // Gone at once (the battle is paused while the console is open), with what it carries; a ship named twice is removed once.
+        for gone in outcome.despawn {
+            commands.entity(gone).try_despawn();
+        }
         let mut env = extra.fx.env(script, paths, &lib, Some(&mut orbit), in_mission);
         apply::apply(fx, &mut env, &mut commands, &mut ships, &mut animals);
     }
@@ -294,38 +300,41 @@ fn apply_view(changes: &[ViewChange], console: &mut Console, dev: &mut DevView, 
     }
 }
 
-/// `cam free`: arrows fly the camera along its view, PageUp / PageDown rise and sink, dragging with the right mouse button looks,
-/// Shift is five times faster. It runs on real time, so it also works with the battle paused.
+/// `cam free`: the battle's orbit camera with its own controls and bindings (right drag turns, the wheel and the zoom keys zoom, the
+/// rotate keys turn; `view::camera_input`), about `DevView::point` instead of a ship. Dragging with the middle mouse button moves the
+/// point over the sea, PageUp / PageDown raise and lower it, Shift is five times faster; a new camera focus (Focus On Selected Ship,
+/// next / previous ship, `cam follow`) puts the point on it. Real time, so it also works with the battle paused.
 fn free_camera(
     mut dev: ResMut<DevView>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     time: Res<Time<Real>>,
-    mut cam: Single<&mut Transform, (With<Camera3d>, With<crate::MainCamera>)>,
-    mut angles: Local<(f32, f32)>,
+    orbit: Res<Orbit>,
+    places: Query<&Transform, Without<Camera3d>>,
+    mut last_focus: Local<Option<Entity>>,
 ) {
     if !dev.free_cam {
+        *last_focus = orbit.focus;
         return;
     }
-    if dev.free_fresh {
-        dev.free_fresh = false;
-        let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
-        *angles = (yaw, pitch);
+    if orbit.focus != *last_focus {
+        *last_focus = orbit.focus;
+        if let Some(at) = orbit.focus.and_then(|e| places.get(e).ok()) {
+            dev.point = at.translation;
+        }
     }
-    if mouse.pressed(MouseButton::Right) {
-        angles.0 -= motion.delta.x * 0.003;
-        angles.1 = (angles.1 - motion.delta.y * 0.003).clamp(-1.5, 1.5);
+    let fast = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 5.0 } else { 1.0 };
+    let turn = Quat::from_rotation_y(orbit.yaw);
+    let (right, ahead) = (turn * Vec3::X, turn * Vec3::NEG_Z);
+    let mut step = Vec3::ZERO;
+    if mouse.pressed(MouseButton::Middle) {
+        // The sea follows the mouse: a drag to the right moves the point left, a drag down moves it away.
+        step += (-right * motion.delta.x + ahead * motion.delta.y) * orbit.dist.max(10.0) * 0.0025;
     }
-    cam.rotation = Quat::from_euler(EulerRot::YXZ, angles.0, angles.1, 0.0);
-    let axis = |plus: KeyCode, minus: KeyCode| f32::from(keys.pressed(plus)) - f32::from(keys.pressed(minus));
-    let speed = 80.0 * if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 5.0 } else { 1.0 };
-    let step = (*cam.forward() * axis(KeyCode::ArrowUp, KeyCode::ArrowDown)
-        + *cam.right() * axis(KeyCode::ArrowRight, KeyCode::ArrowLeft)
-        + Vec3::Y * axis(KeyCode::PageUp, KeyCode::PageDown))
-        * speed
-        * time.delta_secs();
-    cam.translation += step;
+    let rise = f32::from(keys.pressed(KeyCode::PageUp)) - f32::from(keys.pressed(KeyCode::PageDown));
+    step += Vec3::Y * rise * 80.0 * time.delta_secs();
+    dev.point += step * fast;
 }
 
 #[cfg(test)]
@@ -355,6 +364,33 @@ mod tests {
             repeat: false,
             window: Entity::PLACEHOLDER,
         });
+    }
+
+    #[test]
+    fn the_free_camera_point_follows_a_middle_drag_the_height_keys_and_a_new_focus() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(DevView { free_cam: true, point: Vec3::ZERO, ..default() })
+            .insert_resource(Orbit { yaw: 0.0, pitch: 0.5, dist: 100.0, focus: None })
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(bevy::input::mouse::AccumulatedMouseMotion { delta: Vec2::new(40.0, 0.0) })
+            .add_systems(Update, free_camera);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        let p = app.world().resource::<DevView>().point;
+        assert!(p.x < 0.0 && p.z.abs() < 1e-4 && p.y == 0.0, "a drag to the right moves the point left: {p:?}");
+        // A new focus (Focus On Selected Ship, `cam follow`) puts the point on it.
+        let ship = app.world_mut().spawn(Transform::from_xyz(50.0, 0.0, -70.0)).id();
+        app.world_mut().resource_mut::<Orbit>().focus = Some(ship);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Middle);
+        app.update();
+        assert_eq!(app.world().resource::<DevView>().point, Vec3::new(50.0, 0.0, -70.0));
+        // Off, the point is the battle camera's (`view::camera` keeps it) and nothing here moves it.
+        app.world_mut().resource_mut::<DevView>().free_cam = false;
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        assert_eq!(app.world().resource::<DevView>().point, Vec3::new(50.0, 0.0, -70.0));
     }
 
     #[test]

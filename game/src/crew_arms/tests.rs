@@ -249,7 +249,7 @@ fn roster_lists_the_races_crew_with_costs_and_sorts() {
     assert!(dear.windows(2).all(|w| crew_points(&w[0]) >= crew_points(&w[1])), "Victory Points sort: dearest first");
     let gunners = roster("Navy", 3);
     assert!(gunners.windows(2).all(|w| ability(&w[0], "gunnery").unwrap_or(0.0) >= ability(&w[1], "gunnery").unwrap_or(0.0)));
-    assert_eq!(crew_detail(&navy[0]).lines.len(), 7);
+    assert_eq!(crew_detail(&navy[0]).lines.len(), 8, "seven skills and the best post");
 }
 
 #[test]
@@ -296,6 +296,7 @@ fn a_double_click_seats_the_member_on_the_first_free_post_for_their_best_skill()
     let post = auto_post(&crew, "Ship_Navy_Frigate", &id).expect("a free post");
     let top = SKILLS.iter().filter_map(|k| ability(&id, k)).fold(0.0, f32::max);
     assert_eq!(ability(&id, SKILLS[post]), Some(top), "the post rates their best skill");
+    assert_eq!(best_post(&id), Some(ROLES[post]), "the info panel names the same post");
     // Once every seat of that skill is taken, no post suits.
     let caps = crate::boarding::counts("Ship_Navy_Frigate");
     for r in (0..8).filter(|&r| SKILLS[r] == SKILLS[post]) {
@@ -388,4 +389,57 @@ fn the_command_ship_is_always_captained_by_jim_with_onyx_as_first_mate() {
     assert!(pinned.hired.iter().any(|c| c == "Crew_Navy_JimHawkins") && pinned.hired.iter().any(|c| c == "Crew_Navy_Onyx"));
     assert_eq!(pinned.pinned(Some("new")), pinned, "pinning twice changes nothing");
     assert!(!saved.pinned(None).ships.values().any(|f| f.crew.iter().flatten().any(|c| is_command_crew(c))), "no command ship: neither serves");
+}
+
+/// Not retail: the Arms list's table columns and the selected bank's line come from the gun and bullet data. Asset-free.
+#[test]
+fn the_arms_table_and_bank_line_read_the_weapon_data() {
+    use super::view::{bank_note, mount_size, weapon_columns};
+    let gun = |mount: &str| {
+        crate::data::gun_def(&serde_json::json!({
+            "BulletsPerBurst": 1, "BulletAffectedByGravity": false, "BulletTypeName_Primary": "Bullet_X",
+            "EffectiveRange_Range": 300.0, "LongRange_Range": 600.0, "MaximumRange_Range": 900.0,
+            "EffectiveRange_AccuracyDeviation": 0.2, "LongRange_AccuracyDeviation": 0.4, "MaximumRange_AccuracyDeviation": 0.8,
+            "MuzzleSpeed": 100.0, "TimeBetweenBursts": 5.0, "DuringBurstReloadTime": 0.1, "HorizontalRotationSpeed": 1.0,
+            "VerticalRotationSpeed": 1.0, "VerticalMinAngle": 0.0, "VerticalMaxAngle": 1.0, "Mount Type": mount,
+            "visual": { "muzzles": [], "pivot": [0.0, 0.0, 0.0] },
+        }))
+    };
+    let bullet = crate::data::bullet_def(&serde_json::json!({
+        "lifetime": 1, "impact_vol": 1, "impact_max": 1, "impact_snd": {}, "damage": {"Wood": [10, 24, 0, 0, 0], "Metal": [5, 30, 0, 0, 0]}
+    }));
+    let mut class = crate::fixed_tests::synthetic_class();
+    let mount = |gun: &str, bank| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 1.0, gun: gun.into(), bank, parent: None };
+    class.mounts = vec![mount("Gun_Light_Cannon", 5), mount("Gun_Fixed", 7)];
+    let lib = Library {
+        classes: vec![],
+        guns: [("Gun_Light_Cannon".to_string(), gun("Medium  Mount")), ("Gun_Fixed".to_string(), gun("Non-Selectable Heavy Mount"))].into(),
+        bullets: [("Bullet_X".to_string(), bullet)].into(),
+        names: default(),
+        clips: default(),
+    };
+    assert_eq!(weapon_columns(&lib, "Gun_Light_Cannon"), ("900".to_string(), "30".to_string()), "maximum range, most damage of any material");
+    assert_eq!(weapon_columns(&lib, "Gun_Unknown"), ("-".to_string(), "-".to_string()));
+    assert_eq!((mount_size(&lib, &class, 5), mount_size(&lib, &class, 7), mount_size(&lib, &class, 9)), ("Medium", "Fixed", ""));
+    assert_eq!(bank_note(&lib, &class, 5, "Gun_Light_Cannon", None), "Bank 5 · Medium · Light Cannon");
+    assert_eq!(bank_note(&lib, &class, 5, "Gun_Light_Cannon", Some("Gun_Fixed")), "Bank 5 · Medium · Light Cannon → Fixed");
+    assert_eq!(bank_note(&lib, &class, 5, "Gun_Light_Cannon", Some("Gun_Light_Cannon")), "Bank 5 · Medium · Light Cannon", "carrying the fitted gun");
+}
+
+/// A mission's Crew and Arms screens offer its own authored lists (mission 3: 11 crew, 11 guns); a mission with neither leaves the
+/// campaign's lists alone (#290). Asset-free.
+#[test]
+fn the_screens_offer_the_missions_own_lists() {
+    let data = serde_json::json!({"crew_pool": ["Crew_A", "Crew_B"], "arms_pool": ["Gun_X"]});
+    assert_eq!(super::mission_pools(&data), Some((vec!["Crew_A".to_string(), "Crew_B".to_string()], vec!["Gun_X".to_string()])));
+    assert_eq!(super::mission_pools(&serde_json::json!({"crew_pool": [], "arms_pool": []})), None);
+    assert_eq!(super::mission_pools(&serde_json::json!({})), None);
+    // What is offered is what the screens list, but it is not the roster: it crews no gun (the legacy roster-best fallback).
+    let mut p = CampaignPoints::default();
+    p.offer = super::mission_pools(&data);
+    assert_eq!((p.offered_crew(), p.offered_arms()), (&["Crew_A".to_string(), "Crew_B".to_string()][..], &["Gun_X".to_string()][..]));
+    assert!(p.crew.is_empty() && best(&p, "gunnery").is_none() && accuracy(Some(&p)) == 0.5, "offering crew changes no gunner");
+    let mut legacy = CampaignPoints::default();
+    legacy.crew = vec!["Crew_C".into()];
+    assert_eq!(legacy.offered_crew(), ["Crew_C".to_string()], "no mission offer: the availability list");
 }

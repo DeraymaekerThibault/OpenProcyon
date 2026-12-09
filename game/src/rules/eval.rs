@@ -88,8 +88,9 @@ impl Script {
             subtitle: String::new(),
             started: vec![],
             tasks,
-            point: None,
-            point_on_map: true,
+            // The objective system's start state (missions 2, 3, 5 and 7 start with a point set, before any rule runs).
+            point: data["objective_point"].as_u64().map(|i| i as usize).filter(|i| *i < data["points"].as_array().map_or(0, Vec::len)),
+            point_on_map: data["objective_on_map"].as_bool().unwrap_or(true),
             map_text: HashMap::new(),
             hold_fire: HashSet::new(),
             alliances,

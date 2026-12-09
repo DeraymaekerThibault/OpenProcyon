@@ -54,11 +54,11 @@ impl Boarders<'_, '_> {
             )
     }
     pub fn grappled(&self, a: Entity, b: Entity) -> bool {
-        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
+        self.grapples.iter().any(|(_, g)| g.holds() && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
     }
     /// `e` is held in a link with another ship: a grapple whose hook has bitten, or a boarding fight, either end (the menu greys Tow).
     pub fn held(&self, e: Entity) -> bool {
-        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
+        self.grapples.iter().any(|(_, g)| g.holds() && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
     }
     pub fn boarding(&self, boarder: Entity, target: Entity) -> bool {
         self.fighters.iter().any(|(e, f)| e == boarder && f.target == target)
@@ -224,12 +224,15 @@ pub(super) fn fights(
         };
         let alive = |h: Option<&Health>| h.is_none_or(|h| !h.destroyed);
         let hostile = hostile_pair(&table, thing_side(&table, bi.1, bi.6, bi.7), thing_side(&table, ti.1, ti.6, ti.7));
-        let joined = ti.1.is_none() || grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
         let near = in_range(&lib, &(bi.0, bi.1, bi.2), &(ti.0, ti.1, ti.2), &ti.3.points);
-        if !alive(bi.4) || !alive(ti.4) || !hostile || !joined || (f.live && !near) {
+        // The original drops a fight only on alliance or the range test, and never looks at the grapple: a fight whose crews have met
+        // goes on after the line is lost. PROVISIONAL (the remake's wait below): a fight still waiting for the hulls to close is given
+        // up when no grapple holds the pair any more, since nothing would bring them together.
+        let held = ti.1.is_none() || grapples.iter().any(|(_, g)| g.holds() && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
+        if !alive(bi.4) || !alive(ti.4) || !hostile || (f.live && !near) || (!f.live && !held) {
             let (surface, rel) =
                 (bi.0.translation.distance(ti.0.translation) - radius(&lib, bi.1) - radius(&lib, ti.1), (velocity(&(bi.0, bi.1, bi.2)) - velocity(&(ti.0, ti.1, ti.2))).length());
-            info!("boarding: {b} breaks off {t} (hostile {hostile}, joined {joined}, surface {surface:.1}, relative speed {rel:.1})");
+            info!("boarding: {b} breaks off {t} (hostile {hostile}, met {}, grappled {held}, surface {surface:.1}, relative speed {rel:.1})", f.live);
             end_fight(&mut commands, b, &f.fx);
             if Some(b) == me {
                 say(&mut commands, assets.as_deref(), "retreat", voice.f());
@@ -315,7 +318,7 @@ pub(super) fn settled(
                 let by = members.get(s.boarder).ok().filter(|_| bms.is_none()).map_or_else(|| owner(&bms, &None, &bship), |m| m.0.clone());
                 let victim = members.get(s.target).ok().filter(|_| tms.is_none() && tbase.is_none()).map_or_else(|| owner(&tms, &tbase, &tship), |m| m.0.clone());
                 info!("boarding: {} captured {}", by, victim);
-                captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target });
+                captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target, boarder: s.boarder });
                 if let Some(mut m) = tms {
                     m.owner = by.clone();
                     m.ordered = None;
