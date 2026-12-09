@@ -654,6 +654,31 @@ pub fn installed(bundled: Option<&Path>) -> Vec<Installed> {
     crate::campaign::user_dir().map(|d| installed_in(&d, bundled)).unwrap_or_else(|| installed_in(Path::new(""), bundled))
 }
 
+/// What the mod folder `dir` replaces whole when it loads, as keys two mods can share: where two switched-on mods share one, the later
+/// one's copy is used. A replaced file (`MergeRule::Replaced`) is its `/`-separated path in lower case (Windows paths ignore case); a
+/// texture override is `texture <key>`, the texture it replaces whatever its file name's case. Merged files and `extends` files combine
+/// with the layers below them, and the files at the top of the folder (`LICENSE`, a readme) are no asset, so all of those are left
+/// out. Read quietly: a file that does not parse is the overlay's to report when the mod loads. Empty for a folder that does not read.
+pub fn replaced_files(dir: &Path) -> std::collections::BTreeSet<String> {
+    let (mut files, mut links) = (vec![], vec![]);
+    if !dir.as_os_str().is_empty() {
+        walk_mod(dir, Path::new(""), &mut files, &mut links);
+    }
+    files
+        .into_iter()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .filter(|rel| rel.contains('/'))
+        .filter_map(|rel| {
+            let doc = if rel.ends_with(".json") { std::fs::read(dir.join(&rel)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None };
+            match merge_rule(&rel, doc.as_ref()) {
+                MergeRule::Texture => texture_override(Path::new(&rel)).map(|key| format!("texture {key}")),
+                MergeRule::Replaced => Some(rel.to_lowercase()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Writes `mods.json` from the list's enabled mods, in list order, and the default mods switched off.
 pub fn save_enabled_in(dir: &Path, mods: &[Installed]) {
     let ids = |keep: fn(&Installed) -> bool| -> Vec<&str> { mods.iter().filter(|m| keep(m)).map(|m| m.id.as_str()).collect() };

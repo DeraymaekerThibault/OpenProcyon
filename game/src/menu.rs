@@ -144,6 +144,8 @@ pub enum Action {
     SortMods(ModCol),
     /// Pick mod `n` for the Mods screen's right-hand panel.
     PickMod(usize),
+    /// Not retail: move switched-on mod `n` one place later (`true`) or earlier in the load order.
+    MoveMod(usize, bool),
     /// Not retail: fold a category's mods away on the Mods page, or show them again.
     ToggleModGroup(String),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
@@ -398,9 +400,17 @@ pub fn button_sound(action: &Action, arrow: Option<&ArrowButton>, select: bool) 
             }
         }
         _ if list => "FE_List_Select",
-        (Action::FleetSize(_) | Action::VictoryLimit(_) | Action::Setting(_) | Action::ToggleMod(_) | Action::SortMods(_) | Action::PickMod(_) | Action::ToggleModGroup(_), _) => {
-            "SpinButton"
-        }
+        (
+            Action::FleetSize(_)
+            | Action::VictoryLimit(_)
+            | Action::Setting(_)
+            | Action::ToggleMod(_)
+            | Action::SortMods(_)
+            | Action::PickMod(_)
+            | Action::MoveMod(..)
+            | Action::ToggleModGroup(_),
+            _,
+        ) => "SpinButton",
         (Action::Launch | Action::Campaign | Action::Tutorial(_), _) => "StartButton",
         (Action::AddShip, _) => "FE_Add",
         (Action::DropShip | Action::Remove, _) => "FE_Drop",
@@ -479,7 +489,7 @@ pub fn plugin(app: &mut App) {
         .insert_resource(MissionList::load())
         .init_resource::<BakeJob>()
         .init_resource::<KindCheck>()
-        .add_systems(Update, start_kind_check.run_if(in_state(Screen::Mods)))
+        .add_systems(Update, (start_kind_check, scan_mod_files).run_if(in_state(Screen::Mods)))
         .add_systems(Update, (apply_settings, poll_bake, poll_kind_check))
         .add_systems(Last, stop_bake_on_exit)
         .configure_sets(Update, BuildMenu.after(capture_key).before(RunButtons).run_if(menu_active))
@@ -1126,6 +1136,7 @@ fn buttons(
                 }
             }
             Action::ToggleModGroup(name) => mods.toggle_group(name),
+            Action::MoveMod(n, later) => mods.move_mod(*n, *later),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
             Action::Setting(s) => {
                 settings.step(*s);
