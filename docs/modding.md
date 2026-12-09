@@ -222,6 +222,13 @@ weapon-panel outline the engine generates for a ship from a model (the same code
 gun's bank. `extensions()` returns the rows of "Engine extensions (not retail)" below (feature, gate, kind, code), read from this file at
 build time.
 
+`weapon_users(root, table, name)` lists every place of a merged root that names a gun (`WeaponTable::Guns`) or bullet
+(`WeaponTable::Bullets`), each with its kind, owner, file and JSON pointer: a ship class's mount (`guns.<mount>.gun`), a gun that
+fires it (`BULLET_KEYS`: `BulletTypeName_Primary` and `BulletTypeName_Secondary`, after the gun's `extends` is resolved), a map's mine
+(`mines[].type`), an `OP Place Mines` action of a map's `mission.json` or `script.json` (its `Bullet`, or the field's default when it
+has none), an entry of the same table that `extends` it, and a `data/ai/weapons.json` key. What deleting or renaming the entry would
+break; `weapon_users_with(root, read, table, name)` takes unsaved files from `read` first.
+
 Restart the game after every change: the overlay, the merged tables, the string table, the sound index and the render profile are
 all read once at launch.
 

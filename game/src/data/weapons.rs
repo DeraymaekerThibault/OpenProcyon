@@ -21,6 +21,10 @@ const BULLET_HITPOINTS: f64 = 1.0;
 /// `Is PointDefense Gun`, `Is TorpedoLauncher Gun`, `CalculateAccuracyDeviationDuringBurst` and `Is Lobbing Gun`.
 const FLAG: bool = false;
 
+/// The keys of a gun entry that name a bullet (a key of `data/weapons/bullets.json`), the ones the loader reads (`GunDoc`):
+/// the bullet it fires and the second one it can switch to. `NoBulletType` in the second means none.
+pub const BULLET_KEYS: [&str; 2] = ["BulletTypeName_Primary", "BulletTypeName_Secondary"];
+
 /// The gun keys `GunDoc::into_def` fills in when an entry leaves them out, and from what: the `x-default-from` of the published guns
 /// schema (`authoring::annotate`), as `SHIP_FILLS` is for ships.
 pub const GUN_FILLS: &[(&str, super::Fill)] = &[("Can Be Fired While Cloaked", super::Fill::Bullet)];

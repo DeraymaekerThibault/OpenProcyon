@@ -42,6 +42,8 @@
 //! - [`crew_kind`] / [`CREW_KINDS`] / [`CREW_NODE`]: crew node names, and the kind of a model's crew nodes in `data::derive::Facts`.
 //! - [`scenery_kind`] / [`SceneryKind`] / [`takes_owner`] / [`may_be_armed`]: what a scenery type is, whether a map object of it takes
 //!   an owner and whether it can be armed; [`scenery_types`]: every scenery type of a folder with what the engine has for it.
+//! - [`weapon_users`] / [`weapon_users_with`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
+//!   firing it, mines, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting or renaming it breaks.
 //! - [`gun_mount`] / [`GunMount`] / [`mount_class`] / [`is_fixed_mount`] / [`normal_mount_type`]: a gun's mount class and whether the
 //!   Arms screen can swap it.
 //! - [`lobby_check`] / [`LobbyCheck`]: whether the skirmish lobby lists a map, its rows, and why it cannot start.
@@ -68,6 +70,7 @@ mod rule_report;
 mod scenery_types;
 mod sound;
 mod templates;
+mod weapon_users;
 /// Whether a model's mesh layer is a damage variant (`<A>Damage_<B>`, swapped in when the section `<A>_<B>` is destroyed) rather than
 /// part of the intact hull: true when the name contains `Damage_`. The one rule the game, `--check-mod` and the ship art use, so a tool
 /// listing a model's sections must skip these layers too.
@@ -82,11 +85,14 @@ pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleRepo
 pub use sound::sound_duration;
 pub use templates::{Expansion, PARAMETER_KINDS, Parameter, Template, expand_template, template_schema, templates};
 
+/// The keys of a gun entry that name a bullet, as the loader reads them.
+pub use crate::data::BULLET_KEYS;
 pub use crate::data::DataError;
 pub use crate::data::{GunMount, gun_mount, is_fixed_mount, mount_class, normal_mount_type};
 pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
 pub use crate::scenario::{Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
 pub use scenery_types::{SceneryType, scenery_types};
+pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_with};
 
 /// The prefix every retail string id of `menu/strings.json` has. A mod's file is merged into the retail table key by key, so an id
 /// of the mod's own must not start with it (docs/modding.md "Strings and names"); [`mod_string_id`] makes one that does not.
