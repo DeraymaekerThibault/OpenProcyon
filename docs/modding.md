@@ -199,7 +199,7 @@ several instances can run at once), and returns the rule schema, the JSON Schema
 Plain answers on the files, so an editor restates none of the engine's rules: `scenery_kind(type)` / `takes_owner(type)` /
 `may_be_armed(type)` (what a scenery type is from its name, whether a map object of it takes an owner from `player`, whether it is
 armed when a ship class of that name has guns; PROVISIONAL, from the retail naming) and `scenery_types(root)` (every scenery type a
-folder's maps and per-type tables name, with its scenes, uses, collision, docks, scene origin and whether it is armed);
+folder's maps and per-type tables name, with its scenes, uses, collision, docks, scene origin and whether it is armed; `is_armed(type, class)` is that last answer for a `ship.json` value the tool holds, saved or not);
 `gun_mount(entry)` (a gun's `Mount Type` normalised, its class Heavy / Medium / Light / Fixed, and whether the Arms screen can swap
 it: not `Non-Selectable`, not point defence); `lobby_check(map)` (whether the skirmish lobby lists a map, its rows, whether an
 opponent can be opened, the historical map's rows without ships, and every reason a listed map cannot start, located; the rules
