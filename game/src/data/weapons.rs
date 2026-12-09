@@ -490,7 +490,7 @@ pub fn extend_entries(entries: &mut serde_json::Map<String, Value>) -> Vec<(Stri
                 let base = resolve(p, written, done, chain);
                 chain.pop();
                 match base {
-                    Ok(base) => crate::modding::extend(base, entry, "").map(|(v, _)| v).map_err(|e| format!("extends '{p}': {e}")),
+                    Ok(base) => crate::modding::extend(base, entry, "", None).map(|(v, _)| v).map_err(|e| format!("extends '{p}': {e}")),
                     Err(e) => Err(format!("extends '{p}', which cannot be resolved: {e}")),
                 }
             }

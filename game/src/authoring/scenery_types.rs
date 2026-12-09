@@ -18,6 +18,10 @@ pub struct SceneryType {
     pub kind: SceneryKind,
     /// Whether an object of this type gets an owner from its `player` (`scenario::ClassKind`, as `kind`).
     pub takes_owner: bool,
+    /// The type's whole resolved kind, `kind` and `takes_owner` above included: [`super::class_kind`] of its class, or for a type with
+    /// no class its name ([`ClassKind::by_name`]). Its `armed` says only that the class is an armed kind; [`SceneryType::armed`] also
+    /// needs guns.
+    pub class_kind: ClassKind,
     /// Every `scene` (the model, `models/<scene>.glb`) the maps of the folder pair with this type, sorted; the type itself names no
     /// model, so a type no map uses has none.
     pub scenes: Vec<String>,
@@ -94,6 +98,7 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
             SceneryType {
                 kind: kind.kind,
                 takes_owner: kind.takes_owner,
+                class_kind: kind,
                 scenes: scenes.into_iter().collect(),
                 class_scene: ship.as_ref().and_then(|s| s["scene"].as_str()).filter(|s| !s.is_empty()).map(String::from),
                 uses,

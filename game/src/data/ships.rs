@@ -49,10 +49,12 @@ pub(super) struct ShipDoc {
     #[serde(rename = "$schema", default)]
     #[schemars(title = "Schema", extend("x-group" = "Advanced"))]
     _schema: Option<String>,
-    /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder).
+    /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder; a class that `extends` another and has no
+    /// `geometry.json` of its own gets its parent's, written here by the merge).
     #[schemars(title = "Geometry from ship", extend("x-group" = "Advanced"))]
     geometry: Option<String>,
-    /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder).
+    /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder; a class that `extends` another and has no
+    /// `model.glb` of its own gets its parent's, written here by the merge).
     #[schemars(title = "Model from ship", extend("x-group" = "Look and sound"))]
     model: Option<String>,
     /// Name of the scene the ship appears in on the fleet screen; none when absent. With no `model.glb` of its own the ship is drawn

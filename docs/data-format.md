@@ -210,7 +210,7 @@ entry is read, like a file's (an optional addition to format 1: without them not
 | `skirmish` | retail | bool | no | `false`: the ship is not offered on the fleet screen |
 | `points` | retail | integer | no | `0` (fleet cost) |
 | `display_name`, `icon` | retail | string | no | the id without `Ship_` (`_` as spaces), an icon named from the id |
-| `model`, `geometry` | engine | string | no | the ship's own folder (`model.glb`, `geometry.json`); another ship's id takes that ship's file |
+| `model`, `geometry` | engine | string | no | the ship's own folder (`model.glb`, `geometry.json`); another ship's id takes that ship's file. A class that `extends` another and has neither the key nor the file gets the parent's in the merged file (docs/modding.md, `ships/<Id>/ship.json` extending another class) |
 | `scene` | retail | string | no | none |
 | `core_hp` | retail | number | no | with a model: a quarter of the hull sections' HP, at least 50; without one: 100 |
 | `physics` | retail | object | no | `Mass` 4000, `MaxThrust` 60000, `MaxSpeed` 8, `RotationalFriction` 20, `MaxAngularAcceleration` 3 (PROVISIONAL, about a Navy Cutter's); `MinExtents`, `MaxExtents`, `CenterOfMass` default to the model |

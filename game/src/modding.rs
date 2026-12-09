@@ -398,12 +398,15 @@ pub(crate) fn keyed_pointers(doc: &Value, file: &str) -> Vec<String> {
 /// false}` makes a default list replace whole instead. `extends`, `merge`, `set` and `unset` are dropped from the result. Order: the
 /// whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed merge, then `unset`.
 /// A `ships/<id>/ship.json` that extends another class gets that class's kind keys it lacks (or holds as `null`) where they differ
-/// from what its own id says (`scenario::ClassKind::fill`), after `set` and before `unset`.
+/// from what its own id says (`scenario::ClassKind::fill`), and, with `root` (the asset tree the file is laid over), the `model` and
+/// `geometry` keys that make its folder files follow `extends` ([`inherit_class_files`]); both after `set` and before `unset`.
 /// Returns the result and the warnings.
-pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Value, Vec<String>), String> {
+pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str, root: Option<&Path>) -> Result<(Value, Vec<String>), String> {
     // A class based on another is what that one is unless it says otherwise (`scenario::ClassKind`, step 2): the merged `ship.json`
     // gets the parent's resolved kind keys it does not set. A ship that extends its own id changes that class in place.
-    let kind = class_of(file).zip(diff["extends"].as_str()).filter(|(id, p)| id != p).map(|(id, p)| (id, crate::scenario::ClassKind::of(p, &parent)));
+    let class = class_of(file).zip(diff["extends"].as_str()).filter(|(id, p)| id != p);
+    let kind = class.map(|(id, p)| (id, crate::scenario::ClassKind::of(p, &parent)));
+    let parent_model = parent.get("model").cloned();
     let mut diff = diff.clone();
     // A `merge` that is not an object is not this feature: it stays data.
     let explicit = match diff.as_object_mut().filter(|o| o.get("merge").is_some_and(Value::is_object)).and_then(|o| o.remove("merge")) {
@@ -443,6 +446,9 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
     if let Some((id, kind)) = kind {
         kind.fill(id, &mut parent);
     }
+    if let Some(((id, p), root)) = class.zip(root) {
+        inherit_class_files(root, id, p, parent_model.as_ref(), &mut parent);
+    }
     for ptr in unset.into_iter().flatten().filter_map(|p| p.as_str().map(String::from)) {
         if let Some(w) = unset_key(&mut parent, &ptr) {
             warnings.push(w);
@@ -455,6 +461,32 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
         warnings.extend(r.problems.into_iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)));
     }
     Ok((parent, warnings))
+}
+
+/// A class's folder files follow `extends`: what the merged `ship` of class `id`, which extends class `p` (`parent_model`: the `model`
+/// of `p`'s merged file), gets so that the loader, which reads only the class's own folder or the one a key names, finds them in the
+/// nearest ancestor's folder. Files are looked up in `root`.
+///
+/// - `"model": p` when `ship` has no `model` key and no `ships/<id>/model.glb`, and `ships/<p>/model.glb` exists.
+/// - `"geometry": p` when `ship` has no `geometry` key and no `ships/<id>/geometry.json`, is drawn with its parent's model (no
+///   `model.glb` of its own, and the `model` key, if any, is the parent's: a class with a model of its own derives its layers from
+///   it, as before), and `ships/<p>/geometry.json` exists.
+///
+/// A key `p`'s merged file has (its own, or one written here when `p` was laid) is merged in already, so a chain needs nothing more.
+/// A key counts as the class's own folder name: a class that inherits one ignores files in its own folder, as it always did with a
+/// key its parent writes (`"unset": ["/geometry"]` makes it read its own folder again).
+fn inherit_class_files(root: &Path, id: &str, p: &str, parent_model: Option<&Value>, ship: &mut Value) {
+    let has = |class: &str, file: &str| root.join("ships").join(class).join(file).is_file();
+    let own_model = has(id, "model.glb");
+    let parents_model = ship.get("model") == parent_model && (ship["model"].is_string() || !own_model);
+    let Some(o) = ship.as_object_mut() else { return };
+    let missing = |o: &serde_json::Map<String, Value>, key: &str| !o.get(key).is_some_and(Value::is_string);
+    if missing(o, "geometry") && parents_model && !has(id, "geometry.json") && has(p, "geometry.json") {
+        o.insert("geometry".into(), p.into());
+    }
+    if missing(o, "model") && !own_model && has(p, "model.glb") {
+        o.insert("model".into(), p.into());
+    }
 }
 
 /// Removes the object key the JSON pointer `ptr` names from `doc` (an `unset` entry of an `extends` file); the warning when there is
@@ -1341,7 +1373,7 @@ pub(crate) fn lay_json(root: &Path, name: &str, doc: Option<&Value>, warnings: &
         return Err(format!("extends unknown '{parent}' (no {})", parent_path.display()));
     }
     let b = crate::data::load_as::<Value>(&parent_path, None).map_err(|e| format!("extends '{parent}': {e}"))?;
-    let (b, found) = extend(b, v, name)?;
+    let (b, found) = extend(b, v, name, Some(root))?;
     warnings.extend(found);
     Ok(Some((b, Applied::Extends)))
 }
@@ -1889,10 +1921,10 @@ mod tests {
         use crate::scenario::ClassKind;
         let parent = serde_json::json!({"race": "Navy"});
         let file = "ships/Rock_Gun/ship.json";
-        let (null, _) = extend(parent.clone(), &serde_json::json!({"extends": "Asteroid_Big_Armed", "kind": null}), file).unwrap();
+        let (null, _) = extend(parent.clone(), &serde_json::json!({"extends": "Asteroid_Big_Armed", "kind": null}), file, None).unwrap();
         assert_eq!(null["kind"], "asteroid", "{null}");
         assert_eq!(ClassKind::of("Rock_Gun", &null), ClassKind::by_name("Asteroid_Big_Armed"));
-        let (unset, _) = extend(parent, &serde_json::json!({"extends": "Asteroid_Big_Armed", "unset": ["/kind"]}), file).unwrap();
+        let (unset, _) = extend(parent, &serde_json::json!({"extends": "Asteroid_Big_Armed", "unset": ["/kind"]}), file, None).unwrap();
         assert!(unset.get("kind").is_none() && unset["armed"] == true, "{unset}");
     }
     #[test]
@@ -1912,12 +1944,12 @@ mod tests {
         // the warnings name each pointer with nothing to remove; the file still loads
         let parent: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("assets/ships/Ship_X/ship.json")).unwrap()).unwrap();
         let diff = serde_json::json!({"extends": "Ship_X", "unset": ["/tow", "/nope", "/race/0", "", "x"], "set": {"/tow/tower": [1, 1, 1]}});
-        let (out, warnings) = extend(parent, &diff, "ships/Ship_Y/ship.json").unwrap();
+        let (out, warnings) = extend(parent, &diff, "ships/Ship_Y/ship.json", None).unwrap();
         assert!(out.get("tow").is_none() && out.get("unset").is_none(), "set first, then unset: {out}");
         assert_eq!(warnings.len(), 4, "{warnings:?}");
         assert!(warnings[0].contains("'/nope'"), "{warnings:?}");
         // RFC 6901: `/a/` names the key "" of `a`
-        let (out, warnings) = extend(serde_json::json!({"a": {"": 1, "b": 2}}), &serde_json::json!({"extends": "x", "unset": ["/a/"]}), "x.json").unwrap();
+        let (out, warnings) = extend(serde_json::json!({"a": {"": 1, "b": 2}}), &serde_json::json!({"extends": "x", "unset": ["/a/"]}), "x.json", None).unwrap();
         assert!(out == serde_json::json!({"a": {"b": 2}}) && warnings.is_empty(), "{out} {warnings:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }

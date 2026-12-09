@@ -24,6 +24,11 @@ pub enum ClassRole {
 /// `extends` a class of `root` is merged over it first, by the overlay's own merge (`modding::extend`, [`super::extend`]), so the
 /// answer is the one the game gives once the file is saved: the class's own `kind` / `takes_owner` / `armed`, else the class it extends,
 /// else its id (`scenario::ClassKind`; the name rule is PROVISIONAL).
+///
+/// A merged value that has lost its `extends` gives the same answer as long as it came from the overlay's merge: the overlay's own
+/// `ships/<id>/ship.json`, [`super::read_merged`] / [`super::resolve_doc`] of it, or [`super::extend`]'s result all carry the kind keys
+/// the class inherits (the merge writes them, `scenario::ClassKind::fill`), so pass such a value as it is. Only a value merged some
+/// other way lacks them; pass the class's own document, `extends` and all, instead.
 pub fn class_kind(root: &Path, id: &str, ship: &Value) -> ClassKind {
     ClassKind::of(id, &merged_class(root, id, ship))
 }
@@ -33,7 +38,7 @@ pub fn class_kind(root: &Path, id: &str, ship: &Value) -> ClassKind {
 pub(super) fn merged_class<'a>(root: &Path, id: &str, ship: &'a Value) -> std::borrow::Cow<'a, Value> {
     let parent = ship["extends"].as_str().filter(|p| crate::modding::is_name(p));
     let parent = parent.and_then(|p| crate::data::try_json(&root.join("ships").join(p).join("ship.json")));
-    match parent.and_then(|p| crate::modding::extend(p, ship, &format!("ships/{id}/ship.json")).ok()) {
+    match parent.and_then(|p| crate::modding::extend(p, ship, &format!("ships/{id}/ship.json"), Some(root)).ok()) {
         Some((merged, _)) => std::borrow::Cow::Owned(merged),
         None => std::borrow::Cow::Borrowed(ship),
     }
@@ -62,16 +67,18 @@ pub fn class_role(root: &Path, id: &str, ship: &Value) -> ClassRole {
 }
 
 /// The hit layers and model hardpoints the loader builds the ship class `id` of `root` from, for its `ship.json` value `ship` (merged,
-/// saved or not; only `model`, `geometry` and `scene` are read), in the shape `data::derive::read` gives for a model:
+/// or with `extends`, saved or not, resolved as [`class_kind`] does; then only `model`, `geometry` and `scene` are read), in the shape `data::derive::read` gives for a model:
 ///
-/// - `layers`: the class's `geometry.json` (its own folder's, or that of the folder `geometry` names; the game's bases, islands and
-///   asteroids have one), sorted by layer name, each with its box and triangles in game axes; for a class with no geometry.json, the
+/// - `layers`: the class's `geometry.json` (its own folder's, or that of the folder `geometry` names, or, for a class that `extends`
+///   another and has neither, its parent's, through the chain: the merge writes the key, [`super::extend`]; the game's bases, islands
+///   and asteroids have one), sorted by layer name, each with its box and triangles in game axes; for a class with no geometry.json, the
 ///   layers of the model its points come from ([`super::class_models`] `points`), in the model's order.
 /// - `points`: the hardpoint nodes of that model; none when it is missing (the retail bases, whose mounts' `pos` and `rot` are written
 ///   in `ship.json`).
 ///
 /// An error is the loader's: a geometry.json that is missing (and no model to derive from) or unreadable.
 pub fn class_geometry(root: &Path, id: &str, ship: &Value) -> Result<Facts, String> {
+    let ship = &merged_class(root, id, ship);
     let points = super::class_models(root, id, ship).points;
     let facts = std::fs::read(root.join(&points)).ok().and_then(|b| crate::data::derive::read(&b));
     let (layers, _) = crate::data::hit_layers(root, id, ship["geometry"].as_str(), facts.as_ref(), &points)?;
@@ -172,6 +179,13 @@ mod tests {
         assert_eq!(gun.tables, super::super::class_tables(), "every table, through extends");
         assert!(gun.has_collision && gun.has_docks && gun.has_origin && gun.uses == 0);
         assert!(types.iter().all(|t| t.name != "Base_Fort" || t.kind == SceneryKind::Base));
+        // #935: the whole resolved kind, as `class_kind` gives it (the name rule for a type with no class)
+        for t in &types {
+            let class = crate::data::try_json(&root.join(format!("ships/{}/ship.json", t.name)));
+            let kind = class.map_or_else(|| ClassKind::by_name(&t.name), |s| class_kind(&root, &t.name, &s));
+            assert_eq!((t.class_kind, t.kind, t.takes_owner), (kind, kind.kind, kind.takes_owner), "{}", t.name);
+        }
+        assert_eq!(gun.class_kind, owned_armed_rock);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

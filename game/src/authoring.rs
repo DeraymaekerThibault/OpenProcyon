@@ -156,10 +156,12 @@ pub struct ClassModels {
     pub points: String,
 }
 
-/// The models of the ship class `id` of `root` whose `ship.json` is `ship` (a merged document, possibly unsaved: only its `model`,
-/// `geometry` and `scene` are read), decided as the loader and `--check-mod` decide them (`data::ship_models`); see [`ClassModels`].
-/// Files are looked up in `root`.
+/// The models of the ship class `id` of `root` whose `ship.json` is `ship` (a merged document, or the file as a tool holds it, saved or
+/// not, `extends` and all: resolved as [`class_kind`] does, so a class with no model of its own gets its parent's; then only its
+/// `model`, `geometry` and `scene` are read), decided as the loader and `--check-mod` decide them (`data::ship_models`); see
+/// [`ClassModels`]. Files are looked up in `root`.
 pub fn class_models(root: &Path, id: &str, ship: &Value) -> ClassModels {
+    let ship = &classes::merged_class(root, id, ship);
     let (drawn, points) = crate::data::ship_models(root, id, ship["model"].as_str(), ship["geometry"].as_str(), ship["scene"].as_str());
     ClassModels { drawn, points }
 }
@@ -452,10 +454,14 @@ pub fn keyed_lists(rel: &str) -> Vec<(&'static str, &'static str)> {
 /// which merge by key (`$remove` drops an entry); then `set` pointers apply, then the object keys named by the `unset` pointers are
 /// removed, and `extends`, `merge`, `set` and `unset` are dropped. Returns the merged document and the warnings (a `$remove` of an
 /// entry the parent lacks, an `unset` pointer with no key to remove). A `ships/<id>/ship.json` that extends another class also gets
-/// the keys `kind`, `takes_owner` and `armed` it does not set (or holds as `null`), with that class's values ([`class_kind`]), after
-/// `set` and before `unset`. The error is the loader's message; the loader then skips the file.
-pub fn extend(rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), String> {
-    crate::modding::extend(parent, diff, rel)
+/// the keys `kind`, `takes_owner` and `armed` it does not set (or holds as `null`), with that class's values ([`class_kind`]), and the
+/// `model` / `geometry` keys that make its folder files follow `extends` (`"model": "<parent>"` when it has no `model` key and no
+/// `model.glb` of its own while its parent's folder has one; the same for `geometry` and `geometry.json`, for a class drawn with its
+/// parent's model), after `set` and before `unset`. `root` is the asset tree the file is laid over (as [`resolve_doc`]'s `below`):
+/// the folder files of the class and its parent are looked up there; other files do not read it. The error is the loader's message;
+/// the loader then skips the file.
+pub fn extend(root: &Path, rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), String> {
+    crate::modding::extend(parent, diff, rel, Some(root))
 }
 
 /// The keyed merge on its own: `entries` merged into the list at the JSON pointer `ptr` of `base`, matched by the field `field`. A
@@ -529,20 +535,20 @@ mod tests {
     fn extend_merges_keyed_lists_removes_and_sets() {
         let parent = json!({"name": "P", "objects": [{"id": 1, "pos": [0, 0, 0]}, {"id": 2, "pos": [1, 1, 1]}], "tags": ["a", "b"]});
         let diff = json!({"extends": "p", "objects": [{"id": 2, "pos": [9, 9, 9]}, {"id": 1, "$remove": true}, {"id": 3, "pos": [3, 3, 3]}, {"id": 7, "$remove": true}], "set": {"/tags/1": "z"}});
-        let (out, warnings) = extend("maps/m/map.json", parent.clone(), &diff).unwrap();
+        let (out, warnings) = extend(Path::new(""), "maps/m/map.json", parent.clone(), &diff).unwrap();
         assert_eq!(out["objects"], json!([{"id": 2, "pos": [9, 9, 9]}, {"id": 3, "pos": [3, 3, 3]}]));
         assert_eq!(out["tags"], json!(["a", "z"]));
         assert!(out.get("extends").is_none() && out.get("set").is_none());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         // another file replaces the list whole, unless `merge` names it
-        let (out, _) = extend("ships/A/ship.json", parent.clone(), &diff).unwrap();
+        let (out, _) = extend(Path::new(""), "ships/A/ship.json", parent.clone(), &diff).unwrap();
         assert_eq!(out["objects"].as_array().unwrap().len(), 4);
         let by_id = json!({"merge": {"/objects": "id"}, "objects": [{"id": 2, "pos": [5, 5, 5]}]});
-        let (out, _) = extend("ships/A/ship.json", parent.clone(), &by_id).unwrap();
+        let (out, _) = extend(Path::new(""), "ships/A/ship.json", parent.clone(), &by_id).unwrap();
         assert_eq!(out["objects"], json!([{"id": 1, "pos": [0, 0, 0]}, {"id": 2, "pos": [5, 5, 5]}]));
         // errors are the loader's
         let bad = json!({"set": {"/nope": 1}});
-        assert!(extend("maps/m/map.json", parent, &bad).unwrap_err().contains("does not exist"));
+        assert!(extend(Path::new(""), "maps/m/map.json", parent, &bad).unwrap_err().contains("does not exist"));
     }
 
     #[test]
