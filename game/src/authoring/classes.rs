@@ -31,7 +31,8 @@ pub enum ClassRole {
 pub fn class_role(root: &Path, id: &str, ship: &Value) -> ClassRole {
     match crate::scenario::scenery_kind(id) {
         SceneryKind::Other => {
-            let own = format!("ships/{}/model.glb", ship["model"].as_str().unwrap_or(id));
+            // With no `scene` the loader's lookup gives the class's own model path, so the comparison stays the loader's.
+            let own = crate::data::ship_models(root, id, ship["model"].as_str(), ship["geometry"].as_str(), None).0;
             if super::class_models(root, id, ship).drawn == own { ClassRole::Ship } else { ClassRole::Scenery(SceneryKind::Other) }
         }
         kind => ClassRole::Scenery(kind),

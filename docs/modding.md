@@ -228,8 +228,8 @@ a `ship.json` value the tool holds (saved or not): its own `model.glb`, or for a
 `class_geometry(root, id, ship)` gives the hit layers and model hardpoints the loader builds that class from, in the shape
 `data::derive::read` gives for a model (`Facts`): the layers of its `geometry.json` (its own folder's or the one `geometry` names;
 the game's bases, islands and asteroids have one), sorted by name, each with its box and triangles in game axes, or for a class without
-one its model's layers; the points are the hardpoint nodes of the model its points come from, none when it has no model of its own
-(the retail bases write their mounts' `pos` and `rot` in `ship.json`). Both answers come from the loader's own code.
+one its model's layers; the points are the hardpoint nodes of the model its points come from (for a class with neither `model.glb` nor `geometry.json`, the scenery
+model it is drawn with), none when that model is missing (the retail bases write their mounts' `pos` and `rot` in `ship.json`). Both answers come from the loader's own code.
 `class_role(root, id, ship)` says whether a class is a ship (`ClassRole::Ship`) or the class of a static object a map places by its
 `type` (`ClassRole::Scenery(kind)`). No field says it: the spawner and the mission setup decide what a map object of a class does by
 the class's name (`scenery_kind`: `Base_...`, `Island...`, `Asteroid...`, `..._Wrecked`; PROVISIONAL), so that rule comes first and
