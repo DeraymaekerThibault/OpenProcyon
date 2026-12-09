@@ -166,6 +166,8 @@ pub struct Captured {
     pub by: crate::names::Owner,
     pub victim: String,
     pub unit: Entity,
+    /// The ship (or base) that won the fight; a captured ship takes its cloth (`flag::recloth`).
+    pub boarder: Entity,
 }
 #[derive(Message)]
 struct Settled {
