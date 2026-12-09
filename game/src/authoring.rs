@@ -46,7 +46,8 @@
 //!   an owner and whether it can be armed; [`scenery_types`]: every scenery type of a folder with what the engine has for it;
 //!   [`is_armed`]: whether a type is armed, from its class's `ship.json` value.
 //! - [`weapon_users`] / [`weapon_users_with`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
-//!   firing it, mines, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting or renaming it breaks.
+//!   firing it, a mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting
+//!   or renaming it breaks.
 //! - [`gun_mount`] / [`GunMount`] / [`mount_class`] / [`is_fixed_mount`] / [`normal_mount_type`]: a gun's mount class and whether the
 //!   Arms screen can swap it.
 //! - [`lobby_check`] / [`LobbyCheck`]: whether the skirmish lobby lists a map, its rows, and why it cannot start.
@@ -926,7 +927,7 @@ mod tests {
         let (engine, retail) = origins(&ship["properties"]);
         let mut want: Vec<String> = ENGINE_SHIP_KEYS.iter().map(|s| s.to_string()).chain(["$schema", "set", "unset", "merge"].map(String::from)).collect();
         want.sort();
-        assert_eq!(engine, want, "the ship keys marked engine are ENGINE_SHIP_KEYS (plus the file-only `$schema`, `set` and `merge`)");
+        assert_eq!(engine, want, "the ship keys marked engine are ENGINE_SHIP_KEYS (plus the file-only `$schema`, `set`, `unset` and `merge`)");
         assert!(["race", "core_hp", "sections", "guns", "physics"].iter().all(|k| retail.contains(&k.to_string())), "{retail:?}");
         let (engine, retail) = origins(&guns["$defs"]["entry"]["properties"]);
         let mut want: Vec<String> = ENGINE_GUN_KEYS.iter().map(|s| s.to_string()).chain(["extends", "set", "unset"].map(String::from)).collect();

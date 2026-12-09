@@ -451,7 +451,7 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
 /// Removes the object key the JSON pointer `ptr` names from `doc` (an `unset` entry of an `extends` file); the warning when there is
 /// none to remove (the parent no longer has it, a list entry, not a pointer): the file still loads.
 fn unset_key(doc: &mut Value, ptr: &str) -> Option<String> {
-    let removed = ptr.rsplit_once('/').filter(|(_, last)| !last.is_empty() && ptr.starts_with('/')).and_then(|(parent, last)| {
+    let removed = ptr.rsplit_once('/').filter(|_| ptr.starts_with('/')).and_then(|(parent, last)| {
         let key = last.replace("~1", "/").replace("~0", "~");
         doc.pointer_mut(parent)?.as_object_mut()?.remove(&key)
     });
@@ -1809,6 +1809,9 @@ mod tests {
         assert!(out.get("tow").is_none() && out.get("unset").is_none(), "set first, then unset: {out}");
         assert_eq!(warnings.len(), 4, "{warnings:?}");
         assert!(warnings[0].contains("'/nope'"), "{warnings:?}");
+        // RFC 6901: `/a/` names the key "" of `a`
+        let (out, warnings) = extend(serde_json::json!({"a": {"": 1, "b": 2}}), &serde_json::json!({"extends": "x", "unset": ["/a/"]}), "x.json").unwrap();
+        assert!(out == serde_json::json!({"a": {"b": 2}}) && warnings.is_empty(), "{out} {warnings:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A synthetic base + one mod in a temp dir; `files` are the mod's (path, text). Returns the overlay root and the stderr-free state.
