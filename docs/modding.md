@@ -222,6 +222,10 @@ weapon-panel outline the engine generates for a ship from a model (the same code
 gun's bank. `extensions()` returns the rows of "Engine extensions (not retail)" below (feature, gate, kind, code), read from this file at
 build time.
 
+`class_models(root, id, ship)` gives the model a ship class is drawn with and the one its layers and hardpoints are derived from, for
+a `ship.json` value the tool holds (saved or not): its own `model.glb`, or for a base without one the scenery model its `scene` names
+(see "A ship from a model"), decided as the loader decides it.
+
 `weapon_users(root, table, name)` lists every place of a merged root that names a gun (`WeaponTable::Guns`) or bullet
 (`WeaponTable::Bullets`), each with its kind, owner, file and JSON pointer: a ship class's mount (`guns.<mount>.gun`), a gun that
 fires it (`BULLET_KEYS`: `BulletTypeName_Primary` and `BulletTypeName_Secondary`, after the gun's `extends` is resolved), a map's mine

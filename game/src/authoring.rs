@@ -35,6 +35,8 @@
 //!   It is built from the merged document the loader hands back, so which of `ship.json` and the model wins is decided once.
 //! - [`scenery_collision`]: the `data/collision.json` entry of a scenery type made from its model (`--scenery-collision`), so a mod's
 //!   own island or rock blocks ships and shells.
+//! - [`class_models`] / [`ClassModels`]: the model a ship class is drawn with (its own, or a base's scenery model) and the one its
+//!   points are derived from, for a `ship.json` value that may be unsaved.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
 //! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
@@ -129,6 +131,25 @@ pub fn visit_fields(mission: &Value, f: &mut dyn FnMut(&FieldVisit)) {
 /// `mission` at the field's pointer after the walk (so `f` never sees its own edits). Same fields, same order.
 pub fn visit_fields_mut(mission: &mut Value, f: &mut dyn FnMut(&FieldVisit, &mut String)) {
     crate::rules::check::visit_located_mut(mission, f);
+}
+
+/// The models a ship class is drawn with and derives from ([`class_models`]), paths relative to the root with `/` separators.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassModels {
+    /// The model the class is drawn with: its own `ships/<model or id>/model.glb`, or, when that file is missing, the scenery model
+    /// its `scene` names (`<scene>.glb` anywhere under `models/`). When neither exists this is still the own path, which is missing.
+    pub drawn: String,
+    /// The model its section layers and hardpoints (the points) are derived from: `drawn` for a class with no `geometry` and no
+    /// `ships/<id>/geometry.json` of its own (a mod's new base), else its own `model.glb`.
+    pub points: String,
+}
+
+/// The models of the ship class `id` of `root` whose `ship.json` is `ship` (a merged document, possibly unsaved: only its `model`,
+/// `geometry` and `scene` are read), decided as the loader and `--check-mod` decide them (`data::ship_models`); see [`ClassModels`].
+/// Files are looked up in `root`.
+pub fn class_models(root: &Path, id: &str, ship: &Value) -> ClassModels {
+    let (drawn, points) = crate::data::ship_models(root, id, ship["model"].as_str(), ship["geometry"].as_str(), ship["scene"].as_str());
+    ClassModels { drawn, points }
 }
 
 /// The version of this engine (the crate version).
@@ -492,6 +513,28 @@ mod tests {
         assert_eq!(mission["rules"][0]["conditions"][0]["Conditions"][0]["Group Name"], "Raiders,Flagship");
         assert_eq!(mission["tasks"][0]["complete_when"][0]["Group Name"], "Raiders");
         assert_eq!(mission["rules"][0]["actions"][0]["Flag Name"], "seen");
+    }
+
+    #[test]
+    fn class_models_are_the_loaders_from_a_value() {
+        let root = scratch("class-models");
+        for f in ["ships/Ship_A/model.glb", "models/scenery/base_tower.glb"] {
+            std::fs::create_dir_all(root.join(f).parent().unwrap()).unwrap();
+            std::fs::write(root.join(f), b"glb").unwrap();
+        }
+        let models = |id: &str, ship: Value| {
+            let m = class_models(&root, id, &ship);
+            (m.drawn, m.points)
+        };
+        let own = |s: &str| s.to_string();
+        assert_eq!(models("Ship_A", json!({})), (own("ships/Ship_A/model.glb"), own("ships/Ship_A/model.glb")));
+        assert_eq!(models("Ship_B", json!({"model": "Ship_A"})), (own("ships/Ship_A/model.glb"), own("ships/Ship_A/model.glb")));
+        // a base with no hull model: drawn with its scenery model, and its points come from it unless it has geometry of its own
+        let scenery = own("models/scenery/base_tower.glb");
+        assert_eq!(models("Base_T", json!({"scene": "base_tower"})), (scenery.clone(), scenery.clone()));
+        assert_eq!(models("Base_T", json!({"scene": "base_tower", "geometry": "Ship_A"})), (scenery, own("ships/Base_T/model.glb")));
+        assert_eq!(models("Base_T", json!({"scene": "nowhere"})).0, "ships/Base_T/model.glb", "nothing found: the own path");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
