@@ -406,7 +406,9 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str, root: Option<&
     // gets the parent's resolved kind keys it does not set. A ship that extends its own id changes that class in place.
     let class = class_of(file).zip(diff["extends"].as_str()).filter(|(id, p)| id != p);
     let kind = class.map(|(id, p)| (id, crate::scenario::ClassKind::of(p, &parent)));
-    let parent_model = parent.get("model").cloned();
+    // What the class's folder files need (`inherit_class_files`): the parent's keys and the keys the class's own document names.
+    let before = serde_json::json!({"model": parent.get("model"), "scene": parent.get("scene")});
+    let original = diff;
     let mut diff = diff.clone();
     // A `merge` that is not an object is not this feature: it stays data.
     let explicit = match diff.as_object_mut().filter(|o| o.get("merge").is_some_and(Value::is_object)).and_then(|o| o.remove("merge")) {
@@ -447,7 +449,9 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str, root: Option<&
         kind.fill(id, &mut parent);
     }
     if let Some(((id, p), root)) = class.zip(root) {
-        inherit_class_files(root, id, p, parent_model.as_ref(), &mut parent);
+        let own = |key: &str| original.get(key).is_some() || original["set"].get(format!("/{key}")).is_some();
+        let gone = |key: &str| unset.iter().flatten().any(|u| u.as_str() == Some(&format!("/{key}")));
+        inherit_class_files(root, id, p, &before, &own, &gone, &mut parent);
     }
     for ptr in unset.into_iter().flatten().filter_map(|p| p.as_str().map(String::from)) {
         if let Some(w) = unset_key(&mut parent, &ptr) {
@@ -463,29 +467,45 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str, root: Option<&
     Ok((parent, warnings))
 }
 
-/// A class's folder files follow `extends`: what the merged `ship` of class `id`, which extends class `p` (`parent_model`: the `model`
-/// of `p`'s merged file), gets so that the loader, which reads only the class's own folder or the one a key names, finds them in the
-/// nearest ancestor's folder. Files are looked up in `root`.
+/// A class's folder files follow `extends`: what the merged `ship` of class `id`, which extends class `p`, gets so that the loader,
+/// which reads only the class's own folder or the one a key names, finds them in its own folder, else the nearest ancestor's.
+/// `before` is `p`'s merged file (only its `model` and `scene` are read); `own(key)` says the class's document writes the key (at the
+/// top or through `set`), `gone(key)` that its `unset` removes it next. Files are looked up in `root`.
 ///
-/// - `"model": p` when `ship` has no `model` key and no `ships/<id>/model.glb`, and `ships/<p>/model.glb` exists.
-/// - `"geometry": p` when `ship` has no `geometry` key and no `ships/<id>/geometry.json`, is drawn with its parent's model (no
-///   `model.glb` of its own, and the `model` key, if any, is the parent's: a class with a model of its own derives its layers from
-///   it, as before), and `ships/<p>/geometry.json` exists.
+/// - A class that neither writes nor unsets `model` draws a model of its own when it has a `ships/<id>/model.glb` or writes a `scene`
+///   other than `p`'s (a scenery class made from a ship class keeps its scene; PROVISIONAL: so a ship copy that only changes its
+///   fleet screen scene gets no model of its parent's): a `model` key it inherits is dropped. Else it gets `"model": p` when it has no
+///   `model` key and `ships/<p>/model.glb` exists.
+/// - A class that neither writes nor unsets `geometry` reads layers of its own when it has a `ships/<id>/geometry.json` or is not
+///   drawn with `p`'s model (a class with a model of its own derives its layers from it): a `geometry` key it inherits is dropped.
+///   Else it gets `"geometry": p` when it has no `geometry` key and `ships/<p>/geometry.json` exists.
 ///
-/// A key `p`'s merged file has (its own, or one written here when `p` was laid) is merged in already, so a chain needs nothing more.
-/// A key counts as the class's own folder name: a class that inherits one ignores files in its own folder, as it always did with a
-/// key its parent writes (`"unset": ["/geometry"]` makes it read its own folder again).
-fn inherit_class_files(root: &Path, id: &str, p: &str, parent_model: Option<&Value>, ship: &mut Value) {
+/// A key `p`'s merged file has (its own, or one written here when `p` was laid) is merged in already, so a chain needs nothing more,
+/// and a file in the class's own folder wins over it.
+fn inherit_class_files(root: &Path, id: &str, p: &str, before: &Value, own: &dyn Fn(&str) -> bool, gone: &dyn Fn(&str) -> bool, ship: &mut Value) {
     let has = |class: &str, file: &str| root.join("ships").join(class).join(file).is_file();
-    let own_model = has(id, "model.glb");
-    let parents_model = ship.get("model") == parent_model && (ship["model"].is_string() || !own_model);
     let Some(o) = ship.as_object_mut() else { return };
     let missing = |o: &serde_json::Map<String, Value>, key: &str| !o.get(key).is_some_and(Value::is_string);
-    if missing(o, "geometry") && parents_model && !has(id, "geometry.json") && has(p, "geometry.json") {
-        o.insert("geometry".into(), p.into());
+    let mine = |key: &str| own(key) || gone(key);
+    let own_scene = own("scene") && !gone("scene") && o.get("scene") != before.get("scene");
+    if !mine("model") {
+        if has(id, "model.glb") || own_scene {
+            o.remove("model");
+        } else if missing(o, "model") && has(p, "model.glb") {
+            o.insert("model".into(), p.into());
+        }
     }
-    if missing(o, "model") && !own_model && has(p, "model.glb") {
-        o.insert("model".into(), p.into());
+    // Drawn with the parent's model: the same `model` key once `unset` is done, or neither has one and the class has no model.glb or
+    // scene of its own.
+    let parent_model = before.get("model").and_then(Value::as_str).map(String::from).or_else(|| has(p, "model.glb").then(|| p.to_string()));
+    let model = o.get("model").and_then(Value::as_str).filter(|_| !gone("model")).map(String::from);
+    let drawn_as_parent = model == parent_model && (model.is_some() || !has(id, "model.glb") && !own_scene);
+    if !mine("geometry") {
+        if has(id, "geometry.json") || !drawn_as_parent {
+            o.remove("geometry");
+        } else if missing(o, "geometry") && has(p, "geometry.json") {
+            o.insert("geometry".into(), p.into());
+        }
     }
 }
 
@@ -1144,7 +1164,8 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
             }
         });
         // Files that extend another go last, after the files they extend in this mod (`extends_order`), so they see sibling mod
-        // files, not only the base.
+        // files, not only the base; a class's `ship.json` after every other one, so the folder files it looks for
+        // (`inherit_class_files`) are laid, even a `geometry.json` that extends another.
         mf.sort();
         mf.retain(|rel| {
             let Some(k) = texture_override(rel) else { return true };
@@ -1161,7 +1182,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
             false
         });
         models.extend(mf.iter().filter(|r| is_model(r)).cloned());
-        mf.sort_by_key(|r| docs.get(r).is_some_and(|v| v.get("extends").is_some()));
+        mf.sort_by_key(|r| docs.get(r).is_some_and(|v| v.get("extends").is_some()).then(|| class_of(&r.to_string_lossy().replace('\\', "/")).is_some()));
         extends_order(&mut mf, &docs);
         for rel in mf {
             let (from, to) = (m.join(&rel), root.join(&rel));

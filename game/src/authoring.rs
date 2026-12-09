@@ -455,10 +455,12 @@ pub fn keyed_lists(rel: &str) -> Vec<(&'static str, &'static str)> {
 /// removed, and `extends`, `merge`, `set` and `unset` are dropped. Returns the merged document and the warnings (a `$remove` of an
 /// entry the parent lacks, an `unset` pointer with no key to remove). A `ships/<id>/ship.json` that extends another class also gets
 /// the keys `kind`, `takes_owner` and `armed` it does not set (or holds as `null`), with that class's values ([`class_kind`]), and the
-/// `model` / `geometry` keys that make its folder files follow `extends` (`"model": "<parent>"` when it has no `model` key and no
-/// `model.glb` of its own while its parent's folder has one; the same for `geometry` and `geometry.json`, for a class drawn with its
-/// parent's model), after `set` and before `unset`. `root` is the asset tree the file is laid over (as [`resolve_doc`]'s `below`):
-/// the folder files of the class and its parent are looked up there; other files do not read it. The error is the loader's message;
+/// `model` / `geometry` keys that make its folder files follow `extends` (`"model": "<parent>"` when it has no `model` key, no
+/// `model.glb` and no `scene` of its own while its parent's folder has one; the same for `geometry` and `geometry.json`, for a class
+/// drawn with its parent's model; a key it would inherit is dropped when its own folder has the file), after `set` and before
+/// `unset`. `root` is the asset tree the file is laid over (as [`resolve_doc`]'s `below`), holding the class's own folder files as
+/// well as its parent's: they are looked up there (a tree without the mod's own `model.glb` answers as if it had none); other files
+/// do not read it. The error is the loader's message;
 /// the loader then skips the file.
 pub fn extend(root: &Path, rel: &str, parent: Value, diff: &Value) -> Result<(Value, Vec<String>), String> {
     crate::modding::extend(parent, diff, rel, Some(root))
@@ -772,6 +774,8 @@ mod tests {
         put(&base, "data/weapons/guns.json", &json!({"$schema": "x", "Gun_M": {"visual": "Mortar", "Mount Type": "Heavy", "Range": 5}}));
         put(&base, "data/weapons/bullets.json", &json!({"Shot": {"lifetime": 4, "damage": 2}}));
         put(&base, "ships/Ship_A/ship.json", &json!({"points": 10, "tow": true, "crew_nodes": [{"name": "a", "hp": 1}]}));
+        put(&base, "ships/Ship_A/geometry.json", &json!({}));
+        std::fs::write(base.join("ships/Ship_A/model.glb"), b"").unwrap();
         put(&base, "maps/red/map.json", &json!({"name": "Red", "objects": [{"id": "o1", "type": "Rock"}, {"id": "o2", "type": "Rock"}]}));
         put(&lower, "data/weapons/guns.json", &json!({"Gun_L": {"extends": "Gun_M", "Range": 6}}));
 
@@ -790,6 +794,8 @@ mod tests {
             ("data/weapons/bullets.json", json!({"Shot2": {"extends": "Shot", "set": {"/damage": 3}}, "Lost": {"extends": "Nowhere"}})),
             // a file-level `extends` with `set` and `unset`
             ("ships/Ship_B/ship.json", json!({"extends": "Ship_A", "set": {"/points": 3}, "unset": ["/tow"], "speed": 2})),
+            // a copy of a class with a model.glb and a geometry.json: the merge writes the `model` and `geometry` keys (#935)
+            ("ships/Ship_C/ship.json", json!({"extends": "Ship_A"})),
             // a file extending its own id extends the layer below
             ("ships/Ship_A/ship.json", json!({"extends": "Ship_A", "points": 4})),
             // a keyed list
@@ -810,6 +816,8 @@ mod tests {
         assert_eq!(resolve_doc(&below, "data/weapons/bullets.json", &docs[1].1).unwrap()["Lost"], json!({"extends": "Nowhere"}), "left as written");
         let ship = resolve_doc(&below, "ships/Ship_B/ship.json", &docs[2].1).unwrap();
         assert_eq!((ship["points"].as_i64(), ship.get("tow"), ship.get("unset"), ship["speed"].as_i64()), (Some(3), None, None, Some(2)));
+        let copy = resolve_doc(&below, "ships/Ship_C/ship.json", &docs[3].1).unwrap();
+        assert_eq!((&copy["model"], &copy["geometry"]), (&json!("Ship_A"), &json!("Ship_A")));
         // the errors the overlay skips the file for
         assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_Nope"})).unwrap_err().contains("Ship_Nope"));
         assert!(resolve_doc(&below, "ships/Ship_C/ship.json", &json!({"extends": "Ship_A", "set": {"/no/where": 1}})).unwrap_err().contains("/no/where"));
