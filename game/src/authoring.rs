@@ -195,11 +195,12 @@ pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
     crate::data::load_as(&path, None)
 }
 
-/// The JSON file `rel` of `root` as the game loads it: [`read_merged`], then, for the files whose entries may `extends` another entry
+/// The JSON file `rel` (`/` separators) of `root` as the game loads it: [`read_merged`], then, for the files whose entries may `extends` another entry
 /// of the same file (`guns.json` and `bullets.json` of `data/weapons/`; the loader's own list, `data::ENTRY_EXTENDS`), `$schema`
 /// dropped and every entry's `extends` resolved ([`extend_entries`]). The one call for "what the game reads", so a caller never has to
-/// know which files have entry-level `extends`. An entry that cannot be resolved (an unknown parent, a circle) is left as written,
-/// where the loader would refuse the table; `--check-mod` says why. Errors are [`read_merged`]'s.
+/// know which files have entry-level `extends`. An entry that cannot be resolved (an unknown parent, a circle) is left as written
+/// and is no error here, though the game refuses to load the table: the value then shows a table the game will not load. To know,
+/// run [`extend_entries`] on [`read_merged`]'s table (it returns those entries and why), or `--check-mod`. Errors are [`read_merged`]'s.
 pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
     let mut doc = read_merged(root, rel)?;
     if let Some(entries) = doc.as_object_mut() {
@@ -208,21 +209,26 @@ pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
     Ok(doc)
 }
 
-/// [`read_resolved`] for a document a tool holds unsaved: what `read_resolved(root, rel)` gives once `doc` is saved as the mod's file
-/// `rel` and the overlay is rebuilt. `root` is the tree the file is laid over: an overlay of the base and the mods below this one
-/// ([`overlay_into`]), or the base. The overlay's own step lays it down: a [`MERGED`] file (the weapon tables, `menu/strings.json`
-/// ...) is merged key by key into `root`'s, a file with a file-level `extends` is laid over its parent in `root` ([`extends_parent`],
-/// [`extend`]: keyed lists, `merge`, `set`, `unset`), any other file stands as it is; then entry-level `extends` resolve as in
-/// [`read_resolved`]. When `root` already holds this mod's own saved file (the overlay of every mod, this one included), a
-/// [`MERGED`] file still has the saved entries the document has since dropped, and a file that extends its own id is laid over the
-/// saved result rather than the layer below; every other case is the same. Not applied: what the overlay adds once every mod is
-/// laid (a class's inherited [`class_tables`] entries, generated ship art). The error is the message the overlay logs when it skips
-/// the file (an unknown or unreadable parent, a `set` pointer that does not exist), or a `rel` that leaves `root`.
-pub fn resolve_doc(root: &Path, rel: &str, doc: &Value) -> Result<Value, String> {
+/// [`read_resolved`] for a document a tool holds unsaved: what `read_resolved` of the rebuilt overlay gives once `doc` is saved as
+/// the mod's file `rel` (`/` separators, like every `rel` here). `below` is the tree the file is laid over: the overlay as it stands
+/// before this file is laid, that is the base, the mods below this one and this mod's other saved files ([`overlay_into`]). Each
+/// simpler tree differs in one way. The overlay of only the base and the mods below misses a parent this mod provides itself: a file
+/// extending another file of the mod gets `extends unknown`, or the lower layers' version of a parent the mod changes. The overlay
+/// that also holds this very file (a tool's project overlay) differs only for this file: a [`MERGED`] file still has the saved
+/// entries the document has since dropped, and a file that extends its own id is laid over the saved result rather than the layer
+/// below. Unsaved edits to other files are never seen. The overlay's own step lays the document down: a [`MERGED`] file (the weapon
+/// tables, `menu/strings.json` ...) is merged key by key into `below`'s, a file with a file-level `extends` is laid over its parent
+/// in `below` ([`extends_parent`], [`extend`]: keyed lists, `merge`, `set`, `unset`), any other file stands as it is; then
+/// entry-level `extends` resolve as in [`read_resolved`] (an entry that cannot be resolved stays as written, no error). Not applied:
+/// what the overlay adds once every mod is laid (a class's inherited [`class_tables`] entries, generated ship art). Not returned:
+/// the warnings the overlay reports for the file (a `$remove` or `unset` with nothing to remove; [`extend`] returns them). The error
+/// is the message the overlay logs when it skips the file (an unknown or unreadable parent, a `set` pointer that does not exist), or
+/// a `rel` that leaves `below`.
+pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, String> {
     if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
         return Err(format!("{rel}: the path must stay inside the asset folder"));
     }
-    let mut out = match crate::modding::lay_json(root, rel, Some(doc), &mut vec![])? {
+    let mut out = match crate::modding::lay_json(below, rel, Some(doc), &mut vec![])? {
         Some((laid, _)) => laid,
         None => doc.clone(),
     };

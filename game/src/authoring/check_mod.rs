@@ -481,8 +481,8 @@ impl Checker<'_> {
         }
         self.out.extend(findings);
         // Every gun entry the mod touches fires a bullet that exists.
-        let bullets: Vec<String> = resolved_table(&self.root, "data/weapons/bullets.json").0.keys().cloned().collect();
-        let guns = Value::Object(resolved_table(&self.root, "data/weapons/guns.json").0);
+        let bullets: Vec<String> = resolved_table(&self.root, crate::data::BULLETS).0.keys().cloned().collect();
+        let guns = Value::Object(resolved_table(&self.root, crate::data::GUNS).0);
         if let Some(mine) = crate::data::try_json(&self.dir.join("data/weapons/guns.json")).filter(Value::is_object) {
             for gun in mine.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| *k != "$schema") {
                 if let Some(bullet) = guns[gun.as_str()]["BulletTypeName_Primary"].as_str().filter(|b| !bullets.iter().any(|x| x == b)) {
@@ -508,7 +508,7 @@ impl Checker<'_> {
         }
         let schemas = crate::data::schemas();
         let before = self.out.iter().filter(|f| f.level == Level::Error).count();
-        for (file, schema_file, is_bullet) in [("data/weapons/guns.json", "guns.schema.json", false), ("data/weapons/bullets.json", "bullets.schema.json", true)] {
+        for (file, schema_file, is_bullet) in [(crate::data::GUNS, "guns.schema.json", false), (crate::data::BULLETS, "bullets.schema.json", true)] {
             let Some(mine) = crate::data::try_json(&self.dir.join(file)).filter(Value::is_object) else { continue };
             let (merged, unresolved) = resolved_table(&self.root, file);
             let Some((_, schema)) = schemas.iter().find(|(n, _)| *n == schema_file) else { continue };
@@ -978,7 +978,7 @@ fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<
         }
     }
     if lookups {
-        let bullets = resolved_table(root, "data/weapons/bullets.json").0;
+        let bullets = resolved_table(root, crate::data::BULLETS).0;
         for (i, m) in list(&map["mines"]).iter().enumerate() {
             if let Some(ty) = m["type"].as_str().filter(|t| !bullets.contains_key(*t)) {
                 let best = nearest(ty, bullets.keys().map(String::as_str)).map(String::from);
