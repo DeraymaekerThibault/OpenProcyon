@@ -45,7 +45,7 @@
 //! - [`scenery_kind`] / [`SceneryKind`] / [`takes_owner`] / [`may_be_armed`]: what a scenery type is, whether a map object of it takes
 //!   an owner and whether it can be armed; [`scenery_types`]: every scenery type of a folder with what the engine has for it;
 //!   [`is_armed`]: whether a type is armed, from its class's `ship.json` value.
-//! - [`weapon_users`] / [`weapon_users_with`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
+//! - [`weapon_users`] / [`weapon_users_with`] / [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
 //!   firing it, a mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting
 //!   or renaming it breaks.
 //! - [`gun_mount`] / [`GunMount`] / [`mount_class`] / [`is_fixed_mount`] / [`normal_mount_type`]: a gun's mount class and whether the
@@ -96,7 +96,7 @@ pub use crate::data::{GunMount, gun_mount, is_fixed_mount, mount_class, normal_m
 pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
 pub use crate::scenario::{Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
 pub use scenery_types::{SceneryType, is_armed, scenery_types};
-pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_with};
+pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_among, weapon_users_with};
 
 /// The prefix every retail string id of `menu/strings.json` has. A mod's file is merged into the retail table key by key, so an id
 /// of the mod's own must not start with it (docs/modding.md "Strings and names"); [`mod_string_id`] makes one that does not.

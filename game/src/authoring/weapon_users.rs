@@ -76,27 +76,41 @@ pub fn weapon_users(root: &Path, table: WeaponTable, name: &str) -> Vec<WeaponUs
 
 /// [`weapon_users`] where `read(rel)` may give a file's contents instead of the one in `root` (`None`: read the file). Like `root`'s
 /// files, the contents must be the merged file (an `extends` diff resolved, a weapons table merged over the lower layers). The ship
-/// classes and maps looked at are still the folders of `root`.
+/// classes and maps looked at are still the folders of `root`; see [`weapon_users_among`] to add unsaved new ones.
 pub fn weapon_users_with(root: &Path, read: &dyn Fn(&str) -> Option<Value>, table: WeaponTable, name: &str) -> Vec<WeaponUse> {
+    weapon_users_among(root, read, &[], &[], table, name)
+}
+
+/// [`weapon_users_with`] that also looks at the ship classes `classes` and the maps `maps` (ids), on top of the folders of `root`:
+/// a class or map the tool holds but has not saved yet, whose files `read` gives (`ships/<id>/ship.json`, `maps/<id>/map.json`,
+/// `mission.json`, `script.json`). Ids that are also folders of `root` count once; the order stays sorted by id.
+pub fn weapon_users_among(root: &Path, read: &dyn Fn(&str) -> Option<Value>, classes: &[String], maps: &[String], table: WeaponTable, name: &str) -> Vec<WeaponUse> {
+    let with = |mut ids: Vec<String>, extra: &[String]| {
+        ids.extend(extra.iter().cloned());
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let (class_ids, map_ids) = (with(crate::data::ship_ids(root), classes), with(map_ids(root), maps));
     let doc = |rel: &str| read(rel).or_else(|| crate::data::try_json(&root.join(rel))).unwrap_or(Value::Null);
     let mut out = vec![];
     let mut push = |kind, owner: &str, file: &str, path: JsonPath| out.push(WeaponUse { kind, owner: owner.into(), file: file.into(), pointer: path.pointer() });
     match table {
         WeaponTable::Guns => {
-            for id in crate::data::ship_ids(root) {
+            for id in &class_ids {
                 let file = format!("ships/{id}/ship.json");
                 for (mount, m) in doc(&file)["guns"].as_object().into_iter().flatten() {
                     if m["gun"].as_str() == Some(name) {
-                        push(WeaponUseKind::Mount, &id, &file, JsonPath::from("guns").key(mount.as_str()).key("gun"));
+                        push(WeaponUseKind::Mount, id, &file, JsonPath::from("guns").key(mount.as_str()).key("gun"));
                     }
                 }
             }
-            for id in map_ids(root) {
+            for id in &map_ids {
                 for script in ["mission.json", "script.json"] {
                     let file = format!("maps/{id}/{script}");
                     for (i, gun) in doc(&file)["arms_pool"].as_array().into_iter().flatten().enumerate() {
                         if gun.as_str() == Some(name) {
-                            push(WeaponUseKind::ArmsPool, &id, &file, JsonPath::from("arms_pool").index(i));
+                            push(WeaponUseKind::ArmsPool, id, &file, JsonPath::from("arms_pool").index(i));
                         }
                     }
                 }
@@ -120,11 +134,11 @@ pub fn weapon_users_with(root: &Path, read: &dyn Fn(&str) -> Option<Value>, tabl
             }
             let place_mines = crate::rules::schema::lookup(crate::rules::schema::Role::Action, "OP Place Mines");
             let default = place_mines.and_then(|d| d.fields.iter().find(|f| f.name == "Bullet")).map_or("", |f| f.default);
-            for id in map_ids(root) {
+            for id in &map_ids {
                 let file = format!("maps/{id}/map.json");
                 for (i, m) in doc(&file)["mines"].as_array().into_iter().flatten().enumerate() {
                     if m["type"].as_str() == Some(name) {
-                        push(WeaponUseKind::Mine, &id, &file, JsonPath::from("mines").index(i).key("type"));
+                        push(WeaponUseKind::Mine, id, &file, JsonPath::from("mines").index(i).key("type"));
                     }
                 }
                 for script in ["mission.json", "script.json"] {
@@ -132,9 +146,9 @@ pub fn weapon_users_with(root: &Path, read: &dyn Fn(&str) -> Option<Value>, tabl
                     let mission = doc(&file);
                     let env = &mission["environment"];
                     match env["dragon"]["gun"]["bullet"].as_str() {
-                        Some(b) if b == name => push(WeaponUseKind::Dragon, &id, &file, JsonPath::from("environment").key("dragon").key("gun").key("bullet")),
+                        Some(b) if b == name => push(WeaponUseKind::Dragon, id, &file, JsonPath::from("environment").key("dragon").key("gun").key("bullet")),
                         None if crate::dragons::BREATH == name && env["dragons"].as_array().is_some_and(|l| !l.is_empty()) => {
-                            push(WeaponUseKind::Dragon, &id, &file, JsonPath::from("environment"))
+                            push(WeaponUseKind::Dragon, id, &file, JsonPath::from("environment"))
                         }
                         _ => {}
                     }
@@ -145,8 +159,8 @@ pub fn weapon_users_with(root: &Path, read: &dyn Fn(&str) -> Option<Value>, tabl
                             }
                             let at = JsonPath::from("rules").index(r).key("actions").index(a);
                             match action["Bullet"].as_str().filter(|b| !b.is_empty()) {
-                                Some(b) if b == name => push(WeaponUseKind::RuleMine, &id, &file, at.key("Bullet")),
-                                None if default == name => push(WeaponUseKind::RuleMine, &id, &file, at),
+                                Some(b) if b == name => push(WeaponUseKind::RuleMine, id, &file, at.key("Bullet")),
+                                None if default == name => push(WeaponUseKind::RuleMine, id, &file, at),
                                 _ => {}
                             }
                         }
@@ -245,6 +259,22 @@ mod tests {
         let read = |rel: &str| (rel == "ships/B/ship.json").then(|| edited.clone());
         assert_eq!(weapon_users_with(&root, &read, WeaponTable::Guns, "Z")[0].pointer, "/guns/M9/gun");
         assert!(weapon_users_with(&root, &read, WeaponTable::Guns, "H").iter().all(|u| u.owner != "B"));
+        // unsaved new class and map folders count when the caller names them
+        let new_ship = json!({"guns": {"M1": {"gun": "Z"}}});
+        let new_mission = json!({"arms_pool": ["Z"]});
+        let read = |rel: &str| match rel {
+            "ships/New/ship.json" => Some(new_ship.clone()),
+            "maps/new/mission.json" => Some(new_mission.clone()),
+            _ => None,
+        };
+        assert!(weapon_users_with(&root, &read, WeaponTable::Guns, "Z").is_empty(), "not folders of the root");
+        let among = weapon_users_among(&root, &read, &[s("New"), s("A")], &[s("new")], WeaponTable::Guns, "Z");
+        assert_eq!(
+            among.into_iter().map(|u| (u.kind, u.owner, u.file)).collect::<Vec<_>>(),
+            [(Mount, s("New"), s("ships/New/ship.json")), (ArmsPool, s("new"), s("maps/new/mission.json"))]
+        );
+        let twice = weapon_users_among(&root, &|_| None, &[s("A")], &[s("m")], WeaponTable::Guns, "G");
+        assert_eq!(twice.len(), 5, "an id that is also a folder counts once");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

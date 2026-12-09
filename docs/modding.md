@@ -231,7 +231,9 @@ a `ship.json` value the tool holds (saved or not): its own `model.glb`, or for a
 fires it (`BULLET_KEYS`: `BulletTypeName_Primary` and `BulletTypeName_Secondary`, after the gun's `extends` is resolved), a map's mine
 (`mines[].type`), an `OP Place Mines` action of a map's `mission.json` or `script.json` (its `Bullet`, or the field's default when it
 has none), an entry of the same table that `extends` it, and a `data/ai/weapons.json` key. What deleting or renaming the entry would
-break; `weapon_users_with(root, read, table, name)` takes unsaved files from `read` first.
+break; `weapon_users_with(root, read, table, name)` takes unsaved files from `read` first, and
+`weapon_users_among(root, read, classes, maps, table, name)` also looks at the ship classes and maps whose ids it is given, so a new
+class or map the tool has not saved yet (its files come from `read`) is covered.
 
 Restart the game after every change: the overlay, the merged tables, the string table, the sound index and the render profile are
 all read once at launch.
