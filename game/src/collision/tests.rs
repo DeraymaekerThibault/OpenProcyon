@@ -714,6 +714,45 @@ fn a_new_ship_cannot_be_rammed_for_its_first_3_5_s() {
     assert!(rams(&mut app) > 0, "the same contact rams after 3.5 s");
 }
 
+/// The collision sound is the ram hit's, not a per-tick roll: allied ships held in contact sound at most once per ship per 3.5 s
+/// (their hit does no damage but restarts the clock), from the struck section's wood or metal pool, heard to 200.
+#[test]
+#[ignore = "needs imported assets"]
+fn touching_allies_sound_once_per_ram_clock_and_take_no_ram() {
+    let mut lib = crate::testutil::lib();
+    let a = lib.index("Ship_Navy_Cutter");
+    lib.classes[a].phys.thrust = 0.0;
+    lib.classes[a].collision_bounds = [Vec3::splat(-1.0), Vec3::splat(1.0)];
+    let [ha, h] = [0, 1].map(|_| crate::Health::new(&lib.classes[a]));
+    let mut app = App::new();
+    let mut time = Time::<()>::default();
+    time.advance_by(std::time::Duration::from_secs_f32(0.1));
+    app.insert_resource(time).insert_resource(lib).insert_resource(crate::combat::SimRng::new(3)).add_message::<Ram>().add_message::<crate::audio::Sfx>().add_systems(Update, sail);
+    let ship = crate::Ship { heading: 0.0, speed: 0.0, ..crate::Ship::new(a, crate::Side::Player) };
+    let ea = app.world_mut().spawn((ship.clone(), ha, Transform::from_xyz(0.0, 0.0, 1.5), Drift::default())).id();
+    let eb = app.world_mut().spawn((ship, h, Transform::default(), Drift::default())).id();
+    let tick = |app: &mut App, dt: f32| {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(dt));
+        app.world_mut().get_mut::<Transform>(ea).unwrap().translation = Vec3::new(0.0, 0.0, 1.5);
+        app.world_mut().get_mut::<Transform>(eb).unwrap().translation = Vec3::ZERO;
+        app.update();
+        assert_eq!(app.world_mut().resource_mut::<Messages<Ram>>().drain().count(), 0, "allies take no ram damage");
+        app.world_mut().resource_mut::<Messages<crate::audio::Sfx>>().drain().collect::<Vec<_>>()
+    };
+    for _ in 0..34 {
+        assert!(tick(&mut app, 0.1).is_empty(), "silent inside the first 3.5 s");
+    }
+    let first = tick(&mut app, 0.2);
+    assert!(!first.is_empty() && first.len() <= 2, "one sound per ship, the second skipped on a shared material: {}", first.len());
+    for s in &first {
+        assert!(s.name.starts_with("Ship_Collision_") && s.max == 200.0, "{} max {}", s.name, s.max);
+    }
+    for _ in 0..33 {
+        assert!(tick(&mut app, 0.1).is_empty(), "silent until the clock runs out");
+    }
+    assert_eq!(tick(&mut app, 0.3).len(), first.len(), "and again after 3.5 s");
+}
+
 #[test]
 fn a_teleported_hull_keeps_its_spot_when_free_and_is_nudged_to_the_nearest_free_one_when_not() {
     let bounds = [Vec3::new(-2.0, -1.0, -6.0), Vec3::new(2.0, 2.0, 6.0)];

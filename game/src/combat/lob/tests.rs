@@ -180,7 +180,7 @@ fn a_ram_hits_only_the_section_nearest_the_contact() {
     app.world_mut().write_message(crate::collision::Ram { a, b, damage, at });
     app.update();
     let sounds: Vec<String> = app.world_mut().resource_mut::<Messages<crate::audio::Sfx>>().drain().map(|s| s.name).collect();
-    assert!(sounds.len() == 1 && sounds[0].starts_with("Damage_"), "the struck section's own damage sound: {sounds:?}");
+    assert!(sounds.is_empty(), "a ship's ram plays no Damage_ sound (the collision sound is the contact's): {sounds:?}");
     let hp = &app.world().get::<Health>(a).unwrap().sections;
     assert_eq!(hp[0], (full[0] - damage).max(0.0), "the nearest section takes it all");
     // It kills the 120-point bow, which spills 0.4 of the hit to its neighbours only.

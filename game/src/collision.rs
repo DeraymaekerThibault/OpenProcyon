@@ -496,6 +496,17 @@ const RAM_FACTOR: f32 = 0.0004;
 const RAM_COOLDOWN: f32 = 3.5;
 /// Ship-against-rock damage, to both, every physics tick (0.033 s) in contact: this x the rock's mass x the closing speed.
 const ROCK_FACTOR: f32 = 0.0002;
+/// How far a ship-against-ship collision sound carries (full volume within a tenth of it).
+const CONTACT_SOUND_MAX: f32 = 200.0;
+
+/// The contact effect and collision sound pool of a section's material: wood (and reinforced wood) or metal; others have none.
+fn contact_pool(material: &str) -> Option<&'static str> {
+    match crate::combat::material_key(material) {
+        "Wood" | "Reinforced" => Some("Wood"),
+        "Iron" => Some("Metal"),
+        _ => None,
+    }
+}
 use crate::TICK_SECS as TICK;
 
 /// Damage a rock and a ship do each other over `dt` seconds of contact: the rate is written per tick of `TICK` seconds.
@@ -508,7 +519,7 @@ pub fn sail(
     lib: Res<crate::Library>,
     obstacles: Query<(Entity, &Obstacle, Option<&Visibility>), (Without<crate::Ship>, Without<crate::combat::Asteroid>)>,
     mut rocks: Query<(Entity, &mut crate::combat::Asteroid, &mut Transform, &mut Obstacle, &mut Drift, Option<&Visibility>), Without<crate::Ship>>,
-    (mission, tows): (Option<Res<crate::campaign::Mission>>, Option<Res<crate::docking::Tows>>),
+    (mission, tows, mut commands, fxl): (Option<Res<crate::campaign::Mission>>, Option<Res<crate::docking::Tows>>, Commands, Option<Res<crate::fx::FxLib>>),
     mut cables: Local<HashMap<(Entity, Entity), f32>>,
     human: Query<(), With<crate::commands::Commander>>,
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,
@@ -567,21 +578,20 @@ pub fn sail(
     let pinned = |e: Entity| stopped.contains(&e) || flags.get(e).is_ok_and(|f| f.0);
     let ghost = |e: Entity| flags.get(e).is_ok_and(|f| f.1);
     let dt = time.delta_secs();
-    // The original's collision sound: a 7 % chance per touching pair each 0.033 s tick; a coin picks one of the two hulls, and its
-    // section nearest the contact sounds wood or metal (cloth, stone and the rest are silent), heard out to 700 units.
-    let mut bump = |classes: [(&crate::data::Class, &Transform); 2], at: Vec3, dt: f32| {
-        let (Some(rng), Some(sfx)) = (rng.as_mut(), sfx.as_mut()) else { return };
+    // The original's contact effect (no sound): a 7 % chance per touching pair each 0.033 s tick; a coin picks one of the two hulls,
+    // and its section nearest the contact throws wood splinters or metal sparks (`Ship_Collision_Wood` / `_Metal`; cloth, stone and
+    // the rest show nothing).
+    let mut bump = |rng: Option<&mut crate::combat::SimRng>, classes: [(&crate::data::Class, &Transform); 2], at: Vec3, dt: f32| {
+        let Some(rng) = rng else { return };
         if rng.f() >= 0.07 * dt / TICK {
             return;
         }
         let (class, tf) = classes[usize::from(rng.f() < 0.5)];
-        let pool = nearest_section(class, tf, at).and_then(|k| match crate::combat::material_key(&class.sections[k].material) {
-            "Wood" | "Reinforced" => Some("Wood"),
-            "Iron" => Some("Metal"),
-            _ => None,
-        });
-        if let Some(pool) = pool {
-            sfx.write(crate::audio::Sfx { name: format!("Ship_Collision_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 700.0 });
+        if let Some(pool) = nearest_section(class, tf, at).and_then(|k| contact_pool(&class.sections[k].material))
+            && let Some(fxl) = fxl.as_deref()
+        {
+            let t = Transform::from_translation(at);
+            crate::fx::spawn(&mut commands, fxl, &format!("Ship_Collision_{pool}"), None, t, t, true);
         }
     };
     let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
@@ -837,8 +847,8 @@ pub fn sail(
             let delta = -push * (b.inverse_mass / (a.inverse_mass + b.inverse_mass));
             rock_tf.translation += delta;
             obstacle.translate(delta);
-            // PROVISIONAL: a rock touch sounds like a ship touch on the ship's side (the rock's own impact sound is not read).
-            bump([(class, &*tf), (class, &*tf)], contact.point, substep);
+            // PROVISIONAL: a rock touch throws the ship's contact effect (the original's ship-rock routine is not read for it).
+            bump(rng.as_deref_mut(), [(class, &*tf), (class, &*tf)], contact.point, substep);
             // ...and dropped from its belt for good (waypoints cleared on every touching tick); it keeps that speed afterwards.
             rock_drift.0 = Vec3::ZERO;
             crate::combat::knock_off(&mut rock, rock_tf.translation, tf.translation);
@@ -913,16 +923,27 @@ pub fn sail(
         if !pinned(eb) {
             b.ang_vel += kick(&b_body, size(cb), -normal);
         }
-        bump([(ca, &*ta), (cb, &*tb)], point, substep);
-        // Ram damage: the other ship's mass x the closing speed on the section nearest the contact, at most once per 3.5 s
-        // per ship, never between allies.
+        bump(rng.as_deref_mut(), [(ca, &*ta), (cb, &*tb)], point, substep);
+        // The ram hit, at most once per 3.5 s per ship, allies included (their hit does no damage but restarts the clock): ram
+        // damage (the other ship's mass x the closing speed, on the section nearest the contact; never between allies) and the
+        // collision sound of that section's material (`Ship_Collision_Wood`/`_Metal` 01-05, heard to 200; cloth, stone and the rest
+        // are silent). The second ship stays quiet when both struck sections are of the same material.
         let closing = (a_body.velocity - b_body.velocity).length();
-        for (victim, other, m, side, other_side) in [(ea, eb, mb, a.side, b.side), (eb, ea, ma, b.side, a.side)] {
-            if side != other_side && !rammed.contains_key(&victim) && closing > 0.0 {
-                rammed.insert(victim, now + RAM_COOLDOWN);
-                if let Some(r) = rams.as_mut() {
-                    r.write(Ram { a: victim, b: other, damage: RAM_FACTOR * m * closing, at: point });
-                }
+        let struck = |c: &crate::data::Class, tf: &Transform| nearest_section(c, tf, point).map(|k| crate::combat::material_key(&c.sections[k].material));
+        let (sa, sb) = (struck(ca, &ta), struck(cb, &tb));
+        for (victim, other, m, side, other_side, mat, quiet) in [(ea, eb, mb, a.side, b.side, sa, false), (eb, ea, ma, b.side, a.side, sb, sa == sb)] {
+            if rammed.contains_key(&victim) {
+                continue;
+            }
+            rammed.insert(victim, now + RAM_COOLDOWN);
+            if side != other_side
+                && closing > 0.0
+                && let Some(r) = rams.as_mut()
+            {
+                r.write(Ram { a: victim, b: other, damage: RAM_FACTOR * m * closing, at: point });
+            }
+            if let (Some(pool), false, Some(rng), Some(sfx)) = (mat.and_then(contact_pool), quiet, rng.as_mut(), sfx.as_mut()) {
+                sfx.write(crate::audio::Sfx { name: format!("Ship_Collision_{pool}0{}", rng.variant(5)), at: Some(point), vol: 1.0, max: CONTACT_SOUND_MAX });
             }
         }
     }
