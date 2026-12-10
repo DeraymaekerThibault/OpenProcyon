@@ -127,6 +127,7 @@ impl Script {
             lifeboat_owners: vec![],
             base_captures: HashMap::new(),
             captured: vec![],
+            captured_from: HashMap::new(),
             destroyed: vec![],
             sunk: vec![],
             teams: HashMap::new(),

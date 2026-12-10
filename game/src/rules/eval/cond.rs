@@ -10,10 +10,13 @@ impl Script {
     fn hit_total(&self, w: &[Unit], c: &Value, by: Option<&str>) -> u32 {
         members(w, s(c, "Group/Unit Name")).iter().map(|u| by.map_or_else(|| self.hits.get(&u.e), |by| self.hits_by.get(&(by.into(), u.e))).copied().unwrap_or(0)).sum()
     }
-    /// How many entries of `list` (captures or kills by player) are of a unit of the condition's "Group/Unit" made by the team ("Team Name").
-    fn team_tally(&self, list: &[(Owner, Entity)], w: &[Unit], c: &Value) -> u32 {
-        let (team, ids) = (s(c, "Team Name"), ids(w, s(c, "Group/Unit")));
-        list.iter().filter(|(by, e)| ids.contains(e) && self.in_team(team, by)).count() as u32
+    /// How many entries of `list` (captures or kills by player) are of a unit of the condition's "Group/Unit" made by the team ("Team Name");
+    /// `left`: the groups a unit left since (a capture on a campaign map, `Script::leave_groups`) count too.
+    fn team_tally(&self, list: &[(Owner, Entity)], w: &[Unit], c: &Value, left: Option<&HashMap<Entity, Vec<GroupName>>>) -> u32 {
+        let (team, spec) = (s(c, "Team Name"), s(c, "Group/Unit"));
+        let ids = ids(w, spec);
+        let was_in = |e: &Entity| left.and_then(|l| l.get(e)).is_some_and(|g| g.iter().any(|g| *g == spec));
+        list.iter().filter(|(by, e)| (ids.contains(e) || was_in(e)) && self.in_team(team, by)).count() as u32
     }
     pub(in crate::rules) fn cond(&mut self, c: &Value, w: &[Unit], repeating: bool) -> bool {
         let Some(t) = RuleType::of(Role::Condition, c) else {
@@ -107,12 +110,12 @@ impl Script {
             // Captures by the team's players (mission 6 names its one team, whose member is the human's player).
             T::TeamHasCapturedAShipFromGroupUnit => {
                 let (team, group) = (s(c, "Team Name"), s(c, "Group/Unit"));
-                let n = self.team_tally(&self.captured, w, c);
+                let n = self.team_tally(&self.captured, w, c, Some(&self.captured_from));
                 self.event(EventKey::Captured { team: team.into(), group: group.into() }, n, f(c, "Number Of Captures"))
             }
             T::TeamHasDestroyedAShipFromGroupUnit => {
                 let (team, group) = (s(c, "Team Name"), s(c, "Group/Unit"));
-                let n = self.team_tally(&self.destroyed, w, c);
+                let n = self.team_tally(&self.destroyed, w, c, None);
                 self.event(EventKey::Destroyed { team: team.into(), group: group.into() }, n, f(c, "Number Of Ships Destroyed"))
             }
             // Each unit of the group counts once, the first time it is inside. PROVISIONAL: 'Team Name' is read as the team the rule

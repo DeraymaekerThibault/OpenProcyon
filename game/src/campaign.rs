@@ -337,7 +337,8 @@ pub fn write_save(s: &CampaignSave) -> Result<(), String> {
 /// title is the map's `name` ("Mission 01"); the original's is the text of the map's `name_id` (the mission's journal title), which the
 /// importer does not export.
 pub fn start_save(saves: &[(CampaignSave, bool)], points: &CampaignPoints, title: &str, mission: &str) -> Option<CampaignSave> {
-    (!saves.iter().any(|(s, _)| s.name == title)).then(|| points.snapshot(title, mission))
+    // Names that differ only in what a file name drops are one file (`save_path`): a save of the player's is never overwritten.
+    (!saves.iter().any(|(s, _)| clean_name(&s.name) == clean_name(title))).then(|| points.snapshot(title, mission))
 }
 
 pub fn delete_save(name: &str) {
@@ -568,6 +569,7 @@ mod tests {
         assert_eq!((save.name.as_str(), save.mission.as_str(), save.points, save.crew.len()), ("Mission 04", "mission04", 25, 1));
         assert_eq!(start_save(&[other("Mission 04", false)], &p, "Mission 04", "mission04"), None, "the player's save of that name");
         assert_eq!(start_save(&[other("Mission 04", true)], &p, "Mission 04", "mission04"), None, "a shipped save of that name");
+        assert_eq!(start_save(&[other("Mission 04!", false)], &p, "Mission 04", "mission04"), None, "a save in the same file is not overwritten");
     }
 
     #[test]

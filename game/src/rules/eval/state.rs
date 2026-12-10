@@ -140,6 +140,8 @@ pub struct Script {
     pub(in crate::rules) base_captures: HashMap<(Owner, Owner), u32>,
     /// Units captured by boarding (boarding.rs) and the capturing player, for 'Team has captured a ship'.
     pub(in crate::rules) captured: Vec<(Owner, Entity)>,
+    /// The named groups each ship captured on a campaign map left (`leave_groups`): its capture still counts for them.
+    pub(in crate::rules) captured_from: HashMap<Entity, Vec<GroupName>>,
     /// Ships destroyed and the player who destroyed them, for 'Team has destroyed a ship'.
     pub(in crate::rules) destroyed: Vec<(Owner, Entity)>,
     /// Ships that were destroyed, as they last stood: a sunk ship is removed from the world a tick after its break-up, but 'Group
@@ -307,11 +309,13 @@ impl Script {
     }
     /// A campaign map's capture rule (#939, read from the original): the ship of world object `id` taken by boarding leaves every named
     /// group but the human's starting group ("Player0 Group", the group named after the human player). Called only on a campaign map
-    /// (`scenario::Battle`); elsewhere a captured ship keeps its groups.
-    pub fn leave_groups(&mut self, id: i64) {
-        if let Some(groups) = self.groups.get_mut(&id).filter(|_| id >= 0) {
-            groups.retain(|g| *g == self.player.as_str() || *g == PLAYER);
-        }
+    /// (`scenario::Battle`); elsewhere a captured ship keeps its groups. 'Team has captured a ship from Group/Unit' still counts the
+    /// capture for the groups it left (`captured_from`). PROVISIONAL: when the original counts a capture against the groups is not read.
+    pub fn leave_groups(&mut self, unit: Entity, id: i64) {
+        let Some(groups) = self.groups.get_mut(&id).filter(|_| id >= 0) else { return };
+        let (kept, left) = std::mem::take(groups).into_iter().partition(|g| *g == self.player.as_str() || *g == PLAYER);
+        *groups = kept;
+        self.captured_from.entry(unit).or_default().extend(left);
     }
     /// A ship was destroyed by player `by` (skirmish kills, 'Team has destroyed a ship').
     pub fn record_destroyed(&mut self, by: &str, unit: Entity) {

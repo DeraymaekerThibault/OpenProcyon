@@ -478,7 +478,7 @@ fn mission_fleet(commands: &mut Commands, lib: &Library, mission: &mut crate::ru
 
 /// The campaign run of mission `id` (`--ship`: `ship`); its human is player 0 (`mission_fleet`). On a campaign map (`title`: the
 /// mission's title) the launch writes the mission-start save (`campaign::start_save`), never in a network match (a mission is not
-/// offered there) and only in the game (a world without the campaign counters, such as a test's, writes none). Not retail: the run
+/// offered there) nor in a replay, and only in the game (a world without the campaign counters, such as a test's, writes none). Not retail: the run
 /// hands the script the campaign counters the mission before it in the mod's campaign handed on.
 fn start_campaign_run(commands: &mut Commands, id: &str, ship: Option<&str>, title: Option<&str>) {
     commands.insert_resource(campaign::CampaignRun { mission: id.into(), ship: ship.map(String::from) });
@@ -488,8 +488,13 @@ fn start_campaign_run(commands: &mut Commands, id: &str, ship: Option<&str>, tit
         if let Some(mut m) = w.get_resource_mut::<crate::rules::BattleScript>() {
             m.script.set_campaign_values(values);
         }
-        let network = w.contains_resource::<crate::commands::lockstep::Turns>() || w.contains_resource::<crate::commands::net::lobby::NetLobby>();
-        let points = w.get_resource::<campaign::CampaignPoints>().filter(|_| !network);
+        // Not in a network match nor a replay, which play someone's battle, not a launch of the player's campaign.
+        let played = [
+            w.contains_resource::<crate::commands::lockstep::Turns>(),
+            w.contains_resource::<crate::commands::net::lobby::NetLobby>(),
+            w.contains_resource::<crate::commands::Replay>(),
+        ];
+        let points = w.get_resource::<campaign::CampaignPoints>().filter(|_| !played.contains(&true));
         if let Some(save) = title.zip(points).and_then(|(title, points)| campaign::start_save(&campaign::list_saves(), points, &title, &id)) {
             match campaign::write_save(&save) {
                 Ok(()) => info!("mission-start save '{}' written", save.name),
