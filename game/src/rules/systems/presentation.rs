@@ -312,6 +312,20 @@ mod tests {
         assert_eq!((screen.cutscene, screen.bars, screen.briefing.as_deref()), (None, false, Some("Mister Hawkins.")), "the opening has its own letterbox");
     }
 
+    /// #939 step 5: one screen for every script; its end text is a campaign run's (a skirmish map's script that ends the game leaves
+    /// the end to the Game Summary until the one end path, step 8).
+    #[test]
+    fn the_end_text_is_a_campaign_runs_and_speech_shows_on_every_map() {
+        let mut m = mission(serde_json::json!({"rules": []}));
+        m.script.subtitle = "Ahoy".into();
+        m.script.ended = Some(("Mission complete.".into(), true));
+        let (skirmish, _) = mission_screen(&m, None, 0, None);
+        assert_eq!((skirmish.speech.as_deref(), skirmish.end), (Some("Ahoy"), None));
+        let run = crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None };
+        let (campaign, _) = mission_screen(&m, Some(&run), 0, None);
+        assert!(campaign.end.is_some_and(|e| e.starts_with("Mission complete.")));
+    }
+
     #[test]
     fn only_a_retail_campaign_mission_shows_the_campaign_total() {
         assert_eq!(campaign_total_line("mission04", 184), "Campaign total: 184\n");

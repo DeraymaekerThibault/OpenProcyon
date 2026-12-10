@@ -823,6 +823,15 @@ mod tests {
         assert_eq!((m.id, m.name.as_str(), m.stance), (-1, "", rules::Stance::Aggressive));
     }
 
+    /// #939 step 5: only a retail mission played without `--ship` counts toward the campaign total; the run says so, not the script.
+    #[test]
+    fn only_a_retail_mission_without_a_ship_override_scores() {
+        let run = |mission: &str, ship: Option<&str>| CampaignRun { mission: mission.into(), ship: ship.map(String::from) };
+        assert!(run("mission04", None).scores());
+        assert!(!run("mission04", Some("Ship_Navy_Cutter")).scores(), "a --ship play-test");
+        assert!(!run("tutorial", None).scores() && !run("my_custom_mission", None).scores());
+    }
+
     #[test]
     fn victory_points_accumulate_across_missions_without_double_counting() {
         let mut points = CampaignPoints::default();
