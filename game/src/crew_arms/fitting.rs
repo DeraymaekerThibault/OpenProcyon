@@ -276,7 +276,8 @@ pub(super) fn apply(
 /// The campaign roster as the source of the human's ships' records: each takes its outfit entry (`Outfit`, the command crew pinned
 /// on the command ship), or an empty record when it has none. Rewritten when the saved points, the mission or the command ship change
 /// (the Crew & Arms screen opens with the mission loaded), and for ships that just spawned. A ship with a generic crew (one captured
-/// from a computer) keeps it.
+/// from a computer) keeps it. PROVISIONAL: the original gives a captured ship a fresh generic crew (docs/re/crew.md); which level is not
+/// read, so it keeps its own.
 pub(super) fn campaign_records(
     lib: Res<Library>,
     points: Res<CampaignPoints>,
@@ -301,10 +302,16 @@ pub(super) fn campaign_records(
         if health.destroyed || !(dirty || ms.is_added()) || ship.side != crate::Side::Player || record.generic.is_some() {
             continue;
         }
-        let fit = outfit.ships.get(&ship_key(&lib.classes[ship.class], &ms));
+        let class = &lib.classes[ship.class];
+        let fit = outfit.ships.get(&ship_key(class, &ms));
+        let caps = crate::boarding::counts(&class.name);
         let mut used = std::collections::HashSet::new();
+        // Up to each post's capacity, so a crewman listed past it is not taken as used and can still sit at a later post.
         let crew = std::array::from_fn(|role| {
-            fit.map(|f| f.crew[role].iter().filter(|id| outfit.hired.contains(id) && member(id).is_some() && used.insert((*id).clone())).cloned().collect()).unwrap_or_default()
+            fit.map(|f| {
+                f.crew[role].iter().filter(|id| outfit.hired.contains(id) && member(id).is_some() && used.insert((*id).clone())).take(caps[role] as usize).cloned().collect()
+            })
+            .unwrap_or_default()
         });
         record.set_if_neq(CrewArms { crew, banks: fit.map(|f| f.banks.clone()).unwrap_or_default(), generic: None });
     }

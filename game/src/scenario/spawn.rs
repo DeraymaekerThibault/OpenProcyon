@@ -457,7 +457,7 @@ fn spawn_skirmish(
             let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
             let record = match id.and_then(|id| setups.ship(id)) {
                 Some(setup) => setup.apply(commands, e, name, record, !g.human),
-                None if !g.human && !built => crate::crew_arms::CrewArms::generic(boarding::Skill::Average),
+                None if !g.human && !built => crate::crew_arms::CrewArms { generic: Some(boarding::Skill::Average), ..record },
                 None => record,
             };
             commands.entity(e).insert(record);
@@ -723,7 +723,9 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
         let label = namer.pick(lib, name);
         let e = spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, ops::atan2(pos.x, pos.z), label.clone());
-        commands.entity(e).insert(campaign::MissionShip::placed(-1, label.unwrap_or_else(|| name.clone())));
+        // A computer's ship placed without crew: the Average generic crew, as on a map.
+        let record = crate::crew_arms::CrewArms::generic(boarding::Skill::Average);
+        commands.entity(e).insert((campaign::MissionShip::placed(-1, label.unwrap_or_else(|| name.clone())), record));
     }
 }
 

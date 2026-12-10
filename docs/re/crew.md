@@ -130,8 +130,10 @@ changed record into posts, handling, sight, boarding crews and guns. The sources
 (`crew_arms::campaign_records`, also rerun when the Crew & Arms screen or the command ship changes it), the lobby's crew and gun picks
 (`scenario::spawn`), and a Setup Ship's generic crew on a computer's placed ship that brings no named crew (`scenario::setup`). A
 computer's placed ship without a Setup Ship (and a computer's `OP Spawn Ship`) has the Average generic crew, as a mission ship without
-one does. PROVISIONAL: the captain before the first mate as a gunner's stand-in; a generic crew keeps its level's saved handling and sight
-(`boarding::Skill::handling`, `scan`) rather than the per-crewman values.
+one does; this replaces the measured 1.267 run-in factor, which belonged to computer fleets carrying named crew (above), not to ships
+without any. PROVISIONAL: the captain before the first mate as a gunner's stand-in; a generic crew keeps its level's saved handling and
+sight (`boarding::Skill::handling`, `scan`) rather than the per-crewman values; a ship the human captures keeps its generic crew (the
+original gives it a fresh generic crew of unread level).
 
 ## Engineers lower the critical-hit chance of their own ship (unchecked against play, 2026-11, not yet measured in play)
 For every section a hit reaches, including the neighbours that take the 0.4 spill, the chance of a critical on that section is

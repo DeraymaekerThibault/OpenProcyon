@@ -28,10 +28,11 @@ impl CrewPosts {
     }
     /// Gunnery (0..1) of the gunner in slot `slot` (the order of the ship's selectable banks). An empty slot is manned by the stand-in,
     /// the captain (failing that the first mate), and a ship with neither has skill 0 (#939, read from the original). PROVISIONAL: the
-    /// captain before the first mate, as for the other posts' stand-in (`post_factor`).
+    /// captain before the first mate, as for the other posts' stand-in (`post_factor`); a crewman with no data (a mod no longer loaded)
+    /// counts as an empty seat.
     pub fn gunner_skill(&self, slot: Option<usize>) -> f32 {
-        let gunner = slot.and_then(|k| self.0[0].get(k)).or(self.0[1].first()).or(self.0[2].first());
-        gunner.and_then(|id| ability(id, "gunnery")).unwrap_or(0.0)
+        let gunnery = |id: Option<&String>| id.and_then(|id| ability(id, "gunnery"));
+        gunnery(slot.and_then(|k| self.0[0].get(k))).or_else(|| gunnery(self.0[1].first())).or_else(|| gunnery(self.0[2].first())).unwrap_or(0.0)
     }
     /// (top-speed, rudder-torque) factors: engineers' engineering and the helmsman's navigation (docs/re/crew.md).
     pub fn handling(&self, caps: &[u32; 8]) -> (f32, f32) {

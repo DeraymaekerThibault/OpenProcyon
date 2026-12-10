@@ -724,7 +724,8 @@ pub(super) fn fire(
             }
             // Accuracy factor: 0 for a ship in warning-shot mode, 0.1 in a cinematic; else every ship, computer or not, uses 1 - 0.8 x the
             // gunnery of the gunner in the gun's own bank slot (+ the ship's leadership bonus), from its own crew and arms record
-            // (`crew_arms::CrewArms`; an empty slot takes the stand-in, no crew at all is skill 0).
+            // (`crew_arms::CrewArms`; an empty slot takes the stand-in, no crew at all is skill 0). PROVISIONAL: a captain or first mate
+            // standing in as gunner gains the bonus like a gunner (their own posts never do; not read).
             let factor = || {
                 if let Some(f) = mode_factor(mission.is_some_and(|ms| ms.warning_shots), nis_aim) {
                     return f;

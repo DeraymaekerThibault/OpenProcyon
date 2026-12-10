@@ -33,7 +33,8 @@ point of the section nearest its centre (see "Gun tower aim point").
 - Half of it, times an accuracy factor that depends on what the gun sits on. **Every ship, computer or not, uses its crew**:
   1 - 0.8 x the gunnery of the gunner in the gun's own bank slot, after the ship's leadership bonuses (+0.1 / +0.05, drawn once
   per ship from the captain's and first mate's Leadership, [crew.md](crew.md)) and clamped to [0, 1]. A slot nobody holds is manned
-  by the captain / first-mate stand-in, and a ship with no crew at all has gunnery 0 (a factor of 1 before bonuses; #939). The flat 0.5 belongs to objects that are neither ships, bases nor dragons;
+  by the captain / first-mate stand-in, and a ship with no crew at all has gunnery 0 (a factor of 1 before bonuses; #939). PROVISIONAL
+  in the remake: a stand-in gains the leadership bonus like a gunner. The flat 0.5 belongs to objects that are neither ships, bases nor dragons;
   a base reads a per-base value (the mission's gunnery level for its guns, `IslandGunnery`), a dragon's breath 0.8 (the remake gives
   dragon breath no spread yet). NIS mode uses 0.1 (the deviation is scaled, not removed). A ship a mission rule puts in warning-shot mode fires with no deviation at all; this is tested before the NIS factor, so it wins in a cinematic too.
 - The final angle is uniform in [-a, +a].
