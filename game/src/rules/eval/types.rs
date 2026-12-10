@@ -120,6 +120,8 @@ pub struct Unit {
     /// Ships and bases: per section kind (survival, max velocity, manoeuvrability, mission) the damage of that kind's sections,
     /// `crate::combat::vital_damage` (None for a kind with no section); None for what is neither a ship nor a base.
     pub vital: Option<[Option<f32>; 4]>,
+    /// What the unit is docked with, while its dock routine has it docked (`docking::Docker::docked_with`); 'Is Docked' reads it.
+    pub docked_at: Option<Entity>,
 }
 
 impl Unit {
@@ -143,6 +145,7 @@ impl Unit {
             speed: None,
             cloaked: false,
             vital: None,
+            docked_at: None,
         }
     }
 }

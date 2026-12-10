@@ -614,6 +614,57 @@ fn a_follow_order_is_ended_by_clear_all_ai_commands_and_by_hold() {
     }
 }
 
+/// 'Set Group/Unit Hold Position' is the right-click Hold on every map: on, the ship stops (course and order end) and carries the one
+/// hold (`ship::HoldPosition`); off, the hold goes. 'Set Dock Time' sets the ship's own dock time (`docking::DockTime`).
+#[test]
+fn the_rules_hold_is_the_menus_hold_and_the_dock_time_is_the_ships_on_every_map() {
+    for campaign in [true, false] {
+        let mut app = order_app(serde_json::json!({
+            "players": ["Player0 Group"],
+            "rules": [
+                once("hold", init(), serde_json::json!([
+                    {"Type": "Set Group/Unit Hold Position", "Group/Unit Name": "Escort", "Boolean": "TRUE"},
+                    {"Type": "Set Dock Time", "Docking GroupUnit": "Escort", "Dock Time": 300.0},
+                ])),
+                once("release", when("release"), serde_json::json!([{"Type": "Set Group/Unit Hold Position", "Group/Unit Name": "Escort", "Boolean": "FALSE"}])),
+            ],
+        }));
+        if !campaign {
+            app.world_mut().remove_resource::<crate::campaign::CampaignRun>();
+            app.insert_resource(crate::scenario::Battle { campaign: false });
+        }
+        let escort = order_ship(&mut app, 2, "Escort", Vec3::ZERO);
+        app.update();
+        let w = app.world();
+        let ship = w.get::<Ship>(escort).unwrap();
+        assert!(w.get::<crate::ship::HoldPosition>(escort).is_some(), "campaign {campaign}: the rule sets the ship's hold");
+        assert_eq!((ship.waypoints.is_empty(), ship.order), (true, EngineOrder::Stop), "campaign {campaign}: the hold stops the ship");
+        assert_eq!(w.get::<crate::docking::DockTime>(escort), Some(&crate::docking::DockTime(300.0)), "campaign {campaign}");
+        app.world_mut().resource_mut::<BattleScript>().script.flags.insert("release".into(), true);
+        app.update();
+        assert!(app.world().get::<crate::ship::HoldPosition>(escort).is_none(), "campaign {campaign}: off clears the hold");
+    }
+}
+
+/// 'Group/Unit Is Docked' reads the docker's dock routine through the rule unit list: docked with the target, it holds; docked
+/// elsewhere, it does not.
+#[test]
+fn is_docked_reads_the_dock_routine_of_the_ship() {
+    for (at_pier, fires) in [(true, true), (false, false)] {
+        let mut app = order_app(serde_json::json!({
+            "players": ["Player0 Group"],
+            "rules": [once("docked", serde_json::json!([{"Type": "Group/Unit Is Docked", "Dockers Group/Unit Name": "Schooner", "Targets Group/Unit Name": "Pier"}]),
+                serde_json::json!([{"Type": "Set Flag Action", "Flag Name": "docked", "Boolean Value": "TRUE"}]))],
+        }));
+        let me = order_ship(&mut app, 1, "Schooner", Vec3::ZERO);
+        let pier = order_ship(&mut app, 2, "Pier", Vec3::X * 30.0);
+        let other = order_ship(&mut app, 3, "Other", Vec3::X * -30.0);
+        app.world_mut().entity_mut(me).insert(crate::docking::Docker::docked_at(if at_pier { pier } else { other }));
+        app.update();
+        assert_eq!(app.world().resource::<BattleScript>().script.flag("docked"), fires, "docked at the pier: {at_pier}");
+    }
+}
+
 #[test]
 fn followers_with_the_same_station_line_up_instead_of_sharing_one_slot() {
     let mut app = ai_world();

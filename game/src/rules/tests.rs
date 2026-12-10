@@ -535,10 +535,11 @@ fn dock_rules_emit_effects_and_read_the_docked_relation() {
     assert!(matches!(&out[1], Fx::DockTime(u, secs) if u == &[a.e] && *secs == 300.0));
     let c = serde_json::json!({"Type": "Group/Unit Is Docked", "Dockers Group/Unit Name": "Schooner1", "Targets Group/Unit Name": "Norville"});
     assert!(!s.cond(&c, &w, false));
-    s.set_docked(a.e, b.e, true);
-    assert!(s.cond(&c, &w, false));
-    s.set_docked(a.e, b.e, false);
-    assert!(!s.cond(&c, &w, false));
+    // The docker's dock routine says what it is docked with (`docking::Docker::docked_with`).
+    let docked = [Unit { docked_at: Some(b.e), ..a.clone() }, b.clone()];
+    assert!(s.cond(&c, &docked, false));
+    let elsewhere = [Unit { docked_at: Some(a.e), ..a.clone() }, b.clone()];
+    assert!(!s.cond(&c, &elsewhere, false));
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -651,7 +652,7 @@ fn skip_to_tender_then_volume_and_dock_progress_the_mission() {
     let (fx, _) = s.step(&w, 0.1, false);
     assert!(!fx.iter().any(|f| matches!(f, Fx::Path { path, .. } if path.contains("Archipelago"))), "earlier story rules stay skipped");
     assert!(s.task_active("Dock With Tender") && s.played.is_empty() && s.queue.contains(&"M01JIM00E".to_string()));
-    s.set_docked(w[0].e, w[2].e, true);
+    w[0].docked_at = Some(w[2].e);
     s.step(&w, 0.1, false);
     assert_eq!(s.flags.get("Player Has Docked w/ Weapons Tender"), Some(&true));
     assert!(s.queue.contains(&"M01AMELIA12".to_string()));

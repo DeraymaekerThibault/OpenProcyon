@@ -332,9 +332,10 @@ pub(in crate::rules) fn apply(
                     env.dock.write(DockMsg::Repairs(e, on));
                 }
             }
+            // The ship's own dock time (docking.rs keeps it): its next docking lasts that long, or the repair time if longer.
             Fx::DockTime(u, secs) => {
-                for e in u {
-                    env.script.dock_times.insert(e, secs);
+                for e in u.into_iter().filter(|e| ships.contains(*e)) {
+                    commands.entity(e).insert(crate::docking::DockTime(secs));
                 }
             }
             Fx::Stance(u, st) => {
@@ -413,10 +414,7 @@ pub(in crate::rules) fn apply(
             }
             // Only script-given orders are cleared: the human's own course and throttle stay.
             Fx::Clear(u) => {
-                each_dragon(env.dragons, &u, |d| {
-                    d.attack.clear();
-                    d.hold = false;
-                });
+                each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
                     s.mission.follow = None;
                     s.mission.attack.clear();
@@ -437,29 +435,17 @@ pub(in crate::rules) fn apply(
                     crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false))
                 })
             }
-            // A skirmish's 'Hold position' is the captain's lock (the right-click menu's Hold): the ship stays where it is and still
-            // fires; releasing hands it back to its captain or to the next order the script gives.
-            Fx::Hold(u, on) if skirmish => {
-                each_dragon(env.dragons, &u, |d| d.hold = on);
+            // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map: the controls stop at once (a later
+            // order in the same pass still counts), the marker follows. Ships only: a dragon is not held.
+            Fx::Hold(u, on) => {
                 for e in u {
-                    let Ok(RuleShipItem { ship: mut sh, .. }) = ships.get_mut(e) else { continue };
+                    let Ok(RuleShipItem { ship: mut sh, pilot, mission: mut ms, .. }) = ships.get_mut(e) else { continue };
                     if on {
-                        sh.waypoints.clear();
-                        sh.order = EngineOrder::Stop;
+                        crate::ship::hold_stop(&mut sh, pilot.map(Mut::into_inner), &mut ms);
                         commands.entity(e).insert(crate::ship::HoldPosition);
                     } else {
                         commands.entity(e).remove::<crate::ship::HoldPosition>();
                     }
-                }
-            }
-            Fx::Hold(u, on) => {
-                each_dragon(env.dragons, &u, |d| d.hold = on);
-                if on {
-                    each_ship(ships, u, |s| {
-                        s.mission.follow = None;
-                        s.ship.waypoints.clear();
-                        s.ship.order = EngineOrder::Stop;
-                    });
                 }
             }
             Fx::ResetHits(u) => {

@@ -23,7 +23,6 @@ pub struct Dragon {
     pub border: Option<String>,
     pub home: Option<Vec3>,
     pub attack: Vec<String>,
-    pub hold: bool,
     pub hp: f32,
     max_hp: f32,
     /// Current target: set by the scan or an attack order, kept while nothing nearer is in range.
@@ -92,7 +91,6 @@ impl Dragon {
             border: None,
             home: None,
             attack: vec![],
-            hold: false,
             hp,
             max_hp: hp,
             target: None,
@@ -153,7 +151,6 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
                 border: None,
                 home: None,
                 attack: vec![],
-                hold: false,
                 hp,
                 max_hp: hp,
                 target: None,
@@ -293,8 +290,6 @@ fn think(
                 d.pass = Some(t.1 + ships.get(t.0).map_or(Vec3::NEG_Z, |s| s.1.forward().as_vec3()) * 150.0);
             }
             Some(d.pass.unwrap_or(t.1))
-        } else if d.hold {
-            Some(tf.translation)
         } else {
             None
         };
@@ -373,7 +368,6 @@ mod tests {
             border: None,
             home: None,
             attack: vec![],
-            hold: false,
             hp: 500.0,
             max_hp: 500.0,
             target: None,
@@ -415,7 +409,6 @@ mod fly_tests {
             border: None,
             home: None,
             attack: vec![],
-            hold: false,
             hp: 500.0,
             max_hp: 500.0,
             target: None,

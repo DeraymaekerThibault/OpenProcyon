@@ -32,7 +32,8 @@ Impact sound `Animal_SpaceDragon_Impact`.
 ## Rules (all in `rules/` currently warned/ignored)
 Actions: `Dragon - Set AI Stance` (group/unit, stance string), `Dragon - Set Damage Threshold` (group, float 0..1), plus generic ones that dragons rely on:
 `Set Group/Unit Border Zone` (polygon), `Set Group/Unit Border Zone Return Point` (point set), `Set Group/Unit Owner`, `Set Group/Unit Visibility`, `SetCollidable`,
-`Teleport Group/Unit`, `Group to follow path`, `Set Group/Unit Hold Position`, `GroupA to attack GroupB`, `Set alliance between PlayerA and PlayerB`.
+`Teleport Group/Unit`, `Group to follow path`, `GroupA to attack GroupB`, `Set alliance between PlayerA and PlayerB`. Mission 6 also names a dragon
+group (`NewDragons`) in `Set Group/Unit Hold Position`, but that action holds ships only: a dragon is not held (#939; PROVISIONAL, not yet checked against play).
 Conditions: `All Units from Group have entered trigger volume Once` (Group, Volume, Player Name, "Object that have already entered - Size"), `Is Group A attacking Group B`,
 `Player has hit Group/Unit at least x Times`, `Group to Group Distance`, `Is Group In Volume`, `Exit Volume`.
 

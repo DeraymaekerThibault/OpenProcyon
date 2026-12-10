@@ -513,14 +513,14 @@ fn docked_hold_is_applied_before_movement_in_the_same_tick() {
 #[test]
 fn the_longer_dock_time_is_kept_for_later_dockings() {
     // First docking at a repairing dock: the 15 s repair effect beats the 5 s default and is kept.
-    let first = dock_duration(None, None, 15.0);
+    let first = dock_duration(None, 15.0);
     assert_eq!(first, 15.0);
     // A later docking with nothing to repair (effect 0) still lasts the kept 15 s.
-    assert_eq!(dock_duration(None, Some(first), 0.0), 15.0);
-    // A rule's dock time replaces the kept one, and the repair time still raises it.
-    assert_eq!(dock_duration(Some(8.0), Some(first), 0.0), 8.0);
-    assert_eq!(dock_duration(Some(8.0), Some(first), 25.0), 25.0);
-    assert_eq!(dock_duration(None, None, 0.0), MIN_DOCK_SECS);
+    assert_eq!(dock_duration(Some(first), 0.0), 15.0);
+    // A rule's dock time (it replaced the kept one in `DockTime`) holds, and the repair time still raises it.
+    assert_eq!(dock_duration(Some(8.0), 0.0), 8.0);
+    assert_eq!(dock_duration(Some(8.0), 25.0), 25.0);
+    assert_eq!(dock_duration(None, 0.0), MIN_DOCK_SECS);
 }
 
 #[test]
@@ -563,7 +563,6 @@ fn only_a_ships_own_pick_is_replaced_before_it_docks() {
 fn a_base_dockee_counts_as_docked_for_the_rules_like_a_ship() {
     for base in [false, true] {
         let (mut app, lib) = app();
-        app.insert_resource(crate::campaign::load_id("mission10"));
         let mut dockee = app.world_mut().spawn((Transform::from_xyz(100.0, 0.0, 0.0), Dockable::new(vec![point(-20.0)], true)));
         if !base {
             let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
@@ -577,9 +576,9 @@ fn a_base_dockee_counts_as_docked_for_the_rules_like_a_ship() {
         tick(&mut app, 0.1);
         app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
         tick(&mut app, 0.1);
-        assert!(app.world().get::<Docker>(me).unwrap().is_docked());
-        let registered = app.world().resource::<crate::rules::BattleScript>().script.is_docked(me, dockee);
-        assert!(registered, "base: {base}");
+        assert_eq!(app.world().get::<Docker>(me).unwrap().docked_with(), Some(dockee), "base: {base}");
+        // The docked time is kept on the ship for its later dockings.
+        assert!(app.world().get::<DockTime>(me).is_some_and(|t| t.0 >= MIN_DOCK_SECS), "base: {base}");
     }
 }
 
