@@ -41,6 +41,9 @@ pub struct MissionShip {
     pub towed_course: Option<Vec<Vec3>>,
     /// Not retail: the standing order of the mission rule `OP Follow Group` (`rules::systems` mission AI keeps the station).
     pub follow: Option<rules::FollowOrder>,
+    /// The current throttle a rule last set ('Set Group Throttle Percent'): the ship sails at it while its captain has no target and
+    /// no path end or follow order sets one. It is no cap: a captain's attack throttle or a path end replaces it while they act.
+    pub throttle: Option<f32>,
 }
 use crate::rules;
 impl Default for MissionShip {
@@ -67,6 +70,7 @@ impl Default for MissionShip {
             ram: false,
             towed_course: None,
             follow: None,
+            throttle: None,
         }
     }
 }

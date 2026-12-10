@@ -161,11 +161,15 @@ impl Ship {
         if self.order == EngineOrder::Stop { 0.0 } else { self.throttle.unwrap_or(self.order.fraction()) }
     }
 
-    /// Sets the current throttle to `share` of the top speed (clamped to 0..1): the order is Full, so `ordered` is the share and 0 stops
-    /// the ship without ending its course. What 'Set Group Throttle Percent' does and a promoted command ship starts with.
+    /// Sets the current throttle to `share` of the top speed (clamped to 0..1), what 'Set Group Throttle Percent' does: `ordered` is
+    /// the share, and 0 stops the ship without ending its course or its engine order. A stopped ship given a share above 0 sails (its
+    /// order becomes Full); a share of 0 never starts one. The share stands until the ship's captain, its path or its player sets another.
     pub fn set_throttle(&mut self, share: f32) {
-        self.throttle = Some(share.clamp(0.0, 1.0));
-        self.order = EngineOrder::Full;
+        let share = share.clamp(0.0, 1.0);
+        self.throttle = Some(share);
+        if share > 0.0 && self.order == EngineOrder::Stop {
+            self.order = EngineOrder::Full;
+        }
     }
 }
 
@@ -1118,8 +1122,8 @@ pub fn set_formation(world: &mut World, owner: Side, kind: Option<Formation>, ho
 fn install_primary(world: &mut World, candidate: Entity, player: PlayerId) {
     let max = world.get::<Ship>(candidate).zip(world.get::<Health>(candidate)).map_or(0.0, |(s, h)| max_speed(s, &world.resource::<Library>().classes[s.class], h));
     if let Some(mut s) = world.get_mut::<Ship>(candidate) {
-        let share = speed_fraction(s.speed, max);
-        s.set_throttle(share);
+        s.throttle = Some(speed_fraction(s.speed, max));
+        s.order = EngineOrder::Full;
     }
     world.entity_mut(candidate).insert((Commander(player), FleetPilot::default(), combat::ManualFire::default()));
     if let Some(mut m) = world.get_mut::<campaign::MissionShip>(candidate) {

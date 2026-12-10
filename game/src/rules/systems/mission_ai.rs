@@ -98,9 +98,9 @@ pub(super) fn mission_ai(
         if primary || h.destroyed || busy.contains(e) || held.contains(e) || pilot.is_some_and(crate::ship::FleetPilot::is_steering) {
             continue;
         }
-        // The captain's attack throttle stands between its thinks.
-        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() {
-            ship.throttle = None;
+        // The captain's attack throttle stands between its thinks; without a target the ship sails at the rules' throttle, if any.
+        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() && ship.throttle != ms.throttle {
+            ship.throttle = ms.throttle;
         }
         // loops: restart an exhausted path
         if ship.waypoints.is_empty()
@@ -192,32 +192,36 @@ pub fn leash(sc: &Script, zone: &str, home: Option<Vec3>, pos: Vec3) -> Option<V
     home.or_else(|| vol.centroid().map(|c| Vec3::new(c.x, pos.y, -c.y)))
 }
 
-/// The human's command ship on a border zone (missions 3, 9): steered back inside with the helmsman's off-course line.
+/// A human's command ship on a border zone (missions 3, 9): steered back inside with the helmsman's off-course line. Every
+/// command ship is leashed on its own (a match has one per human).
 /// PROVISIONAL: the retail helm takeover is not decoded; the ship turns for the zone and resumes the player's orders inside.
 pub(super) fn leash_player(
     mut mission: ResMut<BattleScript>,
-    mut ships: Query<(&mut Ship, &Transform, &MissionShip, &Health), With<crate::commands::Commander>>,
-    mut out: Local<bool>,
+    mut ships: Query<(Entity, &mut Ship, &Transform, &MissionShip, &Health), With<crate::commands::Commander>>,
+    mut out: Local<std::collections::HashSet<Entity>>,
 ) {
-    let Ok((mut ship, tf, ms, h)) = ships.single_mut() else { return };
-    let back = ms.border.as_deref().filter(|_| !h.destroyed).and_then(|z| leash(&mission.script, z, ms.return_point, tf.translation));
-    match back {
-        Some(p) => {
-            if !*out {
-                mission.script.helm_off_course = true;
+    for (e, mut ship, tf, ms, h) in &mut ships {
+        let back = ms.border.as_deref().filter(|_| !h.destroyed).and_then(|z| leash(&mission.script, z, ms.return_point, tf.translation));
+        let was_out = out.contains(&e);
+        match back {
+            Some(p) => {
+                if !was_out {
+                    mission.script.helm_off_course = true;
+                }
+                ship.waypoints = vec![p];
+                ship.goal = None;
+                if ship.order == EngineOrder::Stop {
+                    ship.order = EngineOrder::Slow;
+                }
+                out.insert(e);
             }
-            ship.waypoints = vec![p];
-            ship.goal = None;
-            if ship.order == EngineOrder::Stop {
-                ship.order = EngineOrder::Slow;
+            None if was_out => {
+                ship.waypoints.clear();
+                out.remove(&e);
             }
+            None => {}
         }
-        None if *out => {
-            ship.waypoints.clear();
-        }
-        None => {}
     }
-    *out = back.is_some();
 }
 
 pub(super) fn follow_path(

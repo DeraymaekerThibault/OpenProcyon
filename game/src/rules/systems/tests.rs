@@ -174,6 +174,8 @@ fn a_group_throttle_sets_the_current_throttle_of_every_ship_on_every_map() {
             app.world_mut().remove_resource::<crate::campaign::CampaignRun>();
             app.insert_resource(crate::scenario::Battle { campaign: false });
         }
+        // The scripted captains run too: a computer ship without a target keeps the rules' throttle from tick to tick.
+        app.add_systems(Update, mission_ai.after(update));
         let own = order_ship(&mut app, 1, "Player0 Group", Vec3::ZERO);
         app.world_mut().entity_mut(own).insert(PlayerShip);
         let escort = order_ship(&mut app, 2, "Player0 Group", Vec3::new(30.0, 0.0, 0.0));
@@ -188,6 +190,9 @@ fn a_group_throttle_sets_the_current_throttle_of_every_ship_on_every_map() {
             assert_eq!(ship.ordered(), 0.0, "campaign {campaign}");
             assert_eq!(ship.waypoints.len(), 1, "campaign {campaign}: the course stays");
         }
+        app.update();
+        let ship = app.world().get::<Ship>(ally).unwrap();
+        assert_eq!((ship.throttle, ship.ordered()), (Some(0.0), 0.0), "campaign {campaign}: the computer ship stays stopped");
         app.world_mut().resource_mut::<BattleScript>().script.flags.insert("go".into(), true);
         app.update();
         let ship = app.world().get::<Ship>(own).unwrap();

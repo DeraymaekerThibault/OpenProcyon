@@ -196,7 +196,8 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
     let mission = campaign::is_mission(cfg.map.as_deref());
     let campaign = map.as_ref().is_some_and(|m| data::MapDoc::from_value(m).is_campaign(mission));
     commands.insert_resource(super::Battle { campaign });
-    // No music here: every map's own world-start rule plays its track ('Play Music Track', #939 step 7).
+    // No music here: a map's own world-start rule plays its track ('Play Music Track', #939 step 7); a skirmish map without a script
+    // plays its `map.json` track (`spawn_skirmish`).
     let ours: Vec<String> = std::iter::once(cfg.player.clone()).chain(cfg.allies.iter().cloned()).collect();
     // Each battle starts with its own alliance table (the mission's or the lobby's replace this one) and its own players.
     commands.insert_resource(alliance::Alliances::default());
@@ -507,6 +508,12 @@ fn spawn_skirmish(
                 warn!("--fire-rule / --start-at: map '{map_id}' has no script.json, so there are no rules to fire and nothing runs them; they are ignored");
             }
             commands.remove_resource::<crate::rules::BattleScript>();
+            // A map with no script has no rule to play its music: its `map.json` `music` track plays (mod format 1).
+            // PROVISIONAL: every retail map has a script; what the original plays without one is not known.
+            if let Some(track) = map["music"].as_str() {
+                let m = audio::music(commands, assets, track);
+                commands.entity(m).insert(Scenario);
+            }
         }
     }
     // Mines the map placed (Border Dispute, Red Rover): the script gives each field to a player.

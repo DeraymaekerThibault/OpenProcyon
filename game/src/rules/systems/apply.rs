@@ -129,7 +129,8 @@ pub(in crate::rules) fn apply(
             Fx::Primary(units) => {
                 if let Some(e) = units.first().copied() {
                     commands.queue(move |w: &mut World| {
-                        crate::ship::promote(w, crate::commands::local_player(w), e, true);
+                        let player = rules_human(w, e);
+                        crate::ship::promote(w, player, e, true);
                     });
                 }
             }
@@ -170,7 +171,10 @@ pub(in crate::rules) fn apply(
             // map: no cap ('Set Max Throttle Percent' is the cap) and no exception for the human or the kind of map (#939 step 7). The
             // ship sails on at that share of its top speed until its captain, its path or the player's next engine order sets another
             // (a computer captain's next think, mission AI's path throttle, a human's engine order: `commands::Kind::Engine`).
-            Fx::Speed(u, v) => each_ship(ships, u, |s| s.ship.set_throttle(v)),
+            Fx::Speed(u, v) => each_ship(ships, u, |s| {
+                s.ship.set_throttle(v);
+                s.mission.throttle = s.ship.throttle;
+            }),
             Fx::Destroy(u) => each_ship(ships, u, |s| {
                 s.health.core = 0.0;
                 s.health.destroyed = true;
@@ -526,6 +530,16 @@ pub(in crate::rules) fn apply(
             }
         }
     }
+}
+
+/// The human a rule's ship handoff ('Set Fleet Primary Ship', Captain_Human) goes to: this machine's player outside a match. In a
+/// match every machine must pick the same one: the human whose fleet the ship sails in, else the human of the lowest slot.
+/// PROVISIONAL: which human the original hands a ship to in a multiplayer battle is not read.
+fn rules_human(w: &World, ship: Entity) -> crate::commands::PlayerId {
+    let Some(players) = w.get_resource::<crate::commands::Players>().filter(|p| p.is_match()) else { return crate::commands::local_player(w) };
+    let side = w.get::<Ship>(ship).map(|s| s.side);
+    let humans = || players.list.iter().filter(|(_, p)| p.human);
+    humans().find(|(_, p)| Some(p.side) == side).or_else(|| humans().next()).map_or(players.local, |(id, _)| *id)
 }
 
 /// Moves one unit to `p` (the retail `Teleport Group/Unit`, with `heading` and `clear_speed` off): a ship loses its waypoints, an animal its

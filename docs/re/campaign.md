@@ -365,7 +365,7 @@ Still missing (warned at runtime, ignored), with the missions they block:
   limited to boardable bases. Mission 1 and 2 pickup/fallback paths are exercised by scripted smoke only, not yet by a normal-combat replay.
 - (done) mission 9 specials (`If Mortar explodes within Area`, Dark Matter explosion, Teleport Longboat): the autoplay bot completes
   mission 9 with them (#68). `Set Group Throttle Percent` sets the current throttle (0..1) of every
-  ship of the group, the human's included, on every map; it is no cap (read from the original's code, #939), so mission 9's Longboat
+  ship of the group, the human's included, on every map; it is no cap (the original's rule as recorded in #939), so mission 9's Longboat
   and mission 4's escorts stop and sail again on the next order.
 - dragons (`Dragon - Set AI Stance/Damage Threshold`; dragons are not spawned): missions 6-8 dragon encounters.
 - (done, provisional) Etherium currents (`*State Init* Setup Etherium Current`, missions 3, 4, 10): planar push plus two flowing textured river ribbons

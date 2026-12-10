@@ -194,6 +194,8 @@ pub(crate) struct Defs {
     ship_names: BTreeSet<String>,
     /// The map's team name ids (`map.json` `teams`); empty without a map.json.
     teams: BTreeSet<String>,
+    /// A `map.json` was given: its `teams` are the whole team list (a team field naming another team never holds).
+    map: bool,
     /// Flags, timers and counters the rules write (`Set Flag`, `Start Timer`, `OP Set Counter`, ...), by name.
     flags: BTreeSet<String>,
     timers: BTreeSet<String>,
@@ -384,6 +386,7 @@ impl Defs {
         d.point_set_len = mission["environment"]["point_sets"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_array().map_or(0, Vec::len))).collect();
         d.players.extend(names(map, "players"));
         d.teams = map["teams"].as_array().into_iter().flatten().filter_map(|t| t["name_id"].as_str()).map(String::from).collect();
+        d.map = map.is_object();
         // The interpreter reads the human player under its TWT name or as "Player0 Group" (`alias_player`).
         d.players.insert("Player0 Group".into());
         d.players.extend(mission["player_start"]["name"].as_str().map(String::from));
@@ -819,6 +822,11 @@ impl Checker<'_> {
             }
             Kind::Message if !d.accepts(Kind::Message, text) => self.warn(name, format!("message '{text}' has no media entry; the game falls back to a default")),
             Kind::ShipName if !d.accepts(Kind::ShipName, text) => self.warn(name, format!("ship name '{text}' has no media entry; the rule does nothing")),
+            // A team the map does not list has no members, on every map (#939 step 7): a team condition naming it never holds.
+            Kind::Team if d.map && !d.teams.contains(text) => {
+                let hint = self.suggest(text, d.teams.iter().map(String::as_str));
+                self.warn(name, format!("no team '{text}' in map.json `teams`: it has no members, so the condition never holds{hint}"));
+            }
             Kind::Flag => {
                 if role == Role::Action {
                     self.flags_set.insert(text.into());
@@ -1383,6 +1391,16 @@ mod tests {
         assert_eq!(with.len(), 2);
         assert!(with[0].message.contains("has no media entry"));
         assert_eq!(check(&m, &Value::Null, &json!({"speech": {"Hello": {}}})), vec![]);
+    }
+
+    #[test]
+    fn a_team_field_naming_a_team_the_map_does_not_list_is_a_warning() {
+        let cond = |team: &str| json!([{"Type": "Team has captured a ship from Group/Unit", "Team Name": team, "Group/Unit": "Rival", "Number Of Captures": 0}]);
+        let map = json!({"teams": [{"name_id": "NAVY"}], "players": [{"name": "Rival"}]});
+        let found = |team: &str| check(&mission(json!([rule(cond(team), json!([{"Type": "Set Flag Action", "Flag Name": "x", "Boolean Value": "TRUE"}]))])), &map, &Value::Null);
+        assert!(found("NAVY").iter().all(|p| !p.message.contains("team")), "{:?}", found("NAVY"));
+        let p = found("NAVVY");
+        assert!(p.iter().any(|p| p.level == Level::Warning && p.message.contains("no team 'NAVVY'") && p.message.contains("NAVY")), "{p:?}");
     }
 
     #[test]
