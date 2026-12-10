@@ -55,8 +55,7 @@ fn navigation(
     mut materials: ResMut<Assets<StandardMaterial>>,
     ships: Query<(Entity, &Transform, &Ship, Has<PlayerShip>)>,
     (fleets, table): (Res<crate::ship::Fleets>, crate::alliance::Viewer),
-    mission: Option<Res<crate::campaign::Mission>>,
-    skirmish: Option<Res<crate::rules::skirmish::SkirmishScript>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     mut indicators: Query<(&Navigation, &mut Transform, &mut Visibility), Without<Ship>>,
 ) {
     if indicators.is_empty() {
@@ -93,7 +92,7 @@ fn navigation(
     };
     let primary_tf = tf;
     // With no objective point, or 'NO OBJECTIVE POINT', the arrow is not shown. Decoded; the arrow's own routine is PROVISIONAL.
-    let goal = crate::panels::objective_goal(mission.as_deref(), skirmish.as_deref(), &fleets, &table);
+    let goal = crate::panels::objective_goal(mission.as_deref(), &fleets, &table);
     for (indicator, mut transform, mut vis) in &mut indicators {
         let selected = fleets.selected.and_then(|e| ships.get(e).ok());
         let (tf, ship) = if !indicator.arrow { selected.map_or((primary_tf, ship), |(_, t, s, _)| (t, s)) } else { (primary_tf, ship) };

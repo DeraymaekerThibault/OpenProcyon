@@ -1,9 +1,10 @@
 //! Dev autopilot for `--script mission` (tools/autoplay.py): steers the human's ship through a campaign mission from what its rules
 //! wait for. A test driver for unattended runs, not game behaviour; all its tuning is PROVISIONAL.
 use crate::EngineOrder;
-use crate::campaign::{Mission, MissionBase, MissionShip};
+use crate::campaign::{MissionBase, MissionShip};
 use crate::combat::{ArmedBase, Asteroid, Health, Library};
 use crate::docking::DockMsg;
+use crate::rules::BattleScript;
 use crate::rules::{RuleShip, RuleWorld, Script, Unit, Want, live_tasks, player_hits};
 use crate::{Config, Nearest, PlayerShip, Ship, game_to_bevy};
 use bevy::math::ops;
@@ -50,7 +51,7 @@ type Rocks<'w, 's> = Query<'w, 's, (Entity, &'static Transform, &'static Asteroi
 pub fn drive(
     cfg: Res<Config>,
     lib: Res<Library>,
-    mission: Option<ResMut<Mission>>,
+    mission: Option<ResMut<BattleScript>>,
     snapshot: Res<RuleWorld>,
     mut commands: Commands,
     mut ships: Query<RuleShip>,
@@ -79,7 +80,7 @@ pub fn drive(
 #[expect(clippy::too_many_arguments, reason = "a step of the autopilot system: takes the system's queries and resources")]
 fn drive_lent(
     lib: &Library,
-    mission: &mut Mission,
+    mission: &mut BattleScript,
     snapshot: &RuleWorld,
     commands: &mut Commands,
     ships: &mut Query<RuleShip>,

@@ -142,7 +142,7 @@ pub(super) fn run(
     mut console: ResMut<Console>,
     mut dev: ResMut<DevView>,
     mut restart: ResMut<crate::scenario::RestartRequest>,
-    mut active: crate::rules::active::ActiveScriptMut,
+    active: Option<ResMut<crate::rules::BattleScript>>,
     mut bare: ResMut<BareScript>,
     fleets: Option<Res<crate::ship::Fleets>>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
@@ -158,14 +158,13 @@ pub(super) fn run(
     if console.pending.is_empty() && !console.open {
         return;
     }
-    // The script the battle runs, with what applying its effects needs: a campaign mission, a skirmish map's script, or neither.
-    let in_mission = active.is_mission();
+    // The script the battle runs, with what applying its effects needs, or none. What a mission's script can do beyond a skirmish
+    // map's (cutscenes, levels, the human's ship handoff) follows the campaign run until #939 step 7.
+    let in_mission = extra.run.is_some();
     let null = serde_json::Value::Null;
-    let (script, paths, caps, mission_id): (&mut Script, &serde_json::Value, _, _) = if let Some(p) = active.parts() {
-        match p.mission_id {
-            Some(id) => (p.script, p.paths, Caps::MISSION, id.to_string()),
-            None => (p.script, p.paths, Caps::SKIRMISH_SCRIPT, String::new()),
-        }
+    let mut active = active;
+    let (script, paths, caps, mission_id): (&mut Script, &serde_json::Value, _, _) = if let Some(BattleScript { script, data, map, .. }) = active.as_deref_mut() {
+        if in_mission { (script, &data["paths"], Caps::MISSION, map.clone()) } else { (script, &data["paths"], Caps::SKIRMISH_SCRIPT, String::new()) }
     } else {
         (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE, String::new())
     };
@@ -375,7 +374,7 @@ mod tests {
     #[test]
     fn the_console_opens_without_mission_rules() {
         let mut app = skirmish();
-        assert!(app.world().get_resource::<Mission>().is_none());
+        assert!(app.world().get_resource::<BattleScript>().is_none());
         press(&mut app, KeyCode::Backquote);
         app.update();
         assert!(app.world().resource::<Console>().open, "the console key opens it in a skirmish");

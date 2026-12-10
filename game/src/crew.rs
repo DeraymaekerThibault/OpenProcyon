@@ -207,7 +207,7 @@ pub fn plugin(app: &mut App) {
 /// The world around the player that crew callouts react to (beyond the ships).
 #[derive(bevy::ecs::system::SystemParam)]
 struct Surroundings<'w, 's> {
-    mission: Option<ResMut<'w, crate::campaign::Mission>>,
+    mission: Option<ResMut<'w, crate::rules::BattleScript>>,
     table: crate::alliance::Viewer<'w>,
     sensors: Res<'w, crate::environment::Sensors>,
     holes: Query<'w, 's, &'static GlobalTransform, With<crate::blackhole::BlackHole>>,

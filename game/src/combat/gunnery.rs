@@ -373,7 +373,7 @@ pub(super) fn fire(
         (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>),
         (Or<(With<Asteroid>, With<crate::environment::SpaceAnimal>, With<ArmedBase>)>, Without<GunPart>),
     >,
-    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
+    (campaign, table): (Option<Res<crate::rules::BattleScript>>, crate::alliance::Viewer),
     mut shooters: Query<(
         Entity,
         &Transform,
@@ -976,7 +976,7 @@ pub(super) fn base_fire(
     (mut rng, spawn_order): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>),
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
-    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
+    (campaign, table): (Option<Res<crate::rules::BattleScript>>, crate::alliance::Viewer),
     mut bases: Query<(Entity, &Transform, &crate::campaign::MissionBase, &ArmedBase, &Health, &mut GunStates, Option<&IslandGunnery>, Option<&Visibility>), Without<GunPart>>,
     ships: Query<(&Transform, &Ship, &Health, Option<&crate::campaign::MissionShip>, Entity, &crate::ship::TargetSlot)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,

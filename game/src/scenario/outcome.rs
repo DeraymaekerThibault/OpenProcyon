@@ -74,8 +74,8 @@ pub fn outcome(
         Option<Res<victory::Victory>>,
         Option<Res<combat::Library>>,
         Option<Res<ship::Fleets>>,
-        Option<Res<crate::rules::skirmish::SkirmishScript>>,
-        Option<Res<campaign::Mission>>,
+        Option<Res<crate::rules::BattleScript>>,
+        Option<Res<campaign::CampaignRun>>,
         Option<Res<crate::commands::Players>>,
     ),
     all: Query<(Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>), Without<crate::lifeboats::Lifeboat>>,
@@ -92,8 +92,9 @@ pub fn outcome(
     }
     // A mission ends when its rules end it ('End Game', its objectives), at once and through the same decision. PROVISIONAL: its end
     // speech and end text stay the rules' own, so it shows no end line.
-    if let Some(m) = &rules.4 {
-        if let Some((_, won)) = &m.script.ended {
+    // Until the one end path (#939 step 8): the battle a mission's spawn built (`campaign::CampaignRun`) ends this way.
+    if rules.4.is_some() {
+        if let Some((_, won)) = rules.3.as_ref().and_then(|m| m.script.ended.as_ref()) {
             decide(if *won { Outcome::Victory } else { Outcome::Defeat }, None, &mut out, &mut message, &mut line, &mut cfg);
             line.0 = None;
         }

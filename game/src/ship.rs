@@ -389,7 +389,6 @@ pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
 /// leash, follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
 pub fn ai(
     cfg: Res<Config>,
-    mission: Option<Res<campaign::Mission>>,
     mut ships: Query<(Entity, &Transform, &mut Ship, &Health, Has<crate::commands::Commander>, Option<&FleetPilot>, Option<&FleetMember>, Option<&combat::GunStates>)>,
     busy: Query<(), CaptainBusy>,
     sensors: Res<crate::environment::Sensors>,
@@ -412,19 +411,21 @@ pub fn ai(
         crate::alliance::Hostility,
         Query<(&Transform, &combat::Asteroid), Without<Ship>>,
     ),
-    (dragons, mut latched, players, battle): (
+    (dragons, mut latched, players, battle, run): (
         Query<(Entity, &Transform, &crate::environment::SpaceAnimal, &crate::dragons::Dragon), Without<Ship>>,
         Local<std::collections::HashSet<Entity>>,
         Option<Res<crate::commands::Players>>,
         Option<Res<crate::scenario::Battle>>,
+        Option<Res<crate::campaign::CampaignRun>>,
     ),
 ) {
     if start.is_new() {
         (*explore, *breakoffs, *clocks, *courses, *latched) = Default::default();
     }
     let mut targets = CaptainTargets(slots.iter().filter_map(|(e, s)| s.0.map(|h| (e, (h.target, h.age, h.aim, h.can_override)))).collect());
-    // A mission is loaded (not the map's campaign flag, `scenario::Battle`: later steps of #939 retire this test).
-    let in_mission = mission.is_some();
+    // A campaign run (`campaign::CampaignRun`, not the map's campaign flag): its ships keep their scripted paths and the demo
+    // autopilot is off (#939 step 7 retires this test).
+    let in_mission = run.is_some();
     // Scripted ships: hidden ones and dummies wait for the script; one following a group takes a target but no course from the captain.
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());

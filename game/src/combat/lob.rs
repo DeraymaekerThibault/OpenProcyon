@@ -119,7 +119,7 @@ pub fn detonate(
     mut msgs: MessageReader<Detonate>,
     mut sfx: MessageWriter<Sfx>,
     mut rng: ResMut<SimRng>,
-    mission: Option<ResMut<crate::campaign::Mission>>,
+    mission: Option<ResMut<crate::rules::BattleScript>>,
 ) {
     let mut mission = mission;
     for d in msgs.read() {

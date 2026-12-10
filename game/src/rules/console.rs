@@ -327,7 +327,7 @@ impl Command {
     }
 }
 
-/// What a command needs from the battle it runs in. Commands depend on this, not on which resource (`Mission`, `SkirmishScript`) the
+/// What a command needs from the battle it runs in. Commands depend on this, not on which resource (`BattleScript`, `scenario::Battle`) the
 /// battle happens to hold: one dispatch (`Script::console_run_with`) refuses a command whose need the battle cannot meet and says why.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Needs {
@@ -356,7 +356,7 @@ impl Needs {
 /// What the running battle offers (`Needs` it can meet). The default is a campaign mission, which offers everything.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Caps {
-    /// A rules script runs (`Mission` or `SkirmishScript`).
+    /// A rules script runs (`BattleScript`).
     pub rules: bool,
     /// It is a campaign mission.
     pub mission: bool,

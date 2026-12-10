@@ -268,7 +268,7 @@ struct Sources<'w, 's> {
     vtime: Res<'w, Time<Virtual>>,
     /// The frame's game clock, as the classic HUD's animations read it.
     time: Res<'w, Time>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     toggles: Res<'w, crate::panels::Toggles>,
     fleet: Res<'w, crate::panels::FleetHud>,
     chat: Res<'w, crate::panels::ChatLog>,

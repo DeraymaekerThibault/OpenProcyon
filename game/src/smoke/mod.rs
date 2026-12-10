@@ -9,7 +9,7 @@ mod trace;
 pub use fleet::fleet_smoke;
 
 use crate::EngineOrder;
-use crate::{Config, campaign::Mission, rules::RuleShip};
+use crate::{Config, rules::BattleScript, rules::RuleShip};
 use bevy::prelude::*;
 
 // One list defines accepted CLI names and their existing string representation.
@@ -113,7 +113,7 @@ pub fn plugin(app: &mut App) {
 /// could not hold afterwards.
 fn console(
     cfg: Res<Config>,
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     mut console: ResMut<crate::rules::console::Console>,
     cheats: Res<crate::rules::console::Cheats>,
     player: Query<&crate::campaign::MissionShip, With<crate::PlayerShip>>,
@@ -274,7 +274,7 @@ fn animals(
 }
 
 /// Jump to the tender and damage the player to exercise repair; called at the original point in rule dispatch.
-pub(crate) fn dock(cfg: &Config, mission: &mut Mission, skipped: &mut bool, ships: &mut Query<RuleShip>, table: &crate::alliance::Alliances) {
+pub(crate) fn dock(cfg: &Config, mission: &mut BattleScript, skipped: &mut bool, ships: &mut Query<RuleShip>, table: &crate::alliance::Alliances) {
     if !matches!(cfg.script, Some(Script::Dock | Script::DockClick | Script::DockMenu)) || mission.opening.is_some() || *skipped {
         return;
     }
@@ -309,7 +309,7 @@ pub struct ShotHooks {
 
 /// PROCYON_END_SHOT=<png> saves a screenshot 3 s after the mission ends and quits; PROCYON_NIS_SHOT=<png> saves one 4 s into the
 /// third script NIS (rule time > 400 s) and quits shortly after.
-pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mission>, mut hooks: Local<ShotHooks>, mut exit: MessageWriter<AppExit>) {
+pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<BattleScript>, mut hooks: Local<ShotHooks>, mut exit: MessageWriter<AppExit>) {
     static ENV: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> = std::sync::OnceLock::new();
     let (end_path, nis_path) = ENV.get_or_init(|| (std::env::var_os("PROCYON_END_SHOT"), std::env::var_os("PROCYON_NIS_SHOT")));
     let dt = time.delta_secs();
@@ -357,7 +357,7 @@ pub fn autoplay() -> bool {
 /// `STUCK_NIS`, the player's ship stops getting anywhere or the time limit passes, log one `autoplay end` line (outcome and the rules that never fired) and quit.
 pub fn autoplay_end(
     time: Res<Time>,
-    mission: Res<Mission>,
+    mission: Res<BattleScript>,
     player: Query<&Transform, With<crate::PlayerShip>>,
     mut nis: Local<f32>,
     mut since_end: Local<f32>,
@@ -394,7 +394,7 @@ pub fn autoplay_end(
     let point = sc.point.and_then(|i| mission.data["points"][i]["Name"].as_str()).unwrap_or("none");
     info!("autoplay state point={point:?} tasks={:?}", sc.tasks_text());
     info!("autoplay end outcome={outcome:?} time={:.0} never_fired={:?}", sc.time, sc.never_fired());
-    crate::rules::write_report(&mission.id, sc, None);
+    crate::rules::write_report(&mission.map, sc, None);
     *reported = true;
     exit.write(crate::exit::app_exit(0));
 }

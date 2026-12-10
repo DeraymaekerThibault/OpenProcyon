@@ -153,12 +153,11 @@ fn push_labels(labels: &mut Vec<MapLabel>, map_text: &serde_json::Value, shown: 
 fn describe(
     mut contents: ResMut<StarmapContents>,
     open: Query<(), With<Starmap>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Has<PlayerShip>)>,
     animals: Query<(Entity, &Transform), (With<crate::environment::SpaceAnimal>, Without<Ship>)>,
     (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
-    active: crate::rules::active::ActiveScript,
-    fleets: Res<crate::ship::Fleets>,
+    (fleets, run): (Res<crate::ship::Fleets>, Option<Res<crate::campaign::CampaignRun>>),
 ) {
     contents.icons.clear();
     contents.labels.clear();
@@ -180,11 +179,11 @@ fn describe(
             icon(MapIconKind::Whale, transform);
         }
     }
-    if mission.is_none()
-        && let Some(script) = active.script()
-    {
-        // Skirmish (retail, Border Dispute): the map's place names, the human team's objective point and an "Objectives:" panel.
-        push_labels(&mut contents.labels, active.map_text(), &script.map_text);
+    let Some(mission) = mission else { return };
+    let script = &mission.script;
+    push_labels(&mut contents.labels, mission.map_text(), &script.map_text);
+    if run.is_none() {
+        // Skirmish (retail, Border Dispute): the human team's objective point and an "Objectives:" panel.
         if let Some(team) = script.team_of(&table.owner(fleets.local))
             && let Some((point, task)) = script.team_objective(team)
         {
@@ -195,16 +194,14 @@ fn describe(
         }
         return;
     }
-    let Some(mission) = mission else { return };
     // Campaign: the "Objectives:" panel lists the active tasks, the same panel skirmish shows (the battle screen itself shows none).
-    let tasks = mission.script.tasks_text();
+    let tasks = script.tasks_text();
     contents.objective = (!tasks.is_empty()).then_some(tasks);
-    if mission.script.point_on_map
-        && let Some(position) = crate::campaign::objective_point(&mission)
+    if script.point_on_map
+        && let Some(position) = mission.objective_point()
     {
         contents.icons.push(MapIcon { kind: MapIconKind::Objective, position, yaw: 0.0 });
     }
-    push_labels(&mut contents.labels, &mission.data["map_text"], &mission.script.map_text);
 }
 
 #[cfg(test)]

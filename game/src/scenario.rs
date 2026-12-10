@@ -264,9 +264,9 @@ pub fn leave_battle(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, old
     for e in &old {
         commands.entity(e).despawn();
     }
-    commands.remove_resource::<campaign::Mission>();
+    commands.remove_resource::<crate::rules::BattleScript>();
+    commands.remove_resource::<campaign::CampaignRun>();
     commands.remove_resource::<Battle>();
-    commands.remove_resource::<crate::rules::skirmish::SkirmishScript>();
     commands.insert_resource(ship::Fleets::default());
     commands.queue(|world: &mut World| {
         world.resource_mut::<Orbit>().focus = None;
@@ -276,7 +276,8 @@ pub fn leave_battle(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, old
 
 /// A fresh scenario must not inherit pause from the battle it replaces; keep the chosen game speed.
 pub fn reset_fleets(world: &mut World) {
-    world.remove_resource::<campaign::Mission>();
+    world.remove_resource::<crate::rules::BattleScript>();
+    world.remove_resource::<campaign::CampaignRun>();
     world.remove_resource::<Battle>();
     world.insert_resource(ship::Fleets::default());
     world.insert_resource(crate::environment::Sensors::default());
@@ -347,7 +348,7 @@ pub fn restart(
     mut cfg: ResMut<Config>,
     mut cheats: ResMut<crate::rules::console::Cheats>,
     mut dev: ResMut<crate::rules::console::DevView>,
-    mission: Option<Res<campaign::Mission>>,
+    (script, run): (Option<Res<crate::rules::BattleScript>>, Option<Res<campaign::CampaignRun>>),
     shapes: Res<collision::Shapes>,
     asteroids: Res<data::AsteroidDefs>,
     old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>,
@@ -364,7 +365,8 @@ pub fn restart(
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
     let scripted = cfg.script == Some(crate::smoke::Script::Restart) && cfg.frame == 400 && loading.is_none();
     // N after a won mission continues the campaign.
-    let next = mission.filter(|m| keys.just_pressed(KeyCode::KeyN) && m.script.ended.as_ref().is_some_and(|e| e.1)).and_then(|m| campaign::next(&m.id));
+    let won = script.is_some_and(|s| s.script.ended.as_ref().is_some_and(|e| e.1));
+    let next = run.filter(|_| keys.just_pressed(KeyCode::KeyN) && won).and_then(|r| campaign::next(&r.mission));
     let asked = request.as_mut().is_some_and(|r| std::mem::take(&mut r.0));
     if !keys.just_pressed(KeyCode::KeyR) && !scripted && !asked && next.is_none() {
         return;

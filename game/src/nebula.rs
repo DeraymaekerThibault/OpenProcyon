@@ -399,7 +399,7 @@ fn lightning_point(poly: &crate::rules::Region, offset: Vec3, ships: &[Vec3], rn
 fn storms(
     time: Res<Time>,
     lib: Res<crate::combat::Library>,
-    active: crate::rules::active::ActiveScript,
+    active: Option<Res<crate::rules::BattleScript>>,
     setups: Option<Res<Storms>>,
     damage: Option<Res<WeatherDamage>>,
     shift: Res<StormShift>,
@@ -418,7 +418,7 @@ fn storms(
     if map.is_changed() {
         timers.clear();
     }
-    let trap = active.script().is_some_and(|s| s.nebula_trap);
+    let trap = active.as_ref().is_some_and(|s| s.script.nebula_trap);
     let dt = time.delta_secs();
     let mut rnd = || rng.nebula.f();
     for n in &map.0 {
@@ -732,7 +732,7 @@ pub fn plugin(app: &mut App) {
 }
 
 fn update(
-    active: crate::rules::active::ActiveScript,
+    active: Option<Res<crate::rules::BattleScript>>,
     mut commands: Commands,
     time: Res<Time>,
     assets: Res<AssetServer>,
@@ -757,7 +757,7 @@ fn update(
         }
         let centre = gt.translation();
         // 'Set Nebula Fadeout Distance': clouds fade out over that distance beyond it (PROVISIONAL linear ramp).
-        let fade = active.script().and_then(|s| s.nebula_fade).map_or(1.0, |d| (1.0 - ((cam.distance(centre) - c.radius) - d) / d.max(1.0)).clamp(0.0, 1.0));
+        let fade = active.as_ref().and_then(|s| s.script.nebula_fade).map_or(1.0, |d| (1.0 - ((cam.distance(centre) - c.radius) - d) / d.max(1.0)).clamp(0.0, 1.0));
         c.fade = fade;
         let rgb = [0, 1, 2].map(|i| looped(&c.colours[i], c.age) * fade);
         let (mut pos, mut uv, mut col) = (vec![], vec![], vec![]);

@@ -205,7 +205,7 @@ fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transfor
 
 fn think(
     time: Res<Time>,
-    active: crate::rules::active::ActiveScript,
+    active: Option<Res<crate::rules::BattleScript>>,
     fxl: Option<Res<crate::fx::FxLib>>,
     mut commands: Commands,
     mut dragons: Query<(Entity, &mut Dragon, &mut SpaceAnimal, &Transform, &mut Visibility, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
@@ -214,7 +214,7 @@ fn think(
     mut sfx: MessageWriter<crate::audio::Sfx>,
     (mut shoot, table): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility),
 ) {
-    let Some(sc) = active.script() else { return };
+    let Some(sc) = active.as_ref().map(|a| &a.script) else { return };
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
     for (e, mut d, mut animal, tf, mut vis, number) in &mut dragons {

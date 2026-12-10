@@ -473,7 +473,7 @@ pub fn in_game_volume(vol: &Value, x: f32, y: f32) -> bool {
     Region::from_json(vol).contains(Vec2::new(x, y))
 }
 
-/// How a skirmish map script ended the game (`"victory": "script"`, see `SkirmishScript`); victory.rs turns it into the human's
+/// How a skirmish map script ended the game (`"victory": "script"`, see `rules::skirmish`); victory.rs turns it into the human's
 /// outcome.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum EndKind {

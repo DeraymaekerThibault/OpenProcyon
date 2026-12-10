@@ -2,8 +2,8 @@ use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use super::BattleScript;
 use crate::Nearest;
-use crate::campaign::Mission;
 use crate::game_to_bevy;
 use crate::names::Owner;
 
@@ -290,14 +290,16 @@ fn opening_rule(name: &str) -> bool {
     name.starts_with("Opening NIS") || name.starts_with("START Opening NIS")
 }
 
-pub fn locked(m: Option<&Mission>) -> bool {
-    m.is_some_and(|m| m.script.nis || m.script.crew_screen || m.script.ended.is_some())
+/// The script holds the player's input: a cutscene, the Crew & Arms screen, or a mission that ended (a skirmish script that decides its
+/// game ends through victory.rs and plays on under the end line).
+pub fn locked(m: Option<&BattleScript>) -> bool {
+    m.is_some_and(|m| m.script.nis || m.script.crew_screen || (m.script.ended.is_some() && !m.script.skirmish_decides))
 }
-pub fn nis(m: Option<&Mission>) -> bool {
+pub fn nis(m: Option<&BattleScript>) -> bool {
     m.is_some_and(|m| m.script.nis)
 }
 /// A script NIS whose script has not aimed the camera (no focus and no attached unit, as in mission 4's opening): the NIS camera has
 /// nothing to do, so the normal chase camera keeps running. PROVISIONAL: the original's default NIS camera is not decoded.
-pub fn nis_camera_idle(m: Option<&Mission>) -> bool {
+pub fn nis_camera_idle(m: Option<&BattleScript>) -> bool {
     m.is_some_and(|m| m.script.nis && m.script.cam.attach.is_none() && m.script.cam.focus_unit.is_none() && m.script.cam.focus_point.is_none())
 }

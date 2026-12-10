@@ -4,7 +4,7 @@ use bevy::math::ops;
 use bevy::prelude::*;
 use serde_json::Value;
 
-use crate::{Scenario, Ship, campaign::Mission, game_to_bevy, rules::Unit};
+use crate::{Scenario, Ship, game_to_bevy, rules::BattleScript, rules::Unit};
 
 struct SensorObject {
     at: Vec3,
@@ -59,7 +59,7 @@ impl Sensors {
         self.objects.get(&e).map(|o| o.sphere)
     }
     /// Any live member of the observer's group can supply sight, using collision surface distance.
-    pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&Mission>) -> bool {
+    pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&BattleScript>) -> bool {
         self.sight(observer, target, crate::briefing::active(mission) || crate::rules::nis(mission), true)
     }
     /// The computer captain's scan: `in_sight` without nebulae (the original's target and repair-dock scans have no line test).
@@ -87,15 +87,15 @@ impl Sensors {
     }
     /// Whether the player's view shows the object: seen at the last once-a-second re-test, or still fading out after it was lost
     /// (and not script-hidden or dead). Interface, labels, radar, picking and the ship's own effects follow this.
-    pub fn player_sees(&self, target: Entity, _mission: Option<&Mission>) -> bool {
+    pub fn player_sees(&self, target: Entity, _mission: Option<&BattleScript>) -> bool {
         self.objects.get(&target).is_some_and(|o| o.shown) && self.sightings.get(&target).is_some_and(|s| s.seen || s.fade > 0.0)
     }
     /// A line between two objects (grapple, tow) is drawn only while the view shows both ends.
-    pub fn player_sees_both(&self, a: Entity, b: Entity, mission: Option<&Mission>) -> bool {
+    pub fn player_sees_both(&self, a: Entity, b: Entity, mission: Option<&BattleScript>) -> bool {
         self.player_sees(a, mission) && self.player_sees(b, mission)
     }
     /// The player's sight test as it stands this frame (what the once-a-second re-test asks).
-    pub fn sees_now(&self, target: Entity, mission: Option<&Mission>) -> bool {
+    pub fn sees_now(&self, target: Entity, mission: Option<&BattleScript>) -> bool {
         let Some(to) = self.objects.get(&target).filter(|o| o.shown) else { return false };
         let Some(primary) = self.primary else { return true }; // Native no-current-ship case.
         if crate::briefing::active(mission) || crate::rules::nis(mission) {
@@ -115,7 +115,7 @@ impl Sensors {
     /// once at full fade. Otherwise every object is re-tested when more than `SIGHT_RETEST` has passed since the last re-test, and
     /// the fade moves toward 1 while seen and toward 0 while not by `SIGHT_FADE_RATE` x dt. On a re-test frame an object that was
     /// shown or is seen again takes no fade step (the original restarts its fade clock then).
-    pub fn advance_sightings(&mut self, mission: Option<&Mission>, now: f64, dt: f32) {
+    pub fn advance_sightings(&mut self, mission: Option<&BattleScript>, now: f64, dt: f32) {
         let retest = self.retest_now || self.retested.is_none_or(|t| now - t > SIGHT_RETEST);
         if retest {
             self.retested = Some(now);
@@ -152,7 +152,7 @@ impl Sensors {
 /// docs/re/visibility.md §5). It is a frame system, not a tick one, and nothing in the simulation reads it. Under `--fixed-step`
 /// Bevy advances real time by one `BATTLE_TICK` per frame too, so a fixed-step run gets the same view whatever the machine's frame
 /// rate (`under_fixed_step_the_view_advances_one_tick_per_frame_whatever_the_frame_rate`).
-fn advance_sightings(mut sensors: ResMut<Sensors>, mission: Option<Res<Mission>>, time: Res<Time<Real>>) {
+fn advance_sightings(mut sensors: ResMut<Sensors>, mission: Option<Res<BattleScript>>, time: Res<Time<Real>>) {
     sensors.advance_sightings(mission.as_deref(), time.elapsed_secs_f64(), time.delta_secs());
 }
 
@@ -189,10 +189,10 @@ pub fn refresh_sensors(
         (Without<Ship>, Or<(With<crate::combat::ArmedBase>, With<crate::collision::Obstacle>, With<SpaceAnimal>, With<crate::combat::Asteroid>, With<crate::docking::Dockable>)>),
     >,
     table: crate::alliance::Hostility,
-    active: crate::rules::active::ActiveScript,
+    active: Option<Res<crate::rules::BattleScript>>,
 ) {
     // ponytail: the few nebula outlines are copied every snapshot; keep them across snapshots if this shows in a profile.
-    sensors.set_nebulae(active.environment(), active.volumes());
+    sensors.set_nebulae(active.as_ref().map_or(&Value::Null, |a| a.environment()), active.as_ref().map_or(&Value::Null, |a| a.volumes()));
     // Allies share cloak knowledge: a ship is known to every side the table allies with one in its list, read afresh each tick.
     let mut sides: Vec<crate::Side> = ships.iter().map(|s| s.2.side).collect();
     sides.sort_by_key(|s| s.0);
@@ -494,7 +494,7 @@ pub struct Unseen;
 pub fn mark_unseen_ship_effects(
     mut commands: Commands,
     sensors: Res<Sensors>,
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     dev: Option<Res<crate::rules::console::DevView>>,
     ships: Query<&crate::combat::Health, With<Ship>>,
     mut fx: Query<(Entity, &ChildOf, &mut Visibility, Has<Unseen>), (With<crate::fx::Fx>, Without<crate::combat::Transient>, Without<crate::wake::Wake>)>,
@@ -718,7 +718,7 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
 
 fn update(
     time: Res<Time>,
-    active: crate::rules::active::ActiveScript,
+    active: Option<Res<crate::rules::BattleScript>>,
     mut animals: Query<(&mut SpaceAnimal, &mut Transform, Has<crate::dragons::Dragon>), (Without<Ship>, Without<crate::combat::Asteroid>)>,
     ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
     rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
@@ -727,7 +727,7 @@ fn update(
 ) {
     let dt = time.delta_secs();
     // The mission's or the skirmish map's whale (#707: a skirmish map's whales used to wait for a mission and never swam).
-    let def = &active.environment()["whale"];
+    let def = active.as_ref().map_or(&Value::Null, |a| &a.environment()["whale"]);
     // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
     let mut bodies = vec![];
     if animals.iter().any(|(a, _, dragon)| !dragon && a.visible && !a.paused && a.speed > 0.0) {

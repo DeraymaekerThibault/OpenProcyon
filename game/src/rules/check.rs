@@ -1026,7 +1026,7 @@ pub fn outside_world(mission: &Value, map: &Value) -> Vec<Finding> {
 /// entry's `id`, its message naming the earlier entry's file and JSON pointer (`map.json /objects/2`; `mission /ships/0`). `file` is
 /// "map.json" for a map entry and empty for a mission one, as for [`outside_world`]. An entry of the mission (or skirmish `script.json`)
 /// that has the same id and the same `type` as one of `map.json` is the same entity described twice, not a clash: the script's
-/// `ships` name the map's ships by id (`SkirmishScript::ship_names`), and a mission ship of a hull with no ship class (a wreck) only
+/// `ships` name the map's ships by id (`skirmish::ship_names`), and a mission ship of a hull with no ship class (a wreck) only
 /// adds group and rule membership to the map's object. A repeat within one file, or with a different type, still warns. PROVISIONAL:
 /// a warning rather than an error because no retail file could be read to see whether the originals ever repeat an id; the
 /// same-entity rule is read from the spawn code, not from the original.

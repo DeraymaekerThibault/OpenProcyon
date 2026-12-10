@@ -125,7 +125,7 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
     let far = ship(&mut app, "Ship_Navy_Cutter", "PlayerStart", Vec3::new(0.0, 0.0, 15.5), false); // just outside the 12 + boat sphere
     app.update();
     assert!(app.world().get_entity(b).is_ok(), "just outside contact: not collected");
-    assert!(!app.world().resource::<Mission>().script.lifeboat_owners().is_empty());
+    assert!(!app.world().resource::<BattleScript>().script.lifeboat_owners().is_empty());
     let dead = ship(&mut app, "Ship_Navy_Cutter", "Schooner2", Vec3::ZERO, false);
     app.world_mut().get_mut::<Health>(dead).unwrap().destroyed = true;
     let other_boat = boat(&mut app, Vec3::ZERO);
@@ -135,7 +135,7 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
     let nearer = ship(&mut app, "Ship_Navy_Cutter", "Schooner2", Vec3::new(0.0, 0.0, 3.0), false);
     app.update();
     app.update();
-    let m = &app.world().resource::<Mission>().script;
+    let m = &app.world().resource::<BattleScript>().script;
     assert_eq!((m.lifeboats_saved_by("Schooner2", "Pirates"), m.lifeboats_saved_by("PlayerStart", "Pirates")), (2, 0), "an AI ally collects both, only the nearest collects");
     assert!(app.world().get_entity(b).is_err() && app.world().get_entity(other_boat).is_err() && app.world().get_entity(nearer).is_ok());
     assert_eq!(m.score, 0, "AI collection scores nothing");

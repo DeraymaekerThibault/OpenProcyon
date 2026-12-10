@@ -104,7 +104,7 @@ fn button_sounds(
 
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn screen(
-    mission: Option<ResMut<crate::campaign::Mission>>,
+    (mission, run): (Option<ResMut<crate::rules::BattleScript>>, Option<Res<crate::campaign::CampaignRun>>),
     state: Res<State<crate::menu::Screen>>,
     mut points: ResMut<CampaignPoints>,
     lib: Res<Library>,
@@ -122,7 +122,8 @@ fn screen(
     if *state.get() != crate::menu::Screen::Battle || loading.is_some() {
         return;
     }
-    let want = mission.as_deref().is_some_and(|m| m.script.crew_screen && !crate::rules::nis(Some(m)));
+    // The campaign roster's screen: a campaign run's script opens it ('Open Crew and Arms Screens').
+    let want = run.is_some() && mission.as_deref().is_some_and(|m| m.script.crew_screen && !crate::rules::nis(Some(m)));
     if !want {
         if model.open {
             *model = ScreenModel::default();

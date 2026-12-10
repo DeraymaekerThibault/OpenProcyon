@@ -5,7 +5,7 @@ use crate::PlayerShip;
 #[test]
 fn rule_keys_latch_until_a_tick_and_opening_skip_is_not_queued_twice() {
     let data = serde_json::json!({"rules": []});
-    let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = App::new();
     let binds = crate::bindings::Bindings::default();
     let skip = binds.key(crate::bindings::Act::SkipSpeech);
@@ -19,17 +19,19 @@ fn rule_keys_latch_until_a_tick_and_opening_skip_is_not_queued_twice() {
     app.update();
     let pending = app.world().resource::<RuleInput>();
     assert!(!pending.skip_speech, "consumed commands are not repeated");
-    app.world_mut().resource_mut::<Mission>().opening = Some(default());
+    app.world_mut().resource_mut::<BattleScript>().opening = Some(default());
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset(skip);
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(skip);
     app.update();
     assert!(!app.world().resource::<RuleInput>().skip_speech, "the opening briefing owns this skip");
 }
 
-/// The rules `update` system on its own, with the resources and messages it reads; `mission` is the script under test.
-fn rules_app(mission: Mission) -> App {
-    let map = mission.id.clone();
+/// The rules `update` system on its own, with the resources and messages it reads; `mission` is the script under test, played as
+/// a campaign run on a campaign map.
+fn rules_app(mission: BattleScript) -> App {
+    let map = mission.map.clone();
     let mut app = script_app(&map);
+    app.insert_resource(crate::campaign::CampaignRun { mission: map, ship: None }).insert_resource(crate::scenario::Battle { campaign: true });
     app.insert_resource(mission);
     app
 }
@@ -40,10 +42,8 @@ fn side_for(app: &App, owner: &str) -> Side {
     let w = app.world();
     if let Some(t) = w.get_resource::<crate::alliance::Alliances>() {
         t.side_or_neutral(owner)
-    } else if let Some(m) = w.get_resource::<Mission>() {
+    } else if let Some(m) = w.get_resource::<BattleScript>() {
         m.script.alliances.side_or_neutral(owner)
-    } else if let Some(s) = w.get_resource::<crate::rules::skirmish::SkirmishScript>() {
-        s.script.alliances.side_or_neutral(owner)
     } else {
         Side::Player
     }
@@ -53,13 +53,7 @@ fn side_for(app: &App, owner: &str) -> Side {
 fn owner_of(app: &App, e: Entity) -> String {
     let w = app.world();
     let side = w.get::<MissionBase>(e).map(|b| b.side).or_else(|| w.get::<Ship>(e).map(|s| s.side)).expect("a ship or a base");
-    if let Some(t) = w.get_resource::<crate::alliance::Alliances>() {
-        t.owner(side).to_string()
-    } else if let Some(m) = w.get_resource::<Mission>() {
-        m.script.alliances.owner(side).to_string()
-    } else {
-        w.resource::<crate::rules::skirmish::SkirmishScript>().script.alliances.owner(side).to_string()
-    }
+    if let Some(t) = w.get_resource::<crate::alliance::Alliances>() { t.owner(side).to_string() } else { w.resource::<BattleScript>().script.alliances.owner(side).to_string() }
 }
 
 /// `rules_app` without a script (a test inserts the mission or the skirmish map's script).
@@ -131,7 +125,7 @@ fn hit_and_fire_events_reach_a_skirmish_script() {
     app.world_mut().write_message(Hit { shooter: ship, victim: base });
     app.world_mut().write_message(Fired { shooter: ship, target: Some(base), bullet: "Bullet_CannonBall_Light".into(), torpedo: false, mine: false });
     app.update();
-    let sc = &app.world().resource::<SkirmishScript>().script;
+    let sc = &app.world().resource::<BattleScript>().script;
     assert_eq!(sc.hits_by.get(&("Reds".to_string(), base)), Some(&1), "the hit is the shooter's player's");
     assert_eq!(sc.fired_at.get(&ship).map(|f| f.1), Some(base));
 }
@@ -146,7 +140,7 @@ fn a_skirmish_scripts_clock_stops_under_the_esc_menu() {
     let clock = |app: &mut App| {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(500));
         app.update();
-        app.world().resource::<SkirmishScript>().script.time
+        app.world().resource::<BattleScript>().script.time
     };
     let running = clock(&mut app);
     assert!(running > 0.0);
@@ -242,10 +236,10 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
     app.update();
     let owner = owner_of(&app, base);
     assert_eq!(owner, "SmugglerCampEnemy");
-    assert!(app.world().resource::<Mission>().script.hostile(&owner, &player_owner));
+    assert!(app.world().resource::<BattleScript>().script.hostile(&owner, &player_owner));
     app.world_mut().resource_mut::<Messages<Fired>>().write(Fired { shooter: base, target: Some(player), bullet: "Bullet_CannonBall_Light".into(), torpedo: false, mine: false });
     app.update();
-    let script = &app.world().resource::<Mission>().script;
+    let script = &app.world().resource::<BattleScript>().script;
     assert!(script.timers.contains_key("OnyxFirePause"), "the first tower shot unlocks the next dialogue");
     assert!(script.timers.contains_key("SmugglerCampSwitchTwo"));
 }
@@ -337,7 +331,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
 fn ai_world() -> App {
     // The convoy and its escort are allied players of the battle.
     let data = serde_json::json!({"players": ["Convoy", "Escort", "Navy"], "alliances": [["Convoy", "Escort"], ["Escort", "Convoy"]], "rules": []});
-    let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = App::new();
     app.insert_resource(mission.script.alliances.clone())
         .insert_resource(mission)
@@ -425,7 +419,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
              "actions": [{"Type": "Set Flag Action", "Flag Name": "two mines", "Boolean Value": "TRUE"}, {"Type": "Set Group/Unit Owner", "Group/Unit Name": "Field", "New Owner": "Pirates"}]},
         ],
     });
-    let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = rules_app(mission);
     let class = crate::fixed_tests::synthetic_class();
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
@@ -442,7 +436,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
         .into();
     app.update();
     app.update();
-    assert!(app.world().resource::<Mission>().script.flag("two mines"), "both mines are in the group the rules see");
+    assert!(app.world().resource::<BattleScript>().script.flag("two mines"), "both mines are in the group the rules see");
     for e in mines {
         let mine = app.world().get::<crate::combat::MapMine>(e).unwrap();
         assert_eq!(mine.owner, "Pirates", "Set Group/Unit Owner hands a mission's mine to a player");
@@ -453,7 +447,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
 // ---- The appliers of the engine-added orders, through the real rules `update` system (asset-free: one synthetic class).
 
 fn order_app(data: serde_json::Value) -> App {
-    let mission = Mission { id: "one".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mission = BattleScript { map: "one".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = rules_app(mission);
     app.insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() });
     app.init_resource::<crate::campaign::CampaignValues>();
@@ -570,7 +564,7 @@ fn hiding_a_ship_makes_it_pass_through_everything_and_showing_it_undoes_set_coll
     let hull = order_ship(&mut app, 1, "Navy", Vec3::ZERO);
     app.update();
     assert!(app.world().get::<crate::collision::Ghost>(hull).is_some(), "hidden: collides with nothing");
-    app.world_mut().resource_mut::<Mission>().script.flags.insert("show".into(), true);
+    app.world_mut().resource_mut::<BattleScript>().script.flags.insert("show".into(), true);
     app.update();
     app.update();
     assert!(app.world().get::<MissionShip>(hull).unwrap().visible);
@@ -593,7 +587,7 @@ fn op_abandon_ship_disables_the_hull_once_and_leaves_it_alive() {
     assert!(app.world().get::<crate::lifeboats::Abandoned>(hull).is_some());
     assert_eq!((ship.cap, ship.order, ship.waypoints.len()), (0.0, EngineOrder::Stop, 0));
     assert!(ms.hold_fire && !app.world().get::<Health>(hull).unwrap().destroyed);
-    assert!(!app.world().resource::<Mission>().script.flag("lost"), "an abandoned hull is not a destroyed group");
+    assert!(!app.world().resource::<BattleScript>().script.flag("lost"), "an abandoned hull is not a destroyed group");
 }
 
 #[test]
@@ -614,7 +608,7 @@ fn a_follow_order_is_ended_by_clear_all_ai_commands_and_by_hold() {
         app.update();
         let order = app.world().get::<MissionShip>(escort).unwrap().follow.clone().expect("the order is stored on the ship");
         assert_eq!((order.group.as_str(), order.station, order.distance), ("Convoy", Station::AbeamPort, 60.0));
-        app.world_mut().resource_mut::<Mission>().script.flags.insert("end".into(), true);
+        app.world_mut().resource_mut::<BattleScript>().script.flags.insert("end".into(), true);
         app.update();
         assert!(app.world().get::<MissionShip>(escort).unwrap().follow.is_none(), "{flag} ends the follow order");
     }
@@ -656,7 +650,7 @@ fn a_won_mission_hands_its_campaign_counters_on_through_the_rules_system_and_a_l
     assert_eq!(app.world().resource::<crate::campaign::CampaignValues>().incoming_in(&list, "two").get("rescued"), Some(&3.0), "mission 'one' was won");
     let mut app = order_app(mission(serde_json::json!({"Type": "End Game"})));
     app.update();
-    assert!(app.world().resource::<Mission>().script.ended.as_ref().is_some_and(|e| !e.1));
+    assert!(app.world().resource::<BattleScript>().script.ended.as_ref().is_some_and(|e| !e.1));
     assert!(app.world().resource::<crate::campaign::CampaignValues>().incoming_in(&list, "two").is_empty(), "a lost mission hands on nothing");
 }
 
@@ -680,10 +674,10 @@ fn a_missions_mines_do_not_answer_to_their_owners_name_only_to_their_group() {
         .into();
     app.update();
     app.update();
-    let flag = |app: &App, f: &str| app.world().resource::<Mission>().script.flag(f);
+    let flag = |app: &App, f: &str| app.world().resource::<BattleScript>().script.flag(f);
     assert!(flag(&app, "one pirate") && flag(&app, "two mines") && !flag(&app, "pirates destroyed"), "the owner's name counts ships only; the group still names the mines");
     // An owner-wide order does not reach the mines.
-    app.world_mut().resource_mut::<Mission>().script.flags.insert("sweep".into(), true);
+    app.world_mut().resource_mut::<BattleScript>().script.flags.insert("sweep".into(), true);
     app.update();
     assert_eq!(owner_of(&app, pirate), "Player0 Group");
     assert!(mines.iter().all(|e| app.world().get::<crate::combat::MapMine>(*e).unwrap().owner == "Pirates"), "the mines keep their owner");
@@ -768,9 +762,8 @@ fn teleporting_ships_to_one_point_keeps_them_apart_and_at_rest() {
 // ---- The developer console in a battle that is not a campaign mission (asset-free: one synthetic class).
 
 use crate::rules::console::{Cheats, Console, DevView};
-use crate::rules::skirmish::SkirmishScript;
 
-/// A singleplayer battle as the lobby makes it: two players, "player0" (the human) and "player1", no `Mission`, no script unless the
+/// A singleplayer battle as the lobby makes it: two players, "player0" (the human) and "player1", no campaign run, no script unless the
 /// test adds one.
 fn console_battle() -> App {
     let mut app = App::new();
@@ -829,14 +822,8 @@ fn say(app: &mut App, lines: &[&str]) -> String {
     app.update();
     app.world().resource::<Console>().log.join("\n")
 }
-fn skirmish_script(data: serde_json::Value) -> SkirmishScript {
-    SkirmishScript {
-        script: Script::new(&data, serde_json::json!({})),
-        paths: data["paths"].clone(),
-        environment: serde_json::Value::Null,
-        map_text: serde_json::Value::Null,
-        volumes: serde_json::Value::Null,
-    }
+fn skirmish_script(data: serde_json::Value) -> BattleScript {
+    BattleScript::new("synthetic_map", serde_json::json!({"paths": data["paths"].clone()}), Script::new(&data, serde_json::json!({})))
 }
 
 #[test]
@@ -844,7 +831,7 @@ fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
     let mut app = console_battle();
     let hero = lobby_ship(&mut app, Side::Player, Vec3::ZERO, true);
     let raider = lobby_ship(&mut app, Side(1), Vec3::new(50.0, 0.0, 0.0), false);
-    assert!(app.world().get_resource::<Mission>().is_none() && app.world().get_resource::<SkirmishScript>().is_none());
+    assert!(app.world().get_resource::<BattleScript>().is_none());
     // Queries run, mark nothing, and give the ships the state the commands read.
     let log = say(&mut app, &["where", "ships"]);
     assert!(log.contains("RLS Legacy at x 0.0, y"), "{log}");
@@ -898,7 +885,7 @@ fn a_skirmish_script_serves_the_rule_commands_of_the_console() {
     let log = say(&mut app, &["rules", "fire gate", "flags", "tp Harbour", "win"]);
     assert!(log.contains("never fired") && log.contains("Open the gate"), "{log}");
     assert!(log.contains("fired 'Open the gate'"), "{log}");
-    assert!(app.world().resource::<SkirmishScript>().script.flag("gate"), "the skirmish map's own script ran the rule");
+    assert!(app.world().resource::<BattleScript>().script.flag("gate"), "the skirmish map's own script ran the rule");
     app.update();
     let at = app.world().get::<Transform>(hero).unwrap().translation;
     assert!(at.distance(Vec3::new(10.0, 0.0, -20.0)) < 1.0, "tp to a point set of the map's script: {at:?}");
@@ -930,9 +917,11 @@ fn win_and_lose_end_a_battle_with_no_script_through_the_outcome_path() {
 #[test]
 fn the_console_dispatch_is_the_same_in_a_campaign_mission() {
     let data = serde_json::json!({"rules": [], "player_start": {"name": "Hero"}});
-    let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = console_battle();
-    app.insert_resource(mission);
+    app.insert_resource(mission)
+        .insert_resource(crate::scenario::Battle { campaign: true })
+        .insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
     let hero = app.world_mut().spawn((
         Ship::new(0, Side::Player),
         Health { sections: vec![], core: 100.0, destroyed: false },
@@ -965,11 +954,11 @@ fn a_sunk_ship_is_a_kill_for_the_player_who_sank_it() {
     app.world_mut().write_message(Destroyed { by: gun, victim: own });
     app.update();
     app.update();
-    assert!(!app.world().resource::<Mission>().script.flag("ship kill"), "sinking the player's own hull is no kill");
+    assert!(!app.world().resource::<BattleScript>().script.flag("ship kill"), "sinking the player's own hull is no kill");
     app.world_mut().write_message(Destroyed { by: gun, victim: raider });
     app.update();
     app.update();
-    let script = &app.world().resource::<Mission>().script;
+    let script = &app.world().resource::<BattleScript>().script;
     assert!(script.flag("ship kill"), "a raider sunk by the player's ship is a ship kill");
     assert!(!script.flag("rock kill"), "and not a rock kill");
 }
@@ -978,7 +967,7 @@ fn a_sunk_ship_is_a_kill_for_the_player_who_sank_it() {
 fn a_script_nis_that_never_aims_the_camera_leaves_the_chase_camera_running() {
     // Mission 4's opening: `NIS Start` and no camera action for 39 s.
     let data = serde_json::json!({"rules": []});
-    let mut mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mut mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     assert!(!crate::rules::nis_camera_idle(Some(&mission)), "no NIS, no idle NIS camera");
     mission.script.nis = true;
     assert!(crate::rules::nis_camera_idle(Some(&mission)));
@@ -1009,7 +998,7 @@ fn set_owner_moves_a_bases_side_in_skirmish_and_mission() {
     };
     let (app, _, base) = skirmish_rules_app(data.clone());
     check(app, base);
-    let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
+    let mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = rules_app(mission);
     app.insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() });
     let base = app.world_mut().spawn((MissionBase::new(2, Side(2)), Transform::default())).id();

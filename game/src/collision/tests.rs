@@ -110,7 +110,7 @@ fn nis_stops_helm_and_combat_motion_but_keeps_scripted_routes_and_resumes() {
         assert_eq!(app.world().get::<Drift>(e).unwrap().0, Vec3::ZERO);
     }
     assert_ne!(app.world().get::<Transform>(route).unwrap().translation, route_pos, "scripted retreat continues in NIS");
-    app.world_mut().resource_mut::<crate::campaign::Mission>().script.nis = false;
+    app.world_mut().resource_mut::<crate::rules::BattleScript>().script.nis = false;
     app.update();
     assert_ne!(app.world().get::<Transform>(primary).unwrap().translation, Vec3::ZERO, "helm order resumes after NIS");
     assert!(!app.world().get::<crate::Ship>(primary).unwrap().waypoints.is_empty());

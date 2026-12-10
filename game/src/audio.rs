@@ -118,7 +118,7 @@ pub struct IslandLoop {
 fn ambience(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     cam: Single<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
     holes: Query<(Entity, &GlobalTransform), With<crate::blackhole::BlackHole>>,
     meteors: Query<(Entity, &GlobalTransform), With<crate::nebula::MeteorEmitter>>,
@@ -182,7 +182,7 @@ fn ambience(
 }
 
 /// Front-end and HUD cues that have no owner of their own: pause/unpause and the NIS letterbox bars.
-fn ui_sounds(vtime: Res<Time<Virtual>>, mission: Option<Res<crate::campaign::Mission>>, mut last: Local<(bool, bool)>, mut out: MessageWriter<Sfx>) {
+fn ui_sounds(vtime: Res<Time<Virtual>>, mission: Option<Res<crate::rules::BattleScript>>, mut last: Local<(bool, bool)>, mut out: MessageWriter<Sfx>) {
     let now = (vtime.is_paused(), mission.is_some_and(|m| m.script.nis && m.opening.is_none()));
     if now.0 != last.0 {
         out.write(Sfx::ui(if now.0 { "HUD_Pause" } else { "HUD_UnPause" }));
@@ -285,7 +285,7 @@ fn engines(
 fn hud_sounds(
     player: Option<Single<(&Ship, Has<crate::docking::Docker>, Has<crate::docking::Tower>), With<PlayerShip>>>,
     toggles: Res<crate::panels::Toggles>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     mark: Option<Res<crate::course::LastMoveMark>>,
     mut last: Local<Option<(EngineOrder, bool)>>,
     mut last_mark: Local<Option<(Vec3, f32)>>,
@@ -333,7 +333,7 @@ fn helm_acknowledges(last: &mut Option<EngineOrder>, order: EngineOrder, docking
 fn helmsman(
     player: Option<Single<(&Ship, Has<crate::docking::Docker>, Option<&crate::crew_arms::CrewPosts>), With<PlayerShip>>>,
     lib: Res<Library>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     mut last: Local<Option<EngineOrder>>,
     mut n: Local<usize>,
     mut commands: Commands,

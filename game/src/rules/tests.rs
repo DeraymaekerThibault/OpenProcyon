@@ -1139,7 +1139,7 @@ fn fire_rule_runs_named_rules_at_start_once_and_in_order() {
     assert!(sc.flags["unrelated"], "a rule that was not fired still runs when its conditions hold");
 }
 
-/// `--fire-rule` and `--start-at` reach a skirmish map's script too (`SkirmishScript::load` hands them over with `campaign::apply_start`):
+/// `--fire-rule` and `--start-at` reach a skirmish map's script too (`skirmish::load` hands them over with `campaign::apply_start`):
 /// a script set up the way a skirmish's is runs the named rule on its first step and moves the primary ship, once.
 #[test]
 fn start_options_work_on_a_skirmish_style_script() {

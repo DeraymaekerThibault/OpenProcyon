@@ -27,7 +27,8 @@ pub use presentation::{MissionScreen, screen};
 use presentation::{music, nis_camera, presentation};
 pub use report::{path_arg as report_path_arg, set_path as set_report_path, write as write_report, write_world as write_report_world};
 
-use crate::campaign::{Mission, MissionBase, MissionShip};
+use super::BattleScript;
+use crate::campaign::{MissionBase, MissionShip};
 
 use crate::combat::{Asteroid, Destroyed, Fired, Health, Hit, Library};
 
@@ -57,6 +58,10 @@ struct Extra<'w, 's> {
     alliances: Option<ResMut<'w, crate::alliance::Alliances>>,
     /// The battle's tow links, lent to the script while it runs.
     tows: Option<ResMut<'w, crate::docking::Tows>>,
+    /// The campaign chain being played, if any: its victory points count toward the campaign total, and a won custom mission
+    /// hands its counters on. Until #939 step 7 the rules that act per kind of battle also follow it: a battle the mission spawn
+    /// built (`CampaignRun`) gets the campaign-only effects, the orbit camera and the mission mines' owner rule.
+    run: Option<Res<'w, crate::campaign::CampaignRun>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -77,13 +82,12 @@ struct RulesOn;
 /// The rules run on game time and not while the in-game menu is open (the battle clock stops under Esc, and so do the rules' timers),
 /// for a mission and a skirmish map's script alike. In a match the menu does not stop the battle, so it does not stop the rules either.
 fn rules_on(app: &mut App) {
-    let has_script = |m: Option<Res<Mission>>, s: Option<Res<skirmish::SkirmishScript>>| m.is_some() || s.is_some();
-    app.configure_sets(Update, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(has_script))
-        .configure_sets(FixedUpdate, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::battle::battle_runs).run_if(has_script));
+    app.configure_sets(Update, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(resource_exists::<BattleScript>))
+        .configure_sets(FixedUpdate, RulesOn.run_if(in_state(crate::menu::Screen::Battle)).run_if(crate::battle::battle_runs).run_if(resource_exists::<BattleScript>));
     crate::battle::schedule_rules(app, update, RulesOn);
 }
 
-fn capture_input(keys: Res<ButtonInput<KeyCode>>, binds: Res<crate::bindings::Bindings>, mission: Res<Mission>, mut input: ResMut<RuleInput>) {
+fn capture_input(keys: Res<ButtonInput<KeyCode>>, binds: Res<crate::bindings::Bindings>, mission: Res<BattleScript>, mut input: ResMut<RuleInput>) {
     input.skip_speech |= mission.opening.is_none() && binds.just_pressed(&keys, crate::bindings::Act::SkipSpeech);
 }
 
@@ -97,24 +101,28 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script),
-                crate::smoke::autoplay_end.in_set(crate::battle::Step::End),
-                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains),
+                // The mission dev tools (`PROCYON_AUTOPLAY`): a campaign run's.
+                (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
+                    .run_if(resource_exists::<crate::campaign::CampaignRun>),
+                // The scripted-captain layer runs in a campaign run only, until #939 step 7.
+                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains).run_if(resource_exists::<crate::campaign::CampaignRun>),
             )
                 .run_if(in_state(Screen::Battle))
-                .run_if(resource_exists::<Mission>),
+                .run_if(resource_exists::<BattleScript>),
         )
         .add_systems(
             Update,
             (
                 capture_input.before(crate::briefing::update).before(crate::FrameRules),
-                crate::smoke::autopilot::drive.after(update).in_set(crate::FrameRules).run_if(crate::menu::overlay_closed),
+                crate::smoke::autopilot::drive.after(update).in_set(crate::FrameRules).run_if(crate::menu::overlay_closed).run_if(resource_exists::<crate::campaign::CampaignRun>),
                 crate::smoke::screenshot_hooks,
                 presentation.after(nis_camera),
-                (music, nis_camera.after(crate::camera)),
+                nis_camera.after(crate::camera),
+                // The rules' music plays in a campaign run; a skirmish map's music is the map's own, started at spawn (until #939 step 7).
+                music.run_if(resource_exists::<crate::campaign::CampaignRun>),
             )
                 .run_if(in_state(Screen::Battle))
-                .run_if(resource_exists::<Mission>),
+                .run_if(resource_exists::<BattleScript>),
         )
         .init_resource::<MissionScreen>()
         .add_systems(Update, screen.after(crate::briefing::update).before(crate::panels::HudSet).run_if(in_state(Screen::Battle)))
@@ -229,7 +237,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
 
 /// One frame of the battle's script, a mission's or a skirmish map's: the same unit list, events and effects for both.
 fn update(
-    (mut mission, mut skirmish): (Option<ResMut<Mission>>, Option<ResMut<skirmish::SkirmishScript>>),
+    battle_script: Option<ResMut<BattleScript>>,
     time: Res<Time>,
     mut input: ResMut<RuleInput>,
     cfg: Res<Config>,
@@ -246,20 +254,18 @@ fn update(
     mut extra: Extra,
 ) {
     let input = std::mem::take(&mut *input);
-    let (campaign, opening, dt) = (mission.is_some(), mission.as_ref().is_some_and(|m| m.opening.is_some()), time.delta_secs());
-    if let Some(m) = mission.as_deref_mut() {
-        // Tutorials and mods' custom missions run the same interpreter but do not count toward the retail campaign; nor does a
-        // `--ship` play-test.
-        if crate::campaign::is_campaign(&m.id) && !extra.cheats.as_ref().is_some_and(|c| c.used) && cfg.mission_ship.is_none() {
-            extra.campaign_points.record(&m.id, m.script.score);
-        }
-        crate::smoke::dock(&cfg, m, &mut extra.dock_smoke_skipped, &mut ships, extra.alliances.as_deref().unwrap_or(crate::alliance::empty()));
+    let Some(mut battle_script) = battle_script else { return };
+    let battle_script = &mut *battle_script;
+    let (campaign, opening, dt) = (extra.run.is_some(), battle_script.opening.is_some(), time.delta_secs());
+    // A cheat-free run of a retail mission (`CampaignRun::scores`) records its victory points.
+    if let Some(run) = extra.run.as_deref().filter(|r| r.scores() && !extra.cheats.as_ref().is_some_and(|c| c.used)) {
+        extra.campaign_points.record(&run.mission, battle_script.script.score);
     }
-    let (script, paths, environment, volumes) = match (mission.as_deref_mut(), skirmish.as_deref_mut()) {
-        (Some(Mission { script, data, .. }), _) => (script, &data["paths"], &data["environment"], &data["volumes"]),
-        (None, Some(skirmish::SkirmishScript { script, paths, environment, volumes, .. })) => (script, &*paths, &*environment, &*volumes),
-        _ => return,
-    };
+    if extra.run.is_some() {
+        crate::smoke::dock(&cfg, battle_script, &mut extra.dock_smoke_skipped, &mut ships, extra.alliances.as_deref().unwrap_or(crate::alliance::empty()));
+    }
+    let BattleScript { data, script, .. } = &mut *battle_script;
+    let (paths, environment, volumes) = (&data["paths"], &data["environment"], &data["volumes"]);
     // The script holds the battle's alliance table while it runs: its captures, 'Set alliance' and effects read the same table.
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
@@ -315,21 +321,19 @@ fn update(
     if let Some(t) = extra.tows.as_deref_mut() {
         script.lend_tows(t);
     }
-    if let Some(mission) = mission.as_deref_mut() {
-        if let Some(values) = mission.script.campaign_commit()
-            && let Some(handed_on) = extra.campaign_values.as_mut()
-        {
-            handed_on.commit(&mission.id, values);
-        }
-        // Mission 1's refit task: the scripted smokes dock with the weapons tender once it is in range (docking itself is docking.rs).
-        // `world` is last frame-start's snapshot: good enough for this and the dev autopilot.
-        mission.script.hint.clear();
-        if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
-            let wants = mission.script.task_active("Dock With Tender");
-            let near = extra.sensors.in_sight(p.e, t.e, Some(mission)) && !mission.script.docked.contains(&(p.e, t.e));
-            if near && wants && matches!(cfg.script, Some(crate::smoke::Script::Mission | crate::smoke::Script::Dock)) {
-                extra.fx.dock.write(DockMsg::Dock { docker: p.e, dockee: t.e });
-            }
+    if let Some(values) = script.campaign_commit()
+        && let (Some(handed_on), Some(run)) = (extra.campaign_values.as_mut(), extra.run.as_deref())
+    {
+        handed_on.commit(&run.mission, values);
+    }
+    // Mission 1's refit task: the scripted smokes dock with the weapons tender once it is in range (docking itself is docking.rs).
+    // `world` is last frame-start's snapshot: good enough for this and the dev autopilot.
+    script.hint.clear();
+    if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
+        let wants = battle_script.script.task_active("Dock With Tender");
+        let near = extra.sensors.in_sight(p.e, t.e, Some(&*battle_script)) && !battle_script.script.docked.contains(&(p.e, t.e));
+        if near && wants && matches!(cfg.script, Some(crate::smoke::Script::Mission | crate::smoke::Script::Dock)) {
+            extra.fx.dock.write(DockMsg::Dock { docker: p.e, dockee: t.e });
         }
     }
     // The frame's snapshot, for the dev autopilot (smoke/autopilot.rs), which runs right after this system.

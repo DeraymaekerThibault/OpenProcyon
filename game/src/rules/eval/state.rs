@@ -96,7 +96,7 @@ pub struct Script {
     pub(in crate::rules) cam: Cam,
     pub nis: bool,
     pub ended: Option<(String, bool)>,
-    /// A skirmish script that decides its own game (`"victory": "script"`): set by `SkirmishScript::load`, which keeps the end rules.
+    /// A skirmish script that decides its own game (`"victory": "script"`): set by `skirmish::load`, which keeps the end rules.
     pub(in crate::rules) skirmish_decides: bool,
     /// What the script ended the game with (only while `skirmish_decides`); victory.rs reads it.
     pub end: Option<ScriptEnd>,
