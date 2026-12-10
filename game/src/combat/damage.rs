@@ -72,8 +72,8 @@ pub fn fire_fighting(posts: &[Vec<f32>; 8]) -> f32 {
 }
 
 /// The 0..1 `skill` of every slot of post `role`: named crew first, then generic hands up to the class capacity.
-/// Every ship uses its own crew, computer or not: `posts` is its named crew, or its level's generic crew for a placed ship
-/// (`crew_arms::fallback_posts`); an empty slot is a rating-1 hand (0.1). Every slot but the captain's and first mate's gains the
+/// Every ship uses its own crew, computer or not: `posts` is what its crew and arms record seats (`crew_arms::CrewArms`: named crew,
+/// or its level's generic crew for a placed computer ship); an empty slot is a rating-1 hand (0.1). Every slot but the captain's and first mate's gains the
 /// ship's leadership bonus (`crew_arms::leadership_bonus`, 0 for a ship without crew).
 pub fn crew_slots(key: crate::scenario::SpawnIndex, class: &Class, posts: Option<&crate::crew_arms::CrewPosts>, role: usize, skill: &str) -> Vec<f32> {
     const GENERIC: f32 = 0.1;
@@ -283,13 +283,12 @@ pub fn fires(
         Option<&crate::crew_arms::CrewPosts>,
         Option<&crate::campaign::MissionShip>,
         Option<&crate::ship::FleetMember>,
-        Option<&crate::boarding::Boardable>,
     )>,
     mut fxq: Query<&mut fx::Fx>,
     (fleets, players): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>),
 ) {
     let dt = time.delta_secs();
-    for (me, _, ship, mut hp, mut fires, posts, mission, member, boarding) in &mut ships {
+    for (me, _, ship, mut hp, mut fires, posts, mission, member) in &mut ships {
         let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
         let scale = factors.scale(None, factors.human(member, ship.side), false);
         let fires = &mut *fires;
@@ -308,9 +307,6 @@ pub fn fires(
         if tick {
             fires.tick = 0.0;
             let class = &lib.classes[ship.class];
-            let human = factors.human(member, ship.side);
-            let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
-            let posts = posts.or(generic.as_ref());
             let mut crew = fire_fighting(&std::array::from_fn(|role| crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, me), class, posts, role, "leadership")));
             while crew > 0.0 {
                 let Some(f) = fires.list.iter_mut().filter(|f| f.state == FireState::Burning && f.intensity > 0.0).max_by(|a, b| a.intensity.total_cmp(&b.intensity)) else {
@@ -538,8 +534,8 @@ pub fn crew_repair(
     time: Res<Time>,
     lib: Res<Library>,
     mut rng: ResMut<SimRng>,
-    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::crew_arms::CrewPosts>, Option<&crate::boarding::Boardable>, Option<&crate::ship::FleetMember>)>,
-    (mut acc, players, mut start): (Local<f32>, Option<Res<crate::commands::Players>>, crate::scenario::BattleStart),
+    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::crew_arms::CrewPosts>)>,
+    (mut acc, mut start): (Local<f32>, crate::scenario::BattleStart),
 ) {
     // The period counts from the battle's start: these systems also run in the menus and a network lobby, and time banked there
     // differs per machine, which put the rolls on other ticks on each machine of a match (#792).
@@ -551,15 +547,11 @@ pub fn crew_repair(
         return;
     }
     *acc -= CREW_REPAIR_TICK;
-    let factors = super::difficulty::Factors::new(0, players.as_deref(), None);
-    for (e, ship, mut h, posts, boarding, member) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
+    for (e, ship, mut h, posts) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
         if h.destroyed {
             continue;
         }
         let class = &lib.classes[ship.class];
-        let human = factors.human(member, ship.side);
-        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
-        let posts = posts.or(generic.as_ref());
         let (engineers, riggers) = (
             crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, e), class, posts, 4, "engineering"),
             crew_slots(crate::scenario::SpawnIndex::of(&spawn_order, e), class, posts, 5, "rigging"),

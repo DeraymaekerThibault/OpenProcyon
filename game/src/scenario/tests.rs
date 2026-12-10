@@ -230,19 +230,18 @@ mod rotation_tests {
             })
             .unwrap();
         let w = app.world_mut();
-        let ships: Vec<(Option<i64>, bool, crate::boarding::Skill, f32, bool)> = w
-            .query::<(&MapObject, &crate::boarding::Boardable, &Ship, Has<crate::commands::Commander>)>()
+        let ships: Vec<(Option<i64>, bool, crate::boarding::Skill, Option<crate::boarding::Skill>, bool)> = w
+            .query::<(&MapObject, &crate::boarding::Boardable, &crate::crew_arms::CrewArms, Has<crate::commands::Commander>)>()
             .iter(w)
-            .map(|(m, b, s, c)| (m.id, b.on, b.skill, s.crew_speed, c))
+            .map(|(m, b, r, c)| (m.id, b.on, b.skill, r.generic, c))
             .collect();
         assert_eq!(ships.len(), 6, "{ships:?}");
         assert!(ships.iter().all(|s| !s.1), "Setup Ship 'Boardable: FALSE' on every ship: {ships:?}");
         let ironclad = ships.iter().find(|s| s.0 == Some(1)).unwrap();
-        assert_eq!((ironclad.2, ironclad.3), (crate::boarding::Skill::Elite, crate::boarding::Skill::Elite.handling()), "the Ironclad's crew is Elite");
+        assert_eq!((ironclad.2, ironclad.3), (crate::boarding::Skill::Elite, Some(crate::boarding::Skill::Elite)), "the Ironclad's crew is Elite");
         // The human's command ship (RLS Star Finder, Elite in the script) keeps the crew of its posts, not the script's skill.
         let ours = ships.iter().find(|s| s.4).unwrap();
-        assert_eq!((ours.0, ours.2), (Some(22), crate::boarding::Skill::Average));
-        assert_ne!(ours.3, crate::boarding::Skill::Elite.handling());
+        assert_eq!((ours.0, ours.2, ours.3), (Some(22), crate::boarding::Skill::Average, None));
     }
 
     /// A skirmish fleet starts with its map slot's formation type but holds none: no ship follows a slot, so the captain drives them.

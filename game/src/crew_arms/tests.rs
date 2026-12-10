@@ -24,8 +24,14 @@ fn a_gun_reads_its_own_gunner_slot() {
     let mut posts = CrewPosts(Default::default());
     posts.0[0] = vec!["Crew_Navy_BenH".into()];
     assert_eq!(posts.gunner_skill(Some(0)), 0.5);
-    assert_eq!(posts.gunner_skill(Some(1)), 0.1, "an empty slot is a generic hand");
-    assert_eq!(posts.gunner_skill(None), 0.1, "a bank without a slot is a generic hand");
+    assert_eq!(posts.gunner_skill(Some(1)), 0.0, "an empty slot without a captain or first mate: skill 0");
+    assert_eq!(posts.gunner_skill(None), 0.0, "a bank without a slot: the same");
+    // #939: an empty slot is manned by the stand-in, the captain, failing that the first mate.
+    posts.0[2] = vec!["Crew_General_Navy_Green".into()];
+    assert!((posts.gunner_skill(Some(1)) - 0.3).abs() < 1e-6, "the first mate stands in");
+    posts.0[1] = vec!["Crew_General_Navy_Elite".into()];
+    assert!((posts.gunner_skill(Some(1)) - 0.8).abs() < 1e-6, "the captain before the first mate");
+    assert_eq!(posts.gunner_skill(Some(0)), 0.5, "a seated gunner is still his own");
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -187,13 +193,15 @@ fn a_built_in_mod_gun_fits_no_other_ship() {
     let beam = &lib.guns["Gun_Mod_Beam"];
     assert!(beam.mount_type.as_deref().is_some_and(|t| t.contains("Non-Selectable") && t.contains("Heavy")), "fixed, and still counted as a heavy mount");
 }
+/// The one apply step (#939 step 4): the campaign roster writes the human's ship's record, and the record becomes posts, handling,
+/// boarding crews and guns; a lobby record goes through the same step; a generic record seats its level's crew.
 #[test]
 #[ignore = "needs imported assets"]
-fn saved_outfit_changes_live_posts_and_weapon_models_without_resetting_casualties() {
+fn crew_and_arms_records_become_posts_handling_and_guns_without_resetting_casualties() {
     let mut app = App::new();
     app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
         .init_asset::<bevy::world_serialization::WorldAsset>()
-        .add_systems(Update, (apply_outfit, apply_skirmish_weapons, apply_skirmish_crew).chain());
+        .add_systems(Update, (campaign_records, apply).chain());
     let assets = app.world().resource::<AssetServer>().clone();
     let lib = crate::testutil::lib();
     let class = lib.index("Ship_Navy_Cutter");
@@ -204,8 +212,10 @@ fn saved_outfit_changes_live_posts_and_weapon_models_without_resetting_casualtie
     let bank = lib.classes[class].mounts[index].bank;
     let boardable = crate::boarding::Boardable::ship(&lib.classes[class].name, crate::boarding::Skill::Green, true);
     let original_strength = boardable.strength.defend;
-    let ship =
-        app.world_mut().spawn((crate::Ship { heading: 0.0, ..crate::Ship::new(class, crate::Side::Player) }, crate::combat::Health::new(&lib.classes[class]), ms, boardable)).id();
+    let ship = app
+        .world_mut()
+        .spawn((crate::Ship { heading: 0.0, ..crate::Ship::new(class, crate::Side::Player) }, crate::combat::Health::new(&lib.classes[class]), ms, boardable, CrewArms::default()))
+        .id();
     let guns = crate::combat::spawn_guns(&mut app.world_mut().commands(), &assets, &lib, ship, class);
     app.world_mut().entity_mut(ship).insert(guns);
     app.world_mut().flush();
@@ -223,22 +233,70 @@ fn saved_outfit_changes_live_posts_and_weapon_models_without_resetting_casualtie
     assert_eq!(app.world().get::<Children>(ship).unwrap().len(), old_roots.len(), "replacement must not leak old gun hierarchies");
     app.world_mut().get_mut::<crate::boarding::Boardable>(ship).unwrap().strength.defend -= 1;
     let hurt = app.world().get::<crate::boarding::Boardable>(ship).unwrap().strength.defend;
+    app.world_mut().resource_mut::<CampaignPoints>().set_changed();
     app.update();
-    assert_eq!(app.world().get::<crate::boarding::Boardable>(ship).unwrap().strength.defend, hurt, "unchanged outfitting must not heal boarding casualties");
-    // Skirmish uses the same equipped gun hierarchy without a mission or campaign transaction.
+    assert_eq!(app.world().get::<crate::boarding::Boardable>(ship).unwrap().strength.defend, hurt, "an unchanged record must not heal boarding casualties");
+    // A lobby record (no campaign) goes through the same step, without a mission or campaign transaction.
+    app.world_mut().remove_resource::<crate::campaign::Mission>();
     let balance = app.world().resource::<CampaignPoints>().total;
-    app.world_mut().entity_mut(ship).remove::<crate::campaign::MissionShip>().insert(WeaponFit(BTreeMap::from([(bank, "Gun_GravCharge_Med".into())])));
+    let mut crew: [Vec<String>; 8] = default();
+    crew[4].push("Crew_Navy_BenH".into());
+    app.world_mut().entity_mut(ship).insert(CrewArms { crew, banks: BTreeMap::from([(bank, "Gun_GravCharge_Med".into())]), generic: None });
     app.update();
     assert_eq!(app.world().get::<crate::combat::GunStates>(ship).unwrap().gun(index), "Gun_GravCharge_Med");
     assert_eq!(app.world().resource::<CampaignPoints>().total, balance);
-    // Skirmish crews assembled in the front end become the ship's posts and handling.
-    let mut crew: [Vec<String>; 8] = default();
-    crew[4].push("Crew_Navy_BenH".into());
-    app.world_mut().entity_mut(ship).remove::<CrewPosts>().insert(SkirmishCrew(crew));
-    app.update();
     assert_eq!(app.world().get::<CrewPosts>(ship).unwrap().skill(4, "engineering"), Some(0.5));
-    assert!(app.world().get::<crate::Ship>(ship).unwrap().crew_speed > 1.0 || ability("Crew_Navy_BenH", "engineering").unwrap() <= 0.1);
+    let caps = crate::boarding::counts("Ship_Navy_Cutter");
+    let want = app.world().get::<CrewPosts>(ship).unwrap().handling(&caps);
+    let s = app.world().get::<crate::Ship>(ship).unwrap();
+    assert_eq!((s.crew_speed, s.crew_turn), want, "handling from the posts");
+    // A Setup Ship's generic crew: its level's crewman in every slot, the level's handling and sight, stock guns.
+    app.world_mut().entity_mut(ship).insert(CrewArms::generic(crate::boarding::Skill::Elite));
+    app.update();
+    assert_eq!(app.world().get::<CrewPosts>(ship).unwrap().0[1], vec!["Crew_General_Navy_Elite".to_string()]);
+    assert_eq!(app.world().get::<crate::Ship>(ship).unwrap().crew_speed, crate::boarding::Skill::Elite.handling());
+    assert_eq!(app.world().get::<crate::environment::ScanFactor>(ship).unwrap().0, crate::boarding::Skill::Elite.scan());
+    assert_eq!(app.world().get::<crate::combat::GunStates>(ship).unwrap().gun(index), "Gun_CannonBall_Med");
 }
+
+/// The campaign roster gives each of the human's ships its own entry, an empty record when it has none; a computer's ship and a ship with
+/// a generic crew keep theirs (#939 step 4: no roster-wide fallback).
+#[test]
+#[ignore = "needs imported assets"]
+fn the_campaign_roster_writes_only_the_humans_records() {
+    let mut app = App::new();
+    app.add_systems(Update, campaign_records);
+    let lib = crate::testutil::lib();
+    let class = lib.index("Ship_Navy_Cutter");
+    let ships = [
+        (crate::Side::Player, CrewArms::default()),
+        (crate::Side::Player, CrewArms { banks: BTreeMap::from([(3, "Gun_X".into())]), ..default() }),
+        (crate::Side::Player, CrewArms::generic(crate::boarding::Skill::Green)),
+        (crate::Side::Enemy, CrewArms::generic(crate::boarding::Skill::Elite)),
+    ];
+    let ids: Vec<Entity> = (1..)
+        .zip(ships)
+        .map(|(id, (side, record))| {
+            let ms = crate::campaign::MissionShip { id, name: format!("s{id}"), ..default() };
+            app.world_mut().spawn((crate::Ship::new(class, side), crate::combat::Health::new(&lib.classes[class]), ms, record)).id()
+        })
+        .collect();
+    let [named, unlisted, captured, foe] = ids[..] else { unreachable!() };
+    let mut points = CampaignPoints::default();
+    points.outfit.hired.push("Crew_Navy_BenH".into());
+    let fit = points.outfit.ships.entry("Ship_Navy_Cutter:s1".into()).or_default();
+    fit.crew[0] = vec!["Crew_Navy_BenH".into(), "Crew_Navy_Unhired".into()];
+    fit.banks.insert(5, "Gun_Y".into());
+    app.insert_resource(lib).insert_resource(points).insert_resource(crate::campaign::load_id("mission03"));
+    app.update();
+    let record = |e| app.world().get::<CrewArms>(e).unwrap().clone();
+    let r = record(named);
+    assert_eq!((r.crew[0].clone(), r.banks.get(&5).cloned()), (vec!["Crew_Navy_BenH".to_string()], Some("Gun_Y".to_string())), "only hired crew");
+    assert_eq!(record(unlisted), CrewArms::default(), "no entry: an empty record");
+    assert_eq!(record(captured), CrewArms::generic(crate::boarding::Skill::Green), "a generic crew stays");
+    assert_eq!(record(foe), CrewArms::generic(crate::boarding::Skill::Elite), "a computer's ship is not the roster's");
+}
+
 #[test]
 #[ignore = "needs imported assets"]
 fn roster_lists_the_races_crew_with_costs_and_sorts() {
@@ -250,16 +308,6 @@ fn roster_lists_the_races_crew_with_costs_and_sorts() {
     let gunners = roster("Navy", 3);
     assert!(gunners.windows(2).all(|w| ability(&w[0], "gunnery").unwrap_or(0.0) >= ability(&w[1], "gunnery").unwrap_or(0.0)));
     assert_eq!(crew_detail(&navy[0]).lines.len(), 8, "seven skills and the best post");
-}
-
-#[test]
-#[ignore = "needs imported assets"]
-fn best_gunner_sets_the_legacy_crewed_accuracy() {
-    let mut p = CampaignPoints::default();
-    p.crew = vec!["Crew_Navy_BenH".into()];
-    assert_eq!(best(&p, "gunnery"), Some(0.5));
-    assert!((accuracy(Some(&p)) - 0.6).abs() < 1e-6);
-    assert_eq!(accuracy(Some(&CampaignPoints::default())), 0.5);
 }
 
 #[test]
@@ -434,11 +482,11 @@ fn the_screens_offer_the_missions_own_lists() {
     assert_eq!(super::mission_pools(&data), Some((vec!["Crew_A".to_string(), "Crew_B".to_string()], vec!["Gun_X".to_string()])));
     assert_eq!(super::mission_pools(&serde_json::json!({"crew_pool": [], "arms_pool": []})), None);
     assert_eq!(super::mission_pools(&serde_json::json!({})), None);
-    // What is offered is what the screens list, but it is not the roster: it crews no gun (the legacy roster-best fallback).
+    // What is offered is what the screens list, but it is not the roster.
     let mut p = CampaignPoints::default();
     p.offer = super::mission_pools(&data);
     assert_eq!((p.offered_crew(), p.offered_arms()), (&["Crew_A".to_string(), "Crew_B".to_string()][..], &["Gun_X".to_string()][..]));
-    assert!(p.crew.is_empty() && best(&p, "gunnery").is_none() && accuracy(Some(&p)) == 0.5, "offering crew changes no gunner");
+    assert!(p.crew.is_empty(), "offering crew hires nobody");
     let mut legacy = CampaignPoints::default();
     legacy.crew = vec!["Crew_C".into()];
     assert_eq!(legacy.offered_crew(), ["Crew_C".to_string()], "no mission offer: the availability list");

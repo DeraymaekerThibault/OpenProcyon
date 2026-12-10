@@ -291,7 +291,7 @@ pub(in crate::rules) fn apply(
                 }
             }
             // Not retail: `OP Spawn Ship`. The map's own ship spawn (`spawn_ship`), then what a scripted ship carries: its fleet slot, its
-            // rules identity, a computer fleet's crew. It stands where the rules put it, with no check for a hull already there.
+            // rules identity, its crew and arms record. It stands where the rules put it, with no check for a hull already there.
             Fx::Spawn { class, owner, pos, heading, name } => {
                 let (Some(assets), Some(fxl)) = (env.assets, env.fxlib) else {
                     warn!("OP Spawn Ship: no asset server or effects library here");
@@ -309,7 +309,11 @@ pub(in crate::rules) fn apply(
                 let member = crate::ship::FleetMember(slot);
                 let human = crate::ship::is_human_ship(side, Some(&member), env.players, env.fleets);
                 commands.entity(e).insert((member, MissionShip::placed(-1, name)));
-                crate::scenario::uncrewed(commands, e, class, human);
+                // A human's ship keeps the empty record `spawn_ship` gives it; a computer's has the Average generic crew, as a placed
+                // ship without a Setup Ship.
+                if !human {
+                    commands.entity(e).insert(crate::crew_arms::CrewArms::generic(crate::boarding::Skill::Average));
+                }
             }
             Fx::Dockable(u, on) => {
                 for e in u {

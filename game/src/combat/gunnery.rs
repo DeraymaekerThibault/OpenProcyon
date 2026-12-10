@@ -373,7 +373,7 @@ pub(super) fn fire(
         (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>),
         (Or<(With<Asteroid>, With<crate::environment::SpaceAnimal>, With<ArmedBase>)>, Without<GunPart>),
     >,
-    (campaign, table, players): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer, Option<Res<crate::commands::Players>>),
+    (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
     mut shooters: Query<(
         Entity,
         &Transform,
@@ -385,17 +385,15 @@ pub(super) fn fire(
         Option<&crate::ship::FleetPilot>,
         Option<&crate::cloak::Cloak>,
         Option<&crate::crew_arms::CrewPosts>,
-        (Option<&crate::boarding::Boardable>, Option<&crate::ship::FleetMember>),
         Option<&crate::environment::ScanFactor>,
         // Not retail: an abandoned hull (`OP Abandon Ship`) cannot fire.
         Has<crate::lifeboats::Abandoned>,
     )>,
     others: Query<(Entity, &Transform, &Ship, &Health, Has<crate::commands::Commander>, Option<&crate::campaign::MissionShip>, Option<&crate::cloak::Cloak>)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
-    (globals, threats, points, sensors, captains, mut mine_laying, mut ground, scenery, mut rock_watch): (
+    (globals, threats, sensors, captains, mut mine_laying, mut ground, scenery, mut rock_watch): (
         Query<&ChildOf, With<GunPart>>,
         Query<(Entity, &Transform, &Shell), (Without<GunPart>, Without<Ship>)>,
-        Option<Res<crate::campaign::CampaignPoints>>,
         Res<crate::environment::Sensors>,
         Query<&crate::ship::TargetSlot>,
         Local<bevy::platform::collections::HashMap<Entity, MineLaying>>,
@@ -409,8 +407,6 @@ pub(super) fn fire(
         ground.clear();
         rock_watch.clear();
     }
-    // The human fleet's gunners in a campaign: the roster's best gunner (crew_arms.rs); everyone else the plain-AI factor.
-    let crewed = crate::crew_arms::accuracy(points.as_deref());
     let dt = time.delta_secs();
     // Point-defence targets: torpedoes and mines in flight, with their side.
     let incoming: Vec<(AimTarget, Side)> = threats
@@ -473,7 +469,7 @@ pub(super) fn fire(
     let order = crate::scenario::in_spawn_order(&spawn_order, shooters.iter().map(|s| s.0), |e| *e);
     let mut walk = shooters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
-        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, (boarding, member), scan, abandoned)) = item else { continue };
+        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, scan, abandoned)) = item else { continue };
         // A Dummy fires nothing, mines and point defence included (PROVISIONAL). A ship a rule has hidden still fires: the original tests
         // "hidden" only on a target, never on the shooter (#808).
         if health.destroyed || abandoned || mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy) {
@@ -484,8 +480,6 @@ pub(super) fn fire(
         seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && sensors.in_sight(me, c.entity, campaign.as_deref()), ..*c }));
         let cloaked_now = cloak.as_ref().is_some_and(|c| c.holds_fire());
         let class = &lib.classes[ship.class];
-        let human = super::difficulty::Factors::new(0, players.as_deref(), None).human(member, ship.side);
-        let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
         // A command ship's attack click (its ordered target) and manual fire orders.
         let own = if primary { captains.get(me).ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0) } else { None };
         let fire = if primary { manual_fire.get(me).ok().copied().unwrap_or_default() } else { ManualFire::default() };
@@ -728,23 +722,16 @@ pub(super) fn fire(
                 state.burst_left = 0;
                 continue;
             }
-            // Accuracy factor: 0 for a ship in warning-shot mode, 0.1 in a cinematic; else every ship, computer or not, uses 1 - 0.8 x the gunnery of the gunner in the gun's
-            // own bank slot (+ the ship's leadership bonus). A slot nobody was put in holds a rating-1 hand. A placed computer ship's
-            // gunners are its level's generic crew, in every slot. Only the player's side without any crew record falls back: the
-            // campaign roster's best gunner for the human fleet, else a rating-1 hand.
+            // Accuracy factor: 0 for a ship in warning-shot mode, 0.1 in a cinematic; else every ship, computer or not, uses 1 - 0.8 x the
+            // gunnery of the gunner in the gun's own bank slot (+ the ship's leadership bonus), from its own crew and arms record
+            // (`crew_arms::CrewArms`; an empty slot takes the stand-in, no crew at all is skill 0). PROVISIONAL: a captain or first mate
+            // standing in as gunner gains the bonus like a gunner (their own posts never do; not read).
             let factor = || {
                 if let Some(f) = mode_factor(mission.is_some_and(|ms| ms.warning_shots), nis_aim) {
                     return f;
                 }
-                let human = campaign.is_some() && ship.side == Side::Player;
-                match posts.or(generic.as_ref()) {
-                    Some(p) => {
-                        let slot = if generic.is_some() { Some(0) } else { crate::crew_arms::weapon_banks(&lib, class).iter().position(|(b, _)| *b == mount.bank) };
-                        gunner_accuracy(p.gunner_skill(slot) + crate::crew_arms::leadership_bonus(crate::scenario::SpawnIndex::of(&spawn_order, me), p))
-                    }
-                    None if human => crewed,
-                    None => gunner_accuracy(crate::crew_arms::DEFAULT_HAND),
-                }
+                let slot = crate::crew_arms::weapon_banks(&lib, class).iter().position(|(b, _)| *b == mount.bank);
+                gunner_accuracy(posts.map_or(0.0, |p| p.gunner_skill(slot) + crate::crew_arms::leadership_bonus(crate::scenario::SpawnIndex::of(&spawn_order, me), p)))
             };
             // A clicked lob order shoots a fixed time after the click (docs/re/gunnery.md#lob-shells), not at first alignment.
             let lob_ready = if on_shot && gun.lob.is_some() {
@@ -763,13 +750,7 @@ pub(super) fn fire(
                     fired.write(Fired { shooter: me, target, bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
                 }
                 // Decoded: the gunner shortens only a torpedo launcher's wait (all other guns reload at their authored time).
-                let cut = if gun.torpedo_launcher {
-                    let human = campaign.is_some() && ship.side == Side::Player;
-                    let roster = if human { points.as_deref().and_then(|p| crate::crew_arms::best(p, "gunnery")) } else { None };
-                    gunner_reload_cut(posts.or(generic.as_ref()), posts.is_none() && generic.is_some(), roster, &lib, class, mount.bank)
-                } else {
-                    0.0
-                };
+                let cut = if gun.torpedo_launcher { gunner_reload_cut(posts, &lib, class, mount.bank) } else { 0.0 };
                 state.cooldown = gun.burst_cycle_cut(cut);
                 state.burst_timer = 0.0;
                 if !gun.dev_per_shot {
@@ -1202,18 +1183,12 @@ fn burst_turn(aim_dir: Vec3, deviation: f32, rng: &mut Rng) -> Quat {
 
 /// Seconds the gunner of `bank` takes off TimeBetweenBursts: 10 x gunnery (0..1). Decoded (#719): only torpedo launchers use it (the
 /// caller checks), on **every ship**, any owner: the wait is max(0, TimeBetweenBursts - 10 x the raw gunnery of the bank's gunner in
-/// the ship's own crew), with no leadership bonus; a bank with no gunner gets the full time. The crew is the ship's posts, else its
-/// level's generic crew (`generic`: the same crewman in every slot), else, for the human's ships in a campaign (`roster`), the roster's
-/// best gunner. Each gun reads the gunner of its own bank (the crew screen's gunner slots follow the weapon banks).
-pub(super) fn gunner_reload_cut(posts: Option<&crate::crew_arms::CrewPosts>, generic: bool, roster: Option<f32>, lib: &Library, class: &Class, bank: usize) -> f32 {
-    let gunnery = match posts {
-        Some(p) => {
-            let slot = if generic { Some(0) } else { crate::crew_arms::weapon_banks(lib, class).iter().position(|(b, _)| *b == bank) };
-            slot.and_then(|k| p.0[0].get(k)).and_then(|id| crate::crew_arms::ability(id, "gunnery"))
-        }
-        None => roster,
-    };
-    10.0 * gunnery.unwrap_or(0.0)
+/// the ship's own crew), with no leadership bonus. The crew is the ship's posts (its crew and arms record, a placed computer ship's
+/// generic crew included); an empty slot takes the stand-in (`CrewPosts::gunner_skill`), and a ship with no crew at all waits the full
+/// time. Each gun reads the gunner of its own bank (the crew screen's gunner slots follow the weapon banks).
+pub(super) fn gunner_reload_cut(posts: Option<&crate::crew_arms::CrewPosts>, lib: &Library, class: &Class, bank: usize) -> f32 {
+    let slot = crate::crew_arms::weapon_banks(lib, class).iter().position(|(b, _)| *b == bank);
+    10.0 * posts.map_or(0.0, |p| p.gunner_skill(slot))
 }
 
 #[cfg(test)]
@@ -1232,20 +1207,21 @@ mod deviation_tests {
         }))
     }
 
-    /// #719: the gunner shortens a torpedo launcher's wait on every ship, by its own crew: a placed ship's generic crew (Elite: gunnery
-    /// 8), the campaign roster for the human's ships without posts, nothing for a bank with no gunner or a ship with no crew at all.
+    /// #719, #939: the gunner shortens a torpedo launcher's wait on every ship, by its own crew: a placed ship's generic crew (Elite:
+    /// gunnery 8), the captain standing in for an empty gunner slot, nothing for a ship with no crew at all. No campaign roster fallback.
     #[test]
     #[ignore = "needs imported assets"]
     fn every_ships_own_gunner_shortens_its_torpedo_wait() {
         let lib = crate::testutil::lib();
         let class = &lib.classes[lib.index("Ship_Procyon_Submersible")];
-        let caps = crate::boarding::counts(&class.name);
-        let elite = crate::crew_arms::generic_posts(crate::boarding::Skill::Elite, &caps, &class.race);
-        assert!((gunner_reload_cut(Some(&elite), true, None, &lib, class, 0) - 8.0).abs() < 1e-4, "a computer ship's Elite generic gunner");
-        assert_eq!(gunner_reload_cut(None, false, Some(0.5), &lib, class, 0), 5.0, "the campaign roster's best gunner");
-        assert_eq!(gunner_reload_cut(None, false, None, &lib, class, 0), 0.0, "no crew: the full time");
+        let elite = crate::crew_arms::CrewArms::generic(crate::boarding::Skill::Elite).posts(class);
+        assert!((gunner_reload_cut(Some(&elite), &lib, class, 0) - 8.0).abs() < 1e-4, "a computer ship's Elite generic gunner");
+        assert_eq!(gunner_reload_cut(None, &lib, class, 0), 0.0, "no crew: the full time");
         let empty = crate::crew_arms::CrewPosts(Default::default());
-        assert_eq!(gunner_reload_cut(Some(&empty), false, None, &lib, class, 0), 0.0, "no gunner on the bank: the full time");
+        assert_eq!(gunner_reload_cut(Some(&empty), &lib, class, 0), 0.0, "an empty roster: skill 0, the full time");
+        let mut captained = crate::crew_arms::CrewPosts(Default::default());
+        captained.0[1].push("Crew_General_Procyon_Average".into());
+        assert!((gunner_reload_cut(Some(&captained), &lib, class, 0) - 6.0).abs() < 1e-4, "the captain stands in for the empty gunner slot");
     }
 
     /// #719: panic fire takes the nearest ship hostile to the gun's owner, whoever plays it. A second human on `Side(1)`, allied with

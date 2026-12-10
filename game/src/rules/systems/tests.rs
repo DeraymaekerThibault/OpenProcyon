@@ -502,6 +502,11 @@ fn op_teleport_places_a_mixed_group_in_its_layout_turned_to_the_heading_and_at_r
     assert!(tf.rotation.dot(Quat::IDENTITY).abs() > 0.99999, "and is not turned");
 }
 
+fn spawned_entity(app: &mut App) -> Entity {
+    let mut q = app.world_mut().query::<(Entity, &MissionShip)>();
+    q.iter(app.world()).find(|(_, m)| m.id == -1).map(|(e, _)| e).expect("spawned")
+}
+
 #[test]
 fn op_spawn_ship_places_a_ship_of_the_class_in_its_owners_fleet_and_skips_an_unknown_class() {
     let mut app = order_app(serde_json::json!({
@@ -525,7 +530,9 @@ fn op_spawn_ship_places_a_ship_of_the_class_in_its_owners_fleet_and_skips_an_unk
     assert_eq!(ship.side, Side::Enemy, "it is its owner's: Pirates' side");
     assert!(tf.translation.distance(Vec3::new(100.0, 0.0, -200.0)) < 1e-3, "{:?}", tf.translation);
     assert_eq!(ship.heading, -std::f32::consts::FRAC_PI_2, "bearing 90 as OP Teleport reads it");
-    assert_eq!(ship.crew_speed, crate::ship::COMPUTER_CREW, "a computer player's crew");
+    let e = spawned_entity(&mut app);
+    let record = app.world().get::<crate::crew_arms::CrewArms>(e).unwrap();
+    assert_eq!(record.generic, Some(crate::boarding::Skill::Average), "a computer player's ship: the Average generic crew");
 }
 
 #[test]
@@ -542,11 +549,10 @@ fn op_spawn_ship_for_the_humans_fleet_has_the_humans_crew() {
     app.world_mut().resource_mut::<crate::ship::Fleets>().local = player0;
     order_ship(&mut app, 1, "player0", Vec3::ZERO);
     app.update();
-    let mut q = app.world_mut().query::<(&MissionShip, &Ship, Has<crate::environment::ScanFactor>)>();
-    let (ms, ship, scan) = q.iter(app.world()).find(|(m, ..)| m.id == -1).expect("spawned");
+    let mut q = app.world_mut().query::<(&MissionShip, &crate::crew_arms::CrewArms)>();
+    let (ms, record) = q.iter(app.world()).find(|(m, ..)| m.id == -1).expect("spawned");
     assert_eq!(ms.name, "Spawned 1");
-    assert_ne!(ship.crew_speed, crate::ship::COMPUTER_CREW, "not a computer crew");
-    assert!(scan, "the empty posts' lookout factor");
+    assert_eq!(*record, crate::crew_arms::CrewArms::default(), "the human's empty record: empty posts, stock guns");
 }
 
 #[test]

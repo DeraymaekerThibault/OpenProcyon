@@ -199,10 +199,6 @@ pub use crate::geom::angdiff;
 
 pub type CaptainBusy = Or<(With<docking::Docker>, With<docking::Tower>, With<boarding::GrappleOrder>, With<boarding::Grapple>, With<boarding::Boarding>)>;
 
-/// Speed factor (`Ship::crew_speed`) of computer skirmish ships: retail Carrack and Barque ran in at exactly 1.267 x their
-/// Emergency Speed. A retail save of such a Carrack holds engineer and navigator factor 1.425, our uncrewed Cutter 1.125, and
-/// 1.425 / 1.125 = 1.267 (docs/re/crew.md).
-pub const COMPUTER_CREW: f32 = 1.267;
 /// The original's computer helm: while the course point is at least this far off the bow, the ship's rudder
 /// torque rises linearly from x1 to x4 at 180°. Human-captained ships never get it.
 const AI_BOOST_FROM: f32 = 11.25 * PI / 180.0;

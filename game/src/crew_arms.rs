@@ -9,12 +9,9 @@ use crate::{campaign::CampaignPoints, combat::Library};
 mod fitting;
 mod posts;
 mod view;
-pub use fitting::{COMMAND_CREW, Outfit, ShipFit, SkirmishCrew, WeaponFit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
-use fitting::{Carry, apply_outfit, apply_skirmish_crew, apply_skirmish_weapons, bank_delta, banks_for, fit_guns, fit_message, ship_key, signed, upgrade};
-pub use posts::{
-    CrewPosts, ability, accuracy, auto_post, best, best_post, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post,
-    species,
-};
+pub use fitting::{COMMAND_CREW, CrewArms, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
+use fitting::{Carry, apply, bank_delta, banks_for, campaign_records, fit_guns, fit_message, ship_key, signed, upgrade};
+pub use posts::{CrewPosts, ability, auto_post, best_post, crew_points, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species};
 use posts::{member, name, place_crew, recruit, spend, unpost};
 pub use view::{Action, CrewSet, Detail, FitView, RowInfo, ScreenModel, crew_detail, roster, selectable_banks, weapon_banks, weapon_detail};
 use view::{campaign_screen_model, skirmish_screen_model};
@@ -49,7 +46,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<ScreenModel>()
         .add_systems(Update, button_sounds.run_if(|m: Res<ScreenModel>| m.open))
         .add_systems(Update, (screen, skirmish_screen).chain().in_set(CrewSet).after(crate::menu::RunButtons).before(crate::input))
-        .add_systems(FixedUpdate, (apply_outfit, apply_skirmish_weapons, apply_skirmish_crew).chain().in_set(crate::battle::Step::Joining));
+        .add_systems(FixedUpdate, (campaign_records, apply).chain().in_set(crate::battle::Step::Joining));
 }
 
 /// The retail front-end sound for pointing at (`select == false`) or pressing a widget of these screens (names as `menu::button_sound`).

@@ -308,7 +308,7 @@ boost (below), not by the crew.
   command ship on an ordinary move order never gets it; its secondaries, computer-captained, do. So a circling computer ship turns
   faster than its crew factor says: the Carrack's 8.23°/s at a steady error of about 25° (× 1.25).
 - **Crew:** the navigator factor scales the rudder once, linearly, for every ship ([crew.md](crew.md)); computer ships use their
-  navigator factor as is (`ship::COMPUTER_CREW` for ships without named crew), not squared.
+  navigator factor as is (from their crew and arms record, [crew.md](crew.md)), not squared.
 - **Throttle:** the boost step also asks for a low throttle (0.2 down to 0.1 with the error), but the ship's minimum throttle
   (0.65-0.75) overrides it. Computer ships get no order multiplier: speed = throttle × engineer factor × MaxSpeed.
 - The yaw "bias" term of the turn physics is an accumulator for impacts (cleared every tick), not steering.
