@@ -919,7 +919,9 @@ fn the_console_dispatch_is_the_same_in_a_campaign_mission() {
     let data = serde_json::json!({"rules": [], "player_start": {"name": "Hero"}});
     let mission = BattleScript { map: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = console_battle();
-    app.insert_resource(mission).insert_resource(crate::scenario::Battle { campaign: true });
+    app.insert_resource(mission)
+        .insert_resource(crate::scenario::Battle { campaign: true })
+        .insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
     let hero = app.world_mut().spawn((
         Ship::new(0, Side::Player),
         Health { sections: vec![], core: 100.0, destroyed: false },

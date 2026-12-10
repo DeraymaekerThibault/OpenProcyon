@@ -415,6 +415,7 @@ pub(crate) fn captain_world(campaign: bool) -> World {
         let data = serde_json::json!({"rules": []});
         w.insert_resource(crate::rules::BattleScript { map: "synthetic".into(), script: crate::rules::Script::new(&data, serde_json::Value::Null), data, opening: None });
         w.insert_resource(crate::scenario::Battle { campaign: true });
+        w.insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
     }
     w
 }

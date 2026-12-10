@@ -157,7 +157,7 @@ fn describe(
     ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Has<PlayerShip>)>,
     animals: Query<(Entity, &Transform), (With<crate::environment::SpaceAnimal>, Without<Ship>)>,
     (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
-    (fleets, battle): (Res<crate::ship::Fleets>, Option<Res<crate::scenario::Battle>>),
+    (fleets, run): (Res<crate::ship::Fleets>, Option<Res<crate::campaign::CampaignRun>>),
 ) {
     contents.icons.clear();
     contents.labels.clear();
@@ -182,7 +182,7 @@ fn describe(
     let Some(mission) = mission else { return };
     let script = &mission.script;
     push_labels(&mut contents.labels, mission.map_text(), &script.map_text);
-    if !crate::scenario::Battle::campaign(battle.as_deref()) {
+    if run.is_none() {
         // Skirmish (retail, Border Dispute): the human team's objective point and an "Objectives:" panel.
         if let Some(team) = script.team_of(&table.owner(fleets.local))
             && let Some((point, task)) = script.team_objective(team)

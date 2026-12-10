@@ -649,12 +649,12 @@ fn talking_head(
     time: Res<Time>,
     talk: Res<Talk>,
     crew: Query<&CrewSpeech>,
-    battle: Option<Res<crate::scenario::Battle>>,
+    run: Option<Res<crate::campaign::CampaignRun>>,
     cfg: Res<crate::Config>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
     mut head: ResMut<HeadState>,
 ) {
-    let line = talk.0.clone().filter(|_| crate::scenario::Battle::campaign(battle.as_deref()));
+    let line = talk.0.clone().filter(|_| run.is_some());
     let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();

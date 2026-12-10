@@ -58,10 +58,9 @@ struct Extra<'w, 's> {
     alliances: Option<ResMut<'w, crate::alliance::Alliances>>,
     /// The battle's tow links, lent to the script while it runs.
     tows: Option<ResMut<'w, crate::docking::Tows>>,
-    /// What kind of map the battle is on: the rules that still act per map kind read its campaign flag (#939 step 7 removes them).
-    battle: Option<Res<'w, crate::scenario::Battle>>,
     /// The campaign chain being played, if any: its victory points count toward the campaign total, and a won custom mission
-    /// hands its counters on.
+    /// hands its counters on. Until #939 step 7 the rules that act per kind of battle also follow it: a battle the mission spawn
+    /// built (`CampaignRun`) gets the campaign-only effects, the orbit camera and the mission mines' owner rule.
     run: Option<Res<'w, crate::campaign::CampaignRun>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
@@ -105,8 +104,8 @@ pub fn plugin(app: &mut App) {
                 // The mission dev tools (`PROCYON_AUTOPLAY`): a campaign run's.
                 (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
                     .run_if(resource_exists::<crate::campaign::CampaignRun>),
-                // The scripted-captain layer runs on campaign maps only, until #939 step 7.
-                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains).run_if(crate::scenario::on_campaign_map),
+                // The scripted-captain layer runs in a campaign run only, until #939 step 7.
+                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains).run_if(resource_exists::<crate::campaign::CampaignRun>),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -119,8 +118,8 @@ pub fn plugin(app: &mut App) {
                 crate::smoke::screenshot_hooks,
                 presentation.after(nis_camera),
                 nis_camera.after(crate::camera),
-                // The rules' music plays on campaign maps; a skirmish map's music is the map's own, started at spawn (until #939 step 7).
-                music.run_if(crate::scenario::on_campaign_map),
+                // The rules' music plays in a campaign run; a skirmish map's music is the map's own, started at spawn (until #939 step 7).
+                music.run_if(resource_exists::<crate::campaign::CampaignRun>),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -257,12 +256,14 @@ fn update(
     let input = std::mem::take(&mut *input);
     let Some(mut battle_script) = battle_script else { return };
     let battle_script = &mut *battle_script;
-    let (campaign, opening, dt) = (crate::scenario::Battle::campaign(extra.battle.as_deref()), battle_script.opening.is_some(), time.delta_secs());
+    let (campaign, opening, dt) = (extra.run.is_some(), battle_script.opening.is_some(), time.delta_secs());
     // A cheat-free run of a retail mission (`CampaignRun::scores`) records its victory points.
     if let Some(run) = extra.run.as_deref().filter(|r| r.scores() && !extra.cheats.as_ref().is_some_and(|c| c.used)) {
         extra.campaign_points.record(&run.mission, battle_script.script.score);
     }
-    crate::smoke::dock(&cfg, battle_script, &mut extra.dock_smoke_skipped, &mut ships, extra.alliances.as_deref().unwrap_or(crate::alliance::empty()));
+    if extra.run.is_some() {
+        crate::smoke::dock(&cfg, battle_script, &mut extra.dock_smoke_skipped, &mut ships, extra.alliances.as_deref().unwrap_or(crate::alliance::empty()));
+    }
     let BattleScript { data, script, .. } = &mut *battle_script;
     let (paths, environment, volumes) = (&data["paths"], &data["environment"], &data["volumes"]);
     // The script holds the battle's alliance table while it runs: its captures, 'Set alliance' and effects read the same table.

@@ -39,11 +39,6 @@ impl Battle {
     }
 }
 
-/// Run condition: the battle is on a campaign map (`Battle::campaign`).
-pub fn on_campaign_map(battle: Option<Res<Battle>>) -> bool {
-    Battle::campaign(battle.as_deref())
-}
-
 /// Creation order within one kind of object (ships among ships, shells among shells), counted from 0 at every battle start. The
 /// original updates objects in creation order (docs/re/tick.md); systems whose random draws or tie-breaks depend on order go by this
 /// (`in_spawn_order`), not by query or `Entity` order, which change with despawns and between a battle and its restart.

@@ -16,7 +16,8 @@ pub fn load(map: &str, data: &Value, teams: Vec<(String, Vec<String>)>) -> Battl
     let decides = script_decides(data);
     warn_campaign_only(map, data);
     // A retail map's end rules stay with victory.rs; a map that opts in lets its own end rules (and team objectives) decide.
-    let mut script = Script::new(&if decides { data.clone() } else { without_end_rules(data) }, media);
+    let rules = without_campaign_only_actions(&if decides { data.clone() } else { without_end_rules(data) });
+    let mut script = Script::new(&rules, media);
     script.set_teams(teams);
     script.decide_game(decides);
     // `--fire-rule` / `--start-at` work in a skirmish as in a mission: the script's first step runs them.
@@ -34,6 +35,19 @@ pub fn script_decides(data: &Value) -> bool {
     matches!(data["victory"].as_str(), Some("script" | "objectives"))
 }
 
+/// The rule file without its campaign-only actions (the schema marks them): they do nothing in a skirmish (`warn_campaign_only`), so
+/// the state they would set (a cutscene, the Crew & Arms screen, the objective point) never reaches the battle's script, which every
+/// map shares (`BattleScript`). Until #939 step 7 lets every rule act on every map, as in the original.
+fn without_campaign_only_actions(data: &Value) -> Value {
+    let mut data = data.clone();
+    for r in data["rules"].as_array_mut().into_iter().flatten() {
+        if let Some(actions) = r["actions"].as_array_mut() {
+            actions.retain(|a| !schema::lookup(schema::Role::Action, a["Type"].as_str().unwrap_or("")).is_some_and(|d| d.campaign_only));
+        }
+    }
+    data
+}
+
 /// A skirmish has no cutscene camera, mission HUD or player-ship handoff: a rule that uses a campaign-only Type (the rule schema marks
 /// them, `--check-mission` reports them as errors) changes nothing there. Say so once per rule and Type when the map loads.
 fn warn_campaign_only(map: &str, data: &Value) {
@@ -47,5 +61,24 @@ fn warn_campaign_only(map: &str, data: &Value) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// #939 step 5: a skirmish map's script shares the one script resource, so the campaign-only actions it names are left out at
+    /// load: a cutscene or the Crew & Arms screen never starts on a skirmish map, while the rule's other actions still run. Asset-free.
+    #[test]
+    fn a_skirmish_script_runs_its_rules_without_their_campaign_only_actions() {
+        let data = serde_json::json!({"rules": [{"name": "start", "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [
+            {"Type": "NIS Start", "All Objects Visible": "TRUE", "Open NIS bars instantly": "TRUE"},
+            {"Type": "Open Crew and Arms Screens"},
+            {"Type": "Set Flag Action", "Flag Name": "started", "Boolean Value": "TRUE"}
+        ]}]});
+        let mut battle = super::load("no_such_map", &data, vec![]);
+        battle.script.step(&[], 0.1, false);
+        assert!(battle.script.flag("started"), "the rule fired");
+        assert!(!battle.script.nis && !battle.script.crew_screen);
+        assert_eq!(battle.data, data, "the rule file itself is kept as read");
     }
 }

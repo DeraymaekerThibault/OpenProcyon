@@ -158,9 +158,9 @@ pub(super) fn run(
     if console.pending.is_empty() && !console.open {
         return;
     }
-    // The script the battle runs, with what applying its effects needs, or none. What a campaign map's script can do beyond a skirmish
-    // map's (cutscenes, levels, the human's ship handoff) follows the map's campaign flag until #939 step 7.
-    let in_mission = crate::scenario::Battle::campaign(extra.battle.as_deref());
+    // The script the battle runs, with what applying its effects needs, or none. What a mission's script can do beyond a skirmish
+    // map's (cutscenes, levels, the human's ship handoff) follows the campaign run until #939 step 7.
+    let in_mission = extra.run.is_some();
     let null = serde_json::Value::Null;
     let mut active = active;
     let (script, paths, caps, mission_id): (&mut Script, &serde_json::Value, _, _) = if let Some(BattleScript { script, data, map, .. }) = active.as_deref_mut() {
