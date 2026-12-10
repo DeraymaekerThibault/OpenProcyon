@@ -1,6 +1,5 @@
 //! Shells in flight: motion, torpedo guidance, point defence, hits on ships, bases, scenery and asteroids, and their damage.
 use super::*;
-use crate::Nearest;
 use bevy::math::ops;
 
 #[derive(Component)]
@@ -18,7 +17,7 @@ pub struct Shell {
     pub(super) target: Option<Entity>,
     pub(super) angular_velocity: f32,
     pub(super) payload: Payload,
-    /// Lob and mine shells: the point they were fired at (a lob bursts descending through its height; a mine settles there).
+    /// Lob and mine shells: the point they were fired at (a lob bursts descending through its height).
     pub(super) aim: Option<Vec3>,
     /// Fired by a point-defence gun at a torpedo or mine.
     pub(super) pd: bool,
@@ -30,17 +29,17 @@ pub struct Shell {
     pub(super) base: bool,
     /// The firing gun's ricochet factor for the range band it was fired in (`ricochet_chance`).
     pub(super) ricochet: f32,
-    /// A mine's last target pick (`MINE_RESCAN`).
+    /// A mine's think clock and target (`minefield::think`).
     pub(super) mine_scan: MineScan,
 }
-/// When a mine last picked a target (its age then) and whom.
+/// A mine's AI: its think clock (set when the mine is counted in, `minefield::enlist`), when it last picked a target (its age then)
+/// and whom.
 #[derive(Clone, Copy, Default)]
 pub(super) struct MineScan {
-    at: f32,
-    prey: Option<Entity>,
+    pub(super) clock: Option<crate::ship::ThinkClock>,
+    pub(super) at: f32,
+    pub(super) prey: Option<Entity>,
 }
-/// Seconds between a mine's target picks.
-const MINE_RESCAN: f32 = 5.0;
 impl Shell {
     /// The bullet type it is (`BulletDef` key, e.g. `Bullet_CannonBall_Heavy`).
     pub fn bullet(&self) -> &str {
@@ -398,30 +397,10 @@ pub(super) fn shells(
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        // Mines (MineAI sight, MinePhysics max speed): home on the nearest hostile ship in sight, else coast to rest at the drop point.
-        // PROVISIONAL: the original's mine steering/drag is unknown.
-        if let Payload::Mine { sight, speed } = s.payload {
-            // A mine picks its target only every MINE_RESCAN seconds, the first time that long after it was
-            // laid, and between picks keeps chasing the stored one while it is alive and not cloaked.
-            if s.age - s.mine_scan.at > MINE_RESCAN {
-                s.mine_scan.at = s.age;
-                s.mine_scan.prey = ships
-                    .iter()
-                    .filter(|(_, t, sh, h, _, m, _)| {
-                        !h.destroyed && table.hostile(sh.side, s.side) && m.is_none_or(|m| m.visible) && t.translation.distance(p0) < sight + lib.classes[sh.class].radius
-                    })
-                    .map(|(se, t, ..)| (se, t.translation))
-                    .nearest_to(p0, |a| a.1)
-                    .map(|a| a.0);
-            }
-            let prey = s.mine_scan.prey.and_then(|c| ships.get(c).ok()).filter(|(_, _, _, h, _, m, _)| !h.destroyed && m.is_none_or(|m| m.visible)).map(|(_, t, ..)| t.translation);
-            s.vel = match prey {
-                Some(p) => s.vel.lerp((p - p0).normalize_or_zero() * speed, (3.0 * dt).min(1.0)),
-                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * ops::exp(-1.5 * dt),
-                None => s.vel,
-            };
-        }
-        let p1 = if let Some(physics) = &bd.physics {
+        let p1 = if matches!(s.payload, Payload::Mine { .. }) {
+            // A mine drifts along its facing at its own speed, which only its think sets (`minefield::think`, after this step).
+            minefield::drift(p0, &mut s.vel, dt)
+        } else if let Some(physics) = &bd.physics {
             let target = s
                 .target
                 .and_then(|target| ships.get(target).ok())
@@ -646,7 +625,10 @@ pub(super) fn shells(
             crate::queue_removal(&mut commands, e);
         } else {
             tf.translation = p1;
-            tf.look_to(s.vel, Vec3::Y);
+            // A shell faces its flight; a mine at rest keeps the way it last faced.
+            if s.vel != Vec3::ZERO {
+                tf.look_to(s.vel, Vec3::Y);
+            }
             // The out-of-map test follows the step, so a shell that fell through the floor is queued with its new position.
             if crate::below_floor(p1) {
                 crate::queue_removal(&mut commands, e);

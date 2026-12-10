@@ -1430,7 +1430,7 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
         .add_message::<Shoot>()
         .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
-        .add_systems(Update, (crate::tick_start, shells).chain());
+        .add_systems(Update, (crate::tick_start, minefield::enlist, shells, minefield::think).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
     app.world_mut().spawn((Transform::from_translation(Vec3::new(30.0, 0.0, 0.0)), ship, Health::new(&lib.classes[c]), Fires::default()));
     let shooter = app.world_mut().spawn_empty().id();
@@ -1438,17 +1438,18 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
     let shell = Shell { vel: Vec3::ZERO, lifetime: 1000.0, hp: 20.0, ..test_shell(&lib, &bullet, shooter) };
     let id = app.world_mut().spawn((shell, Transform::default())).id();
     app.insert_resource(lib);
-    for _ in 0..4 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
-        app.update();
-    }
-    assert_eq!(app.world().get::<Shell>(id).unwrap().vel, Vec3::ZERO, "a ship in sight at 4 s is not yet noticed");
-    for _ in 0..3 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
-        app.update();
-    }
-    let vel = app.world().get::<Shell>(id).map(|s| s.vel);
-    assert!(vel.is_none_or(|v| v.x > 0.0), "after the first pick at 5 s it heads for the ship");
+    let tick = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(crate::TICK_SECS));
+            app.update();
+        }
+    };
+    // Thinks every 16 ticks; the first after 5 s is the tenth (tick 160, 5.28 s).
+    tick(&mut app, 159);
+    assert_eq!(app.world().get::<Shell>(id).unwrap().vel, Vec3::ZERO, "a ship in sight before 5 s is not yet noticed");
+    tick(&mut app, 1);
+    let vel = app.world().get::<Shell>(id).unwrap().vel;
+    assert!(vel.x > 0.0 && (vel.length() - 20.0).abs() < 1e-3, "after the first pick it heads for the ship at 20 u/s: {vel}");
 }
 
 #[test]

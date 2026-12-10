@@ -908,14 +908,16 @@ pub(super) fn launch_shell(
     let mat = if shot.ours { look.shell.clone() } else { look.enemy_shell.clone() };
     let vel = shot.vel.unwrap_or_else(|| launch_velocity(dir, g.muzzle, g.bullet_torpedo));
     let stf = Transform::from_translation(from).looking_to(vel, Vec3::Y);
+    let mine = matches!(b.payload, Payload::Mine { .. });
     let shell = commands
         .spawn((
             Shell {
-                vel,
+                // A laid mine sits where it was dropped: the muzzle speed is kept on its physics, which its drift never reads.
+                vel: if mine { Vec3::ZERO } else { vel },
                 age: 0.0,
                 lifetime: b.lifetime,
-                // Mines drift.
-                gravity: if matches!(b.payload, Payload::Mine { .. }) { 0.0 } else { g.shell_gravity() },
+                // Mines do not fall.
+                gravity: if mine { 0.0 } else { g.shell_gravity() },
                 bullet: g.bullet.clone(),
                 torpedo: b.torpedo,
                 side,
