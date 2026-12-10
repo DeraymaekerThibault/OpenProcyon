@@ -177,7 +177,7 @@ impl Clone for Outsiders {
 /// rules' 'Set alliance' and the player list's alliance button.
 #[derive(Resource, Clone, Default, Debug)]
 pub struct Alliances {
-    /// The side of each player name (several may share one: a skirmish map's base player fights for its race's fleet).
+    /// The side of each player name: one side per player, so a side names its player (`owner`).
     sides: Vec<(Owner, Side)>,
     /// One-way offers: (a, b) = a counts b as an ally.
     offers: Vec<(Side, Side)>,
@@ -188,6 +188,7 @@ static EMPTY: Alliances = Alliances { sides: Vec::new(), offers: Vec::new(), out
 
 impl Alliances {
     pub fn add_player(&mut self, owner: &str, side: Side) {
+        debug_assert!(self.side_of(owner).is_some() || self.sides.iter().all(|p| p.1 != side), "side {side:?} already names another player than '{owner}'");
         if self.side_of(owner).is_none() {
             self.sides.push((owner.into(), side));
         }
@@ -512,6 +513,10 @@ mod tests {
         let c = old.side_of("C").unwrap();
         assert!(c != Side(1) && old.allied(c, Side(1)) && old.hostile(c, Side(0)), "without pairs: a side of its own, allied with its team's group");
         assert_eq!(old.owner(c), "C", "each player's side names it");
+        // Two lobby groups on C's team: C is allied with both, as with the side it used to share.
+        let both = crate::scenario::battle_alliances(&[group(0, 0, 5), group(1, 1, 5)], &players, None);
+        let c = both.side_of("C").unwrap();
+        assert!(both.allied(c, Side(0)) && both.allied(c, Side(1)), "allied with every group of its team");
     }
 
     /// A map script's fleet (no lobby slot, on no team: Mousetrap's Procyon supply fleet) keeps the map's pairs: allied with the

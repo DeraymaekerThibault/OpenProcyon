@@ -996,7 +996,7 @@ fn set_owner_moves_a_bases_side_in_skirmish_and_mission() {
         assert_eq!(app.world().get::<MissionBase>(base).unwrap().side, Side(2), "Blues' to start with");
         app.update();
         let b = app.world().get::<MissionBase>(base).unwrap();
-        assert_eq!((b.side, b.start), (Side(1), Side(2)), "the new owner's side; the first owner is remembered");
+        assert_eq!((b.side, b.start), (Side(1), Side(1)), "the new owner's side; a hand-over is no capture");
         let table = app.world().resource::<crate::alliance::Alliances>();
         assert_eq!(table.owner(b.side), "Reds", "the rules name it by its new owner");
         assert!(table.hostile(b.side, Side(2)) && !table.hostile(b.side, Side(1)), "it now fights the new owner's foes");

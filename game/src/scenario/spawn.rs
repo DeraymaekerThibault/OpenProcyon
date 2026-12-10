@@ -265,16 +265,18 @@ pub fn battle_alliances(groups: &[crate::Group], players: &[serde_json::Value], 
         };
         table.add_player(name, side);
         if pairs.is_none() {
-            let unplayed = groups.iter().all(|g| g.player != i);
+            // Allied with every group of its team (it used to take one's side, so it had that side's allies), else with its fleet
+            // type's group.
             let own = groups.iter().find(|g| g.player == i);
-            let ally = if unplayed {
-                groups.iter().find(|g| team >= 0 && g.team == team).or_else(|| faction(name).and_then(|f| groups.iter().find(|g| g.race == f)))
-            } else {
-                own.filter(|g| g.slot.is_none()).and_then(|g| groups.iter().find(|o| o.slot.is_some() && g.team >= 0 && o.team == g.team))
+            let team = own.map_or(team, |g| g.team);
+            let mates: Vec<Side> = match own {
+                None => groups.iter().filter(|g| team >= 0 && g.team == team).map(|g| g.side).collect(),
+                Some(g) if g.slot.is_none() => groups.iter().filter(|o| o.slot.is_some() && team >= 0 && o.team == team).map(|o| o.side).collect(),
+                Some(_) => vec![],
             };
-            if let Some(g) = ally {
-                old_import_allies.push((side, g.side));
-            }
+            let mates =
+                if mates.is_empty() && own.is_none() { faction(name).and_then(|f| groups.iter().find(|g| g.race == f)).map(|g| g.side).into_iter().collect() } else { mates };
+            old_import_allies.extend(mates.into_iter().map(|m| (side, m)));
         }
     }
     for (a, b) in old_import_allies {
@@ -725,8 +727,10 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
     });
     let mut namer = Namer::new();
     for (i, name) in ours.iter().enumerate() {
-        let e = spawn_ship(commands, assets, lib, fxl, name, Side::Player, Vec3::new(40.0 * i as f32, 0.0, 0.0), 0.0, namer.pick(lib, name));
-        commands.entity(e).insert(ship::FleetMember(i));
+        let label = namer.pick(lib, name);
+        let e = spawn_ship(commands, assets, lib, fxl, name, Side::Player, Vec3::new(40.0 * i as f32, 0.0, 0.0), 0.0, label.clone());
+        // Its unit name for the console: the banner's, as on a map without a script.
+        commands.entity(e).insert((ship::FleetMember(i), campaign::MissionShip::placed(-1, label.unwrap_or_else(|| name.clone()))));
         if i == 0 {
             commands.entity(e).insert(crate::commands::Commander::default());
         }
@@ -736,7 +740,9 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         let a = if test { 0.0 } else { 0.9 + i as f32 * 0.9 };
         let d = if test { 70.0 } else { 130.0 + 25.0 * i as f32 };
         let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
-        spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, ops::atan2(pos.x, pos.z), namer.pick(lib, name));
+        let label = namer.pick(lib, name);
+        let e = spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, ops::atan2(pos.x, pos.z), label.clone());
+        commands.entity(e).insert(campaign::MissionShip::placed(-1, label.unwrap_or_else(|| name.clone())));
     }
 }
 

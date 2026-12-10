@@ -368,7 +368,7 @@ fn fleet_model(
         FleetRow {
             entity: Some(e),
             icon: c.icon("ShipBar"),
-            name: name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| c.name.clone()),
+            name: name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| c.name.clone()),
             health: hull_share(c, h),
             status: if dock.is_some() {
                 "Docking"

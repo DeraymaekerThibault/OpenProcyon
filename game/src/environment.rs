@@ -199,8 +199,8 @@ pub fn refresh_sensors(
     sides.dedup();
     sensors.objects.clear();
     sensors.primary = None;
-    // A thing of NO PLAYER or of a volcano belongs to no group.
-    let owned = |side: crate::Side| (side != crate::alliance::NEUTRAL && side != crate::scenario::HOSTILE_TO_ALL).then_some(side);
+    // A thing of a volcano belongs to no group; NO PLAYER's things share sight among themselves, as any owner's.
+    let owned = |side: crate::Side| (side != crate::scenario::HOSTILE_TO_ALL).then_some(side);
     for (e, tf, ship, health, ms, cloak, primary, scan) in &ships {
         let class = &lib.classes[ship.class];
         let (centre, radius) = class.sphere;

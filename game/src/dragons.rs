@@ -209,7 +209,8 @@ fn think(
     fxl: Option<Res<crate::fx::FxLib>>,
     mut commands: Commands,
     mut dragons: Query<(Entity, &mut Dragon, &mut SpaceAnimal, &Transform, &mut Visibility, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
-    ships: Query<(Entity, &Transform, &Ship, &Health, Option<&MissionShip>, Has<crate::commands::Commander>)>,
+    // Spawned lifeboats are nobody's target (they carry no world state).
+    ships: Query<(Entity, &Transform, &Ship, &Health, Option<&MissionShip>, Has<crate::commands::Commander>), Without<crate::lifeboats::Lifeboat>>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
     (mut shoot, table): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility),
 ) {

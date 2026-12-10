@@ -346,7 +346,8 @@ pub(in crate::rules) fn apply(
                 let mine_side = Some(side);
                 for e in u {
                     if let Ok((_, mut base, ..)) = env.bases.get_mut(e) {
-                        base.side = side;
+                        // A rule's hand-over is no capture: the base's owner before any capture moves with it.
+                        (base.side, base.start) = (side, side);
                     }
                     if let Ok((_, mut animal, ..)) = animals.get_mut(e) {
                         animal.owner = o.clone();

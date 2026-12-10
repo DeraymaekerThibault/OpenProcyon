@@ -137,7 +137,7 @@ pub fn outcome(
         // The map's own rules decide: a base falling, the human fleet or every ship lost.
         let states: Vec<victory::ShipState> = all.iter().map(state).chain(gone.iter().cloned()).collect();
         let damage: Vec<(i64, f32)> = bases.iter().map(|(b, a, h)| (b.id, combat::base_mission_damage(&lib.classes[a.class], h))).collect();
-        // A base whose owner changed was captured.
+        // A base whose owner is not its owner before any capture was captured (a rule's hand-over moves both).
         let captured: Vec<i64> = bases.iter().filter(|b| b.0.side != b.0.start).map(|b| b.0.id).collect();
         let points = rules.3.as_ref().map(|s| s.points()).unwrap_or_default();
         let snap = victory::Snapshot { ships: &states, bases: &damage, captured: &captured, points: &points, table: &table };
