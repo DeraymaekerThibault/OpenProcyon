@@ -433,12 +433,12 @@ fn spawn_skirmish(
             }
             // A computer fleet built in the lobby carries its crew (`SkirmishCrew` below); its ships left without crew have empty posts
             // like ours (retail saves: factor 1.125, scan x1.125). A ship the map placed takes its Setup Ship, as in a mission: its
-            // Boardable flag always, its crew skill when a computer plays it (a human's crew comes from its posts). A computer's
-            // pre-placed ship without one keeps the measured crewed factor.
+            // Boardable flag always, its crew skill when a computer plays it (a human's crew comes from its posts). Only placed ships
+            // have ids, so a lobby-built fleet has no Setup Ship. A computer's pre-placed ship without one keeps the measured crewed factor.
             let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
             let setup = id.and_then(|id| setups.ship(id));
             if let Some(setup) = setup {
-                setup.apply(commands, e, name, !g.human && !built);
+                setup.apply(commands, e, name, !g.human);
             } else if !g.human && !built {
                 uncrewed(commands, e, name, false);
             }

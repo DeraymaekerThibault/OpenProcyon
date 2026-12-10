@@ -8,8 +8,8 @@ const AI_HARPOON_CHANCE: f32 = 0.05;
 pub(super) const AI_BOARD_CHANCE: f32 = 0.2;
 pub(super) const AI_MIN_ATTACK: i32 = 10;
 /// The original's grapple-and-board routine, run by every AI-steered ship (not the player's command ship) against its current
-/// target: with a free harpoon whose arc covers the target in harpoon range it fires at a 5 % chance per tick; once the grapple holds (or, at a
-/// base, a boarding point is in reach) it boards at 20 % per tick if its boarding party is strong enough. It skips the harpoon (no
+/// target ship: with a free harpoon whose arc covers the target in harpoon range it fires at a 5 % chance per tick; once the grapple
+/// holds it boards at 20 % per tick if its boarding party is strong enough. It skips the harpoon (no
 /// roll) while a friendly ship or scenery is on the line to the target (line_of_fire.rs). PROVISIONAL: only a ship its target has fired
 /// at grapples (a retail Barque left an idle target alone and grappled ~17 s after being attacked).
 #[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]

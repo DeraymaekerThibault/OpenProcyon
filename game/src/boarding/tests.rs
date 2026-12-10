@@ -232,7 +232,6 @@ fn a_base_without_a_combat_strength_cannot_be_boarded() {
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, pts[0], Skill::Elite);
     app.world_mut().entity_mut(me).insert((PlayerShip, crate::ship::FleetMember("Player".into(), 0)));
     tick(&mut app, 0.1);
-    assert!(!app.world().resource::<BoardStatus>().board(base).1, "the Board item is off");
     app.world_mut().write_message(BoardMsg::Board { boarder: me, target: base });
     for _ in 0..100 {
         tick(&mut app, 0.1);

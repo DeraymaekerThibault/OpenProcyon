@@ -1,6 +1,5 @@
 //! A map's placement setups: the `*State Init* Setup Ship` and `*State Init* Setup Island` actions of its rule file, read the same
-//! way for every map. The original applies both on every map, campaign mission or not (docs/re/campaign.md "Placement setups"):
-//! neither action tests the map kind. The rest of each action (a ship's stance and path) runs as an ordinary rule (`rules::eval`).
+//! way for every map. The original applies both on every map, campaign mission or not (docs/re/campaign.md "Placement setups"). The rest of each action (a ship's stance and path) runs as an ordinary rule (`rules::eval`).
 use crate::boarding::{Boardable, Skill};
 use crate::combat::IslandGunnery;
 use bevy::prelude::*;
@@ -68,7 +67,7 @@ impl IslandSetup {
 }
 
 /// Every `Setup Ship` and `Setup Island` of a rule file (a mission's `mission.json`, a skirmish map's `script.json`), by world-object
-/// id. When two setups name one object, the first in rule order counts.
+/// id. When two setups name one object, the first in rule order counts (PROVISIONAL: which one the original keeps is not checked).
 #[derive(Default, Debug)]
 pub struct Setups {
     ships: HashMap<i64, ShipSetup>,
