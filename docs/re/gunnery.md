@@ -300,7 +300,7 @@ time of 10 s and a no-laying time of 20 s (retail saves: `LAYMINESMAXTIME` 10, `
 - **Pick.** At a think, if more than 5.0 s passed since the last pick (the clock starts when the mine is created), it re-picks: the
   nearest ship that passes the hostile-relation filter and the visibility filter (a fully cloaked ship unknown to the mine's owner is
   dropped), by plain 3-D centre distance, kept only if that distance is at most the mine's sight (50 for the star mine; no target
-  radius added). Otherwise the stored target is kept untouched, whatever its state; a target that is gone is cleared. So a ship that
+  radius added). Otherwise the stored target is kept untouched, whatever its state; a target that is gone is cleared (a sunk or hidden ship is homed on until then, though never hit). So a ship that
   sails into sight is noticed up to about 5.3 s late, and one that leaves sight is still chased until the next pick.
 - **Homing.** With a target, at every think (not only at a pick), unless the target is a cloakable hull at cloak level exactly 1.0
   (then the rest of the think is skipped: no turn, no speed, no height change): the direction is the target point (a ship's torpedo
@@ -313,7 +313,7 @@ time of 10 s and a no-laying time of 20 s (retail saves: `LAYMINESMAXTIME` 10, `
 - **No fields.** Wind and storm forces do not push mines (the nebula wind acts on crewed ships only), and the current, well and
   black-hole pulls exclude mines.
 - **Owner's cap.** Creating a mine removes its owner's oldest mine once the owner has more than 100 (map-placed mines count for
-  their owner).
+  their owner). It is one removal per creation: an owner handed more than 100 placed mines loses one per new mine.
 - Remake: `combat::minefield` (`drift` in the shell step, `enlist` for the clock and the cap, `think` after the shell step); the owner
   is the mine's side. PROVISIONAL: wrecks and ships a mission rule hides are left out of the pick (the visibility filter is only read
   for the cloak).
@@ -322,9 +322,10 @@ time of 10 s and a no-laying time of 20 s (retail saves: `LAYMINESMAXTIME` 10, `
 Border Dispute (186 mines) and Red Rover (135) place `Bullet_StarMine_Med` world objects in the map. The script's `Set Group/Unit Owner` hands each
 field (a group of object ids) to a player; the mines then fight for that player's side with the same think and homing as a laid mine
 (sight 50, speed 20) and, like a laid mine, rest where they were put until a think finds a target. They count toward their owner's
-100-mine cap. Until given an owner a mine is hostile to every ship. Remake: `combat::minefield`
+100-mine cap, one oldest removed per new mine once over it. Until given an owner a mine belongs to no player: allied with every ship
+(it damages none) and in no owner's cap. Remake: `combat::minefield`
 (`maps/<id>/map.json` `mines`). The mine's mesh is the scene's first mesh element (`StarmineV2_Layer1`), now exported so mines are visible.
-PROVISIONAL: whether an unowned mine really is hostile to all (the scripts always assign every field at world start).
+PROVISIONAL: how the original treats a mine with no owner (the scripts always assign every field at world start).
 
 ## Shots and land (unchecked against play, 2026-10-31)
 Every projectile (cannon shells, lob shells, harpoons, nets, torpedoes, mines and lancer bolts alike) has each step of its flight

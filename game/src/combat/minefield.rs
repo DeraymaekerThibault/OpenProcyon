@@ -47,17 +47,19 @@ pub(super) fn steer(at: Vec3, point: Vec3, fully_cloaked: bool, speed: f32) -> O
     Some((d.normalize_or_zero() * speed, rise))
 }
 
-/// Of one owner's live mines `(spawn number, entity)`, those beyond the newest `MINE_CAP`: the oldest go first. With one removal per
-/// creation over the cap, that is what remains after the mines created this tick.
-pub(super) fn over_cap(mut mines: Vec<(u32, Entity)>) -> Vec<Entity> {
+/// Of one owner's live mines `(spawn number, entity)`, of which `created` were created this tick, the ones to remove: one oldest for
+/// each new mine that took the owner past `MINE_CAP` (an owner a script handed more than 100 placed mines loses one per new mine,
+/// not all its extras at once).
+pub(super) fn over_cap(mut mines: Vec<(u32, Entity)>, created: usize) -> Vec<Entity> {
     mines.sort_by_key(|m| m.0);
-    let extra = mines.len().saturating_sub(MINE_CAP);
+    let extra = mines.len().saturating_sub(MINE_CAP).min(created);
     mines.into_iter().take(extra).map(|m| m.1).collect()
 }
 
 /// Counts in the mines created this tick (after the guns and map mines spawned them, before shells move): each gets its think clock,
 /// staggered by the world's count of mines of its class created so far (0.05 s x (n mod 10)); then an owner (the mine's side) that
-/// now has more than `MINE_CAP` mines loses its oldest. The removal is queued, so the old mine still takes part in this tick.
+/// now has more than `MINE_CAP` mines loses its oldest, one per new mine. A mine of no player yet (an unowned map mine, side
+/// `alliance::NEUTRAL`) counts for no one. The removal is queued, so the old mine still takes part in this tick.
 /// PROVISIONAL: whether the class count starts at 0 for the first mine (or counts the new mine itself) is not read.
 pub(super) fn enlist(
     mut commands: Commands,
@@ -79,14 +81,18 @@ pub(super) fn enlist(
         let n = made.entry(s.bullet.clone()).or_default();
         s.mine_scan.clock = Some(crate::ship::ThinkClock::new(0.0, *n));
         *n += 1;
-        if !owners.contains(&s.side) {
-            owners.push(s.side);
+        if s.side == crate::alliance::NEUTRAL {
+            continue;
+        }
+        match owners.iter_mut().find(|o: &&mut (Side, usize)| o.0 == s.side) {
+            Some(o) => o.1 += 1,
+            None => owners.push((s.side, 1)),
         }
     }
-    for side in owners {
+    for (side, created) in owners {
         let live =
             mines.iter().filter(|(_, s)| matches!(s.payload, Payload::Mine { .. }) && s.side == side).map(|(e, _)| (crate::scenario::SpawnIndex::of(&order, e).0, e)).collect();
-        for e in over_cap(live) {
+        for e in over_cap(live, created) {
             crate::queue_removal(&mut commands, e);
         }
     }
@@ -127,7 +133,8 @@ pub(super) fn think(
                 .map(|(e, t, ..)| (*e, t.translation));
             s.mine_scan.prey = pick(at, sight, seen);
         }
-        // A target that is gone is dropped (the original's world-release message).
+        // A target that is gone is dropped (the original's world-release message); a wreck or a hidden ship is still homed on
+        // until then or the next pick, though no hit is found on either.
         s.mine_scan.prey = s.mine_scan.prey.filter(|p| ships.contains(*p));
         let Some((_, stf, ship, _, _, cloak)) = s.mine_scan.prey.and_then(|p| ships.get(p).ok()) else { continue };
         let point = stf.transform_point(lib.classes[ship.class].homing_point);
@@ -157,7 +164,8 @@ impl MapMine {
     }
 }
 
-/// Turns each new map mine into a resting mine shell (`enlist` counts it in). Until the script names an owner it is hostile to every ship.
+/// Turns each new map mine into a resting mine shell (`enlist` counts it in). Until the script names an owner it belongs to no player
+/// (`alliance::NEUTRAL`): allied with every ship, so it damages none, and outside every owner's cap.
 pub(super) fn arm(mut commands: Commands, assets: Res<AssetServer>, lib: Res<Library>, fxl: Res<FxLib>, mines: Query<(Entity, &MapMine, &Transform), Added<MapMine>>) {
     for (e, mine, tf) in &mines {
         let Some(b) = lib.bullets.get(&mine.bullet) else { continue };
@@ -308,6 +316,27 @@ mod tests {
         assert!(app.world().get_entity(first).is_err());
         let left = app.world_mut().query::<&Shell>().iter(app.world()).filter(|s| s.side == Side::Player).count();
         assert_eq!(left, MINE_CAP);
+    }
+
+    #[test]
+    fn each_new_mine_removes_one_old_one_and_unowned_mines_count_for_no_one() {
+        let mut app = cap_app();
+        // 120 placed mines of no player yet: none goes.
+        for i in 0..120 {
+            app.world_mut().spawn((mine(crate::alliance::NEUTRAL), crate::scenario::SpawnIndex(i)));
+        }
+        app.update();
+        assert_eq!(app.world_mut().query::<&crate::Removed>().iter(app.world()).count(), 0);
+        // An owner a script handed 120 of them loses one per mine it creates, the oldest first.
+        let olds: Vec<Entity> = app.world_mut().query::<(Entity, &crate::scenario::SpawnIndex)>().iter(app.world()).filter(|(_, i)| i.0 < 2).map(|(e, _)| e).collect();
+        for mut s in app.world_mut().query::<&mut Shell>().iter_mut(app.world_mut()) {
+            s.side = Side::Player;
+        }
+        app.world_mut().spawn((mine(Side::Player), crate::scenario::SpawnIndex(1000)));
+        app.update();
+        let removed: Vec<Entity> = app.world_mut().query_filtered::<Entity, With<crate::Removed>>().iter(app.world()).collect();
+        assert_eq!(removed.len(), 1);
+        assert!(olds.contains(&removed[0]) && app.world().get::<crate::scenario::SpawnIndex>(removed[0]).unwrap().0 == 0);
     }
 
     #[test]
