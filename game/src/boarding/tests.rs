@@ -269,7 +269,7 @@ fn grapple_then_board_captures_the_ship_and_tells_the_rules() {
     let mut tows = crate::docking::Tows::default();
     tows.set(me, towee, true);
     tows.set(other, towee, true);
-    app.insert_resource(crate::campaign::load()).insert_resource(tows);
+    app.insert_resource(crate::rules::BattleScript::load_id("mission01")).insert_resource(tows);
     tick(&mut app, 0.1);
     assert_eq!(app.world().resource::<BoardStatus>().board(foe), (false, false), "no grapple yet: Board greyed");
     assert_eq!(app.world().resource::<BoardStatus>().grapple(foe), (false, true), "the cutter has a harpoon");

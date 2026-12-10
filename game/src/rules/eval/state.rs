@@ -102,7 +102,7 @@ pub struct Script {
     /// The players people play (the battle lends them each step, `set_humans`; a script outside a battle has its human player):
     /// 'No Human Controlled Ships Remain' and 'Goto Next Level' read them.
     pub(in crate::rules) humans: Vec<Owner>,
-    /// A mission's script (`campaign::try_load_id`): 'End Game' with no winner action is a defeat for everyone; elsewhere the
+    /// A mission's script (`BattleScript::load` of a `mission.json`): 'End Game' with no winner action is a defeat for everyone; elsewhere the
     /// survivors win.
     pub mission: bool,
     /// 'Open/Close HUD Texture Overlay': the full-screen texture (assets/hud/overlay) the views draw, e.g. the end credits.

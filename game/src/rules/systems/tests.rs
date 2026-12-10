@@ -203,7 +203,7 @@ fn a_group_throttle_sets_the_current_throttle_of_every_ship_on_every_map() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story() {
-    let mut mission = crate::campaign::load_id("mission02");
+    let mut mission = crate::rules::BattleScript::load_id("mission02");
     let mut data = mission.data.clone();
     data["rules"].as_array_mut().unwrap().retain(|r| matches!(r["name"].as_str(), Some("SmugglerCampFound2" | "SmugglersCampFound2c")));
     mission.script = Script::new(&data, serde_json::json!({}));
@@ -241,7 +241,7 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
 fn mission_ships_halt_when_their_script_route_runs_out() {
     let lib = Library::load(crate::assets_dir());
     let mut app = App::new();
-    let mission = crate::campaign::load();
+    let mission = crate::rules::BattleScript::load_id("mission01");
     app.insert_resource(mission.script.alliances.clone())
         .insert_resource(mission)
         .init_resource::<Time>()
@@ -787,7 +787,7 @@ fn a_teleported_ship_is_at_rest_and_only_the_humans_forgets_its_orders() {
 fn teleporting_ships_to_one_point_keeps_them_apart_and_at_rest() {
     let lib = Library::load(crate::assets_dir());
     let class = lib.index("Ship_Navy_Torpedo");
-    let mut mission = crate::campaign::load_id("mission02");
+    let mut mission = crate::rules::BattleScript::load_id("mission02");
     let data = serde_json::json!({
         "environment": {"point_sets": {"Spot": [{"pos": [100.0, 100.0, 0.0]}]}},
         "rules": [{"name": "Cut", "conditions": [{"Type": "World Initialize"}], "actions": [

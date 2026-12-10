@@ -6,7 +6,7 @@ fn unit(name: &str, owner: &str, pos: Vec3) -> Unit {
     Unit { name: name.into(), owner: owner.into(), primary: name == "RLS Comet", ..Unit::new(Entity::PLACEHOLDER, -1, pos) }
 }
 fn script() -> Script {
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     m.script
 }
 
@@ -16,7 +16,7 @@ fn mission_two_sos_rockets_pick_up_by_entering_their_volume_without_clicking() {
     for (rule, set, gate, flag) in
         [("BottleOnePickup1", "Schooner1SOS", "PlayerHasDockedWithCamp", "PlayerHasPickedUpBottleOne"), ("BottleTwoPickup1", "Schooner2SOS", "NotTowed", "BottleTwoNotPickedUp")]
     {
-        let mut s = crate::campaign::load_id("mission02").script;
+        let mut s = crate::rules::BattleScript::load_id("mission02").script;
         s.rules.retain(|r| r.name == rule);
         s.flags.insert(gate.into(), true);
         let point = crate::game_to_bevy(&s.point_sets[set][0]["pos"]);
@@ -36,7 +36,7 @@ fn mission_two_sos_rockets_pick_up_by_entering_their_volume_without_clicking() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission_three_hidden_sloop_does_not_start_the_hunt_at_initialization() {
-    let m = crate::campaign::load_id("mission03");
+    let m = crate::rules::BattleScript::load_id("mission03");
     let mut w: Vec<_> = m.data["ships"]
         .as_array()
         .unwrap()
@@ -124,7 +124,7 @@ fn mission_three_hidden_sloop_does_not_start_the_hunt_at_initialization() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission_three_nebula_entry_tracks_the_travelling_storm() {
-    let m = crate::campaign::load_id("mission03");
+    let m = crate::rules::BattleScript::load_id("mission03");
     let mut sc = m.script;
     let mut player = unit("RLS Comet", sc.player(), Vec3::new(600.0, 0.0, 1400.0));
     let cond = serde_json::json!({"Type":"Unit is Within any Nebula", "Unit Name":"Player0 Group,HUMAN CONTROLLED COMMAND SHIP"});
@@ -155,7 +155,7 @@ fn fleet_rules_emit_real_named_fleet_and_primary_effects() {
     s.act(&serde_json::json!({"Type":"Set Fleet Hold Formation", "Player Name":"Player", "Hold Formation":"TRUE"}), &[], &mut out, "t");
     assert!(matches!(&out[0], Fx::Formation(owner, None, true) if owner == "Player"));
     for (mission, group, ship) in [(5, "Jim", "RLS Superior"), (9, "Players Ships", "RLS St Roch")] {
-        let mut s = crate::campaign::load_id(&format!("mission{mission:02}")).script;
+        let mut s = crate::rules::BattleScript::load_id(&format!("mission{mission:02}")).script;
         let mut candidate = unit(ship, group, Vec3::ZERO);
         candidate.e = Entity::from_raw_u32(30).unwrap();
         let mut out = vec![];
@@ -173,7 +173,7 @@ fn human_captain_actions_hand_over_the_primary_ship() {
         (9, "Charge Longboat", "Longboat"),
         (9, "Docks with Frigate", "RLS St Roch"),
     ] {
-        let m = crate::campaign::load_id(&format!("mission{mission:02}"));
+        let m = crate::rules::BattleScript::load_id(&format!("mission{mission:02}"));
         let action = m.data["rules"].as_array().unwrap().iter().find(|r| r["name"] == rule).unwrap()["actions"]
             .as_array()
             .unwrap()
@@ -265,7 +265,7 @@ fn repeating_rules_have_no_run_limit_and_rule_names_need_not_be_unique() {
 #[test]
 #[ignore = "needs imported assets"]
 fn asteroid_setup_selects_named_groups_and_preserves_kill_attribution() {
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     let mut sc = m.script;
     let mut world = World::new();
     let mut belt = unit("Asteroid_Large", "Asteroid Belt", Vec3::ZERO);
@@ -287,7 +287,7 @@ fn asteroid_setup_selects_named_groups_and_preserves_kill_attribution() {
 #[test]
 #[ignore = "needs imported assets"]
 fn all_rule_condition_and_action_types_are_handled() {
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     let mut s = m.script;
     let w = vec![unit("RLS Comet", PLAYER, Vec3::ZERO)];
     let mut out = vec![];
@@ -455,7 +455,7 @@ fn top_speed_percentage_caps_the_named_ships_throttle() {
 #[ignore = "needs imported assets"]
 fn unit_within_any_nebula_uses_the_setup_polygons() {
     // Mission 1's only nebula is the 'Clarke' polygon (game x, y); its vertex average lies inside it.
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     let Vec2 { x, y } = Region::from_json(&m.data["volumes"]["Clarke"]).centroid().unwrap();
     let mut world = World::new();
     let mut ship = unit("RLS Comet", PLAYER, Vec3::new(x, 0.0, -y));
@@ -541,7 +541,7 @@ fn alliances_hold_fire_and_run_once() {
 #[ignore = "needs imported assets"]
 fn every_mission_loads_and_aliases_the_player_group() {
     for n in 1..=13 {
-        let m = crate::campaign::load_id(&format!("mission{n:02}"));
+        let m = crate::rules::BattleScript::load_id(&format!("mission{n:02}"));
         assert!(!m.script.player().is_empty(), "mission {n}");
         if m.script.player() != PLAYER {
             assert!(!m.data["rules"].to_string().is_empty());
@@ -573,7 +573,7 @@ fn dock_rules_emit_effects_and_read_the_docked_relation() {
 #[test]
 #[ignore = "needs imported assets"]
 fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
-    let mut s = crate::campaign::load_id("mission06").script;
+    let mut s = crate::rules::BattleScript::load_id("mission06").script;
     let mut world = World::new();
     let mut thief = unit("The Little Thief", "PirateRunner", Vec3::ZERO);
     thief.e = world.spawn_empty().id();
@@ -602,7 +602,7 @@ fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission12_defeat_keeps_a_provisional_base_boarding_bridge() {
-    let mut m12 = crate::campaign::load_id("mission12").script;
+    let mut m12 = crate::rules::BattleScript::load_id("mission12").script;
     let e = World::new().spawn_empty().id();
     let procs =
         serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "Procs", "Player Name B": "RoyalPalace", "Equivalence": "Equal To", "Number Of Captures": 1});
@@ -756,7 +756,7 @@ fn speech_events_play_their_twt_file_and_lines_without_audio_still_complete() {
 #[test]
 #[ignore = "needs imported assets"]
 fn twt_groups_alliances_and_setup_stances_drive_later_missions() {
-    let m = crate::campaign::load_id("mission03");
+    let m = crate::rules::BattleScript::load_id("mission03");
     let sc = m.script;
     let mut world = World::new();
     // Ships 247 and 362 form the TWT group 'Pirate Barque & Sloop' but are owned by the 'Pirate Silver' player.
@@ -776,7 +776,7 @@ fn twt_groups_alliances_and_setup_stances_drive_later_missions() {
     assert!(!sc.hostile("Players Ship", "Navy"));
     assert!(!sc.hostile("Players Ship", "NO PLAYER"));
     // '*State Init* Setup Ship' applies its AI stance to the placed ship (mission 2's SS Lady J is a dummy).
-    let m2 = crate::campaign::load_id("mission02");
+    let m2 = crate::rules::BattleScript::load_id("mission02");
     let mut sc2 = m2.script;
     let lady = Unit { id: 61, e: world.spawn_empty().id(), ..unit("SS Lady J", "Schooner2", Vec3::ZERO) };
     let (fx, _) = sc2.step(std::slice::from_ref(&lady), 0.1, false);
@@ -824,7 +824,7 @@ fn all_units_entered_once_remembers_members_that_left_again() {
 fn later_missions_only_warn_about_known_missing_features() {
     let mut warned = std::collections::BTreeSet::new();
     for id in (2..=13).map(|n| format!("mission{n:02}")).chain(["tutorial".into(), "basic_tutorial".into()]) {
-        let m = crate::campaign::load_id(&id);
+        let m = crate::rules::BattleScript::load_id(&id);
         let mut s = m.script;
         let w = vec![unit("x", PLAYER, Vec3::ZERO)];
         for r in m.data["rules"].as_array().unwrap() {
@@ -845,7 +845,7 @@ fn later_missions_only_warn_about_known_missing_features() {
 #[test]
 #[ignore = "needs imported assets"]
 fn event_effects_and_special_effects_are_forwarded() {
-    let mut s = crate::campaign::load_id("mission02").script;
+    let mut s = crate::rules::BattleScript::load_id("mission02").script;
     let w = vec![unit("x", PLAYER, Vec3::ZERO)];
     let mut out = vec![];
     s.act(&serde_json::json!({"Type": "Create/Release Event Effect", "Point Set": "Moonfish", "Effect Name": "MoonFish", "Boolean State": "TRUE"}), &w, &mut out, "");
@@ -878,7 +878,7 @@ fn polygons_skip_malformed_vertices_and_unknown_volumes_contain_nothing() {
 fn full_tutorial_camera_objective_clears_by_timer_or_by_leaving_the_start_area() {
     // No rule watches the camera: 'Try Out Camera' ends 30 s after line 03D, or when the ship leaves 'Player Wander @ Start'.
     for leave in [false, true] {
-        let mut sc = crate::campaign::load_id("tutorial").script;
+        let mut sc = crate::rules::BattleScript::load_id("tutorial").script;
         let mut p = unit("RLS Intrepid", sc.player(), Vec3::new(-1316.7, 0.0, 1407.8)); // the start, in Bevy axes
         p.groups = vec![sc.player().into()];
         p.primary = true;
@@ -1124,7 +1124,7 @@ fn team_objectives_resolve_to_a_point_and_a_task_text() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission_ten_tow_is_requested_not_linked() {
-    let mut s = crate::campaign::load_id("mission10").script;
+    let mut s = crate::rules::BattleScript::load_id("mission10").script;
     s.rules.retain(|r| r.name == "Spot Pirates");
     let mut world = World::new();
     let mut ship = |id: i64, name: &str, owner: &str, pos: Vec3| Unit { e: world.spawn_empty().id(), id, ..unit(name, owner, pos) };
@@ -1169,7 +1169,7 @@ fn fire_rule_runs_named_rules_at_start_once_and_in_order() {
     assert!(sc.flags["unrelated"], "a rule that was not fired still runs when its conditions hold");
 }
 
-/// `--fire-rule` and `--start-at` reach a skirmish map's script too (`skirmish::load` hands them over with `campaign::apply_start`):
+/// `--fire-rule` and `--start-at` reach a skirmish map's script too (`BattleScript::load` hands them over with `battle_script::apply_start`):
 /// a script set up the way a skirmish's is runs the named rule on its first step and moves the primary ship, once.
 #[test]
 fn start_options_work_on_a_skirmish_style_script() {
@@ -1180,7 +1180,7 @@ fn start_options_work_on_a_skirmish_style_script() {
     let mut sc = Script::new(&data, serde_json::json!({}));
     sc.set_teams(vec![("TEAM_A".into(), vec!["Player0".into()])]);
     let options = (vec!["Reinforcements".to_string()], Some((120.0_f32, -40.0_f32)));
-    crate::campaign::apply_start_options(&mut sc, Some(&options));
+    crate::rules::battle_script::apply_start_options(&mut sc, Some(&options));
     assert_eq!((sc.start_rules.len(), sc.start_at), (1, Some((120.0, -40.0))), "handed over at load");
     let mut flagship = unit("Flagship", "Player0", Vec3::ZERO);
     flagship.primary = true;
@@ -1193,7 +1193,7 @@ fn start_options_work_on_a_skirmish_style_script() {
     assert!(fx.iter().all(|f| !matches!(f, Fx::Teleport(..))), "the placement happens once");
     // Without options nothing is set.
     let mut plain = Script::new(&data, serde_json::json!({}));
-    crate::campaign::apply_start_options(&mut plain, None);
+    crate::rules::battle_script::apply_start_options(&mut plain, None);
     assert!(plain.start_rules.is_empty() && plain.start_at.is_none());
 }
 
@@ -1361,7 +1361,7 @@ fn map_teams_are_the_players_carrying_each_teams_index() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_mission_loads_its_maps_teams() {
-    let mission = crate::campaign::load_id("mission06");
+    let mission = crate::rules::BattleScript::load_id("mission06");
     let script = &mission.script;
     assert_eq!(script.team_of("PlayerStart"), Some("IDGS_TPTEAMNAMES_TEAM_1"));
     assert!(script.in_team("IDGS_TPTEAMNAMES_TEAM_1", "PlayerStart") && !script.in_team("IDGS_TPTEAMNAMES_TEAM_1", "Pirates"));

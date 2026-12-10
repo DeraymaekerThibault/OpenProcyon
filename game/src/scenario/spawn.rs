@@ -36,13 +36,6 @@ impl Namer {
 #[derive(Component, Clone, Copy)]
 pub struct PlayerColor(pub Color);
 
-/// A skirmish ship's map identity for the end rules: the world-object id the map gave it (historical maps) and the side it started on.
-#[derive(Component, Clone, Copy)]
-pub struct MapObject {
-    pub id: Option<i64>,
-    pub start: Side,
-}
-
 /// The fleet type a base or player name stands for: "navybase", "proc base", "Piratebase",
 /// `Base_Grant`... PROVISIONAL: read from the retail names, the TWT carries no explicit owner side.
 pub fn faction(name: &str) -> Option<Race> {
@@ -170,62 +163,6 @@ pub(super) fn ambient_effect<'a>(kind: &str, effect: &'a str) -> Option<&'a str>
     Some(effect).filter(|e| !e.is_empty())
 }
 
-/// Skirmish on a retail map (assets/maps/<id>.json from World/*.twt): scenery and skybox from the map; our fleet at
-/// the first player's start point, the enemy fleet at the first player of another team, both in formation facing their
-/// start vectors. Without a map: the test arena (player at the origin, enemies on a ring).
-pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &fx::FxLib, shapes: &collision::Shapes, asteroids: &data::AsteroidDefs, cfg: &Config) {
-    info!("battle start: map={:?} player={} allies={:?} enemies={:?}", cfg.map, cfg.player, cfg.allies, cfg.enemies);
-    commands.queue(super::reset_sim);
-    commands.queue(resume_scenario);
-    commands.insert_resource(crate::loading::Loading::default());
-    commands.remove_resource::<crate::rules::BattleScript>();
-    let map = cfg.map.as_deref().and_then(data::map_json);
-    commands.insert_resource(MapLighting(map.as_ref().and_then(lighting_of)));
-    let sky = map.as_ref().and_then(|m| m["sky"].as_str()).map_or_else(|| "skybox_07".into(), |s| s.rsplit_once("_Layer").map_or(s, |x| x.0).to_string());
-    let mut sky_entity = commands.spawn((Scenario, Sky, Transform::from_scale(Vec3::splat(8000.0)), Visibility::default()));
-    match view::hd_sky_file(assets_dir(), &sky) {
-        Some(file) => sky_entity.insert(view::HdSky(assets.load(file))),
-        // The retail sphere and the original's generated stars, a new pattern each battle; a baked sky has its own stars.
-        None => sky_entity.insert(crate::data::scene(assets, &format!("{sky}.glb"))).with_child((
-            Mesh3d(assets.add(view::star_mesh(&view::starfield(crate::clock_seed() as u32)))),
-            MeshMaterial3d(assets.add(StandardMaterial { unlit: true, ..default() })),
-            bevy::light::NotShadowCaster,
-            bevy::light::NotShadowReceiver,
-        )),
-    };
-    let mission = campaign::is_mission(cfg.map.as_deref());
-    let campaign = map.as_ref().is_some_and(|m| data::MapDoc::from_value(m).is_campaign(mission));
-    commands.insert_resource(super::Battle { campaign });
-    // No music here: a map's own world-start rule plays its track ('Play Music Track', #939 step 7); a skirmish map without a script
-    // plays its `map.json` track (`spawn_skirmish`).
-    let ours: Vec<String> = std::iter::once(cfg.player.clone()).chain(cfg.allies.iter().cloned()).collect();
-    // Each battle starts with its own alliance table (the mission's or the lobby's replace this one) and its own players.
-    commands.insert_resource(alliance::Alliances::default());
-    commands.insert_resource(crate::commands::Players::default());
-    if let Some(map) = &map {
-        let bases = spawn_map_objects(commands, assets, fxl, shapes, asteroids, map);
-        nebula::spawn(commands, assets, fxl, map);
-        if mission {
-            campaign::spawn(commands, assets, lib, fxl, cfg.map.as_deref().unwrap(), &bases, cfg.mission_ship.as_deref());
-            // Not retail: a custom mission's map places mines like a skirmish map does. Retail missions never read their `mines` key.
-            if campaign::is_custom(cfg.map.as_deref().unwrap()) {
-                spawn_mines(commands, map);
-            }
-        } else if let Some(refusal) = skirmish_refusal(cfg.map.as_deref().unwrap_or_default(), map) {
-            // Not a panic: as a mission that cannot load (`campaign::spawn`), the log says why and the game goes back to the main
-            // menu (the lobby refuses such a map before this).
-            error!("{refusal}; back to the main menu");
-            commands.queue(|world: &mut World| world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Main));
-        } else {
-            spawn_skirmish(commands, assets, lib, fxl, cfg, map, &bases, &ours);
-        }
-    } else {
-        spawn_arena(commands, assets, lib, fxl, cfg, &ours);
-    }
-    commands.insert_resource(crate::combat::ArmedBank::default());
-    start_undecided(commands);
-}
-
 /// The alliance table a skirmish starts with (PROVISIONAL). Every map player has a side of its own (a player's side is the one owner its
 /// ships and bases store, and its name is looked up from it, `Alliances::owner`): a played slot holds its group's side, one nobody plays
 /// the next free side. At load each is allied only with itself (and with NO PLAYER, everyone's ally); the map's allied pairs
@@ -285,21 +222,283 @@ pub(super) fn skirmish_refusal(id: &str, map: &serde_json::Value) -> Option<Stri
         .then(|| format!("map {id:?} has no players: no fleet can be placed, the battle does not start (maps/{id}/map.json `players`)"))
 }
 
-/// A skirmish map's battle: the fleets of its players at their start points, the map script, mines, animals and bases.
+/// A battle: scenery and skybox from the map, then the battle on it (`spawn_map`), the same path for every map. Without a map: the test
+/// arena (player at the origin, enemies on a ring).
+pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &fx::FxLib, shapes: &collision::Shapes, asteroids: &data::AsteroidDefs, cfg: &Config) {
+    info!("battle start: map={:?} player={} allies={:?} enemies={:?}", cfg.map, cfg.player, cfg.allies, cfg.enemies);
+    commands.queue(super::reset_sim);
+    commands.queue(resume_scenario);
+    commands.insert_resource(crate::loading::Loading::default());
+    commands.remove_resource::<crate::rules::BattleScript>();
+    commands.remove_resource::<campaign::CampaignRun>();
+    let map = cfg.map.as_deref().and_then(data::map_json);
+    commands.insert_resource(MapLighting(map.as_ref().and_then(lighting_of)));
+    let sky = map.as_ref().and_then(|m| m["sky"].as_str()).map_or_else(|| "skybox_07".into(), |s| s.rsplit_once("_Layer").map_or(s, |x| x.0).to_string());
+    let mut sky_entity = commands.spawn((Scenario, Sky, Transform::from_scale(Vec3::splat(8000.0)), Visibility::default()));
+    match view::hd_sky_file(assets_dir(), &sky) {
+        Some(file) => sky_entity.insert(view::HdSky(assets.load(file))),
+        // The retail sphere and the original's generated stars, a new pattern each battle; a baked sky has its own stars.
+        None => sky_entity.insert(crate::data::scene(assets, &format!("{sky}.glb"))).with_child((
+            Mesh3d(assets.add(view::star_mesh(&view::starfield(crate::clock_seed() as u32)))),
+            MeshMaterial3d(assets.add(StandardMaterial { unlit: true, ..default() })),
+            bevy::light::NotShadowCaster,
+            bevy::light::NotShadowReceiver,
+        )),
+    };
+    let mission = campaign::is_mission(cfg.map.as_deref());
+    let campaign = map.as_ref().is_some_and(|m| data::MapDoc::from_value(m).is_campaign(mission));
+    commands.insert_resource(super::Battle { campaign });
+    // No music here: a map's own world-start rule plays its track ('Play Music Track', #939 step 7); a map without a script plays its
+    // `map.json` track (`spawn_map`).
+    let ours: Vec<String> = std::iter::once(cfg.player.clone()).chain(cfg.allies.iter().cloned()).collect();
+    // Each battle starts with its own alliance table (the map's replaces this one) and its own players.
+    commands.insert_resource(alliance::Alliances::default());
+    commands.insert_resource(crate::commands::Players::default());
+    match &map {
+        Some(map) => spawn_map(commands, assets, lib, fxl, (shapes, asteroids), cfg, map, &ours),
+        None => spawn_arena(commands, assets, lib, fxl, cfg, &ours),
+    }
+    commands.insert_resource(crate::combat::ArmedBank::default());
+    start_undecided(commands);
+}
+
+/// Back to the main menu: a battle that cannot start (the log says why).
+fn refuse(commands: &mut Commands, why: &str) {
+    error!("{why}; the battle cannot start, back to the main menu");
+    commands.queue(|world: &mut World| world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Main));
+}
+
+/// A battle on a map, one path for every map, mission or skirmish (#939): the map's rule file (`rules::BattleScript::load`); the map's
+/// objects; who plays which fleet (a mission's placed ships, `mission_fleet`, or the lobby's, `lobby_fleet`) and the alliance table;
+/// the bases, with the map's Setup Islands (`spawn_bases`); the fleets, with the map's Setup Ships (`spawn_fleet_ship`); the map's
+/// mines, space whales and dragons. The campaign run starts here when the map is a mission.
 #[expect(clippy::too_many_arguments, reason = "a step of the battle spawn system: takes the system's queries and resources")]
-fn spawn_skirmish(
+fn spawn_map(
     commands: &mut Commands,
     assets: &AssetServer,
     lib: &Library,
     fxl: &fx::FxLib,
+    (shapes, asteroids): (&collision::Shapes, &data::AsteroidDefs),
     cfg: &Config,
     map: &serde_json::Value,
-    bases: &[(Entity, serde_json::Value)],
     ours: &[String],
 ) {
-    commands.remove_resource::<campaign::CampaignRun>();
+    let map_id = cfg.map.clone().unwrap_or_default();
+    let mut script = match crate::rules::BattleScript::load(&map_id) {
+        Ok(s) => s,
+        Err(why) => return refuse(commands, &why),
+    };
+    // A mission is a map launched from its `mission.json`; every other map is played from the lobby (or the command line).
+    let mission = script.as_ref().is_some_and(|s| s.script.mission);
+    if !mission && let Some(why) = skirmish_refusal(&map_id, map) {
+        return refuse(commands, &why);
+    }
+    let objects = spawn_map_objects(commands, assets, fxl, shapes, asteroids, map);
+    nebula::spawn(commands, assets, fxl, map);
+    let setups = script.as_ref().map(|s| super::setup::Setups::read(&s.data)).unwrap_or_default();
     let players = map["players"].as_array().cloned().unwrap_or_default();
-    let mut groups = if cfg.groups.is_empty() {
+    // `--ship`: the class the human's own ship becomes in a mission. A lifeboat class would spawn the command ship as a lifeboat, outside
+    // the fleet.
+    let mission_ship = cfg.mission_ship.as_deref().filter(|c| {
+        let boat = lib.classes.iter().any(|k| k.is_lifeboat && k.name == *c);
+        if boat {
+            error!("--ship {c}: a lifeboat cannot be the command ship; the mission's own ship is used");
+        }
+        !boat
+    });
+    let fleet = match script.as_mut().filter(|_| mission) {
+        Some(s) => mission_fleet(commands, lib, s, mission_ship),
+        None => lobby_fleet(commands, lib, cfg, map, script.as_mut(), ours),
+    };
+    // The map's objects first, then the fleets, as the original places them.
+    spawn_bases(commands, assets, lib, &objects, &players, &setups, &fleet.alliances);
+    for ship in fleet.ships {
+        spawn_fleet_ship(commands, assets, lib, fxl, &setups, ship);
+    }
+    for (owner, kind) in fleet.formations {
+        // The fleet gets its map slot's formation type and its ships stand in their spots, but no ship holds formation: the original
+        // starts with hold off (docs/re/fleet-controls.md), so every ship picks its own target from the first think.
+        commands.queue(move |w: &mut World| ship::set_formation(w, owner, Some(kind), false));
+    }
+    // Mines the map placed (Border Dispute, Red Rover): the script gives each field to a player. No retail mission places any.
+    spawn_mines(commands, map);
+    // #939 step 8: end rules live in the map's script only; a map.json `victory` list (mod format 1) is no longer read.
+    if map["victory"].as_array().is_some_and(|v| !v.is_empty()) && !script.as_ref().is_some_and(|s| crate::rules::battle_script::has_end_rule(&s.data)) {
+        warn!("map '{map_id}': map.json `victory` is no longer read and its script.json has no end rule, so no rule ends the battle; move the end rules into script.json");
+    }
+    commands.insert_resource(fleet.alliances);
+    match script {
+        Some(script) => {
+            // The map's space whales and dragons (named in its script's environment). Placed objects start visible; missions 1 and 2
+            // hide their whales with their own world-start rules.
+            crate::environment::spawn(commands, assets, &script.data);
+            if mission {
+                start_campaign_run(commands, &map_id, mission_ship);
+            }
+            commands.insert_resource(script);
+        }
+        None => {
+            if crate::rules::battle_script::start_requested() {
+                warn!("--fire-rule / --start-at: map '{map_id}' has no script.json, so there are no rules to fire and nothing runs them; they are ignored");
+            }
+            // A map with no script has no rule to play its music: its `map.json` `music` track plays (mod format 1).
+            // PROVISIONAL: every retail map has a script; what the original plays without one is not known.
+            if let Some(track) = map["music"].as_str() {
+                let m = audio::music(commands, assets, track);
+                commands.entity(m).insert(Scenario);
+            }
+        }
+    }
+}
+
+/// One ship a fleet brings into the battle, whatever placed it (a mission's ship list, a historical map's placed fleet, the lobby).
+struct FleetShip {
+    class: String,
+    side: Side,
+    pos: Vec3,
+    heading: f32,
+    /// The name on its banner (`ShipName`), when it has one of its own.
+    banner: Option<String>,
+    /// Its world object id (-1: none, a lobby-built ship): what its Setup Ship names it by.
+    id: i64,
+    /// The unit name the rules and the console see.
+    unit: String,
+    /// Its place in its fleet (`ship::FleetMember`); none for a lifeboat, which is no fleet's.
+    slot: Option<usize>,
+    /// Its crew and arms record: the lobby's picks, or empty (a campaign ship of the human's fills it from the roster,
+    /// `crew_arms::campaign_records`).
+    record: crate::crew_arms::CrewArms,
+    /// A computer plays it and its fleet brings no named crew: it takes its Setup Ship's generic crew (`ShipSetup::apply`).
+    generic: bool,
+    commander: Option<crate::commands::PlayerId>,
+    /// A placed lifeboat (mission 4) and the owner it rescues for.
+    lifeboat: Option<String>,
+    colour: Option<Color>,
+    summary: Option<String>,
+}
+
+/// The fleet routine, one for every ship a map or the lobby brings: the ship, its world state, its Setup Ship (a ship no Setup Ship
+/// names takes `ShipSetup::UNSET`: boardable, an Average crew) and its crew and arms record, which `crew_arms::apply` then applies.
+fn spawn_fleet_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &fx::FxLib, setups: &super::setup::Setups, s: FleetShip) -> Entity {
+    let e = spawn_ship(commands, assets, lib, fxl, &s.class, s.side, s.pos, s.heading, s.banner);
+    commands.entity(e).insert(campaign::MissionShip::placed(s.id, s.unit));
+    let setup = setups.ship(s.id).filter(|_| s.id >= 0).unwrap_or(super::setup::ShipSetup::UNSET);
+    let record = setup.apply(commands, e, &s.class, s.record, s.generic);
+    commands.entity(e).insert(record);
+    if let Some(i) = s.slot {
+        commands.entity(e).insert(ship::FleetMember(i));
+    }
+    if let Some(p) = s.commander {
+        commands.entity(e).insert(crate::commands::Commander(p));
+    }
+    if let Some(owner) = s.lifeboat {
+        commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: owner.into() });
+    }
+    if let Some(c) = s.colour {
+        commands.entity(e).insert(PlayerColor(c));
+    }
+    if let Some(n) = s.summary {
+        commands.entity(e).insert(crate::stats::SummaryName(n));
+    }
+    e
+}
+
+/// Who plays which ships on a map, and the alliance table they start with: what `spawn_map` spawns.
+struct Fleet {
+    ships: Vec<FleetShip>,
+    alliances: alliance::Alliances,
+    /// Each lobby fleet's formation type (its map slot's).
+    formations: Vec<(Side, ship::Formation)>,
+}
+
+/// A mission's fleets: every ship of its rule file (`ships`) for the player that owns it (`group`), the human's own ship
+/// (`campaign::human_ship`, `--ship` replacing its class) its command ship; the mission's alliance table. One human, player 0.
+fn mission_fleet(commands: &mut Commands, lib: &Library, mission: &mut crate::rules::BattleScript, ship: Option<&str>) -> Fleet {
+    let id = mission.map.clone();
+    let mut ships: Vec<serde_json::Value> = mission.data["ships"].as_array().cloned().unwrap_or_else(|| {
+        eprintln!("error: maps/{id}/mission.json has no \"ships\" list; no ships are placed");
+        vec![]
+    });
+    // Wrecks and other hulls without a ship class are not simulated yet (docs/re/campaign.md); a ship without an id is skipped.
+    ships.retain(|s| {
+        if !lib.classes.iter().any(|c| Some(c.name.as_str()) == s["type"].as_str()) {
+            return false;
+        }
+        let has_id = s["id"].as_i64().is_some();
+        if !has_id {
+            eprintln!("error: maps/{id}/mission.json: a ship of type {} has no integer `id`; skipped", s["type"]);
+        }
+        has_id
+    });
+    let primary_id = campaign::human_ship(&mut ships, &mission.data["player_start"], ship);
+    commands.queue(move |w: &mut World| {
+        w.resource_mut::<ship::Fleets>().local = Side::Player;
+        crate::commands::Players::single(w);
+    });
+    // The battle's alliance table starts as the mission's (its allied player pairs); the rule update lends it back to the script.
+    let alliances = std::mem::take(&mut mission.script.alliances);
+    let ships = ships
+        .iter()
+        .enumerate()
+        .map(|(slot, s)| {
+            let id = s["id"].as_i64().unwrap_or(-1);
+            let class = s["type"].as_str().unwrap_or_default().to_string();
+            let group = s["group"].as_str().unwrap_or_default();
+            // Each ship fights for its owner's side in the alliance table; a pre-placed lifeboat (mission 4, a real one, found by the
+            // class flag) for the human's, outside any fleet roster.
+            let boat = lib.classes.iter().any(|c| c.is_lifeboat && c.name == class);
+            let side = if boat { Side::Player } else { alliances.side_or_neutral(group) };
+            // Jim spawns at his placed position and drives the retail 'Jim Arriving @ Start of Mission' path (rule 1).
+            let forward = game_rotation(&s["rot"]) * Vec3::NEG_Z;
+            FleetShip {
+                side,
+                pos: game_to_bevy(&s["pos"]),
+                heading: crate::geom::heading_of(forward),
+                banner: None,
+                id,
+                unit: s["name"].as_str().unwrap_or_default().into(),
+                slot: (!boat).then_some(slot),
+                // The human's ships take their record from the campaign roster (`crew_arms::campaign_records`); a computer's, the
+                // generic crew of its Setup Ship.
+                record: default(),
+                generic: boat || side != Side::Player,
+                commander: (id == primary_id && side == Side::Player).then(crate::commands::PlayerId::default),
+                lifeboat: boat.then(|| group.to_string()),
+                colour: None,
+                summary: None,
+                class,
+            }
+        })
+        .collect();
+    Fleet { ships, alliances, formations: vec![] }
+}
+
+/// The campaign run of mission `id` (`--ship`: `ship`), with the campaign counters the mission before it in the mod's campaign handed on
+/// (not retail).
+fn start_campaign_run(commands: &mut Commands, id: &str, ship: Option<&str>) {
+    commands.insert_resource(campaign::CampaignRun { mission: id.into(), ship: ship.map(String::from) });
+    let id = id.to_string();
+    commands.queue(move |w: &mut World| {
+        let values = w.get_resource::<campaign::CampaignValues>().map(|c| c.incoming(&id)).unwrap_or_default();
+        if let Some(mut m) = w.get_resource_mut::<crate::rules::BattleScript>() {
+            m.script.set_campaign_values(values);
+        }
+    });
+}
+
+/// A map played from the lobby (or the command line): the fleets of its players at their start points (a historical map's placed
+/// fleets at their own places), and on a map with a script the ships of its non-playable players; the players, the in-battle roster
+/// and the alliance table; the map's teams with the lobby's team of each played slot.
+fn lobby_fleet(commands: &mut Commands, lib: &Library, cfg: &Config, map: &serde_json::Value, script: Option<&mut crate::rules::BattleScript>, ours: &[String]) -> Fleet {
+    let players = map["players"].as_array().cloned().unwrap_or_default();
+    let mut groups = if !cfg.groups.is_empty() {
+        cfg.groups.clone()
+    } else if let Some(placed) = crate::menu::placed_fleets(&data::MapDoc::from_value(map), lib) {
+        // Command line on a historical map: the map's own placed fleets, as the lobby launches them (the first playable player is
+        // the human). The command-line fleets would leave out the fleets its end rules name.
+        info!("--map {:?}: a historical map plays its placed fleets; the command-line fleets are not used", cfg.map.as_deref().unwrap_or_default());
+        placed
+    } else {
         // Command line: our fleet at the first player, the enemy fleet at the first player of another team.
         let us = &players[0];
         let them = players.iter().position(|p| p["team"] != us["team"]).unwrap_or(players.len().min(2) - 1);
@@ -325,8 +524,6 @@ fn spawn_skirmish(
                 ..default()
             },
         ]
-    } else {
-        cfg.groups.clone()
     };
     if cfg.script == Some(crate::smoke::Script::Fleet)
         && let Some(player) = (0..players.len()).find(|i| !groups.iter().any(|g| g.player == *i))
@@ -336,12 +533,8 @@ fn spawn_skirmish(
         groups.push(Group { player, side, team: -1, ships: vec![(ship::DEFAULT_SHIP.into(), None, Some("Allied captain".into()))], ..default() });
     }
     // A map with its own script (Convoy Raid's convoys, ...): the ships of its non-playable players join the battle on their
-    // team's side, and every ship carries its map player and rule name for the script (rules::skirmish).
-    let map_id = cfg.map.clone().unwrap_or_default();
-    // The map's script, read once for the ship names, setups, end rules, rule script and animals below.
-    let script_json = data::try_json(&crate::assets_dir().join(format!("maps/{map_id}/script.json")));
-    let script_names = script_json.as_ref().and_then(crate::rules::skirmish::ship_names);
-    let setups = script_json.as_ref().map(super::setup::Setups::read).unwrap_or_default();
+    // team's side, and every ship carries its map player and rule name for the script.
+    let script_names = script.as_ref().and_then(|s| crate::rules::battle_script::ship_names(&s.data));
     if script_names.is_some() {
         for (p, pl) in players.iter().enumerate() {
             if pl["playable"] == true || groups.iter().any(|g| g.player == p) {
@@ -392,6 +585,7 @@ fn spawn_skirmish(
     if let Some(local) = mine.flatten() {
         commands.queue(move |w: &mut World| w.resource_mut::<crate::commands::Players>().local = crate::commands::PlayerId(local));
     }
+    let mut fleet = Fleet { ships: vec![], alliances: alliance::Alliances::default(), formations: vec![] };
     for g in &groups {
         let Some(p) = players.get(g.player) else { continue };
         let f = game_to_bevy(&p["forward"]);
@@ -404,12 +598,12 @@ fn spawn_skirmish(
         let owner: crate::names::Owner = p["name"].as_str().map_or_else(|| format!("player{}", g.player), String::from).into();
         let computer = crate::menu::strings()["IDGS_TPFRONTENDTEXT01_COMPUTER"].as_str().unwrap_or("Computer");
         let shown = crate::stats::summary_name(g.row.as_ref().map(|(n, _)| n), g.player, p["name"].as_str(), computer);
+        let colour = p["color"].as_array().filter(|c| c.len() >= 3).map(|c| {
+            let k = |i: usize| c[i].as_f64().unwrap_or(0.0) as f32;
+            Color::srgb(k(0), k(1), k(2))
+        });
         if let Some((name, flag)) = &g.row {
-            let colour = p["color"]
-                .as_array()
-                .filter(|c| c.len() >= 3)
-                .map_or(Color::WHITE, |c| Color::srgb(c[0].as_f64().unwrap_or(1.0) as f32, c[1].as_f64().unwrap_or(1.0) as f32, c[2].as_f64().unwrap_or(1.0) as f32));
-            roster.rows.push(alliance::Row::new(name.clone(), *flag, colour, g.side));
+            roster.rows.push(alliance::Row::new(name.clone(), *flag, colour.unwrap_or(Color::WHITE), g.side));
         }
         alliances.add_player(&owner, g.side);
         let player = g.slot.map(crate::commands::PlayerId);
@@ -425,46 +619,36 @@ fn spawn_skirmish(
                 }
             });
         }
+        // A ship the map placed has an id, so only it can have a Setup Ship; a lobby-built fleet keeps its lobby crew. A computer's
+        // fleet that brings no named crew takes the generic crew of each ship's Setup Ship (Average without one).
+        let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
         for (i, ((name, at, label), slot)) in g.ships.iter().zip(slots).enumerate() {
-            let pos = at.map_or(slot, |a| game_to_bevy(&serde_json::json!(a)));
             let label = label.clone().or_else(|| namer.pick(lib, name));
-            let e = spawn_ship(commands, assets, lib, fxl, name, g.side, pos, heading, label.clone());
             let id = g.ids.get(i).copied().flatten();
-            commands.entity(e).insert((ship::FleetMember(i), MapObject { id, start: g.side }));
-            if let Some(n) = &shown {
-                commands.entity(e).insert(crate::stats::SummaryName(n.clone()));
-            }
-            if let Some(c) = p["color"].as_array().filter(|c| c.len() >= 3) {
-                let k = |i: usize| c[i].as_f64().unwrap_or(0.0) as f32;
-                commands.entity(e).insert(PlayerColor(Color::srgb(k(0), k(1), k(2))));
-            }
             // The unit name the rules and the console see: the map script's name for the ship (none for a lobby ship), and on a map
             // without a script the name on its banner.
-            let unit_name = match &script_names {
+            let unit = match &script_names {
                 Some(names) => id.and_then(|id| names.get(&id).cloned()).unwrap_or_default(),
-                None => label.unwrap_or_else(|| name.clone()),
+                None => label.clone().unwrap_or_else(|| name.clone()),
             };
-            commands.entity(e).insert(campaign::MissionShip::placed(id.unwrap_or(-1), unit_name));
-            // The ship's crew and arms record: its lobby picks (a human's, or the computer's fleet roll; a ship left without crew has
-            // empty posts like ours). A ship the map placed then takes its Setup Ship, as in a mission: its Boardable flag always, its
-            // generic crew when a computer plays it and it brings no crew. Only placed ships have ids, so a lobby-built fleet has no
-            // Setup Ship. A computer's placed ship without one has the Average generic crew, as a mission ship without one does.
-            let record = crate::crew_arms::CrewArms { crew: g.crew.get(i).cloned().unwrap_or_default(), banks: g.weapons.get(i).cloned().unwrap_or_default(), generic: None };
-            let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
-            let record = match id.and_then(|id| setups.ship(id)) {
-                Some(setup) => setup.apply(commands, e, name, record, !g.human),
-                None if !g.human && !built => crate::crew_arms::CrewArms { generic: Some(boarding::Skill::Average), ..record },
-                None => record,
-            };
-            commands.entity(e).insert(record);
-            if g.human && i == 0 {
-                commands.entity(e).insert(crate::commands::Commander(player.unwrap_or_default()));
-            }
+            fleet.ships.push(FleetShip {
+                class: name.clone(),
+                side: g.side,
+                pos: at.map_or(slot, |a| game_to_bevy(&serde_json::json!(a))),
+                heading,
+                banner: label,
+                id: id.unwrap_or(-1),
+                unit,
+                slot: Some(i),
+                record: crate::crew_arms::CrewArms { crew: g.crew.get(i).cloned().unwrap_or_default(), banks: g.weapons.get(i).cloned().unwrap_or_default(), generic: None },
+                generic: !g.human && !built,
+                commander: (g.human && i == 0).then(|| player.unwrap_or_default()),
+                lifeboat: None,
+                colour,
+                summary: shown.clone(),
+            });
         }
-        let owner = g.side;
-        // The fleet gets its map slot's formation type and its ships stand in their spots, but no ship holds formation: the original
-        // starts with hold off (docs/re/fleet-controls.md), so every ship picks its own target from the first think.
-        commands.queue(move |w: &mut World| ship::set_formation(w, owner, Some(kind), false));
+        fleet.formations.push((g.side, kind));
     }
     if roster.rows.is_empty() {
         commands.remove_resource::<alliance::Roster>();
@@ -472,41 +656,19 @@ fn spawn_skirmish(
         commands.insert_resource(roster);
     }
     // The map's teams for its script: each map player on its team, and a played slot on the team the lobby gave it.
-    let mut teams = crate::rules::map_teams(map);
-    for g in &groups {
-        let Some(name) = players.get(g.player).and_then(|p| p["name"].as_str()) else { continue };
-        teams.iter_mut().for_each(|t| t.1.retain(|n| n != name));
-        if let Some(t) = usize::try_from(g.team).ok().and_then(|i| teams.get_mut(i)) {
-            t.1.push(name.to_string());
-        }
-    }
-    // #939 step 8: end rules live in the map's script only; a map.json `victory` list (mod format 1) is no longer read.
-    if map["victory"].as_array().is_some_and(|v| !v.is_empty()) && !script_json.as_ref().is_some_and(crate::rules::skirmish::has_end_rule) {
-        warn!("map '{map_id}': map.json `victory` is no longer read and its script.json has no end rule, so no rule ends the battle; move the end rules into script.json");
-    }
-    match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, teams)) {
-        Some(s) => commands.insert_resource(s),
-        None => {
-            if campaign::start_requested() {
-                warn!("--fire-rule / --start-at: map '{map_id}' has no script.json, so there are no rules to fire and nothing runs them; they are ignored");
-            }
-            commands.remove_resource::<crate::rules::BattleScript>();
-            // A map with no script has no rule to play its music: its `map.json` `music` track plays (mod format 1).
-            // PROVISIONAL: every retail map has a script; what the original plays without one is not known.
-            if let Some(track) = map["music"].as_str() {
-                let m = audio::music(commands, assets, track);
-                commands.entity(m).insert(Scenario);
+    if let Some(script) = script {
+        let mut teams = crate::rules::map_teams(map);
+        for g in &groups {
+            let Some(name) = players.get(g.player).and_then(|p| p["name"].as_str()) else { continue };
+            teams.iter_mut().for_each(|t| t.1.retain(|n| n != name));
+            if let Some(t) = usize::try_from(g.team).ok().and_then(|i| teams.get_mut(i)) {
+                t.1.push(name.to_string());
             }
         }
+        script.script.set_teams(teams);
     }
-    // Mines the map placed (Border Dispute, Red Rover): the script gives each field to a player.
-    spawn_mines(commands, map);
-    // The map's space whales and dragons (named in its script's environment).
-    if let Some(script) = &script_json {
-        crate::environment::spawn(commands, assets, script, true);
-    }
-    spawn_bases(commands, assets, lib, bases, &players, &setups, &alliances);
-    commands.insert_resource(alliances);
+    fleet.alliances = alliances;
+    fleet
 }
 
 /// The mines a map places (`mines`: `[{type, id, pos}]`), resting where the map put them until a script hands them to a player.
@@ -624,51 +786,61 @@ impl ClassKind {
     }
 }
 
-/// Armed bases and islands of a skirmish map, with guns, damage and boarding state. A tower or camp belongs to the map object's
-/// player when its class takes an owner (`ClassKind::takes_owner`), unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
-/// or a rule's owner change moves it. One of NO PLAYER never fires. Its Setup Island's gunnery and stance aim and hold its guns, as in a
-/// mission. Armed islands (the volcanoes) belong to nobody: they fire on every ship and cannot be boarded. The armed asteroids (Convoy
-/// Raid's belong to the pirate base's player) are owned like a base. PROVISIONAL.
+/// The map's bases, islands and wrecks the rules address, the same on every map (#939). Each object with an id is placed by its
+/// class (`ClassKind`) and its Setup Island (`setup::Setups`), if the map's rules give one:
+///
+/// - a wreck (`..._Wrecked`) is scenery the rules address by its group (mission 6 teleports them and turns their collision off), of NO PLAYER;
+/// - an island no Setup Island touches is NO PLAYER's: with guns (the volcanoes) it fires on every ship with perfect aim
+///   (docs/re/volcanoes.md) and cannot be boarded; without, it stays scenery;
+/// - a base (a class that takes an owner: the `Base_...` and armed asteroid classes), or any object a Setup Island names, belongs to the
+///   Setup Island's 'Player/Owner', else to the map object's player (none: NO PLAYER, which never fires), and fights for that owner's
+///   side in the alliance table; a capture or a rule's owner change moves it. It is boardable from the start until a 'Set Group/Unit
+///   Boardable' rule says otherwise, with its Setup Island's 'Combat Strength' as boarding strength (without one it takes no part
+///   in boarding). An armed class gives it guns and hit points (a gunless one, Convoy Raid's pirate stockade, still has its sections: mission 6
+///   wins on its vitalToMission section), aimed and held by its Setup Island's gunnery and stance (`IslandSetup::UNSET` without one).
+///
+/// A base no Setup Island touches (mission 5's Grant and pirate base, 7's Regina, 8's Mining Camp) is still a rules unit: the rules
+/// address it by its group for docking, owner and dockable changes, and mission 5's pirate base must be destroyed. PROVISIONAL: what
+/// the original gives an object without a Setup Island (`IslandSetup::UNSET`).
 fn spawn_bases(
     commands: &mut Commands,
     assets: &AssetServer,
     lib: &Library,
-    bases: &[(Entity, serde_json::Value)],
+    objects: &[(Entity, serde_json::Value)],
     players: &[serde_json::Value],
     setups: &super::setup::Setups,
     table: &alliance::Alliances,
 ) {
-    for (e, o) in bases {
-        let Some(class) = o["type"].as_str().and_then(|t| lib.classes.iter().position(|c| c.name == t)).filter(|&c| lib.classes[c].kind.armed) else {
-            continue;
-        };
-        // PROVISIONAL: a gunless base (Convoy Raid's pirate stockade) stays scenery in skirmish, as before it had a class: whether the
-        // original lets skirmish fleets shoot or board it is not observed. Missions use its vitalToMission section (mission 6).
-        if lib.classes[class].mounts.is_empty() {
+    let arm = |commands: &mut Commands, e: Entity, class: usize, gunnery: combat::IslandGunnery| {
+        let states = combat::spawn_guns(commands, assets, lib, e, class);
+        commands.entity(e).insert((combat::ArmedBase { class }, combat::DamageFx::new(&lib.classes[class]), combat::Health::new(&lib.classes[class]), states, gunnery));
+    };
+    for (e, o) in objects {
+        let ty = o["type"].as_str().unwrap_or_default();
+        let id = o["id"].as_i64().unwrap_or(-1);
+        let kind = lib.kind_of(ty);
+        if kind.kind == SceneryKind::Wreck {
+            commands.entity(*e).insert(campaign::MissionBase::new(id, alliance::NEUTRAL));
             continue;
         }
-        let island = lib.classes[class].kind.kind == SceneryKind::Island;
-        let id = o["id"].as_i64().unwrap_or(-1);
+        let class = lib.classes.iter().position(|c| c.name == ty).filter(|&c| lib.classes[c].kind.armed);
         let setup = setups.island(id);
-        let owner = base_owner(o, players, setup.and_then(|s| s.owner.as_deref()), lib.classes[class].kind.takes_owner);
-        let states = combat::spawn_guns(commands, assets, lib, *e, class);
-        commands.entity(*e).insert((combat::ArmedBase { class }, combat::DamageFx::new(&lib.classes[class]), combat::Health::new(&lib.classes[class]), states));
-        if island {
-            // An island no setup rule touches shoots with perfect aim (docs/re/volcanoes.md); it is nobody's, its side fixed.
-            commands.entity(*e).insert(campaign::MissionBase::new(id, HOSTILE_TO_ALL));
-            commands.entity(*e).insert(combat::IslandGunnery { accuracy: 0.0, silent: false, neutral: false });
-        } else {
-            // A base fights for its owner's side, which follows the owner: a capture or a rule's owner change moves it.
-            commands.entity(*e).insert(campaign::MissionBase::new(id, table.side_or_neutral(&owner)));
-            if let Some(s) = setup {
-                commands.entity(*e).insert(s.gunnery);
+        if setup.is_none() && kind.kind == SceneryKind::Island {
+            if let Some(class) = class.filter(|&c| !lib.classes[c].mounts.is_empty()) {
+                commands.entity(*e).insert(campaign::MissionBase::new(id, alliance::NEUTRAL));
+                arm(commands, *e, class, combat::IslandGunnery { accuracy: 0.0, silent: false, neutral: false });
             }
-            // Boardable from the start, as on every map, until a 'Set Group/Unit Boardable' rule says otherwise.
-            commands.entity(*e).insert(boarding::Boardable::base(
-                &lib.classes[class].name,
-                setup.and_then(|s| s.strength).filter(|s| *s > 0).unwrap_or(SKIRMISH_BASE_STRENGTH),
-                true,
-            ));
+            continue;
+        }
+        if setup.is_none() && !kind.takes_owner {
+            continue;
+        }
+        let unset = super::setup::IslandSetup::UNSET;
+        let setup = setup.unwrap_or(&unset);
+        let owner = base_owner(o, players, setup.owner.as_deref(), kind.takes_owner);
+        commands.entity(*e).insert((campaign::MissionBase::new(id, table.side_or_neutral(&owner)), boarding::Boardable::base(ty, setup.strength.unwrap_or(0), true)));
+        if let Some(class) = class {
+            arm(commands, *e, class, setup.gunnery);
         }
     }
 }
@@ -684,25 +856,35 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
         w.insert_resource(table);
     });
     let mut namer = Namer::new();
-    for (i, name) in ours.iter().enumerate() {
-        let label = namer.pick(lib, name);
-        let e = spawn_ship(commands, assets, lib, fxl, name, Side::Player, Vec3::new(40.0 * i as f32, 0.0, 0.0), 0.0, label.clone());
-        // Its unit name for the console: the banner's, as on a map without a script.
-        commands.entity(e).insert((ship::FleetMember(i), campaign::MissionShip::placed(-1, label.unwrap_or_else(|| name.clone()))));
-        if i == 0 {
-            commands.entity(e).insert(crate::commands::Commander::default());
-        }
-    }
-    for (i, name) in cfg.enemies.iter().enumerate() {
-        let test = matches!(cfg.script, Some(crate::smoke::Script::FxTest | crate::smoke::Script::Target));
-        let a = if test { 0.0 } else { 0.9 + i as f32 * 0.9 };
-        let d = if test { 70.0 } else { 130.0 + 25.0 * i as f32 };
-        let pos = Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d);
-        let label = namer.pick(lib, name);
-        let e = spawn_ship(commands, assets, lib, fxl, name, Side::Enemy, pos, ops::atan2(pos.x, pos.z), label.clone());
-        // A computer's ship placed without crew: the Average generic crew, as on a map.
-        let record = crate::crew_arms::CrewArms::generic(boarding::Skill::Average);
-        commands.entity(e).insert((campaign::MissionShip::placed(-1, label.unwrap_or_else(|| name.clone())), record));
+    let test = matches!(cfg.script, Some(crate::smoke::Script::FxTest | crate::smoke::Script::Target));
+    let ring = |i: usize| {
+        let (a, d) = if test { (0.0, 70.0) } else { (0.9 + i as f32 * 0.9, 130.0 + 25.0 * i as f32) };
+        Vec3::new(ops::cos(a) * d, 0.0, ops::sin(a) * d)
+    };
+    let fleet = ours.iter().enumerate().map(|(i, name)| (name, Side::Player, Vec3::new(40.0 * i as f32, 0.0, 0.0), 0.0, Some(i)));
+    let enemies = cfg.enemies.iter().enumerate().map(|(i, name)| (name, Side::Enemy, ring(i), ops::atan2(ring(i).x, ring(i).z), None));
+    for (name, side, pos, heading, slot) in fleet.chain(enemies).collect::<Vec<_>>() {
+        let banner = namer.pick(lib, name);
+        // Its unit name for the console: the banner's, as on a map without a script. A computer's ship placed without crew has the
+        // Average generic crew, as on a map.
+        let unit = banner.clone().unwrap_or_else(|| name.clone());
+        let ship = FleetShip {
+            class: name.clone(),
+            side,
+            pos,
+            heading,
+            banner,
+            id: -1,
+            unit,
+            slot: slot.filter(|_| side == Side::Player),
+            record: default(),
+            generic: side != Side::Player,
+            commander: (slot == Some(0)).then(crate::commands::PlayerId::default),
+            lifeboat: None,
+            colour: None,
+            summary: None,
+        };
+        spawn_fleet_ship(commands, assets, lib, fxl, &super::setup::Setups::default(), ship);
     }
 }
 
@@ -713,11 +895,9 @@ pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Valu
     setup_owner.map_or_else(placed, String::from)
 }
 
-/// The side of an armed island: no ship belongs to it, so it fires on all of them.
+/// The side a volcano fires its shells for (`combat::gunnery`) and an ownerless dragon breathes for: hostile to every ship. A volcano
+/// itself belongs to NO PLAYER (`spawn_bases`); #940 replaces this made-up side with the original's volcano aim rule.
 pub const HOSTILE_TO_ALL: Side = Side(u8::MAX);
-
-/// Boarding strength of a skirmish base whose map script gives none (the retail strengths are the script's 'Combat Strength'). PROVISIONAL.
-const SKIRMISH_BASE_STRENGTH: i32 = 50;
 
 /// Where a map object sits: `pos - rotation * origin`, so meshes, gun mounts, dock points and collision move together. `origin` is
 /// the model-frame point placed at `pos` (game axes): the object's own `scene_origin`, else its type's in `scenery`
