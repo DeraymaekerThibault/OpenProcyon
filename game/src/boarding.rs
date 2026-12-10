@@ -187,7 +187,7 @@ pub enum BoardMsg {
         target: Entity,
     },
 }
-/// A capture, for the mission rules' capture counts (owner names; skirmish sides are "Player" / "Enemy").
+/// A capture by boarding, for the rules' capture counts and group rule (the two owners' player names, `alliance::Alliances::owner`).
 #[derive(Message)]
 pub struct Captured {
     pub by: crate::names::Owner,
