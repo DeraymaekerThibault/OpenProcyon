@@ -64,16 +64,15 @@ fn skip_ends_the_line_that_is_playing() {
 }
 
 #[test]
-fn win_and_lose_end_the_mission_through_the_rules_actions() {
+fn win_and_lose_end_the_battle_through_the_rules_actions() {
     let mut sc = script();
-    let env = Env { mission: "mission03".into(), ..Env::default() };
-    run(&mut sc, "win", &env);
-    assert_eq!(sc.ended, Some(("Mission 3 complete.".into(), true)));
+    run(&mut sc, "win", &Env::default());
+    sc.step(&[], 0.1, false);
+    assert_eq!(sc.won(), Some(true), "Goto Next Level: the human players win");
     let mut sc = script();
-    run(&mut sc, "lose", &env);
-    assert!(matches!(&sc.ended, Some((_, false))));
-    assert_eq!(win_action("mission13")["World"], "Mission14.twt");
-    assert_eq!(win_action("my_custom_map")["World"], "");
+    run(&mut sc, "lose", &Env::default());
+    sc.step(&[], 0.1, false);
+    assert_eq!(sc.won(), Some(false), "End Game alone: nobody wins");
 }
 
 #[test]

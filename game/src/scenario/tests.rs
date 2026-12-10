@@ -306,36 +306,46 @@ mod rotation_tests {
     fn decided_outcome_is_final() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.init_resource::<Time>().insert_resource(Outcome::Victory).init_resource::<EndMessage>().init_resource::<EndLine>().insert_resource(Config {
-            player: "Ship_Navy_Cutter".into(),
-            map: Some("red_rover".into()),
-            speed: 1.0,
-            ..default()
-        });
+        app.init_resource::<Time>()
+            .insert_resource(Outcome::Victory)
+            .init_resource::<EndMessage>()
+            .init_resource::<EndLine>()
+            .init_resource::<EndSummary>()
+            .insert_resource(Config { player: "Ship_Navy_Cutter".into(), map: Some("red_rover".into()), speed: 1.0, ..default() });
         app.world_mut().run_system_once(outcome).unwrap(); // no PlayerShip left
         assert!(*app.world().resource::<Outcome>() == Outcome::Victory);
     }
-    /// A mission's rules end it through the same decision as a skirmish: the outcome is set at once (the Game Summary countdown starts),
-    /// and the battlefield shows no end line (the mission keeps its own end text). Asset-free.
+    /// #939 step 8: one end path. A battle's rules end it (a mission's as a skirmish's) on the once-a-second pass: the end line shows
+    /// the rule's message (or Game Won / Lost), the Game Summary follows when the rule asks, and the outcome stays decided. Asset-free.
     #[test]
-    fn a_mission_end_sets_the_outcome_without_an_end_line() {
-        use bevy::ecs::system::RunSystemOnce;
-        for won in [true, false] {
+    fn the_rules_end_a_battle_on_the_once_a_second_pass() {
+        for (won, summary) in [(true, true), (false, false)] {
             let mut app = App::new();
             let data = serde_json::json!({"rules": []});
             let mut script = crate::rules::Script::new(&data, serde_json::Value::Null);
-            script.ended = Some(("Mission complete.".into(), won));
-            app.init_resource::<Time>().insert_resource(Outcome::Playing).init_resource::<EndMessage>().init_resource::<EndLine>().insert_resource(Config {
-                frame: 5,
-                speed: 1.0,
+            let me = script.player().to_string();
+            script.ended = Some(crate::rules::Ended {
+                winners: if won { vec![me] } else { vec![] },
+                loser_message: Some("IDGS_TPINGAMEMESSAGE_GAME_M01_FAILED_GRAD_EXERCISES".into()),
+                summary,
                 ..default()
             });
+            app.init_resource::<Time>().insert_resource(Outcome::Playing).init_resource::<EndMessage>().init_resource::<EndLine>().init_resource::<EndSummary>();
+            app.insert_resource(Config { frame: 5, speed: 1.0, ..default() });
+            app.insert_resource(script.alliances.clone());
             app.insert_resource(crate::rules::BattleScript { map: "synthetic".into(), script, data, opening: None });
-            app.insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
-            app.world_mut().run_system_once(outcome).unwrap();
+            app.add_systems(Update, outcome);
+            let step = |app: &mut App| {
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(600));
+                app.update();
+            };
+            step(&mut app);
+            assert_eq!(*app.world().resource::<Outcome>(), Outcome::Playing, "not before the first pass");
+            step(&mut app);
             assert_eq!(*app.world().resource::<Outcome>(), if won { Outcome::Victory } else { Outcome::Defeat });
-            assert_eq!(app.world().resource::<EndLine>().0, None, "no end line");
-            assert_eq!(app.world().resource::<Config>().ended, Some(5));
+            let line = app.world().resource::<EndLine>().0.clone();
+            assert_eq!(line.as_deref(), Some(if won { "IDGS_TPINGAMEMESSAGE_GAME_WON" } else { "IDGS_TPINGAMEMESSAGE_GAME_M01_FAILED_GRAD_EXERCISES" }));
+            assert_eq!((app.world().resource::<EndSummary>().0, app.world().resource::<Config>().ended), (summary, Some(5)));
         }
     }
 }
@@ -474,22 +484,20 @@ fn a_battle_start_is_seen_once_per_system_and_snapshots_detail() {
     assert_eq!(*app.world().resource::<fx::DetailScale>(), fx::DetailScale(menu::detail_scale()));
 }
 
-/// Every battle start, a restart included, begins with fresh summary counts and without the last battle's lobby roster, skirmish
-/// end rules or nebula state: a restart does not re-enter the Battle screen and a mission sets none of these itself.
+/// Every battle start, a restart included, begins with fresh summary counts and without the last battle's lobby roster or nebula
+/// state: a restart does not re-enter the Battle screen and a mission sets none of these itself.
 #[test]
-fn a_battle_start_forgets_the_last_battles_summary_roster_end_rules_and_nebula_state() {
+fn a_battle_start_forgets_the_last_battles_summary_roster_and_nebula_state() {
     let mut world = World::new();
     let mut stats = crate::stats::GameStats::default();
     stats.players.insert("Hero".into(), crate::stats::Line { start: 3, ..default() });
     world.insert_resource(stats);
     world.insert_resource(crate::alliance::Roster::default());
-    world.insert_resource(crate::victory::Victory::scripted(vec![]));
     world.insert_resource(crate::nebula::Storms::from_json(&serde_json::json!([{ "name": "old" }])));
     world.insert_resource(crate::nebula::InNebula([Entity::from_raw_u32(7).unwrap()].into_iter().collect()));
     reset_sim(&mut world);
     assert!(world.resource::<crate::stats::GameStats>().players.is_empty(), "a restart counts the new battle only");
     assert!(!world.contains_resource::<crate::alliance::Roster>(), "a mission after a skirmish shows no player list");
-    assert!(!world.contains_resource::<crate::victory::Victory>());
     assert!(!world.contains_resource::<crate::nebula::Storms>(), "a map without a nebula setup keeps none of the last one's");
     assert!(world.resource::<crate::nebula::InNebula>().0.is_empty());
 }

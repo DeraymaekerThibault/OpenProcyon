@@ -146,6 +146,7 @@ impl Script {
                 let n = self.kills.get(&(player.to_string(), kind == KillKind::Asteroid)).copied().unwrap_or(0);
                 self.event(EventKey::Killed { player: player.into(), kind }, n, 0.0)
             }
+            T::NoHumanControlledShipsRemain | T::NoTeamHasShips | T::TeamXHasNoShips | T::SkirmishGameComplete | T::TeamGameComplete => self.end_cond(t, c, w),
             t if t.is_engine() => self.ext_cond(t, c, w, repeating),
             other => {
                 self.warn(&format!("condition '{}'", other.name()));

@@ -1048,6 +1048,7 @@ pub enum Flag {
     /// Not retail: `OP Fade` darkens the picture.
     MissionFade,
     MissionHint,
+    /// Never on: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
     /// Mission one's opening runs.
     Briefing,
@@ -1241,7 +1242,7 @@ pub enum Text {
     /// A cutscene's line.
     MissionCutscene,
     MissionHint,
-    /// The mission's end text (the result, the tallies, the keys).
+    /// Always empty: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
     /// The opening's line.
     BriefingLine,
@@ -3676,7 +3677,6 @@ mod tests {
         "briefing.bottom",
         "mission.speech",
         "mission.hint",
-        "mission.end",
         "notice",
         "notice.text",
         "end",
@@ -3729,7 +3729,7 @@ mod tests {
         let at = |id: &str| ids.iter().position(|i| *i == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
         let cover = at("mission.fade");
         assert!(["mission.bar_top", "mission.bar_bottom"].iter().all(|b| at(b) < cover));
-        assert!(["mission.banner", "briefing", "mission.speech", "mission.hint", "mission.end"].iter().all(|t| at(t) > cover));
+        assert!(["mission.banner", "briefing", "mission.speech", "mission.hint"].iter().all(|t| at(t) > cover));
         assert_eq!(retail["screens"]["messages"][cover]["opacity"], "mission.fade");
     }
 

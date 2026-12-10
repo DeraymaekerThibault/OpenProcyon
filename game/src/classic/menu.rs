@@ -162,7 +162,7 @@ fn build(
 /// One element of a retail screen file (`menu/<screen>.json`): its art and, for buttons, the `Action` it runs.
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, strings: &Value, preview: Option<&super::ship_preview::ShipPreview>) {
-    let MenuModel { sk, ig, saves: ui, lib, state, settings, stats, outcome, end_message, .. } = m;
+    let MenuModel { sk, ig, saves: ui, lib, state, settings, stats, outcome, end_message, mission_screen, .. } = m;
     let impl_ = e["impl"].as_str().unwrap_or("");
     let r: Vec<f32> = e["rect"].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_default();
     if r.len() != 4 || e["enabled"] == Value::Bool(false) {
@@ -178,7 +178,15 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
         Color::srgba(k(0), k(1), k(2), k(3))
     });
     // The buttons of the retail table (`menu::retail_button`) are only drawn here; the rest of the elements are art and lists.
-    let cx = crate::menu::ButtonContext { page: ig.page(), skirmish: sk, outcome: **outcome, net: Some(&m.net), net_lobby: m.net_lobby.is_some(), seats: m.seats.as_deref() };
+    let cx = crate::menu::ButtonContext {
+        page: ig.page(),
+        skirmish: sk,
+        outcome: **outcome,
+        net: Some(&m.net),
+        net_lobby: m.net_lobby.is_some(),
+        seats: m.seats.as_deref(),
+        next_mission: crate::scenario::next_mission(m.run.as_deref(), **outcome).is_some(),
+    };
     let action = match crate::menu::retail_button(*state.get(), impl_, &cx) {
         Some(RetailButton::Run(a)) if impl_.contains("Arrow") => {
             arrow(ctx, c, rect, !impl_.contains("Prev"), a);
@@ -210,7 +218,7 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
                 None
             }
             (Screen::Battle, "Game Stats - Player Kills by Object Type") => {
-                summary(ctx, c, stats, **outcome, end_message.0.as_deref(), strings);
+                summary(ctx, c, stats, **outcome, end_message.0.as_deref(), mission_screen.points, strings);
                 None
             }
             (Screen::Load | Screen::Battle, "Saved Campaign Scrollable List") => {
@@ -465,15 +473,32 @@ fn element(ctx: &Ctx, c: &mut ChildSpawnerCommands, m: &MenuModel, e: &Value, st
 /// row 60 apart from y 210: the small flag at x 37, the name (Univers12) from x 77 and four 128x24 boxes at x 197 + 140 * column
 /// (hud.hdt: name width 110, column width 130, gap 10, row height 30). A column's best value gets the green bar (`GameStats::best`).
 /// The skirmish summary is this one page (retail: Next goes to the main menu; no kill-by-type table seen in skirmish).
-/// PROVISIONAL: the panel art (a stretched window stands in), flag choice.
-fn summary(ctx: &Ctx, c: &mut ChildSpawnerCommands, stats: &crate::stats::GameStats, outcome: crate::scenario::Outcome, message: Option<&str>, strings: &Value) {
+/// On a campaign map (`points`: earned, and the retail campaign's total) "Victory Points Earned" and "Total Victory Points" replace
+/// the winners header (#939). PROVISIONAL: the panel art (a stretched window stands in), flag choice, and where the points lines sit
+/// (in the header's place, one line each; not measured).
+fn summary(
+    ctx: &Ctx,
+    c: &mut ChildSpawnerCommands,
+    stats: &crate::stats::GameStats,
+    outcome: crate::scenario::Outcome,
+    message: Option<&str>,
+    points: Option<(u32, Option<u32>)>,
+    strings: &Value,
+) {
     let s = |id: &str| text_of(strings, id);
     let won = outcome == crate::scenario::Outcome::Victory;
     let status = if won { "IDGS_TPFRONTENDTEXT02_STATS_SCREEN_GAMEWON" } else { "IDGS_TPFRONTENDTEXT02_STATS_SCREEN_GAMELOST" };
-    if outcome != crate::scenario::Outcome::Playing {
+    if let Some((earned, total)) = points {
+        let line = |id: &str, n: u32| format!("{}: {n}", s(id));
+        let (y, size) = if total.is_some() { (120.0, 24.0) } else { (132.0, 0.0) };
+        ctx.text(c, "UniversLightBold14", &line("IDGS_TPFRONTENDTEXT02_STATS_SCREEN_SINGLEPLAYER_POINTSEARNED", earned), 35.0, 732.0, y, true, Color::WHITE);
+        if let Some(total) = total {
+            ctx.text(c, "UniversLightBold14", &line("IDGS_TPFRONTENDTEXT02_STATS_SCREEN_SINGLEPLAYER_TOTALPOINTS", total), 35.0, 732.0, y + size, true, Color::WHITE);
+        }
+    } else if outcome != crate::scenario::Outcome::Playing {
         ctx.text(c, "UniversLightBold14", &s(status), 230.0, 340.0, 132.0, true, Color::WHITE);
         // The map's own end message under the label. PROVISIONAL: retail position (and whether it shows here at all) not measured.
-        if let Some(text) = message.map(s).filter(|t| !t.is_empty()) {
+        if let Some(text) = message.map(|m| crate::menu::end_text(strings, m)).filter(|t| !t.is_empty()) {
             ctx.text(c, "Univers10", &text, 35.0, 732.0, 150.0, true, Color::WHITE);
         }
     }

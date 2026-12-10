@@ -37,9 +37,9 @@ pub fn path_arg(args: &[String]) -> Result<Option<PathBuf>, String> {
 
 /// How the play ended: the rules' own end first, else the skirmish's decided outcome, else no end (a quit).
 fn outcome_of(script: &Script, decided: Option<Outcome>) -> RuleReportOutcome {
-    match (&script.ended, decided) {
-        (Some((_, true)), _) | (None, Some(Outcome::Victory)) => RuleReportOutcome::Victory,
-        (Some((_, false)), _) | (None, Some(Outcome::Defeat)) => RuleReportOutcome::Defeat,
+    match (script.won(), decided) {
+        (Some(true), _) | (None, Some(Outcome::Victory)) => RuleReportOutcome::Victory,
+        (Some(false), _) | (None, Some(Outcome::Defeat)) => RuleReportOutcome::Defeat,
         _ => RuleReportOutcome::Quit,
     }
 }
@@ -125,9 +125,9 @@ mod tests {
         assert_eq!(outcome_of(&s, None), RuleReportOutcome::Quit);
         assert_eq!(outcome_of(&s, Some(Outcome::Playing)), RuleReportOutcome::Quit);
         assert_eq!(outcome_of(&s, Some(Outcome::Defeat)), RuleReportOutcome::Defeat);
-        s.ended = Some(("won".into(), true));
+        s.ended = Some(crate::rules::Ended { winners: vec![s.player().to_string()], ..Default::default() });
         assert_eq!(outcome_of(&s, None), RuleReportOutcome::Victory);
-        s.ended = Some(("lost".into(), false));
+        s.ended = Some(crate::rules::Ended::default());
         assert_eq!(outcome_of(&s, Some(Outcome::Victory)), RuleReportOutcome::Defeat);
     }
 

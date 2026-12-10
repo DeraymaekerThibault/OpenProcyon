@@ -61,6 +61,9 @@ struct Extra<'w, 's> {
     /// The campaign chain being played, if any: its victory points count toward the campaign total, and a won custom mission
     /// hands its counters on. No rule acts differently by it: every action runs on every map (#939 step 7).
     run: Option<Res<'w, crate::campaign::CampaignRun>>,
+    /// Who plays which fleet: the human players the end conditions read (`Script::set_humans`).
+    players: Option<Res<'w, crate::commands::Players>>,
+    fleets: Option<Res<'w, crate::ship::Fleets>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -230,6 +233,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 damage: (1.0 - h.core / class.core_hp).max(secs).clamp(0.0, 1.0),
                 vital: Some(crate::combat::vital_damage(&class.sections, &h.sections)),
                 docked_at: docker.and_then(crate::docking::Docker::docked_with),
+                lifeboat: boat.is_some(),
                 ..Unit::new(e, m.id, sim_pos(tf, interp))
             }
         })
@@ -274,6 +278,12 @@ fn update(
     if let Some(t) = extra.tows.as_deref_mut() {
         script.lend_tows(t);
     }
+    // The human players: those of the players table, else the local fleet's (a battle without one keeps the script's human player).
+    let humans: Vec<String> = match extra.players.as_deref().filter(|p| !p.list.is_empty()) {
+        Some(p) => p.list.values().filter(|p| p.human).map(|p| script.alliances.owner(p.side).to_string()).collect(),
+        None => extra.fleets.as_deref().map(|f| vec![script.alliances.owner(f.local).to_string()]).unwrap_or_else(|| vec![script.player().to_string()]),
+    };
+    script.set_humans(humans);
     let world = build_world(script, WorldKind::Battle, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
     for h in hits.read() {

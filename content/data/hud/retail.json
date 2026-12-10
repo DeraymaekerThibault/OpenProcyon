@@ -291,8 +291,6 @@
        "type": "text", "id": "mission.speech", "show": "mission.speech", "anchor": "bottom", "at": [0, "-0.095 * @screen.h"], "size": ["0.6 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.speech}", "font": "fonts/Sans.otf", "font_size": 30, "colour": "{mission.speech_colour}"},
       {"_comment": "The mission's hint, light blue, 30 % down the middle 40 % of the window, while the battle HUD shows.",
        "type": "text", "id": "mission.hint", "show": "mission.hint", "anchor": "top", "at": [0, "0.3 * @screen.h"], "size": ["0.4 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.hint}", "font": "fonts/Sans.otf", "font_size": 27, "colour": "#b3e6ff"},
-      {"_comment": "The mission's end text (the result, the tallies, the keys), white, 35 % down the middle 70 % of the window.",
-       "type": "text", "id": "mission.end", "show": "mission.end", "anchor": "top", "at": [0, "0.35 * @screen.h"], "size": ["0.7 * @screen.w", 0], "wrap": true, "align": "left", "text": "{mission.end}", "font": "fonts/Sans.otf", "font_size": 51, "colour": "#ffffff"},
       {"_comment": "Not retail, the network match's battle notice (shared: commands::net::BattleNotice, 6 s of real time): a 55 % black box near the top, the line in the UniversBold14 stand-in (SansBold at 14 x 0.95) gold, centred. PROVISIONAL, as the classic notice had them: the place (the front-end canvas's (200, 92) 400x28), the font and its colour.",
        "type": "panel", "id": "notice", "show": "notice", "anchor": "top", "at": [0, 165.6], "size": [720, 50.4], "fill": "#0000008c", "children": [
          {"type": "text", "id": "notice.text", "anchor": "centre", "text": "{notice.text}", "font": "fonts/SansBold.otf", "font_size": 23.94, "colour": "#ffd966"}

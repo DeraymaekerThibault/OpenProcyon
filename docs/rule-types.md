@@ -40,8 +40,8 @@ Rule plumbing: run once at start, remember state in flags, measure time, end the
 | `Timer Condition` | condition | retail | `Timer Name` (timer; required)<br>`Equivalence` (one of `Greater Than`, `Less Than`, `Equal To`; required)<br>`Time in seconds` (number; required; default `0`) | Compares the timer's seconds with `Time in seconds`. A timer that was never started is false for every comparison. `Equal To` allows a tiny tolerance and is rarely useful; use `Greater Than`. |
 | `Start Timer` | action | retail | `Timer Name` (timer; required) | Resets the timer to 0 and runs it; starting a running timer restarts it. Timers stand still during the opening-briefing pause. |
 | `Stop Timer` | action | retail | `Timer Name` (timer; required) | Stops the timer advancing; it keeps its last reading (PROVISIONAL: reading after a stop is as the code stores it, not checked against the original). |
-| `Goto Next Level` | action | retail | `World` (text; required)<br>`Display Loading String` (bool; ignored; default `FALSE`) | Ends the mission as a victory. `World` is only used to build the end text (the digits give "Mission N complete."); which mission follows is decided elsewhere (PROVISIONAL: see `docs/missions.md`). Only the first end action takes effect. |
-| `End Game` | action | retail | `Loser - Custom Message String ID` (message; required)<br>`Winner - Custom Message String ID` (message; ignored)<br>`Use Custom Message` (bool; ignored; default `FALSE`)<br>`Show Stats Screen` (bool; ignored; default `FALSE`) | Ends the mission as a defeat. `Loser - Custom Message String ID` is looked up in `media.json` `messages`; an unknown id shows "Mission failed". The winner message and the stats flag are accepted but ignored. |
+| `Goto Next Level` | action | retail | `World` (text; required)<br>`Display Loading String` (bool; ignored; default `FALSE`) | Ends the battle with the human players (and everyone allied with them) as the winners. `World` is not read: the next mission is the campaign's (PROVISIONAL: see `docs/missions.md`). The Game Summary follows (in its campaign layout on a campaign map), then the next mission. Only the first end rule takes effect. |
+| `End Game` | action | retail | `Loser - Custom Message String ID` (message; required)<br>`Winner - Custom Message String ID` (message; required)<br>`Use Custom Message` (bool; ignored; default `FALSE`)<br>`Show Stats Screen` (bool; required; default `TRUE`) | Ends the battle. The winners are those a winner action of the same rule named (`Team X Wins`, `Remaining Team Wins`, `Goto Next Level`); alone, the survivors win on a skirmish map (as `Remaining Team Wins`) and nobody wins in a mission (its defeat path; PROVISIONAL). The messages show on the end line and the Game Summary: a game-string id (`IDGS_...`), or an id of `media.json` `messages`; anything else ("GAME STRING") shows the default Game Won / Game Lost. `Show Stats Screen` FALSE skips the Game Summary: the next mission or the main menu follows the end line. |
 | `Add Victory Points for SinglePlayer` | action | retail | `Victory points to be added` (number; required; default `0`) | Adds to the mission's score. Must be a whole non-negative JSON number. |
 
 ## Objectives and the star map
@@ -231,9 +231,9 @@ Player names are the owners listed in `players`; a leading `Player0 Group` alway
 | `Set Fleet Hold Fire` | action | retail | `PLAYER FLEET` (player; required)<br>`HOLD FIRE` (bool; required; default `FALSE`) | Fleet holds or releases fire. |
 | `Set alliance between PlayerA and PlayerB to TRUE/FALSE` | action | retail | `PLAYER A` (player; required)<br>`PLAYER B` (player; required)<br>`SET ALLIANCE TO` (bool; required; default `FALSE`) | TRUE allies the two players, FALSE makes them hostile (both directions). |
 
-## Skirmish and teams
+## Teams and the end of a battle
 
-Used by skirmish maps. The four end conditions are not read by the rule interpreter but by `victory.rs` (the handler is `victory`) and belong in a map's `victory` list.
+Teams, team points and the end of a battle. End rules are ordinary rules of a map's script, on every map (a mission's `mission.json` or a skirmish map's `script.json`): a rule whose conditions hold names the winners (`Team X Wins`, `Remaining Team Wins`, `Goto Next Level`) and `End Game` ends the battle with its messages. The battle is decided on the next once-a-second pass; the first rule to speak in a step decides.
 
 | Type | Kind | Origin | Fields | What it does |
 |---|---|---|---|---|
@@ -242,14 +242,14 @@ Used by skirmish maps. The four end conditions are not read by the rule interpre
 | `Team has destroyed a ship from Group/Unit` | condition | retail | `Team Name` (team; required)<br>`Group/Unit` (group; required)<br>`Number Of Ships Destroyed` (number; required; default `0`) | Event quota like the capture one: more than `Number Of Ships Destroyed`. |
 | `Team has X points` | condition | retail | `Team Name` (team; required)<br>`Points` (number; required; default `0`) | True once the team's points reach `Points` (at least). |
 | `Grant Team X Points` | action | retail | `Team Name` (team; required)<br>`Points` (number; required; default `0`) | Adds points to the team (truncated to an integer). |
-| `Setup Team Objective` | action | retail | `Team Name` (team; required)<br>`Objective Point` (point; required)<br>`Objective Task` (task) | Skirmish: sets the team's objective point and task text for the star map. The winner is decided by the map's end rules, not by this. |
-| `Team X Wins` | action | retail | `Team Name` (team) | Accepted and does nothing in the interpreter (the end rules of the map decide). |
-| `Remaining Team Wins` | action | retail | none | Accepted and does nothing in the interpreter. |
-| `No Human Controlled Ships Remain` | condition (end rule) | retail | none | Skirmish end condition read by `victory.rs`: no human ship is left. |
-| `No Team Has Ships` | condition (end rule) | retail | none | Skirmish end condition read by `victory.rs`. |
-| `Skirmish Game Complete` | condition (end rule) | retail | none | Skirmish end condition read by `victory.rs`: only one side (allies count as one) has ships, or no human ship is left. |
-| `Team Game Complete` | condition (end rule) | retail | none | Skirmish end condition read by `victory.rs`. |
-| `Team X has no ships` | condition (end rule) | retail | `Team Name` (team; required) | Skirmish end condition read by `victory.rs`. |
+| `Setup Team Objective` | action | retail | `Team Name` (team; required)<br>`Objective Point` (point; required)<br>`Objective Task` (task) | Sets the team's objective point and task text for the star map. The winner is decided by the map's end rules, not by this. |
+| `Team X Wins` | action | retail | `Team Name` (team) | The team's players win, those with no ships left included (no team: the survivors, as `Remaining Team Wins`). Pair it with `End Game` in the same rule. |
+| `Remaining Team Wins` | action | retail | none | The players with ships afloat win when they all fight together (allied, or on one team), with every player allied with one of them; survivors hostile to each other, or none, give no winner. |
+| `No Human Controlled Ships Remain` | condition | retail | none | No ship of a human player is afloat (lifeboats do not count). |
+| `No Team Has Ships` | condition | retail | none | No player's ship is afloat. |
+| `Skirmish Game Complete` | condition | retail | none | Every two players with ships afloat fight together (allied, or on one team), or no human player has a ship. A battle with one player only never completes. |
+| `Team Game Complete` | condition | retail | none | Exactly one team (allied teams count as one) still has ships afloat. A battle with one player only never completes. |
+| `Team X has no ships` | condition | retail | `Team Name` (team; required) | No player of the team has a ship afloat; a team the map does not list has none, so it holds. |
 
 ## State-init setup actions
 

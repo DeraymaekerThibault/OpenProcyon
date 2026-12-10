@@ -198,7 +198,11 @@ fn the_network_lobbys_buttons_follow_the_rules() {
     use crate::menu::{ButtonContext, RetailButton, retail_button};
     let mut sk = lobby();
     let press = |name: &str, sk: &Skirmish, seats: Option<&NetSeats>| {
-        retail_button(Screen::Lobby, name, &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: true, seats })
+        retail_button(
+            Screen::Lobby,
+            name,
+            &ButtonContext { page: None, skirmish: sk, outcome: crate::scenario::Outcome::Playing, net: None, net_lobby: true, seats, next_mission: false },
+        )
     };
     let enabled = |b: Option<RetailButton>| matches!(b, Some(RetailButton::Run(_)));
     // Before the host's lobby came, everything waits.

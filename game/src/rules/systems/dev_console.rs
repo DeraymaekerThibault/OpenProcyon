@@ -158,15 +158,13 @@ pub(super) fn run(
     if console.pending.is_empty() && !console.open {
         return;
     }
-    // The script the battle runs, with what applying its effects needs, or none. Every rule action runs on every map; only `win` and
-    // `lose` still follow the campaign run (a campaign mission ends through its rules until the one end path, #939 step 8).
-    let in_mission = extra.run.is_some();
+    // The script the battle runs, with what applying its effects needs, or none. Every command acts the same on every map.
     let null = serde_json::Value::Null;
     let mut active = active;
-    let (script, paths, caps, mission_id): (&mut Script, &serde_json::Value, _, _) = if let Some(BattleScript { script, data, map, .. }) = active.as_deref_mut() {
-        if in_mission { (script, &data["paths"], Caps::MISSION, map.clone()) } else { (script, &data["paths"], Caps::SKIRMISH_SCRIPT, String::new()) }
+    let (script, paths, caps): (&mut Script, &serde_json::Value, _) = if let Some(BattleScript { script, data, .. }) = active.as_deref_mut() {
+        (script, &data["paths"], Caps::SCRIPT)
     } else {
-        (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE, String::new())
+        (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE)
     };
     // The console's alliance commands edit the battle's table, as the rules' 'Set alliance' does; its tow commands, the battle's tows.
     if let Some(t) = extra.alliances.as_deref_mut() {
@@ -200,7 +198,6 @@ pub(super) fn run(
         let mut fx = vec![];
         let env = Env {
             target: command.single().ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0),
-            mission: mission_id.clone(),
             marks: marks_path(),
             word: line.split_whitespace().next().unwrap_or_default().to_lowercase(),
             caps,

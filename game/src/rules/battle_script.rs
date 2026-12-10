@@ -39,10 +39,6 @@ impl BattleScript {
     pub fn volumes(&self) -> &Value {
         &self.data["volumes"]
     }
-    /// Team points so far (victory.rs 'Team has X points').
-    pub fn points(&self) -> Vec<(String, i32)> {
-        self.script.team_points.iter().map(|(t, p)| (t.clone(), *p)).collect()
-    }
     /// Position of the rules' current objective point (None for 'NO OBJECTIVE POINT').
     pub fn objective_point(&self) -> Option<Vec3> {
         self.script.point_pos.or_else(|| self.script.point.map(|i| crate::game_to_bevy(&self.data["points"][i]["Position"])))

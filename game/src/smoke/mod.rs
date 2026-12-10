@@ -382,9 +382,9 @@ pub fn autoplay_end(
     if sc.ended.is_some() {
         *since_end += time.delta_secs(); // let the end rules (score, speech) run before reporting
     }
-    let outcome = match &sc.ended {
-        Some((_, true)) if *since_end > 3.0 => "won",
-        Some((_, false)) if *since_end > 3.0 => "lost",
+    let outcome = match sc.won() {
+        Some(true) if *since_end > 3.0 => "won",
+        Some(false) if *since_end > 3.0 => "lost",
         _ if *nis > STUCK_NIS => "stuck in NIS",
         _ if still.1 > STUCK_NIS => "player stuck",
         _ if sc.time > limit => "time limit",

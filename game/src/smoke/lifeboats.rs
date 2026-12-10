@@ -165,7 +165,7 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
         5 => {
             let ended = world.resource::<BattleScript>().script.ended.clone();
             if wait(&mut stage, ended.is_some(), "the next-level exit") {
-                assert!(ended.unwrap().1, "mission won");
+                assert_eq!(world.resource::<BattleScript>().script.won(), Some(true), "mission won");
                 let left = boats(world).len();
                 let sc = &world.resource::<BattleScript>().script;
                 if m1 {

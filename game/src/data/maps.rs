@@ -142,8 +142,8 @@ pub struct MapDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<MineDoc>")]
     pub mines: Vec<MineDoc>,
-    /// The map's own end rules (skirmish): the first whose conditions all hold ends the game. A map without usable rules keeps the plain
-    /// "no enemy ships left" outcome. (In `script.json`, `victory` is the string `"script"`; here it is a list.)
+    /// No longer read (#939 step 8): a copy of the end rules of the map's `script.json`, which the importer still writes. A map's end
+    /// rules live only in its script, as in the original; the key is kept so existing files still parse.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<VictoryRuleDoc>")]
     pub victory: Vec<VictoryRuleDoc>,
@@ -503,8 +503,7 @@ pub struct VictoryConditionDoc {
     /// `Does Group Contain Unit Name`: the game's `"TRUE"` / `"FALSE"` string (any case; anything else is false).
     #[serde(rename = "Exists?", default, deserialize_with = "crate::data::lenient")]
     pub exists: Option<String>,
-    /// Retail rule fields the exporter keeps on a condition. The skirmish victory reader does not read them (it takes `objects` or
-    /// `group`); they are the spelling and types of the mission rule conditions (`docs/rule-types.md`, `--dump-rule-schema`):
+    /// Retail rule fields the exporter keeps on a condition. They are the spelling and types of the mission rule conditions (`docs/rule-types.md`, `--dump-rule-schema`):
     /// `Group/Unit Name`, `Group Name`, `Unit Name` and `Group/Unit` name a group or unit (text), `Volume Name` a volume (text),
     /// `Vital Section` a section kind (text; the rules ignore it).
     #[serde(rename = "Group/Unit Name", default, deserialize_with = "crate::data::lenient")]

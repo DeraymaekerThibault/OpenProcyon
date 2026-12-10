@@ -351,19 +351,16 @@ impl Needs {
     }
 }
 
-/// What the running battle offers (`Needs` it can meet). The default is a campaign mission, which offers everything.
+/// What the running battle offers (`Needs` it can meet). The default is a battle with a script, which offers everything.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Caps {
     /// A rules script runs (`BattleScript`).
     pub rules: bool,
-    /// A campaign run: `win` and `lose` end it through its rules ('Goto Next Level', 'End Game') instead of the decided-battle path
-    /// (until the one end path, #939 step 8).
-    pub mission: bool,
 }
 impl Caps {
-    pub const MISSION: Caps = Caps { rules: true, mission: true };
-    pub const SKIRMISH_SCRIPT: Caps = Caps { rules: true, mission: false };
-    pub const BARE: Caps = Caps { rules: false, mission: false };
+    /// A battle with a script, a mission's or a skirmish map's alike.
+    pub const SCRIPT: Caps = Caps { rules: true };
+    pub const BARE: Caps = Caps { rules: false };
     pub fn meets(self, n: Needs) -> bool {
         match n {
             Needs::Nothing | Needs::World => true,
@@ -373,7 +370,7 @@ impl Caps {
 }
 impl Default for Caps {
     fn default() -> Self {
-        Caps::MISSION
+        Caps::SCRIPT
     }
 }
 

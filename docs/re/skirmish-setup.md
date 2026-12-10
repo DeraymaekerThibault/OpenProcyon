@@ -284,8 +284,9 @@ the end the Game Summary opens; nothing pauses the battle in between. No victory
 - **With several humans** (#720, static reading 2026-11-28): "no human-controlled player has a ship" needs every human player
   without ships; a human with no ships stays in the match until a rule ends it. Ties: Skirmish Game Complete with no survivor gives an
   empty winners list (everybody loses); Team Game Complete is false with zero teams left. Each machine decides the line for its own
-  local player from the one winners list; a victory or defeat crew line is spoken only in a networked match. Remake: `victory.rs`
-  decides the winners (`Decision`), the same on every machine, and `scenario/outcome.rs` shows the result for `Players.local`'s side.
+  local player from the one winners list; a victory or defeat crew line is spoken only in a networked match. Remake: the rule
+  interpreter decides the winners (`rules/eval/end.rs`, `Ended`), the same on every machine, and `scenario/outcome.rs` shows the result
+  for `Players.local`'s side.
   PROVISIONAL in the remake: "allied" for the winners also counts two sides on one map team (lobby teams start allied, so this
   differs only for a team whose members broke their alliance). Not built: the networked-only crew line, what a player with no ships
   sees, the end music.
@@ -305,21 +306,20 @@ the end the Game Summary opens; nothing pauses the battle in between. No victory
   Repeating rules score each event once. PROVISIONAL: how a repeating rule consumes its events is not decoded (the remake reports
   one event per firing), and a rule's 'Team Name' on the volume events is read as the team credited.
 
-Remake status: the importer exports each map's end rules as `victory` in `map.json` (with the world-object ids of the groups they name,
-unit lookups by ship name, and volume polygons), the historical maps' ships carry their object `id`, and `victory.rs` plays the rules
-for every map whose conditions it models: base damage, no ships, no human ships, team has no ships, game complete, group destroyed, unit
-still present, group inside a volume, ship captured (a living ship of the group now sails for another side; the capturing team is not
-checked, PROVISIONAL), ship destroyed from a group (the killer is not checked, PROVISIONAL). Capturing a base never fires yet (boarding
-bases is unfinished). Ambush, Bayles Stand, Locusts, Mousetrap and the open maps use these. Each skirmish map's whole script is also
-exported (`maps/<id>/script.json`) and runs during the battle (`rules::skirmish`, the campaign interpreter without the end rules):
+Remake status (#939 step 8): each skirmish map's whole script is exported (`maps/<id>/script.json`) and its end rules are ordinary
+rules of it, run by the campaign interpreter as on every map: the end conditions (`rules/eval/end.rs`) and every other condition the
+historical maps use (group destroyed, unit present, group inside a volume, captures, base damage) are the interpreter's, and the winners
+and messages come from the rule that fires. The battle is decided on the once-a-second pass. The importer still writes the end rules as
+`victory` in `map.json`, which nothing reads any more. Capturing a base never fires yet (boarding bases is unfinished). The script runs
+during the battle (`rules::skirmish`):
 the ships of non-playable map players (Convoy Raid's convoys) join on their team's side, every ship answers to its map player and
 'Setup Ship' name, and the script's routes, owner changes, visibility, hold, throttle caps, stances and damage apply. Its team points
 end Convoy Raid ('Team has X points'). PROVISIONAL: ships with a Persistent or Dummy stance, and hidden ones, are left to the script by
 the computer captains; other scripted routes (Ambush's Mercy) are still overridden by the captain AI; a Navy player who loses every
-ship on Convoy Raid has no rule ending the game (the original's behaviour there is unknown). A map without exported rules keeps the
-plain "no enemy ships left" outcome (the original would never end it). The map rule's
-winner/loser message (`IDGS_TPINGAMEMESSAGE_*`, the human's side) is shown under the VICTORY!/DEFEAT! label of the Game Summary
-(PROVISIONAL: retail position and timing unmeasured; "GAME STRING" means no custom message).
+ship on Convoy Raid has no rule ending the game (the original's behaviour there is unknown). A battle with no script (the test arena)
+keeps the plain "no enemy ships left" outcome. The firing rule's winner/loser message (`IDGS_TPINGAMEMESSAGE_*` or a media message,
+the human's side) is shown under the VICTORY!/DEFEAT! label of the Game Summary (PROVISIONAL: retail position and timing unmeasured;
+"GAME STRING" means no custom message); `End Game`'s `Show Stats Screen` FALSE skips the Game Summary.
 
 ## Result when the human's ships are all lost (retail, Border Dispute, 2026-10-27)
 The original's rules explain these observations (above): Border Dispute's "no human ships" and "draw" rules name "Game Lost" as their

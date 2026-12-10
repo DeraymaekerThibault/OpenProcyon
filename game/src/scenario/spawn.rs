@@ -285,7 +285,7 @@ pub(super) fn skirmish_refusal(id: &str, map: &serde_json::Value) -> Option<Stri
         .then(|| format!("map {id:?} has no players: no fleet can be placed, the battle does not start (maps/{id}/map.json `players`)"))
 }
 
-/// A skirmish map's battle: the fleets of its players at their start points, the victory rules, the map script, mines, animals and bases.
+/// A skirmish map's battle: the fleets of its players at their start points, the map script, mines, animals and bases.
 #[expect(clippy::too_many_arguments, reason = "a step of the battle spawn system: takes the system's queries and resources")]
 fn spawn_skirmish(
     commands: &mut Commands,
@@ -471,37 +471,16 @@ fn spawn_skirmish(
     } else {
         commands.insert_resource(roster);
     }
-    // The map's own end rules, when we model all of them (else the plain "no enemy ships left" outcome stays).
-    let map_teams = map["teams"].as_array().cloned().unwrap_or_default();
-    let teams: Vec<(String, Vec<Side>)> = if map_teams.is_empty() {
-        // Without map teams: one per lobby team (a slot on no team is its own).
-        let mut teams: Vec<(String, Vec<Side>)> = vec![];
-        for g in &groups {
-            let name = if g.team >= 0 { format!("team{}", g.team) } else { format!("side{}", g.side.0) };
-            match teams.iter_mut().find(|t| t.0 == name) {
-                Some(t) if !t.1.contains(&g.side) => t.1.push(g.side),
-                Some(_) => {}
-                None => teams.push((name, vec![g.side])),
-            }
+    // The map's teams for its script: each map player on its team, and a played slot on the team the lobby gave it.
+    let mut teams = crate::rules::map_teams(map);
+    for g in &groups {
+        let Some(name) = players.get(g.player).and_then(|p| p["name"].as_str()) else { continue };
+        teams.iter_mut().for_each(|t| t.1.retain(|n| n != name));
+        if let Some(t) = usize::try_from(g.team).ok().and_then(|i| teams.get_mut(i)) {
+            t.1.push(name.to_string());
         }
-        teams
-    } else {
-        map_teams
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t["name_id"].as_str().unwrap_or_default().to_string(), groups.iter().filter(|g| g.team == i as i32).map(|g| g.side).collect()))
-            .collect()
-    };
-    // A condition of the map's end rules may name a group of its script instead of listing object ids. A map that lets its script
-    // decide (`"victory": "script"`) needs the victory rules even without usable map rules of its own.
-    let script_groups = script_json.as_ref().map_or(serde_json::Value::Null, |s| s["groups"].clone());
-    let scripted = script_json.as_ref().is_some_and(crate::rules::skirmish::script_decides);
-    match victory::Victory::from_map_in(map, teams.clone(), &script_groups) {
-        Some(v) => commands.insert_resource(v),
-        None if scripted => commands.insert_resource(victory::Victory::scripted(teams)),
-        None => commands.remove_resource::<victory::Victory>(),
     }
-    match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, crate::rules::map_teams(map))) {
+    match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, teams)) {
         Some(s) => commands.insert_resource(s),
         None => {
             if campaign::start_requested() {

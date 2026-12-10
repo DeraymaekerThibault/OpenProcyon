@@ -197,20 +197,14 @@ impl Script {
                 out.push(Fx::Orbit { unit, dist: f(a, "Distance"), angle: f(a, "Relative Angle") });
             }
             T::AddVictoryPointsForSinglePlayer => self.score += a["Victory points to be added"].as_u64().unwrap_or(0) as u32,
-            T::GotoNextLevel => {
-                if self.ended.is_none() {
-                    self.ended = Some((victory_text(s(a, "World")), true));
-                }
-            }
+            // The level is won: the human players win (the next mission is the campaign run's, `campaign::next`).
+            T::GotoNextLevel => self.edit_end(|e| e.kind = EndKind::Human),
+            // Ends the game with the firing rule's winners (none unless a winner action of the rule named them) and its messages.
             T::EndGame => {
-                if self.ended.is_none() {
-                    let id = s(a, "Loser - Custom Message String ID");
-                    self.ended = Some((self.media["messages"][id].as_str().unwrap_or("Mission failed").into(), false));
-                }
-                // A skirmish script that decides its game: the rule's own message ids (game strings) go to the end line.
-                let id = |k: &str| Some(s(a, k)).filter(|m| m.starts_with("IDGS_")).map(String::from);
-                let (win, lose) = (id("Winner - Custom Message String ID"), id("Loser - Custom Message String ID"));
-                self.edit_end(|e| (e.winner_message, e.loser_message) = (win, lose));
+                let (win, lose) = (self.end_message(s(a, "Winner - Custom Message String ID")), self.end_message(s(a, "Loser - Custom Message String ID")));
+                // A rule without the field shows the summary, as every retail end rule but mission 13's does.
+                let hide = a.get("Show Stats Screen").is_some_and(|v| !crate::data::wot_flag(v));
+                self.edit_end(|e| (e.winner_message, e.loser_message, e.hide_summary) = (win, lose, hide));
             }
             T::CreateReleaseEventEffect => out.push(Fx::Event(s(a, "Point Set").into(), s(a, "Effect Name").into(), b(a, "Boolean State"))),
             T::OpenHUDTextureOverlay => self.overlay = Some(s(a, "Texture Base Name").to_lowercase()),
@@ -271,7 +265,7 @@ impl Script {
             T::DragonSetAIStance => out.push(Fx::DragonStance(g("Group/Unit Name"), Stance::parse(s(a, "AI Stance")))),
             T::DragonSetDamageThreshold => out.push(Fx::DragonThreshold(g("Group Name"), f(a, "Damage Threshold"))),
             T::GrantTeamXPoints => *self.team_points.entry(s(a, "Team Name").into()).or_default() += f(a, "Points") as i32,
-            // Skirmish only: the winner is decided by victory.rs from the map's end rules; the objective point and task texts are shown by the star map and the ship ring.
+            // The objective point and task texts are shown by the star map and the ship ring.
             T::SetupTeamObjective => {
                 let (point, task) = (s(a, "Objective Point"), s(a, "Objective Task"));
                 let known = self.points.as_array().is_some_and(|p| p.iter().any(|x| x["Name"] == point));
@@ -285,8 +279,7 @@ impl Script {
                     entry.1.push(task.into());
                 }
             }
-            // Skirmish only: a map that decides its own game (`"victory": "script"`) ends it here; otherwise victory.rs decides from the
-            // map's own end rules.
+            // The named team wins ('Team X Wins' with no team: the survivors, as 'Remaining Team Wins').
             T::TeamXWins => {
                 let team = s(a, "Team Name").to_string();
                 self.edit_end(|e| e.kind = if team.is_empty() { EndKind::Winner } else { EndKind::Team(team) });
