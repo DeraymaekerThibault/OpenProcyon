@@ -63,7 +63,7 @@ Working setup (from the user, binding):
 - Iterate with `tools/check.sh --quick`; before the PR run `tools/check.sh --full` once. It hangs if backgrounded because it
   launches the game: run it in a terminal tab (load `mcp__terminal__run_in_terminal` / `mcp__terminal__read_terminal` via
   ToolSearch, cwd = the checkout) and read the tab until it finishes. On Windows call Git Bash explicitly in that tab:
-  `& 'C:\Program Files\Git\bin\bash.exe' -lc 'PROCYON_RUN=window tools/check.sh --full'` (plain `bash` breaks on CRLF).
+  `& 'C:\Program Files\Git\bin\bash' -lc 'PROCYON_RUN=window tools/check.sh --full'` (plain `bash` breaks on CRLF).
   Trace comparisons are re-run on the final head after review fixes. Trust only the final `GATE OK` line. Run the asset
   tests (`--include-ignored`, retail assets in assets/) for every mission and skirmish map the change touches.
 - CI has no assets: also run `PROCYON_ASSETS=$PWD/local/noassets XDG_DATA_HOME=$PWD/local/noassets
