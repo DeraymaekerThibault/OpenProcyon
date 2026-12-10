@@ -149,6 +149,8 @@ pub struct RuleShip {
     pub abandoned: Has<crate::lifeboats::Abandoned>,
     /// A pre-placed lifeboat (mission 4): its rules owner is the name it carries (#940).
     pub boat: Option<&'static mut crate::lifeboats::Lifeboat>,
+    /// Its dock routine: 'Is Docked' reads what it is docked with.
+    pub docker: Option<&'static crate::docking::Docker>,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).
@@ -212,7 +214,7 @@ pub(super) fn build_world(
 fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Alliances) -> Vec<Unit> {
     ships
         .iter()
-        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, .. }| {
+        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, .. }| {
             let class = &lib.classes[ship.class];
             let secs =
                 if h.sections.is_empty() { 0.0 } else { h.sections.iter().zip(&class.sections).map(|(x, c)| 1.0 - x / c.hp.max(1.0)).sum::<f32>() / h.sections.len() as f32 };
@@ -229,6 +231,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 cloaked: cloak.is_some_and(|c| c.state == crate::cloak::State::Full),
                 damage: (1.0 - h.core / class.core_hp).max(secs).clamp(0.0, 1.0),
                 vital: Some(crate::combat::vital_damage(&class.sections, &h.sections)),
+                docked_at: docker.and_then(crate::docking::Docker::docked_with),
                 ..Unit::new(e, m.id, sim_pos(tf, interp))
             }
         })
@@ -331,7 +334,7 @@ fn update(
     script.hint.clear();
     if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
         let wants = battle_script.script.task_active("Dock With Tender");
-        let near = extra.sensors.in_sight(p.e, t.e, Some(&*battle_script)) && !battle_script.script.docked.contains(&(p.e, t.e));
+        let near = extra.sensors.in_sight(p.e, t.e, Some(&*battle_script)) && p.docked_at != Some(t.e);
         if near && wants && matches!(cfg.script, Some(crate::smoke::Script::Mission | crate::smoke::Script::Dock)) {
             extra.fx.dock.write(DockMsg::Dock { docker: p.e, dockee: t.e });
         }

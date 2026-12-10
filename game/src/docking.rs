@@ -216,14 +216,14 @@ pub fn tow_in_range(here: Vec3, there: Vec3, r_tower: f32, r_towee: f32) -> bool
     (here - there).with_y(0.0).length() - r_tower - r_towee < TOW_RANGE
 }
 
-/// A ship's own dock time, kept between dockings in a skirmish (a mission keeps it in its rule state, where 'Set Dock Time' sets it).
-#[derive(Component)]
-struct DockTime(f32);
+/// A ship's own dock time, on every map: 'Set Dock Time' (the rules) sets it, and each docking stores the docked time back
+/// (`dock_duration`), so the ship's later dockings keep it. None yet: the 5 s default.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct DockTime(pub f32);
 
-/// The docked time: the larger of the ship's dock time (a rule's, else the one kept from an earlier docking, else the default) and the
-/// repair effect time.
-fn dock_duration(rule: Option<f32>, kept: Option<f32>, effect: f32) -> f32 {
-    rule.or(kept).unwrap_or(MIN_DOCK_SECS).max(effect)
+/// The docked time: the larger of the ship's dock time (the default when it has none) and the repair effect time.
+fn dock_duration(time: Option<f32>, effect: f32) -> f32 {
+    time.unwrap_or(MIN_DOCK_SECS).max(effect)
 }
 
 /// The dock a computer ship picks for repair: the nearest by surface gap (centre distance minus both radii) over (object, sphere) pairs.
@@ -294,6 +294,11 @@ impl Docker {
     }
     pub fn is_docked(&self) -> bool {
         self.phase == Phase::Docked
+    }
+    /// What the ship is docked with, while docked: the rules' 'Is Docked' reads this (the dock routine, not a relation list), so a
+    /// base or island counts as well as a ship.
+    pub fn docked_with(&self) -> Option<Entity> {
+        self.is_docked().then_some(self.dockee)
     }
     /// The docking status icon shows while the ship waits for, approaches or sits in a dock.
     pub fn shows_status(&self) -> bool {
@@ -684,12 +689,9 @@ struct Step<'a> {
     dockee_tf: &'a Transform,
 }
 
-/// `e` leaves its dock: the point is released and the rules' docked and tow links between the pair end.
-fn release_dock(mission: &mut Option<ResMut<BattleScript>>, tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
+/// `e` leaves its dock: the point is released and the tow links between the pair end.
+fn release_dock(tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
     dockable.release(e);
-    if let Some(m) = mission.as_mut() {
-        m.script.set_docked(e, docker.dockee, false);
-    }
     // Retail: releasing (or cancelling) a dock removes any link between the pair, so docking at one's own tower ends the tow.
     tows.break_between(e, docker.dockee);
 }
@@ -730,10 +732,10 @@ fn arrive(
     dockable: &Dockable,
     docker: &mut Docker,
     ship: &mut Ship,
-    world: (&mut Option<ResMut<BattleScript>>, &mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
+    world: (&mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
 ) {
     let Step { e, here, class, base, campaign, dockee_tf, .. } = *st;
-    let (mission, commands, sfx, fxl) = world;
+    let (commands, sfx, fxl) = world;
     docker.phase = Phase::Docked;
     docker.timer = 0.0;
     let (heal_at, effect) = if dockable.repairs { repair_secs(class.repair_fx.as_deref()) } else { (0.0, 0.0) };
@@ -743,21 +745,14 @@ fn arrive(
     docker.full = base || campaign;
     // The ship's dock time (5 s unless 'Set Dock Time' changed it) becomes the longer of itself and the repair time, and stays
     // that long for its later dockings.
-    docker.duration = dock_duration(mission.as_ref().and_then(|m| m.script.dock_time(e)), kept.map(|k| k.0), effect);
-    if let Some(m) = mission.as_mut() {
-        m.script.keep_dock_time(e, docker.duration);
-    } else {
-        commands.entity(e).insert(DockTime(docker.duration));
-    }
+    docker.duration = dock_duration(kept.map(|k| k.0), effect);
+    commands.entity(e).insert(DockTime(docker.duration));
     docker.offset = dockee_tf.compute_affine().inverse().transform_point3(here);
     info!("docking: {e} docked with {} for {:.1} s (repair {:.1} s)", docker.dockee, docker.duration, docker.repair_secs);
     ship.halt();
     ship.speed = 0.0;
-    // The rules' 'Is Docked' reads the docker's dock routine (state docked, dockee in the group), so a base or island
-    // counts as well: mission 11's Cydonia shipyard starts its cutscene and the Man-O-War handover from it.
-    if let Some(m) = mission.as_mut() {
-        m.script.set_docked(e, docker.dockee, true);
-    }
+    // The rules' 'Is Docked' reads the dock routine (`Docker::docked_with`), so a base or island counts as well: mission 11's Cydonia
+    // shipyard starts its cutscene and the Man-O-War handover from it.
     // Retail: the dock routine plays HUD_Options_Dock on docking (for every ship) and the repair setup starts the repair effect.
     sfx.write(Sfx::ui("HUD_Options_Dock"));
     if docker.repair_secs > 0.0
@@ -864,7 +859,7 @@ fn routine(
     fxl: Option<Res<FxLib>>,
     mut commands: Commands,
     mut sfx: MessageWriter<Sfx>,
-    (mut mission, battle): (Option<ResMut<BattleScript>>, Option<Res<crate::scenario::Battle>>),
+    battle: Option<Res<crate::scenario::Battle>>,
     mut tows: ResMut<Tows>,
     mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
@@ -879,7 +874,7 @@ fn routine(
             continue;
         };
         if health.destroyed || dockee_health.is_some_and(|h| h.destroyed) || (!dockable.open() && matches!(docker.phase, Phase::Wait | Phase::Approach)) {
-            release_dock(&mut mission, &mut tows, e, &mut dockable, &docker);
+            release_dock(&mut tows, e, &mut dockable, &docker);
             commands.entity(e).remove::<Docker>();
             continue;
         }
@@ -908,12 +903,12 @@ fn routine(
             Phase::Wait => bumped.extend(wait_phase(&st, &mut dockable, &mut docker, &mut ship, &pos_of)),
             Phase::Approach => {
                 if approach_phase(&st, &dockable, &mut docker, &mut ship) {
-                    arrive(&st, tf, kept, &dockable, &mut docker, &mut ship, (&mut mission, &mut commands, &mut sfx, fxl.as_deref()));
+                    arrive(&st, tf, kept, &dockable, &mut docker, &mut ship, (&mut commands, &mut sfx, fxl.as_deref()));
                 }
             }
             Phase::Docked => {
                 if docked_phase(&st, &mut docker, &mut ship) {
-                    release_dock(&mut mission, &mut tows, e, &mut dockable, &docker);
+                    release_dock(&mut tows, e, &mut dockable, &docker);
                     leave_dock(&st, &mut docker);
                 }
             }

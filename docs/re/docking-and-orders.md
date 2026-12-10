@@ -103,8 +103,8 @@ None → waiting to dock → approach → pre-docked → docked → moving away 
 - **3 docked (entry)**: stamps the start time, plays `HUD_Options_Dock`; for repairing dockees runs the repair setup (below);
   registers the dock relation (docker, dockee, point index; **not for base dockees**) so rules see "is docked"; the dock
   duration is `max(dock time (5.0 s default, 'Set Dock Time'), repair time)`; the result is stored back as the ship's dock time, so later
-  dockings of that ship keep the longer time (the remake keeps it on the ship in a skirmish and in the mission's rule state in a mission, where a later
-  'Set Dock Time' replaces it).
+  dockings of that ship keep the longer time (the remake keeps it on the ship, `docking::DockTime`, on every map; a later 'Set Dock Time'
+  replaces it).
 - **4 docked**: wait for the duration, then release: free the dock slot, remove the relation and clear dock state. AI ships
   go to 5 and then 6/7; the **human ship just stays where it is** (no return trip).
 - **5 moving away**: ship dockees only (bases → 6 at once): target = dock point + node axis × ⅔·(dockee length + docker length), axis
@@ -175,7 +175,9 @@ Unchecked against play (not yet checked against a staged run, so PROVISIONAL in 
   do not (a held ship ordered to attack stays put and fires). Remake: the Hold item halts the ship (course, heading goal, order,
   a captain's destination) and a held ship is halted every frame, the player's too, so nothing steers it; the marker is cleared by a
   move click (single or plotted path), and by the menu's Dock, Tow start and Board start. Whether a grapple-attack order clears it
-  is not stated; the remake leaves it. Mission-script moves do not clear it here (not read).
+  is not stated; the remake leaves it. Mission-script moves do not clear it here (not read). The rules' `Set Group/Unit Hold Position`
+  is this same hold, on every map: TRUE stops rudder and throttle, ends the order and sets the hold; FALSE clears it. Ships only: the
+  action does not reach dragons (read from the original's code, #939). The remake's rule and menu share one routine (`ship::set_hold`).
 - **Hold fire** is ended by an attack order on that ship (whether it came from the order itself or from fleet help). Remake: attacking
   clears the ship's hold-fire flag.
 - **Stop** (cancel actions): ends the current order and activity, so path, throttle and rudder go to zero and a dock or tow approach

@@ -97,8 +97,6 @@ impl Script {
             player,
             tows: default(),
             tow_specs: vec![],
-            docked: HashSet::new(),
-            dock_times: HashMap::new(),
             cam: Cam::default(),
             nis: false,
             ended: None,

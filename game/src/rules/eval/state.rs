@@ -91,8 +91,6 @@ pub struct Script {
     /// The battle's tow links while the script steps (the ECS lends it the `docking::Tows` resource: `lend_tows`).
     pub(in crate::rules) tows: crate::docking::Tows,
     pub(in crate::rules) tow_specs: Vec<(String, String)>,
-    pub(in crate::rules) docked: HashSet<(Entity, Entity)>,
-    pub(in crate::rules) dock_times: HashMap<Entity, f32>,
     pub(in crate::rules) cam: Cam,
     pub nis: bool,
     pub ended: Option<(String, bool)>,
@@ -248,29 +246,10 @@ impl Script {
     pub fn player(&self) -> &str {
         &self.player
     }
-    /// Called by docking.rs when a docker reaches or leaves its dock point.
-    pub fn set_docked(&mut self, docker: Entity, dockee: Entity, on: bool) {
-        if on {
-            self.docked.insert((docker, dockee));
-        } else {
-            self.docked.remove(&(docker, dockee));
-        }
-    }
-    /// Whether `docker` is registered as docked with `dockee` (what the rules' docked condition reads).
-    pub fn is_docked(&self, docker: Entity, dockee: Entity) -> bool {
-        self.docked.contains(&(docker, dockee))
-    }
     /// Swaps the battle's tow links in (or back out), as `lend` does the alliance table: Tow Ship, Break Tow and Is Ship In Tow work
     /// on the same list the menu's Tow and the cable physics use.
     pub fn lend_tows(&mut self, tows: &mut crate::docking::Tows) {
         std::mem::swap(&mut self.tows, tows);
-    }
-    pub fn dock_time(&self, docker: Entity) -> Option<f32> {
-        self.dock_times.get(&docker).copied()
-    }
-    /// The dock routine stores the longer of the dock time and the repair time back, so the ship's later dockings keep it.
-    pub fn keep_dock_time(&mut self, docker: Entity, secs: f32) {
-        self.dock_times.insert(docker, secs);
     }
     /// Dev shortcut (`--script dock*`): mission 1 as it stands after the nebula battle, heading for the weapons tender (Objective 4).
     /// Every story rule before "Player Reaches Tender", the earlier objectives and the black-flag rules count as fired; their end state
@@ -474,7 +453,7 @@ impl Script {
                     continue;
                 }
                 for t in members(w, s(c, "Targets Group/Unit Name")) {
-                    if t.e != p.e && !self.docked.contains(&(p.e, t.e)) && !out.contains(&t.e) {
+                    if t.e != p.e && p.docked_at != Some(t.e) && !out.contains(&t.e) {
                         out.push(t.e);
                     }
                 }

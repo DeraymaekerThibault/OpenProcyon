@@ -592,19 +592,9 @@ fn apply_menu(world: &mut World, kind: &Kind) {
             }
             dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
         }
-        Kind::Hold { ship, on: true } => {
-            let Ok(mut e) = world.get_entity_mut(ship) else { return };
-            e.insert(crate::ship::HoldPosition);
-            if let Some(mut s) = e.get_mut::<Ship>() {
-                s.stand_still();
-            }
-            if let Some(mut p) = e.get_mut::<crate::ship::FleetPilot>() {
-                p.hold_position();
-            }
-        }
-        Kind::Hold { ship, on: false } => {
+        Kind::Hold { ship, on } => {
             if let Ok(mut e) = world.get_entity_mut(ship) {
-                e.remove::<crate::ship::HoldPosition>();
+                crate::ship::set_hold(&mut e, on);
             }
         }
         Kind::Cloak { ship, on } => {

@@ -182,9 +182,29 @@ fn command_ship_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::e
     }
 }
 
-/// 'AI_LOCK_POSITION' (right-click menu Hold): the ship's captain keeps it where it is; it still fires.
+/// 'AI_LOCK_POSITION': the ship's one hold, set by the right-click menu's Hold or by the rules' 'Set Group/Unit Hold Position'
+/// (`set_hold`). The ship stays where it is (it is halted every frame, `fleet_follow`); it still fires.
 #[derive(Component)]
 pub struct HoldPosition;
+
+/// Sets (`on`) or clears the ship's hold, the menu's and the rules' alike: on, rudder and throttle go to zero, the order ends (the
+/// course and heading goal, a captain's destination, a script's follow order) and the hold is set; off, the hold is cleared.
+pub fn set_hold(e: &mut EntityWorldMut, on: bool) {
+    if !on {
+        e.remove::<HoldPosition>();
+        return;
+    }
+    e.insert(HoldPosition);
+    if let Some(mut s) = e.get_mut::<Ship>() {
+        s.stand_still();
+    }
+    if let Some(mut p) = e.get_mut::<FleetPilot>() {
+        p.hold_position();
+    }
+    if let Some(mut m) = e.get_mut::<campaign::MissionShip>() {
+        m.follow = None;
+    }
+}
 
 /// A move, dock, tow or board order ends a hold (any other order, an attack among them, leaves it).
 pub fn release_hold(commands: &mut Commands, e: Entity) {

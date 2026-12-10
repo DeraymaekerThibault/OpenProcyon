@@ -80,7 +80,7 @@ impl Script {
             }
             T::GroupUnitDocked | T::GroupUnitIsDocked => {
                 let (a, bb) = (members(w, s(c, "Dockers Group/Unit Name")), members(w, s(c, "Targets Group/Unit Name")));
-                a.iter().any(|x| bb.iter().any(|y| self.docked.contains(&(x.e, y.e))))
+                a.iter().any(|x| bb.iter().any(|y| x.docked_at == Some(y.e)))
             }
             // Retail reads each nebula's inside list, which keeps the ships a trapping nebula holds; a held ship rides the cloud's edge
             // and can sit a step outside its polygon on this frame's positions, so the ships the nebulae acted on count too.

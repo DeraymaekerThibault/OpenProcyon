@@ -174,6 +174,11 @@ fn drive_lent(
             })
             .collect();
         autopilot(&mission.script, world, &mission.data, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
+        // A course is a move order, as a player's click: it ends a hold (mission 1 holds the player's ship at its tender cutscene and
+        // never releases it; a player clicks on the water).
+        if let Some(s) = ships.iter().find(|s| s.primary && !s.ship.waypoints.is_empty()) {
+            crate::ship::release_hold(commands, s.entity);
+        }
     }
     // A new target, the fleet bar's attack order, as a player would give it: the escorts join the fight instead of trailing in formation
     // (`ship::fleet_help` ignores a target their captains may not attack). Not while running (cease fire above).
