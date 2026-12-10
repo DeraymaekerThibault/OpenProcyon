@@ -277,8 +277,8 @@ fn dock_tow_board_and_grapple_orders_send_what_the_menu_sent() {
     let docks = |app: &mut App| app.world_mut().resource_mut::<Messages<DockMsg>>().drain().map(|m| format!("{m:?}")).collect::<Vec<_>>();
     let boards = |app: &mut App| app.world_mut().resource_mut::<Messages<BoardMsg>>().drain().map(|m| format!("{m:?}")).collect::<Vec<_>>();
     let cases: Vec<(Kind, bool, String, bool)> = vec![
-        (Kind::Dock { ship: me, dockee: captain, release: false }, true, format!("{:?}", DockMsg::Dock { docker: me, dockee: captain }), true),
-        (Kind::Dock { ship: me, dockee: captain, release: true }, false, format!("{:?}", DockMsg::Dock { docker: me, dockee: captain }), true),
+        // A left-click dock and the menu's Dock end a hold alike (mission 1's held command ship docks with its tender).
+        (Kind::Dock { ship: me, dockee: captain }, false, format!("{:?}", DockMsg::Dock { docker: me, dockee: captain }), true),
         (Kind::Tow { ship: me, towee: Some(captain) }, false, format!("{:?}", DockMsg::TowStart { tower: me, towee: captain }), true),
         (Kind::Tow { ship: me, towee: None }, true, format!("{:?}", DockMsg::TowBreak { tower: me }), true),
         (Kind::CancelDock { ship: me }, true, format!("{:?}", DockMsg::CancelShip(me)), true),
@@ -357,9 +357,12 @@ fn space_animals_and_bases_without_guns_have_ids() {
         let found = id(w, e).unwrap().find(w);
         assert_eq!(found, Some(e), "{:?}", id(w, e));
     }
-    let saved = Saved::save(w, &Kind::Dock { ship: me, dockee: stockade, release: true }).unwrap();
+    let saved = Saved::save(w, &Kind::Dock { ship: me, dockee: stockade }).unwrap();
     assert_eq!(serde_json::to_string(&saved).unwrap(), r#"{"dock":{"ship":{"kind":"ship","index":0},"dockee":{"kind":"scenery","index":4},"release":true}}"#);
-    assert_eq!(saved.load(w), Some(Kind::Dock { ship: me, dockee: stockade, release: true }));
+    assert_eq!(saved.load(w), Some(Kind::Dock { ship: me, dockee: stockade }));
+    // A recording of a left-click dock (`release` false) loads as a dock order, which now ends a hold too.
+    let old: Saved = serde_json::from_str(r#"{"dock":{"ship":{"kind":"ship","index":0},"dockee":{"kind":"scenery","index":4},"release":false}}"#).unwrap();
+    assert_eq!(old.load(w), Some(Kind::Dock { ship: me, dockee: stockade }));
     assert!(Saved::save(w, &Kind::Target { ship: me, target: Some(whale), spot: None }).is_ok(), "a whale is a target with an id");
 }
 
@@ -470,7 +473,7 @@ fn a_command_keeps_its_meaning_through_the_file() {
         Kind::Stop { ship: me },
         Kind::Hold { ship: me, on: true },
         Kind::Cloak { ship: me, on: false },
-        Kind::Dock { ship: me, dockee: enemy, release: true },
+        Kind::Dock { ship: me, dockee: enemy },
         Kind::Tow { ship: me, towee: None },
         Kind::Board { ship: me, target: Some(enemy) },
         Kind::Grapple { ship: me, target: None },
@@ -950,10 +953,10 @@ fn a_dock_order_at_an_enemy_is_dropped() {
         let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
         msgs.into_iter().filter_map(|m| if let crate::docking::DockMsg::Dock { docker, dockee } = m { Some((docker, dockee)) } else { None }).collect()
     };
-    send(&mut app, Kind::Dock { ship: me, dockee: enemy, release: true });
+    send(&mut app, Kind::Dock { ship: me, dockee: enemy });
     frame(&mut app, 40);
     assert!(docks(&mut app).is_empty(), "no dock with the enemy");
-    send(&mut app, Kind::Dock { ship: me, dockee: captain, release: true });
+    send(&mut app, Kind::Dock { ship: me, dockee: captain });
     frame(&mut app, 40);
     assert_eq!(docks(&mut app), [(me, captain)], "a friendly dock goes through");
 }

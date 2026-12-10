@@ -174,12 +174,13 @@ Unchecked against play (not yet checked against a staged run, so PROVISIONAL in 
   the ship neither steers nor follows a path. Move, dock, tow and board orders clear it; attack orders, Stop, panic and bank attacks
   do not (a held ship ordered to attack stays put and fires). Remake: the Hold item halts the ship (course, heading goal, order,
   a captain's destination) and a held ship is halted every frame, the player's too, so nothing steers it; the marker is cleared by a
-  move click (single or plotted path), and by the menu's Dock, Tow start and Board start. Whether a grapple-attack order clears it
+  move click (single or plotted path), by a dock order (a left click on a dock, or the menu's Dock), and by the menu's Tow start and Board start. Whether a grapple-attack order clears it
   is not stated; the remake leaves it. Mission-script moves do not clear it here (not read). The rules' `Set Group/Unit Hold Position`
   is this same hold, on every map (#939): TRUE stops rudder and throttle, ends the order and sets the hold; FALSE clears it, whoever set
   it. Ships only: the action does not reach dragons. The remake's rule and menu share one routine (`ship::hold_stop`). Mission 1 holds the
-  player's ship at its tender cutscene and never releases it: here its engine keys and the left-click dock then do nothing until a move
-  click. PROVISIONAL: whether the original's engine keys or left-click dock act on a held command ship is not observed.
+  player's ship at its tender cutscene and never releases it: here its engine keys then do nothing until a move click or a dock order
+  (the left click on the tender docks and ends the hold). PROVISIONAL: whether the original's engine keys act on a held command ship is
+  not observed.
 - **Hold fire** is ended by an attack order on that ship (whether it came from the order itself or from fleet help). Remake: attacking
   clears the ship's hold-fire flag.
 - **Stop** (cancel actions): ends the current order and activity, so path, throttle and rudder go to zero and a dock or tow approach
