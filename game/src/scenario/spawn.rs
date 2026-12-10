@@ -69,7 +69,7 @@ pub fn spawn_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, 
         collision::Drift::default(),
         combat::DamageFx::new(class),
         combat::Fires::default(),
-        // Skirmish ships can be boarded; campaign missions override this with the Setup Ship flag (campaign.rs).
+        // A ship no Setup Ship touches (a lobby-built fleet's) can be boarded; a map-placed ship takes its Setup Ship (`setup`).
         boarding::Boardable::ship(&class.name, boarding::Skill::Average, true),
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(class.glb.clone()))),
         Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
@@ -334,9 +334,10 @@ fn spawn_skirmish(
     // A map with its own script (Convoy Raid's convoys, ...): the ships of its non-playable players join the battle on their
     // team's side, and every ship carries its map player and rule name for the script (rules::skirmish).
     let map_id = cfg.map.clone().unwrap_or_default();
-    // The map's script, read once for the ship names, end rules, rule script, animals and island strengths below.
+    // The map's script, read once for the ship names, setups, end rules, rule script and animals below.
     let script_json = data::try_json(&crate::assets_dir().join(format!("maps/{map_id}/script.json")));
     let script_names = script_json.as_ref().and_then(crate::rules::skirmish::ship_names);
+    let setups = script_json.as_ref().map(super::setup::Setups::read).unwrap_or_default();
     if script_names.is_some() {
         for (p, pl) in players.iter().enumerate() {
             if pl["playable"] == true || groups.iter().any(|g| g.player == p) {
@@ -431,9 +432,14 @@ fn spawn_skirmish(
                 commands.entity(e).insert(campaign::MissionShip::placed(id.unwrap_or(-1), name, p["name"].as_str().unwrap_or_default().into()));
             }
             // A computer fleet built in the lobby carries its crew (`SkirmishCrew` below); its ships left without crew have empty posts
-            // like ours (retail saves: factor 1.125, scan x1.125). Pre-placed computer ships keep the measured crewed factor.
+            // like ours (retail saves: factor 1.125, scan x1.125). A ship the map placed takes its Setup Ship, as in a mission: its
+            // Boardable flag always, its crew skill when a computer plays it (a human's crew comes from its posts). A computer's
+            // pre-placed ship without one keeps the measured crewed factor.
             let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
-            if !g.human && !built {
+            let setup = id.and_then(|id| setups.ship(id));
+            if let Some(setup) = setup {
+                setup.apply(commands, e, name, !g.human && !built);
+            } else if !g.human && !built {
                 uncrewed(commands, e, name, false);
             }
             if let Some(fit) = g.weapons.get(i).filter(|fit| !fit.is_empty()) {
@@ -512,8 +518,6 @@ fn spawn_skirmish(
     if let Some(script) = &script_json {
         crate::environment::spawn(commands, assets, script, true);
     }
-    // The map script's Setup Island 'Combat Strength' is what boarders must wear down (retail: it seeds the base's strength).
-    let setups = script_json.as_ref().map(setup_islands).unwrap_or_default();
     spawn_bases(commands, assets, lib, bases, &players, &setups);
 }
 
@@ -634,16 +638,10 @@ impl ClassKind {
 
 /// Armed bases and islands of a skirmish map, with guns, damage and boarding state. A tower or camp belongs to the map object's
 /// player when its class takes an owner (`ClassKind::takes_owner`), unless the map script's Setup Island names another, and fights for that owner's side in the alliance table; a capture
-/// or a rule's owner change moves it. One of NO PLAYER never fires. Armed islands (the volcanoes) belong to nobody: they fire on every ship
-/// and cannot be boarded. The armed asteroids (Convoy Raid's belong to the pirate base's player) are owned like a base. PROVISIONAL.
-fn spawn_bases(
-    commands: &mut Commands,
-    assets: &AssetServer,
-    lib: &Library,
-    bases: &[(Entity, serde_json::Value)],
-    players: &[serde_json::Value],
-    setups: &std::collections::HashMap<i64, (Option<String>, Option<i32>)>,
-) {
+/// or a rule's owner change moves it. One of NO PLAYER never fires. Its Setup Island's gunnery and stance aim and hold its guns, as in a
+/// mission. Armed islands (the volcanoes) belong to nobody: they fire on every ship and cannot be boarded. The armed asteroids (Convoy
+/// Raid's belong to the pirate base's player) are owned like a base. PROVISIONAL.
+fn spawn_bases(commands: &mut Commands, assets: &AssetServer, lib: &Library, bases: &[(Entity, serde_json::Value)], players: &[serde_json::Value], setups: &super::setup::Setups) {
     for (e, o) in bases {
         let Some(class) = o["type"].as_str().and_then(|t| lib.classes.iter().position(|c| c.name == t)).filter(|&c| lib.classes[c].kind.armed) else {
             continue;
@@ -655,8 +653,8 @@ fn spawn_bases(
         }
         let island = lib.classes[class].kind.kind == SceneryKind::Island;
         let id = o["id"].as_i64().unwrap_or(-1);
-        let setup = setups.get(&id);
-        let owner = base_owner(o, players, setup, lib.classes[class].kind.takes_owner);
+        let setup = setups.island(id);
+        let owner = base_owner(o, players, setup.and_then(|s| s.owner.as_deref()), lib.classes[class].kind.takes_owner);
         let states = combat::spawn_guns(commands, assets, lib, *e, class);
         commands.entity(*e).insert((
             combat::ArmedBase { class },
@@ -672,9 +670,15 @@ fn spawn_bases(
         } else {
             // A base fights for its owner's side, which follows the owner: a capture or a rule's owner change moves it.
             commands.entity(*e).insert(campaign::MissionBase { id, owner });
-        }
-        if !island {
-            commands.entity(*e).insert(boarding::Boardable::base(&lib.classes[class].name, setup.and_then(|s| s.1).filter(|s| *s > 0).unwrap_or(SKIRMISH_BASE_STRENGTH), true));
+            if let Some(s) = setup {
+                commands.entity(*e).insert(s.gunnery);
+            }
+            // Boardable from the start, as on every map, until a 'Set Group/Unit Boardable' rule says otherwise.
+            commands.entity(*e).insert(boarding::Boardable::base(
+                &lib.classes[class].name,
+                setup.and_then(|s| s.strength).filter(|s| *s > 0).unwrap_or(SKIRMISH_BASE_STRENGTH),
+                true,
+            ));
         }
     }
 }
@@ -702,20 +706,11 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
     }
 }
 
-/// The owner of a map's tower or camp: its Setup Island's 'Player/Owner' when the map script names one, else the map object's player
-/// when its class `takes_owner` (`ClassKind`; none, or a class that takes no owner: NO PLAYER). PROVISIONAL.
-pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Value], setup: Option<&(Option<String>, Option<i32>)>, takes_owner: bool) -> String {
+/// The owner of a map's tower or camp: its Setup Island's 'Player/Owner' (`setup_owner`) when the map script names one, else the map
+/// object's player when its class `takes_owner` (`ClassKind`; none, or a class that takes no owner: NO PLAYER). PROVISIONAL.
+pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Value], setup_owner: Option<&str>, takes_owner: bool) -> String {
     let placed = || object["player"].as_u64().filter(|_| takes_owner).and_then(|i| players.get(i as usize)).and_then(|p| p["name"].as_str()).unwrap_or_default().to_string();
-    setup.and_then(|s| s.0.clone()).unwrap_or_else(placed)
-}
-
-/// Setup Island's 'Player/Owner' and 'Combat Strength' by world-object id, from a map script.
-pub(super) fn setup_islands(script: &serde_json::Value) -> std::collections::HashMap<i64, (Option<String>, Option<i32>)> {
-    let actions = script["rules"].as_array().into_iter().flatten().flat_map(|r| r["actions"].as_array().into_iter().flatten());
-    actions
-        .filter(|a| a["Type"] == "*State Init* Setup Island")
-        .filter_map(|a| Some((a["World Object ID"].as_i64()?, (a["Player/Owner"].as_str().map(String::from), a["Combat Strength"].as_i64().map(|s| s as i32)))))
-        .collect()
+    setup_owner.map_or_else(placed, String::from)
 }
 
 /// The side of an armed island: no ship belongs to it, so it fires on all of them.

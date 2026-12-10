@@ -11,7 +11,8 @@ Boarding is a *relation* between players: a list with one entry per fight, each 
 
 Boardable-ness is two things: whether the object can take part in boarding at all (every ship; bases only when their setup gives
 them a combat strength) and the runtime **"Can Be Boarded"** flag (the TWT field `Boardable` of *Setup Ship*, the rule
-`Set Group/Unit Boardable`).
+`Set Group/Unit Boardable`). A base's flag starts on, on every map; *Setup Ship* sets a ship's on every map too
+([campaign.md](campaign.md) "Placement setups").
 Only the *target's* flag matters for starting a fight.
 
 ## 2. Strength numbers
@@ -167,8 +168,9 @@ the Disabled Ironclad*; m11: 12 `Set Group/Unit Boardable`; m12: the Procyon iro
 and `Procs capturing RoyalPalace` (Setup Island, Combat Strength 100) is the defeat rule. **Computer ships never start a fight against a base**: the computer's
 grapple-and-board routine gates both its harpoon hold/fire and its board start on the target being a ship, so a base is never admitted. The mission has no Board Ships or
 Grapple Ship action either, and the capture table that the defeat rule reads is only written by lifeboat pickup, so that ending cannot fire in the original. The palace is lost
-when its mission-vital section is destroyed (the `ParliamentDead` rule: that section's damage equals 1.0). Remake: `boarding.rs` still lets mission ships board a boardable hostile
-base and feeds that into the capture count; that is extra behaviour (PROVISIONAL), not the original's.
+when its mission-vital section is destroyed (the `ParliamentDead` rule: that section's damage equals 1.0). Remake: as in the original, computer ships board ships only
+(`boarding/ai.rs`); the remake's extra path that let mission ships board a boardable hostile base was removed with #939, since bases are now boardable from
+the start.
 
 ## Implementation status (`boarding.rs`)
 Done: strengths from the exported crew counts and the skill's generic combat ability; casualty/interval/normalise/outcome exactly as above; start tests and
@@ -181,11 +183,11 @@ velocities at a rate of our choosing, "allied" is read as "no longer hostile" an
 the hulls to close instead of failing at once (that wait is given up when no grapple holds the pair any more; a fight whose crews met
 is ended only by the range test or alliance, as in the original), and the fight effect, crew lines and HUD status start only when the crews meet; the rope is a
 sagging ribbon, not a simulated chain (`classic/ropes.rs`);
-computer ships grapple and board their target on their own (§5, `ai_boarding`; reach and attacked-first gate PROVISIONAL); bases are boarded only by AI ships (a hostile non-Dummy mission ship in reach of a base whose rules made it Boardable), not from the menu; status bar
+computer ships grapple and board their target on their own (§5, `ai_boarding`; reach and attacked-first gate PROVISIONAL), ships only; bases are boarded from the menu (a base without a combat strength takes no part); status bar
 placement and colours; effect placement (the original's extra main effect is not created); no grapple-break on tension.
 
 ## Skirmish bases (remake, 2026-10-27)
 Border Dispute's end rules award the game for 'capturing a ship from' the other side's base (a boarding party taking the base), so skirmish
 bases are boardable: a boarding point within 15 units and a speed under 2, like campaign bases (§4). On a won fight the base changes
-sides: its guns fight for the captor and the end rules count it as captured (the side the map gave it is remembered). A skirmish base's boarding strength is its map script's *Setup Island* `Combat Strength`, as in the campaign (Red Rover: navy base 60, pirate base 80; Border Dispute 100 / 150; Locusts 100; the remake uses 50 for a base whose script gives none, PROVISIONAL). PROVISIONAL: computer ships do not board
-skirmish bases (no AI path in the original, §5); whether the capturing team matters to the rule is not checked.
+sides: its guns fight for the captor and the end rules count it as captured (the side the map gave it is remembered). A skirmish base's boarding strength is its map script's *Setup Island* `Combat Strength`, as in the campaign (Red Rover: navy base 60, pirate base 80; Border Dispute 100 / 150; Locusts 100; the remake uses 50 for a base whose script gives none, PROVISIONAL). Computer ships do not board
+bases (no AI path in the original, §5). PROVISIONAL: whether the capturing team matters to the rule is not checked.

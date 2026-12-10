@@ -502,31 +502,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
             return;
         }
     };
-    let setups = |kind: crate::rules::RuleType| {
-        mission.data["rules"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|r| r["actions"].as_array().into_iter().flatten())
-            .filter(move |a| crate::rules::RuleType::of(crate::rules::Role::Action, a) == Some(kind))
-    };
-    let islands: Vec<(i64, String, i32, crate::combat::IslandGunnery)> = setups(crate::rules::RuleType::StateInitSetupIsland)
-        .filter_map(|a| {
-            let stance = a["AI Stance"].as_str().unwrap_or_default().to_lowercase();
-            let gunnery = crate::combat::IslandGunnery {
-                // Green/Average/Elite scale the spread by 0.7/0.4/0.1; the "CREW SKILL LEVEL" placeholder leaves it at 1.
-                accuracy: match a["Gunnery Level"].as_str().unwrap_or_default() {
-                    "Green" => 0.7,
-                    "Average" => 0.4,
-                    "Elite" => 0.1,
-                    _ => 1.0,
-                },
-                silent: stance.contains("dummy"),
-                neutral: stance.contains("neutral"),
-            };
-            Some((a["World Object ID"].as_i64()?, a["Player/Owner"].as_str()?.to_string(), a["Combat Strength"].as_i64().unwrap_or(0) as i32, gunnery))
-        })
-        .collect();
+    let setups = crate::scenario::setup::Setups::read(&mission.data);
     for (e, o) in bases {
         // Wrecked hulls are scenery the rules address by their TWT group (mission 6 teleports them and turns their collision off).
         let kind = lib.kind_of(o["type"].as_str().unwrap_or_default());
@@ -534,13 +510,15 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
             commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
             continue;
         }
-        let setup = islands.iter().find(|(i, ..)| Some(*i) == o["id"].as_i64()).map(|(_, o, c, g)| (o.clone(), *c, *g));
+
         // A base no rule sets up (mission 5's Grant and pirate base, 7's Regina, 8's Mining Camp) is still a rules unit with its class's guns
         // and hit points: the rules address it by its TWT group for docking, owner and dockable changes, and mission 5's pirate base must be
         // destroyed. It belongs to the map object's player (none: NO PLAYER, and it shoots nobody) until a rule gives it another. What
         // counts as a base here is a class that takes an owner (`ClassKind::takes_owner`: the `Base_...` and armed asteroid classes), never an island.
         // PROVISIONAL: default gunnery (no skill level).
         let placed = o["player"].as_u64().and_then(|i| mission.data["players"].get(i as usize)).and_then(Value::as_str).unwrap_or_default().to_string();
+        // A setup without 'Player/Owner' leaves the map object's player as the owner (no retail mission has one).
+        let setup = o["id"].as_i64().and_then(|id| setups.island(id)).map(|s| (s.owner.clone().unwrap_or_else(|| placed.clone()), s.strength.unwrap_or(0), s.gunnery));
         let unset_base = || (placed.clone(), 0, crate::combat::IslandGunnery { accuracy: 1.0, silent: false, neutral: false });
         let Some((owner, combat, gunnery)) = setup.or_else(|| (kind.takes_owner && kind.kind != crate::scenario::SceneryKind::Island).then(unset_base)) else {
             // Most volcanoes have no setup rule; they still fire (docs/re/volcanoes.md).
@@ -558,8 +536,9 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
             continue;
         };
         commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: owner.clone() });
-        // Bases are boarded only once a rule sets them Boardable (their 'Combat Strength' is what the boarders must wear down).
-        commands.entity(*e).insert(crate::boarding::Boardable::base(o["type"].as_str().unwrap_or_default(), combat, false));
+        // A base can be boarded from the start, as on every map, until a 'Set Group/Unit Boardable' rule says otherwise; its 'Combat
+        // Strength' is what the boarders must wear down (none: it takes no part in boarding).
+        commands.entity(*e).insert(crate::boarding::Boardable::base(o["type"].as_str().unwrap_or_default(), combat, true));
         // Island gun towers: a `Base_*` class with mounts makes the base a shooter and a target (combat::base_fire); a class that is
         // not armed (`ClassKind::armed`) stays scenery, as in skirmish.
         if let Some(class) = lib.classes.iter().position(|c| Some(c.name.as_str()) == o["type"].as_str()).filter(|&c| lib.classes[c].kind.armed) {
@@ -622,14 +601,10 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         if boat {
             commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: s["group"].as_str().unwrap_or("").into() }).remove::<crate::ship::FleetMember>();
         }
-        // Setup Ship: 'Crew Skill Level' and 'Boardable' (ships without one cannot be boarded).
-        let setup = setups(crate::rules::RuleType::StateInitSetupShip).find(|a| a["World Object ID"].as_i64() == Some(id));
-        let skill = crate::boarding::Skill::parse(setup.and_then(|a| a["Crew Skill Level"].as_str()).unwrap_or_default());
-        let boardable = setup.is_some_and(|a| crate::data::wot_flag(&a["Boardable"]));
-        commands.entity(e).insert(crate::boarding::Boardable::ship(s["type"].as_str().unwrap_or_default(), skill, boardable));
-        let f = skill.handling();
-        commands.entity(e).entry::<crate::Ship>().and_modify(move |mut ship| (ship.crew_speed, ship.crew_turn) = (f, f));
-        commands.entity(e).insert(crate::environment::ScanFactor(skill.scan()));
+        // Setup Ship: 'Crew Skill Level' and 'Boardable' (a ship without one: an Average crew that cannot be boarded). The campaign
+        // roster's ships take their crew from their posts afterwards (`crew_arms::apply_outfit`).
+        let setup = setups.ship(id).unwrap_or(crate::scenario::setup::ShipSetup { skill: crate::boarding::Skill::Average, boardable: false });
+        setup.apply(commands, e, s["type"].as_str().unwrap_or_default(), true);
         if primary && side == Side::Player {
             commands.entity(e).insert(crate::commands::Commander::default());
         }

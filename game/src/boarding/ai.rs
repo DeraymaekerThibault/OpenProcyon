@@ -1,4 +1,5 @@
-//! AI boarding of boardable bases.
+//! The computer's grapple-and-board routine. It boards ships only: the original's computer never starts a fight against a base
+//! (docs/re/boarding.md, mission usage).
 use super::*;
 
 /// Chance per tick (0.033 s) that a computer captain fires its harpoons at its target, and that a grappled one sends its
@@ -24,7 +25,6 @@ pub(super) fn ai_boarding(
         (Entity, &Ship, &Transform, &Health, Option<&crate::combat::GunStates>, &Boardable, Option<&MissionShip>, Option<&crate::ship::FleetPilot>),
         Without<crate::commands::Commander>,
     >,
-    bases: Query<Entity, With<MissionBase>>,
     targets: Query<(&Transform, &Ship, Option<&Drift>)>,
     all_ships: Query<(Entity, &Transform, &Ship)>,
     scenery: Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>, Has<crate::combat::Asteroid>), (Without<Ship>, Without<crate::combat::GunPart>)>,
@@ -66,14 +66,6 @@ pub(super) fn ai_boarding(
             if strong && boarders.can_board(e, t) && rng.f() < per_tick(AI_BOARD_CHANCE, dt) {
                 msg.write(BoardMsg::Board { boarder: e, target: t });
             }
-        }
-        // PROVISIONAL: mission ships also board a boardable hostile base in reach without targeting it.
-        if ms.is_some()
-            && strong
-            && let Some(t) = bases.iter().find(|t| boarders.can_board(e, *t))
-            && rng.f() < per_tick(AI_BOARD_CHANCE, dt)
-        {
-            msg.write(BoardMsg::Board { boarder: e, target: t });
         }
     }
 }
