@@ -64,6 +64,8 @@ struct Extra<'w, 's> {
     /// Who plays which fleet: the human players the end conditions read (`Script::set_humans`).
     players: Option<Res<'w, crate::commands::Players>>,
     fleets: Option<Res<'w, crate::ship::Fleets>>,
+    /// The map's kind: on a campaign map a ship taken by boarding leaves its named groups (`Script::leave_groups`).
+    battle: Option<Res<'w, crate::scenario::Battle>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -292,8 +294,17 @@ fn update(
     for fr in fired.read() {
         script.record_fire(fr.shooter, fr.target);
     }
+    let campaign = crate::scenario::Battle::campaign(extra.battle.as_deref());
     for c in extra.captured.read() {
-        script.record_capture(&c.by, &c.victim, c.unit, extra.fx.bases.contains(c.unit));
+        let base = extra.fx.bases.contains(c.unit);
+        script.record_capture(&c.by, &c.victim, c.unit, base);
+        // Every capture changes the ship's owner: only a ship boards, and only an enemy.
+        if campaign
+            && !base
+            && let Some(u) = world.iter().find(|u| u.e == c.unit)
+        {
+            script.leave_groups(u.id);
+        }
     }
     for u in world.iter().filter(|u| rocks.contains(u.e)) {
         script.belt.entry(u.e).or_insert_with(|| std::iter::once(u.owner.to_string()).chain(u.groups.iter().map(ToString::to_string)).collect());

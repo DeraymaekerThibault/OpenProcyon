@@ -305,6 +305,14 @@ impl Script {
         }
         self.captured.push((by.into(), unit));
     }
+    /// A campaign map's capture rule (#939, read from the original): the ship of world object `id` taken by boarding leaves every named
+    /// group but the human's starting group ("Player0 Group", the group named after the human player). Called only on a campaign map
+    /// (`scenario::Battle`); elsewhere a captured ship keeps its groups.
+    pub fn leave_groups(&mut self, id: i64) {
+        if let Some(groups) = self.groups.get_mut(&id).filter(|_| id >= 0) {
+            groups.retain(|g| *g == self.player.as_str() || *g == PLAYER);
+        }
+    }
     /// A ship was destroyed by player `by` (skirmish kills, 'Team has destroyed a ship').
     pub fn record_destroyed(&mut self, by: &str, unit: Entity) {
         self.destroyed.push((by.into(), unit));

@@ -332,6 +332,14 @@ pub fn write_save(s: &CampaignSave) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The mission-start save (#939, read from the original): launching a campaign map writes a save under the mission's title when the
+/// saved-games list (`saves`, `list_saves`) has none of that name yet; the counters are those the mission starts with. PROVISIONAL: the
+/// title is the map's `name` ("Mission 01"); the original's is the text of the map's `name_id` (the mission's journal title), which the
+/// importer does not export.
+pub fn start_save(saves: &[(CampaignSave, bool)], points: &CampaignPoints, title: &str, mission: &str) -> Option<CampaignSave> {
+    (!saves.iter().any(|(s, _)| s.name == title)).then(|| points.snapshot(title, mission))
+}
+
 pub fn delete_save(name: &str) {
     if let Some(p) = save_path(name) {
         let _ = std::fs::remove_file(p);
@@ -547,6 +555,19 @@ mod tests {
         assert!(run("mission04", None).scores());
         assert!(!run("mission04", Some("Ship_Navy_Cutter")).scores(), "a --ship play-test");
         assert!(!run("tutorial", None).scores() && !run("my_custom_mission", None).scores());
+    }
+
+    /// #939: launching a campaign map writes a save under the mission's title when the list has none of that name yet, with the
+    /// counters the mission starts with (a replay's points are not part of them); a save of that name already there (the player's or a
+    /// shipped one) means none is written.
+    #[test]
+    fn the_mission_start_save_is_written_once_under_the_missions_title() {
+        let p = CampaignPoints { total: 30, crew: vec!["Crew_A".into()], mission: "mission04".into(), last_score: 5, ..default() };
+        let other = |name: &str, shipped| (CampaignSave { name: name.into(), mission: "mission02".into(), ..default() }, shipped);
+        let save = start_save(&[other("Mission 01 (start)", true), other("mine", false)], &p, "Mission 04", "mission04").expect("no save of that name yet");
+        assert_eq!((save.name.as_str(), save.mission.as_str(), save.points, save.crew.len()), ("Mission 04", "mission04", 25, 1));
+        assert_eq!(start_save(&[other("Mission 04", false)], &p, "Mission 04", "mission04"), None, "the player's save of that name");
+        assert_eq!(start_save(&[other("Mission 04", true)], &p, "Mission 04", "mission04"), None, "a shipped save of that name");
     }
 
     #[test]
