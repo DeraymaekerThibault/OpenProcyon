@@ -355,7 +355,7 @@ pub fn fleet_keys(
     binds: Res<bindings::Bindings>,
     mut fleets: ResMut<ship::Fleets>,
     mut orbit: ResMut<Orbit>,
-    mission: Option<Res<campaign::Mission>>,
+    battle: Option<Res<crate::scenario::Battle>>,
     mut orders: Orders,
     mut sfx: MessageWriter<audio::Sfx>,
     focus: panels::UiFocus,
@@ -391,7 +391,7 @@ pub fn fleet_keys(
         sfx.write(audio::Sfx::ui(if fleets.bar_open { "HUD_ShipBar_Open" } else { "HUD_ShipBar_Close" }));
     }
     if binds.just_pressed(&keys, Act::ChangePrimary)
-        && mission.is_none()
+        && !crate::scenario::Battle::campaign(battle.as_deref())
         && let Some(e) = fleets.selected
     {
         orders.send(Kind::Promote { ship: e });

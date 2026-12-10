@@ -265,6 +265,7 @@ pub fn leave_battle(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, old
         commands.entity(e).despawn();
     }
     commands.remove_resource::<campaign::Mission>();
+    commands.remove_resource::<Battle>();
     commands.remove_resource::<crate::rules::skirmish::SkirmishScript>();
     commands.insert_resource(ship::Fleets::default());
     commands.queue(|world: &mut World| {
@@ -276,6 +277,7 @@ pub fn leave_battle(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, old
 /// A fresh scenario must not inherit pause from the battle it replaces; keep the chosen game speed.
 pub fn reset_fleets(world: &mut World) {
     world.remove_resource::<campaign::Mission>();
+    world.remove_resource::<Battle>();
     world.insert_resource(ship::Fleets::default());
     world.insert_resource(crate::environment::Sensors::default());
     if let Some(mut orbit) = world.get_resource_mut::<Orbit>() {

@@ -108,7 +108,7 @@ class MapTests(unittest.TestCase):
         self.assertEqual(m["lighting"]["floor"], [0.4, 0.4, 0.8, 1.0])
         self.assertTrue(m["alliance_change"])
         self.assertFalse(m["islands_make_sounds"])
-        self.assertFalse(m["campaign"], "a map without IsCampaign is no campaign map")
+        self.assertNotIn("campaign", m, "only a campaign map carries the key")
         self.assertTrue(parse_twt("\tIsCampaign Bool True\n" + TWT)["campaign"])
         self.assertEqual(m["players"][0]["color"], [0.0, 0.0, 1.0, 1.0])
 

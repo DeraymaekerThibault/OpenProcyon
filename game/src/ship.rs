@@ -427,7 +427,8 @@ pub fn ai(
         (*explore, *breakoffs, *clocks, *courses, *latched) = Default::default();
     }
     let mut targets = CaptainTargets(slots.iter().filter_map(|(e, s)| s.0.map(|h| (e, (h.target, h.age, h.aim, h.can_override)))).collect());
-    let campaign = mission.is_some();
+    // A mission is loaded (not the map's campaign flag, `scenario::Battle`: later steps of #939 retire this test).
+    let in_mission = mission.is_some();
     // Scripted ships: hidden ones and dummies wait for the script; one following a group takes a target but no course from the captain.
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
@@ -456,7 +457,7 @@ pub fn ai(
         // but never explores and never docks for repair on its own (PROVISIONAL). A ship that was just sunk has left its fleet and is
         // computer-run, whoever steered it (docs/re/effects.md "Death drive").
         let sinking = dying.contains(e);
-        let demo = me && !campaign && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
+        let demo = me && !in_mission && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
         let steered = me && !sinking && !demo;
         let human = !sinking && !demo && (is_human_ship(s.side, member, players.as_deref(), Some(&fleets)) || scripted.get(e).is_ok_and(|m| m.human));
         let script = scripted.get(e).ok().map(|m| (m.ordered, m.ram, m.follow.is_some()));
@@ -575,7 +576,7 @@ pub fn ai(
         let Some((foe_pos, foe_radius, foe_base, foe_aim)) = foe else {
             // With no target an Aggressive ship explores (a mission ship on a path keeps to it: PROVISIONAL); the others keep a path or
             // stop dead (a formation is the fleet's, above).
-            if aggressive && !human && explicit.is_none() && !(campaign && path) {
+            if aggressive && !human && explicit.is_none() && !(in_mission && path) {
                 explore_now(&mut s, &mut explore, &mut rng);
                 courses.insert(e, s.waypoints[0]);
             } else if !path {

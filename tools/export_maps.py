@@ -98,8 +98,6 @@ def parse_twt(text):
             roof=metadata.get("Hemispherical roof light color"),
         ),
         alliance_change=metadata.get("Is Alliance Change Allowed", False),
-        # The map's campaign flag (the world's first 'IsCampaign'): true for the 13 missions and both tutorials.
-        campaign=metadata.get("IsCampaign", False),
         islands_make_sounds=metadata.get("Islands Make Sounds", True),
         players=[],
         objects=list(objects(nodes)),
@@ -107,6 +105,10 @@ def parse_twt(text):
         ship_names={},
         primaries=[],  # lists, not sets: export_campaign writes this dict as JSON
     )
+    # The map's campaign flag (the world's first 'IsCampaign': the 13 missions and both tutorials), written only when set: a map without
+    # the key is no campaign map unless it has a mission.json, so a custom mission whose map `extends` a skirmish map inherits no `false`.
+    if metadata.get("IsCampaign", False):
+        m["campaign"] = True
     size, buf = metadata.get("World Size - Max"), metadata.get("World Buffer Size")
     m["world_half"] = size[0] - buf if size is not None and buf is not None else None
     for b in list(blocks(nodes, "Team List - Element"))[
