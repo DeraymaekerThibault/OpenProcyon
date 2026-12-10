@@ -657,9 +657,6 @@ impl Checker<'_> {
             self.err("Type", format!("unknown {kind_word} Type{hint}; the interpreter ignores it"));
             return;
         };
-        if def.campaign_only && self.skirmish {
-            self.err("Type", format!("'{ty}' is campaign-only: only a campaign mission shows its effect, so a skirmish map script cannot use it"));
-        }
         let Some(obj) = e.as_object() else { return };
         self.wants_true = e["Boolean Value"].as_str().is_none_or(|v| !v.eq_ignore_ascii_case("FALSE"));
         if def.name == "OP Counter Condition" {
@@ -1156,7 +1153,7 @@ pub fn check(mission: &Value, map: &Value, media: &Value) -> Vec<Problem> {
     check_with(mission, map, media, false)
 }
 
-/// `check`, for a skirmish map's `script.json` when `skirmish`: a campaign-only Type (`TypeDef::campaign_only`) is an error there.
+/// `check`, for a skirmish map's `script.json` when `skirmish` (its engine-added `victory` mode and task `team`s).
 pub fn check_with(mission: &Value, map: &Value, media: &Value, skirmish: bool) -> Vec<Problem> {
     let defs = Defs::collect(mission, map, media);
     let mut c = Checker {
@@ -1389,12 +1386,11 @@ mod tests {
     }
 
     #[test]
-    fn campaign_only_types_are_errors_in_a_skirmish_script_only() {
+    fn every_type_is_allowed_in_a_skirmish_script() {
+        // #939 step 7: every rule Type acts on every map, so a skirmish script may use a cutscene or the weapon bar as a mission does.
         let m = mission(json!([rule(json!([{"Type": "World Initialize"}]), json!([{"Type": "NIS Start"}, {"Type": "Open Weapon Bar", "OpenState": "TRUE"}]))]));
-        let skirmish: Vec<String> = check_with(&m, &Value::Null, &Value::Null, true).iter().filter(|p| p.level == Level::Error).map(ToString::to_string).collect();
-        assert_eq!(skirmish.len(), 2, "{skirmish:?}");
-        assert!(skirmish[0].contains("action #1 'NIS Start', field \"Type\": 'NIS Start' is campaign-only"), "{skirmish:?}");
-        assert_eq!(check(&m, &Value::Null, &Value::Null), vec![], "a campaign mission may use them");
+        assert_eq!(check_with(&m, &Value::Null, &Value::Null, true), vec![]);
+        assert_eq!(check(&m, &Value::Null, &Value::Null), vec![]);
     }
 
     #[test]

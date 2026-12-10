@@ -278,8 +278,9 @@ Observed while building larger missions and re-read against `game/src/rules/eval
   A capture can also be staged with `Transfer Group/Unit to Group`.
 - **Following and "stopped alongside"**: `OP Follow Group` keeps a ship on a station beside, ahead of or behind another (a campaign
   mission's AI carries it out); `OP Group Speed` with `Fastest` `Less Than` a small number is "the whole group has stopped".
-- **Throttle caps**: `Set Group Throttle Percent` sets the current speed, `Set Max Throttle Percent (Max user settable)` caps what the
-  player may choose; `Speed 0` on the human's ships (the command ship and the rest of the human's fleet) stops them without capping them.
+- **Throttle caps**: `Set Group Throttle Percent` sets the current throttle (0..1) of every ship of the group, the human's included,
+  and is no cap: a computer captain, a scripted path or the player's next engine order sets the throttle again. `Set Max Throttle
+  Percent (Max user settable)` caps what the player may choose.
 - **Time**: timers wait out only the retail mission 1's opening briefing, so a custom mission has no such pause. Whether rule time keeps
   running while the game is paused is unverified (PROVISIONAL).
 - **A `Run Once` rule is spent when it fires**, even if one of its actions was a no-op because a name did not resolve: run

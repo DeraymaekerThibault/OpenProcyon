@@ -157,7 +157,7 @@ fn describe(
     ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Has<PlayerShip>)>,
     animals: Query<(Entity, &Transform), (With<crate::environment::SpaceAnimal>, Without<Ship>)>,
     (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
-    (fleets, run): (Res<crate::ship::Fleets>, Option<Res<crate::campaign::CampaignRun>>),
+    fleets: Res<crate::ship::Fleets>,
 ) {
     contents.icons.clear();
     contents.labels.clear();
@@ -182,19 +182,18 @@ fn describe(
     let Some(mission) = mission else { return };
     let script = &mission.script;
     push_labels(&mut contents.labels, mission.map_text(), &script.map_text);
-    if run.is_none() {
-        // Skirmish (retail, Border Dispute): the human team's objective point and an "Objectives:" panel.
-        if let Some(team) = script.team_of(&table.owner(fleets.local))
-            && let Some((point, task)) = script.team_objective(team)
-        {
-            if let Some(p) = point {
-                contents.icons.push(MapIcon { kind: MapIconKind::Objective, position: crate::game_to_bevy(&p), yaw: 0.0 });
-            }
-            contents.objective = task;
+    // The same panel on every map (#939 step 7). A team objective of the human's team ('Setup Team Objective', Border Dispute) gives
+    // the objective point and the "Objectives:" text. PROVISIONAL: otherwise the panel lists the active tasks and the rules' objective
+    // point, as a mission shows them (the battle screen itself shows none); which of the two the original prefers is not read.
+    if let Some(team) = script.team_of(&table.owner(fleets.local))
+        && let Some((point, task)) = script.team_objective(team)
+    {
+        if let Some(p) = point {
+            contents.icons.push(MapIcon { kind: MapIconKind::Objective, position: crate::game_to_bevy(&p), yaw: 0.0 });
         }
+        contents.objective = task;
         return;
     }
-    // Campaign: the "Objectives:" panel lists the active tasks, the same panel skirmish shows (the battle screen itself shows none).
     let tasks = script.tasks_text();
     contents.objective = (!tasks.is_empty()).then_some(tasks);
     if script.point_on_map

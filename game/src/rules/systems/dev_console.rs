@@ -158,8 +158,8 @@ pub(super) fn run(
     if console.pending.is_empty() && !console.open {
         return;
     }
-    // The script the battle runs, with what applying its effects needs, or none. What a mission's script can do beyond a skirmish
-    // map's (cutscenes, levels, the human's ship handoff) follows the campaign run until #939 step 7.
+    // The script the battle runs, with what applying its effects needs, or none. Every rule action runs on every map; only `win` and
+    // `lose` still follow the campaign run (a campaign mission ends through its rules until the one end path, #939 step 8).
     let in_mission = extra.run.is_some();
     let null = serde_json::Value::Null;
     let mut active = active;
@@ -183,8 +183,8 @@ pub(super) fn run(
     if console.open {
         console.names = script.console_names(&world);
     }
-    // The rules address the human's fleet by its owner name: the script's player in a mission, else the local fleet's owner.
-    let player = match fleets.as_deref().map(|f| script.alliances.owner(f.local).to_string()).filter(|o| !o.is_empty() && !in_mission) {
+    // The rules address the human's fleet by its owner name: the local fleet's owner, else the script's player.
+    let player = match fleets.as_deref().map(|f| script.alliances.owner(f.local).to_string()).filter(|o| !o.is_empty()) {
         Some(owner) => owner,
         None => script.player().to_string(),
     };
@@ -255,7 +255,7 @@ pub(super) fn run(
         for gone in outcome.despawn {
             commands.entity(gone).try_despawn();
         }
-        let mut env = extra.fx.env(script, paths, &lib, Some(&mut orbit), in_mission);
+        let mut env = extra.fx.env(script, paths, &lib, Some(&mut orbit));
         apply::apply(fx, &mut env, &mut commands, &mut ships, &mut animals);
     }
     if let Some(t) = extra.alliances.as_deref_mut() {

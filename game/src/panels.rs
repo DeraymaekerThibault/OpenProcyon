@@ -644,17 +644,9 @@ fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: O
     }
 }
 
-/// Opens the talking head on a campaign voice line (outside cutscenes) or a crew line and closes it when the speech ends.
-fn talking_head(
-    time: Res<Time>,
-    talk: Res<Talk>,
-    crew: Query<&CrewSpeech>,
-    run: Option<Res<crate::campaign::CampaignRun>>,
-    cfg: Res<crate::Config>,
-    mut sfx: MessageWriter<crate::audio::Sfx>,
-    mut head: ResMut<HeadState>,
-) {
-    let line = talk.0.clone().filter(|_| run.is_some());
+/// Opens the talking head on a rules voice line (outside cutscenes, on every map) or a crew line and closes it when the speech ends.
+fn talking_head(time: Res<Time>, talk: Res<Talk>, crew: Query<&CrewSpeech>, cfg: Res<crate::Config>, mut sfx: MessageWriter<crate::audio::Sfx>, mut head: ResMut<HeadState>) {
+    let line = talk.0.clone();
     let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();

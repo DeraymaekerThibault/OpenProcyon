@@ -76,7 +76,7 @@ pub struct MapDoc {
     /// A sky name: a retail one (`skybox_22_Layer1`, the `_LayerN` suffix is dropped) or a mod's own sky mesh or HD sky (default `skybox_07`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub sky: Option<String>,
-    /// Music track of a skirmish map (default `BTL_NavyBig_Full02`). Not read for a mission: its `Play Music Track` rule chooses.
+    /// The map's music track, the one its world-start `Play Music Track` rule plays. Not read by the battle: the rules start the music.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub music: Option<String>,
     /// The star map picture: a name (retail) or `true`. Either one turns the picture on; the file is `maps/<id>/backdrop.png`. PROVISIONAL:

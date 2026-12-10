@@ -170,7 +170,7 @@ pub(super) fn ambient_effect<'a>(kind: &str, effect: &'a str) -> Option<&'a str>
     Some(effect).filter(|e| !e.is_empty())
 }
 
-/// Skirmish on a retail map (assets/maps/<id>.json from World/*.twt): scenery, skybox and music from the map; our fleet at
+/// Skirmish on a retail map (assets/maps/<id>.json from World/*.twt): scenery and skybox from the map; our fleet at
 /// the first player's start point, the enemy fleet at the first player of another team, both in formation facing their
 /// start vectors. Without a map: the test arena (player at the origin, enemies on a ring).
 pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &fx::FxLib, shapes: &collision::Shapes, asteroids: &data::AsteroidDefs, cfg: &Config) {
@@ -193,15 +193,10 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
             bevy::light::NotShadowReceiver,
         )),
     };
-    let track = map.as_ref().and_then(|m| m["music"].as_str()).unwrap_or("BTL_NavyBig_Full02");
     let mission = campaign::is_mission(cfg.map.as_deref());
     let campaign = map.as_ref().is_some_and(|m| data::MapDoc::from_value(m).is_campaign(mission));
     commands.insert_resource(super::Battle { campaign });
-    if !mission {
-        // the mission's rules choose its music
-        let m = audio::music(commands, assets, track);
-        commands.entity(m).insert(Scenario);
-    }
+    // No music here: every map's own world-start rule plays its track ('Play Music Track', #939 step 7).
     let ours: Vec<String> = std::iter::once(cfg.player.clone()).chain(cfg.allies.iter().cloned()).collect();
     // Each battle starts with its own alliance table (the mission's or the lobby's replace this one) and its own players.
     commands.insert_resource(alliance::Alliances::default());
@@ -505,15 +500,7 @@ fn spawn_skirmish(
         None if scripted => commands.insert_resource(victory::Victory::scripted(teams)),
         None => commands.remove_resource::<victory::Victory>(),
     }
-    let rosters = map_teams
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let names = players.iter().filter(|p| p["team"].as_i64() == Some(i as i64)).filter_map(|p| p["name"].as_str().map(String::from)).collect();
-            (t["name_id"].as_str().unwrap_or_default().to_string(), names)
-        })
-        .collect();
-    match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, rosters)) {
+    match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, crate::rules::map_teams(map))) {
         Some(s) => commands.insert_resource(s),
         None => {
             if campaign::start_requested() {

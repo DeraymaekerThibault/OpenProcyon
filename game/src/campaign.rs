@@ -524,6 +524,8 @@ pub fn try_load_id(id: &str) -> Result<rules::BattleScript, String> {
         }
     }
     let mut script = rules::Script::new(&data, media);
+    // The map's teams, as on every map: a team condition counts the team's players (mission 6's capture rule).
+    script.set_teams(crate::data::map_json(id).map(|m| rules::map_teams(&m)).unwrap_or_default());
     // The scripted opening NIS (briefing.rs) only exists for mission 1; later missions start at once and run their own NIS rules.
     // A mod's `mission01` without the data it reads starts without the opening.
     script.briefing_opening = id == "mission01"

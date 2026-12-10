@@ -18,7 +18,7 @@ mod tests;
 #[cfg(test)]
 mod tests_ext;
 
-pub use battle_script::BattleScript;
+pub use battle_script::{BattleScript, map_teams};
 pub use eval::*;
 pub use systems::*;
 

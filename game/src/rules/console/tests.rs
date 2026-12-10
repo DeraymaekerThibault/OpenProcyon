@@ -725,11 +725,13 @@ fn what_each_command_needs_follows_what_it_touches() {
         "untow A B",
         "say Opening",
         r#"act {"Type": "Set Flag Action", "Flag Name": "x", "Boolean Value": true}"#,
+        // Cutscenes, the ship handoff, the camera and music are rule actions like any other: every map with a script runs them.
+        "nis end",
+        "primary Hero,Escort",
+        "cam follow Raiders",
+        "music Battle",
     ] {
         assert_eq!(needs(line), Needs::Rules, "{line}: reads or writes the rules' state");
-    }
-    for line in ["nis end", "primary Hero,Escort", "cam follow Raiders", "music Battle"] {
-        assert_eq!(needs(line), Needs::Mission, "{line}: a campaign mission's cutscene, level or handoff");
     }
 }
 
@@ -792,7 +794,7 @@ fn rule_commands_say_what_they_need_in_a_battle_without_rules() {
 }
 
 #[test]
-fn a_skirmish_script_runs_the_rule_commands_but_not_the_campaigns() {
+fn a_skirmish_script_runs_every_rule_command() {
     let mut sc = script();
     let mut w = world();
     let skirmish = Caps::SKIRMISH_SCRIPT;
@@ -811,16 +813,11 @@ fn a_skirmish_script_runs_the_rule_commands_but_not_the_campaigns() {
         assert!(!o.rejected && o.end_battle.is_none() && o.lines[0].starts_with("mission "), "{line}: a mission keeps its rule action: {:?}", o.lines);
         assert_eq!(run_in(Caps::BARE, &mut sc, line, &mut w, None).1.end_battle, Some(won), "{line} with no script");
     }
+    // #939 step 7: a skirmish script runs the cutscene, handoff, camera and music actions as a mission does.
     for line in ["nis end", "primary Hero,Escort", "cam follow Hero", "music Battle"] {
-        let (fx, o) = run_in(skirmish, &mut sc, line, &mut w, None);
-        let word = line.split(' ').next().unwrap();
-        assert_eq!(o.lines, vec![format!("{word}: needs a campaign mission (this battle is a skirmish: its own rules do not hand over levels, cutscenes or the ship)")], "{line}");
-        assert!(o.rejected && fx.is_empty(), "{line} must not run");
-    }
-    // The same lines run in a campaign mission.
-    let mut sc = script();
-    for line in ["win", "cam follow Hero", "primary Hero,Escort"] {
-        assert!(!run_in(Caps::MISSION, &mut sc, line, &mut w, None).1.rejected, "{line}");
+        let (_, o) = run_in(skirmish, &mut sc, line, &mut w, None);
+        assert!(!o.rejected, "{line} runs: {:?}", o.lines);
+        assert!(run_in(Caps::BARE, &mut sc, line, &mut w, None).1.rejected, "{line} needs a script");
     }
 }
 

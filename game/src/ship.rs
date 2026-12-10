@@ -160,6 +160,13 @@ impl Ship {
     pub fn ordered(&self) -> f32 {
         if self.order == EngineOrder::Stop { 0.0 } else { self.throttle.unwrap_or(self.order.fraction()) }
     }
+
+    /// Sets the current throttle to `share` of the top speed (clamped to 0..1): the order is Full, so `ordered` is the share and 0 stops
+    /// the ship without ending its course. What 'Set Group Throttle Percent' does and a promoted command ship starts with.
+    pub fn set_throttle(&mut self, share: f32) {
+        self.throttle = Some(share.clamp(0.0, 1.0));
+        self.order = EngineOrder::Full;
+    }
 }
 
 /// The local player's ship, for the view (camera, HUD, crew lines). The simulation's mark of a human's command ship is
@@ -447,9 +454,8 @@ pub fn ai(
         (*explore, *breakoffs, *clocks, *courses, *latched) = Default::default();
     }
     let mut targets = CaptainTargets(slots.iter().filter_map(|(e, s)| s.0.map(|h| (e, (h.target, h.age, h.aim, h.can_override)))).collect());
-    // A campaign run (`campaign::CampaignRun`, not the map's campaign flag): its ships keep their scripted paths and the demo
-    // autopilot is off (#939 step 7 retires this test).
-    let in_mission = run.is_some();
+    // A campaign run's human ship is the dev autopilot's (`smoke::autopilot::drive`), never the demo captain's.
+    let autopiloted = run.is_some();
     // Scripted ships: hidden ones and dummies wait for the script; one following a group takes a target but no course from the captain.
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
@@ -473,12 +479,12 @@ pub fn ai(
         // Between thinks the ship keeps the course, speed order and target of its last think.
         let clock = clocks.entry(e).or_insert_with(|| ThinkClock::new(now, key.0 as usize));
         let Some(dt) = clock.due(now) else { continue };
-        // The ship the human steers is not the captain's, except as the demo autopilot of a skirmish screenshot run (in a mission, its
+        // The ship the human steers is not the captain's, except as the demo autopilot of a screenshot run outside a campaign run (in one, its
         // cutscenes included, never). Every other ship of the human's fleet (a Captain_Human ship too) is captained with its own stance
         // but never explores and never docks for repair on its own (PROVISIONAL). A ship that was just sunk has left its fleet and is
         // computer-run, whoever steered it (docs/re/effects.md "Death drive").
         let sinking = dying.contains(e);
-        let demo = me && !in_mission && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
+        let demo = me && !autopiloted && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
         let steered = me && !sinking && !demo;
         let human = !sinking && !demo && (is_human_ship(s.side, member, players.as_deref(), Some(&fleets)) || scripted.get(e).is_ok_and(|m| m.human));
         let script = scripted.get(e).ok().map(|m| (m.ordered, m.ram, m.follow.is_some()));
@@ -595,9 +601,9 @@ pub fn ai(
             continue;
         }
         let Some((foe_pos, foe_radius, foe_base, foe_aim)) = foe else {
-            // With no target an Aggressive ship explores (a mission ship on a path keeps to it: PROVISIONAL); the others keep a path or
-            // stop dead (a formation is the fleet's, above).
-            if aggressive && !human && explicit.is_none() && !(in_mission && path) {
+            // With no target an Aggressive ship explores (a ship on a script's or the player's path keeps to it, on every map:
+            // PROVISIONAL); the others keep a path or stop dead (a formation is the fleet's, above).
+            if aggressive && !human && explicit.is_none() && !path {
                 explore_now(&mut s, &mut explore, &mut rng);
                 courses.insert(e, s.waypoints[0]);
             } else if !path {
@@ -1112,8 +1118,8 @@ pub fn set_formation(world: &mut World, owner: Side, kind: Option<Formation>, ho
 fn install_primary(world: &mut World, candidate: Entity, player: PlayerId) {
     let max = world.get::<Ship>(candidate).zip(world.get::<Health>(candidate)).map_or(0.0, |(s, h)| max_speed(s, &world.resource::<Library>().classes[s.class], h));
     if let Some(mut s) = world.get_mut::<Ship>(candidate) {
-        s.throttle = Some(speed_fraction(s.speed, max));
-        s.order = EngineOrder::Full;
+        let share = speed_fraction(s.speed, max);
+        s.set_throttle(share);
     }
     world.entity_mut(candidate).insert((Commander(player), FleetPilot::default(), combat::ManualFire::default()));
     if let Some(mut m) = world.get_mut::<campaign::MissionShip>(candidate) {

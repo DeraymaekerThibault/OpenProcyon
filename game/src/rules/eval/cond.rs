@@ -31,7 +31,7 @@ impl Script {
             }
             T::IsGroupInVolume | T::EnterVolume => self.group_in_volume(c, w, t == T::EnterVolume, repeating),
             T::ExitVolume => self.group_exited_volume(c, w),
-            // A live, visible ship of one of the team's players inside the volume (skirmish teams; anyone in the campaign).
+            // A live, visible ship of one of the team's players inside the volume.
             T::TeamMemberEntersVolume => {
                 let (team, vol) = (s(c, "Team Name"), self.volume(s(c, "Volume Name")));
                 w.iter().any(|u| u.alive && u.visible && self.in_team(team, &u.owner) && in_volume(vol, u.pos))
@@ -102,7 +102,7 @@ impl Script {
                 let n = self.lifeboats_saved_by(a, bb) + self.base_captures.get(&(a.into(), bb.into())).copied().unwrap_or(0);
                 known(a) && known(bb) && cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Captures"))
             }
-            // Campaign maps have no teams: a capture by anyone of a unit of the group counts there.
+            // Captures by the team's players (mission 6 names its one team, whose member is the human's player).
             T::TeamHasCapturedAShipFromGroupUnit => {
                 let (team, group) = (s(c, "Team Name"), s(c, "Group/Unit"));
                 let n = self.team_tally(&self.captured, w, c);
