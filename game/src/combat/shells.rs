@@ -4,6 +4,7 @@ use crate::Nearest;
 use bevy::math::ops;
 
 #[derive(Component)]
+#[require(crate::field::FieldVelocity)]
 pub struct Shell {
     pub(super) vel: Vec3,
     pub(super) age: f32,
@@ -45,6 +46,10 @@ impl Shell {
     /// The bullet type it is (`BulletDef` key, e.g. `Bullet_CannonBall_Heavy`).
     pub fn bullet(&self) -> &str {
         &self.bullet
+    }
+    /// The bullet is a torpedo (the only shell the fields act on).
+    pub fn is_torpedo(&self) -> bool {
+        self.torpedo
     }
     /// Its bullet type and velocity (Bevy axes), for the battle trace.
     pub fn class_and_velocity(&self) -> (&str, Vec3) {

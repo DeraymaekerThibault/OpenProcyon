@@ -195,7 +195,7 @@ fn systems(app: &mut App) {
                 ship::reconcile_fleets.in_set(Step::Fleets),
                 ai.in_set(Step::Captains),
                 ship::fleet_follow.in_set(BattleSet::Fleet),
-                blackhole::pull.in_set(Step::Fields),
+                (crate::field::forces, crate::field::integrate).chain().in_set(Step::Fields),
                 (briefing::halt_arrival, collision::sail, out_of_map).chain().in_set(Step::Ships),
                 outcome.in_set(Step::End),
             )

@@ -2092,7 +2092,7 @@ fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
 }
 
 /// A shell of `bullet` fired by `shooter` for the player's side: at rest, no target, no ricochet; a test sets what it needs.
-fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
+pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
     Shell {
         vel: Vec3::ZERO,
         age: 0.0,

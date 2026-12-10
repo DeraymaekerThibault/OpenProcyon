@@ -147,13 +147,15 @@ skirmish, the shell position sampled about 30 times a second.
   constant over the radius) is not ported: its scale to ship motion is unmeasured. The Nova
   pattern is not rolled with the shell's spin; lifeboats are not struck. The remake bursts lob shells at their aim point's height,
   not at the flight plane.
-- **Gravity charge well** (unchecked against play): for 17 s after it lands (Radius 40) everything within 40 units (flat
-  distance, no friend/foe filter, the shooter's ships included) is pulled straight at the centre with force Magnitude (40000) x
-  4 s² for s < 0.5, 4 (1 - s)² beyond, s = (40 - d) / 40: zero at the centre and at the rim, the full 40000 at d = 20, a quarter of it
-  at 10 and 30. It does no damage. Remake: `combat::lob::GravWell::force`; ships get it through the black hole's pull
-  (`blackhole::pull`: the same force-to-acceleration scale, only ships not under way move, the rest snap and break-free rule),
-  so a resting Cutter is dragged in near the peak and a Man-O-War barely moves. PROVISIONAL: the scale is the black hole's,
-  and that ships under way are unmoved by a well is assumed from it.
+- **Gravity charge well** (unchecked against play): only once the shell has landed, for its Duration (17 s, Radius 40), every
+  other visible ship, rock and torpedo within 40 units (flat distance, height ignored; no friend/foe filter, the shooter's ships
+  included) is pulled along the flat unit vector toward the centre with force Magnitude (40000) x f(s), s = (40 - d) / 40,
+  f = 4 s² for s < 0.5, 4 (1 - s)² from 0.5: zero at the centre and at the rim, the full 40000 at d = 20, a quarter of it at 10
+  and 30. Mines, ordinary shells and dragons are not touched. It does no damage. The force goes through the field routine
+  (docs/re/effects.md "Black holes": horizontal part, response g over mass, the separate field velocity with its 0.1 snap):
+  ships the hull term, rocks 0.1, torpedoes 0.6. Each tick a cloakable crewed ship inside is also ordered to decloak (two
+  helm-state flags the original sets in the ship's AI record are never read and are not built). Remake: `combat::lob::GravWell`
+  (`force`), applied by `field::forces`.
 
 - **Star mortar impact glow** (`StarMortar_Heavy_Impact`): both particle systems start at rest within 1.5-4 units of the centre;
   the attractor (effects.md: constant acceleration along the unit direction) goes from +5 to -20 / -27 over 0.5 s, so they then

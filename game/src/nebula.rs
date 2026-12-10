@@ -727,7 +727,11 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, update.run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             FixedUpdate,
-            (route_meteors, move_meteors, storms, slowdown).chain().in_set(crate::battle::Step::Fields).after(crate::blackhole::pull).run_if(in_state(crate::menu::Screen::Battle)),
+            (route_meteors, move_meteors, storms, slowdown)
+                .chain()
+                .in_set(crate::battle::Step::Fields)
+                .after(crate::field::integrate)
+                .run_if(in_state(crate::menu::Screen::Battle)),
         );
 }
 

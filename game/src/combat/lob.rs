@@ -88,8 +88,8 @@ pub struct Blast {
 }
 
 /// A gravity charge's well (GravChargeCustomInfoFactory: Magnitude, Radius, Duration): for
-/// `Duration` seconds everything within `radius` (flat distance) is pulled straight toward its centre, with no friend/foe filter.
-/// The ship pull itself is `blackhole::pull`, which reads `force`.
+/// `Duration` seconds every visible ship, rock and torpedo within `radius` (flat distance) is pulled straight toward its centre, with
+/// no friend/foe filter. The pull itself is `field::forces`, which reads `force`.
 #[derive(Component)]
 pub struct GravWell {
     pub radius: f32,
@@ -98,6 +98,10 @@ pub struct GravWell {
 }
 
 impl GravWell {
+    /// A well of `radius` and `magnitude` that lasts `duration` seconds.
+    pub fn new(radius: f32, magnitude: f32, duration: f32) -> Self {
+        GravWell { radius, magnitude, left: duration }
+    }
     /// Force at flat distance `d` from the centre, in Magnitude units: 0 at the centre and at the rim, `magnitude` at half the
     /// radius (profile 4 s² for s < 0.5, 4 (1 - s)² beyond, s = (radius - d) / radius).
     pub fn force(&self, d: f32) -> f32 {
@@ -143,7 +147,7 @@ pub fn detonate(
                 ));
             }
             Payload::Grav { radius, duration, magnitude } => {
-                commands.spawn((GravWell { radius, magnitude, left: duration }, Transform::from_translation(d.at), Transient, crate::Scenario, crate::Joining));
+                commands.spawn((GravWell::new(radius, magnitude, duration), Transform::from_translation(d.at), Transient, crate::Scenario, crate::Joining));
             }
             // A Nova splits in flight (`split_nova`); one that lands or strikes first is just spent.
             Payload::Nova | Payload::Shell | Payload::Mine { .. } => {}
@@ -264,7 +268,7 @@ pub fn blasts(
     }
 }
 
-/// Wells expire after their duration; the pull on ships is `blackhole::pull`.
+/// Wells expire after their duration; the pull is `field::forces`.
 pub fn grav_wells(mut commands: Commands, time: Res<Time>, mut wells: Query<(Entity, &mut GravWell), Without<crate::Joining>>) {
     for (e, mut w) in &mut wells {
         w.left -= time.delta_secs();

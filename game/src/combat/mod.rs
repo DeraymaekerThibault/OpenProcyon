@@ -20,7 +20,7 @@ mod minefield;
 mod shells;
 mod status;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use asteroid::*;
 pub use damage::*;
