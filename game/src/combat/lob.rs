@@ -218,7 +218,7 @@ pub fn blasts(
                 struck = true;
             }
             if struck {
-                hits.write(Hit { shooter: by, victim: se });
+                hits.write(Hit { shooter: by, victim: se, side: owner });
                 splashes.write(super::Splashed(se));
             }
         }
@@ -238,13 +238,13 @@ pub fn blasts(
                 struck = true;
             }
             if struck {
-                hits.write(Hit { shooter: by, victim: be });
+                hits.write(Hit { shooter: by, victim: be, side: owner });
             }
         }
         for (re, rtf, mut rock) in crate::scenario::in_spawn_order(&spawn_order, rocks.iter_mut(), |x| x.0) {
             let Some(f) = passed(rtf.translation).filter(|_| rock.hp > 0.0) else { continue };
             let [lo, hi, ..] = bd.damage["Stone"];
-            if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, re) {
+            if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, owner, re) {
                 destroyed.write(d);
             }
         }
@@ -350,7 +350,7 @@ pub fn ram_damage(
         let hit = apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
         tally.hit(by, r.a, hit.core, hit.guns);
         if rammer.is_some() {
-            last.0.insert(r.a, r.b); // a rock's touch has no owner to credit
+            last.0.insert(r.a, (r.b, by)); // a rock's touch has no owner to credit
         } else if let Some(pool) = class.sections.get(k).and_then(|s| super::shells::damage_pool(material_key(&s.material))) {
             // PROVISIONAL: the original's ship-rock routine plays the stone pool; which pool and how often is not read here.
             sfx.write(super::shells::damage_sfx(pool, r.at, &mut rng));

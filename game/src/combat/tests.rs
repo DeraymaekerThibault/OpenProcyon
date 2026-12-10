@@ -2081,7 +2081,7 @@ fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
     let (first, last, victim, unhit, swallowed) = (ship(&mut app, 100.0), ship(&mut app, 100.0), ship(&mut app, 0.0), ship(&mut app, 0.0), ship(&mut app, 0.0));
     app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
     for (shooter, victim) in [(first, victim), (last, victim), (first, swallowed)] {
-        app.world_mut().write_message(Hit { shooter, victim });
+        app.world_mut().write_message(Hit { shooter, victim, side: None });
     }
     app.update();
     let sent: Vec<_> = app.world_mut().resource_mut::<Messages<Destroyed>>().drain().map(|d| (d.by, d.victim)).collect();

@@ -520,7 +520,7 @@ pub(super) fn shells(
             .filter_map(|(ae, atf, a)| seg_sphere(p0, p1, atf.translation, a.radius).map(|t| (t, ae)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((t, ae)) = animal.filter(|a| best.as_ref().is_none_or(|b| a.0 < b.0) && rock.is_none_or(|r| a.0 < r.0)) {
-            hits.write(Hit { shooter: s.shooter, victim: ae });
+            hits.write(Hit { shooter: s.shooter, victim: ae, side: Some(s.side) });
             // Dragons have one 'Dragon Scale' section (500 HP). PROVISIONAL: whales have no exported strength/damage model; impacts
             // consume shells but do not invent ship-style HP.
             if let Ok(mut d) = dragons.get_mut(ae)
@@ -541,9 +541,9 @@ pub(super) fn shells(
         if let Some((t, re)) = rock.filter(|r| best.as_ref().is_none_or(|b| r.0 < b.0)) {
             let at = p0 + (p1 - p0) * t;
             let [lo, hi, ..] = bd.damage["Stone"];
-            hits.write(Hit { shooter: s.shooter, victim: re });
+            hits.write(Hit { shooter: s.shooter, victim: re, side: Some(s.side) });
             if let Ok((_, _, mut rk, _)) = rocks.get_mut(re) {
-                if let Some(d) = rk.strike(rng.range(lo, hi), s.shooter, re) {
+                if let Some(d) = rk.strike(rng.range(lo, hi), s.shooter, Some(s.side), re) {
                     destroyed.write(d);
                 } else {
                     sfx.write(Sfx { name: format!("Damage_Stone0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 600.0 });
@@ -585,7 +585,7 @@ pub(super) fn shells(
             {
                 continue;
             }
-            hits.write(Hit { shooter: s.shooter, victim: be });
+            hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side) });
             let class = &lib.classes[ab.class];
             let fallen = apply_base_hit(class, &mut hp, k, rng.range(lo, hi));
             tally.hit(Some(s.side), be, 0.0, guns_on(class, &fallen));
@@ -758,7 +758,7 @@ pub(super) fn hit_ship(
     let mut damage = bd.damage[key];
     damage[0] *= scale * power;
     damage[1] *= scale * power;
-    hits.write(Hit { shooter: s.shooter, victim: se });
+    hits.write(Hit { shooter: s.shooter, victim: se, side: Some(s.side) });
     if let Some((duration, dissipated)) = bd.net {
         // The net lies on the nearest cloth section and holds the ship only while that sail stands; a ship with no sail gets none (#781).
         let section = net_section(class, stf, at);

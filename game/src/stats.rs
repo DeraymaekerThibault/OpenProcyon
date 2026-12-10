@@ -11,8 +11,9 @@ use crate::Ship;
 use crate::Side;
 use crate::combat::{Destroyed, Health};
 
-/// The kind of an object whose destruction began, the kill table's second key. The original numbers the kinds; the numbers known are
-/// ship 0, rock 3 and gun 7 (a mounted gun lost with its section). Bases are not destroyed as a whole here, so they have no kind yet.
+/// The kind of an object whose destruction began, the kill table's second key ("Player Kill Count by World Object Type"): one per
+/// world object class, a mounted gun lost with its section, a shot-down shell. Bases are not destroyed as a whole here, so they have
+/// no kind yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Ship,
@@ -202,7 +203,7 @@ pub(crate) fn collect(
     mut rescues: MessageReader<crate::lifeboats::PickedUp>,
     mut captures: MessageReader<crate::boarding::Captured>,
     ships: Query<(&Ship, &Health, Option<&SummaryName>, Has<crate::lifeboats::Lifeboat>)>,
-    (bases, rocks): (Query<&crate::campaign::MissionBase>, Query<(), With<crate::combat::Asteroid>>),
+    rocks: Query<(), With<crate::combat::Asteroid>>,
     table: crate::alliance::Viewer,
 ) {
     let key = |side: Side| owner(table.friendly(side), table.owner(side));
@@ -231,12 +232,11 @@ pub(crate) fn collect(
         }
     }
     stats.launched = true;
-    let (tallies, destroyed): (Vec<Tally>, Vec<(Entity, Entity)>) = (tallies.read().copied().collect(), destroyed.read().map(|d| (d.by, d.victim)).collect());
+    let (tallies, destroyed): (Vec<Tally>, Vec<(Option<Side>, Entity)>) = (tallies.read().copied().collect(), destroyed.read().map(|d| (d.side, d.victim)).collect());
     let (rescues, captures): (Vec<Entity>, Vec<Entity>) = (rescues.read().map(|p| p.0).collect(), captures.read().map(|c| c.boarder).collect());
     if stats.off {
         return;
     }
-    let side_of = |e: Entity| ships.get(e).ok().map(|s| s.0.side).or_else(|| bases.get(e).ok().map(|b| b.side));
     let players = &mut stats.players;
     for t in tallies {
         match t {
@@ -262,7 +262,8 @@ pub(crate) fn collect(
             }
         }
     }
-    // A ship or rock whose destruction began, credited to the player of the ship or base whose hit began it, own and allied kills too.
+    // A ship or rock whose destruction began, credited to the player whose hit or touch began it (the shell's owner, not the firing
+    // ship as it is now), own and allied kills too.
     for (by, victim) in destroyed {
         let kind = if ships.contains(victim) {
             Kind::Ship
@@ -271,7 +272,7 @@ pub(crate) fn collect(
         } else {
             continue;
         };
-        if let Some(l) = side_of(by).and_then(|by| players.get_mut(&key(by))) {
+        if let Some(l) = by.and_then(|by| players.get_mut(&key(by))) {
             *l.kills.entry(kind).or_default() += 1;
         }
     }
@@ -421,10 +422,12 @@ mod tests {
         let (mut app, class) = world();
         let (a, a2) = (ship(&mut app, &class, A), ship(&mut app, &class, A));
         let rock = app.world_mut().spawn(crate::combat::Asteroid::new_for_test()).id();
+        // The shell's owner is credited, whatever fired it: here a map mine (no ship, no base), owned by "a".
+        let mine = app.world_mut().spawn_empty().id();
         app.update();
-        app.world_mut().write_message(Destroyed { by: a, victim: rock });
+        app.world_mut().write_message(Destroyed { by: mine, victim: rock, side: Some(A) });
         begin_destruction(&mut app, a2);
-        app.world_mut().write_message(Destroyed { by: a, victim: a2 });
+        app.world_mut().write_message(Destroyed { by: a, victim: a2, side: Some(A) });
         app.world_mut().write_message(Tally::Kill { by: Some(A), kind: Kind::Gun, n: 2 });
         app.world_mut().write_message(Tally::Kill { by: None, kind: Kind::Gun, n: 1 });
         app.update();
@@ -457,7 +460,7 @@ mod tests {
         app.world_mut().write_message(Tally::Core { by: Some(A), victim: b, core: 9.0 });
         app.world_mut().write_message(Tally::Dock(a));
         begin_destruction(&mut app, b);
-        app.world_mut().write_message(Destroyed { by: a, victim: b });
+        app.world_mut().write_message(Destroyed { by: a, victim: b, side: Some(A) });
         app.update();
         let (la, lb) = (line(&app, "a"), line(&app, "b"));
         assert_eq!((la.end, lb.end, la.start), (1, 0, 0));

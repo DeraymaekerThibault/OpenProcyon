@@ -107,9 +107,9 @@ Ships Left = Ending Size; Ships Sunk = kills from `PlayerKillInfo` (a won 1-vs-1
   of core hit points the ship lost in that one hit (before minus after); section hit points are not counted. Damage dealt goes to the
   attacking player unless attacker and victim's owner are allied both ways (a player with itself, and the no-player owner, which is
   allied with everyone, included); damage taken always goes to the victim's owner. Both are keyed by player.
-- **Kills.** When the destruction of any object begins, one is added to (credited player, object kind). Kinds: ship 0, rock 3, a
-  mounted gun lost with its section 7, one each for the other world object classes (bases, dragons and so on; their numbers are not
-  recorded here), and a shot-down bullet under its own kind. The credited player is the attacker of the hit that began the
+- **Kills.** When the destruction of any object begins, one is added to (credited player, object kind), the table behind the
+  screen's "Player Kill Count by World Object Type". Kinds: one per world object class (ships, bases, rocks, dragons and so on), a
+  mounted gun lost with its section as a kind of its own, and a shot-down bullet under its own kind. The credited player is the attacker of the hit that began the
   destruction, with no exclusions (own and allied kills count). By cause: a shell, the shell's owner; a ship ramming a rock, the
   ship's owner; a rock hit by another rock and a rock removed by the end-of-step cleanup, no player; a black hole's swallow, the
   player who owns the hole; weather, the nebula's owner. Each object is counted once.
@@ -122,13 +122,15 @@ destruction has not begun, counted every step; the first count of the battle is 
 as `stats::Tally` messages: `Core` from every call of the hit routine (`combat::shells::apply_ship_hit`: shells and beams credit the
 shell's owner, blasts the blast's owner, rams the rammer's owner; fire, lightning strikes and the rules' damage action have no
 attacker and count only as damage taken), `Kill` for guns lost with their section (ships and bases), dragons and shots shot down
-(point defence, blasts), `Dock` from `docking::routine` on every reservation. Ships and rocks come from `combat::Destroyed` (credited
-to the player of the ship or base that last damaged a ship, or whose shell or touch broke the rock). A player is credited only once it
+(point defence, blasts), `Dock` from `docking::routine` on every reservation. Ships and rocks come from `combat::Destroyed`, credited
+to the player it carries: the side of the shell, blast or rammer that last damaged a ship (`combat::LastDamager`), or whose shell,
+blast or touch broke the rock, so a mine's or a sunk ship's late shell still credits its owner. A player is credited only once it
 has a row (a fleet ship): a credit to no player goes nowhere. The summary's details line lists the kills by kind, captures and
 lifeboats (not retail), not the docks. On main today the core is taken only by the bleed through destroyed vital sections; #950
 replaces that branch, and it must keep reporting the core points it takes as `Tally::Core`. The black hole and nebulae have no owner
 here (#961, #957), so their kills credit nobody; bases are never destroyed whole, so they have no kind yet.
-PROVISIONAL: the fraction of a core loss is dropped and a core below 0 counts as 0; the fires of one fire tick count as one
+PROVISIONAL: a ship's kill goes to its last damager, also when fire or another hit with no attacker took the last of the core (the
+original credits the attacker of the hit that began the destruction, so nobody then); the fraction of a core loss is dropped and a core below 0 counts as 0; the fires of one fire tick count as one
 hit; no match setting sets statistics off yet; the order of the per-kind rows of the original's screen is not read.
 
 The rules' kill table (`Player Killed A Object`, `Team has destroyed a ship from Group/Unit`) keeps its own credit rule: a ship that

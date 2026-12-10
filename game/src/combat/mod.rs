@@ -106,6 +106,8 @@ pub struct Tethered {
 pub struct Hit {
     pub shooter: Entity,
     pub victim: Entity,
+    /// The attacking player's side: the shell's or blast's owner (None: a blast with no owner).
+    pub side: Option<Side>,
 }
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]
@@ -116,6 +118,8 @@ pub struct Splashed(pub Entity);
 pub struct Destroyed {
     pub by: Entity,
     pub victim: Entity,
+    /// The player credited (the battle statistics): the side of the shell, blast or ship whose hit or touch began the destruction.
+    pub side: Option<Side>,
 }
 /// A gun burst started at `target` (None never happens for ships; kept for asteroids/scenery later).
 #[derive(Message)]
@@ -544,12 +548,12 @@ fn hide_time(d: &crate::data::Destruct) -> f32 {
 /// when the hull sinks. Fire and the collision with a rock add nothing, so they keep the earlier credit. PROVISIONAL: the original's
 /// rule for the killing blow is not measured; the Game Summary's "Ships Sunk" (`stats.rs`) uses the same last-shooter rule.
 #[derive(Resource, Default)]
-pub struct LastDamager(pub std::collections::HashMap<Entity, Entity>);
+pub struct LastDamager(pub std::collections::HashMap<Entity, (Entity, Option<Side>)>);
 
 fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
     for h in hits.read() {
         if h.shooter != h.victim {
-            last.0.insert(h.victim, h.shooter);
+            last.0.insert(h.victim, (h.shooter, h.side));
         }
     }
 }
@@ -574,8 +578,8 @@ fn deaths(
         }
         hp.destroyed = true;
         lost.write(crate::lifeboats::ShipLost(e));
-        if let Some(by) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
-            killed.write(Destroyed { by, victim: e });
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
+            killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", lib.classes[ship.class].name);

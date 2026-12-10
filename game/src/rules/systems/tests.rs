@@ -123,7 +123,7 @@ fn a_skirmish_script_sees_damage_vital_sections_and_bases_as_a_mission_does() {
 #[test]
 fn hit_and_fire_events_reach_a_skirmish_script() {
     let (mut app, ship, base) = skirmish_rules_app(serde_json::json!({"rules": []}));
-    app.world_mut().write_message(Hit { shooter: ship, victim: base });
+    app.world_mut().write_message(Hit { shooter: ship, victim: base, side: None });
     app.world_mut().write_message(Fired { shooter: ship, target: Some(base), bullet: "Bullet_CannonBall_Light".into(), torpedo: false, mine: false });
     app.update();
     let sc = &app.world().resource::<BattleScript>().script;
@@ -1001,11 +1001,11 @@ fn a_sunk_ship_is_a_kill_for_the_player_who_sank_it() {
     let mut app = order_app(serde_json::json!({"players": ["Player0 Group"], "rules": [rule("ship kill", "Ship"), rule("rock kill", "Asteroid")]}));
     let (gun, own, raider) = (order_ship(&mut app, 1, "Navy", Vec3::ZERO), order_ship(&mut app, 2, "Navy", Vec3::X * 20.0), order_ship(&mut app, 3, "Raiders", Vec3::X * 40.0));
     app.update();
-    app.world_mut().write_message(Destroyed { by: gun, victim: own });
+    app.world_mut().write_message(Destroyed { by: gun, victim: own, side: None });
     app.update();
     app.update();
     assert!(!app.world().resource::<BattleScript>().script.flag("ship kill"), "sinking the player's own hull is no kill");
-    app.world_mut().write_message(Destroyed { by: gun, victim: raider });
+    app.world_mut().write_message(Destroyed { by: gun, victim: raider, side: None });
     app.update();
     app.update();
     let script = &app.world().resource::<BattleScript>().script;
