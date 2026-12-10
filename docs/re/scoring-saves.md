@@ -79,12 +79,12 @@ x 767 with a 30 px heading band (column titles centred at y 175); one player per
 four 128x24 gold-rimmed boxes at x 197 + 140 * column); columns in order Ships Sunk, Ships Left (`left/start`), Damage Inflicted, Damage
 Taken; the panel ends 20 px below the last box centre. Each column's best value (most sunk / left / inflicted, least taken; ties all
 count) is a green box, the others plain. Seen screens are 2-player only. On a won skirmish the next arrow goes straight to the main menu.
-Which object types the kill-count-by-object-type table lists and the campaign points panel are not recovered. PROVISIONAL.
+The kinds the kill-count-by-object-type table counts are in 3.1; the order of its rows and the campaign points panel are not recovered. PROVISIONAL.
 
 Implemented: `GameStats` (`stats.rs`) and the Game Summary page of the classic in-game overlay (`Page::Summary`, opened by the in-game
 menu's Summary button and ten seconds after the rules end a battle, mission or skirmish alike, when the firing `End Game` leaves
 `Show Stats Screen` TRUE; FALSE goes on to the next mission, or the main menu), drawn from `Multiplayer Stats Screen.tst` with the
-measurements above; no kill-by-object-type table. On a campaign map (#939 step 8) "Victory Points Earned: N" and "Total Victory Points:
+measurements above; no kill-by-object-type table (how the numbers are counted: 3.1). On a campaign map (#939 step 8) "Victory Points Earned: N" and "Total Victory Points:
 T" replace the VICTORY!/DEFEAT! label (PROVISIONAL: the retail points panel is not recovered; the two lines sit at the label's place),
 and the next arrow goes to the next mission after a win (`scenario::next_mission`, from `campaign::CampaignRun`). A row is one owner (the rules' owner of the ship, else its fleet). A skirmish row shows the fleet's lobby name, as the two retail summaries do ("Computer 0", "player 0"): the human's typed name, or the computer label with a number; a fleet with no lobby slot shows its map player's `name` (`map.json` `players`). PROVISIONAL: the number after "Computer" (the map player index here) and the fallback. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
 `score` that lifeboat pickups add to; no `GameStats` resource, stats screen or save serialisation yet (mission-start saves restart the mission, so a
@@ -95,12 +95,47 @@ Data the screen reads, serialized as `GameStats` (see saves): `PlayerKillInfo`, 
 `SinglePlayer Points` (points earned in *this* mission; the campaign total is the separate `SinglePlayerVictoryPoints`).
 Ships Left = Ending Size; Ships Sunk = kills from `PlayerKillInfo` (a won 1-vs-1 skirmish showed Ships Sunk 1 after one kill).
 
-Remake: the kill table the rules read (`Player Killed A Object`, `Team has destroyed a ship from Group/Unit`) and the summary's Ships
-Sunk use one credit rule. A ship that starts sinking is a kill by the owner of the ship that last damaged it (a shell, blast, mine or
-beam hit, or a ram), counted once (`combat::deaths` sends `Destroyed`, `combat::LastDamager`); a black-hole kill, a hull nobody
-damaged and a hull of the killer's own player credit nobody; a boarding capture is a capture, not a kill. PROVISIONAL: the original's
-rule for the killing blow when several ships hit the hull, fire as the last damage, and the kill of a lifeboat (credited to nobody here)
-are not measured.
+### 3.1 How the statistics are counted
+
+- **Statistics off.** While the match's statistics-off setting is on, nothing below is counted except the ending fleet size.
+- **Ships left.** Each player has a fleet list: one entry per ship it owns (lifeboats are not on it). Its length at battle launch is
+  the starting size; the ending size is its length when the summary opens. A ship leaves the list when its destruction begins (not
+  when it is gone) and when it changes owner (it joins the new owner's list at that moment); a ship that appears later joins its
+  owner's list. So sunk ships are not counted at the end, captured ships count for the captor, ships launched or arriving mid-battle
+  can push the ending size above the starting one, and nothing reduces the starting size.
+- **Damage.** Written only when a hit takes the core-damage branch of the shared hit routine (#950): the amount is the whole number
+  of core hit points the ship lost in that one hit (before minus after); section hit points are not counted. Damage dealt goes to the
+  attacking player unless attacker and victim's owner are allied both ways (a player with itself, and the no-player owner, which is
+  allied with everyone, included); damage taken always goes to the victim's owner. Both are keyed by player.
+- **Kills.** When the destruction of any object begins, one is added to (credited player, object kind). Kinds: ship 0, rock 3, a
+  mounted gun lost with its section 7, one each for the other world object classes (bases, dragons and so on; their numbers are not
+  recorded here), and a shot-down bullet under its own kind. The credited player is the attacker of the hit that began the
+  destruction, with no exclusions (own and allied kills count). By cause: a shell, the shell's owner; a ship ramming a rock, the
+  ship's owner; a rock hit by another rock and a rock removed by the end-of-step cleanup, no player; a black hole's swallow, the
+  player who owns the hole; weather, the nebula's owner. Each object is counted once.
+- **Docks.** Each time the docking routine reserves a dock point for a ship, one is added to that ship's owner; a re-pick of a nearer
+  point reserves again, so one docking can count more than once, whether or not the ship finishes docking. The summary shows no dock
+  column.
+
+Remake (`stats.rs`): the fleet lists are the owners' ships that are not lifeboats, bases or scenery hulls (no top speed) and whose
+destruction has not begun, counted every step; the first count of the battle is the starting size. The simulation reports the rest
+as `stats::Tally` messages: `Core` from every call of the hit routine (`combat::shells::apply_ship_hit`: shells and beams credit the
+shell's owner, blasts the blast's owner, rams the rammer's owner; fire, lightning strikes and the rules' damage action have no
+attacker and count only as damage taken), `Kill` for guns lost with their section (ships and bases), dragons and shots shot down
+(point defence, blasts), `Dock` from `docking::routine` on every reservation. Ships and rocks come from `combat::Destroyed` (credited
+to the player of the ship or base that last damaged a ship, or whose shell or touch broke the rock). A player is credited only once it
+has a row (a fleet ship): a credit to no player goes nowhere. The summary's details line lists the kills by kind, captures and
+lifeboats (not retail), not the docks. On main today the core is taken only by the bleed through destroyed vital sections; #950
+replaces that branch, and it must keep reporting the core points it takes as `Tally::Core`. The black hole and nebulae have no owner
+here (#961, #957), so their kills credit nobody; bases are never destroyed whole, so they have no kind yet.
+PROVISIONAL: the fraction of a core loss is dropped and a core below 0 counts as 0; the fires of one fire tick count as one
+hit; no match setting sets statistics off yet; the order of the per-kind rows of the original's screen is not read.
+
+The rules' kill table (`Player Killed A Object`, `Team has destroyed a ship from Group/Unit`) keeps its own credit rule: a ship that
+starts sinking is a kill by the owner of the ship that last damaged it (a shell, blast, mine or beam hit, or a ram), counted once
+(`combat::deaths` sends `Destroyed`, `combat::LastDamager`); a black-hole kill, a hull nobody damaged and a hull of the killer's own
+player credit nobody there; a boarding capture is a capture, not a kill. PROVISIONAL: the original's rule for the killing blow when
+several ships hit the hull, fire as the last damage, and the kill of a lifeboat (credited to nobody here) are not measured.
 
 ## 4. Save games
 

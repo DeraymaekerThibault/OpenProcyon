@@ -2151,3 +2151,23 @@ fn a_network_match_seed_is_new_each_time_unless_the_run_has_one() {
         }
     }
 }
+
+/// #959 Tests: a hit that takes 17 core hit points counts 17 for the statistics (`ShipHit::core`, sent as `stats::Tally::Core`), and
+/// the gun on the section it brought down is a gun kill; a hit on a section only counts nothing.
+#[test]
+fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    let section = |hp, vital, core_pct| crate::data::Section { hp, vital, core_pct, material: "Wood".into(), ..default() };
+    class.sections = vec![section(10.0, true, 100.0), section(50.0, false, 0.0)];
+    let mount = |parent| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 1.0, gun: String::new(), bank: 0, parent };
+    class.mounts = vec![mount(Some(0)), mount(Some(1)), mount(None)];
+    let mut hp = Health::new(&class);
+    let mut rng = Rng::default();
+    let side = super::shells::apply_ship_hit(&class, &mut hp, 1, [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((side.core, side.guns, hp.sections[1]), (0.0, 0, 45.0), "a section-only hit");
+    let vital = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((hp.core, vital.core, vital.guns), (83.0, 17.0, 1), "17 core points (17 x 100 %), one gun lost with its section");
+    let again = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((again.core, again.guns), (17.0, 0), "a dead vital section bleeds again; its gun is not lost twice");
+    assert_eq!(super::shells::core_lost(10.0, -4.0), 10.0, "below 0 counts as 0");
+}

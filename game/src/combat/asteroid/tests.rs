@@ -53,24 +53,7 @@ fn asteroid_tumble_obeys_group_ranges_without_drift() {
 const DT: f32 = 1.0 / 30.0;
 
 fn rock(acceleration: f32) -> Asteroid {
-    Asteroid {
-        kind: "Asteroid_Med".into(),
-        group: "rocks".into(),
-        id: -1,
-        radius: 1.0,
-        mass: 20000.0,
-        hp: 30.0,
-        velocity: Vec3::ZERO,
-        speed: 0.0,
-        acceleration,
-        thrust: Vec3::ZERO,
-        axis: Vec3::X,
-        tumble: 0.0,
-        path: vec![],
-        next: 0,
-        mode: PathMode::ToEnd,
-        forward: true,
-    }
+    Asteroid { acceleration, ..Asteroid::new_for_test() }
 }
 
 /// One tick of the rock's controller then physics, as `asteroid_motion` runs it.

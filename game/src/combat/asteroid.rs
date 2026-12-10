@@ -57,6 +57,28 @@ impl Asteroid {
             forward: true,
         })
     }
+    /// A 30 hit point rock at rest with no path (test worlds).
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        Self {
+            kind: "Asteroid_Med".into(),
+            group: "rocks".into(),
+            id: -1,
+            radius: 1.0,
+            mass: 20000.0,
+            hp: 30.0,
+            velocity: Vec3::ZERO,
+            speed: 0.0,
+            acceleration: 0.0,
+            thrust: Vec3::ZERO,
+            axis: Vec3::X,
+            tumble: 0.0,
+            path: vec![],
+            next: 0,
+            mode: PathMode::ToEnd,
+            forward: true,
+        }
+    }
     pub fn damage(&mut self, amount: f32) -> bool {
         if self.hp <= 0.0 {
             return false;

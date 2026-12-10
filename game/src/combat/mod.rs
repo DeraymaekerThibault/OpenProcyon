@@ -557,8 +557,9 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// Gameplay death is immediate (`destroyed`: not a target, no collision, not alive for the rules); the hull keeps its speed and
 /// heading and is steered on by the computer (`collision::tick` drives it while `Sinking`), while the presentation breaks it up for a
 /// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
-/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship'). No credit, as in the retail summary, for
-/// a hull the black hole swallowed, for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
+/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship') and the statistics as a ship kill. No credit
+/// for a hull the black hole swallowed (the original credits the hole's owner; holes have no owner here), for a lifeboat, or when
+/// nothing ever damaged it (PROVISIONAL: lifeboats).
 fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
