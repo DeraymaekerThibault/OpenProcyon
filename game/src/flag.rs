@@ -476,7 +476,7 @@ mod tests {
         };
         let capture = |app: &mut App, by: Entity| {
             app.world_mut().write_message(Captured { by: "player0".into(), victim: "player1".into(), unit: target, boarder: by });
-            app.world_mut().get_mut::<MissionShip>(target).unwrap().owner = "player0".into();
+            app.world_mut().get_mut::<Ship>(target).unwrap().side = crate::Side::Player;
             app.update();
         };
         app.update();

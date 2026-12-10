@@ -80,7 +80,7 @@ pub fn outcome(
     ),
     all: Query<(Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>), Without<crate::lifeboats::Lifeboat>>,
     mut sunk: Local<Vec<(Entity, victory::ShipState)>>,
-    bases: Query<(&campaign::MissionBase, &combat::ArmedBase, &Health, Option<&combat::BaseFlag>)>,
+    bases: Query<(&campaign::MissionBase, &combat::ArmedBase, &Health)>,
     table: crate::alliance::Hostility,
 ) {
     // The side this machine plays: the battle is decided once for everybody, and each machine shows its own player's result (#720).
@@ -104,15 +104,15 @@ pub fn outcome(
         *pass = RulePass::default();
         sunk.clear();
     }
-    let local = rules.2.as_ref().map(|f| f.local.as_str());
+    let local = rules.2.as_ref().map(|f| f.local);
     // A human player's ship (#369 D): a ship of a fleet a person plays, on any team; without a players table, the local fleet's.
     let players = rules.5.as_deref().filter(|p| !p.list.is_empty());
-    let human = |m: &ship::FleetMember| players.map_or(Some(m.0.as_str()) == local, |p| p.human_owner(&m.0));
+    let human = |side: Side| players.map_or(Some(side) == local, |p| p.human_side(side));
     let state = |(_, h, s, tf, m, o): (Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>)| victory::ShipState {
         side: s.side,
         start: o.map_or(s.side, |o| o.start),
         alive: !h.destroyed,
-        human: m.is_some_and(human),
+        human: m.is_some() && human(s.side),
         id: o.and_then(|o| o.id),
         at: Vec2::new(tf.translation.x, -tf.translation.z),
     };
@@ -136,8 +136,9 @@ pub fn outcome(
     let new = if let (Some(victory), Some(lib)) = (&rules.0, &rules.1) {
         // The map's own rules decide: a base falling, the human fleet or every ship lost.
         let states: Vec<victory::ShipState> = all.iter().map(state).chain(gone.iter().cloned()).collect();
-        let damage: Vec<(i64, f32)> = bases.iter().map(|(b, a, h, _)| (b.id, combat::base_mission_damage(&lib.classes[a.class], h))).collect();
-        let captured: Vec<i64> = bases.iter().filter(|b| b.3.is_some_and(|f| f.shows != f.start)).map(|b| b.0.id).collect();
+        let damage: Vec<(i64, f32)> = bases.iter().map(|(b, a, h)| (b.id, combat::base_mission_damage(&lib.classes[a.class], h))).collect();
+        // A base whose owner is not its owner before any capture was captured (a rule's hand-over moves both).
+        let captured: Vec<i64> = bases.iter().filter(|b| b.0.side != b.0.start).map(|b| b.0.id).collect();
         let points = rules.3.as_ref().map(|s| s.points()).unwrap_or_default();
         let snap = victory::Snapshot { ships: &states, bases: &damage, captured: &captured, points: &points, table: &table };
         // The map's end rules first, then a script that decides its own game (`"victory": "script"`, rules::skirmish): an End Game,

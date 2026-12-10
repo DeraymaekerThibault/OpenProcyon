@@ -69,10 +69,10 @@ fn commander_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs:
     world.commands().entity(ctx.entity).try_remove::<crate::PlayerShip>();
 }
 
-/// One player of the battle: the fleet it commands (`ship::Fleets` key), its side, and whether a person plays it.
+/// One player of the battle: its side in the alliance table (the owner of its ships, and its `ship::Fleets` key), and whether a
+/// person plays it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
-    pub owner: crate::names::Owner,
     pub side: crate::Side,
     pub human: bool,
 }
@@ -89,18 +89,18 @@ pub struct Players {
 }
 
 impl Players {
-    /// A battle with one human, player 0, commanding `owner`'s fleet (campaign missions, the test arena).
-    pub fn single(world: &mut World, owner: crate::names::Owner) {
-        let list = [(PlayerId(0), Player { owner, side: crate::Side::Player, human: true })].into();
+    /// A battle with one human, player 0, commanding the fleet of `Side::Player` (campaign missions, the test arena).
+    pub fn single(world: &mut World) {
+        let list = [(PlayerId(0), Player { side: crate::Side::Player, human: true })].into();
         world.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
     }
     /// The side of the player this machine plays (`Side::Player` when it is not in the table).
     pub fn local_side(&self) -> crate::Side {
         self.list.get(&self.local).map_or(crate::Side::Player, |p| p.side)
     }
-    /// Whether a person plays the fleet `owner` (#369 D: "a human player" is per owner, not per side).
-    pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
-        self.list.values().any(|p| p.human && &p.owner == owner)
+    /// Whether a person plays the player of `side` (#369 D: "a human player" is per owner, not per team).
+    pub fn human_side(&self, side: crate::Side) -> bool {
+        self.list.values().any(|p| p.human && p.side == side)
     }
     /// A match: more than one human player (#369 phase 3), counting those whose machine left (#750 N: a match stays one when the
     /// computer takes a leaver's fleet, so the last machine gets no pause, restart or difficulty factor mid-battle). PROVISIONAL:
@@ -139,17 +139,17 @@ pub fn local_player(world: &World) -> PlayerId {
 
 /// The fleet `player` commands: its table entry, else (a world without one: unit tests, a battle before setup) the local fleet for the
 /// local player, none for any other.
-pub fn fleet_of(world: &World, player: PlayerId) -> Option<crate::names::Owner> {
+pub fn fleet_of(world: &World, player: PlayerId) -> Option<crate::Side> {
     match world.get_resource::<Players>().and_then(|p| p.list.get(&player)) {
-        Some(p) => Some(p.owner.clone()),
-        None if player == local_player(world) => world.get_resource::<crate::ship::Fleets>().map(|f| f.local.clone()),
+        Some(p) => Some(p.side),
+        None if player == local_player(world) => world.get_resource::<crate::ship::Fleets>().map(|f| f.local),
         None => None,
     }
 }
 
 /// The human players and their fleets, by id. A world without a table has one: the local player with the local fleet.
-pub fn humans(world: &World) -> Vec<(PlayerId, crate::names::Owner)> {
-    let listed: Vec<_> = world.get_resource::<Players>().into_iter().flat_map(|p| p.list.iter()).filter(|(_, p)| p.human).map(|(id, p)| (*id, p.owner.clone())).collect();
+pub fn humans(world: &World) -> Vec<(PlayerId, crate::Side)> {
+    let listed: Vec<_> = world.get_resource::<Players>().into_iter().flat_map(|p| p.list.iter()).filter(|(_, p)| p.human).map(|(id, p)| (*id, p.side)).collect();
     if !listed.is_empty() {
         return listed;
     }
@@ -363,12 +363,12 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         Kind::Dock { .. } | Kind::Tow { .. } | Kind::Board { .. } | Kind::Grapple { .. } | Kind::CancelDock { .. } | Kind::DropGrapple { .. } => apply_links(world, kind),
         Kind::Formation { formation, hold } => {
             if let Some(owner) = fleet_of(world, player) {
-                crate::ship::set_formation(world, &owner, Some(formation), hold);
+                crate::ship::set_formation(world, owner, Some(formation), hold);
             }
         }
         Kind::FleetAttack | Kind::CeaseFire => {
             if let Some(owner) = fleet_of(world, player) {
-                crate::ship::fleet_help(world, &owner, *kind == Kind::FleetAttack);
+                crate::ship::fleet_help(world, owner, *kind == Kind::FleetAttack);
             }
         }
         Kind::Promote { ship } => {
@@ -445,7 +445,7 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
 fn dock_hostile(world: &World, ship: Entity, dockee: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
     let Some(side) = world.get::<Ship>(ship).map(|s| s.side) else { return false };
-    let theirs = world.get::<Ship>(dockee).map(|s| s.side).or_else(|| table.base_side(world.get(dockee), world.get(dockee)));
+    let theirs = world.get::<Ship>(dockee).map(|s| s.side).or_else(|| world.get::<crate::campaign::MissionBase>(dockee).map(|b| b.side));
     theirs.is_some_and(|t| table.hostile(side, t))
 }
 
@@ -453,7 +453,7 @@ fn dock_hostile(world: &World, ship: Entity, dockee: Entity) -> bool {
 /// dropped); a target without a side (a rock, an animal) stands.
 fn attackable(world: &World, ship: Entity, target: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let side = |e: Entity| world.get::<Ship>(e).map(|s| s.side).or_else(|| table.base_side(world.get(e), world.get(e)));
+    let side = |e: Entity| world.get::<Ship>(e).map(|s| s.side).or_else(|| world.get::<crate::campaign::MissionBase>(e).map(|b| b.side));
     side(ship).zip(side(target)).is_none_or(|(a, b)| table.hostile(a, b))
 }
 
@@ -465,7 +465,7 @@ fn attackable(world: &World, ship: Entity, target: Entity) -> bool {
 /// and only its interface limits what a player can order. Single player is unchanged: the one human owns every ship the UI orders.
 fn may_order(world: &World, player: PlayerId, ship: Entity) -> bool {
     let Some(fleet) = fleet_of(world, player) else { return true };
-    crate::ship::owner_of(world, ship).is_none_or(|owner| owner == fleet)
+    world.get::<Ship>(ship).is_none_or(|s| s.side == fleet)
 }
 
 fn direct(world: &World, ship: Entity, player: PlayerId) -> bool {

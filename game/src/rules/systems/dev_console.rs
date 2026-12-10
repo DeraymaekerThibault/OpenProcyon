@@ -5,7 +5,7 @@ use bevy::input::keyboard::KeyboardInput;
 
 use super::*;
 use crate::menu::Screen;
-use crate::rules::console::{Caps, Cheats, Command, Console, DevView, Edit, Env, FrameStats, Needs, ShipInfo, ViewChange, marks_path, parse};
+use crate::rules::console::{Caps, Cheats, Command, Console, DevView, Edit, Env, FrameStats, ShipInfo, ViewChange, marks_path, parse};
 
 /// Whether the console is on without the Display option "Developer Console": debug builds, `--console` or `PROCYON_CONSOLE` in the
 /// environment. A release build otherwise leaves it to the option (off by default), so a stray `~` never hands a player the cheats.
@@ -33,7 +33,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Last, frame_stats)
         .add_systems(Update, free_camera.before(crate::camera).run_if(in_state(Screen::Battle)))
         // One dispatch for every singleplayer battle: what a command needs decides whether it runs (`Command::needs`), not which rules resource exists.
-        .add_systems(Update, (attach_ship_state, run).chain().after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
+        .add_systems(Update, run.after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
 }
 
 /// Feeds the frame-rate counter from the real-time clock while it is shown.
@@ -135,27 +135,6 @@ fn keys(
     }
 }
 
-/// A battle whose ships carry no `MissionShip` (a skirmish map without a script, a lobby battle) gets one on each ship the first time a
-/// command needs them: the rule actions (`god`, `tp`, `kill`...) and the unit list read and change a ship through it. The ship is named
-/// after its banner and owned by its fleet, as a scripted skirmish's are; nothing else about it changes. PROVISIONAL: some systems read
-/// `MissionShip` when it exists (owners in the statistics, alliances), so a battle in which the console ran such a command counts its
-/// ships by fleet owner from then on, which is already how the scripted skirmishes work.
-pub(super) fn attach_ship_state(
-    console: Res<Console>,
-    ships: Query<(Entity, &Ship, Option<&crate::ship::FleetMember>, Option<&crate::ShipName>), (Without<MissionShip>, Without<crate::lifeboats::Lifeboat>)>,
-    lib: Res<Library>,
-    mut commands: Commands,
-) {
-    if console.pending.is_empty() || ships.is_empty() || !console.pending.iter().any(|l| parse(l, "", false).is_ok_and(|c| c.needs() >= Needs::World)) {
-        return;
-    }
-    for (e, ship, member, name) in &ships {
-        let owner = member.map_or_else(|| if ship.side == crate::Side::Player { "player".to_string() } else { "enemy".to_string() }, |m| m.0.to_string());
-        let name = name.map_or_else(|| lib.classes[ship.class].name.clone(), |n| n.0.clone());
-        commands.entity(e).insert(MissionShip::placed(-1, name, owner.as_str().into()));
-    }
-}
-
 /// Runs the lines submitted since the last frame: each becomes a rule action or condition on the battle's script (the mission's, the
 /// skirmish map's, or an empty one), and its effects are applied as a rule's would be. A command the battle cannot serve is answered
 /// with what it needs (`Command::refusal`).
@@ -206,7 +185,7 @@ pub(super) fn run(
         console.names = script.console_names(&world);
     }
     // The rules address the human's fleet by its owner name: the script's player in a mission, else the local fleet's owner.
-    let player = match fleets.as_deref().map(|f| f.local.to_string()).filter(|o| !o.is_empty() && !in_mission) {
+    let player = match fleets.as_deref().map(|f| script.alliances.owner(f.local).to_string()).filter(|o| !o.is_empty() && !in_mission) {
         Some(owner) => owner,
         None => script.player().to_string(),
     };

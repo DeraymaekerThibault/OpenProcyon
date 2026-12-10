@@ -11,8 +11,6 @@ use crate::{Orbit, Side};
 
 #[derive(Clone, PartialEq)]
 pub struct Row {
-    /// Key of the slot's ships (`FleetMember.0`).
-    pub owner: crate::names::Owner,
     /// The human's lobby name; none: the computer's label.
     pub name: Option<String>,
     /// Flag icon number (`FrontEnd_Flag_Small_Icon_NN`).
@@ -26,12 +24,12 @@ pub struct Row {
     /// The local player has offered an alliance / this player has offered one to the local player.
     pub request_out: bool,
     pub request_in: bool,
-    /// The slot's side in the alliance table.
+    /// The slot's side in the alliance table: the owner of its ships.
     pub side: Side,
 }
 impl Row {
-    pub fn new(owner: crate::names::Owner, name: Option<String>, flag: usize, colour: Color, side: Side) -> Row {
-        Row { owner, name, flag, colour, local: false, alive: true, allied: side == Side::Player, request_out: false, request_in: false, side }
+    pub fn new(name: Option<String>, flag: usize, colour: Color, side: Side) -> Row {
+        Row { name, flag, colour, local: false, alive: true, allied: side == Side::Player, request_out: false, request_in: false, side }
     }
 }
 
@@ -77,16 +75,16 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Alive, allied and the offers are read each tick: from the ships and the alliance table.
-fn update(mut roster: ResMut<Roster>, fleets: Res<Fleets>, ships: Query<(&FleetMember, &Health)>, table: Hostility) {
-    let local = table.side_of(&fleets.local);
+fn update(mut roster: ResMut<Roster>, fleets: Res<Fleets>, ships: Query<(&crate::Ship, &Health), With<FleetMember>>, table: Hostility) {
+    let me = fleets.local;
     let next: Vec<[bool; 5]> = roster
         .rows
         .iter()
         .map(|r| {
-            let alive = ships.iter().any(|s| s.0.0 == r.owner && !s.1.destroyed);
-            let (me, them) = (local.unwrap_or(Side::Player), table.side_of(&r.owner).unwrap_or(r.side));
+            let alive = ships.iter().any(|s| s.0.side == r.side && !s.1.destroyed);
+            let them = r.side;
             let allied = table.allied(me, them);
-            [r.owner == fleets.local, alive, allied, !allied && table.offered(me, them), !allied && table.offered(them, me)]
+            [r.side == fleets.local, alive, allied, !allied && table.offered(me, them), !allied && table.offered(them, me)]
         })
         .collect();
     if roster.rows.iter().zip(&next).all(|(r, n)| [r.local, r.alive, r.allied, r.request_out, r.request_in] == *n) {
@@ -113,14 +111,9 @@ pub fn apply_press(table: &mut Alliances, me: Side, them: Side) {
 /// dropped, the same way everywhere. The sides are the table's, else the players table's.
 pub fn apply_alliance(world: &mut World, player: crate::commands::PlayerId, with: crate::commands::PlayerId) {
     let changeable = world.get_resource::<Roster>().is_some_and(|r| r.changeable);
-    let side = |world: &World, id| {
-        let owner = crate::commands::fleet_of(world, id)?;
-        let listed = world.get_resource::<crate::commands::Players>().and_then(|p| p.list.get(&id)).map(|p| p.side);
-        world.get_resource::<Alliances>().and_then(|t| t.side_of(&owner)).or(listed).map(|s| (owner, s))
-    };
-    let (Some((mine, me)), Some((theirs, them))) = (side(world, player), side(world, with)) else { return };
-    let afloat = |world: &mut World, owner: &Owner| world.query::<(&FleetMember, &Health)>().iter(world).any(|(m, h)| &m.0 == owner && !h.destroyed);
-    if !changeable || me == them || !afloat(world, &mine) || !afloat(world, &theirs) {
+    let (Some(me), Some(them)) = (crate::commands::fleet_of(world, player), crate::commands::fleet_of(world, with)) else { return };
+    let afloat = |world: &mut World, side: Side| world.query_filtered::<(&crate::Ship, &Health), With<FleetMember>>().iter(world).any(|(s, h)| s.side == side && !h.destroyed);
+    if !changeable || me == them || !afloat(world, me) || !afloat(world, them) {
         debug!("alliance press dropped: player {} on player {}", player.0, with.0);
         return;
     }
@@ -134,7 +127,7 @@ fn click(
     icons: Query<(&AllianceIcon, &Interaction)>,
     names: Query<(&RosterName, &Interaction)>,
     mut orbit: ResMut<Orbit>,
-    ships: Query<(Entity, &FleetMember, &Health)>,
+    ships: Query<(Entity, &crate::Ship, &FleetMember, &Health)>,
     (players, mut orders): (Option<Res<crate::commands::Players>>, crate::commands::Orders),
 ) {
     if !mouse.just_pressed(MouseButton::Left) {
@@ -144,7 +137,7 @@ fn click(
     if let Some((AllianceIcon(i), _)) = icons.iter().find(|(_, i)| crate::pointer::over(i)) {
         let Some(row) = roster.rows.get(*i).filter(|r| roster.changeable && !r.local && local_alive) else { return };
         // The press is an order like any other (#369 phase 3 D): every machine applies it in the same tick.
-        if let Some(with) = players.as_deref().and_then(|p| p.list.iter().find(|(_, p)| p.owner == row.owner)).map(|(id, _)| *id) {
+        if let Some(with) = players.as_deref().and_then(|p| p.list.iter().find(|(_, p)| p.side == row.side)).map(|(id, _)| *id) {
             orders.send(crate::commands::Kind::Alliance { with });
         }
         return;
@@ -152,7 +145,7 @@ fn click(
     if let Some((RosterName(i), _)) = names.iter().find(|(_, i)| crate::pointer::over(i)) {
         // The camera goes to the player's first ship, when the local player has none left or is allied with it.
         let Some(row) = roster.rows.get(*i).filter(|r| r.alive && !r.local && (!local_alive || r.allied)) else { return };
-        if let Some((e, ..)) = ships.iter().filter(|s| s.1.0 == row.owner && !s.2.destroyed).min_by_key(|s| s.1.1) {
+        if let Some((e, ..)) = ships.iter().filter(|s| s.1.side == row.side && !s.3.destroyed).min_by_key(|s| s.2.0) {
             orbit.focus = Some(e);
         }
     }
@@ -184,7 +177,7 @@ impl Clone for Outsiders {
 /// rules' 'Set alliance' and the player list's alliance button.
 #[derive(Resource, Clone, Default, Debug)]
 pub struct Alliances {
-    /// The side of each player name (several may share one: a skirmish map's base player fights for its race's fleet).
+    /// The side of each player name: one side per player, so a side names its player (`owner`).
     sides: Vec<(Owner, Side)>,
     /// One-way offers: (a, b) = a counts b as an ally.
     offers: Vec<(Side, Side)>,
@@ -195,6 +188,7 @@ static EMPTY: Alliances = Alliances { sides: Vec::new(), offers: Vec::new(), out
 
 impl Alliances {
     pub fn add_player(&mut self, owner: &str, side: Side) {
+        debug_assert!(self.side_of(owner).is_some() || self.sides.iter().all(|p| p.1 != side), "side {side:?} already names another player than '{owner}'");
         if self.side_of(owner).is_none() {
             self.sides.push((owner.into(), side));
         }
@@ -223,6 +217,18 @@ impl Alliances {
         let side = if next < OUTSIDERS.end as usize { Side(next as u8) } else { OUTSIDER_OVERFLOW };
         given.push((owner.into(), side));
         side
+    }
+    /// The name of the player of `side`, the one owner every ship and base stores (`Ship::side`, `MissionBase::side`): the first name the
+    /// table gives that side (each player has a side of its own), else the outsider name that took it; "NO PLAYER" for `NEUTRAL`, and
+    /// empty for a side that is nobody's (a volcano's, or a table without that player).
+    pub fn owner(&self, side: Side) -> Owner {
+        if let Some(p) = self.sides.iter().find(|p| p.1 == side) {
+            return p.0.clone();
+        }
+        if side == NEUTRAL {
+            return "NO PLAYER".into();
+        }
+        self.outsiders.0.lock().ok().and_then(|g| g.iter().find(|g| g.1 == side).map(|g| g.0.clone())).unwrap_or_default()
     }
     /// `a` counts `b` an ally.
     pub fn offered(&self, a: Side, b: Side) -> bool {
@@ -269,10 +275,6 @@ impl Alliances {
     /// Two players allied with each other (one player with itself); a name that is no player is nobody's ally.
     pub fn players_allied(&self, a: &str, b: &str) -> bool {
         a == b || self.side_of(a).zip(self.side_of(b)).is_some_and(|(x, y)| self.allied(x, y))
-    }
-    /// The side of a base: a skirmish base's own, else its mission owner's.
-    pub fn base_side(&self, base: Option<&crate::campaign::MissionBase>, side: Option<&crate::combat::BaseSide>) -> Option<Side> {
-        side.map(|s| s.0).or_else(|| base.map(|b| self.side_or_neutral(&b.owner)))
     }
 }
 
@@ -387,8 +389,8 @@ mod tests {
         let mut viewer = bevy::ecs::system::SystemState::<Viewer>::new(&mut world);
         let v = viewer.get(&world).unwrap();
         assert!(v.side() == Side::Player && v.friendly(Side::Player) && !v.friendly(Side(1)) && v.aimable(Side(1)));
-        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-        let list = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
+        let human = |side| Player { side, human: true };
+        let list = [(PlayerId(0), human(Side::Player)), (PlayerId(1), human(Side(1)))].into();
         world.insert_resource(Players { list, local: PlayerId(1), ..Default::default() });
         let v = viewer.get(&world).unwrap();
         assert_eq!(v.side(), Side(1));
@@ -404,8 +406,8 @@ mod tests {
         let mut list = std::collections::BTreeMap::new();
         for (i, (owner, human)) in [("A", true), ("B", true), ("C", false)].into_iter().enumerate() {
             table.add_player(owner, Side(i as u8));
-            list.insert(PlayerId(i as u8), Player { owner: owner.into(), side: Side(i as u8), human });
-            w.spawn((FleetMember(owner.into(), 0), Health { sections: vec![1.0], core: 1.0, destroyed: false }));
+            list.insert(PlayerId(i as u8), Player { side: Side(i as u8), human });
+            w.spawn((crate::Ship::new(0, Side(i as u8)), FleetMember(0), Health { sections: vec![1.0], core: 1.0, destroyed: false }));
         }
         w.insert_resource(table);
         w.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
@@ -443,7 +445,7 @@ mod tests {
         assert!(press(&mut free_for_all(false), 1, 0), "a team map allows no change");
         let mut w = free_for_all(true);
         assert!(press(&mut w, 1, 1) && press(&mut w, 1, 9) && press(&mut w, 9, 1), "oneself, or a player not in the battle");
-        let sunk: Vec<Entity> = w.query::<(Entity, &FleetMember)>().iter(&w).filter(|(_, m)| m.0 == "B").map(|(e, _)| e).collect();
+        let sunk: Vec<Entity> = w.query::<(Entity, &crate::Ship)>().iter(&w).filter(|(_, s)| s.side == Side(1)).map(|(e, _)| e).collect();
         for e in sunk {
             w.get_mut::<Health>(e).unwrap().destroyed = true;
         }
@@ -467,11 +469,11 @@ mod tests {
         let mut t = Alliances::default();
         t.add_player("Hero", Side::Player);
         let nobody = t.side_or_neutral("NO PLAYER");
-        let camp = crate::campaign::MissionBase { id: 1, owner: "NO PLAYER".into() };
         for s in [Side::Player, Side(1)] {
             assert!(t.allied(nobody, s) && !t.targetable(s, nobody, false), "never a captain's target");
         }
-        assert_eq!(t.base_side(Some(&camp), None), Some(nobody), "its base is a friendly dock");
+        assert_eq!(nobody, NEUTRAL, "its base is a friendly dock");
+        assert_eq!(t.owner(nobody), "NO PLAYER");
         assert!(t.targetable(Side::Player, nobody, true) && !t.targetable(Side::Player, Side::Player, true), "by hand: things of no player only");
     }
 
@@ -490,8 +492,8 @@ mod tests {
         for nobody in ["NO PLAYER", "", "No Player"] {
             assert_eq!(t.side_or_neutral(nobody), NEUTRAL, "{nobody:?}");
         }
-        let base = crate::campaign::MissionBase { id: 9, owner: "player 9".into() };
-        assert_eq!(t.base_side(Some(&base), None), Some(other));
+        assert_eq!((t.owner(other), t.owner(outsider)), (Owner::from("player 9"), Owner::from("player 8")), "an outsider's side names it");
+        assert_eq!((t.owner(Side(1)), t.owner(Side(77))), (Owner::from("Raiders"), Owner::default()), "a player's side names it; nobody's side is empty");
     }
 
     /// A skirmish's table: the map's allied pairs hold for slots nobody plays (each its own side), and the lobby's teams decide every
@@ -508,7 +510,13 @@ mod tests {
         assert!(t.hostile(side("A"), side("B")), "played slots: the lobby's teams, not the map");
         assert!(t.hostile(side("B"), side("C")) && t.allied(side("C"), NEUTRAL), "the rest: only with itself and with no one");
         let old = crate::scenario::battle_alliances(&[group(0, 0, 0), group(1, 1, 5)], &players, None);
-        assert_eq!(old.side_of("C"), Some(Side(1)), "without pairs: its team's group, as before");
+        let c = old.side_of("C").unwrap();
+        assert!(c != Side(1) && old.allied(c, Side(1)) && old.hostile(c, Side(0)), "without pairs: a side of its own, allied with its team's group");
+        assert_eq!(old.owner(c), "C", "each player's side names it");
+        // Two lobby groups on C's team: C is allied with both, as with the side it used to share.
+        let both = crate::scenario::battle_alliances(&[group(0, 0, 5), group(1, 1, 5)], &players, None);
+        let c = both.side_of("C").unwrap();
+        assert!(both.allied(c, Side(0)) && both.allied(c, Side(1)), "allied with every group of its team");
     }
 
     /// A map script's fleet (no lobby slot, on no team: Mousetrap's Procyon supply fleet) keeps the map's pairs: allied with the

@@ -117,7 +117,8 @@ fn console(
     mut console: ResMut<crate::rules::console::Console>,
     cheats: Res<crate::rules::console::Cheats>,
     player: Query<&crate::campaign::MissionShip, With<crate::PlayerShip>>,
-    spawned: Query<(&crate::campaign::MissionShip, Has<crate::combat::GunStates>, Has<crate::ship::FleetMember>)>,
+    spawned: Query<(&crate::campaign::MissionShip, Has<crate::combat::GunStates>, Has<crate::ship::FleetMember>, &crate::Ship)>,
+    table: crate::alliance::Hostility,
     mut submitted: Local<bool>,
 ) {
     if cfg.script == Some(Script::ConsoleView) && mission.is_some() && cfg.frame >= 30 && !*submitted {
@@ -159,9 +160,10 @@ fn console(
         assert!(cheats.used && cheats.god, "the console's god command was not run");
         assert!(player.iter().all(|m| m.invuln >= 1.0), "god did not reach the player's ship");
         let new: Vec<_> = spawned.iter().filter(|(m, ..)| m.name == "Spawned 1").collect();
-        assert!(matches!(new[..], [(_, true, true)]), "spawn did not place one armed fleet ship ({} found)", new.len());
-        info!("console smoke: spawned a ship for {}", new[0].0.owner);
-        console.submit(&format!("despawn \"{},Spawned 1\"", new[0].0.owner));
+        assert!(matches!(new[..], [(_, true, true, _)]), "spawn did not place one armed fleet ship ({} found)", new.len());
+        let owner = table.owner(new[0].3.side);
+        info!("console smoke: spawned a ship for {owner}");
+        console.submit(&format!("despawn \"{owner},Spawned 1\"",));
         info!("console smoke: {} lines of output", console.log.len());
     }
     if cfg.frame == 75 {
@@ -272,7 +274,7 @@ fn animals(
 }
 
 /// Jump to the tender and damage the player to exercise repair; called at the original point in rule dispatch.
-pub(crate) fn dock(cfg: &Config, mission: &mut Mission, skipped: &mut bool, ships: &mut Query<RuleShip>) {
+pub(crate) fn dock(cfg: &Config, mission: &mut Mission, skipped: &mut bool, ships: &mut Query<RuleShip>, table: &crate::alliance::Alliances) {
     if !matches!(cfg.script, Some(Script::Dock | Script::DockClick | Script::DockMenu)) || mission.opening.is_some() || *skipped {
         return;
     }
@@ -284,7 +286,7 @@ pub(crate) fn dock(cfg: &Config, mission: &mut Mission, skipped: &mut bool, ship
         if s.primary {
             s.transform.translation = tender + Vec3::new(-100.0, 0.0, 0.0);
             s.health.scale(0.5);
-        } else if s.mission.owner == "Small Ships (Red Team)" {
+        } else if table.owner(s.ship.side) == "Small Ships (Red Team)" {
             k += 1.0;
             s.transform.translation = tender + Vec3::new(-170.0, 0.0, 45.0 * k - 110.0);
         } else {

@@ -51,7 +51,7 @@ pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
     let captain = w.spawn((Ship::new(0, Side::Player), crate::ship::FleetPilot::default(), SpawnIndex(1))).id();
     let enemy = w.spawn((Ship::new(0, Side::Enemy), SpawnIndex(2))).id();
     let mut fleets = crate::ship::Fleets::default();
-    fleets.groups.insert(fleets.local.clone(), crate::ship::Fleet { members: vec![me, captain], ..default() });
+    fleets.groups.insert(fleets.local, crate::ship::Fleet { members: vec![me, captain], ..default() });
     w.insert_resource(fleets);
     w.init_resource::<crate::combat::ArmedBank>();
     (me, captain, enemy)
@@ -59,8 +59,8 @@ pub(crate) fn fleet(app: &mut App) -> (Entity, Entity, Entity) {
 
 /// A players table with two humans: a match (#369 phase 3).
 pub(crate) fn a_match() -> Players {
-    let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    Players { list: [(PlayerId(0), human("Player", Side::Player)), (PlayerId(1), human("Enemy", Side::Enemy))].into(), local: PlayerId(0), ..Default::default() }
+    let human = |side| Player { side, human: true };
+    Players { list: [(PlayerId(0), human(Side::Player)), (PlayerId(1), human(Side::Enemy))].into(), local: PlayerId(0), ..Default::default() }
 }
 
 /// #369 phase 3 F: in a match no frame is paused, and an order sent while the clock stands still (the loading screen's pause) waits for
@@ -717,7 +717,7 @@ fn an_attack_or_fire_when_possible_order_makes_the_ship_aggressive() {
     frame(&mut app, 40);
     assert_eq!(stance(&app), Stance::Aggressive);
     app.world_mut().get_mut::<crate::campaign::MissionShip>(captain).unwrap().stance = Stance::Defensive;
-    let owner = app.world().resource::<crate::ship::Fleets>().local.clone();
+    let owner = app.world().resource::<crate::ship::Fleets>().local;
     app.world_mut().resource_mut::<crate::ship::Fleets>().groups.get_mut(&owner).unwrap().cease_fire = true;
     send(&mut app, Kind::CeaseFire);
     frame(&mut app, 40);
@@ -728,10 +728,11 @@ fn an_attack_or_fire_when_possible_order_makes_the_ship_aggressive() {
 /// (local) the "Player" fleet (`ids[0]` its command ship, `ids[1]`, `ids[2]`).
 fn two_humans() -> (World, [Entity; 6]) {
     let (mut w, ids) = crate::ship::movement_tests::fleet_world();
-    let player = |owner: &str| Player { owner: owner.into(), side: Side::Player, human: true };
-    w.insert_resource(Players { list: [(PlayerId(0), player("Player")), (PlayerId(1), player("Ally"))].into(), local: PlayerId(0), ..Default::default() });
-    w.entity_mut(ids[3]).insert(crate::ship::FleetMember("Ally".into(), 1));
-    w.entity_mut(ids[4]).insert(crate::ship::FleetMember("Ally".into(), 0));
+    let player = |side| Player { side, human: true };
+    w.insert_resource(Players { list: [(PlayerId(0), player(Side::Player)), (PlayerId(1), player(Side(2)))].into(), local: PlayerId(0), ..Default::default() });
+    w.get_mut::<Ship>(ids[3]).unwrap().side = Side(2);
+    w.entity_mut(ids[3]).insert(crate::ship::FleetMember(1));
+    w.entity_mut(ids[4]).insert(crate::ship::FleetMember(0));
     crate::ship::reconcile_fleets(&mut w);
     (w, ids)
 }
@@ -748,7 +749,7 @@ fn each_human_has_a_command_ship_and_the_view_marks_only_the_local_ones() {
     assert_eq!(commander(&mut w, 1), [ids[4]], "player 1's fleet gets its own command ship");
     let marked: Vec<Entity> = w.query_filtered::<Entity, With<crate::PlayerShip>>().iter(&w).collect();
     assert_eq!(marked, [ids[0]], "the view's marker stays on the local player's");
-    assert_eq!(w.resource::<crate::ship::Fleets>().groups["Ally"].members, [ids[4], ids[3]]);
+    assert_eq!(w.resource::<crate::ship::Fleets>().groups[&Side(2)].members, [ids[4], ids[3]]);
     // Player 1's command ship sinks: the next ship of its fleet takes over, player 0's stays.
     w.get_mut::<crate::combat::Health>(ids[4]).unwrap().destroyed = true;
     crate::ship::reconcile_fleets(&mut w);
@@ -772,16 +773,16 @@ fn another_players_fleet_orders_and_p_leave_the_local_fleet_and_selection_alone(
     assert_eq!(commander(&mut w, 0), [ids[0]], "a P naming another player's ship does nothing");
     apply(&mut w, PlayerId(1), &Kind::Formation { formation: crate::ship::Formation::Diamond, hold: true });
     let fleets = w.resource::<crate::ship::Fleets>();
-    assert_eq!(fleets.groups["Ally"].formation, crate::ship::Formation::Diamond);
-    assert_eq!(fleets.groups["Player"].formation, crate::ship::Formation::None, "the sender's fleet takes the formation");
+    assert_eq!(fleets.groups[&Side(2)].formation, crate::ship::Formation::Diamond);
+    assert_eq!(fleets.groups[&Side::Player].formation, crate::ship::Formation::None, "the sender's fleet takes the formation");
     assert!(w.get::<crate::ship::FleetPilot>(ids[4]).unwrap().hold);
     assert!(!w.get::<crate::ship::FleetPilot>(ids[1]).unwrap().hold);
     apply(&mut w, PlayerId(1), &Kind::CeaseFire);
-    assert!(w.resource::<crate::ship::Fleets>().groups["Ally"].cease_fire);
-    assert!(!w.resource::<crate::ship::Fleets>().groups["Player"].cease_fire);
+    assert!(w.resource::<crate::ship::Fleets>().groups[&Side(2)].cease_fire);
+    assert!(!w.resource::<crate::ship::Fleets>().groups[&Side::Player].cease_fire);
     // A player with no fleet orders nothing.
     apply(&mut w, PlayerId(7), &Kind::CeaseFire);
-    assert!(!w.resource::<crate::ship::Fleets>().groups["Player"].cease_fire);
+    assert!(!w.resource::<crate::ship::Fleets>().groups[&Side::Player].cease_fire);
 }
 
 #[test]
@@ -801,7 +802,7 @@ fn in_single_player_the_command_ship_carries_both_marks() {
     w.get_mut::<crate::combat::Health>(ids[2]).unwrap().destroyed = true;
     crate::ship::reconcile_fleets(&mut w);
     assert_eq!(both(&mut w), ids[0], "the hand-over after a loss moves both");
-    w.entity_mut(ids[0]).insert(crate::ship::FleetMember("Enemy".into(), 1));
+    w.get_mut::<Ship>(ids[0]).unwrap().side = Side::Enemy;
     crate::ship::reconcile_fleets(&mut w);
     assert_eq!(both(&mut w), ids[1], "and so does the one after a capture");
 }
@@ -810,14 +811,15 @@ fn in_single_player_the_command_ship_carries_both_marks() {
 fn orders_are_the_local_players_and_a_tick_applies_them_by_player() {
     let mut app = battle();
     let (me, ..) = fleet(&mut app);
-    let them = app.world_mut().spawn((Ship::new(0, Side::Enemy), SpawnIndex(3), Commander(PlayerId(1)))).id();
+    // Player 1 is the local player here, so (with no players table) it commands the local fleet's side.
+    let them = app.world_mut().spawn((Ship::new(0, Side::Player), SpawnIndex(3), Commander(PlayerId(1)))).id();
     app.world_mut().resource_mut::<Players>().local = PlayerId(1);
     app.world_mut().run_system_once(|mut orders: Orders| orders.send(Kind::Engine { ship: Entity::PLACEHOLDER, engine: Engine::Faster })).unwrap();
     assert_eq!(app.world().resource::<Outbox>().0[0].player, PlayerId(1), "an order is stamped with the local player");
     app.world_mut().resource_mut::<Outbox>().0.clear();
     loaded(&mut app);
     // Player 1 sent first, but player 0 goes first: its hold stops the ship, then player 1's step up makes it Slow (the other way
-    // round the hold would leave it stopped). A hold is no engine order, so player 0 may give it to a ship of no fleet.
+    // round the hold would leave it stopped). A hold is no engine order, so player 0 (no fleet without a table) may give it.
     app.world_mut().get_mut::<Ship>(them).unwrap().order = EngineOrder::Full;
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Engine { ship: them, engine: Engine::Faster } });
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(0), kind: Kind::Hold { ship: them, on: true } });
@@ -849,13 +851,8 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     let mut app = battle();
     app.add_message::<crate::docking::DockMsg>();
     let (_, captain, _) = fleet(&mut app);
-    let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    app.world_mut().insert_resource(Players {
-        list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(),
-        local: PlayerId(0),
-        ..Default::default()
-    });
-    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Player".into(), 1));
+    app.world_mut().insert_resource(a_match());
+    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember(1));
     loaded(&mut app);
     let push = |app: &mut App, player: u8, to: Vec3| {
         app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(player), kind: Kind::Move { ship: captain, to, append: false } })
@@ -870,7 +867,7 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "the owner's goes through");
     // Boarded and taken: the ship is the captor's now.
-    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
+    app.world_mut().get_mut::<Ship>(captain).unwrap().side = Side::Enemy;
     push(&mut app, 0, Vec3::NEG_X);
     through(&mut app);
     assert_eq!(destination(&app), Some(Vec3::X), "after the capture the old owner's move is dropped");
@@ -884,20 +881,20 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
 #[test]
 fn a_human_players_ships_are_human_on_any_team_and_an_allied_computers_are_not() {
     use crate::ship::{FleetMember, Fleets, is_human_ship};
-    let entry = |owner: &str, side, human| Player { owner: owner.into(), side, human };
+    let entry = |side, human| Player { side, human };
     let players = Players {
-        list: [(PlayerId(0), entry("Hero", Side::Player, true)), (PlayerId(1), entry("Rival", Side(3), true)), (PlayerId(2), entry("Ally", Side::Player, false))].into(),
+        list: [(PlayerId(0), entry(Side::Player, true)), (PlayerId(1), entry(Side(3), true)), (PlayerId(2), entry(Side(2), false))].into(),
         local: PlayerId(0),
         ..Default::default()
     };
-    let fleets = Fleets { local: "Hero".into(), ..default() };
-    let ship = |owner: &str| FleetMember(owner.into(), 0);
-    assert!(is_human_ship(Side::Player, Some(&ship("Hero")), Some(&players), Some(&fleets)));
-    assert!(is_human_ship(Side(3), Some(&ship("Rival")), Some(&players), Some(&fleets)), "the second human, on another team");
-    assert!(!is_human_ship(Side::Player, Some(&ship("Ally")), Some(&players), Some(&fleets)), "an allied computer fleet");
+    let fleets = Fleets { local: Side::Player, ..default() };
+    let ship = FleetMember(0);
+    assert!(is_human_ship(Side::Player, Some(&ship), Some(&players), Some(&fleets)));
+    assert!(is_human_ship(Side(3), Some(&ship), Some(&players), Some(&fleets)), "the second human, on another team");
+    assert!(!is_human_ship(Side(2), Some(&ship), Some(&players), Some(&fleets)), "an allied computer fleet");
     assert!(is_human_ship(Side::Player, None, Some(&players), Some(&fleets)), "a ship of no fleet on the player's side, as before");
-    assert!(!is_human_ship(Side(3), Some(&ship("Rival")), None, Some(&fleets)), "no table: only the local fleet");
-    assert!(is_human_ship(Side::Player, Some(&ship("Hero")), None, Some(&fleets)));
+    assert!(!is_human_ship(Side(3), Some(&ship), None, Some(&fleets)), "no table: only the local fleet");
+    assert!(is_human_ship(Side::Player, Some(&ship), None, Some(&fleets)));
 }
 
 /// The difficulty is battle setup (#692): the header records it, a replay plays at the recorded level whatever the local option, and
@@ -1005,13 +1002,8 @@ fn only_the_local_players_move_order_places_the_destination_marker() {
     app.add_message::<crate::docking::DockMsg>();
     app.init_resource::<crate::course::LastMoveMark>();
     let (_, captain, _) = fleet(&mut app);
-    let player = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-    app.world_mut().insert_resource(Players {
-        list: [(PlayerId(0), player("Player", Side::Player)), (PlayerId(1), player("Enemy", Side::Enemy))].into(),
-        local: PlayerId(0),
-        ..Default::default()
-    });
-    app.world_mut().entity_mut(captain).insert(crate::ship::FleetMember("Enemy".into(), 0));
+    app.world_mut().insert_resource(a_match());
+    app.world_mut().get_mut::<Ship>(captain).unwrap().side = Side::Enemy; // player 1's
     loaded(&mut app);
     let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Move { ship: captain, to: Vec3::Z, append: false } });

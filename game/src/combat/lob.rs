@@ -323,16 +323,16 @@ pub fn ram_damage(
     mut last: ResMut<super::LastDamager>,
 ) {
     let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
-    let human = |s: &Ship, ms: Option<&crate::campaign::MissionShip>, m: Option<&crate::ship::FleetMember>| factors.human(ms.map(|x| &x.owner), m, s.side);
+    let human = |s: &Ship, m: Option<&crate::ship::FleetMember>| factors.human(m, s.side);
     for r in msgs.read() {
-        let rammer = ships.get(r.b).ok().map(|(s, _, _, ms, m)| human(s, ms, m));
+        let rammer = ships.get(r.b).ok().map(|(s, _, _, _, m)| human(s, m));
         let Ok((ship, tf, mut hp, ms, member)) = ships.get_mut(r.a) else { continue };
         if hp.destroyed {
             continue;
         }
         let class = &lib.classes[ship.class];
         // A rock's touch has no owner: it rams like a computer ship.
-        let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, ms, member), false);
+        let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, member), false);
         let Some(k) = crate::collision::nearest_section(class, tf, r.at).filter(|k| *k < hp.sections.len()) else { continue };
         let d = r.damage * scale;
         apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);

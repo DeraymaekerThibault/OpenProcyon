@@ -100,7 +100,8 @@ fn drive_lent(
     if std::env::var_os("PROCYON_AUTOINVULN").is_some()
         && let Some(owner) = world.iter().find(|u| u.primary).map(|u| u.owner.clone())
     {
-        for s in ships.iter().filter(|s| s.mission.owner == owner.as_str()) {
+        let side = mission.script.alliances.side_or_neutral(&owner);
+        for s in ships.iter().filter(|s| s.ship.side == side && s.boat.is_none()) {
             extra.board.write(crate::boarding::BoardMsg::Boardable(s.entity, false));
         }
     }
@@ -112,12 +113,12 @@ fn drive_lent(
     if flee != *extra.fleet_fleeing {
         *extra.fleet_fleeing = flee;
         commands.queue(move |w: &mut World| {
-            let owner = w.resource::<crate::ship::Fleets>().local.clone();
+            let owner = w.resource::<crate::ship::Fleets>().local;
             let Some(fleet) = w.resource::<crate::ship::Fleets>().groups.get(&owner).cloned() else { return };
             let kind = if fleet.formation == crate::ship::Formation::None { crate::ship::Formation::Column } else { fleet.formation };
-            crate::ship::set_formation(w, &owner, Some(kind), flee);
+            crate::ship::set_formation(w, owner, Some(kind), flee);
             if fleet.cease_fire != flee {
-                crate::ship::fleet_help(w, &owner, false); // toggles cease fire
+                crate::ship::fleet_help(w, owner, false); // toggles cease fire
             }
         });
     }
@@ -190,8 +191,8 @@ fn drive_lent(
         extra.pilot.helped = aim;
         if aim.is_some() {
             commands.queue(|w: &mut World| {
-                let owner = w.resource::<crate::ship::Fleets>().local.clone();
-                crate::ship::fleet_help(w, &owner, true);
+                let owner = w.resource::<crate::ship::Fleets>().local;
+                crate::ship::fleet_help(w, owner, true);
             });
         }
     }
@@ -905,7 +906,7 @@ fn autopilot(
     // exercised. Re-applied every tick, overriding the rules' own vulnerability changes for those ships; a "lost" outcome then only
     // comes from rules that do not need a player ship to sink.
     if std::env::var_os("PROCYON_AUTOINVULN").is_some() {
-        for mut s in ships.iter_mut().filter(|s| s.mission.owner == p.owner.as_str()) {
+        for mut s in ships.iter_mut().filter(|s| s.boat.is_none() && s.ship.side == sc.alliances.side_or_neutral(&p.owner)) {
             s.mission.invuln = 1.0;
         }
     }

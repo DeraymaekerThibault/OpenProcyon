@@ -10,6 +10,7 @@ fn app(mission: &str) -> App {
         .insert_resource(crate::testutil::lib())
         .insert_resource(crate::combat::SimRng::new(5))
         .init_resource::<crate::scenario::Difficulty>()
+        .insert_resource(crate::campaign::load_id(mission).script.alliances)
         .insert_resource(crate::campaign::load_id(mission))
         .add_message::<ShipLost>()
         .add_message::<PickedUp>()
@@ -21,8 +22,8 @@ fn ship(app: &mut App, class: &str, owner: &str, at: Vec3, flag: bool) -> Entity
     let lib = app.world().resource::<Library>();
     let ci = lib.index(class);
     let health = Health::new(&lib.classes[ci]);
-    let s = Ship { heading: 0.0, ..Ship::new(ci, Side::Player) };
-    let ms = MissionShip { id: -1, name: class.into(), owner: owner.into(), visible: true, create_lifeboats: flag, ..Default::default() };
+    let s = Ship { heading: 0.0, ..Ship::new(ci, app.world().resource::<crate::alliance::Alliances>().side_or_neutral(owner)) };
+    let ms = MissionShip { id: -1, name: class.into(), visible: true, create_lifeboats: flag, ..Default::default() };
     app.world_mut().spawn((s, health, Transform::from_translation(at), ms)).id()
 }
 fn boats(app: &mut App) -> Vec<(crate::names::Owner, String, Vec3)> {
@@ -175,8 +176,8 @@ fn abandon_app() -> App {
 }
 fn hull(app: &mut App, at: Vec3) -> Entity {
     let health = Health::new(&app.world().resource::<Library>().classes[0]);
-    let ms = MissionShip { name: "Hull".into(), owner: "Navy".into(), visible: true, create_lifeboats: true, ..default() };
-    app.world_mut().spawn((Ship::new(0, Side::Player), health, Transform::from_translation(at), ms)).id()
+    let ms = MissionShip { name: "Hull".into(), visible: true, create_lifeboats: true, ..default() };
+    app.world_mut().spawn((Ship::new(0, Side(3)), health, Transform::from_translation(at), ms)).id()
 }
 fn boat_count(app: &mut App) -> usize {
     app.world_mut().query::<&Lifeboat>().iter(app.world()).count()

@@ -1,33 +1,31 @@
 use super::*;
 use crate::EngineOrder;
+/// The players of `fleet_world`: ships 0-3 are the human's ("Player"), 4 an allied computer's ("Ally"), 5 the enemy's.
+fn fleet_side(i: usize) -> Side {
+    [Side::Player, Side::Player, Side::Player, Side::Player, Side(2), Side::Enemy][i]
+}
+/// The alliance table of `fleet_world`: "Ally" is on the human's team.
+fn fleet_table() -> crate::alliance::Alliances {
+    let mut t = crate::alliance::Alliances::default();
+    t.add_player("Player", Side::Player);
+    t.add_player("Enemy", Side::Enemy);
+    t.add_player("Ally", Side(2));
+    t.set(Side::Player, Side(2), true);
+    t
+}
 pub fn fleet_world() -> (World, [Entity; 6]) {
     let mut w = World::new();
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
     let ids = std::array::from_fn(|i| {
-        w.spawn((
-            Ship { heading: 0.0, ..Ship::new(ci, if i == 5 { Side::Enemy } else { Side::Player }) },
-            Health::new(class),
-            Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0),
-            FleetMember(
-                if i < 4 {
-                    "Player"
-                } else if i == 4 {
-                    "Ally"
-                } else {
-                    "Enemy"
-                }
-                .into(),
-                i,
-            ),
-        ))
-        .id()
+        w.spawn((Ship { heading: 0.0, ..Ship::new(ci, fleet_side(i)) }, Health::new(class), Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0), FleetMember(i))).id()
     });
     w.entity_mut(ids[0]).insert(PlayerShip);
     w.insert_resource(lib);
     w.insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None });
-    w.insert_resource(Fleets { local: "Player".into(), ..default() });
+    w.insert_resource(Fleets { local: Side::Player, ..default() });
+    w.insert_resource(fleet_table());
     // Fleet keys send P as an order (`commands::Kind::Promote`).
     w.init_resource::<crate::commands::Outbox>();
     reconcile_fleets(&mut w);
@@ -89,9 +87,9 @@ fn promotion_checks_membership_reorders_and_preserves_speed_not_camera() {
 #[ignore = "needs imported assets"]
 fn scripted_cross_group_primary_retires_standin_and_updates_mission_identity() {
     let (mut w, ids) = fleet_world();
-    let ms = |id, owner: &str, name: &str| campaign::MissionShip { id, owner: owner.into(), name: name.into(), visible: true, ..Default::default() };
-    w.entity_mut(ids[0]).insert(ms(-1, "Player", "RLS Stand-in"));
-    w.entity_mut(ids[4]).insert(ms(99, "Players Ships", "RLS St Roch"));
+    let ms = |id, name: &str| campaign::MissionShip { id, name: name.into(), visible: true, ..Default::default() };
+    w.entity_mut(ids[0]).insert(ms(-1, "RLS Stand-in"));
+    w.entity_mut(ids[4]).insert(ms(99, "RLS St Roch"));
     w.insert_resource(campaign::load_id("mission09"));
     w.insert_resource(crate::scenario::Battle { campaign: true });
     assert!(!promote(&mut w, PlayerId(0), ids[4], false));
@@ -99,7 +97,7 @@ fn scripted_cross_group_primary_retires_standin_and_updates_mission_identity() {
     assert!(w.get_entity(ids[0]).is_err());
     assert_eq!(w.resource::<Fleets>().primary(), Some(ids[4]));
     assert_eq!(w.resource::<Fleets>().selected, Some(ids[4]));
-    assert_eq!(w.get::<campaign::MissionShip>(ids[4]).unwrap().owner, "Player");
+    assert_eq!(w.get::<Ship>(ids[4]).unwrap().side, Side::Player, "the new command ship is the human's");
     assert_eq!(w.query_filtered::<Entity, With<PlayerShip>>().iter(&w).count(), 1);
     assert!(!w.resource::<Fleets>().roster().contains(&ids[0]));
 }
@@ -108,29 +106,29 @@ fn scripted_cross_group_primary_retires_standin_and_updates_mission_identity() {
 #[ignore = "needs imported assets"]
 fn formation_detach_attack_rejoin_release_and_fleet_help_are_per_secondary() {
     let (mut w, ids) = fleet_world();
-    set_formation(&mut w, "Player", Some(Formation::Diamond), true);
+    set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(!w.get::<FleetPilot>(ids[0]).unwrap().hold);
     w.get_mut::<FleetPilot>(ids[1]).unwrap().move_to(Vec3::X * 100.0);
     attack(&mut w, ids[2], ids[5]);
     assert!(!w.get::<FleetPilot>(ids[1]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[2]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[3]).unwrap().hold);
-    set_formation(&mut w, "Player", Some(Formation::Diamond), true);
+    set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(ids[1..4].iter().all(|e| w.get::<FleetPilot>(*e).unwrap().hold));
     assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
-    set_formation(&mut w, "Player", Some(Formation::Diamond), false);
-    assert_eq!(w.resource::<Fleets>().groups["Player"].formation, Formation::Diamond);
+    set_formation(&mut w, Side::Player, Some(Formation::Diamond), false);
+    assert_eq!(w.resource::<Fleets>().groups[&Side::Player].formation, Formation::Diamond);
     assert!(ids[1..4].iter().all(|e| !w.get::<FleetPilot>(*e).unwrap().hold));
     w.get_mut::<TargetSlot>(ids[2]).unwrap().0 = None;
-    fleet_help(&mut w, "Player", true); // No primary target: no invented attack.
+    fleet_help(&mut w, Side::Player, true); // No primary target: no invented attack.
     assert!(ordered(&w, ids[2]).is_none());
     crate::testutil::set_command_target(&mut w, Some(ids[5]));
-    fleet_help(&mut w, "Player", true);
+    fleet_help(&mut w, Side::Player, true);
     assert!(ids[1..4].iter().all(|e| ordered(&w, *e) == Some(ids[5])));
-    fleet_help(&mut w, "Player", false);
+    fleet_help(&mut w, Side::Player, false);
     assert!(!w.get::<FleetPilot>(ids[0]).unwrap().hold_fire);
     assert!(ids[1..4].iter().all(|e| w.get::<FleetPilot>(*e).unwrap().hold_fire));
-    fleet_help(&mut w, "Player", false);
+    fleet_help(&mut w, Side::Player, false);
     assert!(ids[1..4].iter().all(|e| !w.get::<FleetPilot>(*e).unwrap().hold_fire));
 }
 
@@ -149,12 +147,12 @@ fn all_layouts_custom_and_rotated_following_preserve_altitude_and_limits() {
     assert_eq!(formation_slots(Formation::None, &radii), vec![Vec3::ZERO; 4]);
     let (mut w, ids) = fleet_world();
     w.get_mut::<Transform>(ids[0]).unwrap().rotation = Quat::from_rotation_y(PI / 2.0);
-    set_formation(&mut w, "Player", Some(Formation::Custom), true);
+    set_formation(&mut w, Side::Player, Some(Formation::Custom), true);
     let before = w.get::<Transform>(ids[1]).unwrap().translation;
     fleet_follow(&mut w);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints, Vec::<Vec3>::new()); // Already at its captured slot.
     assert_eq!(w.get::<Transform>(ids[1]).unwrap().translation, before);
-    set_formation(&mut w, "Player", Some(Formation::Column), true);
+    set_formation(&mut w, Side::Player, Some(Formation::Column), true);
     let slot = w.get::<FleetPilot>(ids[1]).unwrap().slot;
     fleet_follow(&mut w);
     // The order is only picked up at the follower's next re-plan (retail: up to 4.2 s later): still on the old plan, so no new waypoint.
@@ -172,7 +170,7 @@ fn all_layouts_custom_and_rotated_following_preserve_altitude_and_limits() {
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints[0].y, 25.0);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().cap, 0.2);
     assert!((0.0..=2.0).contains(&w.get::<Ship>(ids[1]).unwrap().throttle.unwrap()));
-    set_formation(&mut w, "Player", Some(Formation::None), false);
+    set_formation(&mut w, Side::Player, Some(Formation::None), false);
     assert!(ids[1..4].iter().all(|e| !w.get::<FleetPilot>(*e).unwrap().hold));
 }
 
@@ -182,7 +180,7 @@ fn a_follower_closes_on_its_slot_at_its_own_emergency_speed() {
     // Retail: the formation follower's top speed is its speed at full throttle, i.e. Emergency (a Cutter closed at ~9, twice its Ahead
     // Full), so it keeps up with a leader sailing at Emergency.
     let (mut w, ids) = fleet_world();
-    set_formation(&mut w, "Player", Some(Formation::Column), true);
+    set_formation(&mut w, Side::Player, Some(Formation::Column), true);
     let slot = w.get::<Transform>(ids[0]).unwrap().translation + w.get::<FleetPilot>(ids[1]).unwrap().slot;
     w.get_mut::<Transform>(ids[1]).unwrap().translation = slot + Vec3::Z * 200.0; // well behind its slot, facing it
     w.get_mut::<Ship>(ids[0]).unwrap().speed = 8.0;
@@ -201,7 +199,7 @@ fn a_replacement_command_ship_takes_over_the_command_cap_not_its_own() {
     w.get_mut::<Ship>(ids[1]).unwrap().cap = 0.0;
     // A rule capping the captured flagship (now the enemy's) does not pass its 0 on.
     w.get_mut::<Ship>(ids[0]).unwrap().cap = 0.0;
-    w.get_mut::<FleetMember>(ids[0]).unwrap().0 = "Enemy".into(); // captured
+    w.get_mut::<Ship>(ids[0]).unwrap().side = Side::Enemy; // captured
     reconcile_fleets(&mut w);
     assert_eq!(w.resource::<Fleets>().primary(), Some(ids[1]));
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().cap, 1.0);
@@ -242,14 +240,15 @@ fn destruction_despawn_empty_and_scenario_reset_clear_stale_fleet_state() {
     reconcile_fleets(&mut w);
     assert_eq!(w.resource::<Fleets>().primary(), Some(ids[2]));
     assert!(w.get::<PlayerShip>(ids[2]).is_some());
-    w.get_mut::<FleetMember>(ids[2]).unwrap().0 = "Enemy".into();
+    w.get_mut::<Ship>(ids[2]).unwrap().side = Side::Enemy;
     reconcile_fleets(&mut w);
     assert_eq!(w.resource::<Fleets>().roster(), &[ids[3]]);
     assert!(w.get::<PlayerShip>(ids[2]).is_none());
     *w.get_mut::<TargetSlot>(ids[3]).unwrap() = TargetSlot::order(Some(ids[5]), None);
-    w.get_mut::<Ship>(ids[5]).unwrap().side = Side::Player;
+    w.resource_mut::<crate::alliance::Alliances>().set(Side::Player, Side::Enemy, true);
     reconcile_fleets(&mut w);
-    assert!(ordered(&w, ids[3]).is_none(), "capture/alliance changes must not leave a friendly attack target");
+    assert!(ordered(&w, ids[3]).is_none(), "an alliance change must not leave a friendly attack target");
+    w.resource_mut::<crate::alliance::Alliances>().set(Side::Player, Side::Enemy, false);
     w.despawn(ids[3]);
     reconcile_fleets(&mut w);
     assert_eq!(w.resource::<Fleets>().selected, None);
@@ -451,7 +450,7 @@ fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
         let base = w
             .spawn((
                 Transform::from_xyz(0.0, 0.0, -5000.0),
-                combat::BaseSide(Side::Player),
+                crate::campaign::MissionBase::new(-1, Side::Player),
                 Health { sections: vec![], core: 100.0, destroyed: false },
                 combat::ArmedBase { class: 0 },
             ))
@@ -689,7 +688,7 @@ fn allied_ships_and_the_humans_other_ships_hunt_the_enemy_base_the_ship_the_huma
     w.despawn(ids[5]);
     let class = w.resource::<Library>().index("Base_SmugglersCamp");
     let health = Health::new(&w.resource::<Library>().classes[class]);
-    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), combat::BaseSide(Side::Enemy), health, combat::ArmedBase { class }));
+    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), crate::campaign::MissionBase::new(-1, Side::Enemy), health, combat::ArmedBase { class }));
     w.insert_resource(crate::Config { speed: 1.0, ..default() });
     w.init_resource::<crate::environment::Sensors>();
     w.init_resource::<Time>();
@@ -876,14 +875,13 @@ fn fleet_orders_as_commands_do_what_the_buttons_did() {
         let mut w = World::new();
         let class = crate::fixed_tests::synthetic_class();
         let ids: [Entity; 6] = std::array::from_fn(|i| {
-            let side = if i == 5 { Side::Enemy } else { Side::Player };
-            let owner = ["Player", "Player", "Player", "Player", "Ally", "Enemy"][i];
-            w.spawn((Ship { heading: 0.0, ..Ship::new(0, side) }, Health::new(&class), Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0), FleetMember(owner.into(), i))).id()
+            w.spawn((Ship { heading: 0.0, ..Ship::new(0, fleet_side(i)) }, Health::new(&class), Transform::from_xyz(i as f32 * 50.0, 0.0, 0.0), FleetMember(i))).id()
         });
         w.entity_mut(ids[0]).insert(PlayerShip);
         w.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
         w.insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None });
-        w.insert_resource(Fleets { local: "Player".into(), ..default() });
+        w.insert_resource(Fleets { local: Side::Player, ..default() });
+        w.insert_resource(fleet_table());
         reconcile_fleets(&mut w);
         (w, ids)
     };
@@ -893,18 +891,18 @@ fn fleet_orders_as_commands_do_what_the_buttons_did() {
     for w in [&mut direct, &mut sent] {
         crate::testutil::set_command_target(w, Some(ids[5]));
     }
-    set_formation(&mut direct, "Player", Some(Formation::Column), true);
+    set_formation(&mut direct, Side::Player, Some(Formation::Column), true);
     apply(&mut sent, crate::commands::PlayerId(0), &Kind::Formation { formation: Formation::Column, hold: true });
     assert!(pilots(&sent, &ids) == pilots(&direct, &ids));
-    assert_eq!(sent.resource::<Fleets>().groups["Player"].formation, Formation::Column);
-    fleet_help(&mut direct, "Player", true);
+    assert_eq!(sent.resource::<Fleets>().groups[&Side::Player].formation, Formation::Column);
+    fleet_help(&mut direct, Side::Player, true);
     apply(&mut sent, crate::commands::PlayerId(0), &Kind::FleetAttack);
     assert!(pilots(&sent, &ids) == pilots(&direct, &ids));
     assert!(ids[1..4].iter().all(|e| ordered(&sent, *e) == Some(ids[5])));
-    fleet_help(&mut direct, "Player", false);
+    fleet_help(&mut direct, Side::Player, false);
     apply(&mut sent, crate::commands::PlayerId(0), &Kind::CeaseFire);
     assert!(pilots(&sent, &ids) == pilots(&direct, &ids));
-    assert!(sent.resource::<Fleets>().groups["Player"].cease_fire);
+    assert!(sent.resource::<Fleets>().groups[&Side::Player].cease_fire);
     assert!(promote(&mut direct, PlayerId(0), ids[2], false));
     apply(&mut sent, crate::commands::PlayerId(0), &Kind::Promote { ship: ids[2] });
     assert!(pilots(&sent, &ids) == pilots(&direct, &ids));
@@ -939,7 +937,7 @@ fn without_a_target_aggressive_explores_and_the_others_stop_unless_on_a_course_o
     let mut w = captain_world(false);
     let ship = |w: &mut World, stance, waypoints: Vec<Vec3>| {
         let e = captain_ship(w, Side::Enemy, Vec3::ZERO);
-        w.entity_mut(e).insert(campaign::MissionShip { stance, ..campaign::MissionShip::placed(1, "s".into(), "o".into()) });
+        w.entity_mut(e).insert(campaign::MissionShip { stance, ..campaign::MissionShip::placed(1, "s".into()) });
         let mut s = w.get_mut::<Ship>(e).unwrap();
         (s.waypoints, s.order) = (waypoints, EngineOrder::Full);
         e
@@ -969,7 +967,7 @@ fn a_gunless_aggressive_ship_rams_after_taking_a_friends_target() {
     let (ship, mate) = (captain_ship(&mut w, Side::Enemy, Vec3::ZERO), captain_ship(&mut w, Side::Enemy, Vec3::X * 10.0));
     let (_far, other) = (captain_ship(&mut w, Side::Player, Vec3::X * 5000.0), captain_ship(&mut w, Side::Player, Vec3::Z * 7000.0));
     for e in [ship, mate] {
-        w.entity_mut(e).insert(FleetMember("computer".into(), 0));
+        w.entity_mut(e).insert(FleetMember(0));
     }
     w.get_mut::<crate::ship::TargetSlot>(mate).unwrap().0 = Some(crate::ship::Held { target: other, age: 0.0, aim: Some(Vec3::ZERO), can_override: false });
     w.entity_mut(mate).insert(crate::docking::Docker::repair(other)); // keeps the mate's target as it is
@@ -994,7 +992,7 @@ fn a_persistent_ship_fires_from_its_path_then_holds_and_attacks_without_one() {
     let foe = captain_ship(&mut w, Side(2), Vec3::ZERO);
     let persistent = |w: &mut World, at: Vec3, path: Vec<Vec3>| {
         let e = captain_ship(w, Side::Enemy, at);
-        w.entity_mut(e).insert(campaign::MissionShip { stance: crate::rules::Stance::Persistent, ..campaign::MissionShip::placed(1, "p".into(), "o".into()) });
+        w.entity_mut(e).insert(campaign::MissionShip { stance: crate::rules::Stance::Persistent, ..campaign::MissionShip::placed(1, "p".into()) });
         let mut s = w.get_mut::<Ship>(e).unwrap();
         (s.waypoints, s.order) = (path, EngineOrder::Full);
         e
@@ -1045,9 +1043,7 @@ fn a_computer_captain_takes_a_dragon_hostile_to_its_own_side() {
 /// hostile in sight.
 #[test]
 fn a_ship_without_a_stance_is_aggressive_in_a_mission_and_a_skirmish() {
-    for (campaign, ms) in
-        [(true, Some(campaign::MissionShip::placed(1, "a".into(), "o".into()))), (true, Some(campaign::MissionShip { visible: true, ..default() })), (false, None)]
-    {
+    for (campaign, ms) in [(true, Some(campaign::MissionShip::placed(1, "a".into()))), (true, Some(campaign::MissionShip { visible: true, ..default() })), (false, None)] {
         let mut w = captain_world(campaign);
         let foe = captain_ship(&mut w, Side::Player, Vec3::X * 50.0);
         let ship = captain_ship(&mut w, Side::Enemy, Vec3::ZERO);
@@ -1065,10 +1061,9 @@ fn a_ship_without_a_stance_is_aggressive_in_a_mission_and_a_skirmish() {
 #[test]
 fn the_humans_other_ships_are_captained_and_stop_rather_than_explore() {
     let mut w = captain_world(false);
-    let local = w.resource::<Fleets>().local.clone();
     let mine = |w: &mut World, at: Vec3, me: bool| {
         let e = captain_ship(w, Side::Player, at);
-        w.entity_mut(e).insert(FleetMember(local.clone(), 1));
+        w.entity_mut(e).insert(FleetMember(1));
         if me {
             w.entity_mut(e).insert(crate::commands::Commander(crate::commands::PlayerId(0)));
         }
@@ -1077,7 +1072,7 @@ fn the_humans_other_ships_are_captained_and_stop_rather_than_explore() {
     };
     let foe = captain_ship(&mut w, Side::Enemy, Vec3::X * 60.0);
     let (steered, hunter, idle) = (mine(&mut w, Vec3::X * 50.0, true), mine(&mut w, Vec3::X * 30.0, false), mine(&mut w, Vec3::Z * 4000.0, false));
-    w.entity_mut(idle).insert(campaign::MissionShip { stance: crate::rules::Stance::Defensive, ..campaign::MissionShip::placed(1, "i".into(), "o".into()) });
+    w.entity_mut(idle).insert(campaign::MissionShip { stance: crate::rules::Stance::Defensive, ..campaign::MissionShip::placed(1, "i".into()) });
     think(&mut w);
     let t = |e| w.get::<crate::ship::TargetSlot>(e).and_then(crate::ship::TargetSlot::target);
     assert_eq!((t(hunter), w.get::<Ship>(hunter).unwrap().order), (Some(foe), EngineOrder::Emergency), "it hunts what it sees");
@@ -1090,7 +1085,7 @@ fn the_humans_other_ships_are_captained_and_stop_rather_than_explore() {
     assert_eq!(w.get::<crate::ship::TargetSlot>(far).and_then(crate::ship::TargetSlot::target), Some(foe), "out of sight, an Aggressive one takes a fleet mate's target");
     let mut w = captain_world(false);
     let lone = captain_ship(&mut w, Side::Player, Vec3::ZERO);
-    w.entity_mut(lone).insert(FleetMember(local.clone(), 1));
+    w.entity_mut(lone).insert(FleetMember(1));
     w.get_mut::<Ship>(lone).unwrap().order = EngineOrder::Full;
     think(&mut w);
     let s = w.get::<Ship>(lone).unwrap();
@@ -1107,7 +1102,7 @@ fn a_base_of_an_owner_outside_the_battle_is_a_target_one_of_no_owner_is_not() {
         let base = w
             .spawn((
                 Transform::from_xyz(0.0, 0.0, -3000.0),
-                campaign::MissionBase { id: 1, owner: owner.into() },
+                campaign::MissionBase::new(1, crate::alliance::Alliances::default().side_or_neutral(owner)),
                 Health { sections: vec![], core: 100.0, destroyed: false },
                 combat::ArmedBase { class: 0 },
             ))
@@ -1128,7 +1123,7 @@ fn an_aggressive_mission_ship_with_nothing_in_reach_explores_instead_of_holding(
     let friend = captain_ship(&mut w, Side::Enemy, Vec3::X * 4000.0);
     let ship = |w: &mut World, ordered: Option<Entity>, waypoints: Vec<Vec3>, order| {
         let e = captain_ship(w, Side::Enemy, Vec3::ZERO);
-        w.entity_mut(e).insert(campaign::MissionShip { ordered, ..campaign::MissionShip::placed(1, "p".into(), "Pirates".into()) });
+        w.entity_mut(e).insert(campaign::MissionShip { ordered, ..campaign::MissionShip::placed(1, "p".into()) });
         let mut s = w.get_mut::<Ship>(e).unwrap();
         (s.waypoints, s.order) = (waypoints, order);
         e
@@ -1180,7 +1175,7 @@ fn a_defensive_ship_answers_a_visible_attacker_in_scan_range_that_targets_it() {
         let mut w = captain_world(false);
         let attacker = captain_ship(&mut w, Side::Player, attacker_at);
         let me = captain_ship(&mut w, Side::Enemy, Vec3::ZERO);
-        w.entity_mut(me).insert(campaign::MissionShip { stance: crate::rules::Stance::Defensive, ..campaign::MissionShip::placed(1, "d".into(), "o".into()) });
+        w.entity_mut(me).insert(campaign::MissionShip { stance: crate::rules::Stance::Defensive, ..campaign::MissionShip::placed(1, "d".into()) });
         w.entity_mut(attacker).insert((FleetPilot::default(), TargetSlot::order(Some(me), None), crate::commands::Commander(crate::commands::PlayerId(0))));
         if cloaked {
             w.entity_mut(attacker).insert(crate::cloak::Cloak::new(true));
@@ -1210,7 +1205,7 @@ fn an_unknown_stance_obeys_orders_and_paths_but_picks_nothing_itself() {
     let foe = captain_ship(&mut w, Side::Player, Vec3::X * 40.0);
     let ship = |w: &mut World, at: Vec3, waypoints: Vec<Vec3>| {
         let e = captain_ship(w, Side::Enemy, at);
-        w.entity_mut(e).insert(campaign::MissionShip { stance: crate::rules::Stance::Unknown, ..campaign::MissionShip::placed(1, "u".into(), "o".into()) });
+        w.entity_mut(e).insert(campaign::MissionShip { stance: crate::rules::Stance::Unknown, ..campaign::MissionShip::placed(1, "u".into()) });
         let mut s = w.get_mut::<Ship>(e).unwrap();
         (s.waypoints, s.order) = (waypoints, EngineOrder::Full);
         e

@@ -418,13 +418,12 @@ fn in_a_match_the_rules_run_inside_every_tick() {
         .add_systems(FixedUpdate, (|mut o: ResMut<Order>| o.0.push("move")).in_set(BattleSet::Simulate));
     crate::battle::schedule_rules(&mut app, |mut o: ResMut<Order>| o.0.push("rules"), On);
     let take = |app: &mut App| std::mem::take(&mut app.world_mut().resource_mut::<Order>().0);
-    let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
     let mut players = crate::commands::Players::default();
-    players.list.insert(crate::commands::PlayerId(0), human("Reds", Side::Player));
+    players.list.insert(crate::commands::PlayerId(0), crate::commands::Player { side: Side::Player, human: true });
     app.insert_resource(players.clone());
     frame(&mut app, 66);
     assert_eq!(take(&mut app), ["tick", "move", "tick", "move", "rules"], "one human: once per frame, after the ticks");
-    players.list.insert(crate::commands::PlayerId(1), human("Blues", Side(1)));
+    players.list.insert(crate::commands::PlayerId(1), crate::commands::Player { side: Side(1), human: true });
     app.insert_resource(players);
     frame(&mut app, 66);
     assert_eq!(take(&mut app), ["tick", "rules", "move", "tick", "rules", "move"], "a match: inside each tick, before movement");

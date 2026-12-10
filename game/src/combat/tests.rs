@@ -93,34 +93,23 @@ fn damage_scales_by_owner_and_difficulty() {
     }
 }
 
-/// Who counts as a human player's ship goes by owner (`commands::Players`), whatever the side: an allied computer fleet's ships are
-/// not, a second human's are, and a match with two humans is networked, so it takes no factor (#692).
+/// Who counts as a human player's ship goes by its owner, the side (`commands::Players`): an allied computer fleet's ships (a side of
+/// their own) are not, a second human's are, and a match with two humans is networked, so it takes no factor (#692).
 #[test]
 fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
     use crate::commands::{Player, PlayerId, Players};
-    use crate::ship::FleetMember;
-    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
-    let one = Players {
-        list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side::Player, false))].into(),
-        local: PlayerId(0),
-        ..Default::default()
-    };
+    let player = |side, human| Player { side, human };
+    let one = Players { list: [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side(1), false))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(1, Some(&one), None);
-    let (mine, ally) = (FleetMember("Player0".into(), 0), FleetMember("Player1".into(), 0));
-    assert!(f.human(None, Some(&mine), Side::Player) && !f.human(None, Some(&ally), Side::Player), "an allied computer fleet is not human");
-    assert_eq!(f.scale(None, f.human(None, Some(&ally), Side::Player), false), 1.0, "an ally's fire is not scaled");
-    assert_eq!(f.scale(Some(f.human(None, Some(&ally), Side::Player)), false, false), 1.0, "an ally's shells hit at x1");
+    assert!(f.human(None, Side::Player) && !f.human(None, Side(1)), "an allied computer fleet is not human");
+    assert_eq!(f.scale(None, f.human(None, Side(1)), false), 1.0, "an ally's fire is not scaled");
+    assert_eq!(f.scale(Some(f.human(None, Side(1))), false, false), 1.0, "an ally's shells hit at x1");
     assert_eq!(f.scale(Some(true), false, false), 2.0);
     assert!(!f.networked());
-    let two =
-        Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side(1), true))].into(), local: PlayerId(0), ..Default::default() };
+    let two = Players { list: [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side(1), true))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(0, Some(&two), None);
-    assert!(f.networked() && f.human(None, Some(&ally), Side(1)), "the second human's ships are human on any team");
+    assert!(f.networked() && f.human(None, Side(1)), "the second human's ships are human on any team");
     assert_eq!(f.scale(Some(true), true, false), 1.0, "networked: no factor");
-    // A mission ship goes by its mission owner (mission 2's allied SS Coventry is the script's computer).
-    let campaign = Players { list: [(PlayerId(0), player("Player", Side::Player, true))].into(), local: PlayerId(0), ..Default::default() };
-    let f = super::difficulty::Factors::new(1, Some(&campaign), None);
-    assert!(f.human(Some(&"Player".into()), None, Side::Player) && !f.human(Some(&"Coventry".into()), None, Side::Player));
 }
 
 #[test]
@@ -270,7 +259,8 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
     let lib = crate::testutil::lib();
     let class = lib.index("Base_SmugglersCamp");
     let spawn_base = |app: &mut App, owner: &str, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: owner.into() })).id();
+        let side = app.world().resource::<crate::alliance::Alliances>().side_or_neutral(owner);
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
@@ -280,7 +270,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
     spawn_base(&mut app, "NO PLAYER", 40.0);
     let c = lib.index("Ship_Navy_Torpedo");
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
-    let ms = crate::campaign::MissionShip { id: 1, name: "p".into(), owner: player.into(), invuln: 1.0, visible: true, ..Default::default() };
+    let ms = crate::campaign::MissionShip { id: 1, name: "p".into(), invuln: 1.0, visible: true, ..Default::default() };
     let player_ship = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), ms, PlayerShip)).id();
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
@@ -328,7 +318,7 @@ fn skirmish_bases_shoot_ships_of_other_sides_only() {
     let lib = crate::testutil::lib();
     let class = lib.index("Base_SmugglersCamp");
     let spawn_base = |app: &mut App, side: Side, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: format!("base{x}") }, BaseSide(side))).id();
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
@@ -355,7 +345,7 @@ fn a_volcano_lobs_one_aimed_shell_at_a_time() {
     let lib = crate::testutil::lib();
     let class = lib.index("Island_Volcano_01");
     let spawn_base = |app: &mut App, side: Side, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: format!("base{x}") }, BaseSide(side))).id();
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
@@ -385,7 +375,7 @@ fn a_silent_island_never_fires() {
     let lib = crate::testutil::lib();
     let class = lib.index("Island_Volcano_01");
     let spawn_base = |app: &mut App, side: Side, x: f32, neutral: bool| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: format!("base{x}") }, BaseSide(side))).id();
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 1.0, silent: !neutral, neutral }));
         app.world_mut().flush();
@@ -560,10 +550,10 @@ fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
     app.world_mut().entity_mut(me).insert(PlayerShip);
     // A skirmish map script tags every ship with MissionShip; there is no campaign Mission, so no rules AI sets its target.
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible, ..default() });
+    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { visible, ..default() });
     // A visible mate of the same owner: a hidden ship sees nothing itself, but shares its owner's sight (`Sensors::in_sight`).
     let mate = spawn(&mut app, Side::Enemy, -80.0);
-    app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible: true, ..default() });
+    app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { visible: true, ..default() });
     app.world_mut().get_mut::<crate::ship::TargetSlot>(enemy).unwrap().0 = Some(crate::ship::Held { target: me, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
     let mut bullets = std::collections::HashSet::new();
     for _ in 0..200 {
@@ -609,7 +599,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let class = lib.index("Base_PirateMP");
-    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: "base1".into() }, BaseSide(Side::Enemy))).id();
+    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
     app.world_mut().flush();
@@ -665,7 +655,7 @@ fn a_destroyed_base_part_blasts() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let class = lib.index("Base_PirateMP");
-    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: "base1".into() }, BaseSide(Side::Enemy))).id();
+    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), DamageFx::new(&lib.classes[class]), states));
     app.world_mut().flush();

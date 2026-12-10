@@ -250,9 +250,9 @@ pub fn plugin(app: &mut App) {
 fn hostile_pair(table: &crate::alliance::Alliances, a: Option<Side>, b: Option<Side>) -> bool {
     a.zip(b).is_some_and(|(a, b)| table.hostile(a, b))
 }
-/// The side of a ship, else of a base (`Alliances::base_side`).
-fn thing_side(table: &crate::alliance::Alliances, ship: Option<&Ship>, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> Option<Side> {
-    ship.map(|s| s.side).or_else(|| table.base_side(base, side))
+/// The owner of a ship, else of a base.
+fn thing_side(ship: Option<&Ship>, base: Option<&MissionBase>) -> Option<Side> {
+    ship.map(|s| s.side).or_else(|| base.map(|b| b.side))
 }
 
 /// Dev hook `--script board`: the player grapples the nearest enemy and boards it as soon as the menu would allow (smoke test, screenshots).

@@ -9,10 +9,7 @@ fn skirmish_dock_lights_show_on_friendly_bases_only() {
     let mut app = App::new();
     app.init_resource::<FxLib>().add_systems(Update, markers);
     let point = DockPoint { pos: Vec3::Z * 3.0, fwd: Vec3::NEG_Z };
-    let mut base = |side| {
-        let base = MissionBase { id: 1, owner: "b".into() };
-        app.world_mut().spawn((Transform::default(), Dockable::new(vec![point], true), base, crate::combat::BaseSide(side))).id()
-    };
+    let mut base = |side| app.world_mut().spawn((Transform::default(), Dockable::new(vec![point], true), MissionBase::new(1, side))).id();
     let (own, enemy) = (base(Side::Player), base(Side::Enemy));
     app.update();
     assert!(!app.world().get::<Dockable>(own).unwrap().markers.is_empty(), "our base shows its dock lights");
@@ -139,7 +136,7 @@ fn coventry_docks_and_repairs_at_norville_on_the_flight_plane() {
 #[ignore = "needs imported assets"]
 fn towing_detaches_only_its_formation_follower() {
     let (mut w, ids) = crate::ship::movement_tests::fleet_world();
-    crate::ship::set_formation(&mut w, "Player", Some(crate::ship::Formation::Column), true);
+    crate::ship::set_formation(&mut w, Side::Player, Some(crate::ship::Formation::Column), true);
     w.entity_mut(ids[1]).insert(Tower { towee: ids[4] });
     crate::ship::fleet_follow(&mut w);
     assert!(!w.get::<crate::ship::FleetPilot>(ids[1]).unwrap().hold);
@@ -187,16 +184,19 @@ fn repair_docking_is_for_computer_players_whatever_their_team() {
     app.add_systems(Update, ai_repair_dock.before(handle_messages));
     let docks = load_docks();
     let dock = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), dockable_for(&docks, "Base_Safetytown").unwrap())).id();
-    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
-    let list = [(PlayerId(0), player("Hero", Side::Player, true)), (PlayerId(1), player("Rival", Side::Enemy, true)), (PlayerId(2), player("Ally", Side::Player, false))];
+    let player = |side, human| Player { side, human };
+    let list = [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side::Enemy, true)), (PlayerId(2), player(Side(2), false))];
     app.insert_resource(Players { list: list.into(), local: PlayerId(0), ..Default::default() });
-    let hurt = |app: &mut App, owner: &str, side: Side| {
+    let mut table = crate::alliance::Alliances::default();
+    table.set(Side::Player, Side(2), true); // the computer ally, on the human's team
+    app.insert_resource(table);
+    let hurt = |app: &mut App, side: Side| {
         let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", side);
         h.sections[0] *= 0.5;
         h.sections[1] *= 0.5;
-        app.world_mut().spawn((Transform::default(), s, h, crate::collision::Drift::default(), crate::ship::FleetMember(owner.into(), 1))).id()
+        app.world_mut().spawn((Transform::default(), s, h, crate::collision::Drift::default(), crate::ship::FleetMember(1))).id()
     };
-    let (rival, ally) = (hurt(&mut app, "Rival", Side::Enemy), hurt(&mut app, "Ally", Side::Player));
+    let (rival, ally) = (hurt(&mut app, Side::Enemy), hurt(&mut app, Side(2)));
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
     assert!(app.world().get::<Docker>(rival).is_none(), "a human player's ship never docks on its own, on any team");
@@ -216,13 +216,13 @@ fn campaign_repair_skips_persistent_captains_and_docks_out_of_sight() {
     app.insert_resource(table).insert_resource(crate::campaign::load_id("mission10")).insert_resource(crate::scenario::Battle { campaign: true });
     app.add_systems(Update, ai_repair_dock.before(handle_messages));
     let docks = load_docks();
-    let dock = app.world_mut().spawn((Transform::default(), dockable_for(&docks, "Base_Safetytown").unwrap(), MissionBase { id: 1, owner: "merchants".into() })).id();
+    let dock = app.world_mut().spawn((Transform::default(), dockable_for(&docks, "Base_Safetytown").unwrap(), MissionBase::new(1, Side::Enemy))).id();
     let sight = lib.classes[lib.index("Ship_Pirate_Barque")].sight;
     let hurt = |app: &mut App, x: f32, stance: Stance| {
         let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", Side::Enemy);
         h.sections[0] *= 0.5;
         h.sections[1] *= 0.5;
-        let ms = crate::campaign::MissionShip { owner: "merchants".into(), stance, visible: true, ..default() };
+        let ms = crate::campaign::MissionShip { stance, visible: true, ..default() };
         app.world_mut().spawn((Transform::from_xyz(x, 0.0, 0.0), s, h, ms, crate::collision::Drift::default())).id()
     };
     let near = hurt(&mut app, 0.5 * sight, Stance::Aggressive);

@@ -952,11 +952,11 @@ fn markers(
     mut commands: Commands,
     fxl: Option<Res<FxLib>>,
     table: crate::alliance::Viewer,
-    mut q: Query<(Entity, &Transform, &mut Dockable, Option<&Health>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
+    mut q: Query<(Entity, &Transform, &mut Dockable, Option<&Health>, Option<&MissionBase>)>,
 ) {
     let Some(fxl) = fxl else { return };
-    for (e, tf, mut dk, h, base, side) in &mut q {
-        let on = dk.open() && !h.is_some_and(|h| h.destroyed) && !hostile_base(&table, base, side);
+    for (e, tf, mut dk, h, base) in &mut q {
+        let on = dk.open() && !h.is_some_and(|h| h.destroyed) && !hostile_base(&table, base);
         if on && dk.markers.is_empty() {
             dk.markers = (0..dk.points.len())
                 .filter_map(|i| {
@@ -992,17 +992,15 @@ pub fn needs_repair(lib: &Library, ship: &Ship, h: &Health) -> bool {
 #[expect(clippy::type_complexity, reason = "a Bevy query")]
 fn ai_repair_dock(
     lib: Res<Library>,
-    mission: Option<Res<Mission>>,
     mut msg: MessageWriter<DockMsg>,
     sensors: Option<Res<crate::environment::Sensors>>,
     ships: Query<
         (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>, Option<&crate::ship::FleetMember>),
         Without<crate::commands::Commander>,
     >,
-    docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
+    docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>)>,
     (table, players, battle): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>, Option<Res<crate::scenario::Battle>>),
 ) {
-    let script = mission.as_deref().map(|m| &m.script);
     let factors = crate::combat::difficulty::Factors::new(0, players.as_deref(), None);
     for (e, ship, h, tf, ms, docking, member) in &ships {
         if docking.is_some_and(|d| !d.retargets()) {
@@ -1010,16 +1008,13 @@ fn ai_repair_dock(
         }
         // Computer players only (#719: per owner player, not per side): mission ships the human does not own, and in a skirmish every
         // fleet no person plays, whatever its team.
-        let computer = match (ms, script) {
-            (Some(m), Some(sc)) => m.owner != sc.player(),
-            _ => !factors.human(ms.map(|m| &m.owner), member, ship.side),
-        } && seeks_repair(ms.map(|m| m.stance));
+        let computer = !factors.human(member, ship.side) && seeks_repair(ms.map(|m| m.stance));
         if h.destroyed || !computer || !needs_repair(&lib, ship, h) {
             continue;
         }
         // A dock of a ship or base the table does not call hostile.
-        let friendly = |dship: Option<&Ship>, base, side| dship.map(|d| d.side).or_else(|| table.base_side(base, side)).is_none_or(|d| table.allied(ship.side, d));
-        let candidates = docks.iter().filter(|(d, _, dk, dship, base, side)| *d != e && dk.open() && dk.repairs && friendly(*dship, *base, *side));
+        let friendly = |dship: Option<&Ship>, base: Option<&MissionBase>| dship.map(|d| d.side).or_else(|| base.map(|b| b.side)).is_none_or(|d| table.allied(ship.side, d));
+        let candidates = docks.iter().filter(|(d, _, dk, dship, base)| *d != e && dk.open() && dk.repairs && friendly(*dship, *base));
         // On a campaign map only a dock within scan range (the sight test, else the class's sight), elsewhere any.
         let in_scan = |d: Entity, at: Vec3| sensors.as_ref().map_or(at.distance(tf.translation) <= lib.classes[ship.class].sight, |s| s.in_scan(e, d));
         let candidates = candidates.filter(|d| crate::ship::in_reach(crate::scenario::Battle::campaign(battle.as_deref()), || in_scan(d.0, d.1.translation)));
@@ -1047,7 +1042,6 @@ pub struct Dockees<'w, 's> {
     q: Query<'w, 's, (Entity, &'static Transform, &'static Dockable, Option<&'static Ship>, Option<&'static MissionBase>)>,
     hulls: Query<'w, 's, &'static crate::collision::Obstacle>,
     armed: Query<'w, 's, (&'static crate::combat::ArmedBase, &'static Health)>,
-    sides: Query<'w, 's, &'static crate::combat::BaseSide>,
     untowable: Query<'w, 's, (), With<NoTow>>,
     lib: Res<'w, Library>,
     sensors: Res<'w, crate::environment::Sensors>,
@@ -1056,28 +1050,26 @@ pub struct Dockees<'w, 's> {
     table: crate::alliance::Viewer<'w>,
 }
 /// A base hostile to the human in the alliance table.
-fn hostile_base(table: &crate::alliance::Viewer, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> bool {
-    base.is_some() && table.base_side(base, side).is_some_and(|s| !table.friendly(s))
+fn hostile_base(table: &crate::alliance::Viewer, base: Option<&MissionBase>) -> bool {
+    base.is_some_and(|b| !table.friendly(b.side))
 }
 impl<'w> Dockees<'w, '_> {
     /// The battle's alliance table, seen from the local player's side.
     pub fn viewer(&self) -> &crate::alliance::Viewer<'w> {
         &self.table
     }
-    fn base_hostile(&self, e: Entity, base: Option<&MissionBase>) -> bool {
-        hostile_base(&self.table, base, self.sides.get(e).ok())
+    fn base_hostile(&self, base: Option<&MissionBase>) -> bool {
+        hostile_base(&self.table, base)
     }
     pub fn can_dock(&self, actor: Entity, dockee: Entity) -> bool {
         let Ok((_, _, d, ship, base)) = self.q.get(dockee) else { return false };
-        d.open() && !self.base_hostile(dockee, base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
+        d.open() && !self.base_hostile(base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
     }
     /// Dockable ally under the ray, with whether the selected ship's group has sight (no separate dock range).
     pub fn under(&self, ray: Ray3d, actor: Entity) -> Option<(Entity, bool)> {
         self.q
             .iter()
-            .filter(|(e, _, _, ship, base)| {
-                ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*e, *base) && self.sensors.player_sees(*e, self.mission.as_deref())
-            })
+            .filter(|(e, _, _, ship, base)| ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*base) && self.sensors.player_sees(*e, self.mission.as_deref()))
             .filter_map(|(e, tf, d, ship, _)| {
                 // Islands hover on their collision hull: dock points sit far offshore, so a dock-point sphere swallowed nearby waypoint clicks.
                 let t = match (ship, self.hulls.get(e)) {
@@ -1099,7 +1091,7 @@ impl<'w> Dockees<'w, '_> {
             .iter()
             .filter_map(|(e, tf, _, _, base)| {
                 let base = base?;
-                if !self.base_hostile(e, Some(base)) || !self.sensors.can_see(at, tf.translation) {
+                if !self.base_hostile(Some(base)) || !self.sensors.can_see(at, tf.translation) {
                     return None;
                 }
                 let (armed, hp) = self.armed.get(e).ok()?;

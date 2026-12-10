@@ -401,7 +401,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.hull = gauge(crate::panels::Gauge::Health);
     s.crew = gauge(crate::panels::Gauge::Combat);
     s.sail = gauge(crate::panels::Gauge::Sail);
-    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| class.name.clone());
+    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| class.name.clone());
     s.ship_class = class.name.clone();
     s.ship_icon = class.icon("ShipBar");
     s.outline = class.icon("WeaponBar");

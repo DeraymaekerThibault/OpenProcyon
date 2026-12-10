@@ -535,8 +535,8 @@ mod tests {
         app.init_resource::<Assets<StandardMaterial>>().add_systems(Update, fade);
         let full = |side| (Cloak { state: State::Full, knows: vec![side], ..default() }, Visibility::Inherited);
         let (first, second) = (app.world_mut().spawn(full(Side::Player)).id(), app.world_mut().spawn(full(Side(1))).id());
-        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-        let list: std::collections::BTreeMap<_, _> = [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into();
+        let human = |side| Player { side, human: true };
+        let list: std::collections::BTreeMap<_, _> = [(PlayerId(0), human(Side::Player)), (PlayerId(1), human(Side(1)))].into();
         for (local, seen, gone) in [(PlayerId(1), second, first), (PlayerId(0), first, second)] {
             app.insert_resource(Players { list: list.clone(), local, ..Default::default() });
             app.update();
@@ -552,7 +552,7 @@ mod tests {
         use crate::commands::{Player, PlayerId, Players};
         let mut app = App::new();
         app.init_resource::<Assets<StandardMaterial>>().add_systems(Update, fade);
-        let player = Player { owner: "A".into(), side: Side::Player, human: true };
+        let player = Player { side: Side::Player, human: true };
         app.insert_resource(Players { list: [(PlayerId(0), player)].into(), local: PlayerId(0), ..Default::default() });
         let mut mats = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
         let (sail_mat, hull_mat) = (mats.add(StandardMaterial::default()), mats.add(StandardMaterial::default()));

@@ -261,15 +261,10 @@ pub(super) fn apply_outfit(
     lib: Res<Library>,
     points: Res<CampaignPoints>,
     mission: Option<Res<crate::campaign::Mission>>,
-    mut ships: Query<(
-        Entity,
-        &mut crate::Ship,
-        &crate::combat::Health,
-        Ref<crate::campaign::MissionShip>,
-        &mut crate::combat::GunStates,
-        &mut crate::boarding::Boardable,
-        Option<&CrewPosts>,
-    )>,
+    mut ships: Query<
+        (Entity, &mut crate::Ship, &crate::combat::Health, Ref<crate::campaign::MissionShip>, &mut crate::combat::GunStates, &mut crate::boarding::Boardable, Option<&CrewPosts>),
+        Without<crate::lifeboats::Lifeboat>,
+    >,
     command: Query<(), With<crate::commands::Commander>>,
     new_command: Query<(), Added<crate::commands::Commander>>,
 ) {
@@ -281,7 +276,7 @@ pub(super) fn apply_outfit(
     }
     let command_key = ships
         .iter()
-        .find(|(e, _, h, ms, ..)| command.contains(*e) && !h.destroyed && ms.owner == mission.script.player())
+        .find(|(e, ship, h, ..)| command.contains(*e) && !h.destroyed && ship.side == crate::Side::Player)
         .map(|(_, ship, _, ms, ..)| ship_key(&lib.classes[ship.class], &ms));
     let outfit = points.outfit.pinned(command_key.as_deref());
     for (e, mut ship, health, ms, mut guns, mut boarding, posts) in &mut ships {
@@ -289,7 +284,9 @@ pub(super) fn apply_outfit(
             continue;
         }
         let class = &lib.classes[ship.class];
-        let fit = (ms.owner == mission.script.player()).then(|| outfit.ships.get(&ship_key(class, &ms))).flatten();
+        // The human's ships (its side in a mission; lifeboats are none of them, #940).
+        let human = ship.side == crate::Side::Player;
+        let fit = human.then(|| outfit.ships.get(&ship_key(class, &ms))).flatten();
         let wanted = fit.map(|fit| {
             let mut crew: [Vec<String>; 8] = default();
             let mut used = std::collections::HashSet::new();
@@ -305,7 +302,7 @@ pub(super) fn apply_outfit(
         });
         if posts != wanted.as_ref() {
             (ship.crew_speed, ship.crew_turn) = wanted.as_ref().map_or((1.0, 1.0), |p| p.handling(&crate::boarding::counts(&class.name)));
-            if ms.owner == mission.script.player() {
+            if human {
                 // The player's ships see as far as their lookouts allow (an empty post still gives 1.125).
                 let caps = crate::boarding::counts(&class.name);
                 commands.entity(e).insert(crate::environment::ScanFactor(wanted.as_ref().unwrap_or(&CrewPosts(Default::default())).scan(&caps)));

@@ -42,7 +42,8 @@ pub(super) fn smoke(world: &mut World, mut stage: Local<(u32, u32)>, mut score: 
                 .query::<(Entity, &Ship, &MissionShip, &Health)>()
                 .iter(world)
                 .find(|(_, s, m, h)| m.create_lifeboats && classes[s.class].2 > 0 && !h.destroyed)
-                .map_or_else(|| panic!("{script}: no flagged enemy ship that leaves boats"), |(e, s, m, _)| (e, &classes[s.class], m.owner.clone()));
+                .map_or_else(|| panic!("{script}: no flagged enemy ship that leaves boats"), |(e, s, _, _)| (e, &classes[s.class], s.side));
+            let owner = world.resource::<crate::alliance::Alliances>().owner(owner);
             *expect = Some((class_for(&class.1), owner.clone(), class.2));
             info!("{script}: killing {} of {owner}, expecting {} x {}", class.0, class.2, class_for(&class.1));
             world.get_mut::<Health>(e).unwrap().core = 0.0;

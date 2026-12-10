@@ -69,7 +69,7 @@ pub const ROLL_RATE: f32 = 0.06;
 
 /// The player a ship fights for: its index in the battle's alliance table (`alliance::Alliances`), 0 the human's. Whether two
 /// sides fight is the table's answer alone; `Side::Enemy` is the first computer player.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Side(pub u8);
 
 #[allow(non_upper_case_globals)]
@@ -82,7 +82,7 @@ impl Side {
 pub const DEFAULT_SHIP: &str = "Ship_Navy_Cutter";
 
 #[derive(Component, Clone, PartialEq)]
-#[require(TargetSlot)]
+#[require(TargetSlot, campaign::MissionShip)]
 pub struct Ship {
     pub class: usize,
     pub side: Side,
@@ -408,7 +408,7 @@ pub fn ai(
         Query<(Option<&docking::Docker>, Option<&docking::Tower>, Option<&boarding::GrappleOrder>, Option<&boarding::Boarding>)>,
     ),
     (lib, fleets, mut rng, scans): (Res<combat::Library>, Res<Fleets>, ResMut<combat::SimRng>, Query<&crate::environment::ScanFactor>),
-    bases: Query<(Entity, &Transform, Option<&combat::BaseSide>, &Health, &combat::ArmedBase, Option<&campaign::MissionBase>)>,
+    bases: Query<(Entity, &Transform, &Health, &combat::ArmedBase, Option<&campaign::MissionBase>)>,
     mut scripted: Query<&mut campaign::MissionShip>,
     (dying, cloaks, table, rocks): (
         Query<(), With<combat::Sinking>>,
@@ -434,14 +434,14 @@ pub fn ai(
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
     let now = time.elapsed_secs();
     // (entity, position, side, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed target, visible)
-    type Snap = (Entity, Vec3, Side, bool, f32, Option<crate::names::Owner>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
+    type Snap = (Entity, Vec3, Side, bool, f32, Option<Side>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
     // In spawn order: a ship adopts the first fleet mate's or ally's target in this list, which must not follow query order (#369 section 3).
     let snap: Vec<Snap> = crate::scenario::in_spawn_order(&spawn_order, ships.iter(), |x| x.0)
         .into_iter()
         .map(|(e, t, s, h, _, _, m, _)| {
             let aimed = targets.of(e);
             let visible = !scripted.get(e).is_ok_and(|m| !m.visible) && !cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
-            (e, t.translation, s.side, !h.destroyed, lib.classes[s.class].radius, m.map(|m| m.0.clone()), (*t, s.class, h.sections.clone()), aimed, visible)
+            (e, t.translation, s.side, !h.destroyed, lib.classes[s.class].radius, m.map(|_| s.side), (*t, s.class, h.sections.clone()), aimed, visible)
         })
         .collect();
     breakoffs.retain(|e, _| snap.iter().any(|f| f.0 == *e));
@@ -493,8 +493,8 @@ pub fn ai(
         // What it could pick: hostile ships and dragons, and hostile bases. Armed volcano islands fire
         // on everyone but are no base to go for (retail Diablo Strait: the computer came for our ships).
         let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;
-        type Base<'a> = (Entity, &'a Transform, Option<&'a combat::BaseSide>, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
-        let hostile_base = |b: &Base| table.base_side(b.5, b.2).is_some_and(|o| table.hostile(o, s.side)) && !b.3.destroyed && !island(b.4);
+        type Base<'a> = (Entity, &'a Transform, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
+        let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, s.side)) && !b.2.destroyed && !island(b.3);
         let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), s.side));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
         let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_scan(e, t), targets_me };
@@ -513,9 +513,9 @@ pub fn ai(
         let explicit = explicit.filter(|t| valid(*t));
         // Nothing found: an Aggressive ship takes a fleet mate's target, else an allied ship's (same side, another fleet).
         if chosen.is_none() && aggressive && explicit.is_none() {
-            let fleet = member.map(|m| m.0.as_str());
+            let fleet = member.map(|_| s.side);
             let adopt = |same_fleet: bool| {
-                snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, s.side) && (f.5.as_deref() == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))
+                snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, s.side) && (f.5 == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))
             };
             chosen = adopt(true).or_else(|| adopt(false)).map(|t| (t, false, true));
         }
@@ -531,7 +531,7 @@ pub fn ai(
             }
             Some((t, false, can)) => {
                 let aim = snap.iter().find(|f| f.0 == t).map(|f| attack::aim_local(&lib.classes[f.6.1].sections, &f.6.2, &f.6.0, tf.translation, false));
-                let aim = aim.or_else(|| bases.get(t).ok().map(|b| attack::aim_local(&lib.classes[b.4.class].sections, &b.3.sections, b.1, tf.translation, true)));
+                let aim = aim.or_else(|| bases.get(t).ok().map(|b| attack::aim_local(&lib.classes[b.3.class].sections, &b.2.sections, b.1, tf.translation, true)));
                 targets.0.insert(e, (t, 0.0, Some(aim.unwrap_or(Vec3::ZERO)), can));
             }
             None => _ = targets.0.remove(&e),
@@ -545,7 +545,7 @@ pub fn ai(
                     bases
                         .get(t)
                         .ok()
-                        .map(|b| (b.1.translation, lib.classes[b.4.class].radius, true, attack::aim(&lib.classes[b.4.class].sections, &b.3.sections, b.1, tf.translation, true)))
+                        .map(|b| (b.1.translation, lib.classes[b.3.class].radius, true, attack::aim(&lib.classes[b.3.class].sections, &b.2.sections, b.1, tf.translation, true)))
                 })
                 .or_else(|| rock(t).map(|r| (r.0.translation, r.1.radius, false, r.0.translation)))
                 .or_else(|| dragon(t).map(|d| (d.1.translation, d.2.radius, false, d.1.translation)))
@@ -719,25 +719,32 @@ pub fn approach_speed(speed: f32, target: f32, rate: f32, dt: f32) -> f32 {
     if target == 0.0 && (next.abs() < 0.01 || speed.abs() >= STOP_SNAP && next.abs() < STOP_SNAP) { 0.0 } else { next }
 }
 
-/// The player a ship belongs to now: its mission owner, else its fleet's (a capture moves both); none for a ship of neither.
+/// The rules' player name of a ship's owner: its side's player in the alliance table (a lifeboat's, the name it carries, #940); none
+/// for an entity that is no ship.
 pub fn owner_of(world: &World, e: Entity) -> Option<crate::names::Owner> {
-    world.get::<campaign::MissionShip>(e).map(|m| m.owner.clone()).or_else(|| world.get::<FleetMember>(e).map(|f| f.0.clone()))
+    if let Some(boat) = world.get::<crate::lifeboats::Lifeboat>(e) {
+        return Some(boat.owner.clone());
+    }
+    let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
+    world.get::<Ship>(e).map(|s| table.owner(s.side))
 }
 
-/// Fleet identity is not allegiance: allied skirmish players have different owners.
+/// A ship of a player's fleet, `.0` its place in the roster order. The fleet is its owner's (`Ship::side`): a capture or a rule's owner
+/// change moves the ship to the new owner's fleet. Allied skirmish players have fleets of their own.
 #[derive(Component, Clone)]
-pub struct FleetMember(pub crate::names::Owner, pub usize);
+pub struct FleetMember(pub usize);
 
-/// Whether a ship belongs to a human player (#369 D, docs/re/fleet-controls.md): a fleet ship when a person plays its fleet
-/// (`commands::Players`), whatever its side, so a second human's ships count on any team. Without a table (unit tests, a battle
+/// Whether a ship belongs to a human player (#369 D, docs/re/fleet-controls.md): a fleet ship when a person plays its owner
+/// (`commands::Players`), whatever its team, so a second human's ships count on any team. Without a table (unit tests, a battle
 /// before setup) the local fleet is the human's; a ship in no fleet counts when it is on the player's side. Allied computer fleets
 /// are not human. This is the "human player" question (the captain's repair docking and exploring, fire and ram damage scaling, the
 /// battle report, and through `combat::difficulty` the difficulty factor of every hit); a human *captain* is a different one, the
 /// command ship only (`commands::Commander`, collision's `humans`).
 pub fn is_human_ship(side: Side, member: Option<&FleetMember>, players: Option<&crate::commands::Players>, fleets: Option<&Fleets>) -> bool {
     match (member, players.filter(|p| !p.list.is_empty())) {
-        (Some(m), Some(p)) => p.human_owner(&m.0),
-        _ => side == Side::Player && member.is_none_or(|m| fleets.is_none_or(|f| m.0 == f.local)),
+        (Some(_), Some(p)) => p.human_side(side),
+        (Some(_), None) => fleets.map_or(side == Side::Player, |f| side == f.local),
+        (None, _) => side == Side::Player,
     }
 }
 
@@ -782,8 +789,10 @@ pub struct Fleet {
 }
 #[derive(Resource, Default)]
 pub struct Fleets {
-    pub groups: std::collections::BTreeMap<crate::names::Owner, Fleet>,
-    pub local: crate::names::Owner,
+    /// Each player's fleet, by its owner.
+    pub groups: std::collections::BTreeMap<Side, Fleet>,
+    /// The owner of the fleet this machine commands.
+    pub local: Side,
     pub selected: Option<Entity>,
     pub bar_open: bool,
     pub commands_open: bool,
@@ -965,10 +974,10 @@ fn captain_target_valid(world: &World, actor: Entity, target: Entity) -> bool {
 pub fn reconcile_fleets(world: &mut World) {
     let humans = crate::commands::humans(world);
     let mut live: Vec<_> = world
-        .query::<(Entity, &Ship, &Health, &FleetMember, Option<&campaign::MissionShip>, Option<&crate::scenario::SpawnIndex>)>()
+        .query::<(Entity, &Ship, &Health, &FleetMember, Option<&crate::scenario::SpawnIndex>)>()
         .iter(world)
-        .filter(|(_, _, h, _, _, _)| !h.destroyed)
-        .map(|(e, _, _, f, m, i)| (e, m.map_or_else(|| f.0.clone(), |m| m.owner.clone()), f.1, i.copied()))
+        .filter(|(_, _, h, _, _)| !h.destroyed)
+        .map(|(e, s, _, f, i)| (e, s.side, f.0, i.copied()))
         .collect();
     live.sort_by_key(|s| (s.2, s.3));
     world.resource_scope(|world, mut fleets: Mut<Fleets>| {
@@ -976,7 +985,7 @@ pub fn reconcile_fleets(world: &mut World) {
             fleet.members.retain(|e| live.iter().any(|s| s.0 == *e && s.1 == *owner));
         }
         for (e, owner, _, _) in &live {
-            let f = fleets.groups.entry(owner.clone()).or_default();
+            let f = fleets.groups.entry(*owner).or_default();
             let joined = !f.members.contains(e);
             if joined {
                 f.members.push(*e);
@@ -1005,8 +1014,7 @@ pub fn reconcile_fleets(world: &mut World) {
             // original's handoff of the cap after a capture or loss has not been observed. Only a command ship that is still the human's
             // (sunk, not captured) hands its cap on, and never a 0: a captured ship's cap is the new owner's rules', and a 0 (an NIS stop)
             // would strand the player again. Otherwise the replacement gets full throttle.
-            let cap =
-                command.filter(|e| owner_of(world, *e).as_deref() == Some(owner.as_str())).and_then(|e| world.get::<Ship>(e)).map(|s| s.cap).filter(|c| *c > 0.0).unwrap_or(1.0);
+            let cap = command.and_then(|e| world.get::<Ship>(e)).filter(|s| s.side == *owner).map(|s| s.cap).filter(|c| *c > 0.0).unwrap_or(1.0);
             if let Some(e) = command {
                 world.entity_mut(e).remove::<Commander>();
             }
@@ -1040,9 +1048,9 @@ pub fn reconcile_fleets(world: &mut World) {
     });
 }
 
-pub fn set_formation(world: &mut World, owner: &str, kind: Option<Formation>, hold: bool) {
+pub fn set_formation(world: &mut World, owner: Side, kind: Option<Formation>, hold: bool) {
     reconcile_fleets(world);
-    let Some(fleet) = world.resource_mut::<Fleets>().groups.get_mut(owner).map(|f| {
+    let Some(fleet) = world.resource_mut::<Fleets>().groups.get_mut(&owner).map(|f| {
         if let Some(k) = kind {
             f.formation = k;
         }
@@ -1105,8 +1113,8 @@ pub fn promote(world: &mut World, player: PlayerId, candidate: Entity, scripted:
     let local = player == crate::commands::local_player(world);
     if scripted && world.get::<Health>(candidate).is_some_and(|h| !h.destroyed) {
         // PROVISIONAL cross-group script handoff: transfer candidate to the local fleet, retaining other group members.
-        if let Some(mut m) = world.get_mut::<campaign::MissionShip>(candidate) {
-            m.owner = owner.clone();
+        if let Some(mut s) = world.get_mut::<Ship>(candidate) {
+            s.side = owner;
         }
     }
     reconcile_fleets(world);
@@ -1155,8 +1163,8 @@ pub fn aggressive(world: &mut World, e: Entity) {
     }
 }
 
-pub fn fleet_help(world: &mut World, owner: &str, attack: bool) {
-    let Some(fleet) = world.resource::<Fleets>().groups.get(owner).cloned() else { return };
+pub fn fleet_help(world: &mut World, owner: Side, attack: bool) {
+    let Some(fleet) = world.resource::<Fleets>().groups.get(&owner).cloned() else { return };
     let target = if fleet.members.first().copied() == world.resource::<Fleets>().primary() {
         fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e)).and_then(TargetSlot::ordered).map(|o| o.0)
     } else {
@@ -1166,7 +1174,7 @@ pub fn fleet_help(world: &mut World, owner: &str, attack: bool) {
     if attack && target.is_none() {
         return;
     }
-    if !attack && let Some(f) = world.resource_mut::<Fleets>().groups.get_mut(owner) {
+    if !attack && let Some(f) = world.resource_mut::<Fleets>().groups.get_mut(&owner) {
         f.cease_fire = !f.cease_fire;
     }
     // Fleet attack copies the command ship's slot, its aim point included, into each secondary's (procyon-re `evidence/ai-captain/`).
