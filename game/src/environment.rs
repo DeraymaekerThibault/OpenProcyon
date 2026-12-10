@@ -242,7 +242,8 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere,
                 sight: armed.map(|b| lib.classes[b.class].sight),
-                group: base.and_then(|b| owned(b.side)),
+                // An armed island (a volcano) aims on its own sight only: it belongs to no sight group, whatever its owner.
+                group: base.filter(|_| !armed.is_some_and(|a| lib.classes[a.class].kind.kind == crate::scenario::SceneryKind::Island)).and_then(|b| owned(b.side)),
                 shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible && !a.dead) && rock.is_none_or(|r| r.hp > 0.0),
                 cloak: None,
                 side: crate::Side(u8::MAX),

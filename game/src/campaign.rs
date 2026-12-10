@@ -81,7 +81,7 @@ impl MissionShip {
     }
 }
 /// A base, island or wreck that rules can address: `id` its world object id, `side` its one owner (the player's side in the alliance
-/// table; `NEUTRAL` for NO PLAYER, `scenario::HOSTILE_TO_ALL` for a volcano), which a capture or a 'Set Group/Unit Owner' changes,
+/// table; `NEUTRAL` for NO PLAYER, NO PLAYER for a volcano no Setup Island names too), which a capture or a 'Set Group/Unit Owner' changes,
 /// and `start` its owner before any capture: the one it started with, or a later rule's (a base whose owner differs from it was
 /// captured, for the skirmish end rules; a rule's hand-over is no capture, PROVISIONAL).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]

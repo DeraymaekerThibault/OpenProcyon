@@ -332,10 +332,11 @@ fn spawn_map(
             // The map's space whales and dragons (named in its script's environment). Placed objects start visible; missions 1 and 2
             // hide their whales with their own world-start rules.
             crate::environment::spawn(commands, assets, &script.data);
+            commands.insert_resource(script);
+            // After the script: the run hands the script the counters the mission before it handed on.
             if mission {
                 start_campaign_run(commands, &map_id, mission_ship);
             }
-            commands.insert_resource(script);
         }
         None => {
             if crate::rules::battle_script::start_requested() {
@@ -473,8 +474,8 @@ fn mission_fleet(commands: &mut Commands, lib: &Library, mission: &mut crate::ru
     Fleet { ships, alliances, formations: vec![] }
 }
 
-/// The campaign run of mission `id` (`--ship`: `ship`), with the campaign counters the mission before it in the mod's campaign handed on
-/// (not retail).
+/// The campaign run of mission `id` (`--ship`: `ship`). Not retail: the run hands the script the campaign counters the mission before
+/// it in the mod's campaign handed on.
 fn start_campaign_run(commands: &mut Commands, id: &str, ship: Option<&str>) {
     commands.insert_resource(campaign::CampaignRun { mission: id.into(), ship: ship.map(String::from) });
     let id = id.to_string();
@@ -835,9 +836,11 @@ fn spawn_bases(
         if setup.is_none() && !kind.takes_owner {
             continue;
         }
+        // A Setup Island without 'Player/Owner' leaves the map object's player as the owner, whatever the class (no retail map has one).
+        let takes_owner = kind.takes_owner || setup.is_some();
         let unset = super::setup::IslandSetup::UNSET;
         let setup = setup.unwrap_or(&unset);
-        let owner = base_owner(o, players, setup.owner.as_deref(), kind.takes_owner);
+        let owner = base_owner(o, players, setup.owner.as_deref(), takes_owner);
         commands.entity(*e).insert((campaign::MissionBase::new(id, table.side_or_neutral(&owner)), boarding::Boardable::base(ty, setup.strength.unwrap_or(0), true)));
         if let Some(class) = class {
             arm(commands, *e, class, setup.gunnery);

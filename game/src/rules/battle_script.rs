@@ -25,18 +25,26 @@ impl BattleScript {
 
     /// The script of map `map`, from its rule file, the same way for every map: `mission.json` with its `media.json` (both required) for a
     /// mission, else `script.json` with its optional `media.json` (speech lines, end messages). None: the map has no rule file. The
-    /// script's teams are the map's (`map_teams`); a lobby that moves players between teams sets them again (`Script::set_teams`). A rule
-    /// file a mod adds or overrides is checked as `--check-mission` does and its findings logged; retail files are not re-checked. Err:
-    /// which file (and which mod provides it) is missing or invalid.
+    /// script's teams are the map's (`map_teams`); a lobby that moves players between teams sets them again (`Script::set_teams`). A
+    /// `mission.json` a mod adds or overrides is checked as `--check-mission` does and its findings logged; retail files are not
+    /// re-checked. Err: which mission file (and which mod provides it) is missing or invalid; an unreadable `script.json` is logged and
+    /// the map plays without it.
     pub fn load(map: &str) -> Result<Option<Self>, String> {
         let dir = crate::assets_dir().join(format!("maps/{map}"));
         let mission = dir.join("mission.json").is_file();
         let (data, media) = if mission {
             read_mission_files(&dir)?
         } else if dir.join("script.json").is_file() {
+            // A skirmish map whose script does not read plays without it, as before the loaders merged: the lobby does not check the
+            // script, and a network match would otherwise send every machine back to the menu. The log says why.
             let from = crate::data::mod_of(&dir.join("script.json"));
-            let data = crate::data::load_as::<Value>(&dir.join("script.json"), from.as_deref()).map_err(|e| e.to_string())?;
-            (data, crate::data::try_json(&dir.join("media.json")).unwrap_or(Value::Null))
+            match crate::data::load_as::<Value>(&dir.join("script.json"), from.as_deref()) {
+                Ok(data) => (data, crate::data::try_json(&dir.join("media.json")).unwrap_or(Value::Null)),
+                Err(e) => {
+                    eprintln!("error: {e}; map {map:?} plays without its script");
+                    return Ok(None);
+                }
+            }
         } else {
             return Ok(None);
         };
