@@ -243,15 +243,16 @@ with the slowest live gun's reload progress, and dims the icon while the bank re
 ## Bases
 
 Maps with bases list them as scenery owned by non-playable players ("navybase", "procbase", "Piratebase", "navy port"...); the map
-data carries no side for them. Remake (PROVISIONAL): an armed base (a `Base_...` object whose ship class has guns; a gunless one stays
-scenery) belongs to the owner the map script's `Setup Island` names for its world-object id, else to the map player its object names;
-with neither it belongs to NO PLAYER and never fires. It fights for its owner's side in the battle's alliance table: a played slot's
+data carries no side for them. Remake (PROVISIONAL): a base is placed as on every map, mission or skirmish ([campaign.md](campaign.md) "Placement setups"): a
+`Base_...` object (or an armed asteroid) belongs to the owner the map script's `Setup Island` names for its world-object id, else to the map
+player its object names; with neither it belongs to NO PLAYER and never fires. It fights for its owner's side in the battle's alliance table: a played slot's
 side, and for a player nobody plays a side of its own when the map lists its allied pairs, else its team's, else the side of the
 first fleet of the fleet type its name reads as ("navy", "grant", "montgomery", "shipyard", "port", "regina": Navy; "pirate",
 "privateer": Pirate; "proc": Procyon). A capture or a rule's owner change moves it to the new owner's side. Armed islands (the
-volcanoes) belong to nobody and fire on every ship. A base fires on every ship of another side it can see, can be shot by them (its
-sections have hit points), can be boarded (strength: the `Setup Island` 'Combat Strength', else 50), shoots with its `Setup Island`
-gunnery and stance as in a mission ([campaign.md](campaign.md) "Placement setups"), and computer ships with
+volcanoes) belong to nobody and fire on every ship. A base with an armed class fires on every ship of another side it can see and can be
+shot by them (its sections have hit points; a gunless one, Convoy Raid's pirate stockade, only the latter), can be boarded (strength: the
+`Setup Island` 'Combat Strength'; without one it takes no part), shoots with its `Setup Island` gunnery and stance ([campaign.md](campaign.md)
+"Placement setups"), and computer ships with
 nothing in sight go for the nearest hostile base (`ship::ai`). Not done: what destroying a base means for victory, base repair/docking by side, and bases
 as part of the lobby (fleet type per base).
 
@@ -311,7 +312,7 @@ rules of it, run by the campaign interpreter as on every map: the end conditions
 historical maps use (group destroyed, unit present, group inside a volume, captures, base damage) are the interpreter's, and the winners
 and messages come from the rule that fires. The battle is decided on the once-a-second pass. The importer still writes the end rules as
 `victory` in `map.json`, which nothing reads any more. Capturing a base never fires yet (boarding bases is unfinished). The script runs
-during the battle (`rules::skirmish`):
+during the battle (`rules::BattleScript`, loaded the same way as a mission's):
 the ships of non-playable map players (Convoy Raid's convoys) join on their team's side, every ship answers to its map player and
 'Setup Ship' name, and the script's routes, owner changes, visibility, hold, throttle caps, stances and damage apply. Its team points
 end Convoy Raid ('Team has X points'). PROVISIONAL: ships with a Persistent or Dummy stance, and hidden ones, are left to the script by

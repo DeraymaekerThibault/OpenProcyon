@@ -1270,7 +1270,7 @@ pub mod tests {
         let root = app.world_mut().spawn((HudRoot, Visibility::Inherited)).id();
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited);
-        app.insert_resource(crate::campaign::load());
+        app.insert_resource(crate::rules::BattleScript::load_id("mission01"));
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Hidden, "opening briefing");
         {

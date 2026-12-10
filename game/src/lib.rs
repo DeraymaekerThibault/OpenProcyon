@@ -201,7 +201,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     set_fixed_step(wants_fixed_step(args, std::env::var("PROCYON_FIXED_STEP").ok().as_deref()));
     // Debug aids for mission authors: fire named rules at the start (repeatable) and place the primary ship (x,y in game units).
     let at: Option<Vec<f32>> = arg("--start-at").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
-    campaign::set_start(args.windows(2).filter(|w| w[0] == "--fire-rule").map(|w| w[1].clone()).collect(), at.and_then(|c| (c.len() == 2).then(|| (c[0], c[1]))));
+    rules::battle_script::set_start(args.windows(2).filter(|w| w[0] == "--fire-rule").map(|w| w[1].clone()).collect(), at.and_then(|c| (c.len() == 2).then(|| (c[0], c[1]))));
     let shot_frames = shot::parse_shot_frames(arg("--shot-frame").as_deref());
     let cfg = Config {
         groups: vec![],

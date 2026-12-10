@@ -213,7 +213,7 @@ fn campaign_repair_skips_persistent_captains_and_docks_out_of_sight() {
     // "merchants" is a player of the battle, on the ships' side: an owner outside the table would be a side of its own, hostile to them.
     let mut table = crate::alliance::Alliances::default();
     table.add_player("merchants", Side::Enemy);
-    app.insert_resource(table).insert_resource(crate::campaign::load_id("mission10")).insert_resource(crate::scenario::Battle { campaign: true });
+    app.insert_resource(table).insert_resource(crate::rules::BattleScript::load_id("mission10")).insert_resource(crate::scenario::Battle { campaign: true });
     app.add_systems(Update, ai_repair_dock.before(handle_messages));
     let docks = load_docks();
     let dock = app.world_mut().spawn((Transform::default(), dockable_for(&docks, "Base_Safetytown").unwrap(), MissionBase::new(1, Side::Enemy))).id();

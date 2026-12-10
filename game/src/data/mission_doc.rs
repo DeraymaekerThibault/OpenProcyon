@@ -4,7 +4,7 @@
 //! PROVISIONAL scope: this is a typed description of the keys the engine and the retail exporter (`tools/export_campaign.py`,
 //! `tools/export_campaign_media.py`) use, built the way [`super::MapDoc`] is, so an editor can list and explain keys without spelling
 //! them itself. It is not what the game loads from: the interpreter, the briefing, the environment and the star map still read the file
-//! as a `serde_json::Value` (`rules::Script::new`, `campaign::try_load_id`), so a key the game starts to read must be added here too.
+//! as a `serde_json::Value` (`rules::Script::new`, `rules::BattleScript::load`), so a key the game starts to read must be added here too.
 //! The schema, like the map's, lists keys with their types, every key is optional (a file that extends another is partial), unknown
 //! keys are allowed, and a value of the wrong type counts as absent in the typed view. The entries of `conditions`, `actions`,
 //! `complete_when` and `fail_when` are the Types of the rule schema (`authoring::rule_schema`), not described here.

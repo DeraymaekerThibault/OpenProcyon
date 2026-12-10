@@ -10,8 +10,8 @@ fn app(mission: &str) -> App {
         .insert_resource(crate::testutil::lib())
         .insert_resource(crate::combat::SimRng::new(5))
         .init_resource::<crate::scenario::Difficulty>()
-        .insert_resource(crate::campaign::load_id(mission).script.alliances)
-        .insert_resource(crate::campaign::load_id(mission))
+        .insert_resource(crate::rules::BattleScript::load_id(mission).script.alliances)
+        .insert_resource(crate::rules::BattleScript::load_id(mission))
         .add_message::<ShipLost>()
         .add_message::<PickedUp>()
         .add_message::<crate::audio::Sfx>()
@@ -148,7 +148,7 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
 fn preplaced_mission4_boats_are_lifeboats_by_flag_and_mission9_longboat_is_not() {
     let lib = crate::testutil::lib();
     let flagged = |mission: &str, id: i64| {
-        let d = crate::campaign::load_id(mission).data;
+        let d = crate::rules::BattleScript::load_id(mission).data;
         let s = d["ships"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
         lib.classes.iter().any(|c| c.is_lifeboat && Some(c.name.as_str()) == s["type"].as_str())
     };

@@ -28,21 +28,34 @@ pub struct IslandSetup {
 }
 
 impl ShipSetup {
+    /// What a ship no Setup Ship names starts with, on every map (#939 step 9): boardable, as every placed object starts (the original's
+    /// default, read), and the Average generic crew on a computer's ship that brings no named crew (PROVISIONAL: the level the original
+    /// gives such a ship is not read; no retail map places a ship without a Setup Ship).
+    pub const UNSET: ShipSetup = ShipSetup { skill: Skill::Average, boardable: true };
+
     fn read(a: &Value) -> Self {
         ShipSetup { skill: Skill::parse(a["Crew Skill Level"].as_str().unwrap_or_default()), boardable: crate::data::wot_flag(&a["Boardable"]) }
     }
 
-    /// Adjusts the placed ship `e` (class `class`) and its crew and arms record: the Boardable flag always, and on a computer's ship
-    /// (`computer`) that brings no named crew the setup's generic crew (`CrewArms::generic`). A human's ship, or one whose fleet was
-    /// built in the lobby, keeps the crew of its record. Returns the record to insert.
-    pub fn apply(self, commands: &mut Commands, e: Entity, class: &str, record: CrewArms, computer: bool) -> CrewArms {
-        let generic = computer && record.crew.iter().all(Vec::is_empty);
+    /// Adjusts the ship `e` (class `class`) and its crew and arms record: the Boardable flag always, and on a computer's ship whose
+    /// fleet brings no named crew (`generic`) the setup's generic crew (`CrewArms::generic`). A human's ship, or one whose fleet was built
+    /// in the lobby, keeps the crew of its record. Returns the record to insert.
+    pub fn apply(self, commands: &mut Commands, e: Entity, class: &str, record: CrewArms, generic: bool) -> CrewArms {
+        let generic = generic && record.crew.iter().all(Vec::is_empty);
         commands.entity(e).insert(Boardable::ship(class, if generic { self.skill } else { Skill::Average }, self.boardable));
         if generic { CrewArms { generic: Some(self.skill), ..record } } else { record }
     }
 }
 
 impl IslandSetup {
+    /// What a base no Setup Island names starts with, on every map (#939 step 9): the map object's own player; no combat strength, so it
+    /// takes no part in boarding (the field is what seeds a base's strength, docs/re/boarding.md §1); the unscaled burst spread (factor
+    /// 1, what the `CREW SKILL LEVEL` placeholder leaves) and the Aggressive stance. PROVISIONAL: the original's values for an object
+    /// without one are not read (an island without one aims perfectly, docs/re/volcanoes.md, and `scenario::spawn` places it apart).
+    /// Before the spawn paths merged, a skirmish base without one had strength 50 and fired at factor 0.5; every retail skirmish base
+    /// has a Setup Island, so only mods' maps without a script see the difference.
+    pub const UNSET: IslandSetup = IslandSetup { owner: None, strength: None, gunnery: IslandGunnery { accuracy: 1.0, silent: false, neutral: false } };
+
     fn read(a: &Value) -> Self {
         let stance = a["AI Stance"].as_str().unwrap_or_default().to_lowercase();
         IslandSetup {

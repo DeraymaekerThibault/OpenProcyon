@@ -83,7 +83,7 @@ fn nis_stops_helm_and_combat_motion_but_keeps_scripted_routes_and_resumes() {
     let [primary_health, combat_health, route_health, ally_health] = [0; 4].map(|_| crate::Health::new(&lib.classes[class]));
     let ship =
         crate::Ship { heading: 0.0, speed: 20.0, ang_vel: 0.2, order: EngineOrder::Full, waypoints: vec![Vec3::NEG_Z * 500.0], ..crate::Ship::new(class, crate::Side::Player) };
-    let mut mission = crate::campaign::load_id("mission03");
+    let mut mission = crate::rules::BattleScript::load_id("mission03");
     mission.script.nis = true;
     let mut time = Time::<()>::default();
     time.advance_by(std::time::Duration::from_secs_f32(0.1));

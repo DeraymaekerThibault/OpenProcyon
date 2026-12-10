@@ -76,7 +76,7 @@ fn promotion_checks_membership_reorders_and_preserves_speed_not_camera() {
     assert!(promote(&mut w, PlayerId(0), ids[1], false));
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().throttle, Some(0.0));
     // The key is locked by the map's campaign flag (#939), not by a loaded mission.
-    w.insert_resource(campaign::load_id("mission05"));
+    w.insert_resource(crate::rules::BattleScript::load_id("mission05"));
     assert!(promote(&mut w, PlayerId(0), ids[2], false), "a mission without the campaign flag keeps the key");
     w.insert_resource(crate::scenario::Battle { campaign: true });
     assert!(!promote(&mut w, PlayerId(0), ids[1], false), "on a campaign map the key does nothing");
@@ -90,7 +90,7 @@ fn scripted_cross_group_primary_retires_standin_and_updates_mission_identity() {
     let ms = |id, name: &str| campaign::MissionShip { id, name: name.into(), visible: true, ..Default::default() };
     w.entity_mut(ids[0]).insert(ms(-1, "RLS Stand-in"));
     w.entity_mut(ids[4]).insert(ms(99, "RLS St Roch"));
-    w.insert_resource(campaign::load_id("mission09"));
+    w.insert_resource(crate::rules::BattleScript::load_id("mission09"));
     w.insert_resource(crate::scenario::Battle { campaign: true });
     assert!(!promote(&mut w, PlayerId(0), ids[4], false));
     assert!(promote(&mut w, PlayerId(0), ids[4], true));

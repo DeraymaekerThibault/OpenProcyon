@@ -225,7 +225,7 @@ pub struct ProfileDialog {
 }
 
 /// What the front end has chosen; read by the battle setup.
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, Default)]
 pub struct Skirmish {
     pub map: Option<String>,
     pub slots: Vec<Slot>,
@@ -1032,6 +1032,17 @@ impl Skirmish {
             .filter(|(t, _)| lib.classes.iter().any(|c| c.name == t.0))
             .unzip()
     }
+}
+
+/// The fleets `--map <id>` plays on a historical map (fleets placed by the map, `assemble` false): the lobby's plan of the rows it opens
+/// with (the first playable player human, the others computers), so the command line places the map's own fleets as a player launching
+/// it from the lobby gets them (#939 step 9). None on an open map, whose fleets the command line gives, or one that places no ship for its playable players.
+pub fn placed_fleets(map: &MapDoc, lib: &Library) -> Option<Vec<crate::Group>> {
+    if map.assemble.unwrap_or(false) {
+        return None;
+    }
+    let lobby = Skirmish { slots: new_slots(map), map_doc: map.clone(), ..Skirmish::default() };
+    Some(lobby.plan(lib)).filter(|g| g.iter().any(|g| !g.ships.is_empty()))
 }
 
 /// Two rows that can fight: different players, not on one team (a team is shared only when it is 0 or more and equal).

@@ -242,7 +242,8 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere,
                 sight: armed.map(|b| lib.classes[b.class].sight),
-                group: base.and_then(|b| owned(b.side)),
+                // An armed island (a volcano) aims on its own sight only: it belongs to no sight group, whatever its owner.
+                group: base.filter(|_| !armed.is_some_and(|a| lib.classes[a.class].kind.kind == crate::scenario::SceneryKind::Island)).and_then(|b| owned(b.side)),
                 shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible && !a.dead) && rock.is_none_or(|r| r.hp > 0.0),
                 cloak: None,
                 side: crate::Side(u8::MAX),
@@ -543,8 +544,9 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (play_clips, clip_rates).chain());
 }
 
-/// `whales_shown`: campaign missions start their whales hidden (the rules show them); skirmish maps' scripts never do.
-pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value, whales_shown: bool) {
+/// The space whales and dragons a rule file names. They start visible, as every placed object does (#939); a map that hides them does
+/// so with its own world-start rules (missions 1 and 2).
+pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
     crate::dragons::spawn(commands, assets, data);
     let env = &data["environment"];
     let whale = &env["whale"];
@@ -563,11 +565,11 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value, whales
         let max = game_to_bevy(&whale["max"]);
         commands.spawn((
             Scenario,
-            SpaceAnimal::new(home, (max - min).length() / 2.0, pos - centre, id, whales_shown),
+            SpaceAnimal::new(home, (max - min).length() / 2.0, pos - centre, id, true),
             crate::data::scene(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Clip::load(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
-            if whales_shown { Visibility::Inherited } else { Visibility::Hidden },
+            Visibility::Inherited,
         ));
     }
 }

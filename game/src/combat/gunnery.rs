@@ -992,7 +992,8 @@ pub(super) fn base_fire(
             continue;
         }
         let class = &lib.classes[armed.class];
-        let volcano = class.name.starts_with("Island_Volcano");
+        // An armed island (a volcano: its class kind, so a mod class that extends one counts too) fires on every visible ship.
+        let volcano = class.kind.kind == crate::scenario::SceneryKind::Island;
         // Volcanoes belong to nobody and fire on every visible ship; other bases on the ships hostile to their side.
         let own = if volcano { Some(crate::scenario::HOSTILE_TO_ALL) } else { Some(base.side) };
         // The nearest visible hostile ship in sight.

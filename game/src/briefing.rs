@@ -17,7 +17,7 @@ pub struct Voice;
 
 /// What the scripted opening (mission 1's NIS) reads from the mission data: four speech cues with a name, text and duration, the
 /// camera paths and landmark it flies, and the ships it frames. `None` when all are there; else what is missing. A mod that replaces
-/// `mission01` without them starts without the opening (`campaign::load_id` logs why) instead of panicking in `update`.
+/// `mission01` without them starts without the opening (`rules::BattleScript::load` logs why) instead of panicking in `update`.
 pub fn opening_problem(data: &Value) -> Option<String> {
     let cues = data["opening_speech"].as_array().filter(|c| c.len() == 4).ok_or("`opening_speech` must list 4 speech cues");
     let cues = match cues {
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(path_position(&path, 0.0), Vec3::ZERO);
         assert_eq!(path_position(&path, 5.0), Vec3::new(5.0, 0.0, 0.0));
         assert_eq!(path_position(&path, 100.0), Vec3::new(10.0, 0.0, 0.0));
-        let m = crate::campaign::load();
+        let m = crate::rules::BattleScript::load_id("mission01");
         for name in ["Opening NIS", "Opneing NIS 2c", "Opening NIS 2d"] {
             assert!(path_position(m.data["paths"][name].as_array().unwrap(), 0.0).is_finite());
         }

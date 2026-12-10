@@ -103,15 +103,15 @@ def lobby(name, spec, seconds, expect):
 # PROVISIONAL.
 # Every scenario also checks for panics, non-finite or far-off positions, runaway entity counts and stutter ("no-stutter" skips the last, only with an open issue).
 SCENARIOS = [
-    # A historical map plays its own placed fleets (the lobby's): its end rules name them (Ambush ends when the RLS Mercy is gone),
-    # so the command-line fleets, which replace them, would end it at once (#939 step 8).
+    # A historical map plays its own placed fleets (the lobby's): its end rules name them (Ambush ends when the RLS Mercy is gone).
+    # Since #939 step 9 `--map` on a historical map places them too and ignores the command-line fleets, so these run as lobby setups.
     lobby(
         "ambush",
         "map=ambush;points=1000;limit=10;slots=human,3*computer",
         120,
         {"engage"},
     ),  # 22 islands
-    shortcut("bayles_stand", "bayles_stand", 120, {"engage"}),  # starts 464 apart
+    lobby("bayles_stand", "map=bayles_stand;slots=human,computer", 120, {"engage"}),
     shortcut(
         "diablo_strait", "diablo_straight", 120, {"patrol"}
     ),  # armed volcanoes, starts 861 apart

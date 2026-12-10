@@ -11,7 +11,6 @@ mod eval;
 #[cfg(test)]
 mod fixtures;
 pub mod refs;
-pub mod skirmish;
 mod systems;
 #[cfg(test)]
 mod tests;

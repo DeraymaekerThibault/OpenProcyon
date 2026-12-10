@@ -136,7 +136,7 @@ fn current_ribbon_follows_the_path_and_matches_the_push_width() {
 #[ignore = "needs imported assets"]
 fn mission4_current_pushes_the_way_nelsons_fleet_sails_out() {
     use bevy::mesh::VertexAttributeValues;
-    let mission = crate::campaign::load_id("mission04");
+    let mission = crate::rules::BattleScript::load_id("mission04");
     let path = |name: &str| -> Vec<Vec3> { mission.data["paths"][name].as_array().unwrap().iter().map(game_to_bevy).collect() };
     let current = Current::new(path("Mucullough path"));
     let route = path("Nelson exit route");

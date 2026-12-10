@@ -197,17 +197,9 @@ mod rotation_tests {
         assert_eq!(w.get_resource::<crate::scenario::Battle>(), Some(&crate::scenario::Battle { campaign: false }), "a skirmish map is no campaign map");
     }
 
-    /// #939: a skirmish map's Setup Ship applies as in a mission. Iron War's script makes no ship boardable and gives the Ironclad an
-    /// Elite crew; the human's ships keep the crew of their posts.
-    #[test]
-    #[ignore = "needs imported assets"]
-    fn iron_war_from_the_lobby_takes_its_setup_ships() {
+    /// A battle spawned from `cfg` as `enter_battle` spawns it, the commands applied.
+    fn battle(lib: Library, cfg: Config) -> App {
         use bevy::ecs::system::RunSystemOnce;
-        let lib = crate::testutil::lib();
-        let mut sk = crate::menu::tests::skirmish("iron_war");
-        crate::menu::LobbyScenario::parse("map=iron_war;slots=human,computer,computer").unwrap().apply(&mut sk, &lib).unwrap();
-        let groups = sk.plan(&lib);
-        assert_eq!(groups.len(), 3, "Navy 1, Navy 2 and the Ironclad play");
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<bevy::world_serialization::WorldAsset>()
@@ -222,26 +214,123 @@ mod rotation_tests {
             .init_resource::<data::AsteroidDefs>()
             .init_resource::<ship::Fleets>()
             .init_resource::<crate::combat::ArmedBank>()
+            .init_resource::<State<crate::menu::Screen>>()
+            .init_resource::<NextState<crate::menu::Screen>>()
             .insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None })
-            .insert_resource(Config { map: Some("iron_war".into()), groups, speed: 1.0, ..default() });
+            .insert_resource(Config { speed: 1.0, ..cfg });
         app.world_mut()
             .run_system_once(|mut c: Commands, a: Res<AssetServer>, l: Res<Library>, f: Res<fx::FxLib>, s: Res<collision::Shapes>, r: Res<data::AsteroidDefs>, cfg: Res<Config>| {
                 spawn_scenario(&mut c, &a, &l, &f, &s, &r, &cfg)
             })
             .unwrap();
-        let w = app.world_mut();
-        let ships: Vec<(Option<i64>, bool, crate::boarding::Skill, Option<crate::boarding::Skill>, bool)> = w
-            .query::<(&MapObject, &crate::boarding::Boardable, &crate::crew_arms::CrewArms, Has<crate::commands::Commander>)>()
+        app
+    }
+
+    /// Each ship's world object id, Boardable flag and skill, generic crew, and whether it is a command ship.
+    fn placed_ships(w: &mut World) -> Vec<(i64, bool, crate::boarding::Skill, Option<crate::boarding::Skill>, bool)> {
+        w.query::<(&crate::campaign::MissionShip, &crate::boarding::Boardable, &crate::crew_arms::CrewArms, Has<crate::commands::Commander>)>()
             .iter(w)
             .map(|(m, b, r, c)| (m.id, b.on, b.skill, r.generic, c))
-            .collect();
+            .collect()
+    }
+
+    /// #939: a skirmish map's Setup Ship applies as in a mission. Iron War's script makes no ship boardable and gives the Ironclad an
+    /// Elite crew; the human's ships keep the crew of their posts.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn iron_war_from_the_lobby_takes_its_setup_ships() {
+        let lib = crate::testutil::lib();
+        let mut sk = crate::menu::tests::skirmish("iron_war");
+        crate::menu::LobbyScenario::parse("map=iron_war;slots=human,computer,computer").unwrap().apply(&mut sk, &lib).unwrap();
+        let groups = sk.plan(&lib);
+        assert_eq!(groups.len(), 3, "Navy 1, Navy 2 and the Ironclad play");
+        let mut app = battle(lib, Config { map: Some("iron_war".into()), groups, ..default() });
+        let ships = placed_ships(app.world_mut());
         assert_eq!(ships.len(), 6, "{ships:?}");
         assert!(ships.iter().all(|s| !s.1), "Setup Ship 'Boardable: FALSE' on every ship: {ships:?}");
-        let ironclad = ships.iter().find(|s| s.0 == Some(1)).unwrap();
+        let ironclad = ships.iter().find(|s| s.0 == 1).unwrap();
         assert_eq!((ironclad.2, ironclad.3), (crate::boarding::Skill::Elite, Some(crate::boarding::Skill::Elite)), "the Ironclad's crew is Elite");
         // The human's command ship (RLS Star Finder, Elite in the script) keeps the crew of its posts, not the script's skill.
         let ours = ships.iter().find(|s| s.4).unwrap();
-        assert_eq!((ours.0, ours.2, ours.3), (Some(22), crate::boarding::Skill::Average, None));
+        assert_eq!((ours.0, ours.2, ours.3), (22, crate::boarding::Skill::Average, None));
+    }
+
+    /// #939 step 9: `--map` on a historical map places the map's own fleets, as the lobby launches it (the command-line fleets would
+    /// leave out the fleets its end rules name), with their Setup Ships; an open map takes the command-line fleets.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_historical_map_from_the_command_line_places_its_own_fleets() {
+        let cutters = |map: &str| Config { map: Some(map.into()), player: "Ship_Navy_Cutter".into(), enemies: vec!["Ship_Navy_Cutter".into()], ..default() };
+        let mut app = battle(crate::testutil::lib(), cutters("iron_war"));
+        let w = app.world_mut();
+        let ships = placed_ships(w);
+        let mut ids: Vec<i64> = ships.iter().map(|s| s.0).collect();
+        ids.sort();
+        let mut placed: Vec<i64> = crate::data::map_json("iron_war").unwrap()["ships"].as_array().unwrap().iter().filter_map(|s| s["id"].as_i64()).collect();
+        placed.sort();
+        assert_eq!(ids, placed, "every ship is one the map placed: {ships:?}");
+        assert!(ships.iter().all(|s| !s.1), "with their Setup Ships");
+        assert_eq!(ships.iter().filter(|s| s.4).count(), 1, "one command ship, the human's");
+        let mut app = battle(crate::testutil::lib(), cutters("red_rover"));
+        let w = app.world_mut();
+        assert!(placed_ships(w).iter().all(|s| s.0 == -1), "an open map takes the command-line fleets");
+    }
+
+    /// #939 step 9: one base rule on every map. Mission 5's Waystation Grant and pirate base have no Setup Island: each is a rules unit
+    /// (the opening dock rule waits for Grant; the mission is won by destroying the pirate base's mission section, so it needs its guns
+    /// and hit points), of the map object's player (none here: NO PLAYER until 'Set Player Owners & AI'), boardable but with no combat
+    /// strength, and firing with the unscaled spread, as a skirmish base without one.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_base_without_a_setup_island_is_the_same_rules_unit_on_every_map() {
+        let mut app = battle(crate::testutil::lib(), Config { map: Some("mission05".into()), ..default() });
+        let w = app.world_mut();
+        let bases: Vec<(String, crate::campaign::MissionBase, Option<i32>, Option<crate::combat::IslandGunnery>, bool)> =
+            w.query::<(
+                &data::crew_nodes::SceneryType,
+                &crate::campaign::MissionBase,
+                Option<&crate::boarding::Boardable>,
+                Option<&crate::combat::IslandGunnery>,
+                Has<crate::combat::Health>,
+            )>()
+            .iter(w)
+            .map(|(t, b, board, g, h)| (t.0.clone(), *b, board.map(|b| b.strength.defend), g.copied(), h))
+            .collect();
+        let grant = bases.iter().find(|b| b.0 == "Base_Grant").expect("Base_Grant is a MissionBase");
+        let pirate = bases.iter().find(|b| b.0 == "Base_Pirate").expect("Base_Pirate is a MissionBase");
+        let mission = crate::rules::BattleScript::load_id("mission05");
+        let table = w.resource::<crate::alliance::Alliances>();
+        let mut player = grant.1.unit(Entity::PLACEHOLDER, &Transform::default(), 0.0, table);
+        (player.primary, player.owner, player.id) = (true, mission.script.player().into(), -2);
+        let e = w
+            .query_filtered::<Entity, With<crate::campaign::MissionBase>>()
+            .iter(w)
+            .find(|e| w.get::<data::crew_nodes::SceneryType>(*e).is_some_and(|t| t.0 == "Base_Grant"))
+            .unwrap();
+        let mut units = vec![player, grant.1.unit(e, &Transform::default(), 0.0, w.resource::<crate::alliance::Alliances>())];
+        mission.script.tag(&mut units);
+        assert!(mission.script.dock_targets(&units).contains(&e), "the opening dock rule waits for Grant");
+        assert!(pirate.4, "the pirate base has its hit points");
+        assert_eq!(pirate.1.side, crate::alliance::NEUTRAL, "no owner until 'Set Player Owners & AI'");
+        let unset = crate::scenario::setup::IslandSetup::UNSET.gunnery;
+        assert_eq!((pirate.2, pirate.3), (Some(0), Some(unset)), "no Setup Island: no part in boarding, the unscaled spread");
+    }
+
+    /// Mission 11's pirate asteroids are island objects with guns and hit points (read from the original's data), owned by their own player.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn mission_11_armed_asteroids_become_armed_bases_owned_by_the_armed_asteroids_player() {
+        let mut app = battle(crate::testutil::lib(), Config { map: Some("mission11".into()), ..default() });
+        let w = app.world_mut();
+        let side = w.resource::<crate::alliance::Alliances>().side_of("Armed Asteroids");
+        let rocks: Vec<(Side, bool)> = w
+            .query::<(&data::crew_nodes::SceneryType, &crate::campaign::MissionBase, Has<crate::combat::ArmedBase>, Has<crate::combat::Health>)>()
+            .iter(w)
+            .filter(|(t, ..)| t.0.ends_with("_Armed"))
+            .map(|(_, b, a, h)| (b.side, a && h))
+            .collect();
+        assert_eq!(rocks.len(), 32);
+        assert!(rocks.iter().all(|r| Some(r.0) == side && r.1), "{rocks:?}");
     }
 
     /// A skirmish fleet starts with its map slot's formation type but holds none: no ship follows a slot, so the captain drives them.
