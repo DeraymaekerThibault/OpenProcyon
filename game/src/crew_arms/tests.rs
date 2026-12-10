@@ -198,7 +198,7 @@ fn saved_outfit_changes_live_posts_and_weapon_models_without_resetting_casualtie
     let lib = crate::testutil::lib();
     let class = lib.index("Ship_Navy_Cutter");
     let mission = crate::campaign::load_id("mission03");
-    let ms = crate::campaign::MissionShip { id: 77, name: "test".into(), owner: mission.script.player().into(), ..default() };
+    let ms = crate::campaign::MissionShip { id: 77, name: "test".into(), ..default() };
     let key = ship_key(&lib.classes[class], &ms);
     let index = lib.classes[class].mounts.iter().position(|m| m.gun == "Gun_CannonBall_Med").unwrap();
     let bank = lib.classes[class].mounts[index].bank;

@@ -139,6 +139,8 @@ pub struct RuleShip {
     pub cloak: Option<&'static crate::cloak::Cloak>,
     /// Not retail: the crew was ordered off by `OP Abandon Ship` (lifeboats.rs).
     pub abandoned: Has<crate::lifeboats::Abandoned>,
+    /// A pre-placed lifeboat (mission 4): its rules owner is the name it carries (#940).
+    pub boat: Option<&'static mut crate::lifeboats::Lifeboat>,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).
@@ -147,8 +149,15 @@ pub fn sim_pos(tf: &Transform, interp: Option<&crate::interpolate::Interp>) -> V
 }
 
 /// A mission base as a rule unit: its damage and its per-kind section damage (none without a class of sections).
-pub(crate) fn base_unit(b: &crate::campaign::MissionBase, e: Entity, tf: &Transform, armed: Option<(&crate::combat::ArmedBase, &Health)>, lib: &Library) -> Unit {
-    let mut u = b.unit(e, tf, armed.map_or(0.0, |(a, h)| crate::combat::base_mission_damage(&lib.classes[a.class], h)));
+pub(crate) fn base_unit(
+    b: &crate::campaign::MissionBase,
+    e: Entity,
+    tf: &Transform,
+    armed: Option<(&crate::combat::ArmedBase, &Health)>,
+    lib: &Library,
+    table: &crate::alliance::Alliances,
+) -> Unit {
+    let mut u = b.unit(e, tf, armed.map_or(0.0, |(a, h)| crate::combat::base_mission_damage(&lib.classes[a.class], h)), table);
     u.vital = Some(armed.map_or([None; 4], |(a, h)| crate::combat::vital_damage(&lib.classes[a.class].sections, &h.sections)));
     u
 }
@@ -176,12 +185,12 @@ pub(super) fn build_world(
     fx: &apply::FxParam,
     lib: &Library,
 ) -> Vec<Unit> {
-    let mut world = units(ships, lib);
+    let mut world = units(ships, lib, &script.alliances);
     if kind != WorldKind::Console {
         script.keep_sunk(&mut world);
     }
     world.extend(animals.iter().map(|(e, a, tf, _)| a.unit(e, tf)));
-    world.extend(fx.bases.iter().map(|(e, b, tf, armed)| base_unit(b, e, tf, armed, lib)));
+    world.extend(fx.bases.iter().map(|(e, b, tf, armed)| base_unit(b, e, tf, armed, lib, &script.alliances)));
     world.extend(rocks.iter().map(|(e, tf, a)| a.unit(e, tf)));
     if let WorldKind::Battle { campaign } = kind {
         world.extend(fx.mines.iter().map(|(e, tf, m, _)| if campaign { Unit { owner: GroupName::default(), ..m.unit(e, tf) } } else { m.unit(e, tf) }));
@@ -190,17 +199,18 @@ pub(super) fn build_world(
     world
 }
 
-/// The ships as rule units, with their damage and vital sections.
-fn units(ships: &Query<RuleShip>, lib: &Library) -> Vec<Unit> {
+/// The ships as rule units, with their damage and vital sections; each one's owner is the player of its side in `table` (a lifeboat's,
+/// the name it carries, #940).
+fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Alliances) -> Vec<Unit> {
     ships
         .iter()
-        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, .. }| {
+        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, .. }| {
             let class = &lib.classes[ship.class];
             let secs =
                 if h.sections.is_empty() { 0.0 } else { h.sections.iter().zip(&class.sections).map(|(x, c)| 1.0 - x / c.hp.max(1.0)).sum::<f32>() / h.sections.len() as f32 };
             Unit {
                 name: m.name.as_str().into(),
-                owner: m.owner.as_str().into(),
+                owner: boat.map_or_else(|| table.owner(ship.side), |b| b.owner.clone()).as_str().into(),
                 alive: !h.destroyed,
                 visible: m.visible,
                 primary,
@@ -243,7 +253,7 @@ fn update(
         if crate::campaign::is_campaign(&m.id) && !extra.cheats.as_ref().is_some_and(|c| c.used) && cfg.mission_ship.is_none() {
             extra.campaign_points.record(&m.id, m.script.score);
         }
-        crate::smoke::dock(&cfg, m, &mut extra.dock_smoke_skipped, &mut ships);
+        crate::smoke::dock(&cfg, m, &mut extra.dock_smoke_skipped, &mut ships, extra.alliances.as_deref().unwrap_or(crate::alliance::empty()));
     }
     let (script, paths, environment, volumes) = match (mission.as_deref_mut(), skirmish.as_deref_mut()) {
         (Some(Mission { script, data, .. }), _) => (script, &data["paths"], &data["environment"], &data["volumes"]),

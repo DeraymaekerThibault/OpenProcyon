@@ -183,8 +183,8 @@ fn wall_run(captain: Captain) -> f32 {
         Captain::Computer => {}
         Captain::Human => _ = app.world_mut().entity_mut(e).insert(crate::commands::Commander(crate::commands::PlayerId(0))),
         Captain::Secondary => {
-            app.world_mut().entity_mut(e).insert(crate::ship::FleetMember(crate::names::Owner::from("Player0"), 1));
-            app.insert_resource(crate::ship::Fleets { local: "Player0".into(), ..default() });
+            app.world_mut().entity_mut(e).insert(crate::ship::FleetMember(1));
+            app.insert_resource(crate::ship::Fleets { local: crate::Side::Player, ..default() });
         }
     }
     let mut best = f32::INFINITY;

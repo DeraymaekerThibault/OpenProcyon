@@ -370,7 +370,7 @@ pub(super) fn fire(
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
     objects: Query<
-        (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>, Option<&BaseSide>),
+        (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>),
         (Or<(With<Asteroid>, With<crate::environment::SpaceAnimal>, With<ArmedBase>)>, Without<GunPart>),
     >,
     (campaign, table, players): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer, Option<Res<crate::commands::Players>>),
@@ -438,12 +438,12 @@ pub(super) fn fire(
     let space: Vec<(AimTarget, Option<Side>)> = objects
         .iter()
         .filter(|(_, _, a, ..)| a.is_none_or(|a| a.visible))
-        .filter_map(|(entity, transform, animal, base, side)| {
+        .filter_map(|(entity, transform, animal, base)| {
             let position = match base {
                 Some((b, h, _)) => transform.transform_point(base_aim_point(&lib.classes[b.class], h, None)?),
                 None => transform.translation,
             };
-            let owner = animal.map(|a| table.side_or_neutral(&a.owner)).or_else(|| base.and_then(|(_, _, b)| table.base_side(Some(b), side)));
+            let owner = animal.map(|a| table.side_or_neutral(&a.owner)).or_else(|| base.map(|(_, _, b)| b.side));
             Some((AimTarget { entity, position, velocity: animal.map_or(Vec3::ZERO, |a| a.velocity) }, owner))
         })
         .collect();
@@ -453,16 +453,16 @@ pub(super) fn fire(
         if let Ok((_, tf, s, h, ..)) = others.get(t) {
             return Some(tf.transform_point(ship_aim_point(&lib.classes[s.class], h, Some(p))));
         }
-        let (_, tf, _, base, _) = objects.get(t).ok()?;
+        let (_, tf, _, base) = objects.get(t).ok()?;
         let (b, h, _) = base?;
         Some(tf.transform_point(base_aim_point(&lib.classes[b.class], h, Some(p))?))
     };
     // Bases of any side, for the computer captains that hunt a hostile base.
     let base_targets: Vec<(AimTarget, Side)> = objects
         .iter()
-        .filter_map(|(entity, transform, _, base, side)| {
+        .filter_map(|(entity, transform, _, base)| {
             let (b, h, mb) = base?;
-            let side = table.base_side(Some(mb), side)?;
+            let side = mb.side;
             let position = transform.transform_point(base_aim_point(&lib.classes[b.class], h, None)?);
             Some((AimTarget { entity, position, velocity: Vec3::ZERO }, side))
         })
@@ -484,7 +484,7 @@ pub(super) fn fire(
         seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && sensors.in_sight(me, c.entity, campaign.as_deref()), ..*c }));
         let cloaked_now = cloak.as_ref().is_some_and(|c| c.holds_fire());
         let class = &lib.classes[ship.class];
-        let human = super::difficulty::Factors::new(0, players.as_deref(), None).human(mission.map(|m| &m.owner), member, ship.side);
+        let human = super::difficulty::Factors::new(0, players.as_deref(), None).human(member, ship.side);
         let generic = posts.is_none().then(|| crate::crew_arms::fallback_posts(human, boarding, class)).flatten();
         // A command ship's attack click (its ordered target) and manual fire orders.
         let own = if primary { captains.get(me).ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0) } else { None };
@@ -736,7 +736,7 @@ pub(super) fn fire(
                 if let Some(f) = mode_factor(mission.is_some_and(|ms| ms.warning_shots), nis_aim) {
                     return f;
                 }
-                let human = campaign.as_deref().is_some_and(|c| mission.is_some_and(|ms| ms.owner == c.script.player()));
+                let human = campaign.is_some() && ship.side == Side::Player;
                 match posts.or(generic.as_ref()) {
                     Some(p) => {
                         let slot = if generic.is_some() { Some(0) } else { crate::crew_arms::weapon_banks(&lib, class).iter().position(|(b, _)| *b == mount.bank) };
@@ -764,7 +764,7 @@ pub(super) fn fire(
                 }
                 // Decoded: the gunner shortens only a torpedo launcher's wait (all other guns reload at their authored time).
                 let cut = if gun.torpedo_launcher {
-                    let human = campaign.as_deref().is_some_and(|c| mission.is_some_and(|ms| ms.owner == c.script.player()));
+                    let human = campaign.is_some() && ship.side == Side::Player;
                     let roster = if human { points.as_deref().and_then(|p| crate::crew_arms::best(p, "gunnery")) } else { None };
                     gunner_reload_cut(posts.or(generic.as_ref()), posts.is_none() && generic.is_some(), roster, &lib, class, mount.bank)
                 } else {
@@ -996,10 +996,7 @@ pub(super) fn base_fire(
     mut sfx: MessageWriter<Sfx>,
     mut fired: MessageWriter<Fired>,
     (campaign, table): (Option<Res<crate::campaign::Mission>>, crate::alliance::Viewer),
-    mut bases: Query<
-        (Entity, &Transform, &crate::campaign::MissionBase, &ArmedBase, &Health, &mut GunStates, Option<&BaseSide>, Option<&IslandGunnery>, Option<&Visibility>),
-        Without<GunPart>,
-    >,
+    mut bases: Query<(Entity, &Transform, &crate::campaign::MissionBase, &ArmedBase, &Health, &mut GunStates, Option<&IslandGunnery>, Option<&Visibility>), Without<GunPart>>,
     ships: Query<(&Transform, &Ship, &Health, Option<&crate::campaign::MissionShip>, Entity, &crate::ship::TargetSlot)>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
     (globals, sensors): (Query<&ChildOf, With<GunPart>>, Res<crate::environment::Sensors>),
@@ -1008,7 +1005,7 @@ pub(super) fn base_fire(
     let order = crate::scenario::in_spawn_order(&spawn_order, bases.iter().map(|b| b.0), |e| *e);
     let mut walk = bases.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
-        let Ok((me, tf, base, armed, health, mut states, skirmish_side, island, visibility)) = item else { continue };
+        let Ok((me, tf, base, armed, health, mut states, island, visibility)) = item else { continue };
         // A base a rule has hidden (mission 11's armed asteroids until a speech line) does not fire. PROVISIONAL: the original's rule for a hidden island's guns is not read.
         if visibility.is_some_and(|v| *v == Visibility::Hidden) {
             continue;
@@ -1016,7 +1013,7 @@ pub(super) fn base_fire(
         let class = &lib.classes[armed.class];
         let volcano = class.name.starts_with("Island_Volcano");
         // Volcanoes belong to nobody and fire on every visible ship; other bases on the ships hostile to their side.
-        let own = if volcano { Some(crate::scenario::HOSTILE_TO_ALL) } else { table.base_side(Some(base), skirmish_side) };
+        let own = if volcano { Some(crate::scenario::HOSTILE_TO_ALL) } else { Some(base.side) };
         // The nearest visible hostile ship in sight.
         let target = ships
             .iter()

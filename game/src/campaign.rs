@@ -5,12 +5,14 @@ use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// Mission state of one unit. `owner` is the rules' player name (changes with 'Set Group/Unit Owner'); `id` its TWT world object id.
-#[derive(Component, Default)]
+/// The world state of one ship, as the rules read and change it; every ship has one (`Ship` requires it), with the original's
+/// defaults: visible, no invulnerability, lifeboat creation off until a rule sets it, the stance its captain starts with. `id` is its
+/// world object id (-1: none, a lobby-built or rule-spawned ship). Its owner is not here: a ship has one owner, `Ship::side`, and the
+/// rules' player name of it is the alliance table's (`alliance::Alliances::owner`).
+#[derive(Component)]
 pub struct MissionShip {
     pub id: i64,
     pub name: String,
-    pub owner: crate::names::Owner,
     pub hold_fire: bool,
     pub invuln: f32,
     pub visible: bool,
@@ -41,21 +43,54 @@ pub struct MissionShip {
     pub follow: Option<rules::FollowOrder>,
 }
 use crate::rules;
-impl MissionShip {
-    /// A ship the rules can address, with nothing ordered yet: visible, neutral, no flags (every other field is its default).
-    pub fn placed(id: i64, name: String, owner: crate::names::Owner) -> Self {
-        MissionShip { id, name, owner, visible: true, ..default() }
+impl Default for MissionShip {
+    /// A ship the rules can address, with nothing ordered yet: visible, no world object, no flags.
+    fn default() -> Self {
+        MissionShip {
+            id: -1,
+            name: String::new(),
+            hold_fire: false,
+            invuln: 0.0,
+            visible: true,
+            stance: rules::Stance::default(),
+            ordered: None,
+            attack: Vec::new(),
+            flag: String::new(),
+            banner: String::new(),
+            looping: None,
+            stop_at_end: false,
+            create_lifeboats: false,
+            border: None,
+            return_point: None,
+            human: false,
+            warning_shots: false,
+            ram: false,
+            towed_course: None,
+            follow: None,
+        }
     }
 }
-/// A mission base/island that rules can address ('*State Init* Setup Island'): `owner` is its group, e.g. 'AbandonedCamp'.
-#[derive(Component)]
+impl MissionShip {
+    /// A placed ship: world object `id` named `name`, everything else at its default.
+    pub fn placed(id: i64, name: String) -> Self {
+        MissionShip { id, name, ..default() }
+    }
+}
+/// A base, island or wreck that rules can address: `id` its world object id, `side` its one owner (the player's side in the alliance
+/// table; `NEUTRAL` for NO PLAYER, `scenario::HOSTILE_TO_ALL` for a volcano), which a capture or a 'Set Group/Unit Owner' changes,
+/// and `start` the owner it started with (a base whose owner changed counts as captured for the skirmish end rules).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct MissionBase {
     pub id: i64,
-    pub owner: String,
+    pub side: Side,
+    pub start: Side,
 }
 impl MissionBase {
-    pub fn unit(&self, e: Entity, tf: &Transform, damage: f32) -> rules::Unit {
-        rules::Unit { owner: self.owner.as_str().into(), damage, ..rules::Unit::new(e, self.id, tf.translation) }
+    pub fn new(id: i64, side: Side) -> Self {
+        MissionBase { id, side, start: side }
+    }
+    pub fn unit(&self, e: Entity, tf: &Transform, damage: f32, table: &crate::alliance::Alliances) -> rules::Unit {
+        rules::Unit { owner: table.owner(self.side).as_str().into(), damage, ..rules::Unit::new(e, self.id, tf.translation) }
     }
 }
 #[derive(Resource, Default)]
@@ -507,7 +542,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         // Wrecked hulls are scenery the rules address by their TWT group (mission 6 teleports them and turns their collision off).
         let kind = lib.kind_of(o["type"].as_str().unwrap_or_default());
         if kind.kind == crate::scenario::SceneryKind::Wreck {
-            commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
+            commands.entity(*e).insert(MissionBase::new(o["id"].as_i64().unwrap_or(-1), crate::alliance::NEUTRAL));
             continue;
         }
 
@@ -523,7 +558,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         let Some((owner, combat, gunnery)) = setup.or_else(|| (kind.takes_owner && kind.kind != crate::scenario::SceneryKind::Island).then(unset_base)) else {
             // Most volcanoes have no setup rule; they still fire (docs/re/volcanoes.md).
             if let Some(class) = o["type"].as_str().filter(|t| t.starts_with("Island_Volcano")).and_then(|t| lib.classes.iter().position(|c| c.name == t)) {
-                commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
+                commands.entity(*e).insert(MissionBase::new(o["id"].as_i64().unwrap_or(-1), crate::alliance::NEUTRAL));
                 let states = crate::combat::spawn_guns(commands, assets, lib, *e, class);
                 commands.entity(*e).insert((
                     crate::combat::ArmedBase { class },
@@ -535,7 +570,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
             }
             continue;
         };
-        commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: owner.clone() });
+        commands.entity(*e).insert(MissionBase::new(o["id"].as_i64().unwrap_or(-1), mission.script.alliances.side_or_neutral(&owner)));
         // A base can be boarded from the start, as on every map, until a 'Set Group/Unit Boardable' rule says otherwise; its 'Combat
         // Strength' is what the boarders must wear down (none: it takes no part in boarding).
         commands.entity(*e).insert(crate::boarding::Boardable::base(o["type"].as_str().unwrap_or_default(), combat, true));
@@ -549,7 +584,6 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
                 states,
                 crate::combat::DamageFx::new(&lib.classes[class]),
                 gunnery,
-                crate::combat::BaseFlag::new(&owner),
             ));
         }
     }
@@ -568,7 +602,6 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         }
         has_id
     });
-    let player_group = mission.data["player_start"]["name"].clone();
     // A lifeboat class would spawn the command ship as a lifeboat, outside the fleet.
     let ship = ship.filter(|c| {
         let boat = lib.classes.iter().any(|k| k.is_lifeboat && k.name == *c);
@@ -578,10 +611,9 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         !boat
     });
     let primary_id = human_ship(&mut ships, &mission.data["player_start"], ship);
-    let local_owner: crate::names::Owner = player_group.as_str().unwrap_or_default().into();
     commands.queue(move |w: &mut World| {
-        w.resource_mut::<crate::ship::Fleets>().local = local_owner.clone();
-        crate::commands::Players::single(w, local_owner);
+        w.resource_mut::<crate::ship::Fleets>().local = Side::Player;
+        crate::commands::Players::single(w);
     });
     for (slot, s) in ships.iter().enumerate() {
         let id = s["id"].as_i64().unwrap();
@@ -595,8 +627,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         let boat = lib.classes.iter().any(|c| c.is_lifeboat && Some(c.name.as_str()) == s["type"].as_str());
         let side = if boat { Side::Player } else { mission.script.alliances.side_or_neutral(&owner) };
         let e = crate::spawn_ship(commands, assets, lib, fxl, s["type"].as_str().unwrap(), side, pos, heading, None);
-        commands.entity(e).insert(crate::ship::FleetMember(owner.clone(), slot));
-        commands.entity(e).insert(MissionShip::placed(id, s["name"].as_str().unwrap_or_default().into(), owner));
+        commands.entity(e).insert((crate::ship::FleetMember(slot), MissionShip::placed(id, s["name"].as_str().unwrap_or_default().into())));
         // A pre-placed lifeboat (mission 4) is a real one, found by the class flag; it is not part of any fleet roster.
         if boat {
             commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: s["group"].as_str().unwrap_or("").into() }).remove::<crate::ship::FleetMember>();
@@ -733,14 +764,14 @@ mod tests {
             .unwrap();
         let base = app.world().get::<MissionBase>(grant).expect("Base_Grant is a MissionBase");
         let mission = load_id("mission05");
-        let mut player = base.unit(Entity::PLACEHOLDER, &Transform::default(), 0.0);
+        let mut player = base.unit(Entity::PLACEHOLDER, &Transform::default(), 0.0, &mission.script.alliances);
         (player.primary, player.owner, player.id) = (true, mission.script.player().into(), -2);
-        let mut w = vec![player, base.unit(grant, &Transform::default(), 0.0)];
+        let mut w = vec![player, base.unit(grant, &Transform::default(), 0.0, &mission.script.alliances)];
         mission.script.tag(&mut w);
         assert!(mission.script.dock_targets(&w).contains(&grant), "the opening dock rule waits for Grant");
         // The pirate base has no setup rule either, and the mission is won by destroying its mission section: it needs its guns and hit points.
         assert!(app.world().get::<crate::combat::ArmedBase>(pirate).is_some() && app.world().get::<crate::combat::Health>(pirate).is_some());
-        assert_eq!(app.world().get::<MissionBase>(pirate).unwrap().owner, "", "no owner until 'Set Player Owners & AI'");
+        assert_eq!(app.world().get::<MissionBase>(pirate).unwrap().side, crate::alliance::NEUTRAL, "no owner until 'Set Player Owners & AI'");
     }
 
     /// Mission 11's pirate asteroids are island objects with guns and hit points (read from the original's data), owned by their own player.
@@ -767,9 +798,20 @@ mod tests {
             .unwrap();
         for e in ids {
             let base = app.world().get::<MissionBase>(e).expect("an armed asteroid is a MissionBase");
-            assert_eq!(base.owner, "Armed Asteroids");
+            assert_eq!(Some(base.side), load_id("mission11").script.alliances.side_of("Armed Asteroids"));
             assert!(app.world().get::<crate::combat::ArmedBase>(e).is_some() && app.world().get::<crate::combat::Health>(e).is_some());
         }
+    }
+
+    /// #939 step 3: every ship carries its world state, with the original's defaults: visible, no invulnerability, no lifeboats until
+    /// a rule sets it, the captain's stance (Aggressive) and no script identity. Asset-free.
+    #[test]
+    fn every_ship_carries_its_world_state_with_the_originals_defaults() {
+        let mut world = World::new();
+        let e = world.spawn(crate::Ship::new(0, crate::Side::Enemy)).id();
+        let m = world.get::<MissionShip>(e).expect("a required component of every ship");
+        assert!(m.visible && m.invuln == 0.0 && !m.create_lifeboats && !m.human);
+        assert_eq!((m.id, m.name.as_str(), m.stance), (-1, "", rules::Stance::Aggressive));
     }
 
     #[test]

@@ -127,7 +127,8 @@ pub(in crate::rules) fn apply(
     for fx in fxs {
         match fx {
             Fx::Formation(owner, kind, hold) => {
-                commands.queue(move |w: &mut World| crate::ship::set_formation(w, &owner, kind, hold));
+                let side = env.script.alliances.side_or_neutral(&owner);
+                commands.queue(move |w: &mut World| crate::ship::set_formation(w, side, kind, hold));
             }
             // The human's own ship is the campaign's player-ship model (a skirmish fleet keeps its flagship): these four are
             // schema `campaign_only` Types, warned about when the map loads.
@@ -181,7 +182,7 @@ pub(in crate::rules) fn apply(
             // same: mission 4 stops 'Player0 Group' for each cutscene and never raises it again, and as a cap that froze the RLS Beans
             // (and the RLS Swiftsure once it joins) for good. A skirmish's human ship keeps its throttle.
             Fx::Speed(u, v) => each_ship(ships, u, |s| {
-                let own = s.ship.side == Side::Player && s.mission.owner == env.script.player();
+                let own = s.ship.side == Side::Player && env.script.alliances.owner(s.ship.side) == env.script.player();
                 if !s.primary && !s.mission.human && !own {
                     s.ship.cap = v;
                 } else if v <= 0.0 && !skirmish {
@@ -300,14 +301,14 @@ pub(in crate::rules) fn apply(
                     warn!("OP Spawn Ship: no ship class '{class}'");
                     continue;
                 };
-                let side = ships.iter().find(|s| s.mission.owner == owner.as_str()).map_or_else(|| env.script.alliances.side_or_neutral(&owner), |s| s.ship.side);
+                let side = env.script.alliances.side_or_neutral(&owner);
                 // After the owner's ships in the roster; ships spawned in one frame share a slot and keep their spawn order.
-                let slot = ships.iter().filter(|s| s.mission.owner == owner.as_str()).count();
+                let slot = ships.iter().filter(|s| s.ship.side == side).count();
                 let class = &env.lib.classes[ci].name;
                 let e = crate::spawn_ship(commands, assets, env.lib, fxl, class, side, pos, heading.unwrap_or(0.0), Some(name.clone()));
-                let member = crate::ship::FleetMember(owner.as_str().into(), slot);
+                let member = crate::ship::FleetMember(slot);
                 let human = crate::ship::is_human_ship(side, Some(&member), env.players, env.fleets);
-                commands.entity(e).insert((member, MissionShip::placed(-1, name, owner.as_str().into())));
+                commands.entity(e).insert((member, MissionShip::placed(-1, name)));
                 crate::scenario::uncrewed(commands, e, class, human);
             }
             Fx::Dockable(u, on) => {
@@ -345,7 +346,7 @@ pub(in crate::rules) fn apply(
                 let mine_side = Some(side);
                 for e in u {
                     if let Ok((_, mut base, ..)) = env.bases.get_mut(e) {
-                        base.owner = o.clone();
+                        base.side = side;
                     }
                     if let Ok((_, mut animal, ..)) = animals.get_mut(e) {
                         animal.owner = o.clone();
@@ -358,9 +359,12 @@ pub(in crate::rules) fn apply(
                             shell.side = side;
                         }
                     }
-                    if let Ok(RuleShipItem { ship: mut sh, mission: mut ms, .. }) = ships.get_mut(e) {
-                        sh.side = side;
-                        ms.owner = o.as_str().into();
+                    // A ship's one owner; a lifeboat keeps its friendly side and takes the name (#940).
+                    if let Ok(RuleShipItem { ship: mut sh, boat, .. }) = ships.get_mut(e) {
+                        match boat {
+                            Some(mut boat) => boat.owner = o.as_str().into(),
+                            None => sh.side = side,
+                        }
                     }
                 }
             }
@@ -424,7 +428,7 @@ pub(in crate::rules) fn apply(
                 each_ship(ships, u, |s| {
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
-                    let human = env.difficulty.human(Some(&s.mission.owner), None, s.ship.side);
+                    let human = env.difficulty.human(None, s.ship.side);
                     crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false))
                 })
             }

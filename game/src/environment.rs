@@ -10,7 +10,8 @@ struct SensorObject {
     at: Vec3,
     sphere: (Vec3, f32),
     sight: Option<f32>,
-    group: String,
+    /// The owner whose things share their sight (none: shares with nobody).
+    group: Option<crate::Side>,
     shown: bool,
     /// The teams that still see this ship while it is fully cloaked, its knowers' allies included (None: not fully cloaked).
     cloak: Option<Vec<crate::Side>>,
@@ -75,7 +76,7 @@ impl Sensors {
             return true;
         }
         self.objects.iter().any(|(e, member)| {
-            (*e == observer || (!from.group.is_empty() && member.group == from.group))
+            (*e == observer || (from.group.is_some() && member.group == from.group))
                 && member.shown
                 && member.sight.is_some_and(|range| {
                     crate::lifeboats::surface_distance(member.sphere, to.sphere) < range
@@ -101,7 +102,7 @@ impl Sensors {
             return true;
         }
         let from = &self.objects[&primary];
-        if target == primary || (!from.group.is_empty() && from.group == to.group) {
+        if target == primary || (from.group.is_some() && from.group == to.group) {
             return true;
         }
         // Native islands have a separate UI distance policy; do not range-hide scenery on an unverified ship rule.
@@ -169,7 +170,6 @@ pub fn refresh_sensors(
         &Ship,
         &crate::combat::Health,
         Option<&crate::campaign::MissionShip>,
-        Option<&crate::ship::FleetMember>,
         Option<&crate::cloak::Cloak>,
         Has<crate::PlayerShip>,
         Option<&ScanFactor>,
@@ -199,7 +199,9 @@ pub fn refresh_sensors(
     sides.dedup();
     sensors.objects.clear();
     sensors.primary = None;
-    for (e, tf, ship, health, ms, fleet, cloak, primary, scan) in &ships {
+    // A thing of NO PLAYER or of a volcano belongs to no group.
+    let owned = |side: crate::Side| (side != crate::alliance::NEUTRAL && side != crate::scenario::HOSTILE_TO_ALL).then_some(side);
+    for (e, tf, ship, health, ms, cloak, primary, scan) in &ships {
         let class = &lib.classes[ship.class];
         let (centre, radius) = class.sphere;
         sensors.objects.insert(
@@ -208,7 +210,8 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere: (tf.transform_point(centre), radius * tf.scale.abs().max_element()),
                 sight: (!class.is_lifeboat).then_some(class.sight * scan.map_or(1.0, |f| f.0)),
-                group: fleet.map(|f| f.0.as_str()).or_else(|| ms.map(|m| m.owner.as_str())).unwrap_or("").into(),
+                // Every ship shares its sight with its owner's other things; a lifeboat with nobody (#940).
+                group: owned(ship.side).filter(|_| !class.is_lifeboat),
                 shown: !health.destroyed && ms.is_none_or(|m| m.visible),
                 cloak: cloak.filter(|c| c.state == crate::cloak::State::Full).map(|c| sides.iter().copied().filter(|s| c.known_to(*s, &table)).collect()),
                 side: ship.side,
@@ -239,7 +242,7 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere,
                 sight: armed.map(|b| lib.classes[b.class].sight),
-                group: base.map_or("", |b| b.owner.as_str()).into(),
+                group: base.and_then(|b| owned(b.side)),
                 shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible && !a.dead) && rock.is_none_or(|r| r.hp > 0.0),
                 cloak: None,
                 side: crate::Side(u8::MAX),
@@ -263,7 +266,6 @@ fn sensor_smoke(world: &mut World) {
     let mut enemies: Vec<Entity> = world.query::<(Entity, &Ship)>().iter(world).filter(|(_, s)| s.side == crate::Side::Enemy).map(|(e, _)| e).collect();
     enemies.sort();
     let enemy = *enemies.first().expect("sight smoke requires an enemy");
-    let group = world.get::<crate::ship::FleetMember>(primary).unwrap().0.clone();
     if frame != 30 {
         let seen = world.resource::<Sensors>().sees_now(enemy, None);
         let radar = !world.resource::<crate::panels::Contacts>().hostile.is_empty();
@@ -285,9 +287,14 @@ fn sensor_smoke(world: &mut World) {
             }
         }
         45 => world.get_mut::<Transform>(enemy).unwrap().translation = Vec3::X * 1100.0,
-        65 => world.get_mut::<crate::ship::FleetMember>(ally).unwrap().0 = "Unrelated ally".into(),
+        // An allied ship of another owner shares no sight.
+        65 => {
+            let unrelated = crate::Side(7);
+            world.resource_mut::<crate::alliance::Alliances>().set(unrelated, crate::Side::Player, true);
+            world.get_mut::<Ship>(ally).unwrap().side = unrelated;
+        }
         85 => {
-            world.get_mut::<crate::ship::FleetMember>(ally).unwrap().0 = group;
+            world.get_mut::<Ship>(ally).unwrap().side = crate::Side::Player;
             // The rules' 'AI Can Override' FALSE: the cloak AI would drop a cloak on a ship whose guns the smoke removed (#418).
             let mut cloak = crate::cloak::Cloak::new(true);
             cloak.ai_modify = false;

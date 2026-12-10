@@ -252,14 +252,14 @@ fn think(
         const SHIP_RADIUS: f32 = 8.0; // PROVISIONAL: no ship radius exported; centre distance less the two radii
         let surface = |p: Vec3| p.distance(tf.translation) - animal.radius - SHIP_RADIUS;
         let candidates = || ships.iter().filter(|s| !s.3.destroyed && s.4.is_none_or(|m| m.visible)).map(|s| (s.0, s.1.translation, s.2, s.4, s.5));
-        let nearest = |pred: &dyn Fn(Option<&MissionShip>, bool) -> bool| crate::nearest(candidates().filter(|c| pred(c.3, c.4)), tf.translation, |c| c.1);
+        let nearest = |pred: &dyn Fn(&Ship, Option<&MissionShip>, bool) -> bool| crate::nearest(candidates().filter(|c| pred(c.2, c.3, c.4)), tf.translation, |c| c.1);
         if matches!(d.stance, Stance::Aggressive | Stance::Persistent | Stance::Neutral)
-            && let Some(t) = nearest(&|m, _| m.is_some_and(|m| table.hostile_owners(&animal.owner, &m.owner))).filter(|t| surface(t.1) <= sight)
+            && let Some(t) = nearest(&|s, _, _| table.hostile(table.side_or_neutral(&animal.owner), s.side)).filter(|t| surface(t.1) <= sight)
         {
             d.target = Some(t.0);
         }
         if d.target.is_none()
-            && let Some(t) = nearest(&|m, primary| m.is_some_and(|m| d.attack.iter().any(|g| sc.answers(m.id, &m.owner, &m.name, primary, g))))
+            && let Some(t) = nearest(&|s, m, primary| m.is_some_and(|m| d.attack.iter().any(|g| sc.answers(m.id, &table.owner(s.side), &m.name, primary, g))))
         {
             d.target = Some(t.0);
         }

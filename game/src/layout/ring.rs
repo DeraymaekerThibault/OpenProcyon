@@ -41,7 +41,7 @@ pub(super) fn update(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     ships: Query<(Entity, &Transform, &Ship, Has<PlayerShip>), Without<Part>>,
-    fleets: Res<crate::ship::Fleets>,
+    (fleets, table): (Res<crate::ship::Fleets>, crate::alliance::Viewer),
     mission: Option<Res<crate::campaign::Mission>>,
     skirmish: Option<Res<crate::rules::skirmish::SkirmishScript>>,
     contacts: Res<Contacts>,
@@ -70,7 +70,7 @@ pub(super) fn update(
         return;
     };
     let off = crate::panels::cinematic(mission.as_deref()) || crate::rules::console::hud_hidden();
-    let goal = crate::panels::objective_goal(mission.as_deref(), skirmish.as_deref(), &fleets);
+    let goal = crate::panels::objective_goal(mission.as_deref(), skirmish.as_deref(), &fleets, &table);
     let radius = |ship: &Ship| {
         let c = &lib.classes[ship.class];
         c.radius * c.ring

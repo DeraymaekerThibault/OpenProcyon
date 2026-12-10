@@ -175,8 +175,16 @@ fn app() -> App {
         .insert_resource(crate::testutil::lib())
         .insert_resource(SimRng::new(7))
         .init_resource::<crate::scenario::Difficulty>()
+        .insert_resource(player_and_enemy())
         .add_systems(Update, (handle_messages, set_flags, grapple_orders, fly_hooks, hook_flight, winch_upkeep, winch_pull, drive, fights, settled, status, collect).chain());
     app
+}
+/// The table of a two-player battle: "Player" on the human's side, "Enemy" on the other.
+fn player_and_enemy() -> crate::alliance::Alliances {
+    let mut table = crate::alliance::Alliances::default();
+    table.add_player("Player", Side::Player);
+    table.add_player("Enemy", Side::Enemy);
+    table
 }
 fn tick(app: &mut App, secs: f32) {
     app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(secs));
@@ -193,7 +201,6 @@ fn spawn(app: &mut App, class: &str, side: Side, at: Vec3, skill: Skill) -> Enti
 #[test]
 #[ignore = "needs imported assets"]
 fn boarding_a_hostile_skirmish_base_changes_its_side() {
-    use crate::combat::BaseFlag;
     let mut app = app();
     let mut table = crate::alliance::Alliances::default();
     table.add_player("Player", Side::Player);
@@ -201,17 +208,16 @@ fn boarding_a_hostile_skirmish_base_changes_its_side() {
     app.insert_resource(table);
     let pts = points("Base_Procyon1");
     assert!(!pts.is_empty(), "the Procyon base exports boarding points");
-    let base =
-        app.world_mut().spawn((Transform::default(), MissionBase { id: 225, owner: "Enemy".into() }, BaseFlag::new("Enemy"), Boardable::base("Base_Procyon1", 2, true))).id();
+    let base = app.world_mut().spawn((Transform::default(), MissionBase::new(225, Side::Enemy), Boardable::base("Base_Procyon1", 2, true))).id();
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, pts[0], Skill::Elite);
-    app.world_mut().entity_mut(me).insert((PlayerShip, crate::ship::FleetMember("Player".into(), 0)));
+    app.world_mut().entity_mut(me).insert((PlayerShip, crate::ship::FleetMember(0)));
     tick(&mut app, 0.1);
     app.world_mut().write_message(BoardMsg::Board { boarder: me, target: base });
     for _ in 0..600 {
         tick(&mut app, 0.1);
     }
-    assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "Player", "captured: the base fights for the captor now");
-    assert_eq!(app.world().get::<BaseFlag>(base).unwrap(), &BaseFlag { shows: "Player".into(), start: "Enemy".into() });
+    let b = app.world().get::<MissionBase>(base).unwrap();
+    assert_eq!((b.side, b.start), (Side::Player, Side::Enemy), "captured: the base fights for the captor now, and remembers its first owner");
     assert!(app.world().get::<crate::ship::FleetMember>(base).is_none(), "a base does not join the captor's fleet roster");
 }
 
@@ -220,23 +226,21 @@ fn boarding_a_hostile_skirmish_base_changes_its_side() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_base_without_a_combat_strength_cannot_be_boarded() {
-    use crate::combat::BaseFlag;
     let mut app = app();
     let mut table = crate::alliance::Alliances::default();
     table.add_player("Player", Side::Player);
     table.add_player("Enemy", Side::Enemy);
     app.insert_resource(table);
     let pts = points("Base_Procyon1");
-    let base =
-        app.world_mut().spawn((Transform::default(), MissionBase { id: 225, owner: "Enemy".into() }, BaseFlag::new("Enemy"), Boardable::base("Base_Procyon1", 0, true))).id();
+    let base = app.world_mut().spawn((Transform::default(), MissionBase::new(225, Side::Enemy), Boardable::base("Base_Procyon1", 0, true))).id();
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, pts[0], Skill::Elite);
-    app.world_mut().entity_mut(me).insert((PlayerShip, crate::ship::FleetMember("Player".into(), 0)));
+    app.world_mut().entity_mut(me).insert((PlayerShip, crate::ship::FleetMember(0)));
     tick(&mut app, 0.1);
     app.world_mut().write_message(BoardMsg::Board { boarder: me, target: base });
     for _ in 0..100 {
         tick(&mut app, 0.1);
     }
-    assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "Enemy");
+    assert_eq!(app.world().get::<MissionBase>(base).unwrap().side, Side::Enemy);
     assert!(app.world().get::<Boarding>(me).is_none(), "no fight started");
 }
 
@@ -258,8 +262,8 @@ fn grapple_then_board_captures_the_ship_and_tells_the_rules() {
     let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, Vec3::ZERO, Skill::Elite);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let foe = spawn(&mut app, "Ship_Pirate_Schooner", Side::Enemy, Vec3::new(0.0, 0.0, 40.0), Skill::Green); // astern, where the cutter's harpoon faces, inside its reach
-    app.world_mut().entity_mut(me).insert(crate::ship::FleetMember("Player".into(), 0));
-    app.world_mut().entity_mut(foe).insert(crate::ship::FleetMember("Enemy".into(), 0));
+    app.world_mut().entity_mut(me).insert(crate::ship::FleetMember(0));
+    app.world_mut().entity_mut(foe).insert(crate::ship::FleetMember(0));
     app.world_mut().get_mut::<Boardable>(foe).unwrap().strength.defend = 3; // a thin crew, so the seeded fight is short
     let (towee, other) = (app.world_mut().spawn_empty().id(), app.world_mut().spawn_empty().id());
     let mut tows = crate::docking::Tows::default();
@@ -302,8 +306,7 @@ fn grapple_then_board_captures_the_ship_and_tells_the_rules() {
     }
     assert!(app.world().get::<Boarding>(me).is_none(), "fight over");
     assert_eq!(app.world().get::<Ship>(foe).unwrap().side, Side::Player, "captured");
-    assert_eq!(app.world().get::<crate::ship::FleetMember>(foe).unwrap().0, "Player");
-    app.insert_resource(crate::ship::Fleets { local: "Player".into(), selected: Some(me), ..default() })
+    app.insert_resource(crate::ship::Fleets { local: Side::Player, selected: Some(me), ..default() })
         .insert_resource(crate::Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None })
         .init_resource::<crate::combat::ArmedBank>();
     crate::ship::reconcile_fleets(app.world_mut());
@@ -624,18 +627,28 @@ fn two_fights_at_once_draw_in_spawn_order_not_query_order() {
     assert!(one[0] != one[2] || one[1] != one[3], "the two fights drew different coins, so their order shows: {one:?}");
 }
 
-/// A won fight for a base hands it to the captor (its side and guns follow the owner) and repaints its flag. Asset-free.
+/// A won fight hands the target to the captor in one place, its side: a base's owner (its guns and flag follow it) and a ship's (its
+/// fleet, flag and banner colour follow it). The rules hear the two owners by the names the table gives their sides. Asset-free.
 #[test]
-fn a_captured_base_changes_owner_and_shows_the_captors_flag() {
-    use crate::combat::BaseFlag;
+fn a_capture_changes_the_one_owner_of_a_base_and_a_ship() {
     let mut app = App::new();
-    app.add_message::<Settled>().add_message::<Captured>().add_message::<Sfx>().insert_resource(SimRng::new(7)).add_systems(Update, fight::settled);
-    let boarder = app.world_mut().spawn((Ship::new(0, Side::Player), Boardable::base("x", 2, true), crate::ship::FleetMember("player0".into(), 0))).id();
-    let base = app.world_mut().spawn((MissionBase { id: 4, owner: "player1".into() }, BaseFlag::new("player1"), Boardable::base("x", 2, true))).id();
+    app.add_message::<Settled>().add_message::<Captured>().add_message::<Sfx>().insert_resource(SimRng::new(7)).init_resource::<Got>();
+    let mut table = crate::alliance::Alliances::default();
+    table.add_player("player0", Side::Player);
+    table.add_player("player1", Side(1));
+    app.insert_resource(table).add_systems(Update, (fight::settled, collect).chain());
+    let boarder = app.world_mut().spawn((Ship::new(0, Side::Player), Boardable::base("x", 2, true), crate::ship::FleetMember(0))).id();
+    let base = app.world_mut().spawn((MissionBase::new(4, Side(1)), Boardable::base("x", 2, true))).id();
+    let ship = app.world_mut().spawn((Ship::new(0, Side(1)), Boardable::base("x", 2, true), crate::ship::FleetMember(3))).id();
     app.world_mut().write_message(Settled { boarder, target: base, outcome: Outcome::Won });
+    app.world_mut().write_message(Settled { boarder, target: ship, outcome: Outcome::Won });
     app.update();
-    assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "player0", "the captor's fleet owner: its side now");
-    assert_eq!(app.world().get::<BaseFlag>(base).unwrap().shows, "player0", "a capture repaints the flag");
+    let b = app.world().get::<MissionBase>(base).unwrap();
+    assert_eq!((b.side, b.start), (Side::Player, Side(1)), "the base fights for the captor; it started as player1's");
+    assert_eq!(app.world().get::<Ship>(ship).unwrap().side, Side::Player, "the ship fights for the captor");
+    assert!(app.world().get::<crate::ship::FleetMember>(ship).unwrap().0 > 3, "and sails behind the captor's own ships");
+    let got = &app.world().resource::<Got>().0;
+    assert_eq!(got, &vec![(crate::names::Owner::from("player0"), "player1".to_string()); 2], "the rules hear both owners by name");
 }
 
 /// The original never ends a fight over the grapple: once the crews have met it goes on, line or no line, until the range test fails

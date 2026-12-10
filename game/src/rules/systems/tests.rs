@@ -34,6 +34,34 @@ fn rules_app(mission: Mission) -> App {
     app
 }
 
+/// The side a test thing of player `owner` fights for: the battle's table if the app has one, else its script's (the one the rules
+/// read when no table is lent); an owner that is no player gets a side of its own (`Alliances::side_or_neutral`).
+fn side_for(app: &App, owner: &str) -> Side {
+    let w = app.world();
+    if let Some(t) = w.get_resource::<crate::alliance::Alliances>() {
+        t.side_or_neutral(owner)
+    } else if let Some(m) = w.get_resource::<Mission>() {
+        m.script.alliances.side_or_neutral(owner)
+    } else if let Some(s) = w.get_resource::<crate::rules::skirmish::SkirmishScript>() {
+        s.script.alliances.side_or_neutral(owner)
+    } else {
+        Side::Player
+    }
+}
+
+/// The player name the rules see for a test thing: its side's in the same table as `side_for`.
+fn owner_of(app: &App, e: Entity) -> String {
+    let w = app.world();
+    let side = w.get::<MissionBase>(e).map(|b| b.side).or_else(|| w.get::<Ship>(e).map(|s| s.side)).expect("a ship or a base");
+    if let Some(t) = w.get_resource::<crate::alliance::Alliances>() {
+        t.owner(side).to_string()
+    } else if let Some(m) = w.get_resource::<Mission>() {
+        m.script.alliances.owner(side).to_string()
+    } else {
+        w.resource::<crate::rules::skirmish::SkirmishScript>().script.alliances.owner(side).to_string()
+    }
+}
+
 /// `rules_app` without a script (a test inserts the mission or the skirmish map's script).
 fn script_app(map: &str) -> App {
     let mut app = App::new();
@@ -77,17 +105,12 @@ fn skirmish_rules_app(data: serde_json::Value) -> (App, Entity, Entity) {
         h.core = class.core_hp / 2.0;
         h
     };
+    let (reds, blues) = (side_for(&app, "Reds"), side_for(&app, "Blues"));
     let ship = app
         .world_mut()
-        .spawn((
-            Ship::new(0, Side::Player),
-            health(),
-            Transform::default(),
-            Visibility::Inherited,
-            MissionShip { id: 1, name: "Red One".into(), owner: "Reds".into(), visible: true, ..default() },
-        ))
+        .spawn((Ship::new(0, reds), health(), Transform::default(), Visibility::Inherited, MissionShip { id: 1, name: "Red One".into(), visible: true, ..default() }))
         .id();
-    let base = app.world_mut().spawn((MissionBase { id: 2, owner: "Blues".into() }, Transform::from_xyz(100.0, 0.0, 0.0), crate::combat::ArmedBase { class: 0 }, health())).id();
+    let base = app.world_mut().spawn((MissionBase::new(2, blues), Transform::from_xyz(100.0, 0.0, 0.0), crate::combat::ArmedBase { class: 0 }, health())).id();
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
     (app, ship, base)
 }
@@ -144,12 +167,11 @@ fn a_ship_handed_to_the_human_is_stopped_not_capped_by_a_group_throttle() {
         {"Type": "Set Group/Unit AI Captain", "Group/Unit Name": "Player0 Group,Longboat", "AI Stance": "Captain_Human"},
         {"Type": "Set Group Throttle Percent", "Group Name": "Player0 Group", "Throttle Percent": 0.0}]}]});
     mission.script = Script::new(&data, serde_json::json!({}));
-    let owner = mission.script.player().to_string();
     let lib = Library::load(crate::assets_dir());
     let class = lib.index("Ship_Navy_Torpedo");
     let mut app = rules_app(mission);
     let ship = |order| Ship { heading: 0.0, order, ..Ship::new(class, Side::Player) };
-    let ms = |name: &str| MissionShip { name: name.into(), owner: owner.as_str().into(), visible: true, ..default() };
+    let ms = |name: &str| MissionShip { name: name.into(), visible: true, ..default() };
     app.world_mut().spawn((ship(EngineOrder::Stop), Health::new(&lib.classes[class]), Transform::default(), Visibility::Inherited, PlayerShip, ms("RLS Comet")));
     let boat = app.world_mut().spawn((ship(EngineOrder::Full), Health::new(&lib.classes[class]), Transform::from_xyz(50.0, 0.0, 0.0), Visibility::Inherited, ms("Longboat"))).id();
     app.insert_resource(lib);
@@ -170,20 +192,20 @@ fn the_humans_escort_is_stopped_not_capped_by_a_group_throttle() {
         {"Type": "Set Group Throttle Percent", "Group Name": "Player0 Group", "Throttle Percent": 0.0},
         {"Type": "Set Group Throttle Percent", "Group Name": "navy", "Throttle Percent": 0.0}]}]});
     mission.script = Script::new(&data, serde_json::json!({}));
-    let owner = mission.script.player().to_string();
     let lib = Library::load(crate::assets_dir());
     let class = lib.index("Ship_Navy_Torpedo");
     let mut app = rules_app(mission);
-    let ship = |order| Ship { heading: 0.0, order, ..Ship::new(class, Side::Player) };
-    let ms = |name: &str, owner: &str| MissionShip { name: name.into(), owner: owner.into(), visible: true, ..default() };
-    app.world_mut().spawn((ship(EngineOrder::Full), Health::new(&lib.classes[class]), Transform::default(), Visibility::Inherited, PlayerShip, ms("RLS Frank", &owner)));
+    let navy = side_for(&app, "navy");
+    let ship = |order, side| Ship { heading: 0.0, order, ..Ship::new(class, side) };
+    let ms = |name: &str| MissionShip { name: name.into(), visible: true, ..default() };
+    app.world_mut().spawn((ship(EngineOrder::Full, Side::Player), Health::new(&lib.classes[class]), Transform::default(), Visibility::Inherited, PlayerShip, ms("RLS Frank")));
     let escort = app
         .world_mut()
-        .spawn((ship(EngineOrder::Full), Health::new(&lib.classes[class]), Transform::from_xyz(20.0, 0.0, 0.0), Visibility::Inherited, ms("RLS Beans", &owner)))
+        .spawn((ship(EngineOrder::Full, Side::Player), Health::new(&lib.classes[class]), Transform::from_xyz(20.0, 0.0, 0.0), Visibility::Inherited, ms("RLS Beans")))
         .id();
     let ally = app
         .world_mut()
-        .spawn((ship(EngineOrder::Full), Health::new(&lib.classes[class]), Transform::from_xyz(90.0, 0.0, 0.0), Visibility::Inherited, ms("RLS Sleekshot", "navy")))
+        .spawn((ship(EngineOrder::Full, navy), Health::new(&lib.classes[class]), Transform::from_xyz(90.0, 0.0, 0.0), Visibility::Inherited, ms("RLS Sleekshot")))
         .id();
     app.insert_resource(lib);
     app.update();
@@ -212,15 +234,15 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
             Transform::from_xyz(-970.0, 0.0, 450.0),
             Visibility::Inherited,
             PlayerShip,
-            MissionShip { id: 249, name: "RLS Comet".into(), owner: player_owner.as_str().into(), visible: true, ..default() },
+            MissionShip { id: 249, name: "RLS Comet".into(), visible: true, ..default() },
         ))
         .id();
-    let base = app.world_mut().spawn((MissionBase { id: 24, owner: "NO PLAYER".into() }, Transform::default())).id();
+    let base = app.world_mut().spawn((MissionBase::new(24, crate::alliance::NEUTRAL), Transform::default())).id();
     app.insert_resource(lib);
     app.update();
-    let owner = &app.world().get::<MissionBase>(base).unwrap().owner;
+    let owner = owner_of(&app, base);
     assert_eq!(owner, "SmugglerCampEnemy");
-    assert!(app.world().resource::<Mission>().script.hostile(owner, &player_owner));
+    assert!(app.world().resource::<Mission>().script.hostile(&owner, &player_owner));
     app.world_mut().resource_mut::<Messages<Fired>>().write(Fired { shooter: base, target: Some(player), bullet: "Bullet_CannonBall_Light".into(), torpedo: false, mine: false });
     app.update();
     let script = &app.world().resource::<Mission>().script;
@@ -233,7 +255,9 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
 fn mission_ships_halt_when_their_script_route_runs_out() {
     let lib = Library::load(crate::assets_dir());
     let mut app = App::new();
-    app.insert_resource(crate::campaign::load())
+    let mission = crate::campaign::load();
+    app.insert_resource(mission.script.alliances.clone())
+        .insert_resource(mission)
         .init_resource::<Time>()
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
@@ -245,7 +269,6 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let ms = |stop, looping: Option<Vec<Vec3>>| MissionShip {
         id: -1,
         name: "Test".into(),
-        owner: "Navy Tenders".into(),
         hold_fire: true,
         visible: true,
         stance: Stance::Dummy,
@@ -258,13 +281,14 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
     let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true, Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
     let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
+    let target = side_for(&app, "Target");
     let foe = app
         .world_mut()
         .spawn((
-            ship.clone(),
+            Ship { side: target, ..ship.clone() },
             health(),
             Transform::from_xyz(1000.0, 0.0, 0.0),
-            MissionShip { name: "Foe".into(), owner: "Target".into(), visible: true, stance: Stance::Dummy, ..default() },
+            MissionShip { name: "Foe".into(), visible: true, stance: Stance::Dummy, ..default() },
         ))
         .id();
     let route = vec![Vec3::NEG_Z * 500.0];
@@ -311,10 +335,12 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
 /// The mission AI on its own, with one synthetic class and a script that has no rules: what `OP Follow Group` and an abandoned hull make
 /// the captains do.
 fn ai_world() -> App {
-    let data = serde_json::json!({"rules": []});
+    // The convoy and its escort are allied players of the battle.
+    let data = serde_json::json!({"players": ["Convoy", "Escort", "Navy"], "alliances": [["Convoy", "Escort"], ["Escort", "Convoy"]], "rules": []});
     let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = App::new();
-    app.insert_resource(mission)
+    app.insert_resource(mission.script.alliances.clone())
+        .insert_resource(mission)
         .insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() })
         .init_resource::<Time>()
         .init_resource::<crate::environment::Sensors>()
@@ -324,8 +350,8 @@ fn ai_world() -> App {
 }
 
 fn ai_ship(app: &mut App, name: &str, owner: &str, at: Vec3, follow: Option<FollowOrder>, speed: f32) -> Entity {
-    let ship = Ship { heading: 0.0, speed, order: EngineOrder::Full, ..Ship::new(0, Side::Player) };
-    let ms = MissionShip { name: name.into(), owner: owner.into(), visible: true, follow, ..default() };
+    let ship = Ship { heading: 0.0, speed, order: EngineOrder::Full, ..Ship::new(0, side_for(app, owner)) };
+    let ms = MissionShip { name: name.into(), visible: true, follow, ..default() };
     app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::from_translation(at), ms)).id()
 }
 
@@ -409,7 +435,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
-        MissionShip { id: 1, name: "RLS Hawk".into(), owner: "Player0 Group".into(), visible: true, ..default() },
+        MissionShip { id: 1, name: "RLS Hawk".into(), visible: true, ..default() },
     ));
     let mines: Vec<Entity> = [5, 6]
         .map(|id| app.world_mut().spawn((crate::combat::MapMine { id, bullet: "Bullet_StarMine_Med".into(), owner: String::new(), side: None }, Transform::default())).id())
@@ -434,8 +460,9 @@ fn order_app(data: serde_json::Value) -> App {
     app
 }
 fn order_ship(app: &mut App, id: i64, owner: &str, at: Vec3) -> Entity {
-    let ship = Ship { heading: 0.0, speed: 4.0, ang_vel: 0.3, order: EngineOrder::Full, waypoints: vec![Vec3::NEG_Z * 900.0], ..Ship::new(0, Side::Player) };
-    let ms = MissionShip { id, name: format!("Ship {id}"), owner: owner.into(), visible: true, ..default() };
+    let side = side_for(app, owner);
+    let ship = Ship { heading: 0.0, speed: 4.0, ang_vel: 0.3, order: EngineOrder::Full, waypoints: vec![Vec3::NEG_Z * 900.0], ..Ship::new(0, side) };
+    let ms = MissionShip { id, name: format!("Ship {id}"), visible: true, ..default() };
     let health = Health { sections: vec![], core: 100.0, destroyed: false };
     app.world_mut().spawn((ship, health, Transform::from_translation(at), Visibility::Inherited, ms, crate::collision::Drift(Vec3::X * 3.0))).id()
 }
@@ -458,7 +485,7 @@ fn op_teleport_places_a_mixed_group_in_its_layout_turned_to_the_heading_and_at_r
         "rules": [once("move", init(), serde_json::json!([{"Type": "OP Teleport", "Group/Unit Name": "Fleet", "Point Set Name": "harbour", "Point Index": 1, "Heading": 90}]))],
     }));
     let (a, b) = (order_ship(&mut app, 1, "Navy", Vec3::ZERO), order_ship(&mut app, 2, "Navy", Vec3::new(20.0, 0.0, 0.0)));
-    let wreck = app.world_mut().spawn((MissionBase { id: 3, owner: String::new() }, Transform::from_xyz(10.0, 0.0, -30.0))).id();
+    let wreck = app.world_mut().spawn((MissionBase::new(3, crate::alliance::NEUTRAL), Transform::from_xyz(10.0, 0.0, -30.0))).id();
     app.update();
     // The centre (10, 0, -10) goes to game (100, 200) = Bevy (100, 0, -200); bearing 90 is heading -pi/2, and the first ship had 0.
     let (dest, turn) = (Vec3::new(100.0, 0.0, -200.0), Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2));
@@ -488,14 +515,14 @@ fn op_spawn_ship_places_a_ship_of_the_class_in_its_owners_fleet_and_skips_an_unk
     app.world_mut().resource_mut::<Library>().classes[0].name = "Ship_Synthetic".into();
     app.init_resource::<crate::fx::FxLib>();
     let raider = order_ship(&mut app, 1, "Pirates", Vec3::ZERO);
-    app.world_mut().get_mut::<Ship>(raider).unwrap().side = Side::Enemy;
+    assert_eq!(app.world().get::<Ship>(raider).unwrap().side, Side::Enemy);
     app.update();
     let mut q = app.world_mut().query::<(&MissionShip, &Ship, &Transform, &crate::ship::FleetMember)>();
     let spawned: Vec<_> = q.iter(app.world()).filter(|(m, ..)| m.id == -1).collect();
     assert_eq!(spawned.len(), 1, "the unknown class places nothing");
     let (ms, ship, tf, member) = spawned[0];
-    assert_eq!((ms.name.as_str(), ms.owner.as_str(), member.0.as_str(), member.1), ("Reinforcement", "Pirates", "Pirates", 1), "in the owner's fleet after its ship");
-    assert_eq!(ship.side, Side::Enemy, "it fights for its owner's side");
+    assert_eq!((ms.name.as_str(), member.0), ("Reinforcement", 1), "in the owner's fleet after its ship");
+    assert_eq!(ship.side, Side::Enemy, "it is its owner's: Pirates' side");
     assert!(tf.translation.distance(Vec3::new(100.0, 0.0, -200.0)) < 1e-3, "{:?}", tf.translation);
     assert_eq!(ship.heading, -std::f32::consts::FRAC_PI_2, "bearing 90 as OP Teleport reads it");
     assert_eq!(ship.crew_speed, crate::ship::COMPUTER_CREW, "a computer player's crew");
@@ -511,7 +538,8 @@ fn op_spawn_ship_for_the_humans_fleet_has_the_humans_crew() {
     app.world_mut().resource_mut::<Library>().classes[0].name = "Ship_Synthetic".into();
     app.init_resource::<crate::fx::FxLib>();
     // A skirmish: the human's fleet is `player0`, not the script's "Player0 Group".
-    app.world_mut().resource_mut::<crate::ship::Fleets>().local = "player0".into();
+    let player0 = side_for(&app, "player0");
+    app.world_mut().resource_mut::<crate::ship::Fleets>().local = player0;
     order_ship(&mut app, 1, "player0", Vec3::ZERO);
     app.update();
     let mut q = app.world_mut().query::<(&MissionShip, &Ship, Has<crate::environment::ScanFactor>)>();
@@ -651,7 +679,7 @@ fn a_missions_mines_do_not_answer_to_their_owners_name_only_to_their_group() {
     // An owner-wide order does not reach the mines.
     app.world_mut().resource_mut::<Mission>().script.flags.insert("sweep".into(), true);
     app.update();
-    assert_eq!(app.world().get::<MissionShip>(pirate).unwrap().owner.as_str(), "Player0 Group");
+    assert_eq!(owner_of(&app, pirate), "Player0 Group");
     assert!(mines.iter().all(|e| app.world().get::<crate::combat::MapMine>(*e).unwrap().owner == "Pirates"), "the mines keep their owner");
     // With every ship of the faction dead and its mines resting, the faction is destroyed.
     let mut app = order_app(serde_json::json!({
@@ -714,10 +742,9 @@ fn teleporting_ships_to_one_point_keeps_them_apart_and_at_rest() {
             {"Type": "Teleport Group/Unit", "Group/Unit Name": "Player0 Group,Own", "Point Set Name": "Spot"},
             {"Type": "Teleport Group/Unit", "Group/Unit Name": "Player0 Group,Other", "Point Set Name": "Spot"}]}]});
     mission.script = Script::new(&data, serde_json::json!({}));
-    let owner = mission.script.player().to_string();
     let mut app = rules_app(mission);
     let moving = Ship { heading: 0.0, speed: 9.0, ang_vel: 0.2, order: crate::EngineOrder::Emergency, ..Ship::new(class, Side::Player) };
-    let ms = |name: &str| MissionShip { name: name.into(), owner: owner.as_str().into(), visible: true, ..default() };
+    let ms = |name: &str| MissionShip { name: name.into(), visible: true, ..default() };
     let own = app.world_mut().spawn((moving.clone(), Health::new(&lib.classes[class]), Transform::from_xyz(-500.0, 0.0, 0.0), Visibility::Inherited, PlayerShip, ms("Own"))).id();
     let other = app.world_mut().spawn((moving, Health::new(&lib.classes[class]), Transform::from_xyz(500.0, 0.0, 0.0), Visibility::Inherited, ms("Other"))).id();
     let bounds = lib.classes[class].collision_bounds;
@@ -737,7 +764,8 @@ fn teleporting_ships_to_one_point_keeps_them_apart_and_at_rest() {
 use crate::rules::console::{Cheats, Console, DevView};
 use crate::rules::skirmish::SkirmishScript;
 
-/// A singleplayer battle as the lobby makes it: ships with no `MissionShip`, no `Mission`, no script unless the test adds one.
+/// A singleplayer battle as the lobby makes it: two players, "player0" (the human) and "player1", no `Mission`, no script unless the
+/// test adds one.
 fn console_battle() -> App {
     let mut app = App::new();
     app.init_resource::<Time>()
@@ -751,6 +779,7 @@ fn console_battle() -> App {
         .init_resource::<DevView>()
         .init_resource::<dev_console::BareScript>()
         .init_resource::<crate::scenario::RestartRequest>()
+        .insert_resource(lobby_table())
         .add_message::<DockMsg>()
         .add_message::<crate::boarding::BoardMsg>()
         .add_message::<crate::boarding::Captured>()
@@ -760,19 +789,27 @@ fn console_battle() -> App {
         .insert_resource(Console::new(true))
         .insert_resource(Orbit { yaw: 0.0, pitch: 0.4, dist: 90.0, focus: None })
         .insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() })
-        .add_systems(Update, (dev_console::attach_ship_state, dev_console::run).chain());
+        .add_systems(Update, dev_console::run);
     app
 }
-/// A ship with the components of a lobby battle's: no `MissionShip`.
-fn lobby_ship(app: &mut App, owner: &str, at: Vec3, primary: bool) -> Entity {
-    let ship = Ship { heading: 0.0, ..Ship::new(0, Side::Player) };
+fn lobby_table() -> crate::alliance::Alliances {
+    let mut t = crate::alliance::Alliances::default();
+    t.add_player("player0", Side::Player);
+    t.add_player("player1", Side(1));
+    t
+}
+/// A ship with the components of a lobby battle's: on a map without a script its unit name is its banner's.
+/// `side`: the lobby player's (each has its own).
+fn lobby_ship(app: &mut App, side: Side, at: Vec3, primary: bool) -> Entity {
+    let ship = Ship { heading: 0.0, ..Ship::new(0, side) };
     let mut e = app.world_mut().spawn((
         ship,
         Health { sections: vec![], core: 100.0, destroyed: false },
         Transform::from_translation(at),
         Visibility::Inherited,
-        crate::ship::FleetMember(owner.into(), 0),
+        crate::ship::FleetMember(0),
         crate::ShipName("RLS Legacy".into()),
+        MissionShip::placed(-1, "RLS Legacy".into()),
     ));
     if primary {
         e.insert(PlayerShip);
@@ -799,9 +836,8 @@ fn skirmish_script(data: serde_json::Value) -> SkirmishScript {
 #[test]
 fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
     let mut app = console_battle();
-    app.world_mut().resource_mut::<crate::ship::Fleets>().local = "player0".into();
-    let hero = lobby_ship(&mut app, "player0", Vec3::ZERO, true);
-    let raider = lobby_ship(&mut app, "player1", Vec3::new(50.0, 0.0, 0.0), false);
+    let hero = lobby_ship(&mut app, Side::Player, Vec3::ZERO, true);
+    let raider = lobby_ship(&mut app, Side(1), Vec3::new(50.0, 0.0, 0.0), false);
     assert!(app.world().get_resource::<Mission>().is_none() && app.world().get_resource::<SkirmishScript>().is_none());
     // Queries run, mark nothing, and give the ships the state the commands read.
     let log = say(&mut app, &["where", "ships"]);
@@ -822,7 +858,6 @@ fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
     app.update();
     assert!(app.world().resource::<Cheats>().god);
     assert_eq!(app.world().get::<MissionShip>(hero).unwrap().invuln, 1.0);
-    assert_eq!(app.world().get::<MissionShip>(raider).unwrap().owner.as_str(), "player1");
     crate::testutil::set_command_target(app.world_mut(), Some(raider));
     say(&mut app, &["kill"]);
     app.update();
@@ -837,7 +872,7 @@ fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
 #[test]
 fn rule_and_mission_commands_say_what_they_need_with_no_script() {
     let mut app = console_battle();
-    lobby_ship(&mut app, "player0", Vec3::ZERO, true);
+    lobby_ship(&mut app, Side::Player, Vec3::ZERO, true);
     let log = say(&mut app, &["flags", "rules", "set key", "tp Harbour", "nis end", "cam follow x"]);
     for word in ["flags", "rules", "set", "tp"] {
         assert!(log.contains(&format!("{word}: needs rules (this battle runs no rules script")), "{word}: {log}");
@@ -853,8 +888,7 @@ fn a_skirmish_script_serves_the_rule_commands_of_the_console() {
     let mut app = console_battle();
     let gate = once("Open the gate", serde_json::json!([]), serde_json::json!([{"Type": "Set Flag Action", "Flag Name": "gate", "Boolean Value": "TRUE"}]));
     app.insert_resource(skirmish_script(serde_json::json!({"rules": [gate], "environment": {"point_sets": {"Harbour": [{"pos": [10.0, 20.0, 0.0]}]}}})));
-    let hero = lobby_ship(&mut app, "player0", Vec3::ZERO, true);
-    app.world_mut().resource_mut::<crate::ship::Fleets>().local = "player0".into();
+    let hero = lobby_ship(&mut app, Side::Player, Vec3::ZERO, true);
     let log = say(&mut app, &["rules", "fire gate", "flags", "tp Harbour", "win"]);
     assert!(log.contains("never fired") && log.contains("Open the gate"), "{log}");
     assert!(log.contains("fired 'Open the gate'"), "{log}");
@@ -872,7 +906,7 @@ fn win_and_lose_end_a_battle_with_no_script_through_the_outcome_path() {
     for (word, outcome, end) in [("win", Outcome::Victory, "IDGS_TPINGAMEMESSAGE_GAME_WON"), ("lose", Outcome::Defeat, "IDGS_TPINGAMEMESSAGE_GAME_LOST")] {
         let mut app = console_battle();
         app.insert_resource(Outcome::Playing).init_resource::<EndMessage>().init_resource::<EndLine>().insert_resource(Config { frame: 7, speed: 1.0, ..default() });
-        lobby_ship(&mut app, "player0", Vec3::ZERO, true);
+        lobby_ship(&mut app, Side::Player, Vec3::ZERO, true);
         let log = say(&mut app, &[word]);
         assert!(!log.contains("needs"), "{log}");
         app.update();
@@ -899,7 +933,7 @@ fn the_console_dispatch_is_the_same_in_a_campaign_mission() {
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
-        MissionShip { id: 1, name: "RLS Hawk".into(), owner: "Hero".into(), visible: true, ..default() },
+        MissionShip { id: 1, name: "RLS Hawk".into(), visible: true, ..default() },
     ));
     let hero = hero.id();
     let log = say(&mut app, &["tp 30 10", "flags", "cam follow Hero"]);
@@ -946,10 +980,10 @@ fn a_script_nis_that_never_aims_the_camera_leaves_the_chase_camera_running() {
     assert!(!crate::rules::nis_camera_idle(Some(&mission)), "a focus makes the NIS camera the script's");
 }
 
-/// 'Set Group/Unit Owner' on a base in a named group changes its owner at once, in a skirmish as in a mission: its side follows the
-/// owner (its guns take the new owner's foes from the next update), and its flag still shows the old owner. Asset-free.
+/// 'Set Group/Unit Owner' on a base in a named group changes its one owner at once, in a skirmish as in a mission: its side, so its
+/// guns take the new owner's foes from the next update and the rules name it by the new owner. Asset-free.
 #[test]
-fn set_owner_moves_a_bases_side_but_not_its_flag_in_skirmish_and_mission() {
+fn set_owner_moves_a_bases_side_in_skirmish_and_mission() {
     let data = serde_json::json!({
         "players": ["Reds", "Blues"], "groups": {"Camp": [2]},
         "rules": [{"name": "hand over", "conditions": [], "actions": [{"Type": "Set Group/Unit Owner", "Group/Unit Name": "Camp", "New Owner": "Reds"}]}],
@@ -959,20 +993,19 @@ fn set_owner_moves_a_bases_side_but_not_its_flag_in_skirmish_and_mission() {
         table.add_player("Reds", Side(1));
         table.add_player("Blues", Side(2));
         app.insert_resource(table);
-        app.world_mut().entity_mut(base).insert(crate::combat::BaseFlag::new("Blues"));
+        assert_eq!(app.world().get::<MissionBase>(base).unwrap().side, Side(2), "Blues' to start with");
         app.update();
-        let (owner, flag) = (app.world().get::<MissionBase>(base).unwrap().owner.clone(), app.world().get::<crate::combat::BaseFlag>(base).unwrap().shows.clone());
+        let b = app.world().get::<MissionBase>(base).unwrap();
+        assert_eq!((b.side, b.start), (Side(1), Side(2)), "the new owner's side; the first owner is remembered");
         let table = app.world().resource::<crate::alliance::Alliances>();
-        let side = table.base_side(app.world().get::<MissionBase>(base), app.world().get::<crate::combat::BaseSide>(base));
-        assert_eq!((owner.as_str(), side), ("Reds", Some(Side(1))), "the new owner, and its side");
-        assert!(table.hostile(side.unwrap(), Side(2)) && !table.hostile(side.unwrap(), Side(1)), "it now fights the new owner's foes");
-        assert_eq!(flag, "Blues", "a rule does not repaint the flag");
+        assert_eq!(table.owner(b.side), "Reds", "the rules name it by its new owner");
+        assert!(table.hostile(b.side, Side(2)) && !table.hostile(b.side, Side(1)), "it now fights the new owner's foes");
     };
     let (app, _, base) = skirmish_rules_app(data.clone());
     check(app, base);
     let mission = Mission { id: "synthetic".into(), script: Script::new(&data, serde_json::json!({})), data, opening: None };
     let mut app = rules_app(mission);
     app.insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() });
-    let base = app.world_mut().spawn((MissionBase { id: 2, owner: "Blues".into() }, Transform::default())).id();
+    let base = app.world_mut().spawn((MissionBase::new(2, Side(2)), Transform::default())).id();
     check(app, base);
 }

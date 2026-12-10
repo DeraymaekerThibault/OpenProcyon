@@ -108,11 +108,10 @@ pub fn summary_name(lobby: Option<&Option<String>>, map_player: usize, map_name:
     }
 }
 
-/// The key of a ship's row: its owner, as the rules (`MissionShip::owner`) or else its fleet (`FleetMember`) name it, so a ship keeps
-/// its row when the console later gives it a `MissionShip` owned by the same fleet (#792); a ship of neither counts for "Your fleet"
-/// or "Enemy fleet" as the local player sees it.
-fn owner(ours: bool, m: Option<&crate::campaign::MissionShip>, member: Option<&crate::ship::FleetMember>) -> String {
-    m.map(|m| m.owner.to_string()).or_else(|| member.map(|f| f.0.to_string())).unwrap_or_else(|| if ours { "Your fleet".into() } else { "Enemy fleet".into() })
+/// The key of a ship's row: its owner's name (`alliance::Alliances::owner`, one row per player, #792); a ship whose owner has no name
+/// counts for "Your fleet" or "Enemy fleet" as the local player sees it.
+fn owner(ours: bool, name: crate::names::Owner) -> String {
+    if name.is_empty() { if ours { "Your fleet".into() } else { "Enemy fleet".into() } } else { name.to_string() }
 }
 
 pub(crate) fn collect(
@@ -121,22 +120,10 @@ pub(crate) fn collect(
     mut hits: MessageReader<Hit>,
     mut rescues: MessageReader<crate::lifeboats::PickedUp>,
     mut captures: MessageReader<crate::boarding::Captured>,
-    ships: Query<
-        (
-            Entity,
-            &Ship,
-            &Health,
-            Option<&crate::campaign::MissionShip>,
-            Option<&crate::ship::FleetMember>,
-            Option<&SummaryName>,
-            Has<crate::blackhole::Swallowed>,
-            Option<&crate::docking::Docker>,
-        ),
-        Without<crate::lifeboats::Lifeboat>,
-    >,
+    ships: Query<(Entity, &Ship, &Health, Option<&SummaryName>, Has<crate::blackhole::Swallowed>, Option<&crate::docking::Docker>), Without<crate::lifeboats::Lifeboat>>,
     table: crate::alliance::Viewer,
 ) {
-    let owners: HashMap<Entity, String> = ships.iter().map(|(e, s, _, m, f, ..)| (e, owner(table.friendly(s.side), m, f))).collect();
+    let owners: HashMap<Entity, String> = ships.iter().map(|(e, s, ..)| (e, owner(table.friendly(s.side), table.owner(s.side)))).collect();
     for h in hits.read() {
         if let (Some(by), Some(entry)) = (owners.get(&h.shooter).cloned(), stats.hulls.get_mut(&h.victim)) {
             entry.3 = Some(by);
@@ -155,7 +142,7 @@ pub(crate) fn collect(
         }
     }
     let stats = &mut *stats;
-    for (e, s, h, _, _, map_name, swallowed, docker) in &ships {
+    for (e, s, h, map_name, swallowed, docker) in &ships {
         let docked = docker.is_some_and(|d| d.is_docked());
         let class = &lib.classes[s.class];
         if class.phys.max_speed <= 0.0 {
@@ -264,8 +251,12 @@ mod tests {
             .init_resource::<GameStats>()
             .add_systems(Update, collect);
         let class = app.world().resource::<Library>().classes[0].clone();
-        let mut spawn = |side, owner: &str| app.world_mut().spawn((Ship::new(0, side), Health::new(&class), crate::ship::FleetMember(owner.into(), 0))).id();
-        let (a, b) = (spawn(crate::Side::Player, "a"), spawn(crate::Side::Enemy, "b"));
+        let mut table = crate::alliance::Alliances::default();
+        table.add_player("a", crate::Side::Player);
+        table.add_player("b", crate::Side::Enemy);
+        app.insert_resource(table);
+        let mut spawn = |side| app.world_mut().spawn((Ship::new(0, side), Health::new(&class), crate::ship::FleetMember(0))).id();
+        let (a, b) = (spawn(crate::Side::Player), spawn(crate::Side::Enemy));
         let stranger = app.world_mut().spawn_empty().id();
         app.update();
         app.world_mut().write_message(crate::lifeboats::PickedUp(a));
@@ -286,9 +277,10 @@ mod tests {
 
     /// #792 round 5: a two-player skirmish without a script showed four rows (`player0`, `Enemy fleet`, `Your fleet`, `player1`) with
     /// the ships left swapped (0/2 and 2/0), because the console gave every ship a `MissionShip` mid-battle and the statistics took
-    /// the new owner for a capture. Rows are keyed by fleet owner from the start and named after the map's players.
+    /// the new owner for a capture. Rows are keyed by the one owner (the side's player) and named after the map's players; a later
+    /// `MissionShip` change does not move a ship.
     #[test]
-    fn a_skirmish_summary_has_one_row_per_map_player_even_after_the_console_names_the_ships() {
+    fn a_skirmish_summary_has_one_row_per_map_player_even_after_the_ships_mission_state_changes() {
         use crate::combat::Library;
         let mut app = App::new();
         app.add_message::<Hit>()
@@ -298,17 +290,20 @@ mod tests {
             .init_resource::<GameStats>()
             .add_systems(Update, collect);
         let class = app.world().resource::<Library>().classes[0].clone();
+        let mut table = crate::alliance::Alliances::default();
+        table.add_player("player0", crate::Side::Player);
+        table.add_player("player1", crate::Side::Enemy);
+        app.insert_resource(table);
         let mut ships = vec![];
-        for (side, owner, name) in [(crate::Side::Player, "player0", "Player 1"), (crate::Side::Enemy, "player1", "Player 2")] {
+        for (side, name) in [(crate::Side::Player, "Player 1"), (crate::Side::Enemy, "Player 2")] {
             for i in 0..2 {
-                let member = crate::ship::FleetMember(owner.into(), i);
-                ships.push((app.world_mut().spawn((Ship::new(0, side), Health::new(&class), member, SummaryName(name.into()))).id(), owner));
+                let member = crate::ship::FleetMember(i);
+                ships.push(app.world_mut().spawn((Ship::new(0, side), Health::new(&class), member, SummaryName(name.into()))).id());
             }
         }
         app.update();
-        // What the console's `attach_ship_state` does before its first command that needs the ships.
-        for (e, owner) in &ships {
-            app.world_mut().entity_mut(*e).insert(crate::campaign::MissionShip::placed(-1, "ship".into(), (*owner).into()));
+        for e in &ships {
+            app.world_mut().entity_mut(*e).insert(crate::campaign::MissionShip::placed(-1, "ship".into()));
         }
         app.update();
         let stats = app.world().resource::<GameStats>();

@@ -357,7 +357,7 @@ pub(super) fn shells(
     mut destroyed: MessageWriter<Destroyed>,
     mut rocks: Query<(Entity, &Transform, &mut Asteroid, &crate::collision::Drift), Without<Shell>>,
     animals: Query<(Entity, &Transform, &crate::environment::SpaceAnimal), Without<Shell>>,
-    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health, &crate::campaign::MissionBase, Option<&BaseSide>), (Without<Shell>, Without<Ship>)>,
+    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health, &crate::campaign::MissionBase), (Without<Shell>, Without<Ship>)>,
     table: crate::alliance::Hostility,
     mut q: Query<(Entity, &mut Shell, &mut Transform), (Without<Ship>, Without<crate::Joining>)>,
     // Shells pass through lifeboats (no weapon-vs-lifeboat response is registered in the original; PROVISIONAL, docs/re/lifeboats.md §2.4).
@@ -530,7 +530,7 @@ pub(super) fn shells(
         // Island gun towers: hit only by the side the base's owner is hostile to (neutral islands let shells pass).
         let base_hit = bases
             .iter()
-            .filter(|(.., hp, mb, side)| !hp.destroyed && table.base_side(Some(mb), *side).is_some_and(|b| table.hostile(b, s.side)))
+            .filter(|(.., hp, mb)| !hp.destroyed && table.hostile(mb.side, s.side))
             .filter_map(|(be, btf, ab, bhp, ..)| {
                 let class = &lib.classes[ab.class];
                 let inv = btf.to_matrix().inverse();

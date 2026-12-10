@@ -34,7 +34,7 @@ pub(super) fn mission_ai(
     let unit = |e, id, name: &str, owner: &str, pos, alive| Unit { name: name.into(), owner: owner.into(), alive, visible: alive, ..Unit::new(e, id, pos) };
     // Lifeboats (mission 4's pre-placed ones) are never an enemy or a target, whoever owns them.
     let mut snap: Vec<Unit> =
-        ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, _, tf, h, m, ..)| unit(e, m.id, &m.name, &m.owner, tf.translation, !h.destroyed && m.visible)).collect();
+        ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, s, tf, h, m, ..)| unit(e, m.id, &m.name, &table.owner(s.side), tf.translation, !h.destroyed && m.visible)).collect();
     let n_ships = snap.len();
     snap.extend(rocks.iter().map(|(e, tf, a)| unit(e, a.id, &a.kind, &a.group, tf.translation, a.hp > 0.0)));
     sc.tag(&mut snap);
@@ -50,16 +50,10 @@ pub(super) fn mission_ai(
         line.iter().take_while(|l| l.1 != e).filter(|l| (&l.2, l.3, l.4) == (&me.2, me.3, me.4)).count()
     };
     for (e, mut ship, tf, h, mut ms, primary, pilot, abandoned) in &mut ships {
-        let is_boat = boats.contains(e);
-        // Each ship fights for its owner's side in the alliance table (an owner change moves it); a lifeboat for the human's.
-        let side = if is_boat { Side::Player } else { table.side_or_neutral(&ms.owner) };
-        if ship.side != side {
-            ship.side = side;
-        }
-        if is_boat {
+        if boats.contains(e) {
             continue; // drifts or sits where it was placed; no captain AI
         }
-        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&ms.owner) || abandoned;
+        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&table.owner(ship.side)) || abandoned;
         if ms.hold_fire != hold {
             ms.hold_fire = hold;
         }

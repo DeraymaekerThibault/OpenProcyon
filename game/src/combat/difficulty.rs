@@ -44,12 +44,12 @@ impl<'a> Factors<'a> {
     pub fn networked(&self) -> bool {
         self.players.is_some_and(|p| p.is_match())
     }
-    /// Whether a ship (its mission owner, else its fleet's, on `side`) belongs to a human player (`commands::Players`). Without a
-    /// players table (unit tests, a battle before setup) `ship::is_human_ship`'s fallback decides.
-    pub fn human(&self, mission_owner: Option<&crate::names::Owner>, member: Option<&crate::ship::FleetMember>, side: Side) -> bool {
-        match (mission_owner.or(member.map(|m| &m.0)), self.players) {
-            (Some(owner), Some(p)) => p.human_owner(owner),
-            _ => crate::ship::is_human_ship(side, member, self.players, self.fleets),
+    /// Whether a ship of owner `side` belongs to a human player (`commands::Players`). Without a players table (unit tests, a battle
+    /// before setup) `ship::is_human_ship`'s fallback decides.
+    pub fn human(&self, member: Option<&crate::ship::FleetMember>, side: Side) -> bool {
+        match self.players {
+            Some(p) => p.human_side(side),
+            None => crate::ship::is_human_ship(side, member, None, self.fleets),
         }
     }
     /// The factor of a hit by an attacker (`Some(human)`; `None`: no attacker) on a victim (`victim_human`).
@@ -64,7 +64,7 @@ pub struct DamageScale<'w, 's> {
     difficulty: Res<'w, crate::scenario::Difficulty>,
     players: Option<Res<'w, crate::commands::Players>>,
     fleets: Option<Res<'w, crate::ship::Fleets>>,
-    owners: Query<'w, 's, (Option<&'static crate::campaign::MissionShip>, Option<&'static crate::ship::FleetMember>)>,
+    members: Query<'w, 's, &'static crate::ship::FleetMember>,
 }
 
 impl DamageScale<'_, '_> {
@@ -73,8 +73,7 @@ impl DamageScale<'_, '_> {
     }
     /// Whether `e` (on `side`) belongs to a human player.
     pub fn human(&self, e: Entity, side: Side) -> bool {
-        let (ms, member) = self.owners.get(e).unwrap_or((None, None));
-        self.factors().human(ms.map(|m| &m.owner), member, side)
+        self.factors().human(self.members.get(e).ok(), side)
     }
     /// The factor of a hit by `attacker` (entity and side; `None`: no attacker) on `victim` (`None`: not a ship, a dragon). `base`: the
     /// attacker is a base's gun.

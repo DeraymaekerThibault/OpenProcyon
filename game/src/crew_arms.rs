@@ -115,7 +115,7 @@ fn screen(
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut vtime: ResMut<Time<Virtual>>,
     mut model: ResMut<ScreenModel>,
-    ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &crate::campaign::MissionShip)>,
+    ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &crate::campaign::MissionShip), Without<crate::lifeboats::Lifeboat>>,
     command: Query<(), With<crate::PlayerShip>>,
     buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
     mut choice: Local<Choice>,
@@ -144,7 +144,7 @@ fn screen(
         // The crew and guns on offer are the mission's own lists (authored per mission; docs/re/scoring-saves.md).
         points.offer = mission_pools(&mission.data);
     }
-    let mut fleet: Vec<_> = ships.iter().filter(|(_, _, h, m)| !h.destroyed && m.owner == mission.script.player()).collect();
+    let mut fleet: Vec<_> = ships.iter().filter(|(_, s, h, _)| !h.destroyed && s.side == crate::Side::Player).collect();
     fleet.sort_by_key(|(e, _, _, m)| (!command.contains(*e), m.id)); // the command ship is always slot 1
     choice.ship = choice.ship.min(fleet.len().saturating_sub(1));
     // Jim Hawkins and Mister Onyx stand on the command ship whatever was saved (a new command ship takes them from the old one)

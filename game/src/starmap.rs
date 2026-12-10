@@ -185,7 +185,7 @@ fn describe(
     {
         // Skirmish (retail, Border Dispute): the map's place names, the human team's objective point and an "Objectives:" panel.
         push_labels(&mut contents.labels, active.map_text(), &script.map_text);
-        if let Some(team) = script.team_of(&fleets.local)
+        if let Some(team) = script.team_of(&table.owner(fleets.local))
             && let Some((point, task)) = script.team_objective(team)
         {
             if let Some(p) = point {
