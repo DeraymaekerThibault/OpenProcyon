@@ -592,6 +592,34 @@ fn the_winners_are_the_named_team_the_survivors_or_nobody() {
     assert_eq!(winners(json!({"Type": "Goto Next Level", "World": ""}), &[me, foe]), Some(vec!["Navy 2".to_string(), "Player0 Group".to_string()]));
 }
 
+/// Review of #949: a neutral ship ('NO PLAYER') fights nobody, and map players nobody plays (no ships) do not make a battle of one
+/// player complete.
+#[test]
+fn neutral_ships_and_unplayed_map_players_do_not_count() {
+    let complete = |w: &[Unit]| {
+        let mut s = two_teams(json!({"Type": "Skirmish Game Complete"}), remaining());
+        s.step(w, 0.1, false);
+        s.ended.clone().map(|e| e.winners)
+    };
+    let (me, ally) = (fleet(1, "Player0 Group", true), fleet(2, "Navy 2", true));
+    assert_eq!(complete(&[me.clone(), ally, fleet(3, "Proc", false), fleet(4, "NO PLAYER", true)]), Some(vec!["Navy 2".to_string(), "Player0 Group".to_string()]));
+    // Only the human's fleet is in the battle: the map's other players are on its teams but have no ships.
+    assert_eq!(complete(&[me]), None);
+}
+
+/// Review of #949: 'Does Group Contain Unit Name' FALSE does not hold for a unit the battle never had (Ambush's RLS Mercy when its
+/// fleet is not placed), and does once the unit is sunk or sails for someone else.
+#[test]
+fn a_unit_the_battle_never_had_is_not_missing() {
+    let mut s = script(json!({"rules": []}), Value::Null);
+    let gone = json!({"Type": "Does Group Contain Unit Name", "Unit Name": "Navy,RLS Mercy", "Exists?": "FALSE"});
+    let mercy = |owner: &str, alive: bool| Unit { name: "RLS Mercy".into(), ..fleet(1, owner, alive) };
+    assert!(!s.cond(&gone, &[fleet(2, "Navy", true)], false));
+    assert!(!s.cond(&gone, &[mercy("Navy", true)], false));
+    assert!(s.cond(&gone, &[mercy("Navy", false)], false));
+    assert!(s.cond(&gone, &[mercy("Pirates", true)], false), "captured");
+}
+
 /// #720: in a match every machine reads its own result from one winners list; the humans are the battle's (`set_humans`).
 #[test]
 fn a_match_has_one_winners_list_and_each_player_reads_its_own_result() {

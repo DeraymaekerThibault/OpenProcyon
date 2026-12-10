@@ -49,7 +49,9 @@ impl Script {
             T::GroupUnitVitalSectionHasXDamage => vital_section_holds(c, w),
             T::DoesGroupContainUnitName => {
                 let (g, unit) = s(c, "Unit Name").split_once(',').unwrap_or((s(c, "Unit Name"), ""));
-                w.iter().any(|u| u.alive && u.owner == g && u.name == unit) == b(c, "Exists?")
+                // A unit the battle never had (a historical map's placed ship whose fleet is not in play) answers neither way: the
+                // world keeps sunk units (`keep_sunk`), so only a never-placed one is missing. PROVISIONAL: the original always places it.
+                w.iter().any(|u| u.name == unit) && w.iter().any(|u| u.alive && u.owner == g && u.name == unit) == b(c, "Exists?")
             }
             T::IsShipInTow => {
                 let (x, y) = (ids(w, s(c, "Towing Group")), ids(w, s(c, "Target to Tow")));

@@ -480,6 +480,10 @@ fn spawn_skirmish(
             t.1.push(name.to_string());
         }
     }
+    // #939 step 8: end rules live in the map's script only; a map.json `victory` list (mod format 1) is no longer read.
+    if map["victory"].as_array().is_some_and(|v| !v.is_empty()) && !script_json.as_ref().is_some_and(crate::rules::skirmish::has_end_rule) {
+        warn!("map '{map_id}': map.json `victory` is no longer read and its script.json has no end rule, so no rule ends the battle; move the end rules into script.json");
+    }
     match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, teams)) {
         Some(s) => commands.insert_resource(s),
         None => {

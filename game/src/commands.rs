@@ -190,7 +190,7 @@ pub enum Kind {
     /// The menu's Cloak Start / Stop, for a ship that can cloak (`cloak::Cloak`).
     Cloak { ship: Entity, on: bool },
     /// Dock with `dockee` (a left click on it, or the menu's Dock). Both end a hold, as the original's dock orders do
-    /// (`docs/re/docking-and-orders.md`).
+    /// (`docs/re/docking-and-orders.md`; PROVISIONAL: read from the original's data, not yet checked against play).
     Dock { ship: Entity, dockee: Entity },
     /// The menu's Tow Start (`Some`, which ends a hold) and Tow Stop (`None`). Tows are made in campaign missions only.
     Tow { ship: Entity, towee: Option<Entity> },

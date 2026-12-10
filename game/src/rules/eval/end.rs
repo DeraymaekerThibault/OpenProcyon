@@ -25,16 +25,25 @@ impl Script {
     fn together(&self, a: &str, b: &str) -> bool {
         a == b || self.allied(a, b) || self.team_or_self(a) == self.team_or_self(b)
     }
-    /// The owners of the ships afloat (lifeboats never count), sorted.
+    /// The players' ships: fleet ships (lifeboats never count) of a player, not of no owner ('NO PLAYER': a neutral ship fights
+    /// nobody, as the original's neutral side is everyone's ally).
+    fn players_ship(u: &Unit) -> bool {
+        u.is_fleet_ship() && !(u.owner.trim().is_empty() || u.owner.trim().eq_ignore_ascii_case("NO PLAYER"))
+    }
+    /// The owners of the players' ships afloat, sorted.
     fn alive_owners(w: &[Unit]) -> Vec<String> {
-        let mut o: Vec<String> = w.iter().filter(|u| u.alive && u.is_fleet_ship()).map(|u| u.owner.to_string()).collect();
+        Self::owners(w.iter().filter(|u| u.alive))
+    }
+    /// The owners of the players' ships, sunk or not, sorted: the players in the battle.
+    fn owners<'a>(w: impl Iterator<Item = &'a Unit>) -> Vec<String> {
+        let mut o: Vec<String> = w.filter(|u| Self::players_ship(u)).map(|u| u.owner.to_string()).collect();
         o.sort();
         o.dedup();
         o
     }
     /// Every player the battle knows: the map teams' and every ship's owner, sunk or not, sorted.
     fn all_owners(&self, w: &[Unit]) -> Vec<String> {
-        let mut o: Vec<String> = self.teams.values().flatten().map(ToString::to_string).chain(w.iter().filter(|u| u.is_fleet_ship()).map(|u| u.owner.to_string())).collect();
+        let mut o: Vec<String> = self.teams.values().flatten().map(ToString::to_string).chain(Self::owners(w.iter())).collect();
         o.sort();
         o.dedup();
         o
@@ -71,9 +80,9 @@ impl Script {
 
     /// The end conditions: the human players' ships, every ship, a team's ships, and whether the game is complete.
     pub(in crate::rules) fn end_cond(&self, t: RuleType, c: &Value, w: &[Unit]) -> bool {
-        let afloat = |keep: &dyn Fn(&Unit) -> bool| w.iter().any(|u| u.alive && u.is_fleet_ship() && keep(u));
-        // A battle with one player only (a test or dev run) never completes.
-        let players = self.all_owners(w).len();
+        let afloat = |keep: &dyn Fn(&Unit) -> bool| w.iter().any(|u| u.alive && Self::players_ship(u) && keep(u));
+        // A battle with one player only (a test or dev run) never completes; map players nobody plays have no ships and do not count.
+        let players = Self::owners(w.iter()).len();
         match t {
             T::NoHumanControlledShipsRemain => !afloat(&|u| self.humans.iter().any(|h| *h == *u.owner)),
             T::NoTeamHasShips => !afloat(&|_| true),

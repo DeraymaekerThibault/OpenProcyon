@@ -18,6 +18,16 @@ pub fn load(map: &str, data: &Value, teams: Vec<(String, Vec<String>)>) -> Battl
     BattleScript::new(map, data.clone(), script)
 }
 
+/// Whether a rule script has an end rule: a rule with 'End Game' or 'Goto Next Level' among its actions.
+pub fn has_end_rule(data: &Value) -> bool {
+    data["rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["actions"].as_array().into_iter().flatten())
+        .any(|a| matches!(a["Type"].as_str(), Some("End Game" | "Goto Next Level")))
+}
+
 /// The rules' names of the map-placed ships ('Setup Ship' names) by world-object id; none when the script lists no ships.
 pub fn ship_names(data: &Value) -> Option<HashMap<i64, String>> {
     Some(data["ships"].as_array()?.iter().filter_map(|s| Some((s["id"].as_i64()?, s["name"].as_str()?.to_string()))).collect())
