@@ -646,6 +646,25 @@ fn the_rules_hold_is_the_menus_hold_and_the_dock_time_is_the_ships_on_every_map(
     }
 }
 
+/// 'Group/Unit Is Docked' reads the docker's dock routine through the rule unit list: docked with the target, it holds; docked
+/// elsewhere, it does not.
+#[test]
+fn is_docked_reads_the_dock_routine_of_the_ship() {
+    for (at_pier, fires) in [(true, true), (false, false)] {
+        let mut app = order_app(serde_json::json!({
+            "players": ["Player0 Group"],
+            "rules": [once("docked", serde_json::json!([{"Type": "Group/Unit Is Docked", "Dockers Group/Unit Name": "Schooner", "Targets Group/Unit Name": "Pier"}]),
+                serde_json::json!([{"Type": "Set Flag Action", "Flag Name": "docked", "Boolean Value": "TRUE"}]))],
+        }));
+        let me = order_ship(&mut app, 1, "Schooner", Vec3::ZERO);
+        let pier = order_ship(&mut app, 2, "Pier", Vec3::X * 30.0);
+        let other = order_ship(&mut app, 3, "Other", Vec3::X * -30.0);
+        app.world_mut().entity_mut(me).insert(crate::docking::Docker::docked_at(if at_pier { pier } else { other }));
+        app.update();
+        assert_eq!(app.world().resource::<BattleScript>().script.flag("docked"), fires, "docked at the pier: {at_pier}");
+    }
+}
+
 #[test]
 fn followers_with_the_same_station_line_up_instead_of_sharing_one_slot() {
     let mut app = ai_world();

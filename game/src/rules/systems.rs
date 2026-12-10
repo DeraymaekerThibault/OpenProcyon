@@ -151,6 +151,8 @@ pub struct RuleShip {
     pub boat: Option<&'static mut crate::lifeboats::Lifeboat>,
     /// Its dock routine: 'Is Docked' reads what it is docked with.
     pub docker: Option<&'static crate::docking::Docker>,
+    /// A captain of a human's fleet: a hold ends its destination (`ship::hold_stop`).
+    pub pilot: Option<&'static mut crate::ship::FleetPilot>,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).

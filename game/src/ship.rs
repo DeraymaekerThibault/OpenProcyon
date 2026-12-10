@@ -183,26 +183,30 @@ fn command_ship_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::e
 }
 
 /// 'AI_LOCK_POSITION': the ship's one hold, set by the right-click menu's Hold or by the rules' 'Set Group/Unit Hold Position'
-/// (`set_hold`). The ship stays where it is (it is halted every frame, `fleet_follow`); it still fires.
+/// (`set_hold`, `hold_stop`). The ship stays where it is (it is halted every frame, `fleet_follow`); it still fires.
 #[derive(Component)]
 pub struct HoldPosition;
 
-/// Sets (`on`) or clears the ship's hold, the menu's and the rules' alike: on, rudder and throttle go to zero, the order ends (the
-/// course and heading goal, a captain's destination, a script's follow order) and the hold is set; off, the hold is cleared.
-pub fn set_hold(e: &mut EntityWorldMut, on: bool) {
-    if !on {
-        e.remove::<HoldPosition>();
-        return;
-    }
-    e.insert(HoldPosition);
-    if let Some(mut s) = e.get_mut::<Ship>() {
-        s.stand_still();
-    }
-    if let Some(mut p) = e.get_mut::<FleetPilot>() {
+/// What setting the hold does to the controls, the menu's and the rules' alike: rudder and throttle go to zero and the order ends
+/// (the course and heading goal, a captain's destination, a script's follow order). The caller sets the `HoldPosition` marker.
+pub fn hold_stop(ship: &mut Ship, pilot: Option<&mut FleetPilot>, mission: &mut campaign::MissionShip) {
+    ship.stand_still();
+    if let Some(p) = pilot {
         p.hold_position();
     }
-    if let Some(mut m) = e.get_mut::<campaign::MissionShip>() {
-        m.follow = None;
+    mission.follow = None;
+}
+
+/// Sets (`on`: `hold_stop` and the marker) or clears the hold of ship `e`.
+pub fn set_hold(world: &mut World, e: Entity, on: bool) {
+    let Ok(mut ent) = world.get_entity_mut(e) else { return };
+    if !on {
+        ent.remove::<HoldPosition>();
+        return;
+    }
+    ent.insert(HoldPosition);
+    if let Ok((mut ship, pilot, mut mission)) = world.query::<(&mut Ship, Option<&mut FleetPilot>, &mut campaign::MissionShip)>().get_mut(world, e) {
+        hold_stop(&mut ship, pilot.map(Mut::into_inner), &mut mission);
     }
 }
 

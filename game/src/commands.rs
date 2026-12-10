@@ -592,11 +592,7 @@ fn apply_menu(world: &mut World, kind: &Kind) {
             }
             dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
         }
-        Kind::Hold { ship, on } => {
-            if let Ok(mut e) = world.get_entity_mut(ship) {
-                crate::ship::set_hold(&mut e, on);
-            }
-        }
+        Kind::Hold { ship, on } => crate::ship::set_hold(world, ship, on),
         Kind::Cloak { ship, on } => {
             let side = world.get::<Ship>(ship).map(|s| s.side);
             let table = world.get_resource::<crate::alliance::Alliances>().cloned().unwrap_or_default();

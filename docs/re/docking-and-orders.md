@@ -176,8 +176,10 @@ Unchecked against play (not yet checked against a staged run, so PROVISIONAL in 
   a captain's destination) and a held ship is halted every frame, the player's too, so nothing steers it; the marker is cleared by a
   move click (single or plotted path), and by the menu's Dock, Tow start and Board start. Whether a grapple-attack order clears it
   is not stated; the remake leaves it. Mission-script moves do not clear it here (not read). The rules' `Set Group/Unit Hold Position`
-  is this same hold, on every map: TRUE stops rudder and throttle, ends the order and sets the hold; FALSE clears it. Ships only: the
-  action does not reach dragons (read from the original's code, #939). The remake's rule and menu share one routine (`ship::set_hold`).
+  is this same hold, on every map (#939): TRUE stops rudder and throttle, ends the order and sets the hold; FALSE clears it, whoever set
+  it. Ships only: the action does not reach dragons. The remake's rule and menu share one routine (`ship::hold_stop`). Mission 1 holds the
+  player's ship at its tender cutscene and never releases it: here its engine keys and the left-click dock then do nothing until a move
+  click. PROVISIONAL: whether the original's engine keys or left-click dock act on a held command ship is not observed.
 - **Hold fire** is ended by an attack order on that ship (whether it came from the order itself or from fleet help). Remake: attacking
   clears the ship's hold-fire flag.
 - **Stop** (cancel actions): ends the current order and activity, so path, throttle and rudder go to zero and a dock or tow approach

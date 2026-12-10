@@ -435,11 +435,17 @@ pub(in crate::rules) fn apply(
                     crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false))
                 })
             }
-            // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map. Ships only: the original's action
-            // does not reach dragons.
+            // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map: the controls stop at once (a later
+            // order in the same pass still counts), the marker follows. Ships only: a dragon is not held.
             Fx::Hold(u, on) => {
-                for e in u.into_iter().filter(|e| ships.contains(*e)) {
-                    commands.entity(e).queue(move |mut w: EntityWorldMut| crate::ship::set_hold(&mut w, on));
+                for e in u {
+                    let Ok(RuleShipItem { ship: mut sh, pilot, mission: mut ms, .. }) = ships.get_mut(e) else { continue };
+                    if on {
+                        crate::ship::hold_stop(&mut sh, pilot.map(Mut::into_inner), &mut ms);
+                        commands.entity(e).insert(crate::ship::HoldPosition);
+                    } else {
+                        commands.entity(e).remove::<crate::ship::HoldPosition>();
+                    }
                 }
             }
             Fx::ResetHits(u) => {

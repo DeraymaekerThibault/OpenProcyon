@@ -173,11 +173,16 @@ fn drive_lent(
                 Some((e, p, tf.to_matrix().inverse().transform_point3(p)))
             })
             .collect();
+        let course = |ships: &Query<RuleShip>| ships.iter().find(|s| s.primary).map(|s| (s.entity, s.ship.waypoints.clone()));
+        let before = course(ships);
         autopilot(&mission.script, world, &mission.data, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
-        // A course is a move order, as a player's click: it ends a hold (mission 1 holds the player's ship at its tender cutscene and
-        // never releases it; a player clicks on the water).
-        if let Some(s) = ships.iter().find(|s| s.primary && !s.ship.waypoints.is_empty()) {
-            crate::ship::release_hold(commands, s.entity);
+        // A new course from the autopilot is a move order, as a player's click: it ends a hold (mission 1 holds the player's ship at
+        // its tender cutscene and never releases it; a player clicks on the water).
+        if let Some((e, now)) = course(ships)
+            && !now.is_empty()
+            && before.is_none_or(|b| b.1 != now)
+        {
+            crate::ship::release_hold(commands, e);
         }
     }
     // A new target, the fleet bar's attack order, as a player would give it: the escorts join the fight instead of trailing in formation
