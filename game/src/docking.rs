@@ -257,7 +257,7 @@ pub struct Docker {
     chosen: bool,
     /// The one-step heal has happened (it lands at Repair Time; the scaffold plays on until the dock duration ends).
     healed: bool,
-    /// Full refit (revive destroyed sections and re-create every gun): the dockee is a base, or this is a campaign world.
+    /// Full refit (revive destroyed sections and re-create every gun): the dockee is a base, or the battle is on a campaign map.
     full: bool,
     start: Vec3,
     /// While docked: the ship's position in the dockee's frame (it keeps station on a moving dockee).
@@ -676,6 +676,8 @@ struct Step<'a> {
     class: &'a crate::data::Class,
     core: f32,
     base: bool,
+    /// The battle is on a campaign map (`scenario::Battle`): a tender gives the full refit.
+    campaign: bool,
     human: bool,
     dockee_len: f32,
     dockee_tf: &'a Transform,
@@ -729,15 +731,15 @@ fn arrive(
     ship: &mut Ship,
     world: (&mut Option<ResMut<Mission>>, &mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
 ) {
-    let Step { e, here, class, base, dockee_tf, .. } = *st;
+    let Step { e, here, class, base, campaign, dockee_tf, .. } = *st;
     let (mission, commands, sfx, fxl) = world;
     docker.phase = Phase::Docked;
     docker.timer = 0.0;
     let (heal_at, effect) = if dockable.repairs { repair_secs(class.repair_fx.as_deref()) } else { (0.0, 0.0) };
     docker.repair_secs = heal_at;
     docker.healed = false;
-    // Campaign worlds (IsCampaign) and every base give the full refit; a skirmish tender only tops up.
-    docker.full = base || mission.is_some();
+    // Every base and, on a campaign map (IsCampaign), a tender give the full refit; elsewhere a tender only tops up.
+    docker.full = base || campaign;
     // The ship's dock time (5 s unless 'Set Dock Time' changed it) becomes the longer of itself and the repair time, and stays
     // that long for its later dockings.
     docker.duration = dock_duration(mission.as_ref().and_then(|m| m.script.dock_time(e)), kept.map(|k| k.0), effect);
@@ -861,7 +863,7 @@ fn routine(
     fxl: Option<Res<FxLib>>,
     mut commands: Commands,
     mut sfx: MessageWriter<Sfx>,
-    mut mission: Option<ResMut<Mission>>,
+    (mut mission, battle): (Option<ResMut<Mission>>, Option<Res<crate::scenario::Battle>>),
     mut tows: ResMut<Tows>,
     mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
@@ -887,6 +889,7 @@ fn routine(
             class: &lib.classes[ship.class],
             core: health.core,
             base: dockee_ship.is_none(),
+            campaign: crate::scenario::Battle::campaign(battle.as_deref()),
             human,
             dockee_len: dockee_ship.map_or(0.0, |s| lib.classes[s.class].length),
             dockee_tf,
@@ -982,10 +985,10 @@ pub fn needs_repair(lib: &Library, ship: &Ship, h: &Health) -> bool {
 }
 
 /// Computer ships that need repair sail for the nearest friendly dock that repairs (docs/re/docking-and-orders.md, AI repair).
-/// Persistent captains never decide this (scripted convoys keep their route: mission 10's damaged merchants), and in a campaign the
-/// dock must be within the ship's sight range; skirmish has no limit. The nearest dock by surface gap (centre distance minus both
-/// collision radii) is picked at every think while the ship has not yet docked, so a nearer dock replaces an earlier pick; once docked
-/// the routine runs to its end.
+/// Persistent captains never decide this (scripted convoys keep their route: mission 10's damaged merchants), and on a campaign map
+/// (`scenario::Battle`) the dock must be within the ship's scan range; elsewhere there is no limit. The nearest dock by surface gap
+/// (centre distance minus both collision radii) is picked at every think while the ship has not yet docked, so a nearer dock replaces
+/// an earlier pick; once docked the routine runs to its end.
 #[expect(clippy::type_complexity, reason = "a Bevy query")]
 fn ai_repair_dock(
     lib: Res<Library>,
@@ -997,7 +1000,7 @@ fn ai_repair_dock(
         Without<crate::commands::Commander>,
     >,
     docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
-    (table, players): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>),
+    (table, players, battle): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>, Option<Res<crate::scenario::Battle>>),
 ) {
     let script = mission.as_deref().map(|m| &m.script);
     let factors = crate::combat::difficulty::Factors::new(0, players.as_deref(), None);
@@ -1017,9 +1020,9 @@ fn ai_repair_dock(
         // A dock of a ship or base the table does not call hostile.
         let friendly = |dship: Option<&Ship>, base, side| dship.map(|d| d.side).or_else(|| table.base_side(base, side)).is_none_or(|d| table.allied(ship.side, d));
         let candidates = docks.iter().filter(|(d, _, dk, dship, base, side)| *d != e && dk.open() && dk.repairs && friendly(*dship, *base, *side));
-        // In a campaign only a dock within scan range (the sight test, else the class's sight), in a skirmish any.
+        // On a campaign map only a dock within scan range (the sight test, else the class's sight), elsewhere any.
         let in_scan = |d: Entity, at: Vec3| sensors.as_ref().map_or(at.distance(tf.translation) <= lib.classes[ship.class].sight, |s| s.in_scan(e, d));
-        let candidates = candidates.filter(|d| crate::ship::in_reach(script.is_some(), || in_scan(d.0, d.1.translation)));
+        let candidates = candidates.filter(|d| crate::ship::in_reach(crate::scenario::Battle::campaign(battle.as_deref()), || in_scan(d.0, d.1.translation)));
         let sphere = |e: Entity, tf: &Transform| sensors.as_ref().and_then(|s| s.sphere(e)).unwrap_or((tf.translation, 0.0));
         let own = sphere(e, tf);
         let nearest = nearest_dock(own, candidates.map(|d| (d.0, sphere(d.0, d.1))));

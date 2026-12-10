@@ -22,6 +22,23 @@ use spawn::{ambient_effect, base_owner, skirmish_refusal};
 #[derive(Component)]
 pub struct Scenario;
 
+/// What kind of battle this is, set from the map at every battle start (`spawn_scenario`). `campaign` is the map's campaign flag
+/// (`map.json` `campaign`, `data::MapDoc::is_campaign`) and the only map-kind test of the rules it changes (#939): a computer ship
+/// looks for a target and a repair dock only within its scan range (`ship::in_reach`), docking at a tender gives the full refit
+/// (`docking`), and the change-command-ship key does nothing (`ship::promote`). Absent (unit-test worlds) or without a map (the test
+/// arena): not a campaign map.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battle {
+    pub campaign: bool,
+}
+
+impl Battle {
+    /// Whether the battle (if any) is on a campaign map.
+    pub fn campaign(battle: Option<&Battle>) -> bool {
+        battle.is_some_and(|b| b.campaign)
+    }
+}
+
 /// Creation order within one kind of object (ships among ships, shells among shells), counted from 0 at every battle start. The
 /// original updates objects in creation order (docs/re/tick.md); systems whose random draws or tie-breaks depend on order go by this
 /// (`in_spawn_order`), not by query or `Entity` order, which change with despawns and between a battle and its restart.

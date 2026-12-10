@@ -89,6 +89,12 @@ pub struct MapDoc {
     /// Half the side of the map's square (default 1000).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub world_half: Option<f64>,
+    /// The map's campaign flag (retail `IsCampaign`: the 13 missions and both tutorials). On a campaign map a computer ship looks for
+    /// a target and a repair dock only within its scan range, a tender gives the full refit, and the change-command-ship key does
+    /// nothing (`scenario::Battle`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
+    /// key), `false` otherwise.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub campaign: Option<bool>,
     /// `true`: the lobby may change alliances (default `false`). Skirmish maps.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub alliance_change: Option<bool>,
@@ -160,6 +166,10 @@ impl MapDoc {
     /// `description`, or empty.
     pub fn description_or_empty(&self) -> &str {
         self.description.as_deref().unwrap_or_default()
+    }
+    /// `campaign`, else whether the map is a mission (has a `mission.json`): files written before the key keep the rules they had.
+    pub fn is_campaign(&self, mission: bool) -> bool {
+        self.campaign.unwrap_or(mission)
     }
     /// `world_half`, default 1000.
     pub fn half(&self) -> f64 {
@@ -684,6 +694,14 @@ mod tests {
     }
 
     #[test]
+    fn the_campaign_flag_is_the_maps_own_and_a_file_without_it_keeps_its_old_kind() {
+        let flag = |v: Value, mission| MapDoc::from_value(&v).is_campaign(mission);
+        assert!(flag(json!({"campaign": true}), false) && !flag(json!({"campaign": false}), true), "the key wins");
+        assert!(flag(json!({}), true) && !flag(json!({}), false), "absent: a mission is a campaign map, a skirmish map is not");
+        assert!(!flag(json!({"campaign": "yes"}), false), "a wrong type counts as absent");
+    }
+
+    #[test]
     fn a_bare_or_odd_file_reads_as_the_value_readers_did() {
         let d = MapDoc::from_value(&json!({}));
         assert_eq!((d.half(), d.name_or_empty(), d.wants_backdrop(), d.playable_players()), (1000.0, "", false, 0));
@@ -859,6 +877,9 @@ mod tests {
                 assert_eq!(v["id"].as_i64(), o.id, "{id}");
             }
             assert_eq!(value["world_half"].as_f64(), doc.world_half, "{id}");
+            // the campaign flag: the 13 missions and both tutorials, no skirmish map (retail `IsCampaign`)
+            let retail_campaign = crate::campaign::is_campaign(&id) || matches!(id.as_str(), "tutorial" | "basic_tutorial");
+            assert_eq!(doc.is_campaign(entry.path().join("mission.json").is_file()), retail_campaign, "{id}: campaign flag");
             assert_eq!(value["name"].as_str().unwrap_or_default(), doc.name_or_empty(), "{id}");
         }
         assert!(maps > 0, "no maps under {}: import the game assets first", crate::assets_dir().display());

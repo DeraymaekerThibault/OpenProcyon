@@ -378,15 +378,15 @@ pub(crate) fn stance_pick(stance: crate::rules::Stance, campaign: bool, seen: &[
     }
 }
 
-/// Whether a target or dock is in reach: in a campaign (a mission is loaded) only within the ship's scan range (`in_scan`), in a
-/// skirmish at any range.
+/// Whether a target or dock is in reach: on a campaign map (`scenario::Battle`) only within the ship's scan range (`in_scan`),
+/// otherwise at any range.
 pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
     !campaign || in_scan()
 }
 
 /// The computer captain, one for skirmish and missions (docs/re/movement.md "Computer captains"): every think (16 ticks,
-/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in sight and the nearest hostile base (at any range in a
-/// skirmish, within scan range in a campaign), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
+/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in sight and the nearest hostile base (within scan range on a
+/// campaign map, at any range otherwise: `in_reach`), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
 /// failing both, a fleet mate's or an ally's target. An explicit order names a target that cannot be overridden (`choose_target`;
 /// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The attack itself is `attack`. With no target a skirmish computer ship explores (`Explore`); a mission
 /// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows, border
@@ -416,10 +416,11 @@ pub fn ai(
         crate::alliance::Hostility,
         Query<(&Transform, &combat::Asteroid), Without<Ship>>,
     ),
-    (dragons, mut latched, players): (
+    (dragons, mut latched, players, battle): (
         Query<(Entity, &Transform, &crate::environment::SpaceAnimal, &crate::dragons::Dragon), Without<Ship>>,
         Local<std::collections::HashSet<Entity>>,
         Option<Res<crate::commands::Players>>,
+        Option<Res<crate::scenario::Battle>>,
     ),
 ) {
     if start.is_new() {
@@ -505,7 +506,8 @@ pub fn ai(
         };
         let stance = scripted.get(e).map_or(crate::rules::Stance::Aggressive, |m| m.stance);
         let aggressive = stance == crate::rules::Stance::Aggressive;
-        let mut chosen = choose_target(targets.0.get(&e).map(|t| (t.0, t.1, t.3)), explicit, stance_pick(stance, campaign, &options), valid);
+        let pick = stance_pick(stance, crate::scenario::Battle::campaign(battle.as_deref()), &options);
+        let mut chosen = choose_target(targets.0.get(&e).map(|t| (t.0, t.1, t.3)), explicit, pick, valid);
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.
         let explicit = explicit.filter(|t| valid(*t));
         // Nothing found: an Aggressive ship takes a fleet mate's target, else an allied ship's (same side, another fleet).
@@ -1091,10 +1093,11 @@ fn install_primary(world: &mut World, candidate: Entity, player: PlayerId) {
     }
 }
 
-/// P (Change Primary): `candidate` becomes `player`'s command ship, its old one a captain again (skirmish only, unless `scripted`: a
-/// rule's hand-over, which may also move a ship of another group into the player's fleet). Only the local player's selection follows.
+/// P (Change Primary): `candidate` becomes `player`'s command ship, its old one a captain again (the key does nothing on a campaign
+/// map, `scenario::Battle`, unless `scripted`: a rule's hand-over, which may also move a ship of another group into the player's
+/// fleet). Only the local player's selection follows.
 pub fn promote(world: &mut World, player: PlayerId, candidate: Entity, scripted: bool) -> bool {
-    if !scripted && world.contains_resource::<campaign::Mission>() {
+    if !scripted && crate::scenario::Battle::campaign(world.get_resource()) {
         return false;
     }
     let Some(owner) = crate::commands::fleet_of(world, player) else { return false };

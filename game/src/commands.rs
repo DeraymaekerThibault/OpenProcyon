@@ -210,7 +210,7 @@ pub enum Kind {
     FleetAttack,
     /// Fleet Commands Cease Fire: the fleet's hold fire toggles.
     CeaseFire,
-    /// P (Change Primary, skirmish only): `ship` becomes the fleet's command ship (`ship::promote`).
+    /// P (Change Primary; nothing on a campaign map): `ship` becomes the fleet's command ship (`ship::promote`).
     Promote { ship: Entity },
     /// Panic fire (X, or the panic button): every gun of the command ship picks its own nearest enemy until the player retargets.
     PanicFire { ship: Entity },

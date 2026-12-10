@@ -1,6 +1,6 @@
 """Export World/*.twt skirmish maps -> assets/maps/<id>.json + index.json, scenery/skybox GLBs, map backdrops, music.
 
-Per map: English name/description (Strings/English_GameStrings.txt), MustAssembleFleet, players (name, team, start point,
+Per map: English name/description (Strings/English_GameStrings.txt), MustAssembleFleet, IsCampaign, players (name, team, start point,
 forward vector, FormationType), allied player pairs (`alliances`), skybox mesh, music track (first 'Play Music Track'), backdrop texture, and the static
 objects (islands, asteroids, bases) whose WOT names a Mesh Scene. Positions stay in game axes (x starboard, y fwd, z up).
 
@@ -98,6 +98,8 @@ def parse_twt(text):
             roof=metadata.get("Hemispherical roof light color"),
         ),
         alliance_change=metadata.get("Is Alliance Change Allowed", False),
+        # The map's campaign flag (the world's first 'IsCampaign'): true for the 13 missions and both tutorials.
+        campaign=metadata.get("IsCampaign", False),
         islands_make_sounds=metadata.get("Islands Make Sounds", True),
         players=[],
         objects=list(objects(nodes)),

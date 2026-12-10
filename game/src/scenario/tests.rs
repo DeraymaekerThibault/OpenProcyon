@@ -194,6 +194,7 @@ mod rotation_tests {
         let scenery = w.query_filtered::<&crate::docking::Dockable, Without<Ship>>().iter(w).filter(|d| d.enabled).count();
         assert_eq!(ships, 1, "the player's tender");
         assert_eq!(scenery, 2, "red_rover's Montgomery and pirate bases");
+        assert_eq!(w.get_resource::<crate::scenario::Battle>(), Some(&crate::scenario::Battle { campaign: false }), "a skirmish map is no campaign map");
     }
 
     /// #939: a skirmish map's Setup Ship applies as in a mission. Iron War's script makes no ship boardable and gives the Ironclad an
