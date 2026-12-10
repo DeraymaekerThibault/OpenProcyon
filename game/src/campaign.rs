@@ -41,6 +41,9 @@ pub struct MissionShip {
     pub towed_course: Option<Vec<Vec3>>,
     /// Not retail: the standing order of the mission rule `OP Follow Group` (`rules::systems` mission AI keeps the station).
     pub follow: Option<rules::FollowOrder>,
+    /// The current throttle a rule last set ('Set Group Throttle Percent'): the ship sails at it while its captain has no target and
+    /// no path end or follow order sets one. It is no cap: a captain's attack throttle or a path end replaces it while they act.
+    pub throttle: Option<f32>,
 }
 use crate::rules;
 impl Default for MissionShip {
@@ -67,6 +70,7 @@ impl Default for MissionShip {
             ram: false,
             towed_course: None,
             follow: None,
+            throttle: None,
         }
     }
 }
@@ -524,6 +528,8 @@ pub fn try_load_id(id: &str) -> Result<rules::BattleScript, String> {
         }
     }
     let mut script = rules::Script::new(&data, media);
+    // The map's teams, as on every map: a team condition counts the team's players (mission 6's capture rule).
+    script.set_teams(crate::data::map_json(id).map(|m| rules::map_teams(&m)).unwrap_or_default());
     // The scripted opening NIS (briefing.rs) only exists for mission 1; later missions start at once and run their own NIS rules.
     // A mod's `mission01` without the data it reads starts without the opening.
     script.briefing_opening = id == "mission01"

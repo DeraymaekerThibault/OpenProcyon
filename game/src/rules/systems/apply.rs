@@ -1,7 +1,7 @@
 //! Applying the effects a `Script::step` returned to the world: ship orders, flags, docking and tow messages, effects. One
-//! implementation for both callers: the campaign (`systems::update`) and a skirmish map's script (`skirmish::run`), so a rule
-//! action does the same thing wherever the rule runs. What differs is in `FxEnv`: whether a mission is loaded and the orbit camera
-//! (a skirmish has none). An owner change moves a ship to its new owner's side in the alliance table the script holds while it runs.
+//! implementation for the battle's rule update (`systems::update`) and the dev console, so a rule action does the same thing on every
+//! map, as in the original (#939 step 7). An owner change moves a ship to its new owner's side in the alliance table the script holds
+//! while it runs.
 
 use super::*;
 use crate::EngineOrder;
@@ -45,16 +45,14 @@ pub(in crate::rules) struct FxEnv<'a, 'w, 's> {
     pub toggles: Option<&'a mut crate::panels::Toggles>,
     /// The difficulty factor's inputs (`combat::difficulty`), for damage the rules deal.
     pub difficulty: crate::combat::difficulty::Factors<'a>,
-    /// The orbit camera (the campaign's; a skirmish has none).
+    /// The battle's orbit camera.
     pub orbit: Option<&'a mut Orbit>,
-    /// A mission is loaded (the campaign, a tutorial or a mod's mission); false in a skirmish.
-    pub campaign: bool,
-    /// The map's placed mines (skirmish).
+    /// The map's placed mines.
     pub mines: Option<&'a mut Mines<'w, 's>>,
 }
 
-/// The ECS access `apply` needs besides the ships and animals: one `SystemParam` for the campaign's `update`, the skirmish
-/// script's `run` and the dev console, which build their `FxEnv` from it.
+/// The ECS access `apply` needs besides the ships and animals: one `SystemParam` for the rule update and the dev console, which build
+/// their `FxEnv` from it.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(in crate::rules) struct FxParam<'w, 's> {
     pub bases: Bases<'w, 's>,
@@ -77,8 +75,8 @@ pub(in crate::rules) struct FxParam<'w, 's> {
 }
 
 impl<'w, 's> FxParam<'w, 's> {
-    /// The effect environment for `script`'s effects. The campaign passes its orbit camera; a skirmish map's script none.
-    pub fn env<'a>(&'a mut self, script: &'a mut Script, paths: &'a Value, lib: &'a Library, orbit: Option<&'a mut Orbit>, campaign: bool) -> FxEnv<'a, 'w, 's> {
+    /// The effect environment for `script`'s effects, with the battle's orbit camera.
+    pub fn env<'a>(&'a mut self, script: &'a mut Script, paths: &'a Value, lib: &'a Library, orbit: Option<&'a mut Orbit>) -> FxEnv<'a, 'w, 's> {
         FxEnv {
             script,
             paths,
@@ -99,7 +97,6 @@ impl<'w, 's> FxParam<'w, 's> {
             toggles: self.toggles.as_deref_mut(),
             difficulty: crate::combat::difficulty::Factors::new(self.difficulty.as_deref().copied().unwrap_or_default().0, self.players.as_deref(), self.fleets.as_deref()),
             orbit,
-            campaign,
             mines: Some(&mut self.mines),
         }
     }
@@ -123,20 +120,17 @@ pub(in crate::rules) fn apply(
     ships: &mut Query<RuleShip>,
     animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
 ) {
-    let skirmish = !env.campaign;
     for fx in fxs {
         match fx {
             Fx::Formation(owner, kind, hold) => {
                 let side = env.script.alliances.side_or_neutral(&owner);
                 commands.queue(move |w: &mut World| crate::ship::set_formation(w, side, kind, hold));
             }
-            // The human's own ship is the campaign's player-ship model (a skirmish fleet keeps its flagship): these four are
-            // schema `campaign_only` Types, warned about when the map loads.
-            Fx::Primary(_) | Fx::Captain(..) | Fx::Longboat(_) if skirmish => {}
             Fx::Primary(units) => {
                 if let Some(e) = units.first().copied() {
                     commands.queue(move |w: &mut World| {
-                        crate::ship::promote(w, crate::commands::local_player(w), e, true);
+                        let player = rules_human(w, e);
+                        crate::ship::promote(w, player, e, true);
                     });
                 }
             }
@@ -145,9 +139,6 @@ pub(in crate::rules) fn apply(
                 env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, speed, tumble });
             }
             Fx::Path { units, path, closest, looping } => {
-                if skirmish {
-                    info!("map script: {} unit(s) take route '{path}'", units.len());
-                }
                 follow_path(ships, animals, &units, &path_points(env.paths, &path), closest, looping);
             }
             Fx::MeteorPath { group, path, closest, mode } => {
@@ -176,19 +167,13 @@ pub(in crate::rules) fn apply(
                 }
             }
             Fx::Throttle(u, v) => each_ship(ships, u, |s| s.ship.cap = v),
-            // A ship just handed to the human (Captain_Human earlier in the same rule; the primary handoff itself is queued) counts as
-            // the player's: mission 9's "Dark Matter Ignited" gives back the Longboat, then sets the group's throttle to 0. As a cap
-            // that would have left the Longboat unable to move for the rest of the mission. The human's other fleet ships are the
-            // same: mission 4 stops 'Player0 Group' for each cutscene and never raises it again, and as a cap that froze the RLS Beans
-            // (and the RLS Swiftsure once it joins) for good. A skirmish's human ship keeps its throttle.
+            // 'Set Group Throttle Percent' sets the current throttle (0..1) of every ship of the group, the human's included, on every
+            // map: no cap ('Set Max Throttle Percent' is the cap) and no exception for the human or the kind of map (#939 step 7). The
+            // ship sails on at that share of its top speed until its captain, its path or the player's next engine order sets another
+            // (a computer captain's next think, mission AI's path throttle, a human's engine order: `commands::Kind::Engine`).
             Fx::Speed(u, v) => each_ship(ships, u, |s| {
-                let own = s.ship.side == Side::Player && env.script.alliances.owner(s.ship.side) == env.script.player();
-                if !s.primary && !s.mission.human && !own {
-                    s.ship.cap = v;
-                } else if v <= 0.0 && !skirmish {
-                    s.ship.order = EngineOrder::Stop;
-                    s.ship.waypoints.clear();
-                }
+                s.ship.set_throttle(v);
+                s.mission.throttle = s.ship.throttle;
             }),
             Fx::Destroy(u) => each_ship(ships, u, |s| {
                 s.health.core = 0.0;
@@ -343,9 +328,6 @@ pub(in crate::rules) fn apply(
                 each_ship(ships, u, |s| s.mission.stance = st);
             }
             Fx::Owner(u, o) => {
-                if skirmish {
-                    info!("map script: {} ship(s) now belong to '{o}'", u.len());
-                }
                 // Not retail: a placed mine fights for the side its new owner has in the alliance table.
                 let side = env.script.alliances.side_or_neutral(&o);
                 let mine_side = Some(side);
@@ -548,6 +530,16 @@ pub(in crate::rules) fn apply(
             }
         }
     }
+}
+
+/// The human a rule's ship handoff ('Set Fleet Primary Ship', Captain_Human) goes to: this machine's player outside a match. In a
+/// match every machine must pick the same one: the human whose fleet the ship sails in, else the human of the lowest slot.
+/// PROVISIONAL: which human the original hands a ship to in a multiplayer battle is not read.
+fn rules_human(w: &World, ship: Entity) -> crate::commands::PlayerId {
+    let Some(players) = w.get_resource::<crate::commands::Players>().filter(|p| p.is_match()) else { return crate::commands::local_player(w) };
+    let side = w.get::<Ship>(ship).map(|s| s.side);
+    let humans = || players.list.iter().filter(|(_, p)| p.human);
+    humans().find(|(_, p)| Some(p.side) == side).or_else(|| humans().next()).map_or(players.local, |(id, _)| *id)
 }
 
 /// Moves one unit to `p` (the retail `Teleport Group/Unit`, with `heading` and `clear_speed` off): a ship loses its waypoints, an animal its

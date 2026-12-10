@@ -128,7 +128,7 @@
     "SetCollidable": "Switches collisions for the ships.",
     "Set Lifeboat Creation State": "Allows or forbids the ships to release lifeboats when destroyed.",
     "Group to follow path": "Makes the group follow `Path Name`. `Follow Mode` is `to end`, `loop`, `teleport loop` or `end to end`; only `loop` loops a ship, the others differ for meteor groups. `Find Closest Point` starts at the nearest point instead of the first.",
-    "Set Group Throttle Percent": "Throttle as a fraction 0..1. Not applied to the human's ships (a value of 0 stops their scripted course only).",
+    "Set Group Throttle Percent": "Sets the current throttle (a fraction 0..1 of top speed) of every ship of the group, the human's included, on every map; 0 stops a ship without ending its course. Not a cap (see `Set Max Throttle Percent`): the ship sails on at that share until its captain, its path or the player's next engine order sets another.",
     "Set Max Throttle Percent (Max user settable)": "Caps the throttle as a fraction 0..1, also for the human.",
     "Set Ship Top Speed Percentage": "Treated as the same cap as the max throttle (PROVISIONAL), fraction 0..1.",
     "GroupA to attack GroupB": "Adds the target group to the attackers' orders.",

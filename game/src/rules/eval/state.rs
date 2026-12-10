@@ -141,7 +141,8 @@ pub struct Script {
     /// Ships that were destroyed, as they last stood: a sunk ship is removed from the world a tick after its break-up, but 'Group
     /// Destroyed' and the kill counts still answer for it (`keep_sunk`).
     pub(in crate::rules) sunk: Vec<Unit>,
-    /// Skirmish teams: team name id -> its players (`set_teams`). Empty in the campaign, where a team condition counts anyone.
+    /// The map's teams: team name id -> its players (`set_teams`), on every map. A team condition naming a team not in this list holds
+    /// for nobody.
     pub(in crate::rules) teams: HashMap<String, Vec<Owner>>,
     /// 'Grant Team X Points' totals per team name id ('Team has X points').
     pub team_points: HashMap<String, i32>,
@@ -304,7 +305,7 @@ impl Script {
     pub fn record_destroyed(&mut self, by: &str, unit: Entity) {
         self.destroyed.push((by.into(), unit));
     }
-    /// A skirmish team's objective as the star map shows it: the objective point's game position (none for 'NO OBJECTIVE POINT') and
+    /// A team's objective as the star map shows it: the objective point's game position (none for 'NO OBJECTIVE POINT') and
     /// the task's text.
     pub fn team_objective(&self, team: &str) -> Option<(Option<Value>, Option<String>)> {
         let (point, tasks) = self.team_objectives.get(team)?;
@@ -313,17 +314,17 @@ impl Script {
         let text = (!texts.is_empty()).then(|| texts.join("\n"));
         Some((position, text))
     }
-    /// The skirmish team (name id) `player` plays for.
+    /// The team (name id) `player` plays for.
     pub fn team_of(&self, player: &str) -> Option<&str> {
         self.teams.iter().find(|(_, p)| p.iter().any(|x| x == player)).map(|(n, _)| n.as_str())
     }
-    /// Skirmish teams: (team name id, its players).
+    /// The map's teams: (team name id, its players), as `map_teams` reads them.
     pub fn set_teams(&mut self, teams: Vec<(String, Vec<String>)>) {
         self.teams = teams.into_iter().map(|(team, players)| (team, players.into_iter().map(Owner::from).collect())).collect();
     }
-    /// Whether `player` plays for `team`; true for any player when the team is unknown or not given (campaign rules).
+    /// Whether `player` plays for `team`. A team the map does not list (or no team name) has no members, on every map (#939 step 7).
     pub(in crate::rules) fn in_team(&self, team: &str, player: &str) -> bool {
-        team.is_empty() || self.teams.get(team).is_none_or(|p| p.iter().any(|x| x == player))
+        self.teams.get(team).is_some_and(|p| p.iter().any(|x| x == player))
     }
     /// An event condition: `seen` events so far under `key`; true while some are unreported (more than `quota`), queuing one
     /// to be reported if the rule fires.

@@ -335,10 +335,9 @@ pub enum Needs {
     Nothing,
     /// The battle's ships and bases (the player's ship, the target): any singleplayer battle, with or without a script.
     World,
-    /// A rules script: a campaign mission or a skirmish map with a `script.json` (flags, timers, tasks, counters, rule actions, shapes).
+    /// A rules script: a campaign mission or a skirmish map with a `script.json` (flags, timers, tasks, counters, rule actions, shapes,
+    /// cutscenes, music, the camera). Every rule action runs on every map that has one (#939 step 7).
     Rules,
-    /// A campaign mission: cutscenes, level changes, the human's ship handoff, mission music.
-    Mission,
 }
 
 impl Needs {
@@ -348,7 +347,6 @@ impl Needs {
             Needs::Nothing => "any battle",
             Needs::World => "any singleplayer battle",
             Needs::Rules => "a battle that runs rules: a campaign mission, or a skirmish map with a script.json",
-            Needs::Mission => "a campaign mission",
         }
     }
 }
@@ -358,7 +356,8 @@ impl Needs {
 pub struct Caps {
     /// A rules script runs (`BattleScript`).
     pub rules: bool,
-    /// It is a campaign mission.
+    /// A campaign run: `win` and `lose` end it through its rules ('Goto Next Level', 'End Game') instead of the decided-battle path
+    /// (until the one end path, #939 step 8).
     pub mission: bool,
 }
 impl Caps {
@@ -369,7 +368,6 @@ impl Caps {
         match n {
             Needs::Nothing | Needs::World => true,
             Needs::Rules => self.rules,
-            Needs::Mission => self.mission,
         }
     }
 }
@@ -389,16 +387,10 @@ const WORLD_ACTS: &[RuleType] = &[
     RuleType::SetGroupThrottlePercent,
 ];
 
-/// What one raw rule action needs: the schema marks the campaign-only Types; `Play Music Track` is read by the campaign's music system.
+/// What one raw rule action needs: the Types that only change the ships and the world run without a script.
 fn act_needs(a: &Value) -> Needs {
     let ty = RuleType::of(Role::Action, a);
-    if ty == Some(RuleType::PlayMusicTrack) || schema::lookup(Role::Action, s(a, "Type")).is_some_and(|d| d.campaign_only) {
-        Needs::Mission
-    } else if ty.is_some_and(|t| WORLD_ACTS.contains(&t)) {
-        Needs::World
-    } else {
-        Needs::Rules
-    }
+    if ty.is_some_and(|t| WORLD_ACTS.contains(&t)) { Needs::World } else { Needs::Rules }
 }
 
 impl Command {
@@ -420,13 +412,7 @@ impl Command {
             | Command::Win
             | Command::Lose
             | Command::Teleport(Dest::Xy(..)) => Needs::World,
-            Command::Cond(c) => {
-                if schema::lookup(Role::Condition, s(c, "Type")).is_some_and(|d| d.campaign_only) {
-                    Needs::Mission
-                } else {
-                    Needs::World
-                }
-            }
+            Command::Cond(_) => Needs::World,
             Command::Acts { acts, .. } | Command::Soft(acts) => acts.iter().map(act_needs).max().unwrap_or(Needs::World),
             Command::Teleport(Dest::Set(_))
             | Command::Fire(_)
@@ -440,8 +426,8 @@ impl Command {
             | Command::List(..)
             | Command::Find(_)
             | Command::Show(..)
-            | Command::Hide(..) => Needs::Rules,
-            Command::Cam(CamMode::Follow(_)) => Needs::Mission,
+            | Command::Hide(..)
+            | Command::Cam(CamMode::Follow(_)) => Needs::Rules,
         }
     }
 
@@ -451,10 +437,7 @@ impl Command {
         if caps.meets(need) {
             return None;
         }
-        Some(match need {
-            Needs::Mission => format!("{word}: needs a campaign mission (this battle is a skirmish: its own rules do not hand over levels, cutscenes or the ship)"),
-            _ => format!("{word}: needs rules (this battle runs no rules script: its map has no script.json)"),
-        })
+        Some(format!("{word}: needs rules (this battle runs no rules script: its map has no script.json)"))
     }
 }
 

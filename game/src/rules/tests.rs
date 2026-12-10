@@ -549,7 +549,7 @@ fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
     let mut thief = unit("The Little Thief", "PirateRunner", Vec3::ZERO);
     thief.e = world.spawn_empty().id();
     let pvp = serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "PlayerStart", "Player Name B": "PirateRunner", "Equivalence": "Greater Than", "Number Of Captures": 0});
-    let team = serde_json::json!({"Type": "Team has captured a ship from Group/Unit", "Group/Unit": "PirateRunSloop,The Little Thief", "Number Of Captures": 0});
+    let team = serde_json::json!({"Type": "Team has captured a ship from Group/Unit", "Team Name": "IDGS_TPTEAMNAMES_TEAM_1", "Group/Unit": "PirateRunSloop,The Little Thief", "Number Of Captures": 0});
     assert!(!s.cond(&pvp, &[thief.clone()], false) && !s.cond(&team, &[thief.clone()], false));
     // boarding.rs reports a ship capture: the unit now belongs to its captor but still counts as taken from the group
     s.record_capture("PlayerStart", "PirateRunner", thief.e, false);
@@ -1215,6 +1215,8 @@ fn kill_kinds_alliances_and_hold_fire_are_typed_and_asset_free() {
     s.record_capture("Reds", "Blues", e, false);
     s.record_destroyed("Blues", e);
     assert!(s.in_team("Navy", "Reds") && !s.in_team("Navy", "Blues"));
+    // #939 step 7: a team the map does not list has no members (it used to count anyone), on every map.
+    assert!(!s.in_team("Smugglers", "Reds") && !s.in_team("", "Reds"));
     assert_eq!(s.team_of("Blues"), Some("Pirates"));
     assert_eq!(s.captured.len(), 1);
     assert_eq!(s.destroyed[0].0, "Blues");
@@ -1311,4 +1313,28 @@ fn the_mission_starts_on_its_initial_objective_point() {
     assert_eq!(start(serde_json::json!({"objective_point": -1})), (None, true));
     assert_eq!(start(serde_json::json!({"objective_point": 5})), (None, true), "no such point");
     assert_eq!(start(serde_json::json!({})), (None, true));
+}
+
+/// #939 step 7: the map's teams are read the same way on every map: each `teams` entry by index, its members the map players carrying
+/// that index. Asset-free.
+#[test]
+fn map_teams_are_the_players_carrying_each_teams_index() {
+    let map = serde_json::json!({
+        "teams": [{"name_id": "NAVY"}, {"name_id": "PIRATES"}],
+        "players": [{"name": "navy", "team": 0}, {"name": "pirate", "team": 1}, {"name": "navy2", "team": 0}, {"name": "base", "team": -1}, {"team": 1}],
+    });
+    let teams = crate::rules::map_teams(&map);
+    assert_eq!(teams, vec![("NAVY".to_string(), vec!["navy".to_string(), "navy2".to_string()]), ("PIRATES".to_string(), vec!["pirate".to_string()])]);
+    assert!(crate::rules::map_teams(&serde_json::json!({"players": [{"name": "a", "team": 0}]})).is_empty(), "no teams listed: none");
+}
+
+/// Mission 6 names its one team ('IDGS_TPTEAMNAMES_TEAM_1', the human's player) in its capture rule: a mission loads its map's teams
+/// as a skirmish map does, so only the team's captures count.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_mission_loads_its_maps_teams() {
+    let mission = crate::campaign::load_id("mission06");
+    let script = &mission.script;
+    assert_eq!(script.team_of("PlayerStart"), Some("IDGS_TPTEAMNAMES_TEAM_1"));
+    assert!(script.in_team("IDGS_TPTEAMNAMES_TEAM_1", "PlayerStart") && !script.in_team("IDGS_TPTEAMNAMES_TEAM_1", "Pirates"));
 }

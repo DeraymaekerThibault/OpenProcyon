@@ -210,7 +210,7 @@ pub enum Fx {
     IslandRepair(Vec<Entity>, bool),
     /// 'Set Dock Time': seconds a docker stays docked.
     DockTime(Vec<Entity>, f32),
-    /// 'Set Group Throttle Percent': the current speed (0 stops the ship), not the player's selectable maximum.
+    /// 'Set Group Throttle Percent': the current throttle (0..1) of every ship of the group, the human's included; not a cap.
     Speed(Vec<Entity>, f32),
     Destroy(Vec<Entity>),
     Teleport(Vec<Entity>, Vec3),

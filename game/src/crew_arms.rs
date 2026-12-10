@@ -104,7 +104,7 @@ fn button_sounds(
 
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn screen(
-    (mission, run): (Option<ResMut<crate::rules::BattleScript>>, Option<Res<crate::campaign::CampaignRun>>),
+    (mut mission, run): (Option<ResMut<crate::rules::BattleScript>>, Option<Res<crate::campaign::CampaignRun>>),
     state: Res<State<crate::menu::Screen>>,
     mut points: ResMut<CampaignPoints>,
     lib: Res<Library>,
@@ -122,7 +122,15 @@ fn screen(
     if *state.get() != crate::menu::Screen::Battle || loading.is_some() {
         return;
     }
-    // The campaign roster's screen: a campaign run's script opens it ('Open Crew and Arms Screens').
+    // The campaign roster's screen: a campaign run's script opens it ('Open Crew and Arms Screens'). The action runs on every map, but
+    // this screen edits the campaign roster, which only a campaign run has. Not built: the screen for a battle outside one (the
+    // lobby's crews); there the request is dropped, so it does not hold the player's input.
+    if run.is_none()
+        && let Some(m) = mission.as_mut().filter(|m| m.script.crew_screen)
+    {
+        warn!("'Open Crew and Arms Screens': the in-battle Crew & Arms screen exists only in a campaign run; ignored");
+        m.script.crew_screen = false;
+    }
     let want = run.is_some() && mission.as_deref().is_some_and(|m| m.script.crew_screen && !crate::rules::nis(Some(m)));
     if !want {
         if model.open {

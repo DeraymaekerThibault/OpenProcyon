@@ -34,7 +34,7 @@ use crate::combat::{Asteroid, Destroyed, Fired, Health, Hit, Library};
 
 use crate::docking::DockMsg;
 
-use crate::{Config, Orbit, Scenario, Ship, Side, game_to_bevy};
+use crate::{Config, Orbit, Scenario, Ship, game_to_bevy};
 
 // ---------------------------------------------------------------------------------------------------------------- ECS side
 
@@ -59,8 +59,7 @@ struct Extra<'w, 's> {
     /// The battle's tow links, lent to the script while it runs.
     tows: Option<ResMut<'w, crate::docking::Tows>>,
     /// The campaign chain being played, if any: its victory points count toward the campaign total, and a won custom mission
-    /// hands its counters on. Until #939 step 7 the rules that act per kind of battle also follow it: a battle the mission spawn
-    /// built (`CampaignRun`) gets the campaign-only effects, the orbit camera and the mission mines' owner rule.
+    /// hands its counters on. No rule acts differently by it: every action runs on every map (#939 step 7).
     run: Option<Res<'w, crate::campaign::CampaignRun>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
@@ -104,8 +103,8 @@ pub fn plugin(app: &mut App) {
                 // The mission dev tools (`PROCYON_AUTOPLAY`): a campaign run's.
                 (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
                     .run_if(resource_exists::<crate::campaign::CampaignRun>),
-                // The scripted-captain layer runs in a campaign run only, until #939 step 7.
-                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains).run_if(resource_exists::<crate::campaign::CampaignRun>),
+                // The scripted-captain layer runs wherever a script does, as in the original (#939 step 7).
+                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -118,8 +117,8 @@ pub fn plugin(app: &mut App) {
                 crate::smoke::screenshot_hooks,
                 presentation.after(nis_camera),
                 nis_camera.after(crate::camera),
-                // The rules' music plays in a campaign run; a skirmish map's music is the map's own, started at spawn (until #939 step 7).
-                music.run_if(resource_exists::<crate::campaign::CampaignRun>),
+                // Every map's music is its rules' ('Play Music Track' in its world-start rule): nothing else starts any.
+                music,
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -178,12 +177,9 @@ pub(crate) fn base_unit(
 /// belts, animals and mines) or the dev console's one-off list (the same without sunk-ship memory and mines).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum WorldKind {
-    /// `campaign`: a mission is loaded. Not retail: a mission's mines answer to an explicit group (their world-object ids) only, never
-    /// to their owner's name (a faction whose ships are all gone is destroyed although its mines rest, and owner-wide orders do not
-    /// reach them); a skirmish map's mines keep their owner, as before.
-    Battle {
-        campaign: bool,
-    },
+    /// Not retail: on every map, the placed mines answer to an explicit group (their world-object ids) only, never to their owner's
+    /// name (a faction whose ships are all gone is destroyed although its mines rest, and owner-wide orders do not reach them).
+    Battle,
     Console,
 }
 
@@ -204,8 +200,8 @@ pub(super) fn build_world(
     world.extend(animals.iter().map(|(e, a, tf, _)| a.unit(e, tf)));
     world.extend(fx.bases.iter().map(|(e, b, tf, armed)| base_unit(b, e, tf, armed, lib, &script.alliances)));
     world.extend(rocks.iter().map(|(e, tf, a)| a.unit(e, tf)));
-    if let WorldKind::Battle { campaign } = kind {
-        world.extend(fx.mines.iter().map(|(e, tf, m, _)| if campaign { Unit { owner: GroupName::default(), ..m.unit(e, tf) } } else { m.unit(e, tf) }));
+    if kind == WorldKind::Battle {
+        world.extend(fx.mines.iter().map(|(e, tf, m, _)| Unit { owner: GroupName::default(), ..m.unit(e, tf) }));
     }
     script.tag(&mut world);
     world
@@ -261,7 +257,7 @@ fn update(
     let input = std::mem::take(&mut *input);
     let Some(mut battle_script) = battle_script else { return };
     let battle_script = &mut *battle_script;
-    let (campaign, opening, dt) = (extra.run.is_some(), battle_script.opening.is_some(), time.delta_secs());
+    let (opening, dt) = (battle_script.opening.is_some(), time.delta_secs());
     // A cheat-free run of a retail mission (`CampaignRun::scores`) records its victory points.
     if let Some(run) = extra.run.as_deref().filter(|r| r.scores() && !extra.cheats.as_ref().is_some_and(|c| c.used)) {
         extra.campaign_points.record(&run.mission, battle_script.script.score);
@@ -278,7 +274,7 @@ fn update(
     if let Some(t) = extra.tows.as_deref_mut() {
         script.lend_tows(t);
     }
-    let world = build_world(script, WorldKind::Battle { campaign }, &ships, &animals, &rocks, &extra.fx, &lib);
+    let world = build_world(script, WorldKind::Battle, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
     for h in hits.read() {
         script.record_hit(owner_of(h.shooter).as_deref(), h.victim);
@@ -318,7 +314,7 @@ fn update(
     if let Some(file) = voice {
         apply::spawn_voice(&mut commands, &assets, &file);
     }
-    let mut env = extra.fx.env(script, paths, &lib, campaign.then_some(&mut *orbit), campaign);
+    let mut env = extra.fx.env(script, paths, &lib, Some(&mut *orbit));
     apply::apply(fxs, &mut env, &mut commands, &mut ships, &mut animals);
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);

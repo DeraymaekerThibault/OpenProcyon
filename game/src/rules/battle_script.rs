@@ -48,3 +48,19 @@ impl BattleScript {
         self.script.point_pos.or_else(|| self.script.point.map(|i| crate::game_to_bevy(&self.data["points"][i]["Position"])))
     }
 }
+
+/// The map's teams (`map.json` `teams`, by index) with their players: the map players (`players`) whose `team` is that index. The same
+/// on every map, a mission's included (#939 step 7); an import without teams gives none, and a team condition then holds for nobody.
+pub fn map_teams(map: &Value) -> Vec<(String, Vec<String>)> {
+    let players = map["players"].as_array().map_or(&[][..], Vec::as_slice);
+    map["teams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(i, t)| {
+            let names = players.iter().filter(|p| p["team"].as_i64() == Some(i as i64)).filter_map(|p| p["name"].as_str().map(String::from)).collect();
+            (t["name_id"].as_str().unwrap_or_default().to_string(), names)
+        })
+        .collect()
+}

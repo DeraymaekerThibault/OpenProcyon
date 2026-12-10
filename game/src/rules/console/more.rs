@@ -283,8 +283,8 @@ impl Script {
                 }
                 CamMode::Player => {
                     o.view.push(ViewChange::FreeCam(false));
-                    // The cutscene camera is the campaign's; a skirmish's orbit camera never left the player.
-                    if env.caps.mission {
+                    // The rules' camera focus goes back to the player's ship (a battle without rules has none to move).
+                    if env.caps.rules {
                         self.console_act(&focus_camera(&flagship(&player)), w, out);
                     }
                     o.lines.push("camera back on the player's ship".into());

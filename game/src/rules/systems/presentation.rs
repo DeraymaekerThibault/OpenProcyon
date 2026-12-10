@@ -195,11 +195,13 @@ pub(super) fn presentation(
     map: Query<(), With<crate::starmap::Starmap>>,
     mut proj: Query<&mut Projection, With<Camera3d>>,
     mut paused_by_map: Local<crate::panels::PauseClaim>,
+    players: Option<Res<crate::commands::Players>>,
 ) {
     const DEFAULT_FOV: f32 = std::f32::consts::FRAC_PI_4;
     let sc = &mut mission.script;
     sc.starmap_open = !map.is_empty();
-    if sc.starmap_open && sc.starmap_pause {
+    // In a match the star map never pauses the battle (the other machines play on), as the in-game menu does not.
+    if sc.starmap_open && sc.starmap_pause && crate::gametime::pausable(players.as_deref()) {
         paused_by_map.claim(&mut vtime);
     } else if !sc.starmap_open {
         paused_by_map.release(&mut vtime);

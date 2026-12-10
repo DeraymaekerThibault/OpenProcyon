@@ -1,6 +1,7 @@
 use super::*;
 use crate::EngineOrder;
 use crate::PlayerShip;
+use crate::Side;
 
 #[test]
 fn rule_keys_latch_until_a_tick_and_opening_skip_is_not_queued_twice() {
@@ -150,62 +151,53 @@ fn a_skirmish_scripts_clock_stops_under_the_esc_menu() {
     assert!(clock(&mut app) > running, "runs again once it closes");
 }
 
-/// Mission 9's "Dark Matter Ignited" hands the Longboat back to the human, then sets the group's throttle to 0 in the same rule.
-/// The primary handoff is queued, so the Longboat is not the primary yet when the throttle applies: it must only stop, not keep
-/// a cap of 0 (it could never move again, and "Return To Ship" could not be done).
+/// #939 step 7: 'Set Group Throttle Percent' sets the current throttle (0..1) of every ship of the group, the human's included, on every
+/// map. It is no cap (that is 'Set Max Throttle Percent'): the ships keep their course and sail on at that share until something else
+/// sets the throttle. Mission 9's "Dark Matter Ignited" hands the Longboat back to the human and sets the group's throttle to 0 in the
+/// same rule: the Longboat stops but can sail again on the human's next order. Mission 4 stops 'Player0 Group' for each cutscene:
+/// the escort is stopped the same way, and an allied computer ship named in the rule too.
 #[test]
-#[ignore = "needs imported assets"]
-fn a_ship_handed_to_the_human_is_stopped_not_capped_by_a_group_throttle() {
-    let mut mission = crate::campaign::load_id("mission02");
-    let data = serde_json::json!({"rules": [{"name": "Hand back", "conditions": [{"Type": "World Initialize"}], "actions": [
-        {"Type": "Set Group/Unit AI Captain", "Group/Unit Name": "Player0 Group,Longboat", "AI Stance": "Captain_Human"},
-        {"Type": "Set Group Throttle Percent", "Group Name": "Player0 Group", "Throttle Percent": 0.0}]}]});
-    mission.script = Script::new(&data, serde_json::json!({}));
-    let lib = Library::load(crate::assets_dir());
-    let class = lib.index("Ship_Navy_Torpedo");
-    let mut app = rules_app(mission);
-    let ship = |order| Ship { heading: 0.0, order, ..Ship::new(class, Side::Player) };
-    let ms = |name: &str| MissionShip { name: name.into(), visible: true, ..default() };
-    app.world_mut().spawn((ship(EngineOrder::Stop), Health::new(&lib.classes[class]), Transform::default(), Visibility::Inherited, PlayerShip, ms("RLS Comet")));
-    let boat = app.world_mut().spawn((ship(EngineOrder::Full), Health::new(&lib.classes[class]), Transform::from_xyz(50.0, 0.0, 0.0), Visibility::Inherited, ms("Longboat"))).id();
-    app.insert_resource(lib);
-    app.update();
-    let (sh, m) = (app.world().get::<Ship>(boat).unwrap(), app.world().get::<MissionShip>(boat).unwrap());
-    assert!(m.human, "Captain_Human applied");
-    assert_eq!((sh.cap, sh.order), (1.0, EngineOrder::Stop), "stopped, but free to sail on the human's orders");
-}
-
-/// Mission 4 stops 'Player0 Group' at every cutscene ("Nelson Speech", the sightings) and no rule sets it back to full. The human's
-/// escort (the RLS Beans) must be stopped like the flagship, not capped at 0: a cap left it unable to move for the whole mission.
-/// An allied computer ship named in the same group keeps the cap.
-#[test]
-#[ignore = "needs imported assets"]
-fn the_humans_escort_is_stopped_not_capped_by_a_group_throttle() {
-    let mut mission = crate::campaign::load_id("mission02");
-    let data = serde_json::json!({"rules": [{"name": "Cutscene", "conditions": [{"Type": "World Initialize"}], "actions": [
-        {"Type": "Set Group Throttle Percent", "Group Name": "Player0 Group", "Throttle Percent": 0.0},
-        {"Type": "Set Group Throttle Percent", "Group Name": "navy", "Throttle Percent": 0.0}]}]});
-    mission.script = Script::new(&data, serde_json::json!({}));
-    let lib = Library::load(crate::assets_dir());
-    let class = lib.index("Ship_Navy_Torpedo");
-    let mut app = rules_app(mission);
-    let navy = side_for(&app, "navy");
-    let ship = |order, side| Ship { heading: 0.0, order, ..Ship::new(class, side) };
-    let ms = |name: &str| MissionShip { name: name.into(), visible: true, ..default() };
-    app.world_mut().spawn((ship(EngineOrder::Full, Side::Player), Health::new(&lib.classes[class]), Transform::default(), Visibility::Inherited, PlayerShip, ms("RLS Frank")));
-    let escort = app
-        .world_mut()
-        .spawn((ship(EngineOrder::Full, Side::Player), Health::new(&lib.classes[class]), Transform::from_xyz(20.0, 0.0, 0.0), Visibility::Inherited, ms("RLS Beans")))
-        .id();
-    let ally = app
-        .world_mut()
-        .spawn((ship(EngineOrder::Full, navy), Health::new(&lib.classes[class]), Transform::from_xyz(90.0, 0.0, 0.0), Visibility::Inherited, ms("RLS Sleekshot")))
-        .id();
-    app.insert_resource(lib);
-    app.update();
-    let escort = app.world().get::<Ship>(escort).unwrap();
-    assert_eq!((escort.cap, escort.order), (1.0, EngineOrder::Stop), "stopped, but free to sail on the human's orders");
-    assert_eq!(app.world().get::<Ship>(ally).unwrap().cap, 0.0, "a computer ship's group throttle is its cap");
+fn a_group_throttle_sets_the_current_throttle_of_every_ship_on_every_map() {
+    for campaign in [true, false] {
+        let mut app = order_app(serde_json::json!({
+            "players": ["Player0 Group", "navy"],
+            "rules": [
+                once("stop", init(), serde_json::json!([
+                    {"Type": "Set Group/Unit AI Captain", "Group/Unit Name": "Player0 Group,Ship 3", "AI Stance": "Captain_Human"},
+                    {"Type": "Set Group Throttle Percent", "Group Name": "Player0 Group", "Throttle Percent": 0.0},
+                    {"Type": "Set Group Throttle Percent", "Group Name": "navy", "Throttle Percent": 0.0},
+                ])),
+                once("go", when("go"), serde_json::json!([{"Type": "Set Group Throttle Percent", "Group Name": "Player0 Group", "Throttle Percent": 0.6}])),
+            ],
+        }));
+        if !campaign {
+            app.world_mut().remove_resource::<crate::campaign::CampaignRun>();
+            app.insert_resource(crate::scenario::Battle { campaign: false });
+        }
+        // The scripted captains run too: a computer ship without a target keeps the rules' throttle from tick to tick.
+        app.add_systems(Update, mission_ai.after(update));
+        let own = order_ship(&mut app, 1, "Player0 Group", Vec3::ZERO);
+        app.world_mut().entity_mut(own).insert(PlayerShip);
+        let escort = order_ship(&mut app, 2, "Player0 Group", Vec3::new(30.0, 0.0, 0.0));
+        let boat = order_ship(&mut app, 3, "Player0 Group", Vec3::new(60.0, 0.0, 0.0));
+        let ally = order_ship(&mut app, 4, "navy", Vec3::new(90.0, 0.0, 0.0));
+        app.update();
+        let w = app.world();
+        assert!(w.get::<MissionShip>(boat).unwrap().human, "campaign {campaign}: Captain_Human applied");
+        for e in [own, escort, boat, ally] {
+            let ship = w.get::<Ship>(e).unwrap();
+            assert_eq!((ship.throttle, ship.order, ship.cap), (Some(0.0), EngineOrder::Full, 1.0), "campaign {campaign}: stopped, not capped");
+            assert_eq!(ship.ordered(), 0.0, "campaign {campaign}");
+            assert_eq!(ship.waypoints.len(), 1, "campaign {campaign}: the course stays");
+        }
+        app.update();
+        let ship = app.world().get::<Ship>(ally).unwrap();
+        assert_eq!((ship.throttle, ship.ordered()), (Some(0.0), 0.0), "campaign {campaign}: the computer ship stays stopped");
+        app.world_mut().resource_mut::<BattleScript>().script.flags.insert("go".into(), true);
+        app.update();
+        let ship = app.world().get::<Ship>(own).unwrap();
+        assert_eq!((ship.throttle, ship.order), (Some(0.6), EngineOrder::Full), "campaign {campaign}: the human's ship sails on at 0.6");
+    }
 }
 
 #[test]
@@ -706,7 +698,7 @@ fn a_won_mission_hands_its_campaign_counters_on_through_the_rules_system_and_a_l
 }
 
 #[test]
-fn a_missions_mines_do_not_answer_to_their_owners_name_only_to_their_group() {
+fn placed_mines_do_not_answer_to_their_owners_name_only_to_their_group_on_every_map() {
     let data = serde_json::json!({
         "players": ["Player0 Group", "Pirates"],
         "groups": {"Field": [5, 6]},
@@ -718,20 +710,29 @@ fn a_missions_mines_do_not_answer_to_their_owners_name_only_to_their_group() {
             once("sweep", when("sweep"), serde_json::json!([{"Type": "Set Group/Unit Owner", "Group/Unit Name": "Pirates", "New Owner": "Player0 Group"}])),
         ],
     });
-    let mut app = order_app(data);
-    let pirate = order_ship(&mut app, 1, "Pirates", Vec3::ZERO);
-    let mines: Vec<Entity> = [5, 6]
-        .map(|id| app.world_mut().spawn((crate::combat::MapMine { id, bullet: "Bullet_StarMine_Med".into(), owner: String::new(), side: None }, Transform::default())).id())
-        .into();
-    app.update();
-    app.update();
     let flag = |app: &App, f: &str| app.world().resource::<BattleScript>().script.flag(f);
-    assert!(flag(&app, "one pirate") && flag(&app, "two mines") && !flag(&app, "pirates destroyed"), "the owner's name counts ships only; the group still names the mines");
-    // An owner-wide order does not reach the mines.
-    app.world_mut().resource_mut::<BattleScript>().script.flags.insert("sweep".into(), true);
-    app.update();
-    assert_eq!(owner_of(&app, pirate), "Player0 Group");
-    assert!(mines.iter().all(|e| app.world().get::<crate::combat::MapMine>(*e).unwrap().owner == "Pirates"), "the mines keep their owner");
+    for campaign in [true, false] {
+        let mut app = order_app(data.clone());
+        if !campaign {
+            app.world_mut().remove_resource::<crate::campaign::CampaignRun>();
+            app.insert_resource(crate::scenario::Battle { campaign: false });
+        }
+        let pirate = order_ship(&mut app, 1, "Pirates", Vec3::ZERO);
+        let mines: Vec<Entity> = [5, 6]
+            .map(|id| app.world_mut().spawn((crate::combat::MapMine { id, bullet: "Bullet_StarMine_Med".into(), owner: String::new(), side: None }, Transform::default())).id())
+            .into();
+        app.update();
+        app.update();
+        assert!(
+            flag(&app, "one pirate") && flag(&app, "two mines") && !flag(&app, "pirates destroyed"),
+            "campaign {campaign}: the owner's name counts ships only; the group still names the mines"
+        );
+        // An owner-wide order does not reach the mines.
+        app.world_mut().resource_mut::<BattleScript>().script.flags.insert("sweep".into(), true);
+        app.update();
+        assert_eq!(owner_of(&app, pirate), "Player0 Group");
+        assert!(mines.iter().all(|e| app.world().get::<crate::combat::MapMine>(*e).unwrap().owner == "Pirates"), "the mines keep their owner");
+    }
     // With every ship of the faction dead and its mines resting, the faction is destroyed.
     let mut app = order_app(serde_json::json!({
         "players": ["Player0 Group", "Pirates"],
@@ -918,11 +919,9 @@ fn rule_and_mission_commands_say_what_they_need_with_no_script() {
     let mut app = console_battle();
     lobby_ship(&mut app, Side::Player, Vec3::ZERO, true);
     let log = say(&mut app, &["flags", "rules", "set key", "tp Harbour", "nis end", "cam follow x"]);
-    for word in ["flags", "rules", "set", "tp"] {
+    // A cutscene or a camera follow is a rule action like any other: it needs a script, on any kind of map.
+    for word in ["flags", "rules", "set", "tp", "nis", "cam"] {
         assert!(log.contains(&format!("{word}: needs rules (this battle runs no rules script")), "{word}: {log}");
-    }
-    for word in ["nis", "cam"] {
-        assert!(log.contains(&format!("{word}: needs a campaign mission")), "{word}: {log}");
     }
     assert!(!app.world().resource::<Cheats>().used, "a refused command changes nothing");
 }
