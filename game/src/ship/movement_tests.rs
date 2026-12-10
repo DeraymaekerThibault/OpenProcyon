@@ -413,7 +413,7 @@ pub(crate) fn captain_world(campaign: bool) -> World {
     w.init_resource::<combat::SimRng>();
     if campaign {
         let data = serde_json::json!({"rules": []});
-        w.insert_resource(campaign::Mission { id: "synthetic".into(), script: crate::rules::Script::new(&data, serde_json::Value::Null), data, opening: None });
+        w.insert_resource(crate::rules::BattleScript { map: "synthetic".into(), script: crate::rules::Script::new(&data, serde_json::Value::Null), data, opening: None });
         w.insert_resource(crate::scenario::Battle { campaign: true });
     }
     w
@@ -1150,7 +1150,7 @@ fn an_aggressive_mission_ship_with_nothing_in_reach_explores_instead_of_holding(
 fn the_captain_never_steers_the_humans_ship_in_a_mission_cutscene() {
     let mut w = captain_world(true);
     w.resource_mut::<crate::Config>().shot = Some("local/x.png".into());
-    w.resource_mut::<campaign::Mission>().script.nis = true;
+    w.resource_mut::<crate::rules::BattleScript>().script.nis = true;
     let me = captain_ship(&mut w, Side::Player, Vec3::ZERO);
     w.entity_mut(me).insert(crate::commands::Commander(crate::commands::PlayerId(0)));
     let _foe = captain_ship(&mut w, Side::Enemy, Vec3::X * 50.0);
@@ -1164,7 +1164,7 @@ fn the_captain_never_steers_the_humans_ship_in_a_mission_cutscene() {
 #[test]
 fn computer_captains_keep_steering_in_a_cutscene() {
     let mut w = captain_world(true);
-    w.resource_mut::<campaign::Mission>().script.nis = true;
+    w.resource_mut::<crate::rules::BattleScript>().script.nis = true;
     let foe = captain_ship(&mut w, Side::Player, Vec3::X * 50.0);
     let computer = captain_ship(&mut w, Side::Enemy, Vec3::ZERO);
     think(&mut w);

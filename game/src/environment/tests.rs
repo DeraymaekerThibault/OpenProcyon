@@ -201,7 +201,7 @@ fn whale_paths_loop_and_duplicate_points_do_not_hang() {
     assert_eq!(tf.translation, Vec3::ZERO);
 }
 
-/// A skirmish has no `Mission`: its whales still take their route and swim, so their clip plays (`clip_rates` reads the velocity).
+/// A skirmish map without a script has no `BattleScript`: its whales still take their route and swim, so their clip plays (`clip_rates` reads the velocity).
 /// They used to wait for a mission and float still on Shadow Dance (#707).
 #[test]
 fn a_skirmish_maps_whales_swim_without_a_mission() {
@@ -216,7 +216,7 @@ fn a_skirmish_maps_whales_swim_without_a_mission() {
     for _ in 0..30 {
         app.update();
     }
-    assert!(app.world().get_resource::<crate::campaign::Mission>().is_none());
+    assert!(app.world().get_resource::<crate::rules::BattleScript>().is_none());
     let x = app.world().get::<Transform>(whale).unwrap().translation.x;
     assert!(x > 1.0, "it swims along its route: {x}");
     let speed = app.world().get::<SpaceAnimal>(whale).unwrap().velocity.length();

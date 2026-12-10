@@ -143,7 +143,7 @@ struct ClickScene<'a> {
     keys: &'a ButtonInput<KeyCode>,
     lib: &'a Library,
     sensors: &'a environment::Sensors,
-    mission: Option<&'a campaign::Mission>,
+    mission: Option<&'a crate::rules::BattleScript>,
     others: &'a [Clickable],
     objects: &'a ObjectQuery<'a, 'a>,
     player_pos: Vec3,
@@ -310,7 +310,7 @@ pub fn input(
     mut vtime: ResMut<Time<Virtual>>,
     focus: panels::UiFocus,
     docks: docking::Dockees,
-    (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<campaign::Mission>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
+    (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<crate::rules::BattleScript>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
     objects: ObjectQuery,
     (players, mut hover): (Option<Res<crate::commands::Players>>, ResMut<MoveHover>),
 ) {
@@ -569,7 +569,7 @@ pub fn camera(
     contacts: Query<(), Or<(With<Ship>, With<environment::SpaceAnimal>)>>,
     sensors: Res<environment::Sensors>,
     mut cam: Single<&mut Transform, (With<Camera3d>, With<crate::MainCamera>)>,
-    mission: Option<Res<campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     (free, time, mut shown, mut dev): (Option<Res<FreeCamera>>, Option<Res<Time<Real>>>, Local<Option<f32>>, Option<ResMut<rules::console::DevView>>),
 ) {
     // The console's free camera is this camera about a point of its own (`DevView::point`); it also stays on through cutscenes.
@@ -666,7 +666,7 @@ pub fn object_hit<'a>(
     objects: impl Iterator<Item = (Entity, &'a Transform, Option<&'a combat::Asteroid>, Option<&'a environment::SpaceAnimal>)>,
     ray: Ray3d,
     sensors: &environment::Sensors,
-    mission: Option<&campaign::Mission>,
+    mission: Option<&crate::rules::BattleScript>,
     table: &crate::alliance::Viewer,
 ) -> Option<(Entity, f32)> {
     objects

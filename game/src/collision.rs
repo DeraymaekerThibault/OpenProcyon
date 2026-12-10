@@ -519,7 +519,7 @@ pub fn sail(
     lib: Res<crate::Library>,
     obstacles: Query<(Entity, &Obstacle, Option<&Visibility>), (Without<crate::Ship>, Without<crate::combat::Asteroid>)>,
     mut rocks: Query<(Entity, &mut crate::combat::Asteroid, &mut Transform, &mut Obstacle, &mut Drift, Option<&Visibility>), Without<crate::Ship>>,
-    (mission, tows, mut commands, fxl): (Option<Res<crate::campaign::Mission>>, Option<Res<crate::docking::Tows>>, Commands, Option<Res<crate::fx::FxLib>>),
+    (mission, tows, mut commands, fxl): (Option<Res<crate::rules::BattleScript>>, Option<Res<crate::docking::Tows>>, Commands, Option<Res<crate::fx::FxLib>>),
     mut cables: Local<HashMap<(Entity, Entity), f32>>,
     human: Query<(), With<crate::commands::Commander>>,
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,

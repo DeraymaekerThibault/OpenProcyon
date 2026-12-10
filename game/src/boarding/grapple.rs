@@ -30,7 +30,7 @@ pub struct Ropes(pub Vec<(Vec3, Vec3, f32)>);
 pub(super) fn ropes(
     mut out: ResMut<Ropes>,
     lib: Res<Library>,
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     tows: Option<Res<crate::docking::Tows>>,
     sensors: Option<Res<crate::environment::Sensors>>,
     hooks: Query<(Entity, &Grapple)>,

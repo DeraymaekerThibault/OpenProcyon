@@ -330,7 +330,8 @@ mod rotation_tests {
                 speed: 1.0,
                 ..default()
             });
-            app.insert_resource(campaign::Mission { id: "synthetic".into(), script, data, opening: None });
+            app.insert_resource(crate::rules::BattleScript { map: "synthetic".into(), script, data, opening: None });
+            app.insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
             app.world_mut().run_system_once(outcome).unwrap();
             assert_eq!(*app.world().resource::<Outcome>(), if won { Outcome::Victory } else { Outcome::Defeat });
             assert_eq!(app.world().resource::<EndLine>().0, None, "no end line");

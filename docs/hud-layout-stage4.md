@@ -53,7 +53,7 @@ Spawned by the view, filled in by shared code:
 - **Cutscene bars**: black, 12 % at the top and the bottom, z 140. **Fade cover** (`OP Fade`, not retail): black at
   `Script::fade_alpha`, z 145: above the bars, below every text.
 - **Opening briefing letterbox**: the top strip with Amelia's portrait and the line, a bottom strip with "Space: next line".
-- **Skirmish map speech** (not retail): the gameplay subtitle only, from `SkirmishScript`.
+- **Skirmish map speech** (not retail): the gameplay subtitle only, from the map's `BattleScript`.
 
 Sizes are fixed px, not scaled with the window (PROVISIONAL, measured from the reference video). The state lives in
 `rules::Script` (subtitle, hint, end text, NIS, fade) and `briefing` (the opening's line and portrait), but the shared systems

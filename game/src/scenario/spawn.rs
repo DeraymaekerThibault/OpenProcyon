@@ -178,7 +178,7 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
     commands.queue(super::reset_sim);
     commands.queue(resume_scenario);
     commands.insert_resource(crate::loading::Loading::default());
-    commands.remove_resource::<crate::rules::skirmish::SkirmishScript>();
+    commands.remove_resource::<crate::rules::BattleScript>();
     let map = cfg.map.as_deref().and_then(data::map_json);
     commands.insert_resource(MapLighting(map.as_ref().and_then(lighting_of)));
     let sky = map.as_ref().and_then(|m| m["sky"].as_str()).map_or_else(|| "skybox_07".into(), |s| s.rsplit_once("_Layer").map_or(s, |x| x.0).to_string());
@@ -301,7 +301,7 @@ fn spawn_skirmish(
     bases: &[(Entity, serde_json::Value)],
     ours: &[String],
 ) {
-    commands.remove_resource::<campaign::Mission>();
+    commands.remove_resource::<campaign::CampaignRun>();
     let players = map["players"].as_array().cloned().unwrap_or_default();
     let mut groups = if cfg.groups.is_empty() {
         // Command line: our fleet at the first player, the enemy fleet at the first player of another team.
@@ -513,13 +513,13 @@ fn spawn_skirmish(
             (t["name_id"].as_str().unwrap_or_default().to_string(), names)
         })
         .collect();
-    match script_json.as_ref().map(|data| crate::rules::skirmish::SkirmishScript::load(&map_id, data, rosters)) {
+    match script_json.as_ref().map(|data| crate::rules::skirmish::load(&map_id, data, rosters)) {
         Some(s) => commands.insert_resource(s),
         None => {
             if campaign::start_requested() {
                 warn!("--fire-rule / --start-at: map '{map_id}' has no script.json, so there are no rules to fire and nothing runs them; they are ignored");
             }
-            commands.remove_resource::<crate::rules::skirmish::SkirmishScript>();
+            commands.remove_resource::<crate::rules::BattleScript>();
         }
     }
     // Mines the map placed (Border Dispute, Red Rover): the script gives each field to a player.

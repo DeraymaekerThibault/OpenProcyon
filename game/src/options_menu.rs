@@ -249,7 +249,7 @@ struct MenuInput<'w> {
 /// What the menu looks up about the battle.
 #[derive(SystemParam)]
 struct MenuScene<'w, 's> {
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     fleets: Res<'w, crate::ship::Fleets>,
     sensors: Res<'w, crate::environment::Sensors>,
     lib: Res<'w, Library>,
@@ -700,7 +700,7 @@ fn context_cursor(
     hud: Option<Res<HudData>>,
     lib: Res<Library>,
     focus: crate::panels::UiFocus,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(Entity, &Transform, &Ship, &Health)>,
     objects: Query<
         (Entity, &Transform, Option<&crate::combat::Asteroid>, Option<&crate::environment::SpaceAnimal>),

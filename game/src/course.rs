@@ -167,7 +167,7 @@ pub struct CourseFrame<'w, 's> {
         ),
     >,
     obstacles: Query<'w, 's, (&'static Obstacle, Option<&'static Visibility>), Without<Ship>>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     hover: Option<Res<'w, crate::view::MoveHover>>,
 }
 

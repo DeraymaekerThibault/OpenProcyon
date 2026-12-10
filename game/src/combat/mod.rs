@@ -681,7 +681,7 @@ fn draw(
     lib: Res<Library>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
     ships: Query<(Entity, &Transform, &Ship, &Health)>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
 ) {
     if crate::briefing::active(mission.as_deref()) {
         return;

@@ -17,9 +17,10 @@ use serde_json::Value;
 use std::f32::consts::PI;
 
 use crate::audio::Sfx;
-use crate::campaign::{Mission, MissionBase};
+use crate::campaign::MissionBase;
 use crate::combat::{Health, Library, ray_hit, ray_sphere};
 use crate::fx::FxLib;
+use crate::rules::BattleScript;
 use crate::{PlayerShip, Ship, assets_dir};
 
 /// Docked once this close to the dock point (retail 10.0, also the approach-leg arrival tolerance here).
@@ -684,7 +685,7 @@ struct Step<'a> {
 }
 
 /// `e` leaves its dock: the point is released and the rules' docked and tow links between the pair end.
-fn release_dock(mission: &mut Option<ResMut<Mission>>, tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
+fn release_dock(mission: &mut Option<ResMut<BattleScript>>, tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
     dockable.release(e);
     if let Some(m) = mission.as_mut() {
         m.script.set_docked(e, docker.dockee, false);
@@ -729,7 +730,7 @@ fn arrive(
     dockable: &Dockable,
     docker: &mut Docker,
     ship: &mut Ship,
-    world: (&mut Option<ResMut<Mission>>, &mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
+    world: (&mut Option<ResMut<BattleScript>>, &mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
 ) {
     let Step { e, here, class, base, campaign, dockee_tf, .. } = *st;
     let (mission, commands, sfx, fxl) = world;
@@ -863,7 +864,7 @@ fn routine(
     fxl: Option<Res<FxLib>>,
     mut commands: Commands,
     mut sfx: MessageWriter<Sfx>,
-    (mut mission, battle): (Option<ResMut<Mission>>, Option<Res<crate::scenario::Battle>>),
+    (mut mission, battle): (Option<ResMut<BattleScript>>, Option<Res<crate::scenario::Battle>>),
     mut tows: ResMut<Tows>,
     mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
@@ -1045,7 +1046,7 @@ pub struct Dockees<'w, 's> {
     untowable: Query<'w, 's, (), With<NoTow>>,
     lib: Res<'w, Library>,
     sensors: Res<'w, crate::environment::Sensors>,
-    mission: Option<Res<'w, Mission>>,
+    mission: Option<Res<'w, BattleScript>>,
     tows: Option<Res<'w, Tows>>,
     table: crate::alliance::Viewer<'w>,
 }

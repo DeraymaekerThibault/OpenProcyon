@@ -205,7 +205,7 @@ fn crew_and_arms_records_become_posts_handling_and_guns_without_resetting_casual
     let assets = app.world().resource::<AssetServer>().clone();
     let lib = crate::testutil::lib();
     let class = lib.index("Ship_Navy_Cutter");
-    let mission = crate::campaign::load_id("mission03");
+    let mission = crate::campaign::CampaignRun { mission: "mission03".into(), ship: None };
     let ms = crate::campaign::MissionShip { id: 77, name: "test".into(), ..default() };
     let key = ship_key(&lib.classes[class], &ms);
     let index = lib.classes[class].mounts.iter().position(|m| m.gun == "Gun_CannonBall_Med").unwrap();
@@ -236,8 +236,8 @@ fn crew_and_arms_records_become_posts_handling_and_guns_without_resetting_casual
     app.world_mut().resource_mut::<CampaignPoints>().set_changed();
     app.update();
     assert_eq!(app.world().get::<crate::boarding::Boardable>(ship).unwrap().strength.defend, hurt, "an unchanged record must not heal boarding casualties");
-    // A lobby record (no campaign) goes through the same step, without a mission or campaign transaction.
-    app.world_mut().remove_resource::<crate::campaign::Mission>();
+    // A lobby record (no campaign) goes through the same step, without a campaign run or campaign transaction.
+    app.world_mut().remove_resource::<crate::campaign::CampaignRun>();
     let balance = app.world().resource::<CampaignPoints>().total;
     let mut crew: [Vec<String>; 8] = default();
     crew[4].push("Crew_Navy_BenH".into());
@@ -287,7 +287,7 @@ fn the_campaign_roster_writes_only_the_humans_records() {
     let fit = points.outfit.ships.entry("Ship_Navy_Cutter:s1".into()).or_default();
     fit.crew[0] = vec!["Crew_Navy_BenH".into(), "Crew_Navy_Unhired".into()];
     fit.banks.insert(5, "Gun_Y".into());
-    app.insert_resource(lib).insert_resource(points).insert_resource(crate::campaign::load_id("mission03"));
+    app.insert_resource(lib).insert_resource(points).insert_resource(crate::campaign::CampaignRun { mission: "mission03".into(), ship: None });
     app.update();
     let record = |e| app.world().get::<CrewArms>(e).unwrap().clone();
     let r = record(named);

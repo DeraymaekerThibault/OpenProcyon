@@ -274,21 +274,21 @@ pub(super) fn apply(
 }
 
 /// The campaign roster as the source of the human's ships' records: each takes its outfit entry (`Outfit`, the command crew pinned
-/// on the command ship), or an empty record when it has none. Rewritten when the saved points, the mission or the command ship change
-/// (the Crew & Arms screen opens with the mission loaded), and for ships that just spawned. A ship with a generic crew (one captured
+/// on the command ship), or an empty record when it has none, while a campaign run is played (`campaign::CampaignRun`). Rewritten when
+/// the saved points, the run or the command ship change (the Crew & Arms screen changes the points), and for ships that just spawned. A ship with a generic crew (one captured
 /// from a computer) keeps it. PROVISIONAL: the original gives a captured ship a fresh generic crew (docs/re/crew.md); which level is not
 /// read, so it keeps its own.
 pub(super) fn campaign_records(
     lib: Res<Library>,
     points: Res<CampaignPoints>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    run: Option<Res<crate::campaign::CampaignRun>>,
     mut ships: Query<(Entity, &crate::Ship, &crate::combat::Health, Ref<crate::campaign::MissionShip>, &mut CrewArms), Without<crate::lifeboats::Lifeboat>>,
     command: Query<(), With<crate::commands::Commander>>,
     new_command: Query<(), Added<crate::commands::Commander>>,
 ) {
-    let Some(mission) = mission else { return };
-    // The outfit only changes with the saved points, the mission or the command ship; otherwise only ships that just spawned need fitting.
-    let dirty = points.is_changed() || mission.is_changed() || !new_command.is_empty();
+    let Some(run) = run else { return };
+    // The outfit only changes with the saved points, the run or the command ship; otherwise only ships that just spawned need fitting.
+    let dirty = points.is_changed() || run.is_changed() || !new_command.is_empty();
     if !dirty && !ships.iter().any(|(.., ms, _)| ms.is_added()) {
         return;
     }

@@ -29,7 +29,7 @@ pub fn fleet_smoke(world: &mut World, mut previous: Local<Option<Entity>>, mut d
 
 fn current_m3(world: &mut World, frame: u32) {
     if frame == 10 {
-        let mut m = world.resource_mut::<campaign::Mission>();
+        let mut m = world.resource_mut::<crate::rules::BattleScript>();
         let path = m.data["paths"]["Etherium Current"].as_array().unwrap();
         let pos = game_to_bevy(&path[path.len() / 2]);
         let mut data = m.data.clone();
@@ -42,7 +42,7 @@ fn current_m3(world: &mut World, frame: u32) {
     if frame == 30 {
         let currents = world.query_filtered::<Entity, With<crate::environment::Current>>().iter(world).collect::<Vec<_>>();
         assert_eq!(currents.len(), 1);
-        let path = world.resource::<campaign::Mission>().data["paths"]["Etherium Current"].as_array().unwrap();
+        let path = world.resource::<crate::rules::BattleScript>().data["paths"]["Etherium Current"].as_array().unwrap();
         let (a, b) = (game_to_bevy(&path[0]), game_to_bevy(&path[1]));
         let force = world.get::<crate::environment::Current>(currents[0]).unwrap().force(a.midpoint(b));
         assert!(force.dot(b - a) > 0.0, "Mission 3 current flows from the first path point toward the last");
@@ -70,7 +70,7 @@ fn hunt_m3(world: &mut World, frame: u32) {
     let primary = world.resource::<ship::Fleets>().primary().unwrap();
     let exile = world.query::<(Entity, &campaign::MissionShip)>().iter(world).find(|(_, m)| m.id == 32).unwrap().0;
     if frame == 10 {
-        let mut m = world.resource_mut::<campaign::Mission>();
+        let mut m = world.resource_mut::<crate::rules::BattleScript>();
         let mut data = m.data.clone();
         data["rules"].as_array_mut().unwrap().retain(|r| {
             matches!(
@@ -92,19 +92,19 @@ fn hunt_m3(world: &mut World, frame: u32) {
         ship.speed = 0.0;
     }
     if frame == 30 {
-        world.resource_mut::<campaign::Mission>().script.played.insert("NIS 2 D".into());
+        world.resource_mut::<crate::rules::BattleScript>().script.played.insert("NIS 2 D".into());
     }
     if frame == 50 {
         assert!(world.get::<campaign::MissionShip>(exile).unwrap().visible);
-        assert!(world.resource::<campaign::Mission>().script.holds_fire("Pirate Silver"), "reveal must not launch the hunt");
+        assert!(world.resource::<crate::rules::BattleScript>().script.holds_fire("Pirate Silver"), "reveal must not launch the hunt");
         assert!(world.get::<campaign::MissionShip>(exile).unwrap().ordered.is_none());
     }
     if frame == 60 {
-        let start = game_to_bevy(&world.resource::<campaign::Mission>().data["paths"]["Sloop Patrolling"][0]);
+        let start = game_to_bevy(&world.resource::<crate::rules::BattleScript>().data["paths"]["Sloop Patrolling"][0]);
         world.get_mut::<Transform>(exile).unwrap().translation = start;
     }
     if frame == 70 {
-        assert!(world.resource::<campaign::Mission>().script.holds_fire("Pirate Silver"), "patrolling must not launch the hunt");
+        assert!(world.resource::<crate::rules::BattleScript>().script.holds_fire("Pirate Silver"), "patrolling must not launch the hunt");
         let pos = world.get::<Transform>(exile).unwrap().translation;
         world.get_mut::<Transform>(primary).unwrap().translation = pos - Vec3::X * 100.0;
         let mut ship = world.get_mut::<Ship>(primary).unwrap();
@@ -112,14 +112,14 @@ fn hunt_m3(world: &mut World, frame: u32) {
         ship.speed = 10.0;
     }
     if frame == 80 {
-        assert!(world.resource::<campaign::Mission>().script.nis, "spotting starts NIS");
+        assert!(world.resource::<crate::rules::BattleScript>().script.nis, "spotting starts NIS");
         assert_eq!(world.get::<Ship>(primary).unwrap().speed, 0.0, "helm motion stops during NIS");
         let pirate = world.get::<campaign::MissionShip>(exile).unwrap();
         assert!(pirate.looping.is_none() && pirate.stop_at_end, "Exile retreats instead of patrolling/attacking");
         assert!(world.get::<crate::ship::TargetSlot>(exile).and_then(crate::ship::TargetSlot::target).is_none(), "Exile must not engage");
     }
     if frame == 90 {
-        world.resource_mut::<campaign::Mission>().script.played.insert("1st officer says NO".into());
+        world.resource_mut::<crate::rules::BattleScript>().script.played.insert("1st officer says NO".into());
     }
     if frame == 100 {
         // Isolate return-volume wiring without simulating the entire retreat through scenery.
@@ -127,7 +127,7 @@ fn hunt_m3(world: &mut World, frame: u32) {
     }
     if frame == 110 {
         assert!(
-            !world.resource::<campaign::Mission>().script.holds_fire("Pirate Silver"),
+            !world.resource::<crate::rules::BattleScript>().script.holds_fire("Pirate Silver"),
             "returning Exile launches the hunt: position={:?} route={:?}",
             world.get::<Transform>(exile).unwrap().translation,
             world.get::<Ship>(exile).unwrap().waypoints
@@ -139,7 +139,7 @@ fn hunt_m3(world: &mut World, frame: u32) {
         }
     }
     if frame == 120 {
-        let c = rules::Region::from_json(&world.resource::<campaign::Mission>().data["volumes"]["Player Triggers Chase Group"]).centroid().unwrap();
+        let c = rules::Region::from_json(&world.resource::<crate::rules::BattleScript>().data["volumes"]["Player Triggers Chase Group"]).centroid().unwrap();
         let center = Vec3::new(c.x, 0.0, -c.y);
         world.get_mut::<Transform>(primary).unwrap().translation = center;
     }
@@ -161,7 +161,7 @@ fn hunt_m3(world: &mut World, frame: u32) {
 
 fn storm_m3(world: &mut World, frame: u32) {
     if frame == 10 {
-        let mut m = world.resource_mut::<campaign::Mission>();
+        let mut m = world.resource_mut::<crate::rules::BattleScript>();
         let mut data = m.data.clone();
         data["rules"].as_array_mut().unwrap().retain(|r| matches!(r["name"].as_str(), Some("Solar Storm Path" | "Start NIS 2 " | "NIS 2b")));
         m.script = rules::Script::new(&data, serde_json::json!({}));
@@ -178,12 +178,12 @@ fn storm_m3(world: &mut World, frame: u32) {
         world.get_mut::<campaign::MissionShip>(e).unwrap().invuln = 1.0;
     }
     if frame == 30 {
-        assert!(world.resource::<campaign::Mission>().script.nebula_trap, "crossing the trigger must start the storm route");
+        assert!(world.resource::<crate::rules::BattleScript>().script.nebula_trap, "crossing the trigger must start the storm route");
     }
     if frame == 1000 {
         let e = world.resource::<ship::Fleets>().primary().unwrap();
         let pos = world.get::<Transform>(e).unwrap().translation;
-        let sc = &world.resource::<campaign::Mission>().script;
+        let sc = &world.resource::<crate::rules::BattleScript>().script;
         assert!(sc.nis, "the moving storm must trigger NIS 2");
         assert!(!sc.nebula_trap, "the ride must release the ship at its end volume");
         assert!(pos.z < -650.0, "the storm must carry the ship north: {pos:?}");
@@ -200,7 +200,7 @@ fn fleet_primary(world: &mut World, frame: u32) {
         _ => "Players Ships,RLS St Roch",
     };
     if frame == 10 {
-        let mut m = world.resource_mut::<campaign::Mission>();
+        let mut m = world.resource_mut::<crate::rules::BattleScript>();
         let mut data = m.data.clone();
         if name == "PlayerShips,RLS Endurance" {
             data["rules"].as_array_mut().unwrap().retain(|r| r["name"] == "Setup New Sloop & Essential Ship");

@@ -61,7 +61,7 @@ pub struct UiFocus<'w, 's> {
     menu: Option<Res<'w, crate::options_menu::OptionsMenu>>,
     crew: Option<Res<'w, crate::crew_arms::ScreenModel>>,
     maps: Query<'w, 's, (), With<crate::starmap::Starmap>>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
 }
 
 impl UiFocus<'_, '_> {
@@ -95,7 +95,7 @@ impl UiFocus<'_, '_> {
 }
 
 /// Opening briefing or an in-game cutscene: the HUD hides and its controls do nothing.
-pub fn cinematic(mission: Option<&crate::campaign::Mission>) -> bool {
+pub fn cinematic(mission: Option<&crate::rules::BattleScript>) -> bool {
     crate::briefing::active(mission) || crate::rules::nis(mission)
 }
 
@@ -130,7 +130,7 @@ fn decide_world_marks(
     ships: Query<(Entity, &Health, Option<&crate::campaign::MissionShip>), With<Ship>>,
     animals: Query<&crate::environment::SpaceAnimal>,
     sensors: Res<crate::environment::Sensors>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
 ) {
     let hud_off = cinematic(mission.as_deref()) || crate::rules::console::hud_hidden();
     let mut next = WorldMarks::default();
@@ -320,8 +320,8 @@ pub fn chat_follow(log: Res<ChatLog>, mut list: Query<&mut ScrollPosition, With<
     }
 }
 /// Moves the lines of mission and skirmish speech that just started into the log.
-fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<ChatLog>) {
-    if let Some(script) = script.script_mut().filter(|s| !s.started.is_empty()) {
+fn chat_feed(script: Option<ResMut<crate::rules::BattleScript>>, mut log: ResMut<ChatLog>) {
+    if let Some(script) = script.map(|s| &mut s.into_inner().script).filter(|s| !s.started.is_empty()) {
         for (text, colour) in std::mem::take(&mut script.started) {
             log.push(text, colour);
         }
@@ -356,7 +356,7 @@ fn fleet_model(
     fleets: Res<crate::ship::Fleets>,
     mut model: ResMut<FleetHud>,
     lib: Res<Library>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(&Ship, &combat::Health, Option<&crate::ShipName>, Option<&crate::campaign::MissionShip>, Option<&crate::docking::Docker>, Option<&crate::boarding::Boarding>)>,
     pilots: Query<&crate::ship::FleetPilot>,
     maps: Query<(), With<crate::starmap::Starmap>>,
@@ -634,7 +634,7 @@ pub fn volley_pulse(real_secs: f32) -> f32 {
     0.5 + 0.5 * ops::sin(real_secs * std::f32::consts::TAU * 2.0)
 }
 
-fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: Option<Res<crate::campaign::Mission>>, fleet: Option<Res<FleetHud>>) {
+fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: Option<Res<crate::rules::BattleScript>>, fleet: Option<Res<FleetHud>>) {
     for mut v in &mut root {
         v.set_if_neq(if cinematic(mission.as_deref()) || crate::rules::console::hud_hidden() || fleet.as_ref().is_some_and(|f| !f.shown) {
             Visibility::Hidden
@@ -649,12 +649,12 @@ fn talking_head(
     time: Res<Time>,
     talk: Res<Talk>,
     crew: Query<&CrewSpeech>,
-    script: crate::rules::active::ActiveScript,
+    battle: Option<Res<crate::scenario::Battle>>,
     cfg: Res<crate::Config>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
     mut head: ResMut<HeadState>,
 ) {
-    let line = talk.0.clone().filter(|_| script.is_mission());
+    let line = talk.0.clone().filter(|_| crate::scenario::Battle::campaign(battle.as_deref()));
     let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();
@@ -679,7 +679,7 @@ pub struct Contacts {
 }
 
 fn find_contacts(
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     player: Single<&Transform, With<PlayerShip>>,
     others: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>), Without<PlayerShip>>,
     (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
@@ -706,21 +706,14 @@ fn find_contacts(
     }
 }
 
-/// The point the indicator under the player's ship points at: the campaign's current objective point, or in a skirmish the local
+/// The point the indicator under the player's ship points at: the script's current objective point (a mission's), else the local
 /// team's (the one `Setup Team Objective` last set, the same the star map rings); none without one.
-pub fn objective_goal(
-    mission: Option<&crate::campaign::Mission>,
-    skirmish: Option<&crate::rules::skirmish::SkirmishScript>,
-    fleets: &crate::ship::Fleets,
-    table: &crate::alliance::Alliances,
-) -> Option<Vec3> {
-    match mission {
-        Some(m) => crate::campaign::objective_point(m),
-        None => skirmish.and_then(|sk| {
-            let (point, _) = sk.script.team_objective(sk.script.team_of(&table.owner(fleets.local))?)?;
-            Some(crate::game_to_bevy(&point?))
-        }),
-    }
+pub fn objective_goal(script: Option<&crate::rules::BattleScript>, fleets: &crate::ship::Fleets, table: &crate::alliance::Alliances) -> Option<Vec3> {
+    let script = script?;
+    script.objective_point().or_else(|| {
+        let (point, _) = script.script.team_objective(script.script.team_of(&table.owner(fleets.local))?)?;
+        Some(crate::game_to_bevy(&point?))
+    })
 }
 
 /// Fill fraction 0..=1 of a status gauge, whatever draws it.
@@ -913,7 +906,7 @@ fn pause_button(
     mouse: Res<ButtonInput<MouseButton>>,
     mut vtime: ResMut<Time<Virtual>>,
     q: Query<&Interaction, With<PauseButton>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     players: Option<Res<crate::commands::Players>>,
 ) {
     let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref());
@@ -935,7 +928,7 @@ fn speed_button(
     mut window: Single<&mut Window, With<bevy::window::PrimaryWindow>>,
     buttons: Query<(&SpeedButton, &Interaction)>,
     mut labels: Query<&mut Text, With<SpeedLabel>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     control: Option<Res<SpeedControl>>,
     players: Option<Res<crate::commands::Players>>,
 ) {
@@ -1289,13 +1282,13 @@ pub mod tests {
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Hidden, "opening briefing");
         {
-            let mut mission = app.world_mut().resource_mut::<crate::campaign::Mission>();
+            let mut mission = app.world_mut().resource_mut::<crate::rules::BattleScript>();
             mission.opening = None;
             mission.script.nis = true;
         }
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Hidden, "in-game cutscene");
-        app.world_mut().resource_mut::<crate::campaign::Mission>().script.nis = false;
+        app.world_mut().resource_mut::<crate::rules::BattleScript>().script.nis = false;
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited, "gameplay restored");
         assert!(!app.world().resource::<Toggles>().weapons, "player toggle preserved");
@@ -1464,7 +1457,7 @@ pub mod tests {
                 Update,
                 (
                     crate::environment::refresh_sensors,
-                    |mut s: ResMut<crate::environment::Sensors>, m: Option<Res<crate::campaign::Mission>>| s.advance_sightings(m.as_deref(), 0.0, 0.0),
+                    |mut s: ResMut<crate::environment::Sensors>, m: Option<Res<crate::rules::BattleScript>>| s.advance_sightings(m.as_deref(), 0.0, 0.0),
                     decide_world_marks,
                 )
                     .chain(),
@@ -1548,7 +1541,7 @@ pub mod tests {
         assert!(marks(&mut w, Some(enemy)).0.is_some(), "marks show before the cutscene");
         let mut script = crate::rules::Script::new(&serde_json::json!({"rules": []}), serde_json::json!({}));
         script.nis = true;
-        w.app.insert_resource(crate::campaign::Mission { id: "t".into(), data: serde_json::json!({}), opening: None, script });
+        w.app.insert_resource(crate::rules::BattleScript { map: "t".into(), data: serde_json::json!({}), opening: None, script });
         assert_eq!(marks(&mut w, Some(enemy)), (None, vec![]), "an in-game cutscene hides banners and the reticle");
     }
     /// Pins what each input-blocking predicate looks at, one definition per call site (`UiFocus`): they differ on purpose or by
@@ -1583,7 +1576,7 @@ pub mod tests {
             script.nis = i.nis;
             script.crew_screen = i.locked;
             if i.nis || i.locked {
-                w.insert_resource(crate::campaign::Mission { id: "t".into(), data: serde_json::json!({}), opening: None, script });
+                w.insert_resource(crate::rules::BattleScript { map: "t".into(), data: serde_json::json!({}), opening: None, script });
             }
             let mut fleets = crate::ship::Fleets::default();
             if !i.not_direct {

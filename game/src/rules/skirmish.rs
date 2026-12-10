@@ -7,38 +7,21 @@ use std::collections::HashMap;
 
 use super::eval::schema;
 use super::*;
-#[derive(Resource)]
-pub struct SkirmishScript {
-    pub script: Script,
-    pub(in crate::rules) paths: Value,
-    /// The script's environment block (space animal and dragon definitions).
-    pub environment: Value,
-    /// The script's map text (place names the star map labels).
-    pub map_text: Value,
-    /// The script's named polygons (nebula outlines among them).
-    pub volumes: Value,
-}
 
-impl SkirmishScript {
-    /// The map's script (`script.json`, already read: `data`) as a running script. `teams`: (team name id, its players).
-    pub fn load(map: &str, data: &Value, teams: Vec<(String, Vec<String>)>) -> Self {
-        let dir = crate::assets_dir().join(format!("maps/{map}"));
-        // Optional speech lines, end messages and ship names, as a mission's `media.json`.
-        let media = crate::data::try_json(&dir.join("media.json")).unwrap_or(Value::Null);
-        let decides = script_decides(data);
-        warn_campaign_only(map, data);
-        // A retail map's end rules stay with victory.rs; a map that opts in lets its own end rules (and team objectives) decide.
-        let mut script = Script::new(&if decides { data.clone() } else { without_end_rules(data) }, media);
-        script.set_teams(teams);
-        script.decide_game(decides);
-        // `--fire-rule` / `--start-at` work in a skirmish as in a mission: the script's first step runs them.
-        crate::campaign::apply_start(&mut script);
-        SkirmishScript { script, paths: data["paths"].clone(), environment: data["environment"].clone(), map_text: data["map_text"].clone(), volumes: data["volumes"].clone() }
-    }
-    /// Team points so far (victory.rs 'Team has X points').
-    pub fn points(&self) -> Vec<(String, i32)> {
-        self.script.team_points.iter().map(|(t, p)| (t.clone(), *p)).collect()
-    }
+/// The map's script (`script.json`, already read: `data`) as the battle's script. `teams`: (team name id, its players).
+pub fn load(map: &str, data: &Value, teams: Vec<(String, Vec<String>)>) -> BattleScript {
+    let dir = crate::assets_dir().join(format!("maps/{map}"));
+    // Optional speech lines, end messages and ship names, as a mission's `media.json`.
+    let media = crate::data::try_json(&dir.join("media.json")).unwrap_or(Value::Null);
+    let decides = script_decides(data);
+    warn_campaign_only(map, data);
+    // A retail map's end rules stay with victory.rs; a map that opts in lets its own end rules (and team objectives) decide.
+    let mut script = Script::new(&if decides { data.clone() } else { without_end_rules(data) }, media);
+    script.set_teams(teams);
+    script.decide_game(decides);
+    // `--fire-rule` / `--start-at` work in a skirmish as in a mission: the script's first step runs them.
+    crate::campaign::apply_start(&mut script);
+    BattleScript::new(map, data.clone(), script)
 }
 
 /// The rules' names of the map-placed ships ('Setup Ship' names) by world-object id; none when the script lists no ships.

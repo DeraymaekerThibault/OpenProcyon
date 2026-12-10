@@ -578,7 +578,7 @@ fn a_base_dockee_counts_as_docked_for_the_rules_like_a_ship() {
         app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
         tick(&mut app, 0.1);
         assert!(app.world().get::<Docker>(me).unwrap().is_docked());
-        let registered = app.world().resource::<crate::campaign::Mission>().script.is_docked(me, dockee);
+        let registered = app.world().resource::<crate::rules::BattleScript>().script.is_docked(me, dockee);
         assert!(registered, "base: {base}");
     }
 }
@@ -636,7 +636,7 @@ fn a_waiting_frigate_cuts_at_eighty_and_coasts_to_rest_as_in_retail() {
     assert!((rest - 46.3).abs() < 2.0, "rests {rest:.1} from the node (retail 46.3)");
 }
 
-/// #774: a tow is made in any battle (no `Mission` here, as in a skirmish), and ends when either ship sinks.
+/// #774: a tow is made in any battle (no `BattleScript` here, as in a skirmish without a script), and ends when either ship sinks.
 #[test]
 #[ignore = "needs imported assets"]
 fn a_tow_links_without_a_mission_and_ends_when_a_ship_sinks() {

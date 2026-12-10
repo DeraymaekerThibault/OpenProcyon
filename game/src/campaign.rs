@@ -334,12 +334,24 @@ pub fn delete_save(name: &str) {
     }
 }
 
-#[derive(Resource)]
-pub struct Mission {
-    pub id: String,
-    pub data: Value,
-    pub opening: Option<crate::briefing::Opening>,
-    pub script: rules::Script,
+/// The campaign chain being played (#939): what the next/restart flow and the campaign saves read. It exists only while a mission of
+/// the campaign is the battle (a retail mission, a tutorial or a mod's custom mission: a map launched from its `mission.json`), from
+/// its spawn (`spawn`) to the next battle start or the way back to the menus. What kind of map the battle is lives in
+/// `scenario::Battle`, its script in `rules::BattleScript`.
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct CampaignRun {
+    /// The mission being played ("mission03", "tutorial", a custom mission's id).
+    pub mission: String,
+    /// `--ship`: the class the human's own ship became for a play-test of this one mission (its points do not count, and the next
+    /// mission starts without it).
+    pub ship: Option<String>,
+}
+impl CampaignRun {
+    /// Whether this run's victory points count toward the campaign total: a retail mission, played without `--ship` (tutorials and
+    /// mods' custom missions run the same interpreter but do not count).
+    pub fn scores(&self) -> bool {
+        is_campaign(&self.mission) && self.ship.is_none()
+    }
 }
 /// True when `map` names a scripted world (a campaign mission "mission01"... or a tutorial), as opposed to a skirmish map.
 pub fn is_mission(map: Option<&str>) -> bool {
@@ -450,14 +462,14 @@ fn next_custom(list: &[CustomMission], id: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub fn load() -> Mission {
+pub fn load() -> rules::BattleScript {
     load_id("mission01")
 }
 
 /// Not retail: debug launch options (`--fire-rule`, `--start-at`), set once by `run` and applied to every script loaded: a campaign mission's
-/// (`try_load_id`) and a skirmish map's (`SkirmishScript::load`).
+/// (`try_load_id`) and a skirmish map's (`rules::skirmish::load`).
 static START: std::sync::OnceLock<(Vec<String>, Option<(f32, f32)>)> = std::sync::OnceLock::new();
-/// Hands the debug launch options to a script about to run: a campaign mission's or a skirmish map's (`SkirmishScript::load`). The first
+/// Hands the debug launch options to a script about to run: a campaign mission's or a skirmish map's (`rules::skirmish::load`). The first
 /// `step` consumes them (`Script::fire_start_rules`).
 pub fn apply_start(script: &mut rules::Script) {
     apply_start_options(script, START.get());
@@ -497,12 +509,12 @@ pub fn mission_files(dir: &std::path::Path) -> Vec<&'static str> {
 }
 
 /// `try_load_id` for callers that cannot go on without the mission (the retail missions in tests).
-pub fn load_id(id: &str) -> Mission {
+pub fn load_id(id: &str) -> rules::BattleScript {
     try_load_id(id).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// Loads `maps/<id>/mission.json` and `media.json`, or says which file (and which mod provides it) is missing or invalid.
-pub fn try_load_id(id: &str) -> Result<Mission, String> {
+pub fn try_load_id(id: &str) -> Result<rules::BattleScript, String> {
     let (data, media) = read_mission_files(&assets_dir().join(format!("maps/{id}")))?;
     // A mission a mod adds or overrides is checked like `--check-mission` does; retail missions are not re-checked at load.
     let file = assets_dir().join(format!("maps/{id}/mission.json"));
@@ -523,7 +535,7 @@ pub fn try_load_id(id: &str) -> Result<Mission, String> {
             }
         };
     apply_start(&mut script);
-    Ok(Mission { id: id.into(), data, opening: script.briefing_opening.then(default), script })
+    Ok(rules::BattleScript { opening: script.briefing_opening.then(default), ..rules::BattleScript::new(id, data, script) })
 }
 
 /// `bases`: the map's scenery entities with their exported object records (id, type); those that a rule sets up become `MissionBase`s.
@@ -643,14 +655,15 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
     }
     crate::environment::spawn(commands, assets, &mission.data, false);
     // Not retail: the campaign counters the mission before this one in the mod's campaign handed on.
-    let id = mission.id.clone();
+    let id = mission.map.clone();
     // The battle's alliance table starts as the mission's (its allied player pairs); the rule update lends it back to the script.
     let mut mission = mission;
     commands.insert_resource(std::mem::take(&mut mission.script.alliances));
     commands.insert_resource(mission);
+    commands.insert_resource(CampaignRun { mission: id.clone(), ship: ship.map(String::from) });
     commands.queue(move |w: &mut World| {
         let values = w.get_resource::<CampaignValues>().map(|c| c.incoming(&id)).unwrap_or_default();
-        if let Some(mut m) = w.get_resource_mut::<Mission>() {
+        if let Some(mut m) = w.get_resource_mut::<rules::BattleScript>() {
             m.script.set_campaign_values(values);
         }
     });
@@ -680,11 +693,6 @@ pub fn human_ship(ships: &mut Vec<Value>, start: &Value, class: Option<&str>) ->
         ships[index]["type"] = class.into();
     }
     ships[index]["id"].as_i64().unwrap_or(-1)
-}
-
-/// Position of the rules' current objective point (None for 'NO OBJECTIVE POINT').
-pub fn objective_point(m: &Mission) -> Option<Vec3> {
-    m.script.point_pos.or_else(|| m.script.point.map(|i| game_to_bevy(&m.data["points"][i]["Position"])))
 }
 
 #[cfg(test)]

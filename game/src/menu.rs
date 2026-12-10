@@ -843,7 +843,7 @@ fn autolaunch(mut sk: ResMut<Skirmish>, lib: Res<Library>, cfg: Res<crate::Confi
 /// Esc: open the in-game menu (pausing the simulation), or step back / resume. Runs in PostUpdate so systems that used this Esc
 /// (star map, right-click menu) can swallow it first. `--script ingame|ingame-load|ingame-save|ingame-quit` opens a page at frame 60 for screenshots.
 fn esc_menu(
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     keys: Res<ButtonInput<KeyCode>>,
     cfg: Res<crate::Config>,
     (ig, mut paused, mut next): (InGame, ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
@@ -891,16 +891,16 @@ fn esc_menu(
 }
 
 /// A decided skirmish plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary (a mission
-/// keeps its own end text).
+/// keeps its own end text until the one end path, #939 step 8).
 fn summary_on_end(
-    script: crate::rules::active::ActiveScript,
+    run: Option<Res<crate::campaign::CampaignRun>>,
     out: Res<crate::scenario::Outcome>,
     (mut paused, mut next): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
     mut vtime: ResMut<Time<Virtual>>,
     mut waited: Local<f32>,
     players: Option<Res<crate::commands::Players>>,
 ) {
-    if *out == crate::scenario::Outcome::Playing || script.is_mission() {
+    if *out == crate::scenario::Outcome::Playing || run.is_some() {
         *waited = 0.0;
         return;
     }

@@ -2,8 +2,9 @@
 //! which drift away until any live ship touches one; the nearest such ship collects it. Lifeboats are identified by the class flag
 //! `Is Lifeboat` only, never by name (`Ship_Navy_Lifeboat_Mission9` is a combat ship). Boarding captures are a separate feature.
 use crate::EngineOrder;
-use crate::campaign::{Mission, MissionShip};
+use crate::campaign::MissionShip;
 use crate::combat::{Health, Library};
+use crate::rules::BattleScript;
 use crate::{Ship, Side};
 use bevy::prelude::*;
 
@@ -74,7 +75,7 @@ fn lifeboats(
     mut lost: MessageReader<ShipLost>,
     (abandoned, new_abandoned): (Query<(), With<Abandoned>>, Query<Entity, Added<Abandoned>>),
     (mut sfx, mut picked): (MessageWriter<crate::audio::Sfx>, MessageWriter<PickedUp>),
-    (mission, mut table): (Option<ResMut<Mission>>, Option<ResMut<crate::alliance::Alliances>>),
+    (mission, mut table): (Option<ResMut<BattleScript>>, Option<ResMut<crate::alliance::Alliances>>),
     dying: Query<(&Ship, &Transform, Option<&MissionShip>), Without<Lifeboat>>,
     boats: Query<(Entity, &Ship, &Transform, &Lifeboat)>,
     // Not retail: an abandoned hull (`OP Abandon Ship`) has nobody aboard to take a boat in, its own or anyone's.

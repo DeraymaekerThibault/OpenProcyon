@@ -1,11 +1,7 @@
 //! Mission one's in-engine opening; retail paths/voices and provisional camera interpolation. Its line is shown through
 //! `rules::MissionScreen` (the retail layout's `briefing` messages draw it).
 use crate::EngineOrder;
-use crate::{
-    Scenario,
-    campaign::{Mission, MissionShip},
-    game_to_bevy,
-};
+use crate::{Scenario, campaign::MissionShip, game_to_bevy, rules::BattleScript};
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -48,7 +44,7 @@ pub fn opening_problem(data: &Value) -> Option<String> {
     None
 }
 
-pub fn active(mission: Option<&Mission>) -> bool {
+pub fn active(mission: Option<&BattleScript>) -> bool {
     mission.is_some_and(|m| m.opening.is_some())
 }
 
@@ -91,7 +87,7 @@ fn path_position(points: &[Value], mut distance: f32) -> Vec3 {
     game_to_bevy(points.last().unwrap())
 }
 
-pub(crate) fn halt_arrival(mission: Option<Res<Mission>>, mut ships: Query<&mut crate::Ship, With<crate::PlayerShip>>) {
+pub(crate) fn halt_arrival(mission: Option<Res<BattleScript>>, mut ships: Query<&mut crate::Ship, With<crate::PlayerShip>>) {
     if active(mission.as_deref()) {
         for mut sh in &mut ships {
             if sh.waypoints.is_empty() {
@@ -116,7 +112,7 @@ const AUTOPLAY_SKIP_AT: f32 = 11.0;
 /// frame times, which made two runs of one mission diverge from the first rule on.
 pub fn autoplay_skip(
     mut commands: Commands,
-    mut mission: Option<ResMut<Mission>>,
+    mut mission: Option<ResMut<BattleScript>>,
     time: Res<Time>,
     cfg: Res<crate::Config>,
     mut elapsed: Local<f32>,
@@ -140,7 +136,7 @@ pub fn autoplay_skip(
 
 fn finish(
     commands: &mut Commands,
-    mission: &mut Mission,
+    mission: &mut BattleScript,
     skip: bool,
     voices: &Query<Entity, With<Voice>>,
     ships: &mut Query<(&mut Transform, &MissionShip, &mut crate::Ship, Has<crate::PlayerShip>), Without<Camera3d>>,
@@ -165,7 +161,7 @@ fn finish(
 
 pub fn update(
     mut commands: Commands,
-    mut mission: Option<ResMut<Mission>>,
+    mut mission: Option<ResMut<BattleScript>>,
     (time, loading): (Res<Time<Real>>, Option<Res<crate::loading::Loading>>),
     keys: Res<ButtonInput<KeyCode>>,
     assets: Res<AssetServer>,

@@ -64,20 +64,14 @@ pub fn write_world(world: &World) {
         return;
     }
     let decided = world.get_resource::<Outcome>().copied();
-    match crate::rules::active::script_of(world) {
-        Some((script, Some(id))) => write(id, script, decided),
-        Some((script, None)) => {
-            if let Some(cfg) = world.get_resource::<crate::Config>() {
-                write(cfg.map.as_deref().unwrap_or(""), script, decided);
-            }
-        }
-        None => {}
+    if let Some(s) = world.get_resource::<crate::rules::BattleScript>() {
+        write(&s.map, &s.script, decided);
     }
 }
 
 /// The mission ended: wait `END_WAIT` seconds of play, then write once per ending.
 fn when_ended(world: &World, mut since: Local<Option<f32>>) {
-    let ended = world.get_resource::<Outcome>().is_some_and(|o| *o != Outcome::Playing) && crate::rules::active::script_of(world).is_some();
+    let ended = world.get_resource::<Outcome>().is_some_and(|o| *o != Outcome::Playing) && world.contains_resource::<crate::rules::BattleScript>();
     if !ended {
         *since = None;
         return;

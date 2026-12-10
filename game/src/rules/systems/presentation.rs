@@ -76,39 +76,43 @@ fn campaign_total_line(mission: &str, total: u32) -> String {
     if crate::campaign::is_campaign(mission) { format!("Campaign total: {total}\n") } else { String::new() }
 }
 
-/// Keeps [`MissionScreen`] from the mission's script (or the skirmish map's), and hands gameplay speech's portrait to the
-/// bottom-right talking head (`panels::Talk`).
+/// Keeps [`MissionScreen`] from the battle's script, and hands gameplay speech's portrait to the bottom-right talking head
+/// (`panels::Talk`).
 pub fn screen(
     mut out: ResMut<MissionScreen>,
     mut talk: ResMut<crate::panels::Talk>,
-    mission: Option<Res<Mission>>,
-    skirmish: Option<Res<crate::rules::skirmish::SkirmishScript>>,
-    campaign_points: Res<crate::campaign::CampaignPoints>,
+    mission: Option<Res<BattleScript>>,
+    (run, campaign_points): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::campaign::CampaignPoints>),
     stats: Option<Res<crate::stats::GameStats>>,
 ) {
-    let next = match (&mission, &skirmish) {
-        (Some(mission), _) => {
-            let (next, head) = mission_screen(mission, campaign_points.total, stats.as_deref());
+    let next = match &mission {
+        Some(mission) => {
+            let (next, head) = mission_screen(mission, run.as_deref(), campaign_points.total, stats.as_deref());
             talk.set_if_neq(crate::panels::Talk(head));
             next
         }
-        (None, Some(sk)) => MissionScreen { speech: Some(sk.script.subtitle.clone()).filter(|s| !s.is_empty()), speech_colour: sk.script.speech_colour(), ..default() },
-        (None, None) => MissionScreen::default(),
+        None => MissionScreen::default(),
     };
     if *out != next {
         *out = next;
     }
 }
 
-/// A mission's screen, and the portrait the bottom-right talking head shows (gameplay speech; cutscenes use the top banner).
-fn mission_screen(mission: &Mission, campaign_total: u32, stats: Option<&crate::stats::GameStats>) -> (MissionScreen, Option<String>) {
+/// A script's screen, and the portrait the bottom-right talking head shows (gameplay speech; cutscenes use the top banner). The end
+/// text is a campaign run's (`run`): a skirmish shows the Game Summary instead (until the one end path, #939 step 8).
+fn mission_screen(
+    mission: &BattleScript,
+    run: Option<&crate::campaign::CampaignRun>,
+    campaign_total: u32,
+    stats: Option<&crate::stats::GameStats>,
+) -> (MissionScreen, Option<String>) {
     let sc = &mission.script;
     let opening = mission.opening.as_ref();
     let speaking = opening.is_none() && !sc.subtitle.is_empty();
     let cutscene = speaking && sc.nis;
     let portrait = sc.face().map(String::from).or_else(|| sc.speaking.as_ref().and_then(|s| speaker_portrait(&s.0)).map(|p| format!("TalkingHead_Character_{p}")));
     let head = (speaking && !sc.nis).then(|| portrait.clone()).flatten();
-    let end = sc.ended.as_ref().map(|e| {
+    let end = run.zip(sc.ended.as_ref()).map(|(run, e)| {
         format!(
             "{}
 
@@ -118,8 +122,8 @@ Victory points earned: {}
             e.0,
             stats.map(|s| s.table()).unwrap_or_default(),
             sc.score,
-            campaign_total_line(&mission.id, campaign_total),
-            if e.1 && crate::campaign::next(&mission.id).is_some() { "N next mission   " } else { "" }
+            campaign_total_line(&run.mission, campaign_total),
+            if e.1 && crate::campaign::next(&run.mission).is_some() { "N next mission   " } else { "" }
         )
     });
     let screen = MissionScreen {
@@ -140,7 +144,7 @@ pub(super) fn music(
     mut commands: Commands,
     assets: Res<AssetServer>,
     time: Res<Time>,
-    mission: Option<ResMut<Mission>>,
+    mission: Option<ResMut<BattleScript>>,
     mut playing: Query<(Entity, &mut MusicFade, Option<&mut AudioSink>), With<crate::audio::Music>>,
 ) {
     let Some(mut mission) = mission else { return };
@@ -185,7 +189,7 @@ pub(super) fn music(
 /// Script presentation switches: 'NIS Zoom' field of view, the star map's open state for the rules and the tutorial's
 /// 'Pause when starmap opens'. PROVISIONAL: zoom eases linearly at the action's Speed (radians per second).
 pub(super) fn presentation(
-    mut mission: ResMut<Mission>,
+    mut mission: ResMut<BattleScript>,
     real: Res<Time<Real>>,
     mut vtime: ResMut<Time<Virtual>>,
     map: Query<(), With<crate::starmap::Starmap>>,
@@ -213,7 +217,7 @@ pub(super) fn presentation(
 
 /// Camera during a script NIS: attached to a unit, flying a path, or orbiting the focus; smoothed (PROVISIONAL, native controller not decoded).
 pub(super) fn nis_camera(
-    mission: Res<Mission>,
+    mission: Res<BattleScript>,
     time: Res<Time>,
     orbit: Res<Orbit>,
     units: Query<(&Transform, Option<&Ship>), Without<Camera3d>>,
@@ -268,8 +272,8 @@ pub(super) fn nis_camera(
 mod tests {
     use super::*;
 
-    fn mission(data: serde_json::Value) -> Mission {
-        Mission { id: "synthetic".into(), script: crate::rules::Script::new(&data, serde_json::json!({})), data, opening: None }
+    fn mission(data: serde_json::Value) -> BattleScript {
+        BattleScript::new("synthetic", data.clone(), crate::rules::Script::new(&data, serde_json::json!({})))
     }
 
     /// Not retail: `OP Fade` darkens the cover to black at the middle of its time and clears it at the end.
@@ -280,7 +284,7 @@ mod tests {
         let mut m = mission(data);
         let mut at = |dt: f32| {
             m.script.step(&[], dt, false);
-            mission_screen(&m, 0, None).0.fade
+            mission_screen(&m, None, 0, None).0.fade
         };
         assert!(at(0.01) < 0.01, "just started");
         assert!((at(1.0) - 0.5).abs() < 0.01, "a quarter of the way: half black");
@@ -294,17 +298,17 @@ mod tests {
         let mut m = mission(serde_json::json!({"rules": []}));
         m.script.subtitle = "Ahoy".into();
         m.script.speaking = Some(("JIMLINE01".into(), 3.0));
-        let (screen, head) = mission_screen(&m, 0, None);
+        let (screen, head) = mission_screen(&m, None, 0, None);
         assert_eq!((screen.speech.as_deref(), screen.cutscene, screen.bars), (Some("Ahoy"), None, false));
         assert_eq!(head.as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
         m.script.nis = true;
-        let (screen, head) = mission_screen(&m, 0, None);
+        let (screen, head) = mission_screen(&m, None, 0, None);
         assert_eq!((screen.speech, screen.cutscene.as_deref(), screen.bars, head), (None, Some("Ahoy"), true, None));
         assert_eq!(screen.portrait.as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
         let mut opening = crate::briefing::Opening::default();
         opening.line = "Mister Hawkins.".into();
         m.opening = Some(opening);
-        let (screen, _) = mission_screen(&m, 0, None);
+        let (screen, _) = mission_screen(&m, None, 0, None);
         assert_eq!((screen.cutscene, screen.bars, screen.briefing.as_deref()), (None, false, Some("Mister Hawkins.")), "the opening has its own letterbox");
     }
 
