@@ -250,7 +250,8 @@ side, and for a player nobody plays a side of its own when the map lists its all
 first fleet of the fleet type its name reads as ("navy", "grant", "montgomery", "shipyard", "port", "regina": Navy; "pirate",
 "privateer": Pirate; "proc": Procyon). A capture or a rule's owner change moves it to the new owner's side. Armed islands (the
 volcanoes) belong to nobody and fire on every ship. A base fires on every ship of another side it can see, can be shot by them (its
-sections have hit points), can be boarded (strength: the `Setup Island` 'Combat Strength', else 50), and computer ships with
+sections have hit points), can be boarded (strength: the `Setup Island` 'Combat Strength', else 50), shoots with its `Setup Island`
+gunnery and stance as in a mission ([campaign.md](campaign.md) "Placement setups"), and computer ships with
 nothing in sight go for the nearest hostile base (`ship::ai`). Not done: what destroying a base means for victory, base repair/docking by side, and bases
 as part of the lobby (fleet type per base).
 

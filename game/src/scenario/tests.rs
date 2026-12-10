@@ -196,6 +196,54 @@ mod rotation_tests {
         assert_eq!(scenery, 2, "red_rover's Montgomery and pirate bases");
     }
 
+    /// #939: a skirmish map's Setup Ship applies as in a mission. Iron War's script makes no ship boardable and gives the Ironclad an
+    /// Elite crew; the human's ships keep the crew of their posts.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn iron_war_from_the_lobby_takes_its_setup_ships() {
+        use bevy::ecs::system::RunSystemOnce;
+        let lib = crate::testutil::lib();
+        let mut sk = crate::menu::tests::skirmish("iron_war");
+        crate::menu::LobbyScenario::parse("map=iron_war;slots=human,computer,computer").unwrap().apply(&mut sk, &lib).unwrap();
+        let groups = sk.plan(&lib);
+        assert_eq!(groups.len(), 3, "Navy 1, Navy 2 and the Ironclad play");
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy::world_serialization::WorldAsset>()
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<AudioSource>()
+            .init_asset::<crate::fx::EffectMaterial>()
+            .insert_resource(lib)
+            .init_resource::<fx::FxLib>()
+            .init_resource::<collision::Shapes>()
+            .init_resource::<data::AsteroidDefs>()
+            .init_resource::<ship::Fleets>()
+            .init_resource::<crate::combat::ArmedBank>()
+            .insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None })
+            .insert_resource(Config { map: Some("iron_war".into()), groups, speed: 1.0, ..default() });
+        app.world_mut()
+            .run_system_once(|mut c: Commands, a: Res<AssetServer>, l: Res<Library>, f: Res<fx::FxLib>, s: Res<collision::Shapes>, r: Res<data::AsteroidDefs>, cfg: Res<Config>| {
+                spawn_scenario(&mut c, &a, &l, &f, &s, &r, &cfg)
+            })
+            .unwrap();
+        let w = app.world_mut();
+        let ships: Vec<(Option<i64>, bool, crate::boarding::Skill, f32, bool)> = w
+            .query::<(&MapObject, &crate::boarding::Boardable, &Ship, Has<crate::commands::Commander>)>()
+            .iter(w)
+            .map(|(m, b, s, c)| (m.id, b.on, b.skill, s.crew_speed, c))
+            .collect();
+        assert_eq!(ships.len(), 6, "{ships:?}");
+        assert!(ships.iter().all(|s| !s.1), "Setup Ship 'Boardable: FALSE' on every ship: {ships:?}");
+        let ironclad = ships.iter().find(|s| s.0 == Some(1)).unwrap();
+        assert_eq!((ironclad.2, ironclad.3), (crate::boarding::Skill::Elite, crate::boarding::Skill::Elite.handling()), "the Ironclad's crew is Elite");
+        // The human's command ship (RLS Star Finder, Elite in the script) keeps the crew of its posts, not the script's skill.
+        let ours = ships.iter().find(|s| s.4).unwrap();
+        assert_eq!((ours.0, ours.2), (Some(22), crate::boarding::Skill::Average));
+        assert_ne!(ours.3, crate::boarding::Skill::Elite.handling());
+    }
+
     /// A skirmish fleet starts with its map slot's formation type but holds none: no ship follows a slot, so the captain drives them.
     #[test]
     #[ignore = "needs imported assets"]
@@ -309,11 +357,11 @@ mod lighting_tests {
         let players = [serde_json::json!({"name": "navy"}), serde_json::json!({"name": "pirate base"})];
         let tower = serde_json::json!({"id": 4, "player": 1});
         assert_eq!(base_owner(&tower, &players, None, true), "pirate base", "the map object's player, played or not");
-        assert_eq!(base_owner(&tower, &players, Some(&(Some("navy".into()), None)), true), "navy", "a Setup Island's Player wins");
+        assert_eq!(base_owner(&tower, &players, Some("navy"), true), "navy", "a Setup Island's Player wins");
         assert_eq!(base_owner(&serde_json::json!({"id": 5, "player": -1}), &players, None, true), "", "no player: NO PLAYER");
         // A class with `"takes_owner": false` ignores `player` (#927); a Setup Island still names its owner.
         assert_eq!(base_owner(&tower, &players, None, false), "", "takes no owner: NO PLAYER");
-        assert_eq!(base_owner(&tower, &players, Some(&(Some("navy".into()), None)), false), "navy");
+        assert_eq!(base_owner(&tower, &players, Some("navy"), false), "navy");
         // Border Dispute's base players are slots nobody plays: with the map's pairs each fights for its own side, hostile to the
         // other team, so the fleets go for it; a tower of NO PLAYER is everyone's ally and never fires.
         let group = |player, side, team| crate::Group { player, side: Side(side), team, ..default() };
@@ -322,16 +370,6 @@ mod lighting_tests {
         let base = t.side_or_neutral(&base_owner(&tower, &players, None, true));
         assert!(t.hostile(base, Side(0)) && t.allied(base, Side(1)), "the camp of an unplayed slot: the navy's foe, the pirates' ally");
         assert!(t.allied(t.side_or_neutral(""), Side(0)) && t.allied(t.side_or_neutral(""), Side(1)));
-    }
-
-    #[test]
-    fn setup_island_owners_and_strengths_come_from_the_script() {
-        let script = serde_json::json!({"rules": [{"actions": [
-            {"Type": "*State Init* Setup Island", "World Object ID": 1, "Combat Strength": 60, "Player/Owner": "pirate base"},
-            {"Type": "*State Init* Setup Island", "World Object ID": 133, "Combat Strength": 80},
-            {"Type": "Play Music Track"}]}]});
-        let s = setup_islands(&script);
-        assert_eq!((s[&1].clone(), s[&133].clone(), s.len()), ((Some("pirate base".into()), Some(60)), (None, Some(80)), 2));
     }
 }
 

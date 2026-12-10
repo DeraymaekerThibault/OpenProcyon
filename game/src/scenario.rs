@@ -4,6 +4,7 @@ use crate::*;
 mod lighting;
 mod outcome;
 mod script;
+pub mod setup;
 mod spawn;
 
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
@@ -16,7 +17,7 @@ pub use spawn::{
     scenery_kind, scenery_transform, spawn_scenario, spawn_ship, takes_owner, uncrewed,
 };
 #[cfg(test)]
-use spawn::{ambient_effect, base_owner, setup_islands, skirmish_refusal};
+use spawn::{ambient_effect, base_owner, skirmish_refusal};
 
 #[derive(Component)]
 pub struct Scenario;

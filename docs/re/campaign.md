@@ -260,6 +260,34 @@ pickup rules have isolated regressions for volume entry, effect-release action, 
 Validation: 191 Rust / 75 Python tests, seven skips, and Classic isolated beacon screenshot `local/m2-sos-visible.png`.
 Normal-timeline pickup/rescue/towing continuation still needs owner playtesting.
 
+## Placement setups: every map (#939)
+
+The original applies a map's `*State Init* Setup Ship` and `*State Init* Setup Island` the same way on every map, campaign mission or
+skirmish map: neither action depends on the map's campaign flag (the rule recorded in #939; the actions carry no map-kind field, and
+the retail skirmish scripts use them exactly as the missions do). So on a skirmish map with a script, as in a mission:
+
+- **Setup Ship** gives the placed ship with its `World Object ID` its Can Be Boarded flag (`Boardable`; off unless TRUE) and the generic
+  crew of its `Crew Skill Level` (boarding strength, handling and sight; [crew.md](crew.md)). Iron War gives every ship `Boardable:
+  FALSE`, so nothing on that map can be captured, and its Ironclad an Elite crew. A human player's ship takes only the flag; its crew
+  comes from its posts. A fleet built in the lobby is not placed by the map, so no Setup Ship names it: it keeps its lobby crew and
+  stays boardable. Its stance and path run as ordinary rules.
+- **Setup Island** gives the base its owner (`Player/Owner`), its boarding strength (`Combat Strength`) and how its guns shoot: `Gunnery
+  Level` Green / Average / Elite scales the burst spread by 0.7 / 0.4 / 0.1 (the `CREW SKILL LEVEL` placeholder leaves it at 1), and
+  `AI Stance` Dummy keeps its guns silent, Neutral makes them fire only at ships that target it.
+- **A base is boardable from the start** on every map. Setup Island has no boardable field; a `Set Group/Unit Boardable` rule changes the
+  flag (missions 2, 5, 6, 11 and the tutorial turn theirs off at world init). A map file can store a per-object "can be boarded"
+  value in an object's state, but no shipped map has object state (every placed object's `HasState` is false), so the importer has
+  nothing to carry. A base takes part in boarding only with a combat strength ([boarding.md](boarding.md) §1).
+
+Implementation: one reader, `game/src/scenario/setup.rs`, used by the mission spawn (`campaign.rs`) and the skirmish spawn
+(`scenario/spawn.rs`). Left per map kind until the spawn paths merge (#939 step 9), PROVISIONAL: a placed ship without a Setup Ship is
+boardable with the fixed computer crew factor on a skirmish map, and not boardable with an Average crew in a mission (no retail map
+has such a ship); a base without a Setup Island fires with spread factor 1 in a mission and 0.5 on a skirmish map, and its boarding
+strength is 0 in a mission (it takes no part) and 50 on a skirmish map (`SKIRMISH_BASE_STRENGTH`, also for a skirmish setup that gives
+`Combat Strength: 0`, as Convoy Raid's armed asteroid 138); an armed island (a volcano) on a skirmish map ignores a Setup Island (nobody's,
+perfect aim; no retail skirmish volcano has one), while a mission applies it. When two setups name one object, the first in rule
+order counts (PROVISIONAL: which one the original keeps is not checked; the old skirmish reader kept the last).
+
 ## Missions 2-13 (first pass, untested in play)
 `--mission N` loads `maps/missionNN/mission.json` through the same rule interpreter; only mission 1 has the scripted opening NIS (`briefing.rs`).
 Rules call the human group "Player0 Group"; `Script::new` rewrites it to the TWT's player name. That group is every ship the human

@@ -63,11 +63,13 @@ impl Boarders<'_, '_> {
     pub fn boarding(&self, boarder: Entity, target: Entity) -> bool {
         self.fighters.iter().any(|(e, f)| e == boarder && f.target == target)
     }
-    /// Hostile, not already fighting, the target's Boardable flag on, and a grapple (ship) / in range (base).
+    /// Hostile, not already fighting, the target's Boardable flag on, and a grapple (ship) / in range (base). A base takes part only
+    /// with a combat strength (its Setup Island's; docs/re/boarding.md §1).
     pub fn can_board(&self, boarder: Entity, target: Entity) -> bool {
         let (Ok((bb, _)), Ok((tb, t))) = (self.bodies.get(boarder), self.bodies.get(target)) else { return false };
         let alive = |e: Entity| self.ships.get(e).is_ok_and(|s| !s.1.destroyed);
-        t.on && boarder != target
+        t.on && !(t.strength.base && t.strength.full <= 0)
+            && boarder != target
             && alive(boarder)
             && (tb.1.is_none() || alive(target))
             && !self.boarding(boarder, target)

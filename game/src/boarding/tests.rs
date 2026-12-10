@@ -215,6 +215,31 @@ fn boarding_a_hostile_skirmish_base_changes_its_side() {
     assert!(app.world().get::<crate::ship::FleetMember>(base).is_none(), "a base does not join the captor's fleet roster");
 }
 
+/// A base takes part in boarding only with a combat strength (docs/re/boarding.md §1): one whose Setup Island gives none is not
+/// boarded, though its Boardable flag is on.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_base_without_a_combat_strength_cannot_be_boarded() {
+    use crate::combat::BaseFlag;
+    let mut app = app();
+    let mut table = crate::alliance::Alliances::default();
+    table.add_player("Player", Side::Player);
+    table.add_player("Enemy", Side::Enemy);
+    app.insert_resource(table);
+    let pts = points("Base_Procyon1");
+    let base =
+        app.world_mut().spawn((Transform::default(), MissionBase { id: 225, owner: "Enemy".into() }, BaseFlag::new("Enemy"), Boardable::base("Base_Procyon1", 0, true))).id();
+    let me = spawn(&mut app, "Ship_Navy_Cutter", Side::Player, pts[0], Skill::Elite);
+    app.world_mut().entity_mut(me).insert((PlayerShip, crate::ship::FleetMember("Player".into(), 0)));
+    tick(&mut app, 0.1);
+    app.world_mut().write_message(BoardMsg::Board { boarder: me, target: base });
+    for _ in 0..100 {
+        tick(&mut app, 0.1);
+    }
+    assert_eq!(app.world().get::<MissionBase>(base).unwrap().owner, "Enemy");
+    assert!(app.world().get::<Boarding>(me).is_none(), "no fight started");
+}
+
 #[test]
 fn generic_crews_speed_ships_up_by_level() {
     let f: Vec<f32> = [Skill::Green, Skill::Average, Skill::Elite].map(Skill::handling).to_vec();
