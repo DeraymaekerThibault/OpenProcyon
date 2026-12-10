@@ -82,7 +82,7 @@ files to `content/`, or anything that publishes (pushing tags, releases).
   In a fresh cloud container a cold build takes 10-15 minutes: start `cargo test --manifest-path game/Cargo.toml --no-run` in the
   background first, and keep one session per line of work instead of one per small task. One Rust test: `cargo test --manifest-path game/Cargo.toml --lib <module::path>`.
   Smokes for what you changed: `make smoke WHAT=changed` (`tools/smokes.sh --changed`). Never build `--release` except for a release;
-  never `cargo clean` without `--workspace`. Claude Code users: `.claude/skills/procyon-loop` maps these to commands, `.claude/settings.json` formats edited files; opt-in hooks are in `.claude/settings.local.example.json`.
+  never `cargo clean` without `--workspace`. Claude Code users: `.claude/skills/procyon-loop` maps these to commands, `.claude/skills/procyon-orchestrate` drives issues end to end with sub-agents (one PR per step), `.claude/settings.json` formats edited files; opt-in hooks are in `.claude/settings.local.example.json`.
   Each step prints one line with its log in `local/check/`; trust only the final `GATE OK` line. `GATE PARTIAL` means assets were missing and tests were skipped.
 - Where the engine stands against the original is tracked in one place: the project board "OpenProcyon fidelity: every rule of the
   original" (one row per rule of the original's battle simulation, with its stage: unknown, read, confirmed, specced, built, tested,

@@ -25,7 +25,8 @@ pub struct Scenario;
 /// What kind of battle this is, set from the map at every battle start (`spawn_scenario`). `campaign` is the map's campaign flag
 /// (`map.json` `campaign`, `data::MapDoc::is_campaign`) and the only map-kind test of the rules it changes (#939): a computer ship
 /// looks for a target and a repair dock only within its scan range (`ship::in_reach`), docking at a tender gives the full refit
-/// (`docking`), and the change-command-ship key does nothing (`ship::promote`). Absent (unit-test worlds) or without a map (the test
+/// (`docking`), the change-command-ship key does nothing (`ship::promote`), a ship captured by boarding leaves its named groups
+/// (`rules::Script::leave_groups`), and launching a mission writes the mission-start save (`campaign::start_save`). Absent (unit-test worlds) or without a map (the test
 /// arena): not a campaign map.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Battle {

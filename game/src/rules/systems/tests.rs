@@ -1054,3 +1054,64 @@ fn set_owner_moves_a_bases_side_in_skirmish_and_mission() {
     let base = app.world_mut().spawn((MissionBase::new(2, Side(2)), Transform::default())).id();
     check(app, base);
 }
+
+/// #939 (read from the original): on a campaign map a ship taken by boarding leaves every named group but the human's starting group
+/// "Player0 Group"; on any other map it keeps its groups. A base taken keeps its groups on every map.
+#[test]
+fn a_ship_captured_on_a_campaign_map_leaves_its_groups_but_the_players_starting_group() {
+    let data = serde_json::json!({
+        "players": ["Player0 Group", "Pirates"],
+        "groups": {"Player0 Group": [1], "Escort": [1], "Raiders": [2], "Fort": [3]},
+        "rules": [],
+    });
+    let groups = |app: &App, id: i64| -> Vec<String> {
+        let mut g: Vec<String> = app.world().resource::<BattleScript>().script.groups.get(&id).into_iter().flatten().map(ToString::to_string).collect();
+        g.sort();
+        g
+    };
+    for campaign in [true, false] {
+        let mut app = order_app(data.clone());
+        app.insert_resource(crate::scenario::Battle { campaign });
+        let (mine, theirs) = (order_ship(&mut app, 1, "Player0 Group", Vec3::ZERO), order_ship(&mut app, 2, "Pirates", Vec3::new(50.0, 0.0, 0.0)));
+        let blues = side_for(&app, "Pirates");
+        let fort = app.world_mut().spawn((MissionBase::new(3, blues), Transform::from_xyz(100.0, 0.0, 0.0), crate::combat::ArmedBase { class: 0 })).id();
+        app.update();
+        // The pirates take the human's escort, the human takes a raider and the fort.
+        for (unit, by, victim, boarder) in [(mine, "Pirates", "Player0 Group", theirs), (theirs, "Player0 Group", "Pirates", mine), (fort, "Player0 Group", "Pirates", mine)] {
+            app.world_mut().write_message(crate::boarding::Captured { by: by.into(), victim: victim.into(), unit, boarder });
+        }
+        app.update();
+        if campaign {
+            assert_eq!(groups(&app, 1), ["Player0 Group"], "the escort stays in the human's starting group only");
+            assert!(groups(&app, 2).is_empty(), "the raider leaves 'Raiders'");
+        } else {
+            assert_eq!(groups(&app, 1), ["Escort", "Player0 Group"], "not a campaign map: the escort keeps its groups");
+            assert_eq!(groups(&app, 2), ["Raiders"]);
+        }
+        assert_eq!(groups(&app, 3), ["Fort"], "campaign {campaign}: a base keeps its groups");
+    }
+}
+
+/// The captures of ships that left a group on a campaign map still count for it, frames apart: two of the human's escorts taken one
+/// after the other are two captures from 'Escort'.
+#[test]
+fn captures_from_a_group_count_after_the_captured_ships_left_it() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group", "Pirates"],
+        "groups": {"Escort": [1, 2]},
+        "rules": [once("two taken", serde_json::json!([{"Type": "Team has captured a ship from Group/Unit", "Team Name": "PIRATES", "Group/Unit": "Escort", "Number Of Captures": 1}]),
+            serde_json::json!([{"Type": "Set Flag Action", "Flag Name": "two taken", "Boolean Value": "TRUE"}]))],
+    }));
+    app.world_mut().resource_mut::<BattleScript>().script.set_teams(vec![("PIRATES".into(), vec!["Pirates".into()])]);
+    let escorts = [order_ship(&mut app, 1, "Player0 Group", Vec3::ZERO), order_ship(&mut app, 2, "Player0 Group", Vec3::new(30.0, 0.0, 0.0))];
+    let raider = order_ship(&mut app, 3, "Pirates", Vec3::new(60.0, 0.0, 0.0));
+    app.update();
+    for unit in escorts {
+        app.world_mut().write_message(crate::boarding::Captured { by: "Pirates".into(), victim: "Player0 Group".into(), unit, boarder: raider });
+        app.update();
+        app.update();
+    }
+    let script = &app.world().resource::<BattleScript>().script;
+    assert!(script.groups.get(&1).is_none_or(Vec::is_empty) && script.groups.get(&2).is_none_or(Vec::is_empty), "both left 'Escort'");
+    assert!(script.flag("two taken"), "and both captures count for it");
+}

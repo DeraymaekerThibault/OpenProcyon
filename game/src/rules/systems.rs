@@ -64,6 +64,8 @@ struct Extra<'w, 's> {
     /// Who plays which fleet: the human players the end conditions read (`Script::set_humans`).
     players: Option<Res<'w, crate::commands::Players>>,
     fleets: Option<Res<'w, crate::ship::Fleets>>,
+    /// The map's kind: on a campaign map a ship taken by boarding leaves its named groups (`Script::leave_groups`).
+    battle: Option<Res<'w, crate::scenario::Battle>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -284,6 +286,19 @@ fn update(
         None => extra.fleets.as_deref().map(|f| vec![script.alliances.owner(f.local).to_string()]).unwrap_or_else(|| vec![script.player().to_string()]),
     };
     script.set_humans(humans);
+    // Captures first, so the rules see this frame's units in the groups they are in after it.
+    let campaign = crate::scenario::Battle::campaign(extra.battle.as_deref());
+    for c in extra.captured.read() {
+        let base = extra.fx.bases.contains(c.unit);
+        script.record_capture(&c.by, &c.victim, c.unit, base);
+        // Every capture of a ship changes its owner: only a ship boards, and only an enemy.
+        if campaign
+            && !base
+            && let Ok(s) = ships.get(c.unit)
+        {
+            script.leave_groups(c.unit, s.mission.id);
+        }
+    }
     let world = build_world(script, WorldKind::Battle, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
     for h in hits.read() {
@@ -291,9 +306,6 @@ fn update(
     }
     for fr in fired.read() {
         script.record_fire(fr.shooter, fr.target);
-    }
-    for c in extra.captured.read() {
-        script.record_capture(&c.by, &c.victim, c.unit, extra.fx.bases.contains(c.unit));
     }
     for u in world.iter().filter(|u| rocks.contains(u.e)) {
         script.belt.entry(u.e).or_insert_with(|| std::iter::once(u.owner.to_string()).chain(u.groups.iter().map(ToString::to_string)).collect());

@@ -144,6 +144,11 @@ are not measured.
 - Esc opens the in-game menu (overlay on the paused battle; same retail layouts). Save writes `CampaignSave` = mission id + the campaign total **at the
   start of this mission** + crew/arms; Load/F4 restarts the saved mission with those counters. Main menu > Single Player > Load Campaign lists the 13
   shipped mission-start saves (retail counters) plus the player's saves. No delete/overwrite confirmation, no Options/Summary pages yet.
+- The mission-start save (read from the original's code, #939): launching a campaign map makes player 0 the human player and, when
+  the saved-games list has no save named after the mission yet, writes one under the mission's title, with the counters the mission
+  starts with. The remake writes a `CampaignSave` named after the map's `name` ("Mission 01"; PROVISIONAL: the original's title is the
+  text of the map's `name_id`, which is not exported), never in a network match. It is the same mission-start checkpoint as every save
+  here; #669 moves it to the mid-battle save format.
 - Mid-mission snapshots (ship state, rule timers) are not implemented; retail saves them (section 4).
 
 ## 5b. What the remake did before saves (`game/src/rules/`, `campaign.rs`)
