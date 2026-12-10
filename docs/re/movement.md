@@ -416,8 +416,8 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   ([docking-and-orders.md](docking-and-orders.md)); else choose a target and attack it; with no target, explore (Aggressive ships, which
   every skirmish computer ship is) or stop and hold. There is no fleeing or retreat.
 - **Target:** kept for 6 s, then chosen again (at once when it sinks or turns friendly); a held target is followed anywhere. An Aggressive
-  captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (at any range in skirmish, within
-  scan range in a campaign). Failing both it takes the target of a ship of its own fleet, else of an allied ship. Other stances only
+  captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (within scan range on a map
+  whose campaign flag `IsCampaign` is set, at any range otherwise). Failing both it takes the target of a ship of its own fleet, else of an allied ship. Other stances only
   answer ships that target them. The 6 s re-choice applies only while the ship's "AI can override" flag is set (nearly all ships in
   the retail saved games have it). Remake (PROVISIONAL, read, not observed): one captain (`ship::ai`) runs skirmish and mission ships. The
   flag belongs to the target: the captain's own pick can be overridden, a target an order names (Attack, help-attack, Board, Grapple,

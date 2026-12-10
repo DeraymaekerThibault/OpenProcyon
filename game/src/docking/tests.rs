@@ -213,7 +213,8 @@ fn campaign_repair_skips_persistent_captains_and_docks_out_of_sight() {
     // "merchants" is a player of the battle, on the ships' side: an owner outside the table would be a side of its own, hostile to them.
     let mut table = crate::alliance::Alliances::default();
     table.add_player("merchants", Side::Enemy);
-    app.insert_resource(table).insert_resource(crate::campaign::load_id("mission10")).add_systems(Update, ai_repair_dock.before(handle_messages));
+    app.insert_resource(table).insert_resource(crate::campaign::load_id("mission10")).insert_resource(crate::scenario::Battle { campaign: true });
+    app.add_systems(Update, ai_repair_dock.before(handle_messages));
     let docks = load_docks();
     let dock = app.world_mut().spawn((Transform::default(), dockable_for(&docks, "Base_Safetytown").unwrap(), MissionBase { id: 1, owner: "merchants".into() })).id();
     let sight = lib.classes[lib.index("Ship_Pirate_Barque")].sight;
@@ -232,6 +233,28 @@ fn campaign_repair_skips_persistent_captains_and_docks_out_of_sight() {
     assert_eq!(app.world().get::<Docker>(near).map(|d| d.dockee), Some(dock));
     assert!(app.world().get::<Docker>(persistent).is_none(), "Persistent captains keep their scripted route");
     assert!(app.world().get::<Docker>(far).is_none(), "campaign docks out of sight are not chosen");
+}
+
+/// The map's campaign flag (`scenario::Battle`), not a loaded mission, makes docking at a tender the full refit (#939); a base
+/// always gives it.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_tender_refits_fully_only_on_a_campaign_map() {
+    for campaign in [false, true] {
+        let (mut app, lib) = app();
+        app.insert_resource(crate::scenario::Battle { campaign });
+        let tender = ship(&lib, "Ship_Navy_Tender", Side::Player);
+        let dockee = app.world_mut().spawn((Transform::default(), Dockable::new(vec![point(10.0)], true), tender.0, tender.1)).id();
+        let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
+        let me = app.world_mut().spawn((Transform::from_xyz(10.0, 0.0, 1.0), s, h)).id();
+        app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+        for _ in 0..3 {
+            tick(&mut app, 0.1);
+        }
+        let d = app.world().get::<Docker>(me).unwrap();
+        assert!(d.is_docked(), "campaign {campaign}");
+        assert_eq!(d.full, campaign, "a tender refits fully only on a campaign map");
+    }
 }
 
 fn app() -> (App, Library) {

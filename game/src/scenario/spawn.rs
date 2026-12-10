@@ -207,6 +207,8 @@ pub fn spawn_scenario(commands: &mut Commands, assets: &AssetServer, lib: &Libra
     };
     let track = map.as_ref().and_then(|m| m["music"].as_str()).unwrap_or("BTL_NavyBig_Full02");
     let mission = campaign::is_mission(cfg.map.as_deref());
+    let campaign = map.as_ref().is_some_and(|m| data::MapDoc::from_value(m).is_campaign(mission));
+    commands.insert_resource(super::Battle { campaign });
     if !mission {
         // the mission's rules choose its music
         let m = audio::music(commands, assets, track);

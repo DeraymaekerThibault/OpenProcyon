@@ -139,8 +139,8 @@ is **[? not confirmed]**; the rule action `Toggle Island Repair When Docked` fli
 ### Computer ships docking for repair
 Computer players' ships (not the human's, not ones under explicit orders, never a Persistent-stance captain) decide on their own to dock for repair: once **at
 least two of their damage sections are at or below half their hit points** (destroyed sections do not count), they pick the
-nearest (by surface gap) friendly dockable ship or island that repairs, at any distance in skirmish but only within the ship's sight range in a
-campaign, and run the dock routine above on it
+nearest (by surface gap) friendly dockable ship or island that repairs, only within the ship's scan range on a map whose campaign flag `IsCampaign`
+is set and at any distance otherwise, and run the dock routine above on it
 (unchecked against play). The choice is re-made every think, so a ship can switch docks on the way; once started the routine runs to its end
 even if repairs are no longer needed, and there is no give-up timer. Overall hull share is not the test, which is why a skirmish computer ship at 80 % hull with its damage
 spread thin never docked ([movement.md](movement.md#computer-captains-measured-2026-10)). Remake: `docking::ai_repair_dock` picks the nearest by surface gap (centre distance minus both

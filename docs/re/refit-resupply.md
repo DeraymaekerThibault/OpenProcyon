@@ -113,7 +113,7 @@ crew data's 1-10 values divided by 10.
 | Dock duration | `max(5 s, repair_secs)` (4 → 5 s) | `max(dock time, Repair Effect Time)` (7/15/25/35 s) |
 | Destroyed sections/guns | gradual refill revives sections with hp 0; no gun re-creation | campaign tender / any base: revive + recreate guns; skirmish tender: no |
 | Core hp | restored with sections | restored by a full heal (seen in play; the traced heal routine does not show the write) |
-| `IsCampaign` | not represented | selects the heal mode |
+| `IsCampaign` | the map's `campaign` flag (`map.json`, held in `scenario::Battle`) selects the tender's heal mode | selects the heal mode |
 | Scaffold effect | one effect at ship centre | per-section jobs unless (campaign ship / base) → one effect |
 | Crew passive repair | none | every 12 s: one damaged sail +3 (sometimes +6); hulls not repaired (measured) |
 | Arms/Crew screens | `Open Crew and Arms Screens` ignored (`rules/eval.rs`) | opens screens in missions 3, 5, 7, 9, 11 |

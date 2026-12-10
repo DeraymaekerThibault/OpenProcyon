@@ -77,9 +77,12 @@ fn promotion_checks_membership_reorders_and_preserves_speed_not_camera() {
     assert!(promote(&mut w, PlayerId(0), ids[2], false)); // Already primary still resets.
     assert!(promote(&mut w, PlayerId(0), ids[1], false));
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().throttle, Some(0.0));
+    // The key is locked by the map's campaign flag (#939), not by a loaded mission.
     w.insert_resource(campaign::load_id("mission05"));
-    assert!(!promote(&mut w, PlayerId(0), ids[2], false));
-    assert!(promote(&mut w, PlayerId(0), ids[2], true));
+    assert!(promote(&mut w, PlayerId(0), ids[2], false), "a mission without the campaign flag keeps the key");
+    w.insert_resource(crate::scenario::Battle { campaign: true });
+    assert!(!promote(&mut w, PlayerId(0), ids[1], false), "on a campaign map the key does nothing");
+    assert!(promote(&mut w, PlayerId(0), ids[1], true), "a rule's hand-over still works");
 }
 
 #[test]
@@ -90,6 +93,7 @@ fn scripted_cross_group_primary_retires_standin_and_updates_mission_identity() {
     w.entity_mut(ids[0]).insert(ms(-1, "Player", "RLS Stand-in"));
     w.entity_mut(ids[4]).insert(ms(99, "Players Ships", "RLS St Roch"));
     w.insert_resource(campaign::load_id("mission09"));
+    w.insert_resource(crate::scenario::Battle { campaign: true });
     assert!(!promote(&mut w, PlayerId(0), ids[4], false));
     assert!(promote(&mut w, PlayerId(0), ids[4], true));
     assert!(w.get_entity(ids[0]).is_err());
@@ -411,6 +415,7 @@ pub(crate) fn captain_world(campaign: bool) -> World {
     if campaign {
         let data = serde_json::json!({"rules": []});
         w.insert_resource(campaign::Mission { id: "synthetic".into(), script: crate::rules::Script::new(&data, serde_json::Value::Null), data, opening: None });
+        w.insert_resource(crate::scenario::Battle { campaign: true });
     }
     w
 }
@@ -436,11 +441,12 @@ pub(crate) fn think(w: &mut World) {
 }
 
 /// The one captain in a mission: a computer mission ship picks a hostile base only inside its scan range (here none is in sight), the
-/// same ship in a skirmish at any range. Asset-free.
+/// same ship in a skirmish at any range. The map's campaign flag decides, not a loaded mission (#939). Asset-free.
 #[test]
 fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
-    let target_of = |campaign: bool| {
-        let mut w = captain_world(campaign);
+    let target_of = |mission: bool, flag: bool| {
+        let mut w = captain_world(mission);
+        w.insert_resource(crate::scenario::Battle { campaign: flag });
         let ship = captain_ship(&mut w, Side::Enemy, Vec3::ZERO);
         let base = w
             .spawn((
@@ -453,9 +459,11 @@ fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
         think(&mut w);
         (w.get::<crate::ship::TargetSlot>(ship).and_then(crate::ship::TargetSlot::target), base)
     };
-    let (skirmish, base) = target_of(false);
+    let (skirmish, base) = target_of(false, false);
     assert_eq!(skirmish, Some(base), "skirmish: the base at any range");
-    assert_eq!(target_of(true).0, None, "campaign: out of scan range");
+    assert_eq!(target_of(true, true).0, None, "campaign: out of scan range");
+    let (mission, base) = target_of(true, false);
+    assert_eq!(mission, Some(base), "a mission on a map without the campaign flag: any range");
 }
 
 /// Every order source sets "cannot override"; the captain's own pick sets "can" (here a repair dock the captain chose, and a hostile in
