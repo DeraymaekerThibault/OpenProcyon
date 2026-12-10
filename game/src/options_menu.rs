@@ -345,7 +345,7 @@ fn run_slot(act: Option<Act>, target: Entity, actor: Entity, orders: &mut Orders
             "HUD_Options_GrappleStop"
         }
         Some(Act::Dock) if docks.can_dock(actor, target) => {
-            orders.send(CommandKind::Dock { ship: actor, dockee: target, release: true });
+            orders.send(CommandKind::Dock { ship: actor, dockee: target });
             "HUD_Options_Dock"
         }
         Some(Act::TowStart) => {

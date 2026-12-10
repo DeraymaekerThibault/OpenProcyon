@@ -68,7 +68,6 @@ pub mod stats;
 mod testutil;
 pub mod theme;
 pub mod update;
-pub mod victory;
 pub mod view;
 pub mod wake;
 

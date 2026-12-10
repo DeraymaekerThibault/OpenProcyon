@@ -118,6 +118,10 @@ pub(super) fn save_actions(
                 next.set(Screen::Load);
             }
             Action::Ingame(None) => close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime),
+            Action::NextMission => {
+                close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime);
+                commands.insert_resource(crate::scenario::NextMission(true));
+            }
             Action::Ingame(Some(p)) => {
                 if p != Page::Menu {
                     ui.open();

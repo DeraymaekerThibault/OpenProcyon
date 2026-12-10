@@ -10,6 +10,7 @@ use crate::names::Owner;
 mod act;
 mod cond;
 mod diag;
+mod end;
 mod ext;
 pub mod schema;
 mod state;
@@ -67,6 +68,7 @@ impl Script {
             .flatten()
             .map(|t| Task { name: s(t, "Name").into(), text: s(t, "text").into(), active: t["Active"] == true, complete: false, failed: false })
             .collect();
+        let humans = vec![Owner::from(player.as_str())];
         Script {
             ext: Ext::new(data, &player),
             rules,
@@ -76,6 +78,7 @@ impl Script {
             start_rules: vec![],
             start_at: None,
             briefing_opening: false,
+            mission: false,
             time: 0.0,
             flags: HashMap::new(),
             timers: HashMap::new(),
@@ -99,11 +102,10 @@ impl Script {
             tow_specs: vec![],
             cam: Cam::default(),
             nis: false,
-            ended: None,
-            skirmish_decides: false,
             end: None,
             end_by: 0,
-            end_sealed: false,
+            ended: None,
+            humans,
             overlay: None,
             score: 0,
             music: vec![],
@@ -223,7 +225,7 @@ impl Script {
             self.run_from(i, r, 0, &mut w, &mut out);
         }
         self.update_objectives(&w);
-        self.end_sealed |= self.end.is_some();
+        self.seal_end(&w);
         if first_step {
             self.fire_start_rules(&rules, &mut w, &mut out);
         }
@@ -272,26 +274,14 @@ impl Script {
     }
 }
 
-/// A skirmish map's script without its end rules (those that name a winner or end the game): victory.rs decides how a
-/// skirmish ends, from the same rules (`map.json` `victory`).
-pub fn without_end_rules(data: &Value) -> Value {
-    let mut data = data.clone();
-    if let Some(rules) = data["rules"].as_array_mut() {
-        rules.retain(|r| {
-            !r["actions"].as_array().into_iter().flatten().any(|a| matches!(RuleType::of(schema::Role::Action, a), Some(T::EndGame | T::TeamXWins | T::RemainingTeamWins)))
-        });
-    }
-    data
-}
-
 fn opening_rule(name: &str) -> bool {
     name.starts_with("Opening NIS") || name.starts_with("START Opening NIS")
 }
 
-/// The script holds the player's input: a cutscene, the Crew & Arms screen, or a mission that ended (a skirmish script that decides its
-/// game ends through victory.rs and plays on under the end line).
+/// The script holds the player's input: a cutscene or the Crew & Arms screen. A battle the rules ended plays on under its end line
+/// until the Game Summary opens, on every map.
 pub fn locked(m: Option<&BattleScript>) -> bool {
-    m.is_some_and(|m| m.script.nis || m.script.crew_screen || (m.script.ended.is_some() && !m.script.skirmish_decides))
+    m.is_some_and(|m| m.script.nis || m.script.crew_screen)
 }
 pub fn nis(m: Option<&BattleScript>) -> bool {
     m.is_some_and(|m| m.script.nis)

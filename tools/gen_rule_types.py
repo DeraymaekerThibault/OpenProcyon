@@ -113,8 +113,6 @@ def render(schema, notes):
         for n in g["types"]:
             t = types[n]
             kind = "condition" if t["role"] == "condition" else "action"
-            if t["handler"] == "victory":
-                kind += " (end rule)"
             fields = "<br>".join(field_cell(f) for f in t["fields"]) or "none"
             out.append(
                 "| `%s` | %s | %s | %s | %s |"

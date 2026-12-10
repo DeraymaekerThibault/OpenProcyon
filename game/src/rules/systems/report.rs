@@ -37,9 +37,11 @@ pub fn path_arg(args: &[String]) -> Result<Option<PathBuf>, String> {
 
 /// How the play ended: the rules' own end first, else the skirmish's decided outcome, else no end (a quit).
 fn outcome_of(script: &Script, decided: Option<Outcome>) -> RuleReportOutcome {
-    match (&script.ended, decided) {
-        (Some((_, true)), _) | (None, Some(Outcome::Victory)) => RuleReportOutcome::Victory,
-        (Some((_, false)), _) | (None, Some(Outcome::Defeat)) => RuleReportOutcome::Defeat,
+    // This machine's own result first (`scenario::outcome` reads the winners for the local player); the script's human player
+    // only before the outcome pass has taken the rules' end.
+    match (decided, script.won()) {
+        (Some(Outcome::Victory), _) | (None | Some(Outcome::Playing), Some(true)) => RuleReportOutcome::Victory,
+        (Some(Outcome::Defeat), _) | (None | Some(Outcome::Playing), Some(false)) => RuleReportOutcome::Defeat,
         _ => RuleReportOutcome::Quit,
     }
 }
@@ -120,15 +122,17 @@ mod tests {
     }
 
     #[test]
-    fn the_rules_end_decides_the_outcome_and_a_skirmish_falls_back_to_its_own() {
+    fn the_report_takes_this_machines_result_and_else_the_rules_end() {
         let mut s = Script::new(&serde_json::json!({"rules": [], "ships": []}), serde_json::Value::Null);
         assert_eq!(outcome_of(&s, None), RuleReportOutcome::Quit);
         assert_eq!(outcome_of(&s, Some(Outcome::Playing)), RuleReportOutcome::Quit);
         assert_eq!(outcome_of(&s, Some(Outcome::Defeat)), RuleReportOutcome::Defeat);
-        s.ended = Some(("won".into(), true));
+        s.ended = Some(crate::rules::Ended { winners: vec![s.player().to_string()], ..Default::default() });
         assert_eq!(outcome_of(&s, None), RuleReportOutcome::Victory);
-        s.ended = Some(("lost".into(), false));
-        assert_eq!(outcome_of(&s, Some(Outcome::Victory)), RuleReportOutcome::Defeat);
+        assert_eq!(outcome_of(&s, Some(Outcome::Playing)), RuleReportOutcome::Victory, "before the outcome pass");
+        // This machine's decided result wins over the script's human player (a skirmish slot other than map player 0, a match).
+        s.ended = Some(crate::rules::Ended::default());
+        assert_eq!(outcome_of(&s, Some(Outcome::Victory)), RuleReportOutcome::Victory);
     }
 
     #[test]

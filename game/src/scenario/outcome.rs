@@ -12,6 +12,16 @@ pub enum Outcome {
 #[derive(Resource, Default)]
 pub struct EndMessage(pub Option<String>);
 
+/// Whether the end rule that fired shows the Game Summary ('End Game' `Show Stats Screen`); without it the battle goes on to the next
+/// mission or the main menu once the end line has shown (`menu::summary_on_end`).
+#[derive(Resource)]
+pub struct EndSummary(pub bool);
+impl Default for EndSummary {
+    fn default() -> Self {
+        EndSummary(true)
+    }
+}
+
 /// The string id of the line the battlefield shows while a decided skirmish winds down (retail: "Game Lost!  Exiting..." under the
 /// camera's centre; the battle plays on under it until the Game Summary opens).
 #[derive(Resource, Default)]
@@ -35,6 +45,7 @@ pub fn start_undecided(commands: &mut Commands) {
     commands.insert_resource(Outcome::Playing);
     commands.insert_resource(EndMessage::default());
     commands.insert_resource(EndLine::default());
+    commands.insert_resource(EndSummary::default());
 }
 
 /// How often the original tests the battle's end rules: a pass runs once the game clock is more than this many seconds past the last pass.
@@ -59,105 +70,55 @@ impl RulePass {
     }
 }
 
+/// The battle's end, tested once a second of game time as the original does, so a battle ends up to a second after the cause.
+/// A battle with a script ends when its end rules do (`rules::Ended`: the winners and messages of the rule that fired, the same on
+/// every machine of a match, #720); each machine shows its own player's result. Without a script (the test arena) the battle is the
+/// local player's: lost with its command ship, won when no ship hostile to it floats.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn outcome(
     time: Res<Time>,
     fresh: Query<(), Added<Scenario>>,
-    mut pass: Local<RulePass>,
-    mut out: ResMut<Outcome>,
-    mut message: ResMut<EndMessage>,
-    mut line: ResMut<EndLine>,
+    (mut pass, mut seen_enemy): (Local<RulePass>, Local<bool>),
+    (mut out, mut message, mut line, mut summary): (ResMut<Outcome>, ResMut<EndMessage>, ResMut<EndLine>, ResMut<EndSummary>),
     mut cfg: ResMut<Config>,
     player: Query<(&Health, &crate::commands::Commander)>,
-    ships: Query<(&Health, &Ship), Without<crate::commands::Commander>>,
-    rules: (
-        Option<Res<victory::Victory>>,
-        Option<Res<combat::Library>>,
-        Option<Res<ship::Fleets>>,
-        Option<Res<crate::rules::BattleScript>>,
-        Option<Res<campaign::CampaignRun>>,
-        Option<Res<crate::commands::Players>>,
-    ),
-    all: Query<(Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>), Without<crate::lifeboats::Lifeboat>>,
-    mut sunk: Local<Vec<(Entity, victory::ShipState)>>,
-    bases: Query<(&campaign::MissionBase, &combat::ArmedBase, &Health)>,
+    ships: Query<(&Health, &Ship), (Without<crate::commands::Commander>, Without<crate::lifeboats::Lifeboat>)>,
+    script: Option<Res<crate::rules::BattleScript>>,
+    players: Option<Res<crate::commands::Players>>,
     table: crate::alliance::Hostility,
 ) {
-    // The side this machine plays: the battle is decided once for everybody, and each machine shows its own player's result (#720).
-    let mine = rules.5.as_deref().map_or(Side::Player, crate::commands::Players::local_side);
-    let enemies = || ships.iter().filter(|(_, s)| !table.allied(mine, s.side)).map(|(h, _)| h);
     // A decided battle stays decided (the end flow despawns ships, which must not turn a victory into a defeat).
     if *out != Outcome::Playing {
         return;
     }
-    // A mission ends when its rules end it ('End Game', its objectives), at once and through the same decision. PROVISIONAL: its end
-    // speech and end text stay the rules' own, so it shows no end line.
-    // Until the one end path (#939 step 8): the battle a mission's spawn built (`campaign::CampaignRun`) ends this way.
-    if rules.4.is_some() {
-        if let Some((_, won)) = rules.3.as_ref().and_then(|m| m.script.ended.as_ref()) {
-            decide(if *won { Outcome::Victory } else { Outcome::Defeat }, None, &mut out, &mut message, &mut line, &mut cfg);
-            line.0 = None;
-        }
-        return;
-    }
-    // The original tests its end rules once a second of game time, so a battle ends up to a second after the cause.
     if !fresh.is_empty() {
         *pass = RulePass::default();
-        sunk.clear();
+        *seen_enemy = false;
     }
-    let local = rules.2.as_ref().map(|f| f.local);
-    // A human player's ship (#369 D): a ship of a fleet a person plays, on any team; without a players table, the local fleet's.
-    let players = rules.5.as_deref().filter(|p| !p.list.is_empty());
-    let human = |side: Side| players.map_or(Some(side) == local, |p| p.human_side(side));
-    let state = |(_, h, s, tf, m, o): (Entity, &Health, &Ship, &Transform, Option<&ship::FleetMember>, Option<&MapObject>)| victory::ShipState {
-        side: s.side,
-        start: o.map_or(s.side, |o| o.start),
-        alive: !h.destroyed,
-        human: m.is_some() && human(s.side),
-        id: o.and_then(|o| o.id),
-        at: Vec2::new(tf.translation.x, -tf.translation.z),
-    };
-    // A sunk ship leaves the world a tick after its break-up, so every frame notes the destroyed ones: a pass a second apart could
-    // miss a ship that sank and went between two passes.
-    for a in all.iter().filter(|a| a.1.destroyed) {
-        let s = state(a);
-        match sunk.iter_mut().find(|k| k.0 == a.0) {
-            Some(k) => k.1 = s,
-            None => sunk.push((a.0, s)),
-        }
-    }
-    let gone: Vec<victory::ShipState> = sunk.iter().filter(|k| !all.contains(k.0)).map(|k| k.1.clone()).collect();
+    // The side this machine plays: the battle is decided once for everybody, and each machine shows its own player's result (#720).
+    let mine = players.as_deref().map_or(Side::Player, crate::commands::Players::local_side);
+    let enemies = || ships.iter().filter(|(_, s)| !table.allied(mine, s.side)).map(|(h, _)| h);
+    *seen_enemy |= script.is_none() && enemies().next().is_some();
     if !pass.due(time.delta_secs()) {
         return;
     }
-    let mut end_message = None;
-    // No map rules (the test arena): the battle is the local player's, lost with its command ship, won when no ship hostile to it floats.
-    let me = rules.5.as_deref().map_or_else(crate::commands::PlayerId::default, |p| p.local);
-    let lost = player.iter().find(|(_, c)| c.0 == me).is_none_or(|(h, _)| h.destroyed);
-    let new = if let (Some(victory), Some(lib)) = (&rules.0, &rules.1) {
-        // The map's own rules decide: a base falling, the human fleet or every ship lost.
-        let states: Vec<victory::ShipState> = all.iter().map(state).chain(gone.iter().cloned()).collect();
-        let damage: Vec<(i64, f32)> = bases.iter().map(|(b, a, h)| (b.id, combat::base_mission_damage(&lib.classes[a.class], h))).collect();
-        // A base whose owner is not its owner before any capture was captured (a rule's hand-over moves both).
-        let captured: Vec<i64> = bases.iter().filter(|b| b.0.side != b.0.start).map(|b| b.0.id).collect();
-        let points = rules.3.as_ref().map(|s| s.points()).unwrap_or_default();
-        let snap = victory::Snapshot { ships: &states, bases: &damage, captured: &captured, points: &points, table: &table };
-        // The map's end rules first, then a script that decides its own game (`"victory": "script"`, rules::skirmish): an End Game,
-        // Team X Wins or Remaining Team Wins rule, or a team's required objectives.
-        let decided = victory.decision(&snap).or_else(|| rules.3.as_ref().and_then(|s| s.script.end.as_ref()).map(|end| victory.end_decision(&snap, end)));
-        let Some(decided) = decided else { return };
-        info!("battle decided: winners {:?}", decided.winners.iter().map(|s| s.0).collect::<Vec<_>>());
-        let (outcome, message) = decided.for_side(mine);
-        end_message = message;
-        outcome
-    } else if lost {
+    if let Some(script) = &script {
+        let Some(ended) = &script.script.ended else { return };
+        let (won, end_message) = ended.for_player(&table.owner(mine));
+        info!("battle decided: winners {:?}", ended.winners);
+        summary.0 = ended.summary;
+        decide(if won { Outcome::Victory } else { Outcome::Defeat }, end_message, &mut out, &mut message, &mut line, &mut cfg);
+        return;
+    }
+    let me = players.as_deref().map_or_else(crate::commands::PlayerId::default, |p| p.local);
+    let new = if player.iter().find(|(_, c)| c.0 == me).is_none_or(|(h, _)| h.destroyed) {
         Outcome::Defeat
-    } else if enemies().count() + gone.iter().filter(|g| !table.allied(mine, g.side)).count() > 0 && enemies().all(|h| h.destroyed) {
+    } else if *seen_enemy && enemies().all(|h| h.destroyed) {
         Outcome::Victory
     } else {
         Outcome::Playing
     };
-    decide(new, end_message, &mut out, &mut message, &mut line, &mut cfg);
+    decide(new, None, &mut out, &mut message, &mut line, &mut cfg);
 }
 
 /// Records the battle's outcome: the one end path of a decided battle (`outcome`'s pass, and the developer console's `win` / `lose`).
@@ -172,7 +133,7 @@ pub fn decide(new: Outcome, end_message: Option<String>, out: &mut Outcome, mess
     message.0 = end_message;
 }
 
-/// The developer console's `win` / `lose` outside a campaign mission: ends a still-undecided battle as a victory or defeat for the
+/// The developer console's `win` / `lose` in a battle without a script (the test arena): ends a still-undecided battle as a victory or defeat for the
 /// human side through [`decide`]. A decided battle stays decided; returns whether it ended the battle.
 pub fn force_outcome(world: &mut World, won: bool) -> bool {
     if !(world.contains_resource::<Outcome>() && world.contains_resource::<EndMessage>() && world.contains_resource::<EndLine>() && world.contains_resource::<Config>()) {

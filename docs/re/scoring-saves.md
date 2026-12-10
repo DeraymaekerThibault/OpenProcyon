@@ -81,9 +81,12 @@ Taken; the panel ends 20 px below the last box centre. Each column's best value 
 count) is a green box, the others plain. Seen screens are 2-player only. On a won skirmish the next arrow goes straight to the main menu.
 Which object types the kill-count-by-object-type table lists and the campaign points panel are not recovered. PROVISIONAL.
 
-Implemented: `GameStats` (`stats.rs`) and the Game Summary page of the classic in-game overlay (`Page::Summary`, opened when a
-skirmish is decided and by the in-game menu's Summary button), drawn from `Multiplayer Stats Screen.tst` with the measurements above;
-no kill-by-object-type table or points panel; missions still end through their rules' text. A row is one owner (the rules' owner of the ship, else its fleet). A skirmish row shows the fleet's lobby name, as the two retail summaries do ("Computer 0", "player 0"): the human's typed name, or the computer label with a number; a fleet with no lobby slot shows its map player's `name` (`map.json` `players`). PROVISIONAL: the number after "Computer" (the map player index here) and the fallback. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
+Implemented: `GameStats` (`stats.rs`) and the Game Summary page of the classic in-game overlay (`Page::Summary`, opened by the in-game
+menu's Summary button and ten seconds after the rules end a battle, mission or skirmish alike, when the firing `End Game` leaves
+`Show Stats Screen` TRUE; FALSE goes on to the next mission, or the main menu), drawn from `Multiplayer Stats Screen.tst` with the
+measurements above; no kill-by-object-type table. On a campaign map (#939 step 8) "Victory Points Earned: N" and "Total Victory Points:
+T" replace the VICTORY!/DEFEAT! label (PROVISIONAL: the retail points panel is not recovered; the two lines sit at the label's place),
+and the next arrow goes to the next mission after a win (`scenario::next_mission`, from `campaign::CampaignRun`). A row is one owner (the rules' owner of the ship, else its fleet). A skirmish row shows the fleet's lobby name, as the two retail summaries do ("Computer 0", "player 0"): the human's typed name, or the computer label with a number; a fleet with no lobby slot shows its map player's `name` (`map.json` `players`). PROVISIONAL: the number after "Computer" (the map player index here) and the fallback. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
 `score` that lifeboat pickups add to; no `GameStats` resource, stats screen or save serialisation yet (mission-start saves restart the mission, so a
 mission's table is not persisted).
 

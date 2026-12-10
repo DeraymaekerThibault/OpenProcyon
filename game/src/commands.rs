@@ -189,9 +189,9 @@ pub enum Kind {
     Hold { ship: Entity, on: bool },
     /// The menu's Cloak Start / Stop, for a ship that can cloak (`cloak::Cloak`).
     Cloak { ship: Entity, on: bool },
-    /// Dock with `dockee` (a left click on it, or the menu's Dock). `release`: the menu's Dock also ends a hold; the click does not.
-    /// PROVISIONAL: kept as the engine did it; whether the original's left-click dock also ends a hold is not observed.
-    Dock { ship: Entity, dockee: Entity, release: bool },
+    /// Dock with `dockee` (a left click on it, or the menu's Dock). Both end a hold, as the original's dock orders do
+    /// (`docs/re/docking-and-orders.md`; PROVISIONAL: read from the original's data, not yet checked against play).
+    Dock { ship: Entity, dockee: Entity },
     /// The menu's Tow Start (`Some`, which ends a hold) and Tow Stop (`None`). Tows are made in campaign missions only.
     Tow { ship: Entity, towee: Option<Entity> },
     /// The menu's Board Start (`Some`, which ends a hold) and Board Stop (`None`).
@@ -613,10 +613,8 @@ fn apply_links(world: &mut World, kind: &Kind) {
     use crate::boarding::BoardMsg;
     use crate::docking::DockMsg;
     match *kind {
-        Kind::Dock { ship, dockee, release } => {
-            if release {
-                release_hold(world, ship);
-            }
+        Kind::Dock { ship, dockee } => {
+            release_hold(world, ship);
             dock_msg(world, DockMsg::Dock { docker: ship, dockee });
         }
         Kind::Tow { ship, towee: Some(towee) } => {
@@ -851,6 +849,8 @@ pub enum Saved {
     Dock {
         ship: NetId,
         dockee: NetId,
+        /// Always written true and not read: every dock order ends a hold now. Kept so the saved layout stays the same.
+        #[serde(default)]
         release: bool,
     },
     Tow {
@@ -1023,7 +1023,7 @@ impl Saved {
             Kind::Stop { ship } => Saved::Stop { ship: id(ship)? },
             Kind::Hold { ship, on } => Saved::Hold { ship: id(ship)?, on },
             Kind::Cloak { ship, on } => Saved::Cloak { ship: id(ship)?, on },
-            Kind::Dock { ship, dockee, release } => Saved::Dock { ship: id(ship)?, dockee: id(dockee)?, release },
+            Kind::Dock { ship, dockee } => Saved::Dock { ship: id(ship)?, dockee: id(dockee)?, release: true },
             Kind::Tow { ship, towee } => Saved::Tow { ship: id(ship)?, towee: towee.map(id).transpose()? },
             Kind::Board { ship, target } => Saved::Board { ship: id(ship)?, target: target.map(id).transpose()? },
             Kind::Grapple { ship, target } => Saved::Grapple { ship: id(ship)?, target: target.map(id).transpose()? },
@@ -1058,7 +1058,7 @@ impl Saved {
             Saved::Stop { ship } => Kind::Stop { ship: ship.find(world)? },
             Saved::Hold { ship, on } => Kind::Hold { ship: ship.find(world)?, on },
             Saved::Cloak { ship, on } => Kind::Cloak { ship: ship.find(world)?, on },
-            Saved::Dock { ship, dockee, release } => Kind::Dock { ship: ship.find(world)?, dockee: dockee.find(world)?, release },
+            Saved::Dock { ship, dockee, .. } => Kind::Dock { ship: ship.find(world)?, dockee: dockee.find(world)? },
             Saved::Tow { ship, towee } => Kind::Tow { ship: ship.find(world)?, towee: find(world, towee)? },
             Saved::Board { ship, target } => Kind::Board { ship: ship.find(world)?, target: find(world, target)? },
             Saved::Grapple { ship, target } => Kind::Grapple { ship: ship.find(world)?, target: find(world, target)? },

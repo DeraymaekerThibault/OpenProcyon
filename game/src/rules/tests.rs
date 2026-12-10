@@ -340,7 +340,7 @@ fn convoy_raid_scores_team_points_once_per_event() {
     assert!(!s.cond(&serde_json::json!({"Type": "Team has X points", "Team Name": pirates, "Points": 400}), &w, false));
 }
 
-/// Every condition and action the skirmish maps' own scripts use is handled (end rules belong to victory.rs).
+/// Every condition and action the skirmish maps' own scripts use is handled, their end rules included.
 #[test]
 #[ignore = "needs imported assets"]
 fn skirmish_script_rule_types_are_handled() {
@@ -362,7 +362,6 @@ fn skirmish_script_rule_types_are_handled() {
         "zemyatin",
     ] {
         let Some(data) = crate::data::try_json(&crate::assets_dir().join(format!("maps/{map}/script.json"))) else { return };
-        let data = without_end_rules(&data);
         let mut s = Script::new(&data, Value::Null);
         let mut out = vec![];
         for r in data["rules"].as_array().unwrap() {
@@ -378,20 +377,50 @@ fn skirmish_script_rule_types_are_handled() {
     }
 }
 
+/// #939 step 8: the retail skirmish maps end through their own scripts. On every map whose end rules wait for the game to be complete
+/// (or a team to have no ships), a battle where only the human's ship is left afloat ends within a few seconds with the human among the winners.
+#[test]
+#[ignore = "needs imported assets"]
+fn retail_skirmish_scripts_end_through_their_rules() {
+    let mut checked = 0;
+    for map in ["border_dispute", "diablo_straight", "dragons_nest", "iron_war", "mousetrap", "red_rover", "shadow_dance", "storm_front", "the_maw", "zemyatin"] {
+        let dir = crate::assets_dir().join(format!("maps/{map}"));
+        let (Some(data), Some(doc)) = (crate::data::try_json(&dir.join("script.json")), crate::data::try_json(&dir.join("map.json"))) else { return };
+        let text = data.to_string();
+        if !["Skirmish Game Complete", "Team Game Complete", "Team X has no ships"].iter().any(|c| text.contains(c)) {
+            continue;
+        }
+        let players: Vec<String> = doc["players"].as_array().unwrap().iter().filter(|p| p["playable"] == true).filter_map(|p| p["name"].as_str().map(String::from)).collect();
+        let human = players[0].clone();
+        let w: Vec<Unit> = players.iter().enumerate().map(|(i, p)| Unit { alive: i == 0, speed: Some(0.0), ..unit(&format!("ship {i}"), p, Vec3::ZERO) }).collect();
+        let mut s = Script::new(&data, Value::Null);
+        s.set_teams(crate::rules::map_teams(&doc));
+        s.set_humans(vec![human.as_str().into()]);
+        for _ in 0..50 {
+            s.step(&w, 0.1, false);
+        }
+        let ended = s.ended.clone().unwrap_or_else(|| panic!("{map}: the rules did not end the battle"));
+        assert!(ended.for_player(&human).0, "{map}: {human} is not among the winners {:?}", ended.winners);
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} maps end on a complete game");
+}
+
 /// A script with no rules of its own, for evaluating single rule records against the given media.
 fn bare_script(data: Value, media: Value) -> Script {
     let data = serde_json::json!({"rules": [], "ships": [], "volumes": data, "environment": {}});
     Script::new(&data, media)
 }
 
+/// #939 step 8: 'Goto Next Level' ends the battle with the human players as the winners, at the end of the step.
 #[test]
-fn victory_line_names_the_mission_just_won() {
-    assert_eq!(victory_text("Mission02.twt"), "Mission 1 complete.");
-    assert_eq!(victory_text("mission11.twt"), "Mission 10 complete.");
-    assert_eq!(victory_text("???"), "Mission complete.");
+fn goto_next_level_makes_the_human_players_the_winners() {
     let mut sc = bare_script(Value::Null, Value::Null);
     sc.act(&serde_json::json!({"Type": "Goto Next Level", "World": "Mission03.twt"}), &[], &mut vec![], "test");
-    assert_eq!(sc.ended, Some(("Mission 2 complete.".into(), true)));
+    assert_eq!(sc.won(), None, "decided at the end of the step");
+    sc.step(&[], 0.1, false);
+    assert_eq!(sc.won(), Some(true));
+    assert_eq!(sc.ended.as_ref().map(|e| e.summary), Some(true));
 }
 
 #[test]
@@ -1148,9 +1177,8 @@ fn start_options_work_on_a_skirmish_style_script() {
     let data = serde_json::json!({"rules": [
         {"name": "Reinforcements", "conditions": [never], "actions": [{"Type": "Set Flag Action", "Flag Name": "arrived", "Boolean Value": "TRUE"}]},
     ], "ships": [], "volumes": null, "environment": {}});
-    let mut sc = Script::new(&crate::rules::without_end_rules(&data), serde_json::json!({}));
+    let mut sc = Script::new(&data, serde_json::json!({}));
     sc.set_teams(vec![("TEAM_A".into(), vec!["Player0".into()])]);
-    sc.decide_game(false);
     let options = (vec!["Reinforcements".to_string()], Some((120.0_f32, -40.0_f32)));
     crate::campaign::apply_start_options(&mut sc, Some(&options));
     assert_eq!((sc.start_rules.len(), sc.start_at), (1, Some((120.0, -40.0))), "handed over at load");

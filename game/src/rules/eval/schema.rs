@@ -366,13 +366,6 @@ impl RuleType {
     }
 }
 
-/// Who evaluates the Type. Skirmish end conditions are read by `victory.rs`, not by the interpreter's match arms.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Handler {
-    Interpreter,
-    Victory,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
     pub name: &'static str,
@@ -423,21 +416,16 @@ pub struct TypeDef {
     pub name: &'static str,
     pub role: Role,
     pub origin: Origin,
-    pub handler: Handler,
     pub fields: &'static [Field],
 }
 
 impl TypeDef {
     const fn new(ty: RuleType, fields: &'static [Field]) -> TypeDef {
-        TypeDef { ty, name: ty.name(), role: ty.role(), origin: Origin::Retail, handler: Handler::Interpreter, fields }
+        TypeDef { ty, name: ty.name(), role: ty.role(), origin: Origin::Retail, fields }
     }
     /// Added by OpenProcyon, not in the original's rule editor.
     pub const fn engine(mut self) -> TypeDef {
         self.origin = Origin::Engine;
-        self
-    }
-    const fn victory(mut self) -> TypeDef {
-        self.handler = Handler::Victory;
         self
     }
     pub fn field(&self, name: &str) -> Option<&Field> {
@@ -586,12 +574,12 @@ pub static RULE_TYPES: &[TypeDef] = &[
     cond(T::IsStarmapOpen, &[]),
     cond(T::Mission9IfMortarExplodesWithinArea, &[vol("Volume Name")]),
     cond(T::PlayerKilledAObject, &[plr("Player Name"), choice("World Object Type", &["Asteroid", "Ship"])]),
-    // Skirmish end conditions: read by victory.rs from the map's `victory` rules.
-    cond(T::NoHumanControlledShipsRemain, &[]).victory(),
-    cond(T::NoTeamHasShips, &[]).victory(),
-    cond(T::SkirmishGameComplete, &[]).victory(),
-    cond(T::TeamGameComplete, &[]).victory(),
-    cond(T::TeamXHasNoShips, &[team("Team Name")]).victory(),
+    // End conditions (`end.rs`), the same on every map.
+    cond(T::NoHumanControlledShipsRemain, &[]),
+    cond(T::NoTeamHasShips, &[]),
+    cond(T::SkirmishGameComplete, &[]),
+    cond(T::TeamGameComplete, &[]),
+    cond(T::TeamXHasNoShips, &[team("Team Name")]),
     // Engine-added (not retail): combinators and counters, interpreted in `ext.rs`.
     cond(T::OPAnyOf, &[conditions("Conditions")]).engine(),
     cond(T::OPNot, &[condition("Condition")]).engine(),
@@ -681,9 +669,9 @@ pub static RULE_TYPES: &[TypeDef] = &[
         T::EndGame,
         &[
             message("Loser - Custom Message String ID"),
-            message("Winner - Custom Message String ID").ignored(),
+            message("Winner - Custom Message String ID"),
             boolean("Use Custom Message").ignored(),
-            boolean("Show Stats Screen").ignored(),
+            boolean("Show Stats Screen").dflt("TRUE"),
         ],
     ),
     act(T::CreateReleaseEventEffect, &[pset("Point Set"), text("Effect Name"), boolean("Boolean State")]),
@@ -975,7 +963,8 @@ pub fn to_json() -> Value {
             "name": t.name,
             "role": if t.role == Role::Condition { "condition" } else { "action" },
             "origin": if t.origin == Origin::Retail { "retail" } else { "engine" },
-            "handler": if t.handler == Handler::Interpreter { "interpreter" } else { "victory" },
+            // Every Type is the interpreter's since #939 step 8; the key stays for tools that read it.
+            "handler": "interpreter",
             "fields": t.fields.iter().map(field).collect::<Vec<_>>(),
         })
     };
@@ -1017,10 +1006,6 @@ pub fn to_json() -> Value {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-
-    fn names(role: Role, handler: Handler) -> BTreeSet<String> {
-        RULE_TYPES.iter().filter(|t| t.role == role && t.handler == handler).map(|t| t.name.to_string()).collect()
-    }
 
     #[test]
     fn the_dump_lists_the_keys_of_a_rule_and_of_a_task_with_their_json_types() {
@@ -1064,7 +1049,7 @@ mod tests {
         let w = vec![];
         let mut bad = vec![];
         let mut seen = BTreeSet::new();
-        for t in RULE_TYPES.iter().filter(|t| t.handler == Handler::Interpreter) {
+        for t in RULE_TYPES.iter() {
             let mut entry = serde_json::Map::new();
             entry.insert("Type".into(), json!(t.name));
             for fld in t.fields {
@@ -1129,7 +1114,7 @@ mod tests {
         let data = json!({"rules": [], "paths": [], "volumes": []});
         let mut s = crate::rules::Script::new(&data, Value::Null);
         let w = vec![];
-        for t in RULE_TYPES.iter().filter(|t| t.handler == Handler::Interpreter) {
+        for t in RULE_TYPES.iter() {
             let entry = json!({"Type": t.name});
             match t.role {
                 Role::Condition => {
@@ -1142,40 +1127,13 @@ mod tests {
         let no_arm: Vec<_> = s.warned.iter().filter(|w| w.starts_with("condition '") || w.starts_with("action '")).collect();
         assert!(no_arm.is_empty(), "the interpreter has no arm for: {no_arm:?}");
         s.warned.clear();
-        // The skirmish end conditions are victory.rs's: here they are unsupported, as before.
-        s.cond(&json!({"Type": "Skirmish Game Complete"}), &w, false);
         s.cond(&json!({"Type": "OP Bogus"}), &w, false);
         s.act(&json!({"Type": "OP Bogus"}), &w, &mut vec![], "r");
         s.act(&json!({"Type": "Flag Condition"}), &w, &mut vec![], "r");
         s.cond(&json!({"Type": "Set Flag Action"}), &w, false);
         let mut warned: Vec<_> = s.warned.iter().cloned().collect();
         warned.sort();
-        assert_eq!(
-            warned,
-            ["action 'Flag Condition' in rule 'r'", "action 'OP Bogus' in rule 'r'", "condition 'OP Bogus'", "condition 'Set Flag Action'", "condition 'Skirmish Game Complete'"]
-        );
-    }
-
-    #[test]
-    fn victory_rs_and_the_victory_entries_agree() {
-        // The arms of victory.rs's `match T::of(Role::Condition, c)` (`T::A | T::B =>`, `T::C if guard =>`), by the Types' spellings.
-        let src = include_str!("../../victory.rs");
-        let variants: BTreeSet<&str> = src
-            .lines()
-            .filter_map(|l| l.trim().split_once("=>").map(|(pattern, _)| pattern))
-            .filter(|p| p.starts_with("T::"))
-            .flat_map(|p| p.split(" if ").next().unwrap_or(p).split(" | "))
-            .filter_map(|alt| alt.trim().strip_prefix("T::"))
-            .collect();
-        let read: BTreeSet<String> = RuleType::ALL.iter().filter(|t| variants.contains(format!("{t:?}").as_str())).map(|t| t.name().to_string()).collect();
-        assert!(read.len() >= 10, "victory.rs's arms were found: {read:?}");
-        let declared = names(Role::Condition, Handler::Victory);
-        // It also reads some Types the interpreter shares (Group Destroyed, Enter Volume, ...): those need an entry, of either handler.
-        let all = names(Role::Condition, Handler::Interpreter).into_iter().chain(declared.iter().cloned()).collect::<BTreeSet<_>>();
-        let missing: Vec<_> = read.difference(&all).collect();
-        let stale: Vec<_> = declared.difference(&read).collect();
-        assert!(missing.is_empty(), "victory.rs reads Types with no entry in RULE_TYPES: {missing:?}");
-        assert!(stale.is_empty(), "RULE_TYPES has Handler::Victory Types victory.rs does not read: {stale:?}");
+        assert_eq!(warned, ["action 'Flag Condition' in rule 'r'", "action 'OP Bogus' in rule 'r'", "condition 'OP Bogus'", "condition 'Set Flag Action'"]);
     }
 
     #[test]
@@ -1197,7 +1155,7 @@ mod tests {
     }
 
     /// Decided (#537): JSON booleans in a rule's boolean field are rejected. `--check-mission` reports them as errors, and every
-    /// reader (this one and victory.rs's `Exists?`) reads only the string "TRUE" (any case) as true, so a JSON `true` reads FALSE.
+    /// reader reads only the string "TRUE" (any case) as true, so a JSON `true` reads FALSE.
     #[test]
     fn a_json_true_in_a_rule_reads_false() {
         use serde_json::json;

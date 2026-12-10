@@ -582,8 +582,6 @@ struct Place {
 
 struct Checker<'a> {
     defs: &'a Defs,
-    /// Checking a skirmish map's `script.json`.
-    skirmish: bool,
     out: Vec<Problem>,
     rule: String,
     at: String,
@@ -896,18 +894,14 @@ fn check_tasks_and_victory(c: &mut Checker, mission: &Value) {
                 c.err("required", format!("{other} is not true/false; the task is not required"));
             }
         }
-        // Engine-added `team` (skirmish script): the team a required task decides for.
+        // Engine-added `team`: the team a required task decides for (a required task of no team decides for the human players).
         if !t["team"].is_null() {
             c.rule = format!("task '{name}'");
             match t["team"].as_str() {
                 None => c.err("team", format!("{} is not a team name id (a string)", t["team"])),
-                Some(team) if !c.skirmish => c.warn("team", format!("'{team}' is ignored outside a skirmish map script")),
                 Some(team) if !c.defs.teams.is_empty() && !c.defs.teams.contains(team) => c.warn("team", format!("no team '{team}' in map.json")),
                 Some(_) => {}
             }
-        } else if c.skirmish && t["required"] == true {
-            c.rule = format!("task '{name}'");
-            c.err("team", "a required task of a skirmish script must name its \"team\": without one it never decides the game".into());
         }
         for key in ["complete_when", "fail_when"] {
             if t[key].is_null() {
@@ -932,13 +926,12 @@ fn check_tasks_and_victory(c: &mut Checker, mission: &Value) {
     c.rule = "(mission)".into();
     c.at = "mission".into();
     let victory = &mission["victory"];
-    let objectives = victory.as_str() == Some("objectives");
-    // A skirmish script may carry a `victory` object of its own; only a plain value is the engine-added mode.
-    let script_decides = c.skirmish && victory.as_str() == Some("script");
-    if !victory.is_null() && !victory.is_object() && !script_decides {
+    // `"script"` is the older spelling of `"objectives"` (#939 step 8: every map's end rules are in its script).
+    let objectives = matches!(victory.as_str(), Some("objectives" | "script"));
+    // A `victory` object is not the engine-added mode (older skirmish scripts carried one); it is ignored.
+    if !victory.is_null() && !victory.is_object() {
         if !objectives {
-            let want = if c.skirmish { "\"objectives\" or \"script\"" } else { "\"objectives\" (\"script\" is for a skirmish map's script.json)" };
-            c.err("victory", format!("{victory} is not {want}; the rules decide how the game ends"));
+            c.err("victory", format!("{victory} is not \"objectives\"; the rules decide how the game ends"));
         } else if !required {
             c.warn("victory", "no task has \"required\": true, so the mission never ends this way".into());
         }
@@ -1161,12 +1154,12 @@ pub fn check(mission: &Value, map: &Value, media: &Value) -> Vec<Problem> {
     check_with(mission, map, media, false)
 }
 
-/// `check`, for a skirmish map's `script.json` when `skirmish` (its engine-added `victory` mode and task `team`s).
-pub fn check_with(mission: &Value, map: &Value, media: &Value, skirmish: bool) -> Vec<Problem> {
+/// `check`, for a skirmish map's `script.json` when `skirmish`. The checks are the same on every map since every rule acts and every
+/// end rule decides on every map (#939 steps 7 and 8); the flag stays for the callers.
+pub fn check_with(mission: &Value, map: &Value, media: &Value, _skirmish: bool) -> Vec<Problem> {
     let defs = Defs::collect(mission, map, media);
     let mut c = Checker {
         defs: &defs,
-        skirmish,
         out: vec![],
         rule: String::new(),
         at: "rule".into(),
@@ -1412,16 +1405,16 @@ mod tests {
     }
 
     #[test]
-    fn a_skirmish_script_may_decide_its_game_and_its_required_tasks_name_a_team() {
+    fn every_map_may_end_on_its_objectives_and_a_required_task_may_name_a_team() {
+        // #939 step 8: `"script"` is the older spelling of `"objectives"`, on every map; a required task of no team decides for the
+        // human players.
         let mut m = mission(json!([]));
         m["victory"] = json!("script");
         m["tasks"] = json!([{"Name": "Task A", "required": true}, {"Name": "Task B", "required": true, "team": "NAVY"}]);
         let map = json!({"teams": [{"name_id": "NAVY"}]});
-        let text = |skirmish| check_with(&m, &map, &Value::Null, skirmish).iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
-        let t = text(true);
-        assert!(t.contains("task 'Task A'") && t.contains("must name its \"team\""), "{t}");
-        assert!(!t.contains("Task B") && !t.contains("\"script\" is not"), "{t}");
-        assert!(text(false).contains("\"script\" is for a skirmish map's script.json"), "{}", text(false));
+        for skirmish in [true, false] {
+            assert_eq!(check_with(&m, &map, &Value::Null, skirmish), vec![], "skirmish {skirmish}");
+        }
         m["tasks"][1]["team"] = json!("PIRATES");
         assert!(check_with(&m, &map, &Value::Null, true).iter().any(|p| p.message.contains("no team 'PIRATES' in map.json")));
     }

@@ -17,8 +17,9 @@ pub struct MissionScreen {
     pub speech_colour: Option<[f32; 4]>,
     /// The mission's hint line, while the battle HUD shows.
     pub hint: Option<String>,
-    /// The mission's end text (the result, the tallies, the keys).
-    pub end: Option<String>,
+    /// On a campaign map, the victory points this battle earned and the campaign total (none outside the retail campaign): the
+    /// Game Summary shows them in place of its winners header.
+    pub points: Option<(u32, Option<u32>)>,
     /// The cutscene bars at the top and the bottom.
     pub bars: bool,
     /// Not retail: how black `OP Fade` makes the picture, 0..1.
@@ -71,11 +72,6 @@ fn speaker_portrait(line: &str) -> Option<&'static str> {
     [("AMELIA", "Amelia_Happy"), ("JIM", "Jim_Stoic"), ("ONYX", "Onyx_Stoic")].into_iter().find(|(p, _)| who.starts_with(p)).map(|x| x.1)
 }
 
-/// The summary's "Campaign total" line: only the retail campaign's missions count toward it, so a tutorial or a mod's map has none.
-fn campaign_total_line(mission: &str, total: u32) -> String {
-    if crate::campaign::is_campaign(mission) { format!("Campaign total: {total}\n") } else { String::new() }
-}
-
 /// Keeps [`MissionScreen`] from the battle's script, and hands gameplay speech's portrait to the bottom-right talking head
 /// (`panels::Talk`).
 pub fn screen(
@@ -83,11 +79,12 @@ pub fn screen(
     mut talk: ResMut<crate::panels::Talk>,
     mission: Option<Res<BattleScript>>,
     (run, campaign_points): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::campaign::CampaignPoints>),
-    stats: Option<Res<crate::stats::GameStats>>,
+    battle: Option<Res<crate::scenario::Battle>>,
 ) {
     let next = match &mission {
         Some(mission) => {
-            let (next, head) = mission_screen(mission, run.as_deref(), campaign_points.total, stats.as_deref());
+            let campaign = crate::scenario::Battle::campaign(battle.as_deref());
+            let (next, head) = mission_screen(mission, campaign.then(|| campaign_total(run.as_deref(), campaign_points.total)));
             talk.set_if_neq(crate::panels::Talk(head));
             next
         }
@@ -98,41 +95,28 @@ pub fn screen(
     }
 }
 
-/// A script's screen, and the portrait the bottom-right talking head shows (gameplay speech; cutscenes use the top banner). The end
-/// text is a campaign run's (`run`): a skirmish shows the Game Summary instead (until the one end path, #939 step 8).
-fn mission_screen(
-    mission: &BattleScript,
-    run: Option<&crate::campaign::CampaignRun>,
-    campaign_total: u32,
-    stats: Option<&crate::stats::GameStats>,
-) -> (MissionScreen, Option<String>) {
+/// The campaign total the Game Summary shows on a campaign map: only the retail campaign's missions count toward it, so a tutorial
+/// or a mod's mission has none.
+fn campaign_total(run: Option<&crate::campaign::CampaignRun>, total: u32) -> Option<u32> {
+    run.filter(|r| crate::campaign::is_campaign(&r.mission)).map(|_| total)
+}
+
+/// A script's screen, and the portrait the bottom-right talking head shows (gameplay speech; cutscenes use the top banner).
+/// `campaign`: on a campaign map, the campaign total (if any) for the Game Summary's points.
+fn mission_screen(mission: &BattleScript, campaign: Option<Option<u32>>) -> (MissionScreen, Option<String>) {
     let sc = &mission.script;
     let opening = mission.opening.as_ref();
     let speaking = opening.is_none() && !sc.subtitle.is_empty();
     let cutscene = speaking && sc.nis;
     let portrait = sc.face().map(String::from).or_else(|| sc.speaking.as_ref().and_then(|s| speaker_portrait(&s.0)).map(|p| format!("TalkingHead_Character_{p}")));
     let head = (speaking && !sc.nis).then(|| portrait.clone()).flatten();
-    let end = run.zip(sc.ended.as_ref()).map(|(run, e)| {
-        format!(
-            "{}
-
-{}
-Victory points earned: {}
-{}{}R restart   F10 menu",
-            e.0,
-            stats.map(|s| s.table()).unwrap_or_default(),
-            sc.score,
-            campaign_total_line(&run.mission, campaign_total),
-            if e.1 && crate::campaign::next(&run.mission).is_some() { "N next mission   " } else { "" }
-        )
-    });
     let screen = MissionScreen {
         speech: (speaking && !sc.nis).then(|| sc.subtitle.clone()),
         cutscene: cutscene.then(|| sc.subtitle.clone()),
         portrait: portrait.filter(|_| cutscene),
         speech_colour: sc.speech_colour(),
         hint: Some(sc.hint.clone()).filter(|h| !h.is_empty() && !crate::panels::cinematic(Some(mission)) && !super::console::hud_hidden()),
-        end,
+        points: campaign.map(|total| (sc.score, total)),
         bars: sc.nis && opening.is_none(),
         fade: sc.fade_alpha(),
         briefing: opening.map(|o| o.line.clone()),
@@ -286,7 +270,7 @@ mod tests {
         let mut m = mission(data);
         let mut at = |dt: f32| {
             m.script.step(&[], dt, false);
-            mission_screen(&m, None, 0, None).0.fade
+            mission_screen(&m, None).0.fade
         };
         assert!(at(0.01) < 0.01, "just started");
         assert!((at(1.0) - 0.5).abs() < 0.01, "a quarter of the way: half black");
@@ -300,38 +284,39 @@ mod tests {
         let mut m = mission(serde_json::json!({"rules": []}));
         m.script.subtitle = "Ahoy".into();
         m.script.speaking = Some(("JIMLINE01".into(), 3.0));
-        let (screen, head) = mission_screen(&m, None, 0, None);
+        let (screen, head) = mission_screen(&m, None);
         assert_eq!((screen.speech.as_deref(), screen.cutscene, screen.bars), (Some("Ahoy"), None, false));
         assert_eq!(head.as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
         m.script.nis = true;
-        let (screen, head) = mission_screen(&m, None, 0, None);
+        let (screen, head) = mission_screen(&m, None);
         assert_eq!((screen.speech, screen.cutscene.as_deref(), screen.bars, head), (None, Some("Ahoy"), true, None));
         assert_eq!(screen.portrait.as_deref(), Some("TalkingHead_Character_Jim_Stoic"));
         let mut opening = crate::briefing::Opening::default();
         opening.line = "Mister Hawkins.".into();
         m.opening = Some(opening);
-        let (screen, _) = mission_screen(&m, None, 0, None);
+        let (screen, _) = mission_screen(&m, None);
         assert_eq!((screen.cutscene, screen.bars, screen.briefing.as_deref()), (None, false, Some("Mister Hawkins.")), "the opening has its own letterbox");
     }
 
-    /// #939 step 5: one screen for every script; its end text is a campaign run's (a skirmish map's script that ends the game leaves
-    /// the end to the Game Summary until the one end path, step 8).
+    /// #939 step 8: speech shows on every map, and only a campaign map gives the Game Summary its points (earned, and the total of
+    /// the retail campaign only).
     #[test]
-    fn the_end_text_is_a_campaign_runs_and_speech_shows_on_every_map() {
+    fn speech_shows_on_every_map_and_a_campaign_map_gives_the_summary_its_points() {
         let mut m = mission(serde_json::json!({"rules": []}));
         m.script.subtitle = "Ahoy".into();
-        m.script.ended = Some(("Mission complete.".into(), true));
-        let (skirmish, _) = mission_screen(&m, None, 0, None);
-        assert_eq!((skirmish.speech.as_deref(), skirmish.end), (Some("Ahoy"), None));
-        let run = crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None };
-        let (campaign, _) = mission_screen(&m, Some(&run), 0, None);
-        assert!(campaign.end.is_some_and(|e| e.starts_with("Mission complete.")));
+        m.script.score = 12;
+        let (skirmish, _) = mission_screen(&m, None);
+        assert_eq!((skirmish.speech.as_deref(), skirmish.points), (Some("Ahoy"), None));
+        let (campaign, _) = mission_screen(&m, Some(Some(184)));
+        assert_eq!(campaign.points, Some((12, Some(184))));
     }
 
     #[test]
     fn only_a_retail_campaign_mission_shows_the_campaign_total() {
-        assert_eq!(campaign_total_line("mission04", 184), "Campaign total: 184\n");
-        assert_eq!(campaign_total_line("tutorial", 184), "");
-        assert_eq!(campaign_total_line("my_test_map", 184), "");
+        let run = |m: &str| crate::campaign::CampaignRun { mission: m.into(), ship: None };
+        assert_eq!(campaign_total(Some(&run("mission04")), 184), Some(184));
+        assert_eq!(campaign_total(Some(&run("tutorial")), 184), None);
+        assert_eq!(campaign_total(Some(&run("my_test_map")), 184), None);
+        assert_eq!(campaign_total(None, 184), None);
     }
 }

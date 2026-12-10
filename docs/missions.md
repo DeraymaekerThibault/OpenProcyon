@@ -207,7 +207,7 @@ tender's dock points, a tow, a hull's size or speed) may not be winnable in anot
 | `face` | the talking-head portrait: the name of a `hud/sprites/TalkingHead_Character_*` folder of the imported assets (`ls assets/hud/sprites`); a name that is no sprite shows no portrait. Your own portraits: `docs/modding.md` "UI art" (PROVISIONAL) |
 | `color` | the subtitle tint, RGBA 0..1; default white |
 | `speaker`, `head` | the retail exporter writes them; the engine ignores them |
-| `messages.<ID>` | the text of an `End Game` (`Loser - Custom Message String ID`) or of `victory_message` / `defeat_message`. An unknown id falls back to "Mission failed" / "Mission complete." |
+| `messages.<ID>` | the text of an `End Game` message (`Winner - ...` / `Loser - Custom Message String ID`) or of `victory_message` / `defeat_message`. An id that is neither here nor a game string (`IDGS_...`) shows the default "Game Won!" / "Game Lost!" line |
 | `ship_names.<ID>` | the display name `Set Ship Name` applies |
 
 **Speech files.** Put each line at `maps/<id>/speech/<file>.ogg` in your mod (Ogg Vorbis). The file is found by its name without

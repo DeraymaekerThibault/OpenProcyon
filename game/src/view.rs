@@ -269,8 +269,7 @@ fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointe
 /// A left click that is not a selection: dock, pick a target or give a move order.
 fn left_click(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &mut Pointer, docks: &docking::Dockees, orders: &mut Orders) {
     match click_intent(c, ray, scene, pointer, docks) {
-        // PROVISIONAL: unlike the menu's Dock, the click leaves a hold on (as before); not observed in the original.
-        Click::Dock(e, true) => orders.send(Kind::Dock { ship: c.actor, dockee: e, release: false }),
+        Click::Dock(e, true) => orders.send(Kind::Dock { ship: c.actor, dockee: e }),
         Click::Target(e, spot) => orders.send(Kind::Target { ship: c.actor, target: Some(e), spot }),
         Click::Move(point) => move_order(c, point, scene.keys, pointer, orders),
         Click::Dock(_, false) | Click::Nothing => {}

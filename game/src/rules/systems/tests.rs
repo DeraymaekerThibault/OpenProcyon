@@ -693,7 +693,7 @@ fn a_won_mission_hands_its_campaign_counters_on_through_the_rules_system_and_a_l
     assert_eq!(app.world().resource::<crate::campaign::CampaignValues>().incoming_in(&list, "two").get("rescued"), Some(&3.0), "mission 'one' was won");
     let mut app = order_app(mission(serde_json::json!({"Type": "End Game"})));
     app.update();
-    assert!(app.world().resource::<BattleScript>().script.ended.as_ref().is_some_and(|e| !e.1));
+    assert!(app.world().resource::<BattleScript>().script.won() == Some(false));
     assert!(app.world().resource::<crate::campaign::CampaignValues>().incoming_in(&list, "two").is_empty(), "a lost mission hands on nothing");
 }
 

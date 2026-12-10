@@ -129,6 +129,8 @@ pub enum Action {
     DoProfile,
     CloseProfile,
     QuitToMenu,
+    /// The Game Summary's next arrow after a won campaign mission: the campaign's next mission starts (`scenario::NextMission`).
+    NextMission,
     QuickSave,
     QuickLoad,
     /// Not retail: load the player's newest save (the main menu's Continue).
@@ -270,6 +272,8 @@ pub struct ButtonContext<'a> {
     pub net_lobby: bool,
     /// That lobby's rules as this machine sees it, once the host sent the lobby (`NetSeats`).
     pub seats: Option<&'a NetSeats>,
+    /// A won campaign run has a next mission (`scenario::next_mission`): the Game Summary's next arrow starts it.
+    pub next_mission: bool,
 }
 
 /// The action table of the retail buttons and when they are enabled. `None`: not a button of this table (a backdrop, a list, a label,
@@ -306,7 +310,11 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
         (Screen::Battle, "Open Next Screen Button") => Run(Action::Ingame(Some(Page::Options))),
         (Screen::Battle, "In Game Menu Stats Screen Button") => Run(Action::Ingame(Some(Page::Summary))),
         // A decided battle continues to the main menu (measured on a won skirmish); opened from the in-game menu it goes back there.
-        (Screen::Battle, "Open Next Arrow Button") => Run(if cx.outcome == crate::scenario::Outcome::Playing { Action::Ingame(Some(Page::Menu)) } else { Action::QuitToMenu }),
+        (Screen::Battle, "Open Next Arrow Button") => Run(match cx.outcome {
+            crate::scenario::Outcome::Playing => Action::Ingame(Some(Page::Menu)),
+            _ if cx.next_mission => Action::NextMission,
+            _ => Action::QuitToMenu,
+        }),
         (Screen::Battle, "Open Saved Campaign Screen Button") => Run(Action::Ingame(Some(Page::Save))),
         (Screen::Battle, "Open Load Campaign Screen Button") => Run(Action::Ingame(Some(Page::Load))),
         (Screen::Battle, "InGameMenu QuitGame Button") => Run(Action::QuitToMenu),
@@ -552,7 +560,12 @@ pub fn text_of(strings: &Value, id: &str) -> String {
     strings[id].as_str().unwrap_or("").to_string()
 }
 
-/// The retail string table (`menu/strings.json`).
+/// An end message (`scenario::EndMessage`, `EndLine`) as shown: a game-string id's text, or the text a map's media gave in its place
+/// (`rules::Script::end_message`).
+pub fn end_text(strings: &Value, message: &str) -> String {
+    if message.starts_with("IDGS_") { text_of(strings, message) } else { message.to_string() }
+}
+
 /// The retail string table (`menu/strings.json`), read once.
 pub fn strings() -> &'static Value {
     static S: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
@@ -575,6 +588,10 @@ pub struct MenuModel<'w> {
     pub stats: Res<'w, crate::stats::GameStats>,
     pub outcome: Res<'w, crate::scenario::Outcome>,
     pub end_message: Res<'w, crate::scenario::EndMessage>,
+    /// The campaign chain being played, if any: the Game Summary's next arrow goes on to its next mission.
+    pub run: Option<Res<'w, crate::campaign::CampaignRun>>,
+    /// What the scripts show: the Game Summary's points on a campaign map.
+    pub mission_screen: Res<'w, crate::rules::MissionScreen>,
     pub net: Res<'w, NetMenu>,
     pub notice: Res<'w, crate::commands::net::Notice>,
     pub net_lobby: Option<Res<'w, crate::commands::net::lobby::NetLobby>>,
@@ -890,28 +907,38 @@ fn esc_menu(
     }
 }
 
-/// A decided skirmish plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary (a mission
-/// keeps its own end text until the one end path, #939 step 8).
+/// A decided battle plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary when its end
+/// rule asks for it ('End Game' `Show Stats Screen`, `scenario::EndSummary`), on every map. Without it the campaign's next mission
+/// starts after a won mission, and otherwise the game goes back to the main menu (mission 13's credits).
 fn summary_on_end(
-    run: Option<Res<crate::campaign::CampaignRun>>,
-    out: Res<crate::scenario::Outcome>,
-    (mut paused, mut next): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
+    (run, out, summary): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::scenario::Outcome>, Res<crate::scenario::EndSummary>),
+    (mut paused, mut next, mut screen): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>, ResMut<NextState<Screen>>),
+    mut commands: Commands,
     mut vtime: ResMut<Time<Virtual>>,
     mut waited: Local<f32>,
     players: Option<Res<crate::commands::Players>>,
 ) {
-    if *out == crate::scenario::Outcome::Playing || run.is_some() {
+    if *out == crate::scenario::Outcome::Playing {
         *waited = 0.0;
         return;
     }
     let before = *waited;
     *waited += vtime.delta_secs();
-    if before < crate::scenario::END_LINE_SECS && *waited >= crate::scenario::END_LINE_SECS {
-        *next = NextState::Pending(Overlay::Open(Page::Summary));
-        // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
-        if crate::gametime::pausable(players.as_deref()) {
-            paused.0.claim_afresh(&mut vtime);
+    if before >= crate::scenario::END_LINE_SECS || *waited < crate::scenario::END_LINE_SECS {
+        return;
+    }
+    if !summary.0 {
+        if crate::scenario::next_mission(run.as_deref(), *out).is_some() {
+            commands.insert_resource(crate::scenario::NextMission(true));
+        } else {
+            screen.set(Screen::Main);
         }
+        return;
+    }
+    *next = NextState::Pending(Overlay::Open(Page::Summary));
+    // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
+    if crate::gametime::pausable(players.as_deref()) {
+        paused.0.claim_afresh(&mut vtime);
     }
 }
 

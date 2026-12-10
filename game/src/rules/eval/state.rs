@@ -93,14 +93,18 @@ pub struct Script {
     pub(in crate::rules) tow_specs: Vec<(String, String)>,
     pub(in crate::rules) cam: Cam,
     pub nis: bool,
-    pub ended: Option<(String, bool)>,
-    /// A skirmish script that decides its own game (`"victory": "script"`): set by `skirmish::load`, which keeps the end rules.
-    pub(in crate::rules) skirmish_decides: bool,
-    /// What the script ended the game with (only while `skirmish_decides`); victory.rs reads it.
+    /// What the end rule that fired said, while its step runs (the first rule to speak in a step decides; `edit_end`).
     pub end: Option<ScriptEnd>,
-    /// The rule that set `end` and whether the step it was set in is over: later rules do not change it.
+    /// The rule that set `end`.
     pub(in crate::rules) end_by: usize,
-    pub(in crate::rules) end_sealed: bool,
+    /// The battle the rules ended, with its winners: set at the end of the step an end rule fired in, and never changed after.
+    pub ended: Option<Ended>,
+    /// The players people play (the battle lends them each step, `set_humans`; a script outside a battle has its human player):
+    /// 'No Human Controlled Ships Remain' and 'Goto Next Level' read them.
+    pub(in crate::rules) humans: Vec<Owner>,
+    /// A mission's script (`campaign::try_load_id`): 'End Game' with no winner action is a defeat for everyone; elsewhere the
+    /// survivors win.
+    pub mission: bool,
     /// 'Open/Close HUD Texture Overlay': the full-screen texture (assets/hud/overlay) the views draw, e.g. the end credits.
     pub overlay: Option<String>,
     pub score: u32,

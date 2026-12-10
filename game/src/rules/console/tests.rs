@@ -797,7 +797,7 @@ fn rule_commands_say_what_they_need_in_a_battle_without_rules() {
 fn a_skirmish_script_runs_every_rule_command() {
     let mut sc = script();
     let mut w = world();
-    let skirmish = Caps::SKIRMISH_SCRIPT;
+    let skirmish = Caps::SCRIPT;
     assert_eq!(run_in(skirmish, &mut sc, "flags", &mut w, None).1.lines, vec!["no flag has been set"]);
     assert!(run_in(skirmish, &mut sc, "rules", &mut w, None).1.lines.iter().any(|l| l.contains("Open the gate")));
     let (_, o) = run_in(skirmish, &mut sc, "fire vault", &mut w, None);
@@ -805,12 +805,14 @@ fn a_skirmish_script_runs_every_rule_command() {
     assert!(sc.flag("vault"));
     let (fx, o) = run_in(skirmish, &mut sc, "tp Harbour", &mut w, None);
     assert!(!o.rejected && matches!(fx.as_slice(), [Fx::Teleport(..)]), "{:?}", o.lines);
-    // `win` / `lose` end any battle; a skirmish ends it as the human side's victory or defeat, a mission goes through the rules.
+    // #939 step 8: `win` / `lose` end every battle with a script through its rules' actions (one end path); without a script the
+    // battle is decided at once.
     for (line, won) in [("win", true), ("lose", false)] {
-        let (fx, o) = run_in(skirmish, &mut sc, line, &mut w, None);
-        assert!(!o.rejected && fx.is_empty() && o.end_battle == Some(won), "{line}: {:?}", o.lines);
-        let (_, o) = run_in(Caps::MISSION, &mut sc, line, &mut w, None);
-        assert!(!o.rejected && o.end_battle.is_none() && o.lines[0].starts_with("mission "), "{line}: a mission keeps its rule action: {:?}", o.lines);
+        let mut sc = script();
+        let (_, o) = run_in(skirmish, &mut sc, line, &mut w, None);
+        assert!(!o.rejected && o.end_battle.is_none() && o.lines[0].starts_with("battle "), "{line}: {:?}", o.lines);
+        let kind = if won { crate::rules::EndKind::Human } else { crate::rules::EndKind::Nobody };
+        assert_eq!(sc.end.as_ref().map(|e| &e.kind), Some(&kind), "{line}: the rules' end");
         assert_eq!(run_in(Caps::BARE, &mut sc, line, &mut w, None).1.end_battle, Some(won), "{line} with no script");
     }
     // #939 step 7: a skirmish script runs the cutscene, handoff, camera and music actions as a mission does.

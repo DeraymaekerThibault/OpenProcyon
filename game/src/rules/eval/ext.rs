@@ -103,7 +103,7 @@ impl Ext {
                     team: s(t, "team").into(),
                 })
                 .collect(),
-            objectives_decide: data["victory"].as_str() == Some("objectives"),
+            objectives_decide: matches!(data["victory"].as_str(), Some("objectives" | "script")),
             victory_message: s(data, "victory_message").into(),
             defeat_message: s(data, "defeat_message").into(),
         }
@@ -390,16 +390,23 @@ impl Script {
         }
         // Event-quota conditions (kills, captures) are evaluated but their events are not consumed: a task settles once, so it never asks twice.
         self.consume.clear();
-        if self.skirmish_decides {
-            if self.end.is_none() {
-                self.team_objectives_end(&specs);
-            }
-        } else if self.ext.objectives_decide && self.ended.is_none() {
-            let required: Vec<&Task> = specs.iter().filter(|x| x.required).filter_map(|x| self.tasks.iter().find(|t| t.name == x.name)).collect();
-            if required.iter().any(|t| t.failed) {
-                self.ended = Some((self.media["messages"][self.ext.defeat_message.as_str()].as_str().unwrap_or("Mission failed").into(), false));
+        // A team's required tasks decide for that team; the required tasks of no team decide for the human players.
+        if self.ext.objectives_decide && self.end.is_none() {
+            self.team_objectives_end(&specs);
+        }
+        if self.ext.objectives_decide && self.end.is_none() {
+            let required: Vec<&Task> = specs.iter().filter(|x| x.required && x.team.is_empty()).filter_map(|x| self.tasks.iter().find(|t| t.name == x.name)).collect();
+            let kind = if required.iter().any(|t| t.failed) {
+                Some(EndKind::Nobody)
             } else if !required.is_empty() && required.iter().all(|t| t.complete) {
-                self.ended = Some((self.media["messages"][self.ext.victory_message.as_str()].as_str().unwrap_or("Mission complete.").into(), true));
+                Some(EndKind::Human)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let (win, lose) = (self.end_message(&self.ext.victory_message), self.end_message(&self.ext.defeat_message));
+                self.end_by = self.diag.cur;
+                self.end = Some(ScriptEnd { kind, winner_message: win, loser_message: lose, hide_summary: false });
             }
         }
         self.ext.tasks = specs;
@@ -407,19 +414,27 @@ impl Script {
 }
 
 impl Script {
-    /// A skirmish script that decides its own game: sets what `Team X Wins`, `Remaining Team Wins`, `End Game` and the team
-    /// objectives say. The first rule to speak wins within a step, and the step after it nothing changes the end any more.
+    /// Sets what `Team X Wins`, `Remaining Team Wins`, `Goto Next Level`, `End Game` and the objectives say. The first rule to speak
+    /// in a step decides, and once the step that ended the battle is over nothing changes the end any more.
     pub(in crate::rules) fn edit_end(&mut self, f: impl FnOnce(&mut ScriptEnd)) {
-        if !self.skirmish_decides || self.end_sealed || (self.end.is_some() && self.end_by != self.diag.cur) {
+        if self.ended.is_some() || (self.end.is_some() && self.end_by != self.diag.cur) {
             return;
         }
         self.end_by = self.diag.cur;
         f(self.end.get_or_insert_with(ScriptEnd::default));
     }
 
-    /// Per-team objectives of a skirmish script: the tasks that name a `team` and are `required`. A team with a failed required task
-    /// loses; the first team (in the order of the tasks) whose required tasks are all complete wins. Tasks without a team never
-    /// decide a skirmish (the checker says so), so the outcome is the same on every machine.
+    /// An end message as the battle shows it: a game-string id stays an id, another id the map's media `messages` give a text for
+    /// becomes that text, and anything else (the "GAME STRING" placeholder, an empty field) is none.
+    pub(in crate::rules) fn end_message(&self, id: &str) -> Option<String> {
+        if id.starts_with("IDGS_") {
+            return Some(id.to_string());
+        }
+        self.media["messages"][id].as_str().map(String::from)
+    }
+
+    /// Per-team objectives: the tasks that name a `team` and are `required`. A team with a failed required task loses; the first team
+    /// (in the order of the tasks) whose required tasks are all complete wins.
     fn team_objectives_end(&mut self, specs: &[TaskRule]) {
         let mut teams: Vec<&str> = vec![];
         for t in specs.iter().filter(|t| t.required && !t.team.is_empty()) {
@@ -436,9 +451,9 @@ impl Script {
             } else {
                 continue;
             };
-            let (win, lose) = (Some(self.ext.victory_message.clone()).filter(|m| m.starts_with("IDGS_")), Some(self.ext.defeat_message.clone()).filter(|m| m.starts_with("IDGS_")));
+            let (win, lose) = (self.end_message(&self.ext.victory_message), self.end_message(&self.ext.defeat_message));
             self.end_by = self.diag.cur;
-            self.end = Some(ScriptEnd { kind, winner_message: win, loser_message: lose });
+            self.end = Some(ScriptEnd { kind, winner_message: win, loser_message: lose, hide_summary: false });
             return;
         }
     }
@@ -469,14 +484,6 @@ impl Script {
     }
     /// Once, when the mission has been won: the campaign counters to hand to the next mission. A mission that is lost or restarted hands on nothing.
     pub fn campaign_commit(&mut self) -> Option<HashMap<String, f32>> {
-        let won = self.ended.as_ref().is_some_and(|e| e.1);
-        (won && !std::mem::replace(&mut self.ext.campaign_committed, true)).then(|| self.ext.campaign.clone())
-    }
-}
-
-impl Script {
-    /// Lets the script decide the skirmish (`"victory": "script"`): its end rules and team objectives fill `end` (victory.rs reads it).
-    pub fn decide_game(&mut self, on: bool) {
-        self.skirmish_decides = on;
+        (self.won() == Some(true) && !std::mem::replace(&mut self.ext.campaign_committed, true)).then(|| self.ext.campaign.clone())
     }
 }

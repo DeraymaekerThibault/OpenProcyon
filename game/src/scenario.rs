@@ -10,7 +10,7 @@ mod spawn;
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 #[cfg(test)]
 use outcome::end_line_id;
-pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
+pub use outcome::{END_LINE_SECS, EndLine, EndMessage, EndSummary, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{
     ClassKind, HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, SceneryKind, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, may_be_armed,
@@ -133,12 +133,11 @@ pub fn reset_sim(world: &mut World) {
     world.insert_resource(fx::DetailScale(menu::detail_scale()));
     world.get_resource_or_insert_with(BattleEpoch::default).0 += 1;
     // Per-battle state no other start path clears: a restart (R, N, `restart`) never re-enters the Battle screen, so the summary
-    // counts started over only on the first battle; a mission sets no lobby roster or end rules, so a skirmish's stayed; the
+    // counts started over only on the first battle; a mission sets no lobby roster, so a skirmish's stayed; the
     // nebula module only replaces what the next map has (meteor plans and the in-nebula set were kept).
     world.insert_resource(crate::stats::GameStats::default());
     world.insert_resource(crate::docking::Tows::default());
     world.remove_resource::<crate::alliance::Roster>();
-    world.remove_resource::<crate::victory::Victory>();
     crate::nebula::reset(world);
 }
 
@@ -329,6 +328,16 @@ fn apply_kills(ships: &mut Query<(&Ship, &mut Health), Without<lifeboats::Lifebo
 #[derive(Resource, Default)]
 pub struct RestartRequest(pub bool);
 
+/// A request to start the campaign's next mission (the Game Summary's next arrow, or the end of a battle without a summary), taken
+/// by `restart` once the battle runs again.
+#[derive(Resource, Default)]
+pub struct NextMission(pub bool);
+
+/// The campaign's next mission after this battle: a won battle of a campaign run whose mission has a next one (`campaign::next`).
+pub fn next_mission(run: Option<&campaign::CampaignRun>, outcome: Outcome) -> Option<String> {
+    run.filter(|_| outcome == Outcome::Victory).and_then(|r| campaign::next(&r.mission))
+}
+
 /// The respawned scenario is a fresh battle for the console: no cheats used, `god` off (the new script is vulnerable again).
 /// The developer view survives a restart of the same mission (`show` overlays are rebuilt) but not a different mission.
 fn reset_console_state(cheats: &mut crate::rules::console::Cheats, dev: &mut crate::rules::console::DevView, new_mission: bool) {
@@ -348,7 +357,7 @@ pub fn restart(
     mut cfg: ResMut<Config>,
     mut cheats: ResMut<crate::rules::console::Cheats>,
     mut dev: ResMut<crate::rules::console::DevView>,
-    (script, run): (Option<Res<crate::rules::BattleScript>>, Option<Res<campaign::CampaignRun>>),
+    (outcome, run, mut next_asked): (Res<Outcome>, Option<Res<campaign::CampaignRun>>, ResMut<NextMission>),
     shapes: Res<collision::Shapes>,
     asteroids: Res<data::AsteroidDefs>,
     old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>,
@@ -364,9 +373,9 @@ pub fn restart(
     }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
     let scripted = cfg.script == Some(crate::smoke::Script::Restart) && cfg.frame == 400 && loading.is_none();
-    // N after a won mission continues the campaign.
-    let won = script.is_some_and(|s| s.script.ended.as_ref().is_some_and(|e| e.1));
-    let next = run.filter(|_| keys.just_pressed(KeyCode::KeyN) && won).and_then(|r| campaign::next(&r.mission));
+    // N after a won mission, or the Game Summary's next arrow, continues the campaign.
+    let next_key = keys.just_pressed(KeyCode::KeyN) || std::mem::take(&mut next_asked.0);
+    let next = next_mission(run.as_deref(), *outcome).filter(|_| next_key);
     let asked = request.as_mut().is_some_and(|r| std::mem::take(&mut r.0));
     if !keys.just_pressed(KeyCode::KeyR) && !scripted && !asked && next.is_none() {
         return;
@@ -389,6 +398,8 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(Outcome::Playing)
         .init_resource::<EndMessage>()
         .init_resource::<EndLine>()
+        .init_resource::<EndSummary>()
+        .init_resource::<NextMission>()
         .init_resource::<MapLighting>()
         .add_systems(Update, apply_lighting.run_if(resource_changed::<MapLighting>))
         .add_systems(OnEnter(menu::Screen::Battle), enter_battle)

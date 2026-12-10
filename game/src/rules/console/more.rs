@@ -123,14 +123,12 @@ pub struct ShipInfo {
 pub struct Env {
     /// The player's current target.
     pub target: Option<Entity>,
-    /// The mission's id ("mission03"), for `win`.
-    pub mission: String,
     pub ships: Vec<ShipInfo>,
     /// Where `mark` appends (`<user data>/console_marks.txt`).
     pub marks: Option<std::path::PathBuf>,
     /// The first word of the line, for the message of a refused command.
     pub word: String,
-    /// What the battle offers (`Caps`); a campaign mission by default.
+    /// What the battle offers (`Caps`); a battle with a script by default.
     pub caps: super::Caps,
     /// The human's fleet owner as the battle names it (a skirmish's `player0`, a mission's player group); empty: the script's player.
     pub player: String,
@@ -147,10 +145,9 @@ pub fn marks_path() -> Option<std::path::PathBuf> {
     Some(crate::campaign::user_dir()?.join("console_marks.txt"))
 }
 
-/// 'Goto Next Level' to the mission after `id`: the retail campaign's next one, else an empty world (the plain victory line).
-pub fn win_action(id: &str) -> Value {
-    let world = id.strip_prefix("mission").and_then(|n| n.parse::<u32>().ok()).map_or(String::new(), |n| format!("Mission{:02}.twt", n + 1));
-    json!({"Type": "Goto Next Level", "World": world})
+/// The console's `win`: 'Goto Next Level', which makes the human players the winners (the next mission is the campaign run's).
+pub fn win_action() -> Value {
+    json!({"Type": "Goto Next Level", "World": ""})
 }
 pub fn lose_action() -> Value {
     json!({"Type": "End Game", "Loser - Custom Message String ID": ""})
@@ -191,15 +188,16 @@ impl Script {
             }
             Command::Win | Command::Lose => {
                 let won = matches!(cmd, Command::Win);
-                if env.caps.mission {
-                    if won {
-                        self.console_act(&win_action(&env.mission), w, out);
-                    } else {
-                        self.console_act(&lose_action(), w, out);
+                // One end path (#939 step 8): a battle with a script ends through its rules' actions, as an end rule would, on the
+                // next once-a-second pass; the test arena (no script) is decided at once (`scenario::force_outcome`).
+                if env.caps.rules {
+                    self.console_act(&if won { win_action() } else { lose_action() }, w, out);
+                    if !won {
+                        // 'End Game' alone lets a skirmish's survivors win; the console's `lose` is a defeat on every map.
+                        self.edit_end(|e| e.kind = EndKind::Nobody);
                     }
-                    o.lines.push(if won { "mission won (Goto Next Level)" } else { "mission lost (End Game)" }.into());
+                    o.lines.push(if won { "battle won (Goto Next Level)" } else { "battle lost (End Game)" }.into());
                 } else {
-                    // A skirmish or lobby battle: end it through the path a decided battle takes (`scenario::decide`).
                     o.end_battle = Some(won);
                     o.lines.push(if won { "battle won: ending it as a victory" } else { "battle lost: ending it as a defeat" }.into());
                 }
