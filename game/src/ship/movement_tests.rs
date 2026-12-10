@@ -485,6 +485,11 @@ fn captains_turn_straight_away_from_a_black_hole() {
     assert_eq!(flee(&[(Vec3::new(0.0, 0.0, 300.0), 145.0)], Vec3::new(0.0, 0.0, -100.0)), None);
 }
 
+/// The crew factor (`Ship::crew_speed`, `crew_turn`) of the measured computer skirmish ships: retail Carrack and Barque ran in at exactly
+/// 1.267 x their Emergency Speed. A retail save of such a Carrack holds engineer and navigator factor 1.425 (named crew rated 7), our
+/// uncrewed Cutter 1.125, and 1.425 / 1.125 = 1.267 (docs/re/crew.md).
+const COMPUTER_CREW: f32 = 1.267;
+
 #[test]
 #[ignore = "needs imported assets"]
 fn a_broadside_attacker_circles_an_idle_ship_on_its_turning_circle() {

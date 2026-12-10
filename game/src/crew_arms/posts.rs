@@ -18,15 +18,6 @@ pub(super) fn name(id: &str) -> &str {
     member(id).and_then(|m| m.name.as_deref()).unwrap_or(id)
 }
 
-/// The best `skill` among the campaign roster's crew.
-pub fn best(points: &CampaignPoints, skill: &str) -> Option<f32> {
-    points.crew.iter().filter_map(|c| ability(c, skill)).reduce(f32::max)
-}
-/// Legacy mission-start saves have availability lists but no post assignments: the roster's best gunner crews every gun.
-pub fn accuracy(points: Option<&CampaignPoints>) -> f32 {
-    points.and_then(|p| best(p, "gunnery")).map_or(0.5, |g| 1.0 - 0.8 * g)
-}
-
 #[derive(Component, Clone, PartialEq)]
 pub struct CrewPosts(pub [Vec<String>; 8]);
 impl CrewPosts {
@@ -35,9 +26,12 @@ impl CrewPosts {
         let values: Vec<_> = self.0[role].iter().filter_map(|id| ability(id, skill)).collect();
         (!values.is_empty()).then(|| values.iter().sum::<f32>() / values.len() as f32)
     }
-    /// Gunnery of the gunner in slot `slot` (the order of the ship's selectable banks); a generic hand (0.1) when the slot is empty or hidden.
+    /// Gunnery (0..1) of the gunner in slot `slot` (the order of the ship's selectable banks). An empty slot is manned by the stand-in,
+    /// the captain (failing that the first mate), and a ship with neither has skill 0 (#939, read from the original). PROVISIONAL: the
+    /// captain before the first mate, as for the other posts' stand-in (`post_factor`).
     pub fn gunner_skill(&self, slot: Option<usize>) -> f32 {
-        slot.and_then(|k| self.0[0].get(k)).and_then(|id| ability(id, "gunnery")).unwrap_or(DEFAULT_HAND)
+        let gunner = slot.and_then(|k| self.0[0].get(k)).or(self.0[1].first()).or(self.0[2].first());
+        gunner.and_then(|id| ability(id, "gunnery")).unwrap_or(0.0)
     }
     /// (top-speed, rudder-torque) factors: engineers' engineering and the helmsman's navigation (docs/re/crew.md).
     pub fn handling(&self, caps: &[u32; 8]) -> (f32, f32) {
@@ -82,16 +76,6 @@ pub fn generic_posts(skill: crate::boarding::Skill, caps: &[u32; 8], race: &str)
     };
     let id = format!("Crew_General_{faction}_{level}");
     CrewPosts(std::array::from_fn(|r| vec![id.clone(); caps[r] as usize]))
-}
-
-/// The crew a ship fights with when it has no posts of its own: its level's generic crew of its hull's faction. `None` for a human
-/// player's ship (`human`: default hands, or the campaign roster, which the caller knows). The original tests neither owner nor side
-/// for the generic crew (#719): only a human's own ships carry a roster instead.
-pub fn fallback_posts(human: bool, boarding: Option<&crate::boarding::Boardable>, class: &crate::data::Class) -> Option<CrewPosts> {
-    if human {
-        return None;
-    }
-    Some(generic_posts(boarding?.skill, &crate::boarding::counts(&class.name), &class.race))
 }
 
 /// Leadership (docs/re/crew.md): each ship draws two chances in [0, 1) once; every crewman but the captain and first mate gains 0.1

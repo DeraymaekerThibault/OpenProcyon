@@ -191,8 +191,8 @@ Implemented behaviour:
   rolls back the transaction and appears on screen.
 - Gunners affect only their assigned ship's accuracy, with `1 - 0.8 * skill`; engineers affect that ship's crew-repair odds using the
   existing provisional repair mapping. Assigned named members replace generic hands' combat contribution in boarding strength.
-  Unfilled posts retain generic sailors. Re-applying an unchanged outfit does not heal boarding casualties. Older saves without
-  assignments retain the former roster-best gunnery/engineering fallback until an outfit is created for that ship.
+  Unfilled posts retain generic sailors. Re-applying an unchanged outfit does not heal boarding casualties. A ship without
+  assignments (older saves included) fights with empty posts: there is no roster-wide fallback (#939, crew.md).
 - A whole-bank purchase checks compatibility/race, prices all mounts, refuses insufficient funds/already equipped, replaces each
   turret hierarchy, and switches firing/reload data to the equipped definition. Both HUDs rebuild icons and use the equipped gun's
   recharge timing; refit re-arms the same equipment. Authored class mounts and other ships are never mutated.

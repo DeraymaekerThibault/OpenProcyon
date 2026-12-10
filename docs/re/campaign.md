@@ -267,7 +267,7 @@ skirmish map: neither action depends on the map's campaign flag (the rule record
 the retail skirmish scripts use them exactly as the missions do). So on a skirmish map with a script, as in a mission:
 
 - **Setup Ship** gives the placed ship with its `World Object ID` its Can Be Boarded flag (`Boardable`; off unless TRUE) and the generic
-  crew of its `Crew Skill Level` (boarding strength, handling and sight; [crew.md](crew.md)). Iron War gives every ship `Boardable:
+  crew of its `Crew Skill Level` (boarding strength, handling and sight; [crew.md](crew.md)), which adjusts the ship's crew and arms record. Iron War gives every ship `Boardable:
   FALSE`, so nothing on that map can be captured, and its Ironclad an Elite crew. A human player's ship takes only the flag; its crew
   comes from its posts. A fleet built in the lobby is not placed by the map, so no Setup Ship names it: it keeps its lobby crew and
   stays boardable. Its stance and path run as ordinary rules.

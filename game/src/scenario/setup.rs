@@ -2,6 +2,7 @@
 //! way for every map. The original applies both on every map, campaign mission or not (docs/re/campaign.md "Placement setups"). The rest of each action (a ship's stance and path) runs as an ordinary rule (`rules::eval`).
 use crate::boarding::{Boardable, Skill};
 use crate::combat::IslandGunnery;
+use crate::crew_arms::CrewArms;
 use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -31,17 +32,13 @@ impl ShipSetup {
         ShipSetup { skill: Skill::parse(a["Crew Skill Level"].as_str().unwrap_or_default()), boardable: crate::data::wot_flag(&a["Boardable"]) }
     }
 
-    /// Applies the setup to the placed ship `e` of class `class`. `crew`: the ship's crew is the setup's generic crew (a computer's
-    /// ship that brings no crew of its own); otherwise only the Boardable flag applies and the crew comes from the ship's posts (a
-    /// human's ship, or a fleet built in the lobby).
-    pub fn apply(self, commands: &mut Commands, e: Entity, class: &str, crew: bool) {
-        let skill = if crew { self.skill } else { Skill::Average };
-        commands.entity(e).insert(Boardable::ship(class, skill, self.boardable));
-        if crew {
-            let f = skill.handling();
-            commands.entity(e).entry::<crate::Ship>().and_modify(move |mut ship| (ship.crew_speed, ship.crew_turn) = (f, f));
-            commands.entity(e).insert(crate::environment::ScanFactor(skill.scan()));
-        }
+    /// Adjusts the placed ship `e` (class `class`) and its crew and arms record: the Boardable flag always, and on a computer's ship
+    /// (`computer`) that brings no named crew the setup's generic crew (`CrewArms::generic`). A human's ship, or one whose fleet was
+    /// built in the lobby, keeps the crew of its record. Returns the record to insert.
+    pub fn apply(self, commands: &mut Commands, e: Entity, class: &str, record: CrewArms, computer: bool) -> CrewArms {
+        let generic = computer && record.crew.iter().all(Vec::is_empty);
+        commands.entity(e).insert(Boardable::ship(class, if generic { self.skill } else { Skill::Average }, self.boardable));
+        if generic { CrewArms { generic: Some(self.skill), ..record } } else { record }
     }
 }
 

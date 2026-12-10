@@ -71,6 +71,8 @@ pub fn spawn_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, 
         combat::Fires::default(),
         // A ship no Setup Ship touches (a lobby-built fleet's) can be boarded; a map-placed ship takes its Setup Ship (`setup`).
         boarding::Boardable::ship(&class.name, boarding::Skill::Average, true),
+        // Every ship carries a crew and arms record (empty posts, stock guns until its source fills it; `crew_arms::apply`).
+        crate::crew_arms::CrewArms::default(),
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset(class.glb.clone()))),
         Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
     ));
@@ -87,20 +89,6 @@ pub fn spawn_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library, 
     commands.entity(id).insert(guns);
     combat::spawn_engines(commands, fxl, lib, id, ci, Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)));
     id
-}
-
-/// The crew of a ship placed without one (`class` is its ship class). A human's (or a lobby-built computer fleet's) ship has every post
-/// held by the rating-1 hand, which still gives the lookout factor 1.125 (retail saves). A computer's pre-placed ship has the measured
-/// crewed handling factor. Map ships and ships the rules spawn (`OP Spawn Ship`) get it alike.
-pub fn uncrewed(commands: &mut Commands, e: Entity, class: &str, human: bool) {
-    if human {
-        let scan = crate::crew_arms::CrewPosts(Default::default()).scan(&crate::boarding::counts(class));
-        commands.entity(e).insert(crate::environment::ScanFactor(scan));
-    } else {
-        commands.entity(e).entry::<Ship>().and_modify(|mut s| (s.crew_speed, s.crew_turn) = (ship::COMPUTER_CREW, ship::COMPUTER_CREW));
-        // PROVISIONAL: the crew factor matching the measured speed (Average-to-Elite, retail save scale)
-        commands.entity(e).insert(crate::environment::ScanFactor(1.35));
-    }
 }
 
 /// Game axes (x starboard, y forward, z up) to Bevy (x, z, -y), as in the GLB export.
@@ -461,25 +449,18 @@ fn spawn_skirmish(
                 None => label.unwrap_or_else(|| name.clone()),
             };
             commands.entity(e).insert(campaign::MissionShip::placed(id.unwrap_or(-1), unit_name));
-            // A computer fleet built in the lobby carries its crew (`SkirmishCrew` below); its ships left without crew have empty posts
-            // like ours (retail saves: factor 1.125, scan x1.125). A ship the map placed takes its Setup Ship, as in a mission: its
-            // Boardable flag always, its crew skill when a computer plays it (a human's crew comes from its posts). Only placed ships
-            // have ids, so a lobby-built fleet has no Setup Ship. A computer's pre-placed ship without one keeps the measured crewed factor.
+            // The ship's crew and arms record: its lobby picks (a human's, or the computer's fleet roll; a ship left without crew has
+            // empty posts like ours). A ship the map placed then takes its Setup Ship, as in a mission: its Boardable flag always, its
+            // generic crew when a computer plays it and it brings no crew. Only placed ships have ids, so a lobby-built fleet has no
+            // Setup Ship. A computer's placed ship without one has the Average generic crew, as a mission ship without one does.
+            let record = crate::crew_arms::CrewArms { crew: g.crew.get(i).cloned().unwrap_or_default(), banks: g.weapons.get(i).cloned().unwrap_or_default(), generic: None };
             let built = g.crew.iter().any(|c| c.iter().any(|r| !r.is_empty()));
-            let setup = id.and_then(|id| setups.ship(id));
-            if let Some(setup) = setup {
-                setup.apply(commands, e, name, !g.human);
-            } else if !g.human && !built {
-                uncrewed(commands, e, name, false);
-            }
-            if let Some(fit) = g.weapons.get(i).filter(|fit| !fit.is_empty()) {
-                commands.entity(e).insert(crate::crew_arms::WeaponFit(fit.clone()));
-            }
-            if let Some(crew) = g.crew.get(i).filter(|c| c.iter().any(|r| !r.is_empty())) {
-                commands.entity(e).insert(crate::crew_arms::SkirmishCrew(crew.clone()));
-            } else if g.human || built {
-                uncrewed(commands, e, name, true);
-            }
+            let record = match id.and_then(|id| setups.ship(id)) {
+                Some(setup) => setup.apply(commands, e, name, record, !g.human),
+                None if !g.human && !built => crate::crew_arms::CrewArms::generic(boarding::Skill::Average),
+                None => record,
+            };
+            commands.entity(e).insert(record);
             if g.human && i == 0 {
                 commands.entity(e).insert(crate::commands::Commander(player.unwrap_or_default()));
             }

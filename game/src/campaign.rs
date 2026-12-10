@@ -97,8 +97,7 @@ impl MissionBase {
 #[derive(Resource, Default)]
 pub struct CampaignPoints {
     pub total: u32,
-    /// Retail availability lists, distinct from purchased crew and equipped guns. `crew` is also the roster whose best gunner crews
-    /// every gun of a legacy save without post assignments (`crew_arms::best`).
+    /// Retail availability lists, distinct from purchased crew and equipped guns.
     pub crew: Vec<String>,
     pub arms: Vec<String>,
     /// What the Crew and Arms screens open now offer: the mission's own lists (`crew_pool`, `arms_pool`), when it authors them. Not
@@ -633,10 +632,11 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: 
         if boat {
             commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: s["group"].as_str().unwrap_or("").into() }).remove::<crate::ship::FleetMember>();
         }
-        // Setup Ship: 'Crew Skill Level' and 'Boardable' (a ship without one: an Average crew that cannot be boarded). The campaign
-        // roster's ships take their crew from their posts afterwards (`crew_arms::apply_outfit`).
+        // Setup Ship: 'Crew Skill Level' and 'Boardable' (a ship without one: an Average crew that cannot be boarded). The human's ships
+        // take their crew and arms record from the campaign roster afterwards (`crew_arms::campaign_records`).
         let setup = setups.ship(id).unwrap_or(crate::scenario::setup::ShipSetup { skill: crate::boarding::Skill::Average, boardable: false });
-        setup.apply(commands, e, s["type"].as_str().unwrap_or_default(), true);
+        let record = setup.apply(commands, e, s["type"].as_str().unwrap_or_default(), default(), boat || side != Side::Player);
+        commands.entity(e).insert(record);
         if primary && side == Side::Player {
             commands.entity(e).insert(crate::commands::Commander::default());
         }

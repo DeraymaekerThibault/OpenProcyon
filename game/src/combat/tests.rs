@@ -271,7 +271,9 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
     let c = lib.index("Ship_Navy_Torpedo");
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
     let ms = crate::campaign::MissionShip { id: 1, name: "p".into(), invuln: 1.0, visible: true, ..Default::default() };
-    let player_ship = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), ms, PlayerShip)).id();
+    // Its gunners: an Average generic crew (gunnery 6), close to the 0.5 accuracy the old campaign roster fallback gave it.
+    let posts = crate::crew_arms::CrewArms::generic(crate::boarding::Skill::Average).posts(&lib.classes[c]);
+    let player_ship = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), ms, PlayerShip, posts)).id();
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -1009,23 +1011,23 @@ fn computer_engineers_reproduce_the_measured_hull_repair() {
 #[test]
 #[ignore = "needs imported assets"]
 fn computer_ships_use_their_own_crew_for_repair() {
-    use crate::boarding::{Boardable, Skill};
+    use crate::boarding::Skill;
     let lib = crate::testutil::lib();
     let c = lib.index("Ship_Pirate_Barque");
     let class = &lib.classes[c];
+    use crate::crew_arms::CrewArms;
     let slots = |skill: Skill, role: usize| {
-        let boardable = Boardable::ship(&class.name, skill, true);
-        let generic = crate::crew_arms::fallback_posts(false, Some(&boardable), class);
-        damage::crew_slots(crate::scenario::SpawnIndex(0), class, generic.as_ref(), role, "engineering")
+        let generic = CrewArms::generic(skill).posts(class);
+        damage::crew_slots(crate::scenario::SpawnIndex(0), class, Some(&generic), role, "engineering")
     };
     let (green, elite) = (slots(Skill::Green, 4), slots(Skill::Elite, 5));
     assert!(!green.is_empty() && green.iter().all(|v| (0.3..=0.45).contains(v)), "green engineers {green:?}");
     assert!(!elite.is_empty() && elite.iter().all(|v| (0.8..=1.0).contains(v)), "elite riggers {elite:?}");
-    // A human player's ship keeps its own rule: no crew record, no generic crew.
-    let boardable = Boardable::ship(&class.name, Skill::Elite, true);
-    assert!(crate::crew_arms::fallback_posts(true, Some(&boardable), class).is_none());
+    // A record without a generic crew seats only its named crew: empty posts hold rating-1 hands.
+    let empty = CrewArms::default().posts(class);
+    assert!(empty.0.iter().all(Vec::is_empty));
     // The generic crewman is the hull's faction's (#719): a Pirate hull carries the Pirate crew, a Procyon hull the Procyon one.
-    let crewman = |name: &str| crate::crew_arms::fallback_posts(false, Some(&boardable), &lib.classes[lib.index(name)]).map(|p| p.0[1][0].clone());
+    let crewman = |name: &str| CrewArms::generic(Skill::Elite).posts(&lib.classes[lib.index(name)]).0[1].first().cloned();
     assert_eq!(crewman("Ship_Pirate_Barque").as_deref(), Some("Crew_General_Pirate_Elite"));
     assert_eq!(crewman("Ship_Procyon_Submersible").as_deref(), Some("Crew_General_Procyon_Elite"));
     assert_eq!(crewman("Ship_Navy_Cutter").as_deref(), Some("Crew_General_Navy_Elite"));

@@ -14,7 +14,7 @@ pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, R
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{
     ClassKind, HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, SceneryKind, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, may_be_armed,
-    scenery_kind, scenery_transform, spawn_scenario, spawn_ship, takes_owner, uncrewed,
+    scenery_kind, scenery_transform, spawn_scenario, spawn_ship, takes_owner,
 };
 #[cfg(test)]
 use spawn::{ambient_effect, base_owner, skirmish_refusal};

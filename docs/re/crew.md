@@ -116,9 +116,22 @@ to the point ([skirmish-setup.md](skirmish-setup.md)). Not resolved: the choice 
   a ship; which slots are filled (the spread) is not resolved. Measured speed factors are relative to the uncrewed ship (c(1) = 1), whose saved factor
   is 1.125, so speed follows the saved factor itself (see "Saved crew factors" above).
   Computer skirmish ships ran in at 1.267 × Emergency, between this curve's Average (1.219) and Elite (1.296).
-  Remake: mission ships take the middle of their crew level's saved range / 1.125 for speed and rudder
-  (`boarding::Skill::handling`); computer skirmish ships use the measured 1.267.
+  Remake: placed computer ships take the middle of their crew level's saved range / 1.125 for speed and rudder
+  (`boarding::Skill::handling`); computer skirmish fleets carry their named crew (above), whose factors follow from their posts.
 - Spotting range. (Repair Rate: refit-resupply.md 3.4; rate of fire: gunnery.md#gunners.)
+
+## One crew and arms record (#939, read from the original)
+The original keeps one crew-and-arms record per ship (the named crew of each post, the gun of each weapon bank) and applies it through one
+routine at every launch, whatever it came from: the campaign roster, the lobby (a human's picks or the computer's fleet roll). A map's Setup
+Ship then adjusts it. A ship's gunners come from its own crew posts: an empty gunner slot is manned by the captain / first-mate stand-in,
+and a ship with an empty roster has gunnery 0 (full torpedo reload time, the widest spread). There is no roster-wide or per-mode fallback.
+Remake: `crew_arms::CrewArms` is the record; every ship carries one (`spawn_ship` gives an empty one) and `crew_arms::apply` turns a
+changed record into posts, handling, sight, boarding crews and guns. The sources: the campaign outfit for the human's ships
+(`crew_arms::campaign_records`, also rerun when the Crew & Arms screen or the command ship changes it), the lobby's crew and gun picks
+(`scenario::spawn`), and a Setup Ship's generic crew on a computer's placed ship that brings no named crew (`scenario::setup`). A
+computer's placed ship without a Setup Ship (and a computer's `OP Spawn Ship`) has the Average generic crew, as a mission ship without
+one does. PROVISIONAL: the captain before the first mate as a gunner's stand-in; a generic crew keeps its level's saved handling and sight
+(`boarding::Skill::handling`, `scan`) rather than the per-crewman values.
 
 ## Engineers lower the critical-hit chance of their own ship (unchecked against play, 2026-11, not yet measured in play)
 For every section a hit reaches, including the neighbours that take the 0.4 spill, the chance of a critical on that section is

@@ -173,7 +173,7 @@ fn launch(
                     ..Ship::new(lib.index(&boat.name), Side::Player)
                 },
             ))
-            .remove::<(crate::boarding::Boardable, MissionShip)>();
+            .remove::<(crate::boarding::Boardable, MissionShip, crate::crew_arms::CrewArms)>();
         present.push((None, owner.clone()));
     }
 }

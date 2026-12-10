@@ -133,7 +133,7 @@ skill can read N/A). Dragging one onto a post spends its cost (a 9-point captain
   for is dimmed. A double-click on a row (0.4 s, `menu::ClickClock`) fits it to the selected bank, a plain click still picks it for dragging.
   Shift-click fits it to every bank of the same mount type on the ship (`banks_for`, the banks `bank_compatible` accepts) in one transaction
   (`fit_guns`): the summed change is charged at once, or the points message appears and nothing changes. There is no drawn button for it yet.
-- In battle the human fleet's named crew become `CrewPosts` (speed and rudder factors, boarding crews) through `SkirmishCrew`.
+- In battle the human fleet's named crew become `CrewPosts` (speed and rudder factors, boarding crews) through the ship's crew and arms record (`crew_arms::CrewArms`, crew.md).
   Named gunners (posts) already drive the human ships' accuracy and gun reload (`combat/gunnery.rs`, docs/re/gunnery.md).
 - Load / Save Fleet, Crew and Arms (`profiles.rs`, `Skirmish::open_profile` / `do_profile`, `Slot::apply_profile`, dialog drawn by `classic/menu.rs` `profile_dialog`
   on the Ships and Crew/Arms screens): same dialog as above (retail Load Fleet on the Ships screen: the frame art's translucent middle shows the screen behind it, with no extra dimming; ours matches), our own JSON files (`docs/data-format.md`). A fleet file lists the human fleet type's hulls
