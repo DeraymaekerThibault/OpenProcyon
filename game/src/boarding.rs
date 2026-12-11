@@ -187,7 +187,8 @@ pub enum BoardMsg {
         target: Entity,
     },
 }
-/// A capture by boarding, for the rules' capture counts and group rule (the two owners' player names, `alliance::Alliances::owner`).
+/// A capture by boarding (the two owners' player names, `alliance::Alliances::owner`). The rules read `by` and `unit` for 'Team has
+/// captured' and the group rule; no boarding feeds 'Player Vs Player capture count', the lifeboat tally (#941).
 #[derive(Message)]
 pub struct Captured {
     pub by: crate::names::Owner,
