@@ -151,8 +151,8 @@ pub struct RuleShip {
     pub cloak: Option<&'static crate::cloak::Cloak>,
     /// Not retail: the crew was ordered off by `OP Abandon Ship` (lifeboats.rs).
     pub abandoned: Has<crate::lifeboats::Abandoned>,
-    /// A pre-placed lifeboat (mission 4): its rules owner is the name it carries (#940).
-    pub boat: Option<&'static mut crate::lifeboats::Lifeboat>,
+    /// A pre-placed lifeboat (mission 4).
+    pub boat: Has<crate::lifeboats::Lifeboat>,
     /// Its dock routine: 'Is Docked' reads what it is docked with.
     pub docker: Option<&'static crate::docking::Docker>,
     /// A captain of a human's fleet: a hold ends its destination (`ship::hold_stop`).
@@ -212,8 +212,7 @@ pub(super) fn build_world(
     world
 }
 
-/// The ships as rule units, with their damage and vital sections; each one's owner is the player of its side in `table` (a lifeboat's,
-/// the name it carries, #940).
+/// The ships as rule units, with their damage and vital sections; each one's owner is the player of its side in `table`.
 fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Alliances) -> Vec<Unit> {
     ships
         .iter()
@@ -223,7 +222,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 if h.sections.is_empty() { 0.0 } else { h.sections.iter().zip(&class.sections).map(|(x, c)| 1.0 - x / c.hp.max(1.0)).sum::<f32>() / h.sections.len() as f32 };
             Unit {
                 name: m.name.as_str().into(),
-                owner: boat.map_or_else(|| table.owner(ship.side), |b| b.owner.clone()).as_str().into(),
+                owner: table.owner(ship.side).as_str().into(),
                 alive: !h.destroyed,
                 visible: m.visible,
                 primary,
@@ -235,7 +234,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 damage: (1.0 - h.core / class.core_hp).max(secs).clamp(0.0, 1.0),
                 vital: Some(crate::combat::vital_damage(&class.sections, &h.sections)),
                 docked_at: docker.and_then(crate::docking::Docker::docked_with),
-                lifeboat: boat.is_some(),
+                lifeboat: boat,
                 ..Unit::new(e, m.id, sim_pos(tf, interp))
             }
         })
@@ -289,13 +288,9 @@ fn update(
     // Captures first, so the rules see this frame's units in the groups they are in after it.
     let campaign = crate::scenario::Battle::campaign(extra.battle.as_deref());
     for c in extra.captured.read() {
-        let base = extra.fx.bases.contains(c.unit);
-        script.record_capture(&c.by, &c.victim, c.unit, base);
-        // Every capture of a ship changes its owner: only a ship boards, and only an enemy.
-        if campaign
-            && !base
-            && let Ok(s) = ships.get(c.unit)
-        {
+        script.record_capture(&c.by, c.unit);
+        // Every capture of a ship changes its owner: only a ship boards, and only an enemy (a base has no `Ship`, so it keeps its groups).
+        if campaign && let Ok(s) = ships.get(c.unit) {
             script.leave_groups(c.unit, s.mission.id);
         }
     }

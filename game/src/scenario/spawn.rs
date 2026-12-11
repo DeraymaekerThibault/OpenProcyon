@@ -374,8 +374,8 @@ struct FleetShip {
     /// A computer plays it and its fleet brings no named crew: it takes its Setup Ship's generic crew (`ShipSetup::apply`).
     generic: bool,
     commander: Option<crate::commands::PlayerId>,
-    /// A placed lifeboat (mission 4) and the owner it rescues for.
-    lifeboat: Option<String>,
+    /// A placed lifeboat (mission 4).
+    lifeboat: bool,
     colour: Option<Color>,
     summary: Option<String>,
 }
@@ -394,8 +394,8 @@ fn spawn_fleet_ship(commands: &mut Commands, assets: &AssetServer, lib: &Library
     if let Some(p) = s.commander {
         commands.entity(e).insert(crate::commands::Commander(p));
     }
-    if let Some(owner) = s.lifeboat {
-        commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: owner.into() });
+    if s.lifeboat {
+        commands.entity(e).insert(crate::lifeboats::Lifeboat);
     }
     if let Some(c) = s.colour {
         commands.entity(e).insert(PlayerColor(c));
@@ -447,10 +447,10 @@ fn mission_fleet(commands: &mut Commands, lib: &Library, mission: &mut crate::ru
             let id = s["id"].as_i64().unwrap_or(-1);
             let class = s["type"].as_str().unwrap_or_default().to_string();
             let group = s["group"].as_str().unwrap_or_default();
-            // Each ship fights for its owner's side in the alliance table; a pre-placed lifeboat (mission 4, a real one, found by the
-            // class flag) for the human's, outside any fleet roster.
+            // Each ship fights for its owner's side in the alliance table, a pre-placed lifeboat too (mission 4, a real one, found by
+            // the class flag), outside any fleet roster.
             let boat = lib.classes.iter().any(|c| c.is_lifeboat && c.name == class);
-            let side = if boat { Side::Player } else { alliances.side_or_neutral(group) };
+            let side = alliances.side_or_neutral(group);
             // Jim spawns at his placed position and drives the retail 'Jim Arriving @ Start of Mission' path (rule 1).
             let forward = game_rotation(&s["rot"]) * Vec3::NEG_Z;
             FleetShip {
@@ -466,7 +466,7 @@ fn mission_fleet(commands: &mut Commands, lib: &Library, mission: &mut crate::ru
                 record: default(),
                 generic: boat || side != Side::Player,
                 commander: (id == primary_id && side == Side::Player).then(crate::commands::PlayerId::default),
-                lifeboat: boat.then(|| group.to_string()),
+                lifeboat: boat,
                 colour: None,
                 summary: None,
                 class,
@@ -661,7 +661,7 @@ fn lobby_fleet(commands: &mut Commands, lib: &Library, cfg: &Config, map: &serde
                 record: crate::crew_arms::CrewArms { crew: g.crew.get(i).cloned().unwrap_or_default(), banks: g.weapons.get(i).cloned().unwrap_or_default(), generic: None },
                 generic: !g.human && !built,
                 commander: (g.human && i == 0).then(|| player.unwrap_or_default()),
-                lifeboat: None,
+                lifeboat: false,
                 colour,
                 summary: shown.clone(),
             });
@@ -900,7 +900,7 @@ fn spawn_arena(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl
             record: default(),
             generic: side != Side::Player,
             commander: (slot == Some(0)).then(crate::commands::PlayerId::default),
-            lifeboat: None,
+            lifeboat: false,
             colour: None,
             summary: None,
         };
@@ -914,10 +914,6 @@ pub(super) fn base_owner(object: &serde_json::Value, players: &[serde_json::Valu
     let placed = || object["player"].as_u64().filter(|_| takes_owner).and_then(|i| players.get(i as usize)).and_then(|p| p["name"].as_str()).unwrap_or_default().to_string();
     setup_owner.map_or_else(placed, String::from)
 }
-
-/// The side a volcano fires its shells for (`combat::gunnery`) and an ownerless dragon breathes for: hostile to every ship. A volcano
-/// itself belongs to NO PLAYER (`spawn_bases`); #940 replaces this made-up side with the original's volcano aim rule.
-pub const HOSTILE_TO_ALL: Side = Side(u8::MAX);
 
 /// Where a map object sits: `pos - rotation * origin`, so meshes, gun mounts, dock points and collision move together. `origin` is
 /// the model-frame point placed at `pos` (game axes): the object's own `scene_origin`, else its type's in `scenery`
@@ -954,5 +950,61 @@ mod island_sound_tests {
         assert!(super::islands_make_sounds(&serde_json::json!({})));
         assert!(super::islands_make_sounds(&serde_json::json!({"islands_make_sounds": true})));
         assert!(!super::islands_make_sounds(&serde_json::json!({"islands_make_sounds": false})));
+    }
+}
+
+#[cfg(test)]
+mod relation_tests {
+    use super::*;
+
+    /// The bases of map `map` as `spawn_bases` places them (every object with an id, no models), with the map's alliance table.
+    fn bases(map: &str) -> (App, alliance::Alliances) {
+        let mut app = crate::testutil::asset_app();
+        let lib = crate::testutil::lib();
+        let script = crate::rules::BattleScript::load_id(map);
+        let data = data::map_json(map).unwrap();
+        let objects: Vec<(Entity, serde_json::Value)> =
+            data["objects"].as_array().unwrap().iter().filter(|o| o.get("id").is_some()).map(|o| (app.world_mut().spawn(Transform::default()).id(), o.clone())).collect();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let players = data["players"].as_array().cloned().unwrap_or_default();
+        let table = script.script.alliances.clone();
+        spawn_bases(&mut app.world_mut().commands(), &assets, &lib, &objects, &players, &super::super::setup::Setups::read(&script.data), &table);
+        app.world_mut().flush();
+        app.insert_resource(lib);
+        (app, table)
+    }
+
+    /// #940 on maps with volcanoes and unowned islands (mission 8, Diablo Straight) and on mission 11's pirate base: every volcano and
+    /// every island no player owns is NO PLAYER's, so the relation test never makes it hostile to anyone (a volcano aims by its own
+    /// rule, `combat::gunnery::base_fire`); an island stance the original's table does not know scans nothing; a known one still does.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn volcanoes_and_unowned_islands_are_no_players_and_unknown_stances_never_scan() {
+        for map in ["mission08", "diablo_straight", "mission11"] {
+            let (mut app, table) = bases(map);
+            let lib = crate::testutil::lib();
+            let mut q = app.world_mut().query::<(&campaign::MissionBase, Option<&combat::ArmedBase>, Option<&combat::IslandGunnery>)>();
+            let found: Vec<_> = q.iter(app.world()).map(|(b, a, g)| (b.id, b.side, a.map(|a| lib.classes[a.class].clone()), g.copied())).collect();
+            let sides: Vec<Side> = (0..=8).map(Side).chain([alliance::NEUTRAL]).collect();
+            let volcanoes = found.iter().filter(|f| f.2.as_ref().is_some_and(|c| c.kind.kind == SceneryKind::Island)).count();
+            assert!(map == "mission11" || volcanoes > 0, "{map}: armed volcanoes");
+            for (id, side, class, gunnery) in &found {
+                let island = class.as_ref().is_none_or(|c| c.kind.kind == SceneryKind::Island);
+                if island && class.as_ref().is_none_or(|c| !c.name.starts_with("Base_")) {
+                    assert_eq!(*side, alliance::NEUTRAL, "{map}: island {id} is NO PLAYER's");
+                    assert!(sides.iter().all(|s| !table.hostile(*side, *s) && !table.hostile(*s, *side)), "{map}: island {id} is nobody's foe");
+                }
+                if let (Some(class), Some(g)) = (class, gunnery)
+                    && class.kind.kind != SceneryKind::Island
+                {
+                    let expected = match (map, id) {
+                        // The "AI STANCE" placeholder: no scanning (it fired before #940, once a rule hands it to the "Pirate base" player).
+                        ("mission11", 389) => true,
+                        _ => false,
+                    };
+                    assert_eq!(g.silent, expected, "{map}: base {id} ({})", class.name);
+                }
+            }
+        }
     }
 }

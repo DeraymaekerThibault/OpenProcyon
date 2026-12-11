@@ -674,7 +674,7 @@ fn find_contacts(
     mission: Option<Res<crate::rules::BattleScript>>,
     player: Single<&Transform, With<PlayerShip>>,
     others: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>), Without<PlayerShip>>,
-    (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
+    (sensors, table, lib): (Res<crate::environment::Sensors>, crate::alliance::Viewer, Res<crate::combat::Library>),
     mut out: ResMut<Contacts>,
 ) {
     let on = mission.as_deref().is_none_or(|m| m.script.radar);
@@ -684,7 +684,9 @@ fn find_contacts(
         others
             .iter()
             .filter(|_| on)
-            .filter(|(e, sh, h, _, ms)| table.friendly(sh.side) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref()))
+            .filter(|(e, sh, h, _, ms)| {
+                table.friendly(crate::alliance::Party::ship(sh, &lib)) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref())
+            })
             .map(|(_, _, _, tf, _)| {
                 let l = inv * (tf.translation - player.translation);
                 Vec2::new(l.x, -l.z) / RADAR_RANGE

@@ -156,7 +156,7 @@ fn describe(
     mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Has<PlayerShip>)>,
     animals: Query<(Entity, &Transform), (With<crate::environment::SpaceAnimal>, Without<Ship>)>,
-    (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
+    (sensors, table, lib): (Res<crate::environment::Sensors>, crate::alliance::Viewer, Res<crate::combat::Library>),
     fleets: Res<crate::ship::Fleets>,
 ) {
     contents.icons.clear();
@@ -171,7 +171,7 @@ fn describe(
         if is_player {
             icon(MapIconKind::PlayerShip, transform);
         } else if !health.destroyed && mission_ship.is_none_or(|m| m.visible) && sensors.player_sees(entity, mission.as_deref()) {
-            icon(if table.friendly(ship.side) { MapIconKind::AlliedShip } else { MapIconKind::EnemyShip }, transform);
+            icon(if table.friendly(crate::alliance::Party::ship(ship, &lib)) { MapIconKind::AlliedShip } else { MapIconKind::EnemyShip }, transform);
         }
     }
     for (entity, transform) in &animals {

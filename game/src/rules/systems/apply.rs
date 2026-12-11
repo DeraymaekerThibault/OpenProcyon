@@ -347,12 +347,9 @@ pub(in crate::rules) fn apply(
                             shell.side = side;
                         }
                     }
-                    // A ship's one owner; a lifeboat keeps its friendly side and takes the name (#940).
-                    if let Ok(RuleShipItem { ship: mut sh, boat, .. }) = ships.get_mut(e) {
-                        match boat {
-                            Some(mut boat) => boat.owner = o.as_str().into(),
-                            None => sh.side = side,
-                        }
+                    // A ship's one owner, a lifeboat's too (#940).
+                    if let Ok(RuleShipItem { ship: mut sh, .. }) = ships.get_mut(e) {
+                        sh.side = side;
                     }
                 }
             }

@@ -464,15 +464,26 @@ pub fn ai(
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
     let now = time.elapsed_secs();
-    // (entity, position, side, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed target, visible)
-    type Snap = (Entity, Vec3, Side, bool, f32, Option<Side>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
+    // (entity, position, the relation test's party, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed
+    // target, visible)
+    type Snap = (Entity, Vec3, crate::alliance::Party, bool, f32, Option<Side>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
     // In spawn order: a ship adopts the first fleet mate's or ally's target in this list, which must not follow query order (#369 section 3).
     let snap: Vec<Snap> = crate::scenario::in_spawn_order(&spawn_order, ships.iter(), |x| x.0)
         .into_iter()
         .map(|(e, t, s, h, _, _, m, _)| {
             let aimed = targets.of(e);
             let visible = !scripted.get(e).is_ok_and(|m| !m.visible) && !cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
-            (e, t.translation, s.side, !h.destroyed, lib.classes[s.class].radius, m.map(|_| s.side), (*t, s.class, h.sections.clone()), aimed, visible)
+            (
+                e,
+                t.translation,
+                crate::alliance::Party::ship(s, &lib),
+                !h.destroyed,
+                lib.classes[s.class].radius,
+                m.map(|_| s.side),
+                (*t, s.class, h.sections.clone()),
+                aimed,
+                visible,
+            )
         })
         .collect();
     breakoffs.retain(|e, _| snap.iter().any(|f| f.0 == *e));
@@ -525,17 +536,20 @@ pub fn ai(
         // on everyone but are no base to go for (retail Diablo Strait: the computer came for our ships).
         let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;
         type Base<'a> = (Entity, &'a Transform, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
-        let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, s.side)) && !b.2.destroyed && !island(b.3);
-        let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), s.side));
+        let us = crate::alliance::Party::ship(&s, &lib);
+        // A lifeboat keeps its owner (#940) but is captained as before, when every boat was the human's: it never explores, rams or
+        // adopts a target (the relation test already makes every ship, base and dragon its friend).
+        let human = human || us.lifeboat;
+        let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, us)) && !b.2.destroyed && !island(b.3);
+        let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), us));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
         let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_scan(e, t), targets_me };
         let mut options: Vec<Seen> =
-            snap.iter().filter(|f| f.0 != e && table.hostile(f.2, s.side) && f.3).map(|f| seen(f.1, f.0, false, f.8 && (targets.of(f.0) == Some(e) || f.7 == Some(e)))).collect();
+            snap.iter().filter(|f| f.0 != e && table.hostile(f.2, us) && f.3).map(|f| seen(f.1, f.0, false, f.8 && (targets.of(f.0) == Some(e) || f.7 == Some(e)))).collect();
         options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
         options.extend(bases.iter().filter(|b| hostile_base(b)).map(|b| seen(b.1.translation, b.0, true, false)));
-        let valid = |t: Entity| {
-            snap.iter().any(|f| f.0 == t && table.hostile(f.2, s.side) && f.3) || bases.get(t).is_ok_and(|b| hostile_base(&b)) || dragon(t).is_some() || rock(t).is_some()
-        };
+        let valid =
+            |t: Entity| snap.iter().any(|f| f.0 == t && table.hostile(f.2, us) && f.3) || bases.get(t).is_ok_and(|b| hostile_base(&b)) || dragon(t).is_some() || rock(t).is_some();
         let stance = scripted.get(e).map_or(crate::rules::Stance::Aggressive, |m| m.stance);
         let aggressive = stance == crate::rules::Stance::Aggressive;
         let pick = stance_pick(stance, crate::scenario::Battle::campaign(battle.as_deref()), &options);
@@ -543,10 +557,10 @@ pub fn ai(
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.
         let explicit = explicit.filter(|t| valid(*t));
         // Nothing found: an Aggressive ship takes a fleet mate's target, else an allied ship's (same side, another fleet).
-        if chosen.is_none() && aggressive && explicit.is_none() {
+        if chosen.is_none() && aggressive && explicit.is_none() && !us.lifeboat {
             let fleet = member.map(|_| s.side);
             let adopt = |same_fleet: bool| {
-                snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, s.side) && (f.5 == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))
+                snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, us) && (f.5 == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))
             };
             chosen = adopt(true).or_else(|| adopt(false)).map(|t| (t, false, true));
         }
@@ -750,12 +764,8 @@ pub fn approach_speed(speed: f32, target: f32, rate: f32, dt: f32) -> f32 {
     if target == 0.0 && (next.abs() < 0.01 || speed.abs() >= STOP_SNAP && next.abs() < STOP_SNAP) { 0.0 } else { next }
 }
 
-/// The rules' player name of a ship's owner: its side's player in the alliance table (a lifeboat's, the name it carries, #940); none
-/// for an entity that is no ship.
+/// The rules' player name of a ship's owner: its side's player in the alliance table; none for an entity that is no ship.
 pub fn owner_of(world: &World, e: Entity) -> Option<crate::names::Owner> {
-    if let Some(boat) = world.get::<crate::lifeboats::Lifeboat>(e) {
-        return Some(boat.owner.clone());
-    }
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
     world.get::<Ship>(e).map(|s| table.owner(s.side))
 }
@@ -994,10 +1004,10 @@ fn captain_target_valid(world: &World, actor: Entity, target: Entity) -> bool {
         && world.get::<Health>(target).is_none_or(|h| !h.destroyed)
         && world.get::<combat::Asteroid>(target).is_none_or(|a| a.hp > 0.0)
         && world.get::<environment::SpaceAnimal>(target).is_none_or(|a| a.visible)
-        && world
-            .get::<Ship>(actor)
-            .zip(world.get::<Ship>(target))
-            .is_none_or(|(a, b)| world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty()).hostile(a.side, b.side))
+        && world.get::<Ship>(actor).and(world.get::<Ship>(target)).is_none_or(|_| {
+            let party = |e: Entity| crate::alliance::Party::of(world, e);
+            party(actor).zip(party(target)).is_none_or(|(a, b)| world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty()).hostile(a, b))
+        })
 }
 
 /// Reconcile live ownership, retaining roster order. PROVISIONAL loss fallback: first living member;

@@ -42,7 +42,8 @@ pub struct Health {
     pub destroyed: bool,
 }
 /// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
-/// 0 = perfect aim), a `silent` island (Dummy stance) never opens fire, a `neutral` one only fires at ships that target it.
+/// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
+/// opens fire, a `neutral` one only fires at ships that target it. A volcano's aim reads only `accuracy` (`gunnery::base_fire`).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct IslandGunnery {
     pub accuracy: f32,
@@ -434,7 +435,21 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes)
+                (
+                    minefield::arm,
+                    fire,
+                    beam::burn,
+                    base_fire,
+                    lob::shoot,
+                    minefield::enlist,
+                    shells,
+                    minefield::think,
+                    lob::detonate,
+                    lob::blasts,
+                    lob::grav_wells,
+                    lob::ram_damage,
+                    lob::strikes,
+                )
                     .chain()
                     .in_set(crate::battle::Step::Guns),
                 (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain().in_set(crate::battle::Step::Upkeep),
