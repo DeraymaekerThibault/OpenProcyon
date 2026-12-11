@@ -79,17 +79,16 @@ fn gunners_shorten_reload() {
 #[test]
 fn damage_scales_by_owner_and_difficulty() {
     use super::difficulty::factor;
-    // factor(level, networked, attacker human, victim human, base)
-    assert_eq!(factor(1, false, true, false, false), 2.0);
-    assert_eq!(factor(1, false, false, true, false), 0.5);
-    assert_eq!(factor(0, false, false, true, false), 0.25);
-    assert_eq!(factor(0, false, true, false, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
-    assert_eq!(factor(2, false, true, false, false), 1.0);
-    assert_eq!(factor(0, false, false, false, false), 1.0, "computer on computer");
-    assert_eq!(factor(0, false, true, true, false), 0.25, "the victim decides first: a human's hit on a human's ship is incoming");
-    assert_eq!(factor(1, false, true, false, true), 1.0, "our base hits computer ships at x1 on Normal");
+    // factor(level, networked, attacker human, victim human)
+    assert_eq!(factor(1, false, true, false), 2.0);
+    assert_eq!(factor(1, false, false, true), 0.5);
+    assert_eq!(factor(0, false, false, true), 0.25);
+    assert_eq!(factor(0, false, true, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
+    assert_eq!(factor(2, false, true, false), 1.0);
+    assert_eq!(factor(0, false, false, false), 1.0, "computer on computer");
+    assert_eq!(factor(0, false, true, true), 0.25, "the victim decides first: a human's hit on a human's ship is incoming");
     for (a, v) in [(true, false), (false, true), (true, true)] {
-        assert_eq!(factor(0, true, a, v, false), 1.0, "a networked match takes no factor");
+        assert_eq!(factor(0, true, a, v), 1.0, "a networked match takes no factor");
     }
 }
 
@@ -102,14 +101,14 @@ fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
     let one = Players { list: [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side(1), false))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(1, Some(&one), None);
     assert!(f.human(None, Side::Player) && !f.human(None, Side(1)), "an allied computer fleet is not human");
-    assert_eq!(f.scale(None, f.human(None, Side(1)), false), 1.0, "an ally's fire is not scaled");
-    assert_eq!(f.scale(Some(f.human(None, Side(1))), false, false), 1.0, "an ally's shells hit at x1");
-    assert_eq!(f.scale(Some(true), false, false), 2.0);
+    assert_eq!(f.scale(None, f.human(None, Side(1))), 1.0, "an ally's fire is not scaled");
+    assert_eq!(f.scale(Some(f.human(None, Side(1))), false), 1.0, "an ally's shells hit at x1");
+    assert_eq!(f.scale(Some(true), false), 2.0);
     assert!(!f.networked());
     let two = Players { list: [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side(1), true))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(0, Some(&two), None);
     assert!(f.networked() && f.human(None, Side(1)), "the second human's ships are human on any team");
-    assert_eq!(f.scale(Some(true), true, false), 1.0, "networked: no factor");
+    assert_eq!(f.scale(Some(true), true), 1.0, "networked: no factor");
 }
 
 #[test]
@@ -710,36 +709,36 @@ fn ship_hit_rules() {
     let mut rng = Rng::new(7);
     // Invulnerable: no damage, no fire, no core loss.
     let mut hp = Health::new(class);
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 1.0, true, &mut rng);
-    assert!(out.fire.is_none() && !out.lost && hp.sections[stern] == class.sections[stern].hp && hp.core == class.core_hp);
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 1.0, true, &mut rng);
+    assert!(out.fire.is_none() && !out.fallen.contains(&stern) && hp.sections[stern] == class.sections[stern].hp && hp.core == class.core_hp);
     // A live section takes damage and starts one fire, but not a second while one burns there.
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
-    assert_eq!((out.fire, out.lost, hp.sections[stern]), (Some(3.0), false, class.sections[stern].hp - 10.0));
-    assert!(apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, false, &mut rng).fire.is_none());
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    assert_eq!((out.fire, out.fallen.contains(&stern), hp.sections[stern]), (Some(3.0), false, class.sections[stern].hp - 10.0));
+    assert!(apply_hit(class, &mut hp, stern, sure_fire, 0.0, false, &mut rng).fire.is_none());
     // The killing hit reports the loss, and a hit on the destroyed vital section bleeds the core (10 x 45% = 4.5, rounded).
     hp.sections[stern] = 5.0;
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
-    assert!(out.lost && out.fire.is_none() && hp.sections[stern] == 0.0);
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    assert!(out.fallen.contains(&stern) && out.fire.is_none() && hp.sections[stern] == 0.0);
     let core = hp.core;
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
-    assert!(!out.lost && hp.core < core);
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    assert!(!out.fallen.contains(&stern) && hp.core < core);
     // Partial invulnerability is a hull floor (mission 4's towed tender at 0.1): full damage until the core reaches that share.
     let mut hp = Health::new(class);
     hp.sections[stern] = 0.0;
-    let fresh = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+    let fresh = apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     assert!(fresh.fire.is_none() && hp.core < class.core_hp, "a partial value does not shield the core");
     hp.core = 0.12 * class.core_hp;
     for _ in 0..50 {
-        apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+        apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     }
     assert_eq!(hp.core, 0.1 * class.core_hp, "the core stops at the floor");
     hp.core = 0.05 * class.core_hp;
-    apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+    apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     assert_eq!(hp.core, 0.05 * class.core_hp, "a core already under the floor is not healed and loses no more");
     // The floor holds every section too: a protected ship keeps its sails, helm and guns.
     let mut hp = Health::new(class);
     for _ in 0..200 {
-        apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+        apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     }
     for (h, sec) in hp.sections.iter().zip(&class.sections) {
         assert!(*h >= 0.1 * sec.hp - 1e-3, "{} fell below the floor: {h} of {}", sec.label, sec.hp);
@@ -1465,7 +1464,7 @@ fn a_hit_on_a_downed_base_ring_spills_to_its_neighbours() {
     let mut hp = Health::new(class);
     hp.sections[ring(1)] = 0.0;
     hp.sections[ring(2)] = 1.0;
-    let fallen = apply_base_hit(class, &mut hp, ring(1), 10.0);
+    let fallen = apply_hit(class, &mut hp, ring(1), [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng::default()).fallen;
     // Ring 1 neighbours rings 2 and 4: each takes 4; ring 2 falls and spills 1.6 on to ring 3.
     assert_eq!(fallen, vec![ring(2)]);
     assert_eq!(hp.sections[ring(4)], 396.0);
@@ -2211,7 +2210,6 @@ pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell 
         pd: false,
         hp: 1.0,
         harmless: false,
-        base: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
     }
@@ -2254,7 +2252,7 @@ fn a_network_match_seed_is_new_each_time_unless_the_run_has_one() {
     }
 }
 
-/// #959 Tests: a hit that takes 17 core hit points counts 17 for the statistics (`ShipHit::core`, sent as `stats::Tally::Core`), and
+/// #959 Tests: a hit that takes 17 core hit points counts 17 for the statistics (`HitOutcome::core`, sent as `stats::Tally::Core`), and
 /// the gun on the section it brought down is a gun kill; a hit on a section only counts nothing.
 #[test]
 fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
@@ -2265,11 +2263,11 @@ fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
     class.mounts = vec![mount(Some(0)), mount(Some(1)), mount(None)];
     let mut hp = Health::new(&class);
     let mut rng = Rng::default();
-    let side = super::shells::apply_ship_hit(&class, &mut hp, 1, [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    let side = super::shells::apply_hit(&class, &mut hp, 1, [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
     assert_eq!((side.core, side.guns, hp.sections[1]), (0.0, 0, 45.0), "a section-only hit");
-    let vital = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    let vital = super::shells::apply_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
     assert_eq!((hp.core, vital.core, vital.guns), (83.0, 17.0, 1), "17 core points (17 x 100 %), one gun lost with its section");
-    let again = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    let again = super::shells::apply_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
     assert_eq!((again.core, again.guns), (17.0, 0), "a dead vital section bleeds again; its gun is not lost twice");
     assert_eq!(super::shells::core_lost(10.0, -4.0), 10.0, "below 0 counts as 0");
 }

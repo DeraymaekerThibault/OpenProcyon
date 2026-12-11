@@ -38,7 +38,8 @@ Source: observed behaviour of the original game, WOT collision definitions and t
   human's own ship takes the difficulty factor like any hit, no cooldown, no ally test); the rock breaks at 0, and a rock the touch breaks counts as destroyed by that ship, so the ship's owner is credited exactly as for a shell kill (the kill count by object type, rule events).
 - **Spill (every hit, shells too):** a hit that leaves its section at 0 hit points (already dead or not) passes 0.4 x its damage
   on to each of the section's neighbours (the WOT section's `adjacent` list), and on again from any neighbour left at 0, each
-  section at most once per hit. Base parts (towers, defence rings) take shells through the same routine, so they spill too.
+  section at most once per hit. Island parts (towers, defence rings, an armed asteroid's rock) take every hit through the same routine
+  (#950, movement.md "One hit routine"), so they spill too.
 - **Contact effect:** each tick a touching pair has a 7 % chance of a contact effect, with no sound: a coin picks one of the two
   hulls, and its section nearest the contact throws wood splinters or metal sparks (effects `Ship_Collision_Wood` / `_Metal`;
   cloth, stone and the rest show nothing).
@@ -47,10 +48,9 @@ Source: observed behaviour of the original game, WOT collision definitions and t
   its material's collision pool at the contact: `Ship_Collision_Wood01-05` (wood and reinforced wood) or `Ship_Collision_Metal01-05`
   (metal); cloth, stone and the rest are silent. The pool carries 200 units (full volume within 20). The second ship stays quiet
   when both struck sections are of the same material. No `Damage_*` sound on a ship's ram. Lifeboats pass through ships.
-- Remake: the ram factor follows ownership (`ram_scale`); the contact effect and the ram's collision sound are in `collision::sail`. `collision::sail`, `combat::lob::ram_damage`, `combat::shells::apply_ship_hit` and `apply_base_hit` (spill). PROVISIONAL:
+- Remake: the ram factor follows ownership (`ram_scale`); the contact effect and the ram's collision sound are in `collision::sail`. `collision::sail`, `combat::lob::ram_damage`, `combat::shells::apply_hit` (spill). PROVISIONAL:
   a rock touch throws the ship's contact effect and plays the struck section's `Damage_` sound every touching tick (the original's
-  ship-rock routine is not read for either); shells on bases take no difficulty factor
-  (the original applies one on the same routine, but its value for bases is not measured).
+  ship-rock routine is not read for either); the difficulty factor on island hits is not measured.
 
 ## A shell's rejection list (unchecked against play; the reset timing measured on retail, 2026-11)
 

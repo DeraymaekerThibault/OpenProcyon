@@ -10,9 +10,8 @@ pub struct Detonate {
     pub bullet: String,
     pub at: Vec3,
     pub shooter: Option<Entity>,
-    /// The shooter's side and whether it is a base, for the difficulty factor (`combat::difficulty`, by `shooter`'s owner); None for
-    /// scripted blasts.
-    pub owner: Option<(Side, bool)>,
+    /// The shooter's owner (its side), for the difficulty factor (`combat::difficulty`) and the statistics; None for scripted blasts.
+    pub owner: Option<Side>,
 }
 
 /// A shell spawned without a gun mount (a dragon's breath, a Nova mortar's secondaries): an ordinary shell of `bullet`.
@@ -55,7 +54,6 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
                     pd: false,
                     hp: b.hitpoints,
                     harmless: false,
-                    base: false,
                     ricochet: m.ricochet,
                     mine_scan: Default::default(),
                 },
@@ -81,10 +79,18 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
 pub struct Blast {
     bullet: String,
     shooter: Option<Entity>,
-    owner: Option<(Side, bool)>,
+    owner: Option<Side>,
     radius: f32,
     duration: f32,
     age: f32,
+}
+
+#[cfg(test)]
+impl Blast {
+    /// A fresh blast of `bullet` (test worlds).
+    pub(super) fn new(bullet: &str, shooter: Option<Entity>, owner: Option<Side>, radius: f32, duration: f32) -> Self {
+        Blast { bullet: bullet.into(), shooter, owner, radius, duration, age: 0.0 }
+    }
 }
 
 /// A gravity charge's well (GravChargeCustomInfoFactory: Magnitude, Radius, Duration): for
@@ -163,11 +169,39 @@ pub(super) fn nova_split(v: Vec3) -> [Vec3; 5] {
     [(0.0, 0.0), (-0.1, -0.1), (0.1, -0.1), (-0.1, 0.1), (0.1, 0.1)].map(|(yaw, pitch)| Quat::from_axis_angle(up, yaw) * Quat::from_axis_angle(right, pitch) * v)
 }
 
-/// Spreads each blast and strikes what its ring passes: every ship and base section, rock and shell
-/// in flight is struck once, when the ring (radius MaxRadius x age / Duration) reaches its centre, for the bullet's damage roll for
-/// the material times max(0.1, 1 - distance / MaxRadius). Ship sections take the difficulty factor and spill; no fires start. Nobody is
-/// spared, the shooter's own ships included; star-class shells are immune. PROVISIONAL: the push the blast gives what is inside it
-/// (the bullet's `Magnitude`) is not ported (its scale to ship motion is unmeasured); lifeboats are not struck.
+/// The objects that hold damage sections (#950: ships and islands; dragons come with their class) as a blast or a rule walks them.
+pub(crate) type Bodies<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Transform,
+        Option<&'static Ship>,
+        Option<&'static ArmedBase>,
+        Option<&'static crate::campaign::MissionBase>,
+        &'static mut Health,
+        Option<&'static crate::campaign::MissionShip>,
+        Option<&'static Visibility>,
+    ),
+    (Or<(With<Ship>, With<ArmedBase>)>, Without<crate::lifeboats::Lifeboat>, Without<Blast>, Without<Shell>),
+>;
+
+/// `bodies` in the order a hit that reaches several of them walks them: ships, then islands, each in creation order. Every struck
+/// section rolls on the battle generator, so the order is fixed (#369 section 3), not the query's, which moves whenever any system adds
+/// or removes a component of one of them.
+fn walk_order(spawn_order: &Query<&crate::scenario::SpawnIndex>, bodies: &Bodies) -> Vec<Entity> {
+    let (ships, islands): (Vec<_>, Vec<_>) = bodies.iter().map(|b| (b.0, b.2.is_some())).partition(|b| b.1);
+    let mut order = crate::scenario::in_spawn_order(spawn_order, ships.into_iter().map(|b| b.0), |e| *e);
+    order.extend(crate::scenario::in_spawn_order(spawn_order, islands.into_iter().map(|b| b.0), |e| *e));
+    order
+}
+
+/// Spreads each blast and strikes what its ring passes: every ship and island section, rock and shell in flight is struck once, when
+/// the ring (radius MaxRadius x age / Duration) reaches its centre, for the bullet's damage roll for the material times
+/// max(0.1, 1 - distance / MaxRadius), through the one hit routine (`apply_hit`: the difficulty factor by owners, spill, core bleed);
+/// no fires start. Nobody is spared, the shooter's own ships and islands included; star-class shells are immune. PROVISIONAL: the
+/// push the blast gives what is inside it (the bullet's `Magnitude`) is not ported (its scale to ship motion is unmeasured); lifeboats
+/// are not struck.
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 pub fn blasts(
     spawn_order: Query<&crate::scenario::SpawnIndex>,
@@ -179,8 +213,7 @@ pub fn blasts(
     difficulty: super::DamageScale,
     (mut hits, mut destroyed, mut splashes, mut tally): (MessageWriter<Hit>, MessageWriter<Destroyed>, MessageWriter<super::Splashed>, crate::stats::Tallies),
     q: Query<(Entity, &mut Blast, &Transform), (Without<Ship>, Without<Shell>, Without<crate::Joining>)>,
-    mut ships: Query<(Entity, &Transform, &Ship, &mut Health, Option<&crate::campaign::MissionShip>), Without<crate::lifeboats::Lifeboat>>,
-    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health), (Without<Ship>, Without<Blast>)>,
+    mut bodies: Bodies,
     mut rocks: Query<(Entity, &Transform, &mut Asteroid), (Without<Ship>, Without<Blast>)>,
     mut shells: Query<(Entity, &mut Shell, &Transform), (Without<Ship>, Without<Blast>)>,
 ) {
@@ -201,48 +234,34 @@ pub fn blasts(
         };
         let by = b.shooter.unwrap_or(e);
         // The statistics credit the blast's owner (a scripted blast has none).
-        let owner = b.owner.map(|o| o.0);
-        // Every struck section rolls on the battle generator, so the blast walks ships, bases, rocks and shells in creation order
-        // (#369 section 3), not query order, which moves whenever any system adds or removes a component of one of them.
-        for (se, stf, ship, mut hp, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
-            if hp.destroyed {
+        let owner = b.owner;
+        let order = walk_order(&spawn_order, &bodies);
+        let mut walk = bodies.iter_many_mut(&order);
+        while let Some(item) = walk.fetch_next() {
+            let Ok((se, stf, ship, base, mb, mut hp, ms, vis)) = item else { continue };
+            // An island a rule has hidden is not there (mission 11's armed asteroids until a speech line).
+            if hp.destroyed || (base.is_some() && vis == Some(&Visibility::Hidden)) {
                 continue;
             }
-            let class = &lib.classes[ship.class];
-            let scale =
-                b.owner.map_or_else(|| difficulty.of(None, Some((se, ship.side)), false), |(side, base)| difficulty.of(b.shooter.map(|s| (s, side)), Some((se, ship.side)), base));
+            let Some(class) = super::body_class(&lib, ship, base) else { continue };
+            let victim = ship.map(|s| s.side).or(mb.map(|m| m.side)).map(|side| (se, side));
+            let scale = difficulty.of(b.shooter.zip(owner), victim);
             let mut struck = false;
             for k in 0..class.sections.len() {
                 let sec = &class.sections[k];
                 let Some(f) = passed(stf.transform_point((sec.min + sec.max) / 2.0)) else { continue };
                 let [lo, hi, ..] = bd.damage[material_key(&sec.material)];
                 let f = f * scale;
-                let hit = apply_ship_hit(class, &mut hp, k, [lo * f, hi * f, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+                let hit = apply_hit(class, &mut hp, k, [lo * f, hi * f, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
                 tally.hit(owner, se, hit.core, hit.guns);
+                if base.is_some() {
+                    base_parts_burst(&mut commands, &fxl, class, stf, hit.fallen);
+                }
                 struck = true;
             }
             if struck {
                 hits.write(Hit { shooter: by, victim: se, side: owner });
                 splashes.write(super::Splashed(se));
-            }
-        }
-        for (be, btf, ab, mut hp) in crate::scenario::in_spawn_order(&spawn_order, bases.iter_mut(), |x| x.0) {
-            if hp.destroyed {
-                continue;
-            }
-            let class = &lib.classes[ab.class];
-            let mut struck = false;
-            for k in 0..class.sections.len() {
-                let sec = &class.sections[k];
-                let Some(f) = passed(btf.transform_point((sec.min + sec.max) / 2.0)) else { continue };
-                let [lo, hi, ..] = bd.damage[material_key(&sec.material)];
-                let fallen = apply_base_hit(class, &mut hp, k, rng.range(lo, hi) * f);
-                tally.hit(owner, be, 0.0, super::shells::guns_on(class, &fallen));
-                base_parts_burst(&mut commands, &fxl, class, btf, fallen);
-                struck = true;
-            }
-            if struck {
-                hits.write(Hit { shooter: by, victim: be, side: owner });
             }
         }
         for (re, rtf, mut rock) in crate::scenario::in_spawn_order(&spawn_order, rocks.iter_mut(), |x| x.0) {
@@ -313,9 +332,9 @@ pub fn strikes(
         let key = material_key(&section.material);
         let Some(damage) = m.damage.get(key) else { continue };
         // The hit carries no attacker, so only the human's own ships take the difficulty factor (as fires do).
-        let f = difficulty.of(None, Some((m.victim, ship.side)), false);
+        let f = difficulty.of(None, Some((m.victim, ship.side)));
         let damage = [damage[0] * f, damage[1] * f, damage[2], damage[3], damage[4]];
-        let hit = apply_ship_hit(class, &mut hp, k, damage, ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        let hit = apply_hit(class, &mut hp, k, damage, ms.map_or(0.0, |m| m.invuln), false, &mut rng);
         tally.hit(None, m.victim, hit.core, hit.guns);
     }
 }
@@ -348,10 +367,10 @@ pub fn ram_damage(
         }
         let class = &lib.classes[ship.class];
         // A rock's touch has no owner: it rams like a computer ship.
-        let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, member), false);
+        let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, member));
         let Some(k) = crate::collision::nearest_section(class, tf, r.at).filter(|k| *k < hp.sections.len()) else { continue };
         let d = r.damage * scale;
-        let hit = apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        let hit = apply_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
         tally.hit(by, r.a, hit.core, hit.guns);
         if rammer.is_some() {
             last.0.insert(r.a, (r.b, by)); // a rock's touch has no owner to credit

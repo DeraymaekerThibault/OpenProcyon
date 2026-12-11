@@ -186,7 +186,6 @@ pub(super) fn arm(mut commands: Commands, assets: Res<AssetServer>, lib: Res<Lib
                 pd: false,
                 hp: b.hitpoints,
                 harmless: false,
-                base: false,
                 ricochet: 0.0,
                 mine_scan: Default::default(),
             },
@@ -286,7 +285,6 @@ mod tests {
             pd: false,
             hp: 20.0,
             harmless: false,
-            base: false,
             ricochet: -1000.0,
             mine_scan: Default::default(),
         }

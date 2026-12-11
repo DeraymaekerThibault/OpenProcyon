@@ -1115,3 +1115,33 @@ fn captures_from_a_group_count_after_the_captured_ships_left_it() {
     assert!(script.groups.get(&1).is_none_or(Vec::is_empty) && script.groups.get(&2).is_none_or(Vec::is_empty), "both left 'Escort'");
     assert!(script.flag("two taken"), "and both captures count for it");
 }
+
+/// #950 Tests: the rules' 'Damage Group/Unit by X percent' and 'Destroy Group/Unit' act on an island too. Damage takes its section
+/// through the hit routine (a computer's base, no attacker: no factor); Destroy sets its core to 0 and the destroyed check marks a base
+/// with no vital section dead: no longer alive for the rules, still drawn. Asset-free.
+#[test]
+fn damage_and_destroy_rules_act_on_a_base() {
+    let data = serde_json::json!({
+        "players": ["Reds", "Blues"], "groups": {"Camp": [2]},
+        "rules": [{"name": "raze", "conditions": [], "actions": [
+            {"Type": "Damage Group/Unit by X percent", "Group Name": "Camp", "Percent": 0.5},
+            {"Type": "Destroy Group/Unit", "Group Name": "Camp"}]}],
+    });
+    let (mut app, _, base) = skirmish_rules_app(data);
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.sections = vec![crate::data::Section { hp: 100.0, material: "Wood".into(), ..default() }];
+    app.insert_resource(Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() });
+    app.world_mut().entity_mut(base).insert((Health::new(&class), Visibility::Inherited));
+    // The human plays neither Reds nor Blues.
+    let human = crate::commands::Player { side: Side(9), human: true };
+    app.insert_resource(crate::commands::Players { list: [(crate::commands::PlayerId(0), human)].into(), ..Default::default() });
+    app.init_resource::<crate::combat::LastDamager>().add_message::<crate::lifeboats::ShipLost>().add_systems(Update, crate::combat::deaths.after(update));
+    app.update();
+    let h = app.world().get::<Health>(base).unwrap();
+    assert_eq!(h.sections[0], 50.0, "half its section through the hit routine");
+    assert!(h.core == 0.0 && h.destroyed, "its core to 0, then marked dead");
+    assert_eq!(app.world().get::<Visibility>(base), Some(&Visibility::Inherited), "still drawn");
+    app.update();
+    let units = &app.world().resource::<RuleWorld>().0;
+    assert!(!units.iter().find(|u| u.e == base).expect("still a unit").alive, "no longer alive for the rules");
+}
