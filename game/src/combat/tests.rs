@@ -944,21 +944,21 @@ fn crew_damage_control_follows_riggers_and_engineers() {
     assert_eq!(nearly, full);
 }
 
-/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. Its systems run on every
-/// pass of the fixed loop, menus and a network lobby included, so a clock kept across that time puts the repair rolls (battle
-/// stream draws) on other ticks on each machine of a match, by however long each sat in the lobby: a desync once a ship is damaged.
-/// Two battles alike but for the passes before their start must draw alike: the clock restarts at a battle start.
+/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. A clock kept across the
+/// time before a battle (the lobby before #840 gated the tick, or the last battle before a restart) puts the repair rolls (battle
+/// stream draws) on other ticks on each machine of a match or in a replay: a desync once a ship is damaged. Two battles alike but
+/// for the passes before their start must draw alike: the clock restarts at a battle start.
 #[test]
 #[ignore = "needs imported assets"]
-fn crew_repair_rolls_on_the_same_ticks_however_long_the_lobby_ran() {
-    let rolls = |lobby_passes: u32| {
+fn crew_repair_rolls_restart_at_each_battle_start() {
+    let rolls = |passes_before_start: u32| {
         let mut app = App::new();
         app.insert_resource(crate::testutil::lib()).insert_resource(Time::<()>::default()).init_resource::<SimRng>().add_systems(Update, crew_repair);
         let tick = |app: &mut App| {
             app.world_mut().resource_mut::<Time>().advance_by(crate::BATTLE_TICK);
             app.update();
         };
-        for _ in 0..lobby_passes {
+        for _ in 0..passes_before_start {
             tick(&mut app);
         }
         crate::scenario::reset_sim(app.world_mut());
