@@ -157,6 +157,7 @@ pub(crate) fn battle_schedule(app: &mut App) {
             BattleSet::Outcome,
         )
             .chain()
+            // Only in a running battle: never in the menus, a network lobby or while a battle loads (#840).
             .run_if(crate::commands::battle_running)
             .run_if(crate::commands::lockstep::open),
     );
