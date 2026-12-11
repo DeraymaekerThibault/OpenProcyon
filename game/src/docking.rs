@@ -992,7 +992,8 @@ fn ai_repair_dock(
     sensors: Option<Res<crate::environment::Sensors>>,
     ships: Query<
         (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>, Option<&crate::ship::FleetMember>),
-        Without<crate::commands::Commander>,
+        // A lifeboat is never computer-captained (it keeps its owner since #940, so it may be a computer player's).
+        (Without<crate::commands::Commander>, Without<crate::lifeboats::Lifeboat>),
     >,
     docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>)>,
     (table, players, battle): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>, Option<Res<crate::scenario::Battle>>),

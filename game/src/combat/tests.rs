@@ -372,27 +372,53 @@ fn a_volcano_lobs_one_aimed_shell_at_a_time() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_silent_island_never_fires() {
+    let lib = crate::testutil::lib();
+    let class = lib.index("Base_SmugglersCamp");
+    // One hostile base in range of the ship, with the given stance; how many shells it fires in 10 s.
+    let shells = |gunnery: IslandGunnery| {
+        let mut app = base_fire_app();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
+        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
+        app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, gunnery));
+        let c = lib.index("Ship_Navy_Torpedo");
+        let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+        app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+        app.world_mut().flush();
+        for _ in 0..200 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+            app.update();
+        }
+        app.world_mut().query::<&Shell>().iter(app.world()).count()
+    };
+    assert!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: false }) > 0, "control: an Aggressive base fires");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: true, neutral: false }), 0, "a silent base (Dummy, or a stance the table does not know) holds fire");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: true }), 0, "a Neutral base nobody targets holds fire");
+}
+
+/// #940: a volcano aims by its own rule, with no relation test: one of NO PLAYER (allied with everyone), whose stance is the
+/// "no scanning" one, still fires at a ship of NO PLAYER, and its shells fight for NO PLAYER.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_volcano_fires_at_any_ship_whatever_the_owners_and_its_stance() {
     let mut app = base_fire_app();
     let assets = app.world().resource::<AssetServer>().clone();
     let lib = crate::testutil::lib();
     let class = lib.index("Island_Volcano_01");
-    let spawn_base = |app: &mut App, side: Side, x: f32, neutral: bool| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
-        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
-        app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 1.0, silent: !neutral, neutral }));
-        app.world_mut().flush();
-        id
-    };
-    spawn_base(&mut app, Side::Enemy, 0.0, false);
-    spawn_base(&mut app, Side::Player, 40.0, true);
+    let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, crate::alliance::NEUTRAL))).id();
+    let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
+    app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 0.0, silent: true, neutral: false }));
     let c = lib.index("Ship_Navy_Torpedo");
-    let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+    let ship = Ship { heading: 0.0, ..Ship::new(c, crate::alliance::NEUTRAL) };
     app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+    app.world_mut().flush();
+    assert!(!crate::alliance::empty().hostile(crate::alliance::NEUTRAL, crate::alliance::NEUTRAL), "the relation test would say friendly");
     for _ in 0..200 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
     }
-    assert_eq!(app.world_mut().query::<&Shell>().iter(app.world()).count(), 0, "a Dummy island, and a Neutral one nobody targets, hold fire");
+    let shells: Vec<Side> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| s.side).collect();
+    assert!(!shells.is_empty() && shells.iter().all(|s| *s == crate::alliance::NEUTRAL), "it fired, for its owner: {shells:?}");
 }
 
 #[test]
@@ -2125,7 +2151,7 @@ fn a_computer_ship_shoots_animals_hostile_to_its_own_side_not_the_humans() {
     table.set(Side::Player, dragons, true);
     let at = |i| AimTarget { entity: Entity::from_raw_u32(i).unwrap(), position: Vec3::ZERO, velocity: Vec3::ZERO };
     let space = [(at(1), Some(dragons)), (at(2), None)];
-    let hit = |t: u32, shooter, table: &crate::alliance::Alliances| object_target(&space, table, at(t).entity, shooter, false).is_some();
+    let hit = |t: u32, shooter: Side, table: &crate::alliance::Alliances| object_target(&space, table, at(t).entity, shooter.into(), false).is_some();
     assert!(hit(1, reds, &table), "hostile to the computer's side: its target, though the human's ally");
     assert!(!hit(1, Side::Player, &table), "not the human's foe");
     table.set(reds, dragons, true);

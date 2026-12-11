@@ -1,6 +1,7 @@
 //! Guns: mount hierarchy, turret aim and lead, burst/reload timing, ship and base fire, shell launch (docs/re/gunnery.md).
 use super::*;
 use crate::Nearest;
+use crate::alliance::Party;
 use bevy::math::ops;
 use bevy::math::ops::FloatPow;
 
@@ -244,7 +245,8 @@ pub(super) fn lob_velocity(d: Vec3, angle: f32, g: f32) -> Option<Vec3> {
 #[derive(Clone, Copy)]
 pub(super) struct Contact {
     pub(super) entity: Entity,
-    pub(super) side: Side,
+    /// Its owner and whether it is a lifeboat, for the relation test.
+    pub(super) party: Party,
     /// Where shots go: the clicked section or the hull's aim point, in world space.
     pub(super) aim_point: Vec3,
     /// Alive, script-visible and (once filtered per shooter) in sight.
@@ -265,9 +267,9 @@ pub(super) struct AimTarget {
     pub(super) velocity: Vec3,
 }
 
-/// The object `t` (a rock, an animal or a base, with the side it fights for) if a ship of side `shooter` may shoot it: a rock always,
-/// anything else when it is hostile to the shooter's own side (`by_hand`: the human's own aim may also take a thing of no player).
-pub(super) fn object_target(space: &[(AimTarget, Option<Side>)], table: &crate::alliance::Alliances, t: Entity, shooter: Side, by_hand: bool) -> Option<AimTarget> {
+/// The object `t` (a rock, an animal or a base, with the side it fights for) if the ship `shooter` may shoot it: a rock always,
+/// anything else when the relation test makes it hostile to the shooter (`by_hand`: the human's own aim may also take a thing of no player).
+pub(super) fn object_target(space: &[(AimTarget, Option<Side>)], table: &crate::alliance::Alliances, t: Entity, shooter: Party, by_hand: bool) -> Option<AimTarget> {
     space.iter().find(|o| o.0.entity == t && o.1.is_none_or(|s| table.targetable(shooter, s, by_hand))).map(|o| o.0)
 }
 
@@ -309,10 +311,10 @@ pub(super) fn panic_fires(gun: &crate::data::GunDef, mine: bool) -> bool {
 /// and mount arc. Each gun finds its own target. No human/computer test: with two humans, each one's panic fire uses its own ship's
 /// hostility (#719). PROVISIONAL: the arc test (the original's finder was read testing range only), ships only (the original also
 /// takes dragons).
-pub(super) fn panic_target(contacts: &[Contact], tf: &Transform, mount: &crate::data::Mount, gun: &crate::data::GunDef, hostile: impl Fn(Side) -> bool) -> Option<AimTarget> {
+pub(super) fn panic_target(contacts: &[Contact], tf: &Transform, mount: &crate::data::Mount, gun: &crate::data::GunDef, hostile: impl Fn(Party) -> bool) -> Option<AimTarget> {
     let origin = tf.transform_point(mount.pos);
     let to_mount = (tf.rotation * mount.rot).inverse();
-    let in_arc = contacts.iter().filter(|c| hostile(c.side) && c.visible).filter(|c| {
+    let in_arc = contacts.iter().filter(|c| hostile(c.party) && c.visible).filter(|c| {
         let offset = c.aim_point - origin;
         let local = to_mount * offset;
         Vec2::new(offset.x, offset.z).length() <= gun.range[2] && crate::geom::arc_covers(local, mount.arc)
@@ -421,7 +423,7 @@ pub(super) fn fire(
         .iter()
         .map(|(entity, transform, ship, health, is_player, mission_ship, cloak)| Contact {
             entity,
-            side: ship.side,
+            party: Party::ship(ship, &lib),
             aim_point: transform.transform_point(ship_aim_point(&lib.classes[ship.class], health, None)),
             // A fully cloaked ship is never picked as a gun target, whoever knows it is there.
             visible: !health.destroyed && mission_ship.is_none_or(|m| m.visible) && cloak.is_none_or(|c| c.state != crate::cloak::State::Full),
@@ -443,7 +445,7 @@ pub(super) fn fire(
             Some((AimTarget { entity, position, velocity: animal.map_or(Vec3::ZERO, |a| a.velocity) }, owner))
         })
         .collect();
-    let rock = |t: Entity, shooter: Side, by_hand: bool| object_target(&space, &table, t, shooter, by_hand);
+    let rock = |t: Entity, shooter: Party, by_hand: bool| object_target(&space, &table, t, shooter, by_hand);
     // The world point of a spot clicked on a ship or a base (in its frame), checked against its sections as the click was.
     let spot_aim = |t: Entity, p: Vec3| -> Option<Vec3> {
         if let Ok((_, tf, s, h, ..)) = others.get(t) {
@@ -480,6 +482,8 @@ pub(super) fn fire(
         seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && sensors.in_sight(me, c.entity, campaign.as_deref()), ..*c }));
         let cloaked_now = cloak.as_ref().is_some_and(|c| c.holds_fire());
         let class = &lib.classes[ship.class];
+        // The shooter in the relation test.
+        let us = Party::ship(ship, &lib);
         // A command ship's attack click (its ordered target) and manual fire orders.
         let own = if primary { captains.get(me).ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0) } else { None };
         let fire = if primary { manual_fire.get(me).ok().copied().unwrap_or_default() } else { ManualFire::default() };
@@ -489,23 +493,23 @@ pub(super) fn fire(
         let ship_target = if pilot.is_some_and(|p| p.hold_fire) || mission.is_some_and(|m| m.hold_fire) {
             None
         } else if let Some(t) = pilot.filter(|_| !primary).and(captains.get(me).ok()).and_then(crate::ship::TargetSlot::ordered).map(|o| o.0) {
-            seen.iter().find(|c| c.entity == t && table.hostile(c.side, ship.side) && c.visible).map(Contact::aim).or_else(|| rock(t, ship.side, false))
-        } else if let (true, Some(r)) = (primary, own.and_then(|t| rock(t, ship.side, true))) {
+            seen.iter().find(|c| c.entity == t && table.hostile(c.party, us) && c.visible).map(Contact::aim).or_else(|| rock(t, us, false))
+        } else if let (true, Some(r)) = (primary, own.and_then(|t| rock(t, us, true))) {
             Some(r) // selected space object (asteroid or whale)
         } else {
             match primary {
-                true => seen.iter().find(|c| Some(c.entity) == own && table.targetable(ship.side, c.side, true) && c.visible).map(Contact::aim),
+                true => seen.iter().find(|c| Some(c.entity) == own && table.targetable(us, c.party, true) && c.visible).map(Contact::aim),
                 // Computer ships fire at their captain's target (ship::TargetSlot): a ship, a base or an animal hostile to their own
                 // side, or a rock the script ordered attacked; without one, the player ship when it is hostile.
                 // A ship target is aimed at the section its captain picked on choosing it (ship::TargetSlot), not the hull's centre.
                 false => match captains.get(me).ok().and_then(crate::ship::TargetSlot::aim) {
                     Some((t, local)) => seen
                         .iter()
-                        .find(|c| c.entity == t && c.visible && table.hostile(c.side, ship.side))
+                        .find(|c| c.entity == t && c.visible && table.hostile(c.party, us))
                         .map(|c| AimTarget { position: local.and_then(|l| others.get(t).ok().map(|o| o.1.transform_point(l))).unwrap_or(c.aim_point), ..c.aim() })
-                        .or_else(|| base_targets.iter().find(|b| b.0.entity == t && table.hostile(b.1, ship.side)).map(|b| b.0))
-                        .or_else(|| rock(t, ship.side, false)),
-                    None => seen.iter().find(|c| c.is_player && c.visible && table.hostile(c.side, ship.side)).map(Contact::aim),
+                        .or_else(|| base_targets.iter().find(|b| b.0.entity == t && table.hostile(b.1, us)).map(|b| b.0))
+                        .or_else(|| rock(t, us, false)),
+                    None => seen.iter().find(|c| c.is_player && c.visible && table.hostile(c.party, us)).map(Contact::aim),
                 },
             }
         };
@@ -520,11 +524,9 @@ pub(super) fn fire(
         // A computer captain holds fire while a friendly ship or scenery is on the line to the aim point (docs/re/gunnery.md).
         let blocked = |t: &AimTarget| {
             let (start, end) = (tf.translation, t.position);
-            let me_is_boat = class.is_lifeboat;
             let friends = others.iter().filter(|o| o.0 != me).filter_map(|(_, otf, os, ..)| {
                 let oc = &lib.classes[os.class];
-                let friendly = me_is_boat || oc.is_lifeboat || table.allied(ship.side, os.side);
-                friendly.then(|| (otf.transform_point(oc.sphere.0), oc.sphere.1))
+                table.allied(us, Party::ship(os, &lib)).then(|| (otf.transform_point(oc.sphere.0), oc.sphere.1))
             });
             crate::line_of_fire::friend_in_line(start, end, friends)
                 || crate::line_of_fire::scenery_in_line(
@@ -575,8 +577,8 @@ pub(super) fn fire(
         let line_blocked = rock_busy.is_none() && !primary && ship_target.is_some_and(|t| blocked(&t));
         let is_mine = |gun: &str| matches!(lib.bullets[&lib.guns[gun].bullet].payload, Payload::Mine { .. });
         let laying = states.0.iter().any(|s| is_mine(&s.gun)) && {
-            let hostile = contacts.iter().any(|c| table.hostile(c.side, ship.side) && c.visible);
-            let nearest = seen.iter().filter(|c| table.hostile(c.side, ship.side) && c.visible).map(|c| c.aim_point.distance(tf.translation)).fold(f32::MAX, f32::min);
+            let hostile = contacts.iter().any(|c| table.hostile(c.party, us) && c.visible);
+            let nearest = seen.iter().filter(|c| table.hostile(c.party, us) && c.visible).map(|c| c.aim_point.distance(tf.translation)).fold(f32::MAX, f32::min);
             mine_laying.entry(me).or_default().step(dt, hostile, ship.speed.abs(), nearest)
         };
         // Computer ships' lob guns aim at ground points (see `ground_point`), renewed at the AI's think rate; with no target the
@@ -635,7 +637,7 @@ pub(super) fn fire(
                 }),
                 // Point defence: the nearest hostile torpedo or mine within its maximum range (retail: PD guns never fire at ships).
                 _ if gun.point_defense => crate::nearest(
-                    incoming.iter().filter(|(threat, side)| table.hostile(*side, ship.side) && threat.position.distance(tf.transform_point(mount.pos)) <= gun.range[2]),
+                    incoming.iter().filter(|(threat, side)| table.hostile(*side, us) && threat.position.distance(tf.transform_point(mount.pos)) <= gun.range[2]),
                     tf.translation,
                     |(threat, _)| threat.position,
                 )
@@ -644,7 +646,7 @@ pub(super) fn fire(
                 _ if rock_busy.is_some() => rock_busy.filter(|_| state.rock_ask),
                 // The first shot ends the request, not the gun's own target: the rest of its burst follows it (docs/re/gunnery.md).
                 (false, _) if primary && fire.panic && (state.request.pending() || state.burst_left > 0) && panic_fires(gun, is_mine(&state.gun)) => {
-                    panic_target(&seen, tf, mount, gun, |s| table.hostile(ship.side, s)).or(ship_target)
+                    panic_target(&seen, tf, mount, gun, |s| table.hostile(us, s)).or(ship_target)
                 }
                 (false, _) if !primary && gun.lob.is_some() => {
                     ground_banks.iter().find(|b| b.0 == mount.bank).map(|b| AimTarget { entity: Entity::PLACEHOLDER, position: b.1, velocity: Vec3::ZERO })
@@ -964,8 +966,8 @@ pub(super) fn launch_shell(
     }
 }
 
-/// Island gun towers: every mount of an armed base shoots the nearest visible ship its owner is hostile to, within the gun's range
-/// (turret model as in `fire`). PROVISIONAL: the base's AI stance and 'attack' orders are not consulted; hostility alone arms it.
+/// Island gun towers: every mount of an armed base shoots the nearest visible ship its stance lets it pick (a volcano: any ship),
+/// within the gun's range (turret model as in `fire`). PROVISIONAL: the base's 'attack' orders are not consulted.
 pub(super) fn base_fire(
     mut commands: Commands,
     time: Res<Time>,
@@ -992,20 +994,20 @@ pub(super) fn base_fire(
             continue;
         }
         let class = &lib.classes[armed.class];
-        // An armed island (a volcano: its class kind, so a mod class that extends one counts too) fires on every visible ship.
+        // A volcano (an armed island: its class kind, so a mod class that extends one counts too) aims at every visible ship, its own
+        // rule: no relation test, so its owner, the alliances and its stance play no part (#940). Every other base scans by its
+        // stance (`IslandGunnery`) for the ships the relation test makes hostile to its owner.
         let volcano = class.kind.kind == crate::scenario::SceneryKind::Island;
-        // Volcanoes belong to nobody and fire on every visible ship; other bases on the ships hostile to their side.
-        let own = if volcano { Some(crate::scenario::HOSTILE_TO_ALL) } else { Some(base.side) };
-        // The nearest visible hostile ship in sight.
         let target = ships
             .iter()
             .filter(|(_, ship, h, m, _, slot)| {
                 !h.destroyed
-                    && !island.is_some_and(|i| i.silent)
-                    // PROVISIONAL: a Neutral island fires only at ships whose captain targets it.
-                    && !island.is_some_and(|i| i.neutral && slot.target() != Some(me))
                     && m.is_none_or(|m| m.visible)
-                    && own.is_some_and(|o| table.hostile(o, ship.side))
+                    && (volcano
+                        || (!island.is_some_and(|i| i.silent)
+                            // PROVISIONAL: a Neutral island fires only at ships whose captain targets it.
+                            && !island.is_some_and(|i| i.neutral && slot.target() != Some(me))
+                            && table.hostile(base.side, Party::ship(ship, &lib))))
             })
             .map(|(transform, ship, _, _, entity, _)| {
                 let position = transform.transform_point(lib.classes[ship.class].centre);
@@ -1048,14 +1050,14 @@ pub(super) fn base_fire(
                 for i in 0..state.muzzles.len() {
                     let muzzle = state.muzzles[i];
                     let turn = burst_turn(aim_dir, state.dev, &mut rng);
-                    // The shell fights for the base's side.
-                    let side = own.unwrap_or(crate::scenario::HOSTILE_TO_ALL);
+                    // The shell fights for the base's owner (a volcano's shells are never the local player's, whoever owns it).
+                    let side = base.side;
                     let shot = Launch {
                         vel: gun.lob.and_then(|a| lob_velocity(aim_at.position - origin, a, gun.shell_gravity())).map(|v| turn * v),
                         aim: (is_indirect(&lib, &mount.gun) || gun.lob.is_some()).then_some(aim_at.position),
                         base: true,
                         ricochet: band(gun, distance, gun.ricochet),
-                        ours: table.friendly(side),
+                        ours: !volcano && table.friendly(side),
                         ..default()
                     };
                     let muzzle_transform = muzzle_pose(muzzle, tf, &parts, &globals);
@@ -1231,9 +1233,9 @@ mod deviation_tests {
     fn panic_fire_picks_the_nearest_ship_hostile_to_the_guns_owner() {
         let mut table = crate::alliance::Alliances::default();
         table.set(Side(1), Side(2), true);
-        let contact = |n: u32, side, z: f32| Contact {
+        let contact = |n: u32, side: Side, z: f32| Contact {
             entity: Entity::from_raw_u32(n).unwrap(),
-            side,
+            party: side.into(),
             aim_point: Vec3::new(0.0, 0.0, -z),
             visible: true,
             is_player: false,

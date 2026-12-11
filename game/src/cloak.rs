@@ -263,7 +263,10 @@ fn ai(
         let hostile: Vec<Entity> = others
             .iter()
             .filter(|(o, s, otf, oh)| {
-                *o != e && table.hostile(s.side, ship.side) && !oh.destroyed && !lib.classes[s.class].is_lifeboat && otf.translation.distance(tf.translation) < scan_range
+                *o != e
+                    && table.hostile(crate::alliance::Party::ship(s, &lib), crate::alliance::Party::ship(ship, &lib))
+                    && !oh.destroyed
+                    && otf.translation.distance(tf.translation) < scan_range
             })
             .map(|(o, ..)| o)
             .collect();
