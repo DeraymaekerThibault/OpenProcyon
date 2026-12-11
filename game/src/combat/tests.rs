@@ -1276,6 +1276,81 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
     assert!(impacted_material.is_some_and(|key| MATERIALS.contains(&key)), "the hit effect carries a material from the real collision");
 }
 
+/// #956 Tests: shells hit a 10 hit point rock through `shells` (docs/re/asteroids.md "Gunfire"). Each hit draws the ricochet roll
+/// first, then one Stone roll, rounded to whole hit points (rolls 3.6 and 5.6 take 4 and 6), then the `Damage_Stone` variant; the
+/// rock is destroyed on the second hit only. A shell whose gun factor makes the ricochet chance 0.5 glances off when that first
+/// draw is under 0.5, and the rock keeps its hit points.
+#[test]
+fn shells_on_a_10_hit_point_rock_roll_the_ricochet_first_then_one_rounded_stone_roll_per_hit() {
+    let bullet = |stone: f32| {
+        bullet_def(&serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {"Stone": [stone, stone, 0.0, 0.0, 0.0]}}))
+    };
+    let lib = || Library {
+        classes: vec![],
+        guns: default(),
+        bullets: [("Bullet_Four".to_string(), bullet(3.6)), ("Bullet_Six".to_string(), bullet(5.6))].into(),
+        names: default(),
+        clips: default(),
+    };
+    // A seed whose first battle draw is under 0.5, so the 0.5 ricochet below glances off.
+    let seed = (1..).find(|&s| SimRng::new(s).f() < 0.5).unwrap();
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(seed))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .add_message::<crate::fx::EffectStarted>()
+        .add_systems(Update, (crate::tick_start, shells).chain());
+    let rock = app.world_mut().spawn((Asteroid { hp: 10.0, ..Asteroid::new_for_test() }, Transform::default())).id();
+    let shooter = app.world_mut().spawn_empty().id();
+    let library = lib();
+    let mut want = SimRng::new(seed);
+    // One shell from 10 units out, flying head-on at the rock; the frames run until it is spent or has glanced off.
+    let fire = |app: &mut App, bullet: &str, ricochet: f32| {
+        let shell = Shell { vel: Vec3::X * 100.0, ricochet, ..test_shell(&library, bullet, shooter) };
+        let id = app.world_mut().spawn((shell, Transform::from_translation(Vec3::X * -10.0))).id();
+        let mut destroyed = 0;
+        for _ in 0..3 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
+            app.update();
+            destroyed += app.world().resource::<Messages<Destroyed>>().iter_current_update_messages().filter(|d| d.victim == rock).count();
+            if app.world().get::<Shell>(id).is_none_or(|s| s.vel.x < 0.0) {
+                break;
+            }
+        }
+        let glanced = app.world().get::<Shell>(id).is_some_and(|s| s.vel.x < 0.0);
+        if glanced {
+            app.world_mut().despawn(id);
+        }
+        (glanced, destroyed)
+    };
+    app.insert_resource(lib());
+    let hp = |app: &App| app.world().get::<Asteroid>(rock).unwrap().hp;
+    // Gun factor 150 head-on: chance (150 - 100 + 0) / 100 = 0.5; the first draw decides, nothing else is drawn.
+    let u = want.f();
+    assert!(u < 0.5);
+    assert_eq!(fire(&mut app, "Bullet_Four", 150.0), (true, 0), "glanced off on the first draw ({u})");
+    assert_eq!(hp(&app), 10.0);
+    assert_eq!(app.world().resource::<SimRng>().clone_state(), want.clone_state(), "a ricochet draws once");
+    // Retail guns (factor + angle <= 100): the ricochet draw, the Stone roll, the damage sound variant.
+    for (bullet, left, killed) in [("Bullet_Four", 6.0, 0), ("Bullet_Six", 0.0, 1)] {
+        assert_eq!(fire(&mut app, bullet, 0.0), (false, killed), "{bullet}");
+        assert_eq!(hp(&app), left, "{bullet}: the roll is rounded to a whole number");
+        want.f();
+        want.range(0.0, 1.0);
+        want.variant(5);
+        assert_eq!(app.world().resource::<SimRng>().clone_state(), want.clone_state(), "{bullet}: three draws, the ricochet roll first");
+    }
+}
+
 /// A mine glances off a hull of an allied owner (own side included) and keeps flying at 0.6 of its
 /// speed; a hull that is not allied is struck.
 #[test]
