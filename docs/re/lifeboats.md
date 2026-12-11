@@ -38,7 +38,7 @@ Implemented in `game/src/lifeboats.rs` (status in §9); this file stays the evid
 ### 2.4 Collision, targeting, rosters
 - Lifeboat WOTs use `ResponseType = Lifeboat` (not `Ship`), bounding-box detection; the Civilian/Navy lifeboats have an authored sphere (radius 2.0 at local (0,0,1)), Pirate/Procyon use a mesh-derived sphere. `Distance to Start Sphere Picking = 18`, icon `ShipBar_ShipIcon_Navy_LifeBoat`. [C]
 - Collision responses: **a ship touching a lifeboat gets no physical response**, and no other response (e.g. bullet vs lifeboat) is defined for lifeboats. [C for ship vs lifeboat; "shells pass through" is I]
-- AI target selection and group queries treat a pair containing a lifeboat as **never an enemy and always friendly**, so lifeboats are never auto-targeted as enemies. [C]
+- AI target selection and group queries treat a pair containing a lifeboat as **never an enemy and always friendly**, so lifeboats are never auto-targeted as enemies. [C] Remake (#940): a boat keeps the owner of the ship that left it (a pre-placed one its group's); the exception lives only in the one relation test (`alliance::Alliances::alliance`) that every target finder, gun, captain and boarding test asks.
 - Lifeboats are excluded from the starting fleet roster, the ship-lost/primary-ship speech and the pickup candidates. [C]
 - Whether the player can select/target one by click is [?] (picking radius and ship-bar icon exist). If the player's primary ship *is* a lifeboat the game reacts with a speech event; meaning unresolved.
 - `Ship_Navy_Lifeboat_Mission9` is **not** a lifeboat (`Is Lifeboat False`, `ResponseType Ship`, speed 16.7, vital hull). Never match lifeboats by class name; use the flag. [C]

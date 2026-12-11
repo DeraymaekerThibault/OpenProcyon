@@ -453,17 +453,16 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
 /// docks, `docking::Dockees::can_dock`). A dockee of no side (an island no player owns) is not hostile.
 fn dock_hostile(world: &World, ship: Entity, dockee: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let Some(side) = world.get::<Ship>(ship).map(|s| s.side) else { return false };
-    let theirs = world.get::<Ship>(dockee).map(|s| s.side).or_else(|| world.get::<crate::campaign::MissionBase>(dockee).map(|b| b.side));
-    theirs.is_some_and(|t| table.hostile(side, t))
+    let Some(me) = world.get::<Ship>(ship).and(crate::alliance::Party::of(world, ship)) else { return false };
+    crate::alliance::Party::of(world, dockee).is_some_and(|t| table.hostile(me, t))
 }
 
 /// A captain's attack order stands only against a thing hostile to its ship (an order against an ally or a thing of no player is
 /// dropped); a target without a side (a rock, an animal) stands.
 fn attackable(world: &World, ship: Entity, target: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let side = |e: Entity| world.get::<Ship>(e).map(|s| s.side).or_else(|| world.get::<crate::campaign::MissionBase>(e).map(|b| b.side));
-    side(ship).zip(side(target)).is_none_or(|(a, b)| table.hostile(a, b))
+    let party = |e: Entity| crate::alliance::Party::of(world, e);
+    party(ship).zip(party(target)).is_none_or(|(a, b)| table.hostile(a, b))
 }
 
 /// Direct control: `ship` is the command ship of the player who gave the order (`Commander`); an order to any other ship is a

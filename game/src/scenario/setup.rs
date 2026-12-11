@@ -57,7 +57,12 @@ impl IslandSetup {
     pub const UNSET: IslandSetup = IslandSetup { owner: None, strength: None, gunnery: IslandGunnery { accuracy: 1.0, silent: false, neutral: false } };
 
     fn read(a: &Value) -> Self {
-        let stance = a["AI Stance"].as_str().unwrap_or_default().to_lowercase();
+        // The original's stance table (#940): Aggressive (the default), Neutral and Dummy; any other text, such as the "AI STANCE"
+        // placeholder every shipped plain island and volcano carries, or an empty field, means no scanning at all, so the island
+        // never picks a target. PROVISIONAL: a setup without the field keeps the default (no retail setup leaves it out).
+        let stance = a["AI Stance"].as_str().map(str::to_lowercase);
+        let named = |name: &str| stance.as_deref().is_some_and(|s| s.contains(name));
+        let (aggressive, neutral) = (stance.is_none() || named("aggressive"), named("neutral"));
         IslandSetup {
             owner: a["Player/Owner"].as_str().map(String::from),
             strength: a["Combat Strength"].as_i64().map(|s| s as i32),
@@ -69,8 +74,8 @@ impl IslandSetup {
                     "Elite" => 0.1,
                     _ => 1.0,
                 },
-                silent: stance.contains("dummy"),
-                neutral: stance.contains("neutral"),
+                silent: !aggressive && !neutral,
+                neutral,
             },
         }
     }
@@ -141,6 +146,8 @@ mod tests {
             {"Type": "*State Init* Setup Island", "World Object ID": 5, "Gunnery Level": "CREW SKILL LEVEL", "AI Stance": "Stance_Dummy"},
             {"Type": "*State Init* Setup Island", "World Object ID": 6, "Gunnery Level": "Green", "AI Stance": "Stance_Neutral"},
             {"Type": "*State Init* Setup Island", "World Object ID": 3, "Gunnery Level": "Average"},
+            {"Type": "*State Init* Setup Island", "World Object ID": 8, "Player/Owner": "NO PLAYER", "AI Stance": "AI STANCE"},
+            {"Type": "*State Init* Setup Island", "World Object ID": 9, "Player/Owner": "Norville", "AI Stance": ""},
             {"Type": "Set Group/Unit Boardable", "Group Name": "x", "Boolean": "TRUE"},
         ])));
         let base = s.island(4).unwrap();
@@ -151,7 +158,12 @@ mod tests {
         assert_eq!((dummy.gunnery.accuracy, dummy.gunnery.silent, dummy.gunnery.neutral), (1.0, true, false), "the placeholder leaves the spread at 1");
         let neutral = s.island(6).unwrap();
         assert_eq!((neutral.gunnery.accuracy, neutral.gunnery.silent, neutral.gunnery.neutral), (0.7, false, true));
-        assert_eq!(s.island(3).unwrap().gunnery.accuracy, 0.4);
+        let unset = s.island(3).unwrap().gunnery;
+        assert_eq!((unset.accuracy, unset.silent, unset.neutral), (0.4, false, false), "no stance field: the Aggressive default");
+        for id in [8, 9] {
+            let g = s.island(id).unwrap().gunnery;
+            assert!(g.silent && !g.neutral, "#940: a stance the table does not know (the placeholder, an empty field) scans nothing");
+        }
         assert!(s.ship(4).is_none());
     }
 
