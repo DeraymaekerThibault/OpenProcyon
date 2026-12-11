@@ -169,7 +169,7 @@ a ship from PirateRunSloop,The Little Thief`, `PvP capture count PlayerStart vs 
 the Disabled Ironclad*; m11: 12 `Set Group/Unit Boardable`; m12: the Procyon ironclads sail to the palace's landing boundary, `Parliament` is set Boardable
 and `Procs capturing RoyalPalace` (Setup Island, Combat Strength 100) is the defeat rule. **Computer ships never start a fight against a base**: the computer's
 grapple-and-board routine gates both its harpoon hold/fire and its board start on the target being a ship, so a base is never admitted. The mission has no Board Ships or
-Grapple Ship action either, and the capture table that the defeat rule reads is only written by lifeboat pickup, so that ending cannot fire in the original. The palace is lost
+Grapple Ship action either, and the capture table that the defeat rule reads is only written by lifeboat pickup, so that ending cannot fire in the original, nor here (#941: no boarding feeds the capture count). The palace is lost
 when its mission-vital section is destroyed (the `ParliamentDead` rule: that section's damage equals 1.0). Remake: as in the original, computer ships board ships only
 (`boarding/ai.rs`); the remake's extra path that let mission ships board a boardable hostile base was removed with #939, since bases are now boardable from
 the start.
@@ -177,7 +177,7 @@ the start.
 ## Implementation status (`boarding.rs`)
 Done: strengths from the exported crew counts and the skill's generic combat ability; casualty/interval/normalise/outcome exactly as above; start tests and
 the menu slots (Board / Grapple start and stop); range test; capture (new owner or skirmish side, stop, crewed afresh, base reset), `Captured` → rules'
-`Player Vs Player capture count` / `Team has captured a ship from Group/Unit` / `Set Group/Unit Boardable`; Setup Ship `Boardable` + `Crew Skill Level`, Setup
+`Team has captured a ship from Group/Unit` / `Set Group/Unit Boardable` (never `Player Vs Player capture count`, the lifeboat tally, #941); Setup Ship `Boardable` + `Crew Skill Level`, Setup
 Island `Combat Strength`; fight effect on the target's boarding nodes, fight sound, first-mate lines, the status bar and the status icon.
 PROVISIONAL: no leadership bonus for generic crews (ships with named crew get it) and no per-man crews (generic crew values); `Players` = Average; the grappling harpoon's aim, mount, miss and the order's reach (above); the harpoon guns' bank fire keeps the ordinary harpoon; a ship holds as many live grapples (flying or bitten) as its limit, counted as in the original (every gun bank whose first working gun fires the grappling harpoon adds all its guns), but at most one per target, which is our choice; the Grapple Stop item lets go of all of the ship's grapples; the grapple line as
 above (no tow, snaps 2 units past its bite distance, reels in at 3 u/s to 12 while a fight is registered; the reel acts on the ships'

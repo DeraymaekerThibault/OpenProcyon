@@ -112,7 +112,7 @@
     "Group/Unit Vital Section has >,<,= X damage": "Vital sections are not modelled: the whole-ship damage of the worst member stands in (PROVISIONAL). `Vital Section` is ignored.",
     "Unit Flag Texture": "With `Boolean` TRUE, true when every member flies the flag texture `Flag Type`; with FALSE, the negation. The group may include ships that left it.",
     "Player Killed A Object": "Event per object the player destroyed: `World Object Type` is `Ship` or `Asteroid`. In a repeating rule it fires once per kill.",
-    "Player Vs Player capture count": "Compares the lifeboats and bases the first player saved or captured from the second with `Number Of Captures`. False when either player is unknown.",
+    "Player Vs Player capture count": "Compares the lifeboats the first player picked up from the second with `Number Of Captures` (boarding never counts). False when either player is unknown.",
     "Player has no lifeboats": "True when no lifeboat is owned by the player, or the player is unknown.",
     "Destroy Group/Unit": "Kills the group at once (core to 0).",
     "Transfer Group/Unit to Group": "Hands the ships to the target owner.",

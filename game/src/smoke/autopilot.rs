@@ -23,7 +23,7 @@ pub struct Extra<'w, 's> {
     /// Non-empty while the player's ship is sailing to pick up a tow.
     towing_player: Query<'w, 's, (), (With<PlayerShip>, With<crate::docking::Tower>)>,
     /// Spawned lifeboats (pre-placed ones carry a `MissionShip` and are rule units).
-    lifeboats: Query<'w, 's, (&'static Transform, &'static crate::lifeboats::Lifeboat), (With<Ship>, Without<MissionShip>)>,
+    lifeboats: Query<'w, 's, (&'static Transform, &'static Ship), (With<crate::lifeboats::Lifeboat>, Without<MissionShip>)>,
     /// The player's guns (the dev autopilot fires mission 9's Star Mortar).
     player_guns: Query<'w, 's, &'static crate::combat::GunStates, With<PlayerShip>>,
     /// Island and base collision: the dev autopilot's line-of-sight test for a firing position.
@@ -102,7 +102,7 @@ fn drive_lent(
         && let Some(owner) = world.iter().find(|u| u.primary).map(|u| u.owner.clone())
     {
         let side = mission.script.alliances.side_or_neutral(&owner);
-        for s in ships.iter().filter(|s| s.ship.side == side && s.boat.is_none()) {
+        for s in ships.iter().filter(|s| s.ship.side == side && !s.boat) {
             extra.board.write(crate::boarding::BoardMsg::Boardable(s.entity, false));
         }
     }
@@ -126,7 +126,8 @@ fn drive_lent(
     // A ship that is docking or sailing to a tow steers itself (docking.rs); steering it as well would fight the approach.
     if extra.docking_player.is_empty() && extra.towing_player.is_empty() {
         let from = world.iter().find(|u| u.primary).map_or(Vec3::ZERO, |u| u.pos);
-        let boats: Vec<(Vec3, &str)> = extra.lifeboats.iter().map(|(tf, b)| (tf.translation, b.owner.as_str())).collect();
+        let owners: Vec<(Vec3, crate::names::Owner)> = extra.lifeboats.iter().map(|(tf, b)| (tf.translation, mission.script.alliances.owner(b.side))).collect();
+        let boats: Vec<(Vec3, &str)> = owners.iter().map(|(at, o)| (*at, o.as_str())).collect();
         // The player's mortar mounts (mission 9's StarHammer carries Star and Nova mortars on different arcs).
         let mortars: Vec<Mortar> = ships
             .iter()
@@ -917,7 +918,7 @@ fn autopilot(
     // exercised. Re-applied every tick, overriding the rules' own vulnerability changes for those ships; a "lost" outcome then only
     // comes from rules that do not need a player ship to sink.
     if std::env::var_os("PROCYON_AUTOINVULN").is_some() {
-        for mut s in ships.iter_mut().filter(|s| s.boat.is_none() && s.ship.side == sc.alliances.side_or_neutral(&p.owner)) {
+        for mut s in ships.iter_mut().filter(|s| !s.boat && s.ship.side == sc.alliances.side_or_neutral(&p.owner)) {
             s.mission.invuln = 1.0;
         }
     }

@@ -199,8 +199,6 @@ pub fn refresh_sensors(
     sides.dedup();
     sensors.objects.clear();
     sensors.primary = None;
-    // A thing of a volcano belongs to no group; NO PLAYER's things share sight among themselves, as any owner's.
-    let owned = |side: crate::Side| (side != crate::scenario::HOSTILE_TO_ALL).then_some(side);
     for (e, tf, ship, health, ms, cloak, primary, scan) in &ships {
         let class = &lib.classes[ship.class];
         let (centre, radius) = class.sphere;
@@ -211,7 +209,7 @@ pub fn refresh_sensors(
                 sphere: (tf.transform_point(centre), radius * tf.scale.abs().max_element()),
                 sight: (!class.is_lifeboat).then_some(class.sight * scan.map_or(1.0, |f| f.0)),
                 // Every ship shares its sight with its owner's other things; a lifeboat with nobody (#940).
-                group: owned(ship.side).filter(|_| !class.is_lifeboat),
+                group: (!class.is_lifeboat).then_some(ship.side),
                 shown: !health.destroyed && ms.is_none_or(|m| m.visible),
                 cloak: cloak.filter(|c| c.state == crate::cloak::State::Full).map(|c| sides.iter().copied().filter(|s| c.known_to(*s, &table)).collect()),
                 side: ship.side,
@@ -243,7 +241,7 @@ pub fn refresh_sensors(
                 sphere,
                 sight: armed.map(|b| lib.classes[b.class].sight),
                 // An armed island (a volcano) aims on its own sight only: it belongs to no sight group, whatever its owner.
-                group: base.filter(|_| !armed.is_some_and(|a| lib.classes[a.class].kind.kind == crate::scenario::SceneryKind::Island)).and_then(|b| owned(b.side)),
+                group: base.filter(|_| !armed.is_some_and(|a| lib.classes[a.class].kind.kind == crate::scenario::SceneryKind::Island)).map(|b| b.side),
                 shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible && !a.dead) && rock.is_none_or(|r| r.hp > 0.0),
                 cloak: None,
                 side: crate::Side(u8::MAX),

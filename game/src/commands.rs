@@ -298,6 +298,15 @@ pub struct Clock {
     skipped: u32,
 }
 
+/// Run condition of the battle's tick: a battle has loaded and runs (the battle screen, nothing loading), as the frame clock counts it
+/// at the start of each frame (`frame_start`). No tick system runs in the menus, a network lobby or while a battle loads, so a clock
+/// a tick system keeps never banks time from before the battle's first tick, which differs per machine and per run (#840, #792). A
+/// world without the frame clock (unit tests) always ticks; an app with it (this plugin) needs the `menu::Screen` state, whose `Battle`
+/// screen is what starts the clock.
+pub fn battle_running(clock: Option<Res<Clock>>) -> bool {
+    clock.is_none_or(|c| c.active)
+}
+
 /// Farthest a point in an order may be from the world's origin, per coordinate (#369 section 7). PROVISIONAL: far past any map (battle
 /// reports' farthest position is about 1400); squaring a much larger number overflows to infinity, which the movement maths turns into
 /// NaN.
@@ -444,17 +453,16 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
 /// docks, `docking::Dockees::can_dock`). A dockee of no side (an island no player owns) is not hostile.
 fn dock_hostile(world: &World, ship: Entity, dockee: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let Some(side) = world.get::<Ship>(ship).map(|s| s.side) else { return false };
-    let theirs = world.get::<Ship>(dockee).map(|s| s.side).or_else(|| world.get::<crate::campaign::MissionBase>(dockee).map(|b| b.side));
-    theirs.is_some_and(|t| table.hostile(side, t))
+    let Some(me) = world.get::<Ship>(ship).and(crate::alliance::Party::of(world, ship)) else { return false };
+    crate::alliance::Party::of(world, dockee).is_some_and(|t| table.hostile(me, t))
 }
 
 /// A captain's attack order stands only against a thing hostile to its ship (an order against an ally or a thing of no player is
 /// dropped); a target without a side (a rock, an animal) stands.
 fn attackable(world: &World, ship: Entity, target: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let side = |e: Entity| world.get::<Ship>(e).map(|s| s.side).or_else(|| world.get::<crate::campaign::MissionBase>(e).map(|b| b.side));
-    side(ship).zip(side(target)).is_none_or(|(a, b)| table.hostile(a, b))
+    let party = |e: Entity| crate::alliance::Party::of(world, e);
+    party(ship).zip(party(target)).is_none_or(|(a, b)| table.hostile(a, b))
 }
 
 /// Direct control: `ship` is the command ship of the player who gave the order (`Commander`); an order to any other ship is a
@@ -705,7 +713,8 @@ pub fn apply_tick(world: &mut World) {
         clock.tick += 1;
         clock.frame_ticks += 1;
     } else {
-        // Not counted (a world without the frame clock: unit tests): applied as they come.
+        // Not counted (no running battle clock: a unit test that runs this outside the tick; the tick itself needs a running battle,
+        // `battle_running`): applied as they come.
         for c in sent {
             apply(world, c.player, &c.kind);
         }

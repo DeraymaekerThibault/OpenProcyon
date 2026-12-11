@@ -249,12 +249,15 @@ pub fn damage_fx(
 /// round(its current hit points x `fraction`) through the normal hit routine (spill into neighbours of a section left at 0, core bleed
 /// through dead vital sections). `scale` is the difficulty factor (`combat::difficulty`): the hit carries no attacker, so only a human
 /// player's ships take it. The core is never scaled directly: a fraction below 1 leaves it whole unless vital sections die.
-pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32) {
+/// Returns the whole core hit points the hits took (the battle statistics' damage taken).
+pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32) -> f32 {
     let mut rng = Rng::default();
+    let mut core = 0.0;
     for k in 0..hp.sections.len() {
         let d = (hp.sections[k].round_ties_even() * fraction * scale).round_ties_even();
-        super::shells::apply_ship_hit(class, hp, k, [d, d, 0.0, 0.0, 0.0], invuln, false, &mut rng);
+        core += super::shells::apply_ship_hit(class, hp, k, [d, d, 0.0, 0.0, 0.0], invuln, false, &mut rng).core;
     }
+    core
 }
 
 /// What a burning fire takes from its section on a fire tick. In the original a fire hurts its section through the ordinary hit
@@ -285,7 +288,7 @@ pub fn fires(
         Option<&crate::ship::FleetMember>,
     )>,
     mut fxq: Query<&mut fx::Fx>,
-    (fleets, players): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>),
+    (fleets, players, mut tally): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>, crate::stats::Tallies),
 ) {
     let dt = time.delta_secs();
     for (me, _, ship, mut hp, mut fires, posts, mission, member) in &mut ships {
@@ -332,6 +335,8 @@ pub fn fires(
             // A section burnt to nothing puts its fire out even if the hull floor ('Invulnerable Percent') then props it back up.
             let burnt: Vec<bool> = hp.sections.iter().map(|&s| s <= 0.0).collect();
             super::shells::floor_hull(class, &mut hp, (core, &secs), mission.map_or(0.0, |m| m.invuln));
+            // A fire has no attacker: the core it takes counts only as the owner's damage taken.
+            tally.hit(None, me, super::shells::core_lost(core, hp.core), 0);
             // Decoded: a fire changes state only on these ticks. One that is out (no strength, or its section gone) stops emitting
             // on the tick that finds it, is cut loose from the ship on the next and deleted on the one after; a burning fire doubles.
             for f in &mut fires.list {
@@ -537,8 +542,8 @@ pub fn crew_repair(
     mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::crew_arms::CrewPosts>)>,
     (mut acc, mut start): (Local<f32>, crate::scenario::BattleStart),
 ) {
-    // The period counts from the battle's start: these systems also run in the menus and a network lobby, and time banked there
-    // differs per machine, which put the rolls on other ticks on each machine of a match (#792).
+    // The period counts from the battle's start. The tick does not run before it (`commands::battle_running`, #840), but a restart
+    // keeps this system's state: the last battle's remainder would move the rolls (#792).
     if start.is_new() {
         *acc = 0.0;
     }

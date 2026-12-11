@@ -72,6 +72,8 @@ the 3D preview and enables *Add*. Adding puts it in the next free fleet slot, se
 ship, the list highlight stays) and enables Drop, Crew and Arms. The slot bar shows five slots at a time with scroll arrows even when the
 limit is higher. "Current Victory Points" falls by the ship's cost on Add. Leaving with points unspent asks "You have N victory points
 remaining. Would you like to continue?" with Auto Assign / Cancel / Continue.
+- On a campaign map (the map's campaign flag) the original turns Auto Assign off on the Crew and Arms screens (#939). The remake
+  draws it greyed out there (`FitView::auto_assign`); PROVISIONAL: whether the original greys it or hides it is not known.
 - *Auto Assign* (the same button on the Ships, Crew and Arms tabs) on an empty Navy fleet: 300 points / 5 ships gave a Heavy Scout (90),
   a Heavy Escort (62) and three Warsloops (40), the counter ending at 0 although the hulls cost 272; 50 points / 5 ships gave two Torpedo
   Boats (19 each), counter 0; 100 points / 1 ship a Cutter (58), counter 0; 1000 points / 10 ships began Fast Frigate 100, three

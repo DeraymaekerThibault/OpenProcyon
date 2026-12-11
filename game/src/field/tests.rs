@@ -61,10 +61,7 @@ fn rock(app: &mut App, at: Vec3, mass: f32) -> Entity {
         thrust: Vec3::ZERO,
         axis: Vec3::X,
         tumble: 0.0,
-        path: vec![],
-        next: 0,
-        mode: default(),
-        forward: true,
+        follow: default(),
     };
     app.world_mut().spawn((rock, Transform::from_translation(at))).id()
 }
@@ -303,9 +300,8 @@ fn the_field_velocity_creeps_under_the_snap_and_falls_at_the_drag_rate_above_it(
 
 #[test]
 fn the_centre_destroys_a_ship_and_the_summary_credits_nobody() {
-    use crate::combat::Hit;
     let mut app = App::new();
-    app.add_message::<Hit>()
+    app.add_message::<crate::stats::Tally>()
         .add_message::<Destroyed>()
         .add_message::<crate::lifeboats::PickedUp>()
         .add_message::<crate::boarding::Captured>()
@@ -318,7 +314,7 @@ fn the_centre_destroys_a_ship_and_the_summary_credits_nobody() {
     app.world_mut().get_mut::<Ship>(gunner).unwrap().side = Side::Enemy;
     let victim = ship(&mut app, Vec3::new(100.0, 0.0, 0.0));
     tick(&mut app); // stats registers both hulls
-    app.world_mut().write_message(Hit { shooter: gunner, victim });
+    app.world_mut().write_message(crate::stats::Tally::Core { by: Some(Side::Enemy), victim, core: 50.0 });
     app.world_mut().get_mut::<Transform>(victim).unwrap().translation = Vec3::new(30.0, 0.0, 0.0);
     tick(&mut app);
     assert_eq!(app.world().get::<Health>(victim).unwrap().core, 0.0);
@@ -328,7 +324,7 @@ fn the_centre_destroys_a_ship_and_the_summary_credits_nobody() {
     app.world_mut().get_mut::<Health>(victim).unwrap().destroyed = true;
     tick(&mut app);
     let stats = app.world().resource::<crate::stats::GameStats>();
-    assert_eq!((stats.players["Your fleet"].end, stats.players["Enemy fleet"].sunk), (0, 0));
+    assert_eq!((stats.players["Your fleet"].end, stats.players["Enemy fleet"].sunk()), (0, 0));
 }
 
 #[test]

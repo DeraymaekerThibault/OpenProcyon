@@ -55,7 +55,8 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
 plasma 25-45, harpoon 50-80, lancers 5-16, gattling 5-7. Light cannonball, torpedo, mines, grav charge, energy net and dark matter carry 0.5 in
 every field (an unset default: effectively harmless). HP lost = round(roll in lo..hi) x the difficulty factor of a player shell on a computer
 victim (Easy x3, Normal x2, Hard x1; not measured on a dragon). Ramming hurts it like any ship. Anything not allied to the dragon's player is hostile
-(missions toggle the alliance: mission 7 after docking, mission 8 "Dragons Go Friendly").
+(missions toggle the alliance: mission 7 after docking, mission 8 "Dragons Go Friendly"). A dragon with no owner (NO PLAYER, allied with everyone) finds
+no target in its scan, and a lifeboat is never one (#940); every shipped dragon gets an owner from a `Set Group/Unit Owner` rule at world start.
 
 **Damage threshold.** `Set Damage Threshold` is the fraction of HP *lost*: the dragon breaks off while `(max - hp) / max >= threshold`
 (default 1.0). The test is redone every tick: no latch, no healing, no memory, so a rule that raises the threshold puts a fleeing dragon back in combat

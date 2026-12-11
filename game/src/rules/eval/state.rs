@@ -130,14 +130,10 @@ pub struct Script {
     pub(in crate::rules) groups: HashMap<i64, Vec<GroupName>>,
     pub(in crate::rules) group_names: HashSet<String>,
     /// Lifeboats saved as the original tallies them: (collecting player, lifeboat owner, count). The only source of the rules'
-    /// capture counts apart from `base_captures`; boarding a ship never touches it.
+    /// capture counts: no boarding, of a ship or a base, touches it (#941).
     pub(in crate::rules) lifeboats_saved: Vec<(Owner, Owner, u32)>,
     /// Owner of every lifeboat in the world, refreshed by lifeboats.rs each frame (`Player has no lifeboats`).
     pub(in crate::rules) lifeboat_owners: Vec<String>,
-    /// PROVISIONAL bridge, bases only: boardings of a base by (capturing player, base's previous player). The original's capture count has no
-    /// writer but lifeboat pickup, yet mission 12's defeat reads 'Procs vs RoyalPalace' (the palace is a boardable base), so it is kept alive.
-    /// Ship boardings are not counted here: mission 6's 'PlayerStart vs PirateRunner' is the lifeboat route, its boarding route is 'Team has captured'.
-    pub(in crate::rules) base_captures: HashMap<(Owner, Owner), u32>,
     /// Units captured by boarding (boarding.rs) and the capturing player, for 'Team has captured a ship'.
     pub(in crate::rules) captured: Vec<(Owner, Entity)>,
     /// The named groups each ship captured on a campaign map left (`leave_groups`): its capture still counts for them.
@@ -293,18 +289,9 @@ impl Script {
     pub fn holds_fire(&self, owner: &str) -> bool {
         self.hold_fire.contains(owner)
     }
-    /// Called by boarding.rs when `unit` (owned by `victim`) is captured by player `by`; `base`: the unit is a base, not a ship.
-    /// PROVISIONAL (bases only, see `base_captures`): the captor's allies share the credit (mission 12's loss counts the capture under
-    /// 'Procs', its ironclads belong to the allied 'Procs2').
-    pub fn record_capture(&mut self, by: &str, victim: &str, unit: Entity, base: bool) {
-        if base {
-            let credit: Vec<Owner> = std::iter::once(Owner::from(by))
-                .chain(self.players.iter().filter(|p| *p != by && *p != victim && self.alliances.players_allied(p, by)).map(|p| Owner::from(p.as_str())))
-                .collect();
-            for p in credit {
-                *self.base_captures.entry((p, victim.into())).or_default() += 1;
-            }
-        }
+    /// Called by boarding.rs when `unit` is captured by player `by`, for 'Team has captured a ship'. A boarding never feeds the
+    /// 'Player Vs Player capture count' (the lifeboat tally, #941).
+    pub fn record_capture(&mut self, by: &str, unit: Entity) {
         self.captured.push((by.into(), unit));
     }
     /// A campaign map's capture rule (#939, read from the original): the ship of world object `id` taken by boarding leaves every named

@@ -166,7 +166,7 @@ pub fn forces(
                 // The core takes all the rock's hit points; the killer is the hole (no owner, so nobody is credited).
                 None => {
                     let hp = rock.hp;
-                    if let Some(d) = rock.strike(hp, hole_e, re) {
+                    if let Some(d) = rock.strike(hp, hole_e, None, re) {
                         broken.write(d);
                     }
                 }

@@ -187,7 +187,8 @@ pub enum BoardMsg {
         target: Entity,
     },
 }
-/// A capture by boarding, for the rules' capture counts and group rule (the two owners' player names, `alliance::Alliances::owner`).
+/// A capture by boarding (the two owners' player names, `alliance::Alliances::owner`). The rules read `by` and `unit` for 'Team has
+/// captured' and the group rule; no boarding feeds 'Player Vs Player capture count', the lifeboat tally (#941).
 #[derive(Message)]
 pub struct Captured {
     pub by: crate::names::Owner,
@@ -247,9 +248,13 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (dev_board, cancel_grapple_order, status, ropes).chain().before(crate::input).in_set(crate::battle::BattleActive));
 }
 
-/// Whether two objects (by their sides, none for a thing without one) are hostile in the alliance table.
-fn hostile_pair(table: &crate::alliance::Alliances, a: Option<Side>, b: Option<Side>) -> bool {
+/// Whether two objects (none for a thing that is neither a ship nor a base) are hostile by the relation test.
+fn hostile_pair(table: &crate::alliance::Alliances, a: Option<crate::alliance::Party>, b: Option<crate::alliance::Party>) -> bool {
     a.zip(b).is_some_and(|(a, b)| table.hostile(a, b))
+}
+/// A ship (its owner, and whether it is a lifeboat), else a base, as the relation test sees it.
+fn thing_party(lib: &Library, ship: Option<&Ship>, base: Option<&MissionBase>) -> Option<crate::alliance::Party> {
+    ship.map(|s| crate::alliance::Party::ship(s, lib)).or_else(|| base.map(|b| b.side.into()))
 }
 /// The owner of a ship, else of a base.
 fn thing_side(ship: Option<&Ship>, base: Option<&MissionBase>) -> Option<Side> {
@@ -263,7 +268,7 @@ fn dev_board(
     mut msg: MessageWriter<BoardMsg>,
     mut step: Local<u8>,
     me: Query<(Entity, &Transform), With<PlayerShip>>,
-    foes: Query<(Entity, &Transform, &Ship)>,
+    foes: Query<(Entity, &Transform, &Ship), Without<crate::lifeboats::Lifeboat>>,
 ) {
     if cfg.script != Some(crate::smoke::Script::Board) || cfg.frame < 5 {
         return;

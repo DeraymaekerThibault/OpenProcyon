@@ -36,7 +36,7 @@ Sounds" flag allows it: on by default, off only in missions 7 and 8 (static read
   - **Ship destroyed:** one `Explosion_Heavy` file when the destruction is decided (ships and bases only). The dying ship's section explosion list (times and effect names in the
     data) also plays `Explosion_Med01` and then the section material's `Damage_*` pool as each entry's time passes; which hulls have such entries is not read yet (not implemented).
   - **`Damage_*` is played by:** that death list, nebula lightning (struck section's material), meteor hits (`Damage_Stone`, then a random section's material), storm wind (`Damage_Sail`),
-    and rocks (`Damage_Stone` when a shot damages a destructible rock, when it is destroyed, and on ship-rock or rock-rock contact). Ordinary shell hits on ships use only the bullet's own impact sounds.
+    and rocks (`Damage_Stone` on every shell hit on a rock that does not ricochet, killing or not, after the shell's own impact sound; docs/re/asteroids.md "Gunfire"; also on ship-rock or rock-rock contact). Ordinary shell hits on ships use only the bullet's own impact sounds.
   - **Ship-ship contact** plays only `Ship_Collision_*` (by section material, with the ram hit: at most once per 3.5 s per ship, heard to 200), never `Damage_*`; see [collision.md](collision.md).
   - **Rock destroyed:** `Explosion_Heavy` if the rock's size value is above 10, else `Explosion_Med01` (our size mapping is not ported: we play Med01).
   - `Ship_Destroyed01-03`, `Damage_*06-10` and `Explosion_Med02-08` are named nowhere in the original's tables (dead assets); `Explosion_Med01-03` also appear in six bullet WOTs (data-driven impact).
