@@ -278,11 +278,12 @@ pub(super) fn held_by_line(blocked: bool, gun: &crate::data::GunDef, mine: bool)
     blocked && !gun.point_defense && !mine
 }
 
-/// Whether a beam gun holds this tick. Shell guns hold for two reasons before they fire (a cloaked ship whose gun cannot fire cloaked, and
-/// a friendly ship or scenery on the line to the target); a beam obeys the same two. PROVISIONAL: the original's beam gun is not traced
-/// for either hold, so it is taken to follow the other guns.
-pub(super) fn beam_held(cloaked_now: bool, line_blocked: bool, gun: &crate::data::GunDef) -> bool {
-    (cloaked_now && !gun.cloak_fire) || held_by_line(line_blocked, gun, false)
+/// Whether a beam gun holds this tick. Shell guns hold for two reasons before they fire (`cloak_held`: a cloaked ship whose gun cannot
+/// fire cloaked, and a friendly ship or scenery on the line to the target); a beam obeys the same two. The cloak hold is every gun's
+/// whose "can be fired while cloaked" flag is false, a beam's too. PROVISIONAL: the original's beam gun is not traced for the line hold,
+/// so it is taken to follow the other guns.
+pub(super) fn beam_held(cloak_held: bool, line_blocked: bool, gun: &crate::data::GunDef) -> bool {
+    cloak_held || held_by_line(line_blocked, gun, false)
 }
 
 /// One tick of a beam gun's cycle. A held gun drops a charge or a beam that is under way (as a shell gun drops the rest of its burst)
@@ -375,7 +376,7 @@ pub(super) fn fire(
         (Entity, &Transform, Option<&crate::environment::SpaceAnimal>, Option<(&ArmedBase, &Health, &crate::campaign::MissionBase)>),
         (Or<(With<Asteroid>, With<crate::environment::SpaceAnimal>, With<ArmedBase>)>, Without<GunPart>),
     >,
-    (campaign, table): (Option<Res<crate::rules::BattleScript>>, crate::alliance::Viewer),
+    (campaign, table, mut cloaks): (Option<Res<crate::rules::BattleScript>>, crate::alliance::Viewer, Query<&mut crate::cloak::Cloak>),
     mut shooters: Query<(
         Entity,
         &Transform,
@@ -385,13 +386,21 @@ pub(super) fn fire(
         Option<&crate::campaign::MissionShip>,
         Has<crate::commands::Commander>,
         Option<&crate::ship::FleetPilot>,
-        Option<&crate::cloak::Cloak>,
         Option<&crate::crew_arms::CrewPosts>,
         Option<&crate::environment::ScanFactor>,
         // Not retail: an abandoned hull (`OP Abandon Ship`) cannot fire.
         Has<crate::lifeboats::Abandoned>,
     )>,
-    others: Query<(Entity, &Transform, &Ship, &Health, Has<crate::commands::Commander>, Option<&crate::campaign::MissionShip>, Option<&crate::cloak::Cloak>)>,
+    others: Query<(
+        Entity,
+        &Transform,
+        &Ship,
+        &Health,
+        Has<crate::commands::Commander>,
+        Option<&crate::campaign::MissionShip>,
+        Option<&crate::environment::ScanFactor>,
+        Option<&crate::crew_arms::CrewPosts>,
+    )>,
     mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
     (globals, threats, sensors, captains, mut mine_laying, mut ground, scenery, mut rock_watch): (
         Query<&ChildOf, With<GunPart>>,
@@ -421,12 +430,11 @@ pub(super) fn fire(
     // Script visibility stays separate from observer-dependent detection.
     let contacts: Vec<Contact> = others
         .iter()
-        .map(|(entity, transform, ship, health, is_player, mission_ship, cloak)| Contact {
+        .map(|(entity, transform, ship, health, is_player, mission_ship, ..)| Contact {
             entity,
             party: Party::ship(ship, &lib),
             aim_point: transform.transform_point(ship_aim_point(&lib.classes[ship.class], health, None)),
-            // A fully cloaked ship is never picked as a gun target, whoever knows it is there.
-            visible: !health.destroyed && mission_ship.is_none_or(|m| m.visible) && cloak.is_none_or(|c| c.state != crate::cloak::State::Full),
+            visible: !health.destroyed && mission_ship.is_none_or(|m| m.visible),
             is_player,
             velocity: transform.rotation * Vec3::NEG_Z * ship.speed,
         })
@@ -466,21 +474,24 @@ pub(super) fn fire(
         })
         .collect();
     let mut seen: Vec<Contact> = Vec::with_capacity(contacts.len()); // reused: refilled per shooter
+    let mut observers: Option<Vec<crate::cloak::Observer>> = None; // every ship as a lookout, built at the first cloaked torpedo
     // In spawn order: every shooter draws from the shared `Rng`, and the query's own order differs between launches and restarts.
     // Each ship's guns draw in mount order (the order of its `GunStates`).
     let order = crate::scenario::in_spawn_order(&spawn_order, shooters.iter().map(|s| s.0), |e| *e);
     let mut walk = shooters.iter_many_mut(&order);
     while let Some(item) = walk.fetch_next() {
-        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, cloak, posts, scan, abandoned)) = item else { continue };
+        let Ok((me, tf, ship, mut states, health, mission, primary, pilot, posts, scan, abandoned)) = item else { continue };
         // A Dummy fires nothing, mines and point defence included (PROVISIONAL). A ship a rule has hidden still fires: the original tests
         // "hidden" only on a target, never on the shooter (#808).
         if health.destroyed || abandoned || mission.is_some_and(|m| m.stance == crate::rules::Stance::Dummy) {
             ground.remove(&me);
             continue;
         }
+        // A fully cloaked ship is a gun target only for a side in its list (`cloak::Cloak::known`).
+        let hidden = |c: &Contact| cloaks.get(c.entity).is_ok_and(|k| k.hidden_from(ship.side));
         seen.clear();
-        seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && sensors.in_sight(me, c.entity, campaign.as_deref()), ..*c }));
-        let cloaked_now = cloak.as_ref().is_some_and(|c| c.holds_fire());
+        seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && !hidden(c) && sensors.in_sight(me, c.entity, campaign.as_deref()), ..*c }));
+        let cloaked_now = cloaks.get(me).is_ok_and(|c| c.holds_fire());
         let class = &lib.classes[ship.class];
         // The shooter in the relation test.
         let us = Party::ship(ship, &lib);
@@ -577,7 +588,7 @@ pub(super) fn fire(
         let line_blocked = rock_busy.is_none() && !primary && ship_target.is_some_and(|t| blocked(&t));
         let is_mine = |gun: &str| matches!(lib.bullets[&lib.guns[gun].bullet].payload, Payload::Mine { .. });
         let laying = states.0.iter().any(|s| is_mine(&s.gun)) && {
-            let hostile = contacts.iter().any(|c| table.hostile(c.party, us) && c.visible);
+            let hostile = contacts.iter().any(|c| table.hostile(c.party, us) && c.visible && !hidden(c));
             let nearest = seen.iter().filter(|c| table.hostile(c.party, us) && c.visible).map(|c| c.aim_point.distance(tf.translation)).fold(f32::MAX, f32::min);
             mine_laying.entry(me).or_default().step(dt, hostile, ship.speed.abs(), nearest)
         };
@@ -667,7 +678,10 @@ pub(super) fn fire(
             // A harpoon gun fires with its bank like any gun: its first bullet is an ordinary damaging harpoon; only grappling
             // switches it to its second, the grappling harpoon (docs/re/boarding.md "Harpoon guns"). A dead mount section rests its gun.
             let aim_at = gun_target.filter(|_| !dead);
-            let engaged = aim_turret(state, gun, mount, mount_rot, origin, aim_at, dt, &mut parts);
+            // Guns that cannot fire while cloaked are held from the first moment of cloaking until the decloak is over: the turret
+            // neither tracks nor fires (torpedoes and the light Gattling are never held, and firing does not touch the cloak).
+            let cloak_held = cloaked_now && !gun.cloak_fire;
+            let engaged = aim_or_hold(state, gun, mount, mount_rot, origin, aim_at, dt, &mut parts, cloak_held);
             shot_engaged |= on_shot && engaged.is_some();
             // A beam gun charges, then holds its beam (combat/beam.rs burns what it touches); it fires no shells.
             if let Some(def) = &gun.beam {
@@ -676,7 +690,7 @@ pub(super) fn fire(
                     state.beam = super::beam::Phase::Idle;
                 }
                 // The cloak and line-of-fire holds of the shell guns below apply to a beam too.
-                let held = beam_held(cloaked_now, line_blocked, gun);
+                let held = beam_held(cloak_held, line_blocked, gun);
                 match beam_step(&mut state.beam, def, dt, ready && !dead, held, gun.range[2]) {
                     super::beam::Step::Charge => {
                         shot_fired |= on_shot;
@@ -712,12 +726,6 @@ pub(super) fn fire(
                 state.burst_left = 0;
                 continue;
             };
-            // Guns that cannot fire while cloaked hold from the first moment of cloaking until the decloak is over; torpedoes and the
-            // light Gattling are never held, and firing does not touch the cloak.
-            if cloaked_now && !gun.cloak_fire {
-                state.burst_left = 0;
-                continue;
-            }
             // Line-of-fire hold: the guns keep tracking but the attack routine's guns do not fire; point defence and mine laying
             // have their own routines.
             if held_by_line(line_blocked, gun, is_mine(&state.gun)) {
@@ -798,6 +806,23 @@ pub(super) fn fire(
                         gun_target.map(|t| t.entity),
                         shot,
                     );
+                }
+                // A torpedo launcher's shot while its ship is fully cloaked: the other sides may learn of the ship. The lookouts' draws
+                // come from the battle stream right after this gun's muzzle draws (`cloak::Cloak::torpedo_fired`); no other gun, the
+                // light Gattling included, does this. PROVISIONAL: once per shot of the burst (the retail launchers fire one-shot bursts).
+                if gun.torpedo_launcher
+                    && let Ok(mut c) = cloaks.get_mut(me)
+                    && c.state == crate::cloak::State::Full
+                {
+                    let watchers = observers.get_or_insert_with(|| {
+                        crate::cloak::observers(crate::scenario::in_spawn_order(&spawn_order, others.iter(), |o| o.0).into_iter().map(|(e, otf, os, .., scan, posts)| {
+                            let oc = &lib.classes[os.class];
+                            let bonus = |p| crate::crew_arms::leadership_bonus(crate::scenario::SpawnIndex::of(&spawn_order, e), p);
+                            let chance = posts.map_or(0.0, |p| p.spotting_chance(&crate::boarding::counts(&oc.name), bonus(p)));
+                            crate::cloak::Observer::new(os.side, otf.translation, oc.sight * scan.map_or(1.0, |f| f.0), chance)
+                        }))
+                    });
+                    c.torpedo_fired(ship.side, tf.translation, watchers, &table, || rng.f());
                 }
             }
         }
@@ -1143,6 +1168,27 @@ fn aim_turret(
         part.rotation = Quat::from_rotation_x(state.pitch);
     }
     engaged
+}
+
+/// One tick of a turret: `aim_turret`, unless the gun is held by the cloak (`held`), when it neither tracks nor fires: the turret keeps
+/// its angles and the gun is neither in range nor aligned.
+#[expect(clippy::too_many_arguments, reason = "aim_turret's arguments and the hold")]
+pub(super) fn aim_or_hold(
+    state: &mut GunState,
+    gun: &GunDef,
+    mount: &crate::data::Mount,
+    mount_rot: Quat,
+    origin: Vec3,
+    aim_at: Option<AimTarget>,
+    dt: f32,
+    parts: &mut Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
+    held: bool,
+) -> Option<(Vec3, f32)> {
+    if held {
+        (state.in_range, state.aligned, state.was_aligned) = (false, false, false);
+        return None;
+    }
+    aim_turret(state, gun, mount, mount_rot, origin, aim_at, dt, parts)
 }
 
 /// The factor on a gun's burst spread from its gunner's skill (0..1, leadership bonus included): 1 - 0.8 x skill, so a

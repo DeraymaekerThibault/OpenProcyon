@@ -129,7 +129,7 @@ pub(super) fn think(
             let side = s.side;
             let seen = candidates
                 .iter()
-                .filter(|(_, _, sh, h, m, c)| !h.destroyed && table.hostile(sh.side, side) && m.is_none_or(|m| m.visible) && c.is_none_or(|c| !c.hidden_from(side, &table)))
+                .filter(|(_, _, sh, h, m, c)| !h.destroyed && table.hostile(sh.side, side) && m.is_none_or(|m| m.visible) && c.is_none_or(|c| !c.hidden_from(side)))
                 .map(|(e, t, ..)| (*e, t.translation));
             s.mine_scan.prey = pick(at, sight, seen);
         }

@@ -455,32 +455,10 @@ pub(in crate::rules) fn apply(
             Fx::Collidable(u, on) => marker(commands, u, !on, crate::collision::Ghost),
             Fx::Captain(u, human) => each_ship(ships, u, |s| s.mission.human = human),
             Fx::Cloak(u, on, ai_override) => {
+                // Through the cloak's own gates only (`cloak::rule_order`): a TRUE inside the 5 s idle gate does nothing.
                 for e in u {
                     if ships.contains(e) {
-                        // 'AI Can Override' is always stored. TRUE starts a cloak when one is allowed (never within 5 s of the ship's
-                        // creation: re-fire it later); FALSE stops one that is closing or closed. A ship without a keeper yet (world init)
-                        // starts in the ordered state. PROVISIONAL: that last case is the remake's.
-                        commands.queue(move |w: &mut World| {
-                            let side = w.get::<Ship>(e).map(|s| s.side);
-                            let table = w.get_resource::<crate::alliance::Alliances>().cloned().unwrap_or_default();
-                            match (w.get_mut::<crate::cloak::Cloak>(e), side) {
-                                (Some(mut c), Some(side)) => {
-                                    c.ai_modify = ai_override;
-                                    if on {
-                                        c.start(side, &table);
-                                    } else {
-                                        c.stop();
-                                    }
-                                }
-                                _ => {
-                                    if let Ok(mut x) = w.get_entity_mut(e) {
-                                        let mut c = crate::cloak::Cloak::new(on);
-                                        c.ai_modify = ai_override;
-                                        x.insert(c);
-                                    }
-                                }
-                            }
-                        });
+                        commands.queue(move |w: &mut World| crate::cloak::rule_order(w, e, on, ai_override));
                     }
                 }
             }

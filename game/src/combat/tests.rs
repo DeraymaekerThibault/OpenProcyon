@@ -2075,7 +2075,7 @@ fn beam_gun(beam: bool) -> crate::data::GunDef {
     crate::data::gun_def(&data)
 }
 
-/// Not retail: a beam obeys the cloak hold and the line-of-fire hold of the shell guns (`beam_held`, `beam_step`). Asset-free.
+/// A beam obeys the cloak hold and (not retail) the line-of-fire hold of the shell guns (`beam_held`, `beam_step`). Asset-free.
 #[test]
 fn a_beam_holds_while_its_ship_is_cloaked_or_a_friend_is_on_the_line_and_fires_on_a_clear_line() {
     let gun = beam_gun(true);
@@ -2085,7 +2085,7 @@ fn a_beam_holds_while_its_ship_is_cloaked_or_a_friend_is_on_the_line_and_fires_o
     let friend = |x: f32| [(Vec3::new(x, 0.0, -100.0), 10.0)];
     let step = |phase: &mut beam::Phase, cloaked: bool, friends: &[(Vec3, f32)]| {
         let blocked = crate::line_of_fire::friend_in_line(line.0, line.1, friends.iter().copied());
-        gunnery::beam_step(phase, &def, 0.1, true, gunnery::beam_held(cloaked, blocked, &gun), 300.0)
+        gunnery::beam_step(phase, &def, 0.1, true, gunnery::beam_held(cloaked && !gun.cloak_fire, blocked, &gun), 300.0)
     };
     let mut clear = beam::Phase::Idle;
     assert!(matches!(step(&mut clear, false, &friend(80.0)), beam::Step::Charge), "a friend well off the line: the beam charges");
@@ -2101,7 +2101,7 @@ fn a_beam_holds_while_its_ship_is_cloaked_or_a_friend_is_on_the_line_and_fires_o
     // A gun that may fire cloaked is not held by the cloak (the line still holds it).
     let mut cloak_gun = beam_gun(true);
     cloak_gun.cloak_fire = true;
-    assert!(!gunnery::beam_held(true, false, &cloak_gun) && gunnery::beam_held(true, true, &cloak_gun));
+    assert!(!gunnery::beam_held(!cloak_gun.cloak_fire, false, &cloak_gun) && gunnery::beam_held(!cloak_gun.cloak_fire, true, &cloak_gun));
 }
 
 /// Not retail: a beam that is charging or firing when its ship is abandoned (`OP Abandon Ship`) stops, as on a sunk ship; `fire` no
@@ -2272,4 +2272,120 @@ fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
     let again = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
     assert_eq!((again.core, again.guns), (17.0, 0), "a dead vital section bleeds again; its gun is not lost twice");
     assert_eq!(super::shells::core_lost(10.0, -4.0), 10.0, "below 0 counts as 0");
+}
+
+/// Fired messages a test world saw, with their targets.
+#[derive(Resource, Default)]
+struct FiredAt(Vec<(Entity, Option<Entity>)>);
+fn note_fired(mut fired: MessageReader<Fired>, mut seen: ResMut<FiredAt>) {
+    seen.0.extend(fired.read().map(|f| (f.shooter, f.target)));
+}
+
+/// An asset-free world for `fire`: a computer ship of `Side::Enemy` with one `gun` (all-round arc), holding as its captain's target a
+/// `Side::Player` ship 50 units ahead; `shooter` and `target` cloaks as given. Returns the app, the shooter and the target.
+fn cloak_fire_world(gun: crate::data::GunDef, shooter: Option<crate::cloak::Cloak>, target: Option<crate::cloak::Cloak>) -> (App, Entity, Entity) {
+    let bullet = serde_json::json!({"lifetime": 1.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {}, "damage": {}});
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.mounts = vec![crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_X".into(), bank: 0, parent: None }];
+    let make = || Library {
+        classes: vec![class.clone()],
+        guns: [("Gun_X".to_string(), gun.clone())].into(),
+        bullets: [("Bullet_X".to_string(), bullet_def(&bullet))].into(),
+        names: default(),
+        clips: default(),
+    };
+    let lib = make();
+    let mut app = asset_app();
+    app.add_message::<Sfx>()
+        .add_message::<Fired>()
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .init_resource::<FiredAt>()
+        .insert_resource(make())
+        .insert_resource(SimRng::new(7))
+        .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
+        .init_resource::<crate::environment::Sensors>()
+        .add_systems(PreUpdate, crate::environment::refresh_sensors)
+        .add_systems(Update, (fire, note_fired.after(fire)));
+    let assets = app.world().resource::<AssetServer>().clone();
+    let spawn = |app: &mut App, side, z: f32, cloak: Option<crate::cloak::Cloak>| {
+        let e = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, z), Ship { heading: 0.0, ..Ship::new(0, side) }, Health::new(&lib.classes[0]), Fires::default())).id();
+        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, e, 0);
+        app.world_mut().entity_mut(e).insert(states);
+        if let Some(c) = cloak {
+            app.world_mut().entity_mut(e).insert(c);
+        }
+        app.world_mut().flush();
+        e
+    };
+    let me = spawn(&mut app, Side::Enemy, 0.0, shooter);
+    let foe = spawn(&mut app, Side::Player, -50.0, target);
+    app.world_mut().get_mut::<crate::ship::TargetSlot>(me).unwrap().0 = Some(crate::ship::Held { target: foe, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
+    (app, me, foe)
+}
+
+fn run_for(app: &mut App, secs: f32) {
+    for _ in 0..(secs / 0.05).round() as usize {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+        app.update();
+    }
+}
+
+/// #953: a fully cloaked ship is a gun target only for a side in its list: a known viewer's gun picks it, an unknown viewer's does
+/// not. (A mine never homes on one whatever is known: that rule is the mines'.) Asset-free.
+#[test]
+fn a_known_viewers_gun_picks_a_fully_cloaked_ship_and_an_unknown_viewers_does_not() {
+    let fired_at = |knows: Vec<Side>| {
+        let mut target = crate::cloak::Cloak::new(true);
+        target.knows = knows;
+        let (mut app, me, foe) = cloak_fire_world(beam_gun(true), None, Some(target));
+        run_for(&mut app, 0.5);
+        app.world().resource::<FiredAt>().0.contains(&(me, Some(foe)))
+    };
+    assert!(fired_at(vec![Side::Enemy]), "the shooter's side is in the list: its gun picks the cloaked ship");
+    assert!(!fired_at(vec![]), "unknown: it does not");
+    assert!(!fired_at(vec![Side(5)]), "known to another side only: it does not");
+}
+
+/// #953: firing the light Gattling while fully cloaked adds nobody to the list; a torpedo launcher's shot adds the shooter's own side
+/// (a mutual ally) at once. The Player ship in reach has no crew posts, so its draw never succeeds. Asset-free.
+#[test]
+fn a_torpedo_launcher_shot_while_fully_cloaked_fills_the_list_and_the_light_gattling_does_not() {
+    let knows_after = |launcher: bool| {
+        let mut gun = beam_gun(false);
+        gun.bullet = "Bullet_X".into();
+        gun.cloak_fire = true;
+        gun.torpedo_launcher = launcher;
+        let (mut app, me, _) = cloak_fire_world(gun, Some(crate::cloak::Cloak::new(true)), None);
+        run_for(&mut app, 0.5);
+        assert!(app.world().resource::<FiredAt>().0.iter().any(|f| f.0 == me), "the gun fired cloaked");
+        app.world().get::<crate::cloak::Cloak>(me).unwrap().knows.clone()
+    };
+    assert_eq!(knows_after(false), Vec::<Side>::new(), "the light Gattling");
+    assert_eq!(knows_after(true), vec![Side::Enemy], "a torpedo launcher: its own side at once");
+}
+
+/// #953: a gun that cannot fire while cloaked is held from the first moment of cloaking: it neither fires nor turns its turret toward
+/// the target (here a target off the beam, so a free turret would turn). Asset-free.
+#[test]
+fn a_held_gun_neither_fires_nor_tracks_while_cloaked() {
+    let mut gun = beam_gun(false);
+    gun.bullet = "Bullet_X".into();
+    for cloaked in [false, true] {
+        let (mut app, me, foe) = cloak_fire_world(gun.clone(), None, None);
+        app.world_mut().get_mut::<Transform>(foe).unwrap().translation = Vec3::new(50.0, 0.0, 0.0);
+        if cloaked {
+            let mut cloak = crate::cloak::Cloak::new(false);
+            cloak.state = crate::cloak::State::Cloaking;
+            app.world_mut().entity_mut(me).insert(cloak);
+        }
+        run_for(&mut app, 2.0);
+        let yaw = app.world().get::<GunStates>(me).unwrap().0[0].yaw;
+        let shots = app.world().resource::<FiredAt>().0.iter().filter(|f| f.0 == me).count();
+        if cloaked {
+            assert_eq!((yaw, shots), (0.0, 0), "held: the turret angle is unchanged over 2 s and nothing fires");
+        } else {
+            assert!(yaw.abs() > 1.0 && shots > 0, "free: the turret turns ({yaw}) and fires ({shots})");
+        }
+    }
 }
