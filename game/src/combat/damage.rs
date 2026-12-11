@@ -537,8 +537,8 @@ pub fn crew_repair(
     mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::crew_arms::CrewPosts>)>,
     (mut acc, mut start): (Local<f32>, crate::scenario::BattleStart),
 ) {
-    // The period counts from the battle's start: these systems also run in the menus and a network lobby, and time banked there
-    // differs per machine, which put the rolls on other ticks on each machine of a match (#792).
+    // The period counts from the battle's start. The tick does not run before it (`commands::battle_running`, #840), but a restart
+    // keeps this system's state: the last battle's remainder would move the rolls (#792).
     if start.is_new() {
         *acc = 0.0;
     }

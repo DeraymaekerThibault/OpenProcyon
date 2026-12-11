@@ -1030,3 +1030,43 @@ fn a_network_recording_reads_back_with_its_handovers_and_its_tick_clock() {
     let (h, replay, _) = Replay::read(old.as_bytes()).unwrap();
     assert!(!h.tick_clock && replay.handovers.is_empty());
 }
+
+/// #840: the battle tick runs only in a running battle. In the menus, a network lobby and while a battle loads, the fixed loop's passes
+/// run no tick system, so a tick system's own clock (a `Local` timer, as `crew_repair`'s was, #792) never banks time from before the
+/// battle's first tick; leaving the battle stops it again.
+#[test]
+fn no_tick_system_runs_while_no_battle_runs() {
+    #[derive(Resource, Default)]
+    struct Banked(Duration, u32);
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins).add_plugins((crate::battle_schedule, plugin)).insert_resource(State::new(crate::menu::Screen::Lobby)).init_resource::<Banked>().add_systems(
+        FixedUpdate,
+        (|time: Res<Time>, mut b: ResMut<Banked>| {
+            b.0 += time.delta();
+            b.1 += 1;
+        })
+        .in_set(crate::battle::Step::Upkeep),
+    );
+    let banked = |app: &App| (app.world().resource::<Banked>().0, app.world().resource::<Clock>().tick);
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    assert_eq!(banked(&app), (Duration::ZERO, 0), "the lobby ran no tick");
+    app.insert_resource(State::new(crate::menu::Screen::Battle)).insert_resource(crate::loading::Loading::default());
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    assert_eq!(banked(&app), (Duration::ZERO, 0), "a loading battle runs no tick");
+    app.world_mut().remove_resource::<crate::loading::Loading>();
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    let (time, ticks) = banked(&app);
+    assert!(ticks > 0, "the running battle ticks");
+    assert_eq!((time, app.world().resource::<Banked>().1), (BATTLE_TICK * ticks, ticks), "every tick ran the system once, with one tick of time");
+    app.insert_resource(State::new(crate::menu::Screen::Main));
+    for _ in 0..30 {
+        frame(&mut app, 33);
+    }
+    assert_eq!(app.world().resource::<Banked>().1, ticks, "back in the menus: no tick");
+}

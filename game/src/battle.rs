@@ -4,7 +4,7 @@
 //!
 //! `ship::Fleets` and `collision::Shapes` are wired here only until `ship.rs` and `collision.rs` can host plugins of their own.
 use crate::{
-    BATTLE_TICK, ai, blackhole, briefing, camera, collision, combat, course, debug_kill, hud, input, leave_battle, loading, menu, outcome, restart, screenshot, scripted_kills,
+    BATTLE_TICK, ai, blackhole, briefing, camera, collision, combat, course, debug_kill, hud, input, leave_battle, menu, outcome, restart, screenshot, scripted_kills,
     scripted_steps, ship, sky, toggle_debug, view, wake,
 };
 use bevy::prelude::*;
@@ -157,7 +157,7 @@ pub(crate) fn battle_schedule(app: &mut App) {
             BattleSet::Outcome,
         )
             .chain()
-            .run_if(loading::done)
+            .run_if(crate::commands::battle_running)
             .run_if(crate::commands::lockstep::open),
     );
     use Step::*;

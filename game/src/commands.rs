@@ -298,6 +298,14 @@ pub struct Clock {
     skipped: u32,
 }
 
+/// Run condition of the battle's tick: a battle has loaded and runs (the battle screen, nothing loading), as the frame clock counts it
+/// at the start of each frame (`frame_start`). No tick system runs in the menus, a network lobby or while a battle loads, so a clock
+/// a tick system keeps never banks time from before the battle's first tick, which differs per machine and per run (#840, #792). A
+/// world without the frame clock (unit tests) always ticks.
+pub fn battle_running(clock: Option<Res<Clock>>) -> bool {
+    clock.is_none_or(|c| c.active)
+}
+
 /// Farthest a point in an order may be from the world's origin, per coordinate (#369 section 7). PROVISIONAL: far past any map (battle
 /// reports' farthest position is about 1400); squaring a much larger number overflows to infinity, which the movement maths turns into
 /// NaN.
