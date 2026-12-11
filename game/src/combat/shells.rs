@@ -374,7 +374,7 @@ pub(super) fn shells(
     mut destroyed: MessageWriter<Destroyed>,
     mut rocks: Query<(Entity, &Transform, &mut Asteroid, &crate::collision::Drift), Without<Shell>>,
     animals: Query<(Entity, &Transform, &crate::environment::SpaceAnimal), Without<Shell>>,
-    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health, &crate::campaign::MissionBase), (Without<Shell>, Without<Ship>)>,
+    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health, &crate::campaign::MissionBase, Option<&Visibility>), (Without<Shell>, Without<Ship>)>,
     table: crate::alliance::Hostility,
     mut q: Query<(Entity, &mut Shell, &mut Transform), (Without<Ship>, Without<crate::Joining>)>,
     // Shells pass through lifeboats (no weapon-vs-lifeboat response is registered in the original; PROVISIONAL, docs/re/lifeboats.md §2.4).
@@ -541,10 +541,12 @@ pub(super) fn shells(
             continue;
         }
         // Island sections (gun towers, rings, rock): any shot that meets one damages it, whoever owns the island (#950, no side test;
-        // only a mine glances off allied objects). An island's own shots leave it freely for the first second (the rejection list).
+        // only a mine glances off allied objects; PROVISIONAL: read, not measured in play). An island's own shots leave it freely for
+        // the first second (the rejection list); an island a rule has hidden is not there (as its land is not). A dead island's sections
+        // still stop shells but take no damage.
         let base_hit = bases
             .iter()
-            .filter(|(be, _, _, hp, _)| !hp.destroyed && exempt != Some(*be))
+            .filter(|(be, .., v)| exempt != Some(*be) && *v != Some(&Visibility::Hidden))
             .filter_map(|(be, btf, ab, bhp, ..)| {
                 let class = &lib.classes[ab.class];
                 let inv = btf.to_matrix().inverse();
@@ -560,7 +562,7 @@ pub(super) fn shells(
             })
             .min_by(|x, y| x.0.total_cmp(&y.0));
         if let Some((t, k, be)) = base_hit.filter(|b| best.as_ref().is_none_or(|x| b.0 < x.0))
-            && let Ok((_, btf, ab, mut hp, mb)) = bases.get_mut(be)
+            && let Ok((_, btf, ab, mut hp, mb, _)) = bases.get_mut(be)
         {
             let class = &lib.classes[ab.class];
             let sec = &class.sections[k];
@@ -575,14 +577,19 @@ pub(super) fn shells(
             {
                 continue;
             }
-            hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side) });
-            if s.harmless {
-                // A warning shot glances off: the bullet's ricochet sound for the struck material.
-                ricochet_sound(&mut sfx, bd, key, at);
+            if s.harmless || hp.destroyed {
+                // A warning shot glances off (the bullet's ricochet sound for the struck material); a dead island's part only stops
+                // the shot (its impact sound and effect).
+                if s.harmless {
+                    ricochet_sound(&mut sfx, bd, key, at);
+                } else {
+                    sfx.write_batch(bd.impact_sound(key, at, &mut rng));
+                }
                 hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
                 crate::queue_removal(&mut commands, e);
                 continue;
             }
+            hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side) });
             let scale = difficulty.of(Some((s.shooter, s.side)), Some((be, mb.side)));
             let mut damage = bd.damage[key];
             damage[0] *= scale;

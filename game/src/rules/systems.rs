@@ -189,7 +189,7 @@ pub(super) enum WorldKind {
     Console,
 }
 
-/// The unit list a script sees: ships, remembered sunk ships, animals, bases, rocks, mines, then the script's group tags.
+/// The unit list a script sees: ships, bases, remembered sunk ships and dead islands, animals, rocks, mines, then the script's group tags.
 pub(super) fn build_world(
     script: &mut Script,
     kind: WorldKind,
@@ -200,11 +200,12 @@ pub(super) fn build_world(
     lib: &Library,
 ) -> Vec<Unit> {
     let mut world = units(ships, lib, &script.alliances);
+    // A dead island is remembered like a sunk ship (#950: an armed asteroid that broke up is gone from the world).
+    world.extend(fx.bases.iter().map(|(e, b, tf, armed)| base_unit(b, e, tf, armed, lib, &script.alliances)));
     if kind != WorldKind::Console {
         script.keep_sunk(&mut world);
     }
     world.extend(animals.iter().map(|(e, a, tf, _)| a.unit(e, tf)));
-    world.extend(fx.bases.iter().map(|(e, b, tf, armed)| base_unit(b, e, tf, armed, lib, &script.alliances)));
     world.extend(rocks.iter().map(|(e, tf, a)| a.unit(e, tf)));
     if kind == WorldKind::Battle {
         world.extend(fx.mines.iter().map(|(e, tf, m, _)| Unit { owner: GroupName::default(), ..m.unit(e, tf) }));

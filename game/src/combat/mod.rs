@@ -625,6 +625,7 @@ pub(crate) fn deaths(
         }
         hp.destroyed = true;
         let class = &lib.classes[base.class];
+        // PROVISIONAL (#950: read, not measured in play): the marking and the breakup of an island.
         if !class.sections.iter().any(|s| s.vital) {
             info!("{} marked dead", class.name);
             continue;

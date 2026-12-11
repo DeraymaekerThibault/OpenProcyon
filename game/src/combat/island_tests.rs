@@ -105,6 +105,14 @@ fn any_shell_that_meets_an_island_section_damages_it() {
     assert_eq!(shoot(&mut app, base, Side(1), None), 10.0, "a computer's shell on its own base: struck, x1");
     assert_eq!(shoot(&mut app, base, Side::Player, None), 20.0, "the human's shell on a hostile base: x2 on Normal");
     assert_eq!(shoot(&mut app, base, Side(1), Some(base)), 0.0, "its own fresh shot passes");
+    app.world_mut().entity_mut(base).insert(Visibility::Hidden);
+    assert_eq!(shoot(&mut app, base, Side::Player, None), 0.0, "an island a rule has hidden is not there");
+    app.world_mut().entity_mut(base).insert(Visibility::Inherited);
+    app.world_mut().get_mut::<Health>(base).unwrap().destroyed = true;
+    let shells = |app: &mut App| app.world_mut().query::<&Shell>().iter(app.world()).count();
+    let flying = shells(&mut app);
+    assert_eq!(shoot(&mut app, base, Side::Player, None), 0.0, "a dead island takes no damage");
+    assert_eq!(shells(&mut app), flying, "but its part still stops the shot");
 }
 
 /// A blast world: `blasts` alone, one island of `class` owned by side 1, struck by a blast of the human's 10 units away.

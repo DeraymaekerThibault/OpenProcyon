@@ -179,7 +179,17 @@ pub(in crate::rules) fn apply(
             // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). PROVISIONAL: a ship is still
             // removed at once here (the original takes it through the same check, which would start its breakup and lifeboats).
             Fx::Destroy(u) => {
+                // PROVISIONAL (#950: read, not measured): islands. A rule's destruction is nobody's kill, as for a ship: the last shooter
+                // loses the credit.
                 each_island(env.bases, &u, |_, h| h.core = 0.0);
+                let islands: Vec<Entity> = u.iter().copied().filter(|e| env.bases.get(*e).is_ok_and(|b| b.3.is_some())).collect();
+                commands.queue(move |w: &mut World| {
+                    if let Some(mut last) = w.get_resource_mut::<crate::combat::LastDamager>() {
+                        for e in &islands {
+                            last.0.remove(e);
+                        }
+                    }
+                });
                 each_ship(ships, u, |s| {
                     s.health.core = 0.0;
                     s.health.destroyed = true;
@@ -413,7 +423,8 @@ pub(in crate::rules) fn apply(
                 });
             }
             Fx::Damage(u, p) => {
-                // Islands take it through the same hit routine (#950): no attacker, so only an island of a human player takes the factor.
+                // Islands take it through the same hit routine (#950; PROVISIONAL, no retail script aims it at one): no attacker, so only
+                // an island of a human player takes the factor.
                 let (lib, difficulty) = (env.lib, env.difficulty);
                 each_island(env.bases, &u, |(base, owner), h| {
                     let scale = difficulty.scale(None, difficulty.human(None, owner));

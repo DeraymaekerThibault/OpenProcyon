@@ -128,12 +128,12 @@ measured bank limit above.
   script aims the two rules at an island or a dragon.
 - So a large or small armed asteroid breaks up and leaves once its vital section and its core are gone; bases, volcanoes and the
   medium asteroids never die as a whole, their parts fall one by one with their guns and docks.
-- Remake (#950 step 1): islands take every hit through the ships' routine (`combat::shells::apply_hit`: the factor by owners in
+- Remake (#950 step 1; PROVISIONAL, read and not measured): islands take every hit through the ships' routine (`combat::shells::apply_hit`: the factor by owners in
   `combat::difficulty`, spill, core bleed clamped at 0, no ignition roll) from shells (any side's, an island's own shots exempt for their
   first second as a ship's), lob blasts (one walk over ships then islands, each in creation order) and the rules' Damage and Destroy;
   `combat::deaths` runs the destroyed check on islands at a core of exactly 0 (a meaningless negative exported core never reaches it): a
   vital section starts the ships' breakup (`Sinking`) and a kill counted as `stats::Kind::Island`; none marks it dead (its guns stop,
-  rules see it dead, still drawn). Not yet: dragons as a class with sections, rams on dragons, a fresh roll per spill level, the floor
+  rules see it dead and remember it as a sunk ship, still drawn, its parts still stop shots). An island a rule has hidden takes no hit. Not yet: dragons as a class with sections, rams on dragons, a fresh roll per spill level, the floor
   dropping a hit whole and the critical roll (later steps of #950); a ship with no vital section still sinks at core 0, and a rule's
   Destroy still removes a ship at once (PROVISIONAL). Unchecked: the factor on base hits and the armed asteroid sinking are the two
   checks planned in play.

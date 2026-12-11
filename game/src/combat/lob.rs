@@ -181,6 +181,7 @@ pub(crate) type Bodies<'w, 's> = Query<
         Option<&'static crate::campaign::MissionBase>,
         &'static mut Health,
         Option<&'static crate::campaign::MissionShip>,
+        Option<&'static Visibility>,
     ),
     (Or<(With<Ship>, With<ArmedBase>)>, Without<crate::lifeboats::Lifeboat>, Without<Blast>, Without<Shell>),
 >;
@@ -237,8 +238,9 @@ pub fn blasts(
         let order = walk_order(&spawn_order, &bodies);
         let mut walk = bodies.iter_many_mut(&order);
         while let Some(item) = walk.fetch_next() {
-            let Ok((se, stf, ship, base, mb, mut hp, ms)) = item else { continue };
-            if hp.destroyed {
+            let Ok((se, stf, ship, base, mb, mut hp, ms, vis)) = item else { continue };
+            // An island a rule has hidden is not there (mission 11's armed asteroids until a speech line).
+            if hp.destroyed || (base.is_some() && vis == Some(&Visibility::Hidden)) {
                 continue;
             }
             let Some(class) = super::body_class(&lib, ship, base) else { continue };

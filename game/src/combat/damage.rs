@@ -405,7 +405,7 @@ pub fn swap_meshes(
     mut commands: Commands,
     lib: Res<Library>,
     mut ships: Query<(Entity, &Ship, &Health, Option<&super::GunStates>, Option<&mut SwapCache>), Without<super::Sinking>>,
-    mut bases: Query<(Entity, &super::ArmedBase, &Health, Option<&super::GunStates>, Option<&mut SwapCache>), Without<Ship>>,
+    mut bases: Query<(Entity, &super::ArmedBase, &Health, Option<&super::GunStates>, Option<&mut SwapCache>), (Without<Ship>, Without<super::Sinking>)>,
     children: Query<&Children>,
     mut nodes: Query<(&Name, &mut Visibility)>,
     mut gun_roots: Query<&mut Visibility, (With<super::gunnery::GunPart>, Without<Name>)>,
