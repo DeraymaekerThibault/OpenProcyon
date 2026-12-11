@@ -67,7 +67,8 @@ pub struct MapDoc {
     #[serde(default, deserialize_with = "crate::data::lenient")]
     #[schemars(extend("x-multiline" = true))]
     pub description: Option<String>,
-    /// `true`: the map is offered in the skirmish menu (default `false`).
+    /// No longer read (#939): the skirmish lists show every map that is not a campaign map (`campaign`) and has no `mission.json`.
+    /// The importer still writes `true` on the retail skirmish maps; the key is kept so existing files still parse.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub skirmish: Option<bool>,
     /// `true`: an open map where the players assemble their fleets; `false`: a historical map with pre-placed `ships` (default `false`).
@@ -91,7 +92,7 @@ pub struct MapDoc {
     pub world_half: Option<f64>,
     /// The map's campaign flag (retail `IsCampaign`: the 13 missions and both tutorials). On a campaign map a computer ship looks for
     /// a target and a repair dock only within its scan range, a tender gives the full refit, and the change-command-ship key does
-    /// nothing (`scenario::Battle`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
+    /// nothing (`scenario::Battle`); the skirmish map lists leave it out (`menu::skirmish_maps`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
     /// key), `false` otherwise.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub campaign: Option<bool>,

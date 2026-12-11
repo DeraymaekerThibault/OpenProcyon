@@ -173,7 +173,7 @@ pub fn blasts(
     fxl: Res<FxLib>,
     mut rng: ResMut<SimRng>,
     difficulty: super::DamageScale,
-    (mut hits, mut destroyed, mut splashes): (MessageWriter<Hit>, MessageWriter<Destroyed>, MessageWriter<super::Splashed>),
+    (mut hits, mut destroyed, mut splashes, mut tally): (MessageWriter<Hit>, MessageWriter<Destroyed>, MessageWriter<super::Splashed>, crate::stats::Tallies),
     q: Query<(Entity, &mut Blast, &Transform), (Without<Ship>, Without<Shell>, Without<crate::Joining>)>,
     mut ships: Query<(Entity, &Transform, &Ship, &mut Health, Option<&crate::campaign::MissionShip>), Without<crate::lifeboats::Lifeboat>>,
     mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health), (Without<Ship>, Without<Blast>)>,
@@ -196,6 +196,8 @@ pub fn blasts(
             continue;
         };
         let by = b.shooter.unwrap_or(e);
+        // The statistics credit the blast's owner (a scripted blast has none).
+        let owner = b.owner.map(|o| o.0);
         // Every struck section rolls on the battle generator, so the blast walks ships, bases, rocks and shells in creation order
         // (#369 section 3), not query order, which moves whenever any system adds or removes a component of one of them.
         for (se, stf, ship, mut hp, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
@@ -211,11 +213,12 @@ pub fn blasts(
                 let Some(f) = passed(stf.transform_point((sec.min + sec.max) / 2.0)) else { continue };
                 let [lo, hi, ..] = bd.damage[material_key(&sec.material)];
                 let f = f * scale;
-                apply_ship_hit(class, &mut hp, k, [lo * f, hi * f, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+                let hit = apply_ship_hit(class, &mut hp, k, [lo * f, hi * f, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+                tally.hit(owner, se, hit.core, hit.guns);
                 struck = true;
             }
             if struck {
-                hits.write(Hit { shooter: by, victim: se });
+                hits.write(Hit { shooter: by, victim: se, side: owner });
                 splashes.write(super::Splashed(se));
             }
         }
@@ -230,17 +233,18 @@ pub fn blasts(
                 let Some(f) = passed(btf.transform_point((sec.min + sec.max) / 2.0)) else { continue };
                 let [lo, hi, ..] = bd.damage[material_key(&sec.material)];
                 let fallen = apply_base_hit(class, &mut hp, k, rng.range(lo, hi) * f);
+                tally.hit(owner, be, 0.0, super::shells::guns_on(class, &fallen));
                 base_parts_burst(&mut commands, &fxl, class, btf, fallen);
                 struck = true;
             }
             if struck {
-                hits.write(Hit { shooter: by, victim: be });
+                hits.write(Hit { shooter: by, victim: be, side: owner });
             }
         }
         for (re, rtf, mut rock) in crate::scenario::in_spawn_order(&spawn_order, rocks.iter_mut(), |x| x.0) {
             let Some(f) = passed(rtf.translation).filter(|_| rock.hp > 0.0) else { continue };
             let [lo, hi, ..] = bd.damage["Stone"];
-            if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, re) {
+            if let Some(d) = rock.strike(rng.range(lo, hi) * f, by, owner, re) {
                 destroyed.write(d);
             }
         }
@@ -250,8 +254,12 @@ pub fn blasts(
             }
             let Some(f) = passed(ptf.translation) else { continue };
             let [lo, hi, ..] = bd.damage["Iron"];
+            let alive = shell.hp > 0.0;
             shell.hp -= rng.range(lo, hi) * f;
             if shell.hp <= 0.0 {
+                if alive {
+                    tally.write(crate::stats::Tally::Kill { by: owner, kind: crate::stats::Kind::Shot, n: 1 });
+                }
                 if let Some(pd) = lib.bullets.get(&shell.bullet) {
                     hit_fx(&mut commands, &fxl, pd, ptf.translation, shell.vel, None, Surface::default());
                 }
@@ -288,6 +296,7 @@ pub fn strikes(
     difficulty: super::DamageScale,
     mut msgs: MessageReader<Strike>,
     mut ships: Query<(&Ship, &mut Health, Option<&crate::campaign::MissionShip>)>,
+    mut tally: crate::stats::Tallies,
 ) {
     for m in msgs.read() {
         let Ok((ship, mut hp, ms)) = ships.get_mut(m.victim) else { continue };
@@ -302,7 +311,8 @@ pub fn strikes(
         // The hit carries no attacker, so only the human's own ships take the difficulty factor (as fires do).
         let f = difficulty.of(None, Some((m.victim, ship.side)), false);
         let damage = [damage[0] * f, damage[1] * f, damage[2], damage[3], damage[4]];
-        apply_ship_hit(class, &mut hp, k, damage, ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        let hit = apply_ship_hit(class, &mut hp, k, damage, ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        tally.hit(None, m.victim, hit.core, hit.guns);
     }
 }
 
@@ -320,12 +330,14 @@ pub fn ram_damage(
     mut ships: Query<(&Ship, &Transform, &mut Health, Option<&crate::campaign::MissionShip>, Option<&crate::ship::FleetMember>)>,
     (fleets, players): (Option<Res<crate::ship::Fleets>>, Option<Res<crate::commands::Players>>),
     mut sfx: MessageWriter<crate::audio::Sfx>,
-    mut last: ResMut<super::LastDamager>,
+    (mut last, mut tally): (ResMut<super::LastDamager>, crate::stats::Tallies),
 ) {
     let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
     let human = |s: &Ship, m: Option<&crate::ship::FleetMember>| factors.human(m, s.side);
     for r in msgs.read() {
         let rammer = ships.get(r.b).ok().map(|(s, _, _, _, m)| human(s, m));
+        // A rammer's player is credited; a rock's touch has no player.
+        let by = ships.get(r.b).ok().map(|(s, ..)| s.side);
         let Ok((ship, tf, mut hp, ms, member)) = ships.get_mut(r.a) else { continue };
         if hp.destroyed {
             continue;
@@ -335,9 +347,10 @@ pub fn ram_damage(
         let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, member), false);
         let Some(k) = crate::collision::nearest_section(class, tf, r.at).filter(|k| *k < hp.sections.len()) else { continue };
         let d = r.damage * scale;
-        apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        let hit = apply_ship_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        tally.hit(by, r.a, hit.core, hit.guns);
         if rammer.is_some() {
-            last.0.insert(r.a, r.b); // a rock's touch has no owner to credit
+            last.0.insert(r.a, (r.b, by)); // a rock's touch has no owner to credit
         } else if let Some(pool) = class.sections.get(k).and_then(|s| super::shells::damage_pool(material_key(&s.material))) {
             // PROVISIONAL: the original's ship-rock routine plays the stone pool; which pool and how often is not read here.
             sfx.write(super::shells::damage_sfx(pool, r.at, &mut rng));

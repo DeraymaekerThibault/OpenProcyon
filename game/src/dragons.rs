@@ -206,10 +206,9 @@ fn think(
     fxl: Option<Res<crate::fx::FxLib>>,
     mut commands: Commands,
     mut dragons: Query<(Entity, &mut Dragon, &mut SpaceAnimal, &Transform, &mut Visibility, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
-    // Spawned lifeboats are nobody's target (they carry no world state).
-    ships: Query<(Entity, &Transform, &Ship, &Health, Option<&MissionShip>, Has<crate::commands::Commander>), Without<crate::lifeboats::Lifeboat>>,
+    ships: Query<(Entity, &Transform, &Ship, &Health, Option<&MissionShip>, Has<crate::commands::Commander>)>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
-    (mut shoot, table): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility),
+    (mut shoot, table, lib): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility, Res<crate::combat::Library>),
 ) {
     let Some(sc) = active.as_ref().map(|a| &a.script) else { return };
     let dt = time.delta_secs();
@@ -245,19 +244,24 @@ fn think(
             d.roar_in = lo + (hi - lo) * ((d.roars * 37) % 101) as f32 / 100.0;
         }
         d.cooldown -= dt;
-        // Target scan (every tick, Aggressive/Persistent/Neutral; Defensive and an unknown stance name never scan): the nearest hostile ship
-        // by surface distance within sight replaces the current target; with none in range the old one stays (an attack order sets it).
+        // Target scan (every tick, Aggressive/Persistent/Neutral; Defensive and an unknown stance name never scan): the nearest ship not
+        // allied with the dragon's owner (`Alliances::alliance`: never a lifeboat; an unowned dragon, NO PLAYER, finds none), by surface
+        // distance within sight, replaces the current target; with none in range the old one stays (an attack order sets it).
         const SHIP_RADIUS: f32 = 8.0; // PROVISIONAL: no ship radius exported; centre distance less the two radii
         let surface = |p: Vec3| p.distance(tf.translation) - animal.radius - SHIP_RADIUS;
+        let owner = table.side_or_neutral(&animal.owner);
         let candidates = || ships.iter().filter(|s| !s.3.destroyed && s.4.is_none_or(|m| m.visible)).map(|s| (s.0, s.1.translation, s.2, s.4, s.5));
         let nearest = |pred: &dyn Fn(&Ship, Option<&MissionShip>, bool) -> bool| crate::nearest(candidates().filter(|c| pred(c.2, c.3, c.4)), tf.translation, |c| c.1);
         if matches!(d.stance, Stance::Aggressive | Stance::Persistent | Stance::Neutral)
-            && let Some(t) = nearest(&|s, _, _| table.hostile(table.side_or_neutral(&animal.owner), s.side)).filter(|t| surface(t.1) <= sight)
+            && let Some(t) = nearest(&|s, _, _| table.hostile(owner, crate::alliance::Party::ship(s, &lib))).filter(|t| surface(t.1) <= sight)
         {
             d.target = Some(t.0);
         }
         if d.target.is_none()
-            && let Some(t) = nearest(&|s, m, primary| m.is_some_and(|m| d.attack.iter().any(|g| sc.answers(m.id, &table.owner(s.side), &m.name, primary, g))))
+            // Never a lifeboat, whose group an order may name (mission 4's placed boats): it is everyone's friend.
+            && let Some(t) = nearest(&|s, m, primary| {
+                !crate::alliance::Party::ship(s, &lib).lifeboat && m.is_some_and(|m| d.attack.iter().any(|g| sc.answers(m.id, &table.owner(s.side), &m.name, primary, g)))
+            })
         {
             d.target = Some(t.0);
         }
@@ -316,13 +320,12 @@ fn think(
             let aim = t.1 + Vec3::Y * 2.0 - mouth;
             if tf.forward().dot(aim.with_y(0.0).normalize_or_zero()) > 0.5 {
                 d.cooldown = reload;
-                // The breath fights for the dragon's player (hostile to every ship when it has none).
-                let side = table.side_of(&animal.owner).unwrap_or(crate::scenario::HOSTILE_TO_ALL);
                 shoot.write(crate::combat::Shoot {
                     bullet: def.bullet.clone(),
                     from: mouth,
                     vel: breath_dir(aim, muzzle) * muzzle,
-                    side,
+                    // The breath fights for the dragon's owner.
+                    side: owner,
                     shooter: e,
                     target: Some(t.0),
                     gravity: BREATH_G,

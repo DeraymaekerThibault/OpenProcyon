@@ -100,7 +100,7 @@ fn build(
             } else {
                 crew(&ctx, c, fit, &lib, strings);
             }
-            ctx.text_button(c, [168.0, 427.0, 320.0, 465.0], &s("IDGS_TPFRONTENDTEXT_SCREENS_AUTO_ASSIGN"), "BlackChancery16", Action::AutoAssign);
+            ctx.button(c, [168.0, 427.0, 320.0, 465.0], &s("IDGS_TPFRONTENDTEXT_SCREENS_AUTO_ASSIGN"), "BlackChancery16", fit.auto_assign.then_some(Action::AutoAssign));
             // Not retail: Fit All, where the Crew tab has Drop: what a shift-click on a weapon does, as a button.
             if let Some(all) = fit.fit_all.clone().filter(|_| fit.arms) {
                 ctx.text_button(c, [60.0, 427.0, 158.0, 465.0], "Fit All", "BlackChancery16", all);

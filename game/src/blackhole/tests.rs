@@ -206,10 +206,11 @@ fn class_data_gives_the_measured_pulls() {
 #[test]
 #[ignore = "needs imported assets"]
 fn the_centre_destroys_a_ship_and_credits_nobody() {
-    use crate::combat::{Hit, Library};
+    use crate::combat::Library;
     use crate::{Side, collision::Drift};
     let mut app = App::new();
-    app.add_message::<Hit>()
+    app.add_message::<crate::stats::Tally>()
+        .add_message::<crate::combat::Destroyed>()
         .add_message::<crate::lifeboats::PickedUp>()
         .add_message::<crate::boarding::Captured>()
         .init_resource::<Time>()
@@ -230,9 +231,8 @@ fn the_centre_destroys_a_ship_and_credits_nobody() {
     // A ship the rules pinned (mission 4's stranded St. Christopher) waits in the core to be towed out.
     let stranded = ship(&mut app, "Ship_Navy_Tender", Side::Enemy, Vec3::new(0.0, 0.0, 20.0));
     app.world_mut().entity_mut(stranded).insert(crate::collision::Pinned);
-    app.update(); // stats registers both hulls; the victim is caught
-    app.world_mut().write_message(Hit { shooter: gunner, victim });
-    app.world_mut().get_mut::<Health>(victim).unwrap().sections[0] -= 50.0; // the Carrack's last hit
+    app.update(); // stats registers both fleets; the victim is caught
+    app.world_mut().write_message(crate::stats::Tally::Core { by: Some(Side::Enemy), victim, core: 50.0 }); // the Carrack's last hit
     app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
     app.update();
     let before = app.world().get::<Transform>(victim).unwrap().translation;
@@ -251,12 +251,13 @@ fn the_centre_destroys_a_ship_and_credits_nobody() {
     assert_eq!(app.world().get::<Transform>(stranded).unwrap().translation, Vec3::new(0.0, 0.0, 20.0), "nor pulled");
     let far = app.world().get::<Transform>(gunner).unwrap().translation;
     assert_eq!(far, Vec3::new(300.0, 0.0, 0.0), "outside the radius nothing moves");
-    // combat::deaths would set `destroyed`; the summary then shows the loss but no kill and no extra damage
+    // combat::deaths would set `destroyed` and send no `Destroyed` (the hole has no owner to credit); the summary then shows the
+    // loss but no kill, and the hole's zeroed core is no hit, so no damage beyond the gunfire's
     app.world_mut().get_mut::<Health>(victim).unwrap().destroyed = true;
     app.update();
     let stats = app.world().resource::<crate::stats::GameStats>();
     let (enemy, player) = (&stats.players["Enemy fleet"], &stats.players["Your fleet"]);
-    assert_eq!((player.end, enemy.sunk), (0, 0));
+    assert_eq!((player.end, enemy.sunk()), (0, 0));
     assert_eq!((enemy.inflicted, player.taken), (50.0, 50.0), "only the gunfire counts");
 }
 

@@ -32,7 +32,8 @@ pub(super) fn mission_ai(
     let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
     // Targets for orders and hostility: ships, then rocks (rocks only answer attack orders, never hostility); tagged with TWT groups.
     let unit = |e, id, name: &str, owner: &str, pos, alive| Unit { name: name.into(), owner: owner.into(), alive, visible: alive, ..Unit::new(e, id, pos) };
-    // Lifeboats (mission 4's pre-placed ones) are never an enemy or a target, whoever owns them.
+    // Lifeboats (mission 4's pre-placed ones) are left out: the relation test makes them friendly to everyone, so an attack order that
+    // named one would only be dropped by the captain (`ship::ai`), and they lead no follower.
     let mut snap: Vec<Unit> =
         ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, s, tf, h, m, ..)| unit(e, m.id, &m.name, &table.owner(s.side), tf.translation, !h.destroyed && m.visible)).collect();
     let n_ships = snap.len();

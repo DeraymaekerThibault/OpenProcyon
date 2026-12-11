@@ -372,27 +372,53 @@ fn a_volcano_lobs_one_aimed_shell_at_a_time() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_silent_island_never_fires() {
+    let lib = crate::testutil::lib();
+    let class = lib.index("Base_SmugglersCamp");
+    // One hostile base in range of the ship, with the given stance; how many shells it fires in 10 s.
+    let shells = |gunnery: IslandGunnery| {
+        let mut app = base_fire_app();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
+        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
+        app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, gunnery));
+        let c = lib.index("Ship_Navy_Torpedo");
+        let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+        app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+        app.world_mut().flush();
+        for _ in 0..200 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+            app.update();
+        }
+        app.world_mut().query::<&Shell>().iter(app.world()).count()
+    };
+    assert!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: false }) > 0, "control: an Aggressive base fires");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: true, neutral: false }), 0, "a silent base (Dummy, or a stance the table does not know) holds fire");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: true }), 0, "a Neutral base nobody targets holds fire");
+}
+
+/// #940: a volcano aims by its own rule, with no relation test: one of NO PLAYER (allied with everyone), whose stance is the
+/// "no scanning" one, still fires at a ship of NO PLAYER, and its shells fight for NO PLAYER.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_volcano_fires_at_any_ship_whatever_the_owners_and_its_stance() {
     let mut app = base_fire_app();
     let assets = app.world().resource::<AssetServer>().clone();
     let lib = crate::testutil::lib();
     let class = lib.index("Island_Volcano_01");
-    let spawn_base = |app: &mut App, side: Side, x: f32, neutral: bool| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
-        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
-        app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 1.0, silent: !neutral, neutral }));
-        app.world_mut().flush();
-        id
-    };
-    spawn_base(&mut app, Side::Enemy, 0.0, false);
-    spawn_base(&mut app, Side::Player, 40.0, true);
+    let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, crate::alliance::NEUTRAL))).id();
+    let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
+    app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 0.0, silent: true, neutral: false }));
     let c = lib.index("Ship_Navy_Torpedo");
-    let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+    let ship = Ship { heading: 0.0, ..Ship::new(c, crate::alliance::NEUTRAL) };
     app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+    app.world_mut().flush();
+    assert!(!crate::alliance::empty().hostile(crate::alliance::NEUTRAL, crate::alliance::NEUTRAL), "the relation test would say friendly");
     for _ in 0..200 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
     }
-    assert_eq!(app.world_mut().query::<&Shell>().iter(app.world()).count(), 0, "a Dummy island, and a Neutral one nobody targets, hold fire");
+    let shells: Vec<Side> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| s.side).collect();
+    assert!(!shells.is_empty() && shells.iter().all(|s| *s == crate::alliance::NEUTRAL), "it fired, for its owner: {shells:?}");
 }
 
 #[test]
@@ -944,21 +970,21 @@ fn crew_damage_control_follows_riggers_and_engineers() {
     assert_eq!(nearly, full);
 }
 
-/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. Its systems run on every
-/// pass of the fixed loop, menus and a network lobby included, so a clock kept across that time puts the repair rolls (battle
-/// stream draws) on other ticks on each machine of a match, by however long each sat in the lobby: a desync once a ship is damaged.
-/// Two battles alike but for the passes before their start must draw alike: the clock restarts at a battle start.
+/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. A clock kept across the
+/// time before a battle (the lobby before #840 gated the tick, or the last battle before a restart) puts the repair rolls (battle
+/// stream draws) on other ticks on each machine of a match or in a replay: a desync once a ship is damaged. Two battles alike but
+/// for the passes before their start must draw alike: the clock restarts at a battle start.
 #[test]
 #[ignore = "needs imported assets"]
-fn crew_repair_rolls_on_the_same_ticks_however_long_the_lobby_ran() {
-    let rolls = |lobby_passes: u32| {
+fn crew_repair_rolls_restart_at_each_battle_start() {
+    let rolls = |passes_before_start: u32| {
         let mut app = App::new();
         app.insert_resource(crate::testutil::lib()).insert_resource(Time::<()>::default()).init_resource::<SimRng>().add_systems(Update, crew_repair);
         let tick = |app: &mut App| {
             app.world_mut().resource_mut::<Time>().advance_by(crate::BATTLE_TICK);
             app.update();
         };
-        for _ in 0..lobby_passes {
+        for _ in 0..passes_before_start {
             tick(&mut app);
         }
         crate::scenario::reset_sim(app.world_mut());
@@ -1430,7 +1456,7 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
         .add_message::<Shoot>()
         .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
-        .add_systems(Update, (crate::tick_start, shells).chain());
+        .add_systems(Update, (crate::tick_start, minefield::enlist, shells, minefield::think).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
     app.world_mut().spawn((Transform::from_translation(Vec3::new(30.0, 0.0, 0.0)), ship, Health::new(&lib.classes[c]), Fires::default()));
     let shooter = app.world_mut().spawn_empty().id();
@@ -1438,17 +1464,18 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
     let shell = Shell { vel: Vec3::ZERO, lifetime: 1000.0, hp: 20.0, ..test_shell(&lib, &bullet, shooter) };
     let id = app.world_mut().spawn((shell, Transform::default())).id();
     app.insert_resource(lib);
-    for _ in 0..4 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
-        app.update();
-    }
-    assert_eq!(app.world().get::<Shell>(id).unwrap().vel, Vec3::ZERO, "a ship in sight at 4 s is not yet noticed");
-    for _ in 0..3 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
-        app.update();
-    }
-    let vel = app.world().get::<Shell>(id).map(|s| s.vel);
-    assert!(vel.is_none_or(|v| v.x > 0.0), "after the first pick at 5 s it heads for the ship");
+    let tick = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(crate::TICK_SECS));
+            app.update();
+        }
+    };
+    // Thinks every 16 ticks; the first after 5 s is the tenth (tick 160, 5.28 s).
+    tick(&mut app, 159);
+    assert_eq!(app.world().get::<Shell>(id).unwrap().vel, Vec3::ZERO, "a ship in sight before 5 s is not yet noticed");
+    tick(&mut app, 1);
+    let vel = app.world().get::<Shell>(id).unwrap().vel;
+    assert!(vel.x > 0.0 && (vel.length() - 20.0).abs() < 1e-3, "after the first pick it heads for the ship at 20 u/s: {vel}");
 }
 
 #[test]
@@ -2081,7 +2108,7 @@ fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
     let (first, last, victim, unhit, swallowed) = (ship(&mut app, 100.0), ship(&mut app, 100.0), ship(&mut app, 0.0), ship(&mut app, 0.0), ship(&mut app, 0.0));
     app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
     for (shooter, victim) in [(first, victim), (last, victim), (first, swallowed)] {
-        app.world_mut().write_message(Hit { shooter, victim });
+        app.world_mut().write_message(Hit { shooter, victim, side: None });
     }
     app.update();
     let sent: Vec<_> = app.world_mut().resource_mut::<Messages<Destroyed>>().drain().map(|d| (d.by, d.victim)).collect();
@@ -2125,7 +2152,7 @@ fn a_computer_ship_shoots_animals_hostile_to_its_own_side_not_the_humans() {
     table.set(Side::Player, dragons, true);
     let at = |i| AimTarget { entity: Entity::from_raw_u32(i).unwrap(), position: Vec3::ZERO, velocity: Vec3::ZERO };
     let space = [(at(1), Some(dragons)), (at(2), None)];
-    let hit = |t: u32, shooter, table: &crate::alliance::Alliances| object_target(&space, table, at(t).entity, shooter, false).is_some();
+    let hit = |t: u32, shooter: Side, table: &crate::alliance::Alliances| object_target(&space, table, at(t).entity, shooter.into(), false).is_some();
     assert!(hit(1, reds, &table), "hostile to the computer's side: its target, though the human's ally");
     assert!(!hit(1, Side::Player, &table), "not the human's foe");
     table.set(reds, dragons, true);
@@ -2150,4 +2177,24 @@ fn a_network_match_seed_is_new_each_time_unless_the_run_has_one() {
             assert!(seeds.len() > 1, "{seeds:?}");
         }
     }
+}
+
+/// #959 Tests: a hit that takes 17 core hit points counts 17 for the statistics (`ShipHit::core`, sent as `stats::Tally::Core`), and
+/// the gun on the section it brought down is a gun kill; a hit on a section only counts nothing.
+#[test]
+fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    let section = |hp, vital, core_pct| crate::data::Section { hp, vital, core_pct, material: "Wood".into(), ..default() };
+    class.sections = vec![section(10.0, true, 100.0), section(50.0, false, 0.0)];
+    let mount = |parent| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 1.0, gun: String::new(), bank: 0, parent };
+    class.mounts = vec![mount(Some(0)), mount(Some(1)), mount(None)];
+    let mut hp = Health::new(&class);
+    let mut rng = Rng::default();
+    let side = super::shells::apply_ship_hit(&class, &mut hp, 1, [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((side.core, side.guns, hp.sections[1]), (0.0, 0, 45.0), "a section-only hit");
+    let vital = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((hp.core, vital.core, vital.guns), (83.0, 17.0, 1), "17 core points (17 x 100 %), one gun lost with its section");
+    let again = super::shells::apply_ship_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((again.core, again.guns), (17.0, 0), "a dead vital section bleeds again; its gun is not lost twice");
+    assert_eq!(super::shells::core_lost(10.0, -4.0), 10.0, "below 0 counts as 0");
 }

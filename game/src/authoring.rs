@@ -653,8 +653,8 @@ mod tests {
         assert!(!lobby_check(&same).opponent && lobby_check(&same).problems[0].1.contains("no opponent"));
         let ffa = json!({"skirmish": true, "assemble": true, "players": [{"playable": true, "team": 0}, {"playable": true, "team": 0}]});
         assert!(lobby_check(&ffa).opponent && lobby_check(&ffa).problems.is_empty());
-        // not listed: rows are read, no reasons
-        let unlisted = lobby_check(&json!({"players": []}));
+        // a campaign map is not listed (#939; `skirmish` is no longer read): rows are read, no reasons
+        let unlisted = lobby_check(&json!({"campaign": true, "skirmish": true, "players": []}));
         assert!(!unlisted.listed && unlisted.problems.is_empty());
     }
 

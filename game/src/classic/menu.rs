@@ -13,7 +13,7 @@ use crate::bindings::Bindings;
 use crate::combat::Library;
 use crate::menu::{
     Action, BuildMenu, Cell, Choice, CtrlUi, FLEET_SIZE, GAME_ROWS, Kind, MAP_ROWS, MenuKey, MenuModel, MenuRoot, Page, RetailButton, SHIP_ROWS, SaveUi, Screen, ScrollKind,
-    Skirmish, SliderTrack, VICTORY_LIMIT, menu_active, offered, pretty, strings, text_of,
+    Skirmish, SliderTrack, VICTORY_LIMIT, menu_active, offered, strings, text_of,
 };
 use crate::sprites::{BODY_FONT, Fonts, HudData};
 
@@ -504,7 +504,7 @@ fn summary(
     }
     let rows = stats.players.len().max(1) as f32;
     // Not retail: 14 px more at the bottom for the last row's details line.
-    let extra = if stats.players.values().any(|l| !l.details(pretty).is_empty()) { 14.0 } else { 0.0 };
+    let extra = if stats.players.values().any(|l| !l.details().is_empty()) { 14.0 } else { 0.0 };
     stretched_window(ctx, c, [35.0, 160.0, 767.0, 190.0 + rows * 60.0 - 20.0 + extra]);
     c.spawn((ctx.node(39.0, 162.0, 724.0, 28.0), BackgroundColor(heading())));
     let columns = ["SHIPSSUNK", "SHIPSLEFT", "DAMAGEINFLICTED", "DAMAGETAKEN"].map(|k| s(&format!("IDGS_TPFRONTENDTEXT02_STATS_SCREEN_{k}")));
@@ -530,8 +530,8 @@ fn summary(
             }
             ctx.text(c, "Univers10", cell, x, 128.0, cy, true, Color::WHITE);
         }
-        // Not retail: what the player sank by class, ships captured by boarding, lifeboats picked up and dockings, on one line under the row.
-        let details = ctx.fit("Univers10", &line.details(pretty), 686.0);
+        // Not retail: what the player destroyed by kind, ships captured by boarding and lifeboats picked up, on one line under the row.
+        let details = ctx.fit("Univers10", &line.details(), 686.0);
         ctx.text(c, "Univers10", &details, 77.0, 686.0, cy + 21.0, false, Color::srgb(0.75, 0.78, 0.85));
     }
 }

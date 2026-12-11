@@ -581,7 +581,7 @@ fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
     let team = serde_json::json!({"Type": "Team has captured a ship from Group/Unit", "Team Name": "IDGS_TPTEAMNAMES_TEAM_1", "Group/Unit": "PirateRunSloop,The Little Thief", "Number Of Captures": 0});
     assert!(!s.cond(&pvp, &[thief.clone()], false) && !s.cond(&team, &[thief.clone()], false));
     // boarding.rs reports a ship capture: the unit now belongs to its captor but still counts as taken from the group
-    s.record_capture("PlayerStart", "PirateRunner", thief.e, false);
+    s.record_capture("PlayerStart", thief.e);
     thief.owner = "PlayerStart".into();
     thief.groups = vec!["PirateRunSloop".into()];
     assert!(s.cond(&team, &[thief.clone()], false));
@@ -599,21 +599,63 @@ fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
     assert!(!s.cond(&eq(0, "Greater Than", "Nobody"), &[], false), "an unknown player is false");
     assert!(!s.cond(&eq(1, "Roughly", "PlayerStart"), &[], false), "an unknown comparison is false");
 }
+/// #941: mission 6's two routes to the Little Thief each fire their own rule: boarding it starts the capture pause through 'Team has
+/// captured' (PirateCapture1), picking up its lifeboat through 'Player Vs Player capture count' (PirateCapture1alt).
 #[test]
 #[ignore = "needs imported assets"]
-fn mission12_defeat_keeps_a_provisional_base_boarding_bridge() {
-    let mut m12 = crate::rules::BattleScript::load_id("mission12").script;
-    let e = World::new().spawn_empty().id();
-    let procs =
-        serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "Procs", "Player Name B": "RoyalPalace", "Equivalence": "Equal To", "Number Of Captures": 1});
-    assert!(!m12.cond(&procs, &[], false));
-    m12.record_capture("Procs2", "RoyalPalace", e, false);
-    assert!(!m12.cond(&procs, &[], false), "a boarded ship is not the base bridge");
-    // the ironclads belong to Procs2, allied with Procs, and taking the palace (a base) counts as Procs' capture
-    m12.record_capture("Procs2", "RoyalPalace", e, true);
-    assert!(m12.cond(&procs, &[], false), "an ally's base capture is credited");
-    let player = serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "PlayerStart", "Player Name B": "RoyalPalace", "Equivalence": "Greater Than", "Number Of Captures": 0});
-    assert!(!m12.cond(&player, &[], false), "an enemy's is not");
+fn mission06_little_thief_routes_fire_their_own_rules() {
+    let run = |route: &dyn Fn(&mut Script, &mut Unit)| {
+        let mut s = crate::rules::BattleScript::load_id("mission06").script;
+        let mut thief = Unit { groups: vec!["PirateRunSloop".into()], ..unit("The Little Thief", "PirateRunner", Vec3::ZERO) };
+        thief.e = World::new().spawn_empty().id();
+        s.step(&[thief.clone()], 0.1, true);
+        s.step(&[thief.clone()], 0.1, false);
+        assert!(!s.timers.contains_key("CapturePause"), "nothing taken yet");
+        route(&mut s, &mut thief);
+        s.step(&[thief], 0.1, false);
+        let fired = |name: &str| s.rules.iter().zip(&s.runs).any(|(r, runs)| r.name.trim() == name && runs.count > 0);
+        (s.timers.contains_key("CapturePause"), fired("PirateCapture1"), fired("PirateCapture1alt"))
+    };
+    let boarded = run(&|s, thief| {
+        s.record_capture("PlayerStart", thief.e);
+        thief.owner = "PlayerStart".into();
+    });
+    assert_eq!(boarded, (true, true, false), "boarding: the team-capture rule, not the lifeboat count");
+    let saved = run(&|s, _| s.lifeboat_saved("PlayerStart", "PirateRunner"));
+    assert_eq!(saved, (true, false, true), "a lifeboat pickup: the capture count rule");
+}
+/// #941: mission 12's 'ParliamentCaptured' reads the lifeboat tally only. The Procs boarding the Royal Palace (a base) does not end the
+/// mission by itself; the palace's mission section destroyed still does, and so would a Royal Palace lifeboat picked up by the Procs.
+#[test]
+#[ignore = "needs imported assets"]
+fn mission12_boarding_the_palace_does_not_end_the_mission() {
+    let start = || {
+        let mut s = crate::rules::BattleScript::load_id("mission12").script;
+        let mut world = World::new();
+        let jim = Unit { primary: true, e: world.spawn_empty().id(), ..unit("Jim", s.player(), Vec3::ZERO) };
+        // the palace: TWT id 10 (group 'Parliament'), owner RoyalPalace, its mission section intact
+        let palace = Unit { owner: "RoyalPalace".into(), vital: Some([Some(0.0), None, None, Some(0.0)]), ..Unit::new(world.spawn_empty().id(), 10, Vec3::ZERO) };
+        let mut w = vec![jim, palace];
+        s.tag(&mut w);
+        s.step(&w, 0.1, true);
+        s.step(&w, 0.1, false);
+        assert!(s.ended.is_none(), "the battle runs");
+        (s, w)
+    };
+    let (mut s, mut w) = start();
+    s.record_capture("Procs2", w[1].e);
+    w[1].owner = "Procs2".into();
+    for _ in 0..20 {
+        s.step(&w, 0.1, false);
+    }
+    assert!(s.ended.is_none(), "a boarded palace ends nothing by itself");
+    w[1].vital = Some([Some(0.0), None, None, Some(1.0)]);
+    s.step(&w, 0.1, false);
+    assert_eq!(s.won(), Some(false), "its mission section destroyed is still the defeat");
+    let (mut s, w) = start();
+    s.lifeboat_saved("Procs", "RoyalPalace");
+    s.step(&w, 0.1, false);
+    assert_eq!(s.won(), Some(false), "the capture count's own source still ends it");
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -1240,7 +1282,7 @@ fn kill_kinds_alliances_and_hold_fire_are_typed_and_asset_free() {
     let mut world = World::new();
     let e = world.spawn_empty().id();
     s.set_teams(vec![("Navy".into(), vec!["Reds".into()]), ("Pirates".into(), vec!["Blues".into()])]);
-    s.record_capture("Reds", "Blues", e, false);
+    s.record_capture("Reds", e);
     s.record_destroyed("Blues", e);
     assert!(s.in_team("Navy", "Reds") && !s.in_team("Navy", "Blues"));
     // #939 step 7: a team the map does not list has no members (it used to count anyone), on every map.

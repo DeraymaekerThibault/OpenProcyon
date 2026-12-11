@@ -33,21 +33,7 @@ fn asteroid_tumble_obeys_group_ranges_without_drift() {
 const DT: f32 = 1.0 / 30.0;
 
 fn rock(acceleration: f32) -> Asteroid {
-    Asteroid {
-        kind: "Asteroid_Med".into(),
-        group: "rocks".into(),
-        id: -1,
-        radius: 1.0,
-        mass: 20000.0,
-        hp: 30.0,
-        velocity: Vec3::ZERO,
-        speed: 0.0,
-        acceleration,
-        thrust: Vec3::ZERO,
-        axis: Vec3::X,
-        tumble: 0.0,
-        follow: PathFollower::default(),
-    }
+    Asteroid { acceleration, ..Asteroid::new_for_test() }
 }
 
 /// One think of the rock's controller (`steer`), as `asteroid_motion` runs it when the clock is due.
@@ -352,7 +338,7 @@ fn asteroid_breakup_is_once_only_recursive_and_cleans_target() {
     assert!(!rock.damage(49.0));
     assert!(rock.damage(1.0));
     assert!(!rock.damage(1000.0), "multiple shells must not repeat death");
-    app.world_mut().write_message(Destroyed { by: shooter, victim: parent });
+    app.world_mut().write_message(Destroyed { by: shooter, victim: parent, side: None });
     app.update();
     app.update(); // removal is applied at the start of the next tick
     assert!(app.world().get_entity(parent).is_err());
@@ -376,7 +362,7 @@ fn asteroid_breakup_is_once_only_recursive_and_cleans_target() {
     assert_eq!(app.world_mut().query::<&Asteroid>().iter(app.world()).count(), 2);
     for child in children {
         assert!(app.world_mut().get_mut::<Asteroid>(child).unwrap().damage(30.0));
-        app.world_mut().write_message(Destroyed { by: shooter, victim: child });
+        app.world_mut().write_message(Destroyed { by: shooter, victim: child, side: None });
     }
     app.update();
     app.update(); // the dead mediums are destroyed at the start of this tick
@@ -392,7 +378,7 @@ fn asteroid_breakup_is_once_only_recursive_and_cleans_target() {
     assert_eq!(small.len(), 6);
     for child in small {
         assert!(app.world_mut().get_mut::<Asteroid>(child).unwrap().damage(10.0));
-        app.world_mut().write_message(Destroyed { by: shooter, victim: child });
+        app.world_mut().write_message(Destroyed { by: shooter, victim: child, side: None });
     }
     app.update();
     app.update();

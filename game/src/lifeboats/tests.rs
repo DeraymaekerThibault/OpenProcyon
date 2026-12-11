@@ -1,4 +1,5 @@
 use super::*;
+use crate::Side;
 use crate::combat::Rng;
 use bevy::math::ops;
 
@@ -27,9 +28,9 @@ fn ship(app: &mut App, class: &str, owner: &str, at: Vec3, flag: bool) -> Entity
     app.world_mut().spawn((s, health, Transform::from_translation(at), ms)).id()
 }
 fn boats(app: &mut App) -> Vec<(crate::names::Owner, String, Vec3)> {
-    let mut q = app.world_mut().query::<(&Lifeboat, &Ship, &Transform)>();
-    let lib = app.world().resource::<Library>();
-    q.iter(app.world()).map(|(l, s, t)| (l.owner.clone(), lib.classes[s.class].name.clone(), t.translation)).collect()
+    let mut q = app.world_mut().query_filtered::<(&Ship, &Transform), With<Lifeboat>>();
+    let (lib, table) = (app.world().resource::<Library>(), app.world().resource::<crate::alliance::Alliances>());
+    q.iter(app.world()).map(|(s, t)| (table.owner(s.side), lib.classes[s.class].name.clone(), t.translation)).collect()
 }
 fn lose(app: &mut App, e: Entity) {
     app.world_mut().write_message(ShipLost(e));
@@ -86,9 +87,10 @@ fn boats_sail_straight_at_a_fraction_of_class_speed_and_never_collide_with_ships
     let mut app = app("mission02");
     let parent = ship(&mut app, "Ship_Pirate_Schooner", "Pirates", Vec3::ZERO, true);
     lose(&mut app, parent);
+    let pirates = app.world().resource::<crate::alliance::Alliances>().side_or_neutral("Pirates");
     let mut q = app.world_mut().query_filtered::<&Ship, With<Lifeboat>>();
     for s in q.iter(app.world()) {
-        assert_eq!((s.order, s.waypoints.len(), s.side), (EngineOrder::Full, 1, Side::Player));
+        assert_eq!((s.order, s.waypoints.len(), s.side), (EngineOrder::Full, 1, pirates), "a boat keeps its owner (#940)");
         assert!((0.2..=1.0).contains(&s.throttle.unwrap()) && s.waypoints[0].length() > 1.0e3);
         let to = s.waypoints[0].normalize();
         assert!((Vec3::new(-ops::sin(s.heading), 0.0, -ops::cos(s.heading)) - to).length() < 1e-3, "heading faces its goal");
@@ -104,7 +106,7 @@ fn boats_sail_straight_at_a_fraction_of_class_speed_and_never_collide_with_ships
     let health = |w: &App, c: usize| Health::new(&w.world().resource::<Library>().classes[c]);
     let (h1, h2) = (health(&w, cutter), health(&w, boat));
     let a = w.world_mut().spawn((mk(cutter), h1, Transform::from_xyz(0.0, 0.0, 0.0), crate::collision::Drift::default())).id();
-    let b = w.world_mut().spawn((mk(boat), h2, Transform::from_xyz(0.5, 0.0, 0.5), crate::collision::Drift::default(), Lifeboat { owner: "x".into() })).id();
+    let b = w.world_mut().spawn((mk(boat), h2, Transform::from_xyz(0.5, 0.0, 0.5), crate::collision::Drift::default(), Lifeboat)).id();
     for _ in 0..10 {
         w.update();
     }
@@ -118,7 +120,7 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
     let mut app = app("mission02");
     let boat = |app: &mut App, at| {
         let e = ship(app, "Ship_Pirate_Lifeboat", "Pirates", at, false);
-        app.world_mut().entity_mut(e).insert(Lifeboat { owner: "Pirates".into() }).remove::<MissionShip>();
+        app.world_mut().entity_mut(e).insert(Lifeboat).remove::<MissionShip>();
         e
     };
     let b = boat(&mut app, Vec3::ZERO);

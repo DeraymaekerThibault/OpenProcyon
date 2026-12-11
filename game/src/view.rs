@@ -247,7 +247,9 @@ fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointe
     if let Some((e, ok)) = docks.under(ray, c.actor).filter(|_| !attack_only) {
         return Click::Dock(e, ok);
     }
-    let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| docks.viewer().aimable(s.side) && !*h && *m && scene.sensors.player_sees(*e, scene.mission));
+    let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| {
+        docks.viewer().aimable(crate::alliance::Party::ship(s, scene.lib)) && !*h && *m && scene.sensors.player_sees(*e, scene.mission)
+    });
     let object = object_hit(scene.objects.iter(), ray, scene.sensors, scene.mission, docks.viewer());
     let base = docks.hostile_base_hit(ray, scene.player_pos);
     let pick = [hit, object, base.map(|(e, t, _)| (e, t))].into_iter().flatten().min_by(|a, b| a.1.total_cmp(&b.1));
