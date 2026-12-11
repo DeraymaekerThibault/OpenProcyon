@@ -5,6 +5,10 @@
 // gather where the cloth is held (a Navy fan's hub; the bottom edge of other sails), which glows; they run quicker the faster
 // the ship sails. The pattern glows more at grazing angles and where the sun shines through the cloth from behind, and melts
 // into an even glow where its cells get too small to draw.
+// Not retail: with `energy.w` set (`glow_strength` or `line_width`), that bolt pattern is replaced by a thin additive line on
+// the honeycomb's edge. The line is faint, a crest of the sail's colour brightens it as it travels, and between crests it is
+// gone. Each sail has its own phase and its own strength (`sail_info` w). A gathered sail keeps a twentieth of it. Unset,
+// the bolts below are unchanged.
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -22,6 +26,9 @@ struct SailGlow {
     params: vec4<f32>,
     // w: how much more the sail glows lit from behind (the sun's direction is the frame data's)
     sun: vec4<f32>,
+    // Not retail. x: line width in cell units (0 = no energy line). y: cells from one crest to the next (0 = 5 below).
+    // z: the profile's `furl`. w: 1 when the energy line replaces the bolts.
+    energy: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> glow: SailGlow;
@@ -56,6 +63,34 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
 
+    if (glow.energy.w > 0.5) {
+        // Not retail: a thin edge, lit only as a crest passes. PROVISIONAL: the crest moves 1.4 radians per second of the
+        // sail clock, and a fully gathered sail keeps 5% of the open energy.
+        let row = mesh_functions::get_tag(in.instance_index);
+        let state = sail_state[row];
+        let strength = max(sail_info[2u * row].w, 0.0);
+        let width = max(glow.energy.x, 0.0);
+        let phase = sail_info[2u * row].x;
+        let clock = state.y;
+        let cells = max(sail_info[2u * row + 1u].xy, vec2<f32>(8.0, 8.0));
+        let dir = normalize(vec2<f32>(0.4, 1.5));
+        let across = dot(in.uv * cells, dir);
+        let wavelength = select(5.0, glow.energy.y, glow.energy.y > 0.0);
+        let along = across * (6.2831853 / wavelength) - clock * 1.4 + phase;
+        let envelope = pow(max(sin(along), 0.0), 2.0);
+        let h = hex(in.uv * cells);
+        let edge_aa = max(fwidth(h.z), 1e-4);
+        let edge = select(0.0, 1.0 - smoothstep(width, width + edge_aa, h.z), width > 0.0);
+        let peak = glow.energy.z;
+        // Divide only when the profile furls, so a sail that never folds does not divide by zero.
+        var gathered = 0.0;
+        if (peak > 1e-4) {
+            gathered = clamp(state.w / peak, 0.0, 1.0);
+        }
+        let open = mix(1.0, 0.05, gathered);
+        let added = edge * envelope * strength * open;
+        out.color = vec4<f32>(out.color.rgb + glow.color.rgb * added * out.color.a, out.color.a);
+    } else {
     let row = mesh_functions::get_tag(in.instance_index);
     let state = sail_state[row];
     let energy = state.x;
@@ -123,6 +158,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // The bolts' tips and the focus run a hotter amber than the glow colour, never white.
     let tint = mix(glow.color.rgb, vec3<f32>(1.0, 0.52, 0.14) * max(glow.color.r, max(glow.color.g, glow.color.b)), clamp(head + core, 0.0, 1.0) * 0.35);
     out.color = vec4<f32>(out.color.rgb + tint * strength * out.color.a, out.color.a);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
