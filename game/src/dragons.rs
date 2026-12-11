@@ -258,7 +258,10 @@ fn think(
             d.target = Some(t.0);
         }
         if d.target.is_none()
-            && let Some(t) = nearest(&|s, m, primary| m.is_some_and(|m| d.attack.iter().any(|g| sc.answers(m.id, &table.owner(s.side), &m.name, primary, g))))
+            // Never a lifeboat, whose group an order may name (mission 4's placed boats): it is everyone's friend.
+            && let Some(t) = nearest(&|s, m, primary| {
+                !crate::alliance::Party::ship(s, &lib).lifeboat && m.is_some_and(|m| d.attack.iter().any(|g| sc.answers(m.id, &table.owner(s.side), &m.name, primary, g)))
+            })
         {
             d.target = Some(t.0);
         }

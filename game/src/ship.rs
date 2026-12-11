@@ -537,6 +537,9 @@ pub fn ai(
         let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;
         type Base<'a> = (Entity, &'a Transform, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
         let us = crate::alliance::Party::ship(&s, &lib);
+        // A lifeboat keeps its owner (#940) but is captained as before, when every boat was the human's: it never explores, rams or
+        // adopts a target (the relation test already makes every ship, base and dragon its friend).
+        let human = human || us.lifeboat;
         let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, us)) && !b.2.destroyed && !island(b.3);
         let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), us));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
@@ -554,7 +557,7 @@ pub fn ai(
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.
         let explicit = explicit.filter(|t| valid(*t));
         // Nothing found: an Aggressive ship takes a fleet mate's target, else an allied ship's (same side, another fleet).
-        if chosen.is_none() && aggressive && explicit.is_none() {
+        if chosen.is_none() && aggressive && explicit.is_none() && !us.lifeboat {
             let fleet = member.map(|_| s.side);
             let adopt = |same_fleet: bool| {
                 snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, us) && (f.5 == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))

@@ -267,7 +267,7 @@ fn dev_board(
     mut msg: MessageWriter<BoardMsg>,
     mut step: Local<u8>,
     me: Query<(Entity, &Transform), With<PlayerShip>>,
-    foes: Query<(Entity, &Transform, &Ship)>,
+    foes: Query<(Entity, &Transform, &Ship), Without<crate::lifeboats::Lifeboat>>,
 ) {
     if cfg.script != Some(crate::smoke::Script::Board) || cfg.frame < 5 {
         return;
