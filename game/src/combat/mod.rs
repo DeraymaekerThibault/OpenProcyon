@@ -647,7 +647,7 @@ fn breakup(
     children: Query<&Children>,
     assets: Res<AssetServer>,
     mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, Option<&damage::DamageFx>)>,
-    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), (Without<Ship>, Without<ArmedBase>)>,
+    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), Without<Sinking>>,
 ) {
     for (e, tf, ship, base, mut sinking, dfx) in &mut ships {
         let Some(class) = body_class(&lib, ship, base) else { continue };
