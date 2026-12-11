@@ -128,7 +128,7 @@ This is an isolated, deterministic wiring check, not a normal-play or retail sid
 ## Etherium currents
 
 `*State Init* Setup Etherium Current` binds a mission path (missions 3, 4, 10).
-Force (read from the original, unchecked against play), with `Terrain_Etherium_Current.wot` Magnitude 25000 and Radius 60: each
+Force (#961, unchecked against play), with `Terrain_Etherium_Current.wot` Magnitude 25000 and Radius 60: each
 tick, for each visible ship or torpedo, over every segment of the path (point i-1 to point i, its ends included) find the
 closest point of the segment to the object; if it is closer than the radius, add (point i - point i-1) x (1 - d / 60) to a sum.
 The vertical part of the sum is dropped; a zero sum means nothing. Otherwise the sum is normalised and the force is Magnitude x

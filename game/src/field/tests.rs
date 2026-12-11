@@ -330,3 +330,36 @@ fn the_centre_destroys_a_ship_and_the_summary_credits_nobody() {
     let stats = app.world().resource::<crate::stats::GameStats>();
     assert_eq!((stats.players["Your fleet"].end, stats.players["Enemy fleet"].sunk), (0, 0));
 }
+
+#[test]
+fn a_pinned_ship_in_a_current_builds_up_no_turn_and_a_hidden_rock_is_left_alone() {
+    let mut app = app_with(hull());
+    app.world_mut().spawn(Current::new(vec![Vec3::new(0.0, 0.0, 500.0), Vec3::new(0.0, 0.0, -500.0)]));
+    app.world_mut().spawn((Transform::from_xyz(200.0, 0.0, 0.0), Pull { magnitude: 25000.0, radius: 100.0 }));
+    let pinned = ship(&mut app, Vec3::ZERO);
+    app.world_mut().get_mut::<Ship>(pinned).unwrap().heading = -std::f32::consts::FRAC_PI_4;
+    app.world_mut().entity_mut(pinned).insert(Pinned);
+    let hidden = rock(&mut app, Vec3::new(210.0, 0.0, 0.0), 10000.0);
+    app.world_mut().entity_mut(hidden).insert(Visibility::Hidden);
+    for _ in 0..30 {
+        tick(&mut app);
+    }
+    assert_eq!(app.world().get::<Ship>(pinned).unwrap().ang_vel, 0.0, "the helm does not steer it, so no turn rate builds up");
+    assert_eq!(app.world().get::<Asteroid>(hidden).unwrap().hp, 500.0, "a hidden rock in the core is not broken");
+    assert_eq!(pos(&app, hidden), Vec3::new(210.0, 0.0, 0.0));
+}
+
+#[test]
+fn a_rock_that_passes_the_snap_slows_down_again() {
+    // A light (modded) rock in a well: 40000 x 0.1 / 1000 = 4 units/s², over the snap; once the well is gone it comes to rest.
+    let mut f = FieldVelocity::default();
+    for _ in 0..30 {
+        f.push(Vec3::X * 40000.0, ROCK_RESPONSE / 1000.0);
+        f.step(ROCK_RATE, TICK);
+    }
+    assert!(f.velocity.x > SNAP);
+    for _ in 0..300 {
+        f.step(ROCK_RATE, TICK);
+    }
+    assert_eq!(f.velocity, Vec3::ZERO);
+}

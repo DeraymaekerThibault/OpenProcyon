@@ -504,7 +504,7 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
     stopped).
   - Destruction by the hole credits no kill: the Game Summary showed the computer with 0 Ships Sunk, and our Damage Taken only
     counted the earlier gunfire.
-  - **The rule, read from the original (unchecked against play).** Each tick, before ships and rocks take their own movement
+  - **The rule (#961; unchecked against play).** Each tick, before ships and rocks take their own movement
     step, the hole walks every object in the world and acts on visible ships (hidden ones are skipped), rocks and torpedoes;
     nothing else (mines, ordinary shells, whales and dragons are untouched). It does not look at friend or foe, nor at whether
     a ship is under way, docked, sinking, towed or pinned. With d the 3-D distance to the centre: beyond R nothing; for
@@ -520,9 +520,9 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
     divided by mass. Ships (and whales and dragons, which no field touches) g = min(0.31546 x bow, 0.0005 x mass), so the
     acceleration is |F| x min(0.31546 x bow / mass, 0.0005) (the Class law above); torpedoes 0.6; rocks 0.1 with the rock's
     own definition mass (huge 60000, large 40000, medium 20000, small 10000, dark matter 20000), so a rock accelerates at most
-    |F| x 0.1 / mass. The acceleration feeds the object's field velocity, separate from its engine velocity: each tick
-    a -= k v; v += dt a; position += dt v; a = 0; a field velocity under 0.1 is set to 0 (k the hull's MaxThrust / (MaxSpeed
-    x Mass), dt the 1/30 s tick). A not-movable object (the rules' Set Movable off) gathers the force and steps the velocity
+    |F| x 0.1 / mass. The acceleration a feeds the object's field velocity v, separate from its engine velocity: per tick of
+    dt = 1/30 s, v gains dt x (a - k v), the object moves dt x v, and a field speed under 0.1 is zeroed (k the hull's MaxThrust /
+    (MaxSpeed x Mass)). A not-movable object (the rules' Set Movable off) gathers the force and steps the velocity
     but its position writes are dropped: a pinned ship below 3.0 units/s² is snapped to 0 every tick, above it the stored
     velocity carries it off the moment it is freed. A tow link only moves positions and never changes the pull.
   - Destruction by the hole credits no kill: the Game Summary showed the computer with 0 Ships Sunk, and our Damage Taken only
@@ -530,8 +530,10 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
   - Remake: the law is `blackhole::Pull` (`force`, `at`, `core`), the hull term `blackhole::hull_factor`; `field::forces`
     applies the hole, the current and the well and kills in the core, `field::integrate` runs the field velocity
     (`field::FieldVelocity`). A rock destroyed in the core sends `Destroyed` with the hole as the killer, so no player is
-    credited. PROVISIONAL: a rock's drag rate k is not read (the remake uses 0); no retail field gives a rock more than
-    0.4 units/s², far under the snap, so it never keeps a velocity. The Star mortar blast pushes through the same routine in
+    credited. PROVISIONAL: a rock's drag rate k is not read (the remake uses 1/s, `field::ROCK_RATE`); no retail field gives a
+    rock more than 0.4 units/s², far under the snap, so it never keeps a velocity. PROVISIONAL too: hidden rocks are left
+    alone (as by collisions); hulls the helm does not steer (pinned, docked) take no yaw push from a current; a torpedo's field
+    move is not swept for hits. The Star mortar blast pushes through the same routine in
     the original (12000 x the hull term for up to ~2.7 s; not built here). The vortex's KILL_RADIUS only ends its ribbon
     points. Computer captains keep out of the radius (movement.md).
   - Missions 4 and 11 strand ships at a hole's rim with 'Set Group/Unit Movable' FALSE until the player comes to tow them.

@@ -28,6 +28,9 @@ pub const SNAP: f32 = 0.1;
 pub const ROCK_RESPONSE: f32 = 0.1;
 /// Response g of a torpedo: force x 0.6 / mass (the torpedo's physics mass).
 pub const TORPEDO_RESPONSE: f32 = 0.6;
+/// Drag rate of a rock's field velocity (1/s). PROVISIONAL: a rock's rate is not read. No retail field gives a rock more than
+/// 0.4 units/s², far under the snap, so it never keeps a field velocity; the rate only stops a modded light rock from drifting forever.
+pub const ROCK_RATE: f32 = 1.0;
 /// Lever arm of the current's yaw push: the push acts this far ahead of the hull's centre.
 const CURRENT_LEVER: f32 = 10.0;
 /// The current's yaw push is this fraction of its force, times |cos| of the angle between the push and the hull's forward axis.
@@ -95,13 +98,22 @@ pub fn forces(
     mut commands: Commands,
     lib: Res<crate::combat::Library>,
     (holes, wells, currents): (HoleQuery, WellQuery, Query<&Current>),
-    mut ships: Query<(Entity, &mut Ship, &Transform, &mut Health, &mut FieldVelocity, Option<&mut crate::cloak::Cloak>, &crate::campaign::MissionShip)>,
+    mut ships: Query<(
+        Entity,
+        &mut Ship,
+        &Transform,
+        &mut Health,
+        &mut FieldVelocity,
+        Option<&mut crate::cloak::Cloak>,
+        &crate::campaign::MissionShip,
+        (Has<Pinned>, Option<&crate::docking::Docker>),
+    )>,
     mut rocks: Query<(Entity, &mut Asteroid, &Transform, &mut FieldVelocity, Option<&Visibility>), Without<Ship>>,
     mut torpedoes: Query<(&Shell, &Transform, &mut FieldVelocity), (Without<Ship>, Without<Asteroid>)>,
     (time, mut broken, spawn_order): (Res<Time>, MessageWriter<Destroyed>, Query<&crate::scenario::SpawnIndex>),
 ) {
     let dt = time.delta_secs();
-    for (e, mut ship, tf, mut health, mut field, mut cloak, mission) in &mut ships {
+    for (e, mut ship, tf, mut health, mut field, mut cloak, mission, (pinned, docker)) in &mut ships {
         if !mission.visible {
             continue;
         }
@@ -134,13 +146,17 @@ pub fn forces(
         for c in &currents {
             let Some((unit, magnitude)) = c.push(at) else { continue };
             field.push(unit * magnitude, g);
-            ship.ang_vel += current_yaw(class, forward, unit, magnitude) * dt;
+            // PROVISIONAL: a hull the helm does not steer (pinned or docked) takes no yaw push, so no turn rate builds up undamped.
+            if !pinned && !docker.is_some_and(crate::docking::Docker::is_docked) {
+                ship.ang_vel += current_yaw(class, forward, unit, magnitude) * dt;
+            }
         }
     }
     // Rocks in spawn order: a rock the core destroys sends its `Destroyed` in a fixed order.
     for re in crate::scenario::in_spawn_order(&spawn_order, rocks.iter().map(|r| r.0), |e| *e) {
         let Ok((_, mut rock, tf, mut field, visible)) = rocks.get_mut(re) else { continue };
-        if rock.hp <= 0.0 {
+        // PROVISIONAL: a hidden rock is left alone (as by collisions), so the core never breaks a rock the rules have not shown.
+        if rock.hp <= 0.0 || visible == Some(&Visibility::Hidden) {
             continue;
         }
         let per_force = ROCK_RESPONSE / rock.mass.max(1e-6);
@@ -156,12 +172,10 @@ pub fn forces(
                 }
             }
         }
-        if visible != Some(&Visibility::Hidden) {
-            for (well, w) in &wells {
-                let to_centre = (well.translation - tf.translation).with_y(0.0);
-                if to_centre.length() < w.radius {
-                    field.push(to_centre.normalize_or_zero() * w.force(to_centre.length()), per_force);
-                }
+        for (well, w) in &wells {
+            let to_centre = (well.translation - tf.translation).with_y(0.0);
+            if to_centre.length() < w.radius {
+                field.push(to_centre.normalize_or_zero() * w.force(to_centre.length()), per_force);
             }
         }
     }
@@ -189,9 +203,9 @@ pub fn forces(
     }
 }
 
-/// One tick of every field velocity: ships at their hull's drag rate, torpedoes at their physics' rate, rocks with none
-/// (PROVISIONAL: a rock's rate is not read; no retail field gives a rock more than 0.4 units/s², far under the snap, so it never
-/// keeps a velocity). Not-movable objects keep their velocity but do not move.
+/// One tick of every field velocity: ships at their hull's drag rate, torpedoes at their physics' rate, rocks at `ROCK_RATE`.
+/// Not-movable objects keep their velocity but do not move. PROVISIONAL: a torpedo's field move is not swept for hits (the shell
+/// sweep covers its own flight only) and its guidance does not see it.
 pub fn integrate(
     time: Res<Time>,
     lib: Res<crate::combat::Library>,
@@ -213,7 +227,7 @@ pub fn integrate(
         if *field == FieldVelocity::default() {
             continue;
         }
-        let step = field.step(0.0, dt);
+        let step = field.step(ROCK_RATE, dt);
         if !pinned {
             tf.translation += step;
         }
