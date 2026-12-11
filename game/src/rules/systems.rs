@@ -288,13 +288,9 @@ fn update(
     // Captures first, so the rules see this frame's units in the groups they are in after it.
     let campaign = crate::scenario::Battle::campaign(extra.battle.as_deref());
     for c in extra.captured.read() {
-        let base = extra.fx.bases.contains(c.unit);
-        script.record_capture(&c.by, &c.victim, c.unit, base);
-        // Every capture of a ship changes its owner: only a ship boards, and only an enemy.
-        if campaign
-            && !base
-            && let Ok(s) = ships.get(c.unit)
-        {
+        script.record_capture(&c.by, c.unit);
+        // Every capture of a ship changes its owner: only a ship boards, and only an enemy (a base has no `Ship`, so it keeps its groups).
+        if campaign && let Ok(s) = ships.get(c.unit) {
             script.leave_groups(c.unit, s.mission.id);
         }
     }
