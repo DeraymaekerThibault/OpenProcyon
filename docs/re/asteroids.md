@@ -23,39 +23,66 @@ The random stream is the engine's shared LCG (multiplier 1664525, increment 1013
 The path is handed to each rock's AI controller; its update at the path end either stops (mode 0), wraps (2) or,
 for mode 3, moves the object to the first path point and restarts. Retail data: missions 3, 5, 7, 8, 9 use `teleport loop` on open
 conveyor-style paths (speeds 2-20 m/s), mission 4 uses `loop`, all others `to end`/no path. `Find Closest Point` picks each rock's
-starting index (which also filters by a heading test not modelled). Implemented as `combat::PathMode`; before this only
+starting index (see "Find Closest Point" below). Implemented as `combat::PathMode`; before this only
 `loop` wrapped, so rock belts in missions 3, 5, 7, 8, 9 stopped at the end of their path. `end to end` is implemented but unused by retail data.
 `Meteor Storm` nebulae in missions 7/8 use the same `teleport loop` rule on their group (`Group to follow path` plus `Set Group Space Objects velocity` 25 m/s).
 The remake moves each meteor emitter (not a meteor object) with the shared `combat::follow_path`, see `nebula.rs`; PROVISIONAL. Mission 3's Storm Shower is not moved yet.
 Mission 3's `MontgomeryIslands` setup names a group with no members in the map, so it does nothing (also true in the data).
 Skirmish maps move their belts too (see "Skirmish maps" below).
 
-## Belt motion in detail (unchecked against play, 2026-11)
-- Setup, per rock: a speed drawn once in the rule's Lower..Upper range (units per second, no scaling), a tumble rate in its range
-  (radians per second), a random start direction and a random tumble axis. The speed is the rock's speed cap.
-- Each 1/30 s tick the path controller pushes the rock toward its current point with the rock's WOT `Acceleration` (150 Huge/Large,
-  100 Med/Darkmatter, 500 Small), clamped to its speed: within a few ticks it flies at its drawn speed straight at the point. There is
-  no slowing on approach. A point counts as reached once the rock has crossed the line through it across the path (corner bisector
-  inside); `loop` then flies from the last point straight back to the first, `teleport loop` jumps there, `to end` hovers at the last.
-- **Each rock follows its own copy of the path**: every point moved sideways (the path's horizontal normal) by the rock's signed
-  distance from the path, and raised by the rock's height. A belt keeps its cross-section; rocks do not converge on the centre line.
-- **Find Closest Point**: the start is the nearest point that lies within 90 degrees of the bearing to the path's last point, as seen
-  from the rock; point 0 when none does (and always without the option).
+## Belt motion in detail (unchecked against play, 2026-12)
+- **Setup** (when the rule fires; group and path found by name, `NO PATH` gives no path): for each ordinary rock of the group, in group
+  order, eight draws: speed (lower + (upper - lower) x u, units per second, no scaling), tumble rate (same form, radians per second), a
+  direction (3 draws) giving velocity = speed x direction, with the speed cap = speed, then a second direction (3 draws) as the tumble
+  axis. Then each rock's own path is built and the follow mode stored, then the start points are chosen. Nebula emitters in the
+  group get the path but no draws. The original draws from the world's shared generator; the remake has one battle stream and uses
+  it in this order (the exact sequences cannot be compared).
+- **Think clock**: the path controller is a slow AI think, not a per-tick routine. It runs once 0.5 s of game time has passed since
+  its last think (16 ticks of 0.033 s, 0.528 s); the first think is staggered by 0.05 s x (n mod 10), n a world-wide counter taken in
+  creation order by every rock-like AI. Arrival and teleport happen only on a think, so a rock overshoots a waypoint by up to
+  speed x 0.53 s before it turns.
+- **Order in a tick**: physics first (position += old velocity x dt; velocity += thrust x acceleration x dt; clamp to the speed cap),
+  then the think, if due, rewrites the thrust: the normalised vector from the rock to its current waypoint. The acceleration is the
+  object definition's `Acceleration` (150 Huge/Large, 100 Med/Darkmatter, 500 Small). There is no slowing on approach.
+- **Arrival** is a side test, not a distance: a waypoint is reached when the rock has crossed the line through it (horizontal),
+  perpendicular to the path at the two ends, the corner's angle bisector at an interior point.
+- **Follow modes**: 0 `to end`: the last point is tested with an arrival radius of 0, so it is never reached: the rock keeps aiming at
+  it and hovers. 1 `end to end`: faulty at its start end in the original (the index goes to -2 and the rock then stops steering); no
+  shipped belt uses it. 2 `loop`: index back to 0, the rock flies straight back. 3 `teleport loop`: the rock is set to its own point 0,
+  index 0; velocity and thrust are kept until the next think.
+- **Each rock follows its own copy of the path**: point i moved horizontally by L x normal_i, and raised by the rock's own height. At
+  the two ends the normal is the segment direction turned 90 degrees; at interior points it is the unit bisector of the two unit edge
+  vectors (the true angle bisector, edge lengths do not matter), turned to face the same side as the end normals. L is the signed
+  horizontal distance d from the rock to the infinite line through its nearest path point P (3-D distance, strict) and P's neighbour
+  (the next point, the previous if P is last). Sign: with C the foot of the perpendicular from the rock on that line, A = compass
+  bearing (clockwise from forward, 0 to 2 pi) of C - P (0 when C = P) and B = the same bearing of rock - P, L = -d when B > A, else
+  +d. So the sign also depends on whether the rock lies ahead of P or behind it, and wraps for paths heading near bearing 0.
+  Paths of fewer than 2 points are skipped. Collinear interior points have no bisector; the shipped belts have none (the smallest
+  bend at an interior point of a shipped belt path is 0.19 degrees).
+- **Find Closest Point**: for each path point, its horizontal bearing in degrees seen from the rock minus the bearing of the path's
+  last point; eligible only if strictly between -90 and +90, with no wrap handling (350 against 10 gives -340: rejected). The nearest
+  eligible point by 3-D distance wins; the index stays 0 if none. It is first tried from the group's centroid on the group's path;
+  only if that finds a point is each rock tried on its own path.
 - **Rocks never collide with each other**: the original has the routine for it but never enables it, so belt rocks pass through each
   other. Rock against island, base or armed rock: pushed out only; rock against wreck, whale or moon: pushed apart by mass only.
 - **A ship that touches a belt rock drops it from the belt for good**: its waypoints are cleared and it flies away from the ship at
   0.25 x the centres' distance per second.
-- Remake: `combat::asteroid` (`rock_path`, `closest_point`, `crossed`, `control`, `physics`, `knock_off`), `collision::sail`. Each tick a
-  belt rock runs the controller (advance a point when crossed, aim the push at the current point) then the physics step (position
-  moves by the old velocity, velocity gains acceleration x push x dt, then is cut to the speed cap). The acceleration is the object
-  definition's own (exported as `acceleration`; 150 Huge/Large, 100 Med/Darkmatter, 500 Small). Arrival is the crossing test above,
-  horizontal only; `to end` never reaches its last point, so the rock hovers there; `teleport loop` jumps the rock to the first
-  point and keeps its velocity; `loop` flies straight back. A ship touching a rock clears its waypoints and sets its velocity and
-  speed cap to 0.25 x the centre offset (3-D, rock minus ship), push away from the ship, so it keeps that speed; the contact drift is
-  no longer used for rocks. PROVISIONAL: the random start direction comes from the remake's own random stream, the side-test signs
-  of the offset are inferred, the controller-before-physics order within a tick is assumed, a collinear interior point is treated
-  as an ordinary crossing line (the original has no bisector there), and `end to end` (unused by the retail data) mirrors the side
-  test when travelling back. The nebula's meteor emitters still use the old straight-leg follower.
+- **Gunfire**: every shell hit on a rock first draws one number for a ricochet: it ricochets when (gun factor - 100 + impact angle in
+  degrees) x 0.01 is above the draw, so never with the retail guns (factor + angle <= 100). A hit then takes one roll of the bullet's
+  Stone damage off a whole-number hit-point count; the rock is destroyed only on the positive to non-positive change. Sounds on every
+  non-ricochet hit, killing or not: the shell's own impact sound (if within its range) and the stone-material damage sound set
+  (`Damage_Stone`, the one stone ship sections use) at the impact point.
+- Remake: `waypoints` (the shared controller: `PathFollower` with `due` and `think`, `offset_path`, `find_closest_point`, `crossed`)
+  and `combat::asteroid` (`asteroid_motion`, `steer`, `physics`, `knock_off`), `combat::shells` (the rock hit), `collision::sail`.
+  The think clock is the captains' (`ship::ThinkClock`), n the rock's spawn number (rocks and their fragments, counted together).
+  A ship touching a rock clears its waypoints and sets its velocity and speed cap to 0.25 x the centre offset (3-D, rock minus ship),
+  push away from the ship, so it keeps that speed; the contact drift is no longer used for rocks.
+  PROVISIONAL: the first think comes one full period after the stagger, as for captains; the turn of the end normals is to port of
+  travel (chosen so a rock beside the first segment keeps its side); the bearings ignore height (exact for paths at height 0, as the
+  shipped belts are); a collinear interior point takes the port normal and the plain perpendicular crossing line; `end to end`
+  mirrors the side test when travelling back instead of the original's fault; the hit roll is rounded to the nearest whole number
+  (as for ship sections); the shell's Stone impact sounds stand for its sound on a rock; a ricochet off a rock plays no sound.
+  The nebula's meteor emitters still use the old straight-leg follower (`combat::follow_path`).
 
 ## Authored strength and breakup
 
@@ -111,7 +138,7 @@ Both effects are now exported into `assets/fx` and spawned through the existing 
 
 Regression tests cover retail HP and asset dependencies, invalid/cyclic definitions, group membership/setup, tumble intervals without centre drift, path acceleration, crossing-line arrival, follow modes, ship-contact fly-away, one-shot death, recursive 2-medium → 6-small breakup/termination, target cleanup, effects, child colliders and rotated/translated collision bounds. `--script asteroid` skips the opening, frames a large belt rock at frame 90 and destroys it at frame 180. Runtime screenshot: `local/asteroid-breakup.png` (frame 195) shows the two children and flash/sparks; no ECS query conflict occurred.
 
-Explicitly provisional: moving-parent fragment velocity, the collision-size field interpreted as spawn-offset radius, initial child orientation, inherited named group membership, effect scale/sound pool, retail rotation multiplication order, waypoint path controller and exact engine PRNG sequencing (the runtime reuses combat's random stream). Full Mission 1 progression with the original lower HP and new collisions remains unverified; missions 2–13 remain first-pass, not validated gameplay.
+Explicitly provisional: moving-parent fragment velocity, the collision-size field interpreted as spawn-offset radius, initial child orientation, inherited named group membership, effect scale/sound pool, retail rotation multiplication order and exact engine PRNG sequencing (the runtime reuses the battle stream). Full Mission 1 progression with the original lower HP and new collisions remains unverified; missions 2–13 remain first-pass, not validated gameplay.
 
 ## Skirmish maps
 Skirmish map scripts move their belts the same way (`Setup Asteroid Belt`: route, speed and tumble ranges, `teleport loop` and the rest; Mousetrap's arc

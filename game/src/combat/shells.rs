@@ -224,11 +224,15 @@ pub(super) fn base_parts_burst(commands: &mut Commands, fxl: &FxLib, class: &Cla
 /// The chance a shell striking a section glances off it unharmed, from the gun's range-band factor,
 /// the section's material and the angle in degrees between the shell's flight (relative to the target) reversed and the face's normal
 /// (0 head-on, 90 grazing).
+/// The ricochet material of a belt rock: its term is -100, so only a gun factor above 100 minus the impact angle can glance off one.
+/// PROVISIONAL: the original plays no known ricochet sound or effect off a rock; none is in the bullet data under this key.
+pub(super) const ROCK: &str = "Rock";
+
 pub(super) fn ricochet_chance(factor: f32, material: &str, angle: f32) -> f32 {
     let m = match material {
         "Reinforced" => 25.0,
         "Iron" | "Stone" => 50.0,
-        "Cloth" => -100.0,
+        "Cloth" | ROCK => -100.0,
         _ => 0.0,
     };
     ((factor + m + angle) / 100.0).clamp(0.0, 1.0)
@@ -512,17 +516,25 @@ pub(super) fn shells(
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        if let Some((t, re)) = rock.filter(|r| best.as_ref().is_none_or(|b| r.0 < b.0)) {
+        // A rock (docs/re/asteroids.md "Gunfire"): the ricochet roll first, (gun factor - 100 + impact angle) / 100 (never with the
+        // retail guns), then one Stone roll off its whole hit points, the shell's impact sound and the stone damage sound set,
+        // killing or not.
+        if let Some((t, re)) = rock.filter(|r| best.as_ref().is_none_or(|b| r.0 < b.0))
+            && let Ok((_, rtf, mut rk, drift)) = rocks.get_mut(re)
+        {
             let at = p0 + (p1 - p0) * t;
+            let n = (at - rtf.translation).try_normalize().unwrap_or(-s.vel.normalize_or_zero());
+            if ricochet(&mut s, &mut tf, bd, ROCK, at, n, rk.velocity + drift.0, false, &mut rng, &mut sfx) {
+                continue;
+            }
             let [lo, hi, ..] = bd.damage["Stone"];
             hits.write(Hit { shooter: s.shooter, victim: re });
-            if let Ok((_, _, mut rk, _)) = rocks.get_mut(re) {
-                if let Some(d) = rk.strike(rng.range(lo, hi), s.shooter, re) {
-                    destroyed.write(d);
-                } else {
-                    sfx.write(Sfx { name: format!("Damage_Stone0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 600.0 });
-                }
+            if let Some(d) = rk.strike(rng.range(lo, hi), s.shooter, re) {
+                destroyed.write(d);
             }
+            // PROVISIONAL: the shell's impact sound for the Stone material stands for its sound on a rock.
+            sfx.write_batch(bd.impact_sound("Stone", at, &mut rng));
+            sfx.write(damage_sfx("Stone", at, &mut rng));
             hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
             crate::queue_removal(&mut commands, e);
             continue;

@@ -1,26 +1,6 @@
 use super::*;
 
 #[test]
-fn each_rock_follows_the_belt_path_shifted_by_its_own_offset_and_height() {
-    // A path along +x (Bevy: -z is forward, x is starboard); a rock 6 units to one side of it and 3 up.
-    let path = [Vec3::ZERO, Vec3::X * 50.0, Vec3::X * 100.0];
-    let own = rock_path(&path, Vec3::new(40.0, 3.0, 6.0));
-    for (p, q) in path.iter().zip(&own) {
-        assert!((*q - *p - Vec3::new(0.0, 3.0, 6.0)).length() < 1e-4, "{q} vs {p}");
-    }
-    // The other side shifts the other way: two rocks never share their points.
-    assert!((rock_path(&path, Vec3::new(40.0, 0.0, -6.0))[1] - Vec3::new(50.0, 0.0, -6.0)).length() < 1e-4);
-}
-
-#[test]
-fn find_closest_point_skips_points_behind_the_rock() {
-    let path = [Vec3::ZERO, Vec3::X * 10.0, Vec3::X * 20.0, Vec3::X * 30.0];
-    // Nearest is point 1 (behind), but only points ahead toward the end count.
-    assert_eq!(closest_point(&path, Vec3::new(13.0, 0.0, 0.0)), 2);
-    assert_eq!(closest_point(&path, Vec3::new(-5.0, 0.0, 0.0)), 0);
-}
-
-#[test]
 #[ignore = "needs imported assets"]
 fn asteroid_tumble_obeys_group_ranges_without_drift() {
     let mut app = App::new();
@@ -66,24 +46,36 @@ fn rock(acceleration: f32) -> Asteroid {
         thrust: Vec3::ZERO,
         axis: Vec3::X,
         tumble: 0.0,
-        path: vec![],
-        next: 0,
-        mode: PathMode::ToEnd,
-        forward: true,
+        follow: PathFollower::default(),
     }
 }
 
-/// One tick of the rock's controller then physics, as `asteroid_motion` runs it.
+/// One think of the rock's controller (`steer`), as `asteroid_motion` runs it when the clock is due.
+fn think(r: &mut Asteroid, pos: &mut Vec3) {
+    let t = r.follow.think(*pos);
+    steer(pos, &mut r.thrust, t);
+}
+
+/// One tick with a think every tick (the steering tests): physics, then the controller.
 fn tick(r: &mut Asteroid, pos: &mut Vec3) {
-    control(pos, &mut r.thrust, &r.path, &mut r.next, &mut r.forward, r.mode);
     physics(pos, &mut r.velocity, r.thrust, r.acceleration, r.speed, DT);
+    think(r, pos);
+}
+
+/// A rock steering along `path`, with its thrust already aimed as its last think left it.
+fn on_path(acceleration: f32, speed: f32, path: Vec<Vec3>, next: usize, mode: PathMode, pos: Vec3) -> Asteroid {
+    let mut r = rock(acceleration);
+    r.speed = speed;
+    r.follow = PathFollower::new(path, next, mode);
+    think(&mut r, &mut pos.clone());
+    r
 }
 
 #[test]
 fn a_rock_accelerates_to_its_speed_cap_and_does_not_slow_on_approach() {
     // Medium rock: acceleration 100 per second per second is 100/30 per tick; cap 10 is reached on the third tick.
-    let mut r = rock(100.0);
-    (r.speed, r.path) = (10.0, vec![Vec3::X * 1000.0, Vec3::X * 2000.0]);
+    let path = vec![Vec3::X * 1000.0, Vec3::X * 2000.0];
+    let mut r = on_path(100.0, 10.0, path.clone(), 0, PathMode::ToEnd, Vec3::ZERO);
     let mut pos = Vec3::ZERO;
     let mut speeds = vec![];
     for _ in 0..4 {
@@ -94,16 +86,15 @@ fn a_rock_accelerates_to_its_speed_cap_and_does_not_slow_on_approach() {
         assert!((got - want).abs() < 1e-4, "{speeds:?}");
     }
     // The position moves by the velocity the rock had at the start of the tick: 0, then 1/9 of a unit.
-    let mut r = rock(100.0);
-    (r.speed, r.path) = (10.0, vec![Vec3::X * 1000.0, Vec3::X * 2000.0]);
+    let mut r = on_path(100.0, 10.0, path, 0, PathMode::ToEnd, Vec3::ZERO);
     let mut pos = Vec3::ZERO;
     tick(&mut r, &mut pos);
     assert_eq!(pos, Vec3::ZERO);
     tick(&mut r, &mut pos);
     assert!((pos.x - 100.0 / 30.0 / 30.0).abs() < 1e-5);
     // Close to the point it is still at full speed (no braking).
-    let mut r = rock(500.0);
-    (r.speed, r.path, r.velocity) = (10.0, vec![Vec3::X * 100.0, Vec3::X * 200.0], Vec3::X * 10.0);
+    let mut r = on_path(500.0, 10.0, vec![Vec3::X * 100.0, Vec3::X * 200.0], 0, PathMode::ToEnd, Vec3::X * 99.0);
+    r.velocity = Vec3::X * 10.0;
     let mut pos = Vec3::X * 99.0;
     tick(&mut r, &mut pos);
     assert!((r.velocity.length() - 10.0).abs() < 1e-5);
@@ -111,42 +102,50 @@ fn a_rock_accelerates_to_its_speed_cap_and_does_not_slow_on_approach() {
 
 #[test]
 fn a_small_rock_turns_in_a_few_ticks_not_at_once() {
-    // Small: 500/30 = 16.7 per tick against a cap of 5..20: a rock flying +x told to go +z first keeps part of its old velocity.
-    let mut r = rock(100.0);
-    (r.speed, r.velocity, r.path) = (10.0, Vec3::X * 10.0, vec![Vec3::Z * 1000.0, Vec3::Z * 2000.0]);
+    // A rock flying +x told to go +z keeps part of its old velocity after one tick.
+    let mut r = on_path(100.0, 10.0, vec![Vec3::Z * 1000.0, Vec3::Z * 2000.0], 0, PathMode::ToEnd, Vec3::ZERO);
+    r.velocity = Vec3::X * 10.0;
     let mut pos = Vec3::ZERO;
     tick(&mut r, &mut pos);
     assert!(r.velocity.x > 5.0 && r.velocity.z > 3.0 && r.velocity.length() <= 10.0 + 1e-4, "{:?}", r.velocity);
 }
 
 #[test]
-fn a_point_is_reached_when_the_rock_has_crossed_the_line_through_it() {
-    // Path along +x, then a corner at (100,0,0) turning to +z.
-    let path = [Vec3::ZERO, Vec3::X * 100.0, Vec3::new(100.0, 0.0, 100.0)];
-    // Corner point: the line through it runs along the bisector, direction (1,0,-1) in this frame.
-    assert!(!crossed(&path, 1, Vec3::new(99.0, 0.0, 0.0), true), "short of the line");
-    assert!(crossed(&path, 1, Vec3::new(100.5, 0.0, 0.0), true), "past the line");
-    assert!(crossed(&path, 1, Vec3::new(60.0, 0.0, 60.0), true), "far away on the far side counts");
-    assert!(!crossed(&path, 1, Vec3::new(140.0, 0.0, -60.0), true), "far away on the near side does not");
-    assert!(!crossed(&path, 1, path[1], true), "exactly on the point is not across it");
-    // End points use the line perpendicular to the segment.
-    assert!(!crossed(&path, 2, Vec3::new(100.0, 0.0, 99.0), true));
-    assert!(crossed(&path, 2, Vec3::new(30.0, 0.0, 101.0), true));
-    assert!(crossed(&path, 0, Vec3::new(0.5, 0.0, 40.0), true));
-    // Height is ignored.
-    assert!(crossed(&path, 2, Vec3::new(100.0, 50.0, 101.0), true));
-    // A single point or a missing one is never reached.
-    assert!(!crossed(&path[..1], 0, Vec3::splat(5.0), true) && !crossed(&path, 7, Vec3::splat(5.0), true));
+fn a_rock_on_a_straight_path_turns_only_at_thinks_and_overshoots_by_at_most_speed_times_0_53() {
+    // The waypoint about 10 units ahead (10.6: the rock reaches it just after a think), then a turn to forward; speed 20.
+    const T: f32 = crate::gametime::TICK_SECS;
+    let path = vec![Vec3::X * -100.0, Vec3::X * 10.0, Vec3::new(10.0, 0.0, -1000.0)];
+    let start = Vec3::X * -0.6;
+    let mut r = on_path(500.0, 20.0, path, 1, PathMode::ToEnd, start);
+    r.velocity = Vec3::X * 20.0;
+    let mut pos = start;
+    assert!(!r.follow.due(0.0, 0), "the clock starts at creation");
+    let (mut thinks, mut turned_at) = (vec![], None);
+    for k in 1..=60 {
+        let before = r.thrust;
+        physics(&mut pos, &mut r.velocity, r.thrust, r.acceleration, r.speed, T);
+        if r.follow.due(k as f32 * T, 0) {
+            thinks.push(k);
+            think(&mut r, &mut pos);
+            if r.follow.next == 2 && turned_at.is_none() {
+                turned_at = Some(pos.x - 10.0);
+            }
+        }
+        assert!(thinks.last() == Some(&k) || r.thrust == before, "thrust changes only at a think (tick {k})");
+    }
+    assert_eq!(thinks, [16, 32, 48], "0.5 s of game time between thinks: every 16th tick of 0.033 s");
+    // At tick 16 the rock is 0.04 short of the point; it only turns at tick 32, 16 ticks of travel past it.
+    let overshoot = turned_at.unwrap();
+    assert!(overshoot > 10.0 && overshoot <= 20.0 * 0.528 + 1e-3, "{overshoot}");
 }
 
 #[test]
 fn crossing_a_point_moves_on_and_a_rock_does_not_need_to_get_within_a_step() {
     let mut r = rock(100.0);
-    (r.speed, r.path) = (10.0, vec![Vec3::ZERO, Vec3::X * 100.0, Vec3::X * 200.0]);
+    (r.speed, r.follow) = (10.0, PathFollower::new(vec![Vec3::ZERO, Vec3::X * 100.0, Vec3::X * 200.0], 1, PathMode::ToEnd));
     let mut pos = Vec3::new(130.0, 0.0, 40.0); // 40 off the line, past point 1's line
-    r.next = 1;
-    tick(&mut r, &mut pos);
-    assert_eq!(r.next, 2);
+    think(&mut r, &mut pos);
+    assert_eq!(r.follow.next, 2);
     assert!(r.thrust.x > 0.0 && r.thrust.z < 0.0, "now aimed at the next point");
 }
 
@@ -156,26 +155,18 @@ fn the_follow_modes_at_the_last_point() {
     let past_end = Vec3::new(201.0, 0.0, 0.0);
     // Loop: back to the first point, flying straight there, no jump.
     let mut r = rock(100.0);
-    (r.speed, r.path, r.next, r.mode) = (10.0, path.clone(), 2, PathMode::Loop);
+    r.follow = PathFollower::new(path.clone(), 2, PathMode::Loop);
     let mut pos = past_end;
-    control(&mut pos, &mut r.thrust, &r.path, &mut r.next, &mut r.forward, r.mode);
-    assert_eq!((r.next, pos), (0, past_end));
+    think(&mut r, &mut pos);
+    assert_eq!((r.follow.next, pos), (0, past_end));
     assert!(r.thrust.x < -0.99);
-    // Teleport loop: the rock jumps to the first point, its velocity is untouched.
-    let mut r = rock(100.0);
-    (r.speed, r.velocity, r.path, r.next, r.mode) = (10.0, Vec3::X * 7.0, path.clone(), 2, PathMode::Teleport);
-    let mut pos = past_end;
-    tick(&mut r, &mut pos);
-    assert_eq!((r.next, r.velocity.x > 6.9), (0, true));
-    assert!(pos.distance(Vec3::X * 7.0 * DT) < 1e-4, "{pos}");
     // To end: the last point is never reached; the rock keeps pushing at it, so it ends up hovering around it.
-    let mut r = rock(100.0);
-    (r.speed, r.path, r.next, r.mode) = (10.0, path, 2, PathMode::ToEnd);
+    let mut r = on_path(100.0, 10.0, path, 2, PathMode::ToEnd, Vec3::new(150.0, 0.0, 0.0));
     let mut pos = Vec3::new(150.0, 0.0, 0.0);
     let mut far = 0.0f32;
     for i in 0..600 {
         tick(&mut r, &mut pos);
-        assert_eq!(r.next, 2);
+        assert_eq!(r.follow.next, 2);
         if i > 300 {
             far = far.max((pos - Vec3::X * 200.0).length());
         }
@@ -184,12 +175,23 @@ fn the_follow_modes_at_the_last_point() {
 }
 
 #[test]
+fn mode_3_on_arrival_the_position_is_point_0_and_velocity_is_unchanged() {
+    let path = vec![Vec3::new(0.0, 0.0, 5.0), Vec3::X * 100.0, Vec3::X * 200.0];
+    let mut r = rock(100.0);
+    (r.speed, r.velocity, r.thrust) = (10.0, Vec3::X * 7.0, Vec3::X);
+    r.follow = PathFollower::new(path.clone(), 2, PathMode::Teleport);
+    let mut pos = Vec3::new(201.0, 0.0, 0.0);
+    think(&mut r, &mut pos);
+    assert_eq!((pos, r.follow.next, r.velocity, r.thrust), (path[0], 0, Vec3::X * 7.0, Vec3::X), "thrust too is kept until the next think");
+}
+
+#[test]
 fn a_rock_a_ship_touched_leaves_its_belt_and_keeps_a_quarter_of_the_centre_distance_per_second() {
     let mut r = rock(100.0);
-    (r.speed, r.velocity, r.path, r.next) = (12.0, Vec3::X * 12.0, vec![Vec3::ZERO, Vec3::X * 500.0], 1);
+    (r.speed, r.velocity, r.follow) = (12.0, Vec3::X * 12.0, PathFollower::new(vec![Vec3::ZERO, Vec3::X * 500.0], 1, PathMode::ToEnd));
     let mut pos = Vec3::new(20.0, 0.0, 0.0);
     knock_off(&mut r, pos, Vec3::ZERO);
-    assert!(r.path.is_empty());
+    assert!(r.follow.path.is_empty());
     assert!((r.velocity - Vec3::X * 5.0).length() < 1e-5 && (r.speed - 5.0).abs() < 1e-5);
     for _ in 0..90 {
         tick(&mut r, &mut pos);
@@ -201,18 +203,110 @@ fn a_rock_a_ship_touched_leaves_its_belt_and_keeps_a_quarter_of_the_centre_dista
     assert!((r.velocity - Vec3::new(0.0, 1.5, 2.0)).length() < 1e-5);
 }
 
-#[test]
-fn the_belt_system_runs_controller_then_physics() {
+fn belt_app() -> App {
     let mut app = App::new();
     app.init_resource::<Time>().insert_resource(SimRng::new(1)).init_resource::<crate::scenario::Difficulty>().add_message::<AsteroidSetup>().add_systems(Update, asteroid_motion);
+    app
+}
+
+fn step(app: &mut App) {
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(crate::gametime::TICK_SECS));
+    app.update();
+}
+
+#[test]
+fn the_belt_system_runs_physics_then_the_controller_on_its_think_clock() {
+    let mut app = belt_app();
     let mut r = rock(100.0);
-    (r.speed, r.path) = (10.0, vec![Vec3::X * 1000.0, Vec3::X * 2000.0]);
-    let e = app.world_mut().spawn((r, Transform::default())).id();
-    for _ in 0..4 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(DT));
-        app.update();
+    (r.speed, r.follow) = (10.0, PathFollower::new(vec![Vec3::X * 1000.0, Vec3::X * 2000.0], 0, PathMode::ToEnd));
+    let first = app.world_mut().spawn((r, Transform::default())).id();
+    let mut r = rock(100.0);
+    (r.speed, r.follow) = (10.0, PathFollower::new(vec![Vec3::X * 1000.0, Vec3::X * 2000.0], 0, PathMode::ToEnd));
+    let fifth = app.world_mut().spawn((r, Transform::default(), crate::scenario::SpawnIndex(4))).id();
+    let thrust = |app: &App, e: Entity| app.world().get::<Asteroid>(e).unwrap().thrust;
+    // The clocks start on the first tick; rock 0 thinks 16 ticks later, rock 4 another 0.2 s (6 ticks) after that.
+    for _ in 0..16 {
+        step(&mut app);
     }
-    assert!((app.world().get::<Asteroid>(e).unwrap().velocity - Vec3::X * 10.0).length() < 1e-3);
+    assert_eq!(thrust(&app, first), Vec3::ZERO);
+    step(&mut app);
+    assert_eq!(thrust(&app, first), Vec3::X);
+    assert_eq!(app.world().get::<Asteroid>(first).unwrap().velocity, Vec3::ZERO, "the think comes after this tick's physics");
+    assert_eq!(thrust(&app, fifth), Vec3::ZERO);
+    step(&mut app);
+    let v = app.world().get::<Asteroid>(first).unwrap().velocity;
+    assert!((v - Vec3::X * 100.0 * crate::gametime::TICK_SECS).length() < 1e-4, "{v}");
+    for _ in 0..4 {
+        step(&mut app);
+    }
+    assert_eq!(thrust(&app, fifth), Vec3::ZERO);
+    step(&mut app);
+    assert_eq!(thrust(&app, fifth), Vec3::X);
+}
+
+#[test]
+fn belt_setup_draws_speed_tumble_direction_axis_per_rock_in_group_order() {
+    let mut app = belt_app();
+    let a = app.world_mut().spawn((rock(100.0), Transform::default(), crate::scenario::SpawnIndex(1))).id();
+    let b = app.world_mut().spawn((rock(100.0), Transform::from_xyz(5.0, 0.0, 0.0), crate::scenario::SpawnIndex(0))).id();
+    let mut want = SimRng::new(1);
+    app.world_mut().write_message(AsteroidSetup { units: vec![a, b], speed: [2.0, 20.0], tumble: [0.5, 0.9], path: vec![], closest: false, mode: PathMode::ToEnd });
+    app.update();
+    // Rock b was created first, so it draws first.
+    for e in [b, a] {
+        let speed = want.range(2.0, 20.0);
+        let tumble = want.range(0.5, 0.9);
+        let velocity = want.direction() * speed;
+        let axis = want.direction();
+        let r = app.world().get::<Asteroid>(e).unwrap();
+        assert_eq!((r.speed, r.tumble), (speed, tumble));
+        assert!(r.velocity.distance(velocity) < 1e-5 && r.axis.distance(axis) < 1e-6, "{r:?}", r = (r.velocity, r.axis));
+    }
+}
+
+#[test]
+fn belt_setup_gives_each_rock_its_own_path_and_the_start_point() {
+    let mut app = belt_app();
+    // A belt heading east (bearing 90); a 5 to starboard and 2 up, b 5 to port.
+    let path = vec![Vec3::ZERO, Vec3::X * 100.0, Vec3::X * 200.0, Vec3::X * 300.0];
+    let (at_a, at_b) = (Vec3::new(130.0, 2.0, 5.0), Vec3::new(10.0, 0.0, -5.0));
+    let a = app.world_mut().spawn((rock(100.0), Transform::from_translation(at_a))).id();
+    let b = app.world_mut().spawn((rock(100.0), Transform::from_translation(at_b))).id();
+    app.world_mut().write_message(AsteroidSetup { units: vec![a, b], speed: [0.0, 0.0], tumble: [0.0, 0.0], path: path.clone(), closest: true, mode: PathMode::Teleport });
+    app.update();
+    for (e, at) in [(a, at_a), (b, at_b)] {
+        let f = &app.world().get::<Asteroid>(e).unwrap().follow;
+        assert_eq!(f.path, crate::waypoints::offset_path(&path, at));
+        assert!((f.path[1] - Vec3::new(100.0, at.y, at.z)).length() < 1e-4, "each keeps its own side and height: {:?}", f.path);
+        assert_eq!(f.mode, PathMode::Teleport);
+    }
+    // Each rock starts at the nearest point ahead of it toward the end: a (130 along) at point 2, b (10 along) at point 1.
+    assert_eq!(app.world().get::<Asteroid>(a).unwrap().follow.next, 2);
+    assert_eq!(app.world().get::<Asteroid>(b).unwrap().follow.next, 1);
+}
+
+#[test]
+fn rock_with_10_hit_points_rolls_4_and_6_destroyed_on_the_second_hit_only() {
+    let mut r = rock(100.0);
+    r.hp = 10.0;
+    assert!(!r.damage(4.0));
+    assert_eq!(r.hp, 6.0);
+    assert!(r.damage(6.0), "the positive to non-positive change");
+    assert!(!r.damage(6.0), "a dead rock is not destroyed again");
+    // Whole hit points: a roll is rounded to the nearest whole number (PROVISIONAL rounding mode, as for ship sections).
+    let mut r = rock(100.0);
+    r.hp = 10.0;
+    assert!(!r.damage(4.4) && r.hp == 6.0);
+    assert!(!r.damage(5.4) && r.hp == 1.0);
+}
+
+#[test]
+fn a_shell_ricochets_off_a_rock_only_when_gun_factor_minus_100_plus_angle_beats_the_roll() {
+    use super::super::shells::{ROCK, ricochet_chance};
+    // Retail guns: factor + angle never above 100, so never.
+    assert_eq!(ricochet_chance(40.0, ROCK, 60.0), 0.0);
+    assert_eq!(ricochet_chance(100.0, ROCK, 0.0), 0.0);
+    assert!((ricochet_chance(120.0, ROCK, 30.0) - 0.5).abs() < 1e-6);
 }
 
 #[test]
