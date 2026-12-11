@@ -431,7 +431,21 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes)
+                (
+                    minefield::arm,
+                    fire,
+                    beam::burn,
+                    base_fire,
+                    lob::shoot,
+                    minefield::enlist,
+                    shells,
+                    minefield::think,
+                    lob::detonate,
+                    lob::blasts,
+                    lob::grav_wells,
+                    lob::ram_damage,
+                    lob::strikes,
+                )
                     .chain()
                     .in_set(crate::battle::Step::Guns),
                 (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain().in_set(crate::battle::Step::Upkeep),
