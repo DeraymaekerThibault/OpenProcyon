@@ -115,8 +115,7 @@ pub struct Script {
     /// The mission's placed scenery (`objects`: islands, bases, rocks), for the console's `list objects`.
     pub(in crate::rules) objects: Value,
     pub(in crate::rules) volumes: HashMap<String, Region>,
-    pub(in crate::rules) nebulae: Vec<Region>,
-    /// Ships the nebulae acted on last step (`nebula::InNebula`): a trapped ship rides its storm and counts as inside.
+    /// The objects on any nebula's inside list (`nebula::InNebula`), for 'Unit is Within any Nebula'.
     pub(in crate::rules) in_nebula: HashSet<Entity>,
     pub(in crate::rules) hits: HashMap<Entity, u32>,
     pub(in crate::rules) hits_by: HashMap<(String, Entity), u32>,

@@ -366,7 +366,7 @@ Added: Exit Volume, Group Destroyed/Under Attack, Fired X Shots, vital-section (
 Set Group Throttle Percent, Stop Timer, Destroy, Teleport, Transfer, Ram (as attack), Task Failed, All Units entered volume once,
 Set Current Objective Point On Ship, NIS Focus on Main Ship, NIS Position Camera Relative to Object (PROVISIONAL: as Attach Camera),
 Cloak State (PROVISIONAL: hidden and untargetable).
-Also: Unit is Within any Nebula (PROVISIONAL: any 'Setup Nebula' polygon counts, nebula.rs `polygons`), Set Ship Name (the
+Also: Unit is Within any Nebula (the group's first unit on a nebula's inside list, docs/re/nebula-landmark.md), Set Ship Name (the
 retail string from the install's strings, exported as `ship_names` in the media JSON; sets the banner label only), Set Ship Top
 Speed Percentage (PROVISIONAL: same cap as max throttle), and the 'Goto Next Level' victory line ("Mission N complete.", N = the
 mission just won, from its World name). Silently ignored presentation/leash actions: NIS Zoom, NIS gun accuracy, NIS object visibility,

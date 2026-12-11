@@ -209,15 +209,13 @@ impl Default for Rng {
 
 /// The battle's random numbers, reseeded at every battle start (`scenario::reset_sim`), so one seed and the same input give the same
 /// battle, a restart included. Seed: `--seed N` / `PROCYON_SEED`, else `DEFAULT_SEED`. It derefs to the battle stream, which every roll
-/// that changes the battle takes (gun scatter, damage, fire, ricochet, boarding, lifeboats, asteroids; docs/re/tick.md "Random
+/// that changes the battle takes (gun scatter, damage, fire, ricochet, boarding, lifeboats, asteroids, nebula weather; docs/re/tick.md "Random
 /// numbers"); systems that kept a private generator before draw from their own named stream so they do not shift the battle rolls.
 /// PROVISIONAL: the original seeds its battle generator from the map; this one is the same for every map unless given.
 #[derive(Resource)]
 pub struct SimRng {
     pub seed: u64,
     battle: Rng,
-    /// Nebula storm lightning and meteor rolls (`nebula::storms`).
-    pub nebula: Rng,
     /// A computer captain's choice of the quarter of the map it explores (`ship::Explore`).
     pub explore: Rng,
 }
@@ -235,16 +233,16 @@ impl SimRng {
         };
         let battle = if seed == 0 { stream(0) } else { seed };
         rng_trace::reset(battle);
-        Self { seed, battle: Rng(battle), nebula: Rng(stream(1)), explore: Rng(stream(3)) }
+        Self { seed, battle: Rng(battle), explore: Rng(stream(3)) }
     }
-    /// The three streams' states, for the desync check's hash (`commands::desync`).
-    pub fn states(&self) -> [u64; 3] {
-        [self.battle.0, self.nebula.0, self.explore.0]
+    /// The two streams' states, for the desync check's hash (`commands::desync`).
+    pub fn states(&self) -> [u64; 2] {
+        [self.battle.0, self.explore.0]
     }
     /// The generator states, to compare two `SimRng`s.
     #[cfg(test)]
-    pub fn clone_state(&self) -> (u64, u64, u64, u64) {
-        (self.seed, self.battle.0, self.nebula.0, self.explore.0)
+    pub fn clone_state(&self) -> (u64, u64, u64) {
+        (self.seed, self.battle.0, self.explore.0)
     }
     /// The seed of the next battle: a network match's (`set_match_seed`), else `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
     pub fn configured_seed() -> u64 {
@@ -362,6 +360,14 @@ impl Rng {
         let v = xorshift_unit(&mut self.0);
         rng_trace::draw(before, self.0, std::panic::Location::caller());
         v
+    }
+    /// The draw's raw 32 bits, for a roll the original makes on the generator's integer value (a bit test, a value modulo a count).
+    #[track_caller]
+    pub fn bits(&mut self) -> u32 {
+        let before = self.0;
+        xorshift_unit(&mut self.0);
+        rng_trace::draw(before, self.0, std::panic::Location::caller());
+        (self.0 >> 32) as u32
     }
     /// Uniform in `lo..hi` (a damage or speed range).
     #[track_caller]

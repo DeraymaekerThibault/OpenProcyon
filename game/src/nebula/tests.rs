@@ -1,45 +1,186 @@
+use super::weather::*;
 use super::*;
 
-#[test]
-fn weather_selection_uses_global_pulses_and_ship_size_hit_rolls() {
-    let mut timers = HashMap::new();
-    assert!(!storm_due(&mut timers, "A", 0, 3.0, 1.0));
-    assert!(!storm_due(&mut timers, "A", 0, 3.0, 1.0));
-    assert!(storm_due(&mut timers, "A", 0, 3.0, 1.0));
-    assert!(!storm_due(&mut timers, "B", 0, 3.0, 1.0));
-    assert!(!storm_due(&mut timers, "A", 0, 3.0, 0.0));
-    assert_eq!(meteor_hit_chance(8.75), 17.5 / 80.0);
-    assert_eq!(meteor_hit_chance(0.0), 0.0);
-    assert_eq!(meteor_hit_chance(100.0), 1.0);
-    let poly = crate::rules::Region::from_json(&serde_json::json!([[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]]));
-    assert!(lightning_point(&poly, Vec3::ZERO, &[Vec3::ZERO], &mut || 0.5).is_none(), "bolts must not spawn beside a ship");
-    let at = lightning_point(&poly, Vec3::X * 500.0, &[], &mut || 0.5).unwrap();
-    assert_eq!(at, Vec3::X * 500.0);
-    assert!(lightning_point(&crate::rules::Region::default(), Vec3::ZERO, &[], &mut || 0.5).is_none());
+fn square(half: f32) -> Value {
+    serde_json::json!([[-half, -half], [half, -half], [half, half], [-half, half]])
 }
 
+/// The clocks fire when more than the authored period has passed, with no floor: a 0.05 s recharge (mission 3's lightning) fires
+/// every second tick at 30 Hz. A pulse makes a bolt on bit 2 of its draw.
 #[test]
-fn captains_avoid_storms_but_not_plain_clouds() {
-    let square = serde_json::json!([[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]]);
+fn weather_clocks_have_no_floor_and_a_bolt_needs_bit_two() {
+    let mut since = 0.0;
+    let pulses: Vec<bool> = (0..6).map(|_| due(&mut since, 0.05, TICK)).collect();
+    assert_eq!(pulses, [false, true, false, true, false, true]);
+    assert!(bolt_drawn(4) && bolt_drawn(0xffff_ffff) && !bolt_drawn(3) && !bolt_drawn(8));
+}
+
+/// A meteor pulse hits a ship when its draw is under 2 x radius / 80: one in two for radius 20. The section is the draw as a signed
+/// integer modulo the section count, made positive.
+#[test]
+fn meteor_chance_for_radius_20_is_a_half_and_the_section_is_the_draw_modulo_the_count() {
+    assert_eq!(meteor_hit_chance(20.0), 0.5);
+    assert_eq!(meteor_hit_chance(8.75), 17.5 / 80.0);
+    assert_eq!(meteor_section(7, 5), 2);
+    assert_eq!(meteor_section(u32::MAX, 5), 1, "-1 modulo 5 is -1, made positive");
+    assert_eq!(meteor_section((-7i32) as u32, 5), 2);
+}
+
+/// The lightning sampler retries a point near a listed object at most 50 times and uses the 50th anyway (two draws a try for a
+/// one-vertex polygon: its weight and the height); the height stays within 200 of the nebula's.
+#[test]
+fn a_lightning_point_takes_fifty_tries_at_most_and_uses_the_last() {
+    let avoid: Vec<Vec3> = (-4..=4).map(|k| Vec3::Y * (50.0 * k as f32)).collect();
+    let (mut rng, mut count) = (crate::combat::Rng::new(77), crate::combat::Rng::new(77));
+    let at = lightning_point(&[Vec2::ZERO], Vec3::ZERO, 0.0, &avoid, &mut rng).unwrap();
+    for _ in 0..100 {
+        count.f();
+    }
+    assert_eq!(rng.f(), count.f(), "50 tries of two draws");
+    assert!(at.x == 0.0 && at.z == 0.0 && at.y.abs() <= 200.0);
+    assert!(lightning_point(&[], Vec3::ZERO, 0.0, &[], &mut rng).is_none());
+    // The point is the weighted mean of the vertices (moved with the nebula), so it lies in their hull.
+    let quad: Vec<Vec2> = [[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]].iter().map(|p| Vec2::from_array(*p)).collect();
+    for _ in 0..20 {
+        let (a, b) = lightning_segment(&quad, Vec3::new(500.0, 10.0, 0.0), 10.0, &[], &mut rng).unwrap();
+        for p in [a, b] {
+            assert!((p.x - 500.0).abs() <= 100.0 && p.z.abs() <= 100.0 && (p.y - 10.0).abs() <= 200.0, "{p}");
+        }
+    }
+}
+
+/// Every nebula object is a unit sphere for the captains, wherever the nebula has travelled; a nebula without a polygon is none.
+#[test]
+fn every_nebula_is_an_avoidance_sphere_of_radius_one() {
     let storms = Storms::from_json(&serde_json::json!([
-        {"name": "s", "polygon": square, "storm": {"effect": "SolarStorm"}, "meteors": {"on": false}},
-        {"name": "c", "polygon": square, "storm": {"effect": "EFFECT"}, "meteors": {"on": false}},
+        {"name": "s", "polygon": [[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]], "storm": {"effect": "SolarStorm"}},
+        {"name": "c", "polygon": [[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]], "storm": {"effect": "EFFECT"}},
+        {"name": "none"},
     ]));
     let mut shift = StormShift::default();
     shift.0.insert("s".into(), (Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO));
-    let circles = storm_circles(&storms, &shift);
-    assert_eq!(circles.len(), 1, "the plain cloud is not a hazard");
-    let (c, r) = circles[0];
-    assert_eq!(c, Vec3::new(210.0, 0.0, -200.0), "centroid in bevy axes, moved with the storm");
-    assert!((r - 100.0 * 2f32.sqrt()).abs() < 1e-3);
+    let spheres = avoid_spheres(&storms, &shift);
+    assert_eq!(spheres, [(Vec3::new(210.0, 0.0, -200.0), 1.0), (Vec3::new(200.0, 0.0, -200.0), 1.0)], "plain clouds too, moved with the nebula");
 }
 
+/// Centre = the polygon's bounding-box centre, radius = the largest vertex distance from it; inside = within the sphere and the
+/// polygon. A point 11 x the longest edge from a vertex is out without a ray test (9 x is not rejected that way).
 #[test]
-fn nebula_slowdown_is_distance_over_radius_zero_at_the_centre() {
-    assert_eq!(depth_factor(0.0, 500.0), 0.0);
+fn a_point_eleven_longest_edges_away_is_outside_without_a_ray_test() {
+    let n = &Storms::from_json(&serde_json::json!([{ "polygon": [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 30.0]] }])).0[0];
+    assert_eq!(n.centre, Vec3::new(5.0, 0.0, -15.0));
+    assert_eq!(n.longest_edge, 30.0);
+    assert!((n.radius - 250.0_f32.sqrt()).abs() < 1e-4);
+    let far = |k: f32| Vec3::new(10.0 + k * n.longest_edge, 0.0, 0.0);
+    assert!(n.beyond_reach(far(11.0), Vec3::ZERO) && !n.polygon_holds(far(11.0), Vec3::ZERO));
+    assert!(!n.beyond_reach(Vec3::new(9.0 * n.longest_edge, 0.0, 0.0), Vec3::ZERO));
+    assert!(n.contains(Vec3::new(5.0, 0.0, -5.0), Vec3::ZERO));
+    assert!(!n.contains(Vec3::new(5.0, 30.0, -5.0), Vec3::ZERO), "in the polygon but above the sphere");
+    assert!(n.contains(Vec3::new(105.0, 0.0, -5.0), Vec3::X * 100.0), "the nebula carries its volume along");
+}
+
+/// Ship at the centre of a draining nebula: factor 1, no speed; at half the radius: factor 0.5; a Dark Matter hull is not slowed;
+/// a ship on the left list gets 0.
+#[test]
+fn at_the_centre_factor_one_and_no_speed_at_half_the_radius_one_half_dark_matter_unchanged() {
+    assert_eq!(depth_factor(0.0, 500.0), 1.0);
     assert_eq!(depth_factor(250.0, 500.0), 0.5);
-    assert_eq!(depth_factor(700.0, 500.0), 1.0);
-    assert_eq!(depth_factor(10.0, 0.0), 1.0);
+    assert_eq!(depth_factor(700.0, 500.0), 0.0);
+    let mut dark = crate::fixed_tests::synthetic_class();
+    dark.dark_matter = true;
+    let lib = crate::data::Library { classes: vec![crate::fixed_tests::synthetic_class(), dark], guns: default(), bullets: default(), names: default(), clips: default() };
+    let storms = Storms::from_json(&serde_json::json!([{ "name": "murk", "polygon": square(100.0), "cloud": { "drain": true } }]));
+    let radius = storms.0[0].radius;
+    let mut app = App::new();
+    app.insert_resource(lib).init_resource::<StormShift>().insert_resource(storms).add_systems(Update, super::weather::slowdown);
+    let ship = |app: &mut App, class: usize, x: f32| app.world_mut().spawn((crate::Ship::new(class, crate::Side::Player), Transform::from_xyz(x, 0.0, 0.0))).id();
+    let (centre, half, dm, gone) = (ship(&mut app, 0, 0.0), ship(&mut app, 0, radius / 2.0), ship(&mut app, 1, 0.0), ship(&mut app, 0, 0.0));
+    app.world_mut().entity_mut(gone).get_mut::<crate::Ship>().unwrap().sail_energy = 0.3;
+    app.insert_resource(NebulaLists(vec![Lists { inside: vec![centre, half, dm], left: vec![gone], ..default() }]));
+    app.update();
+    let energy = |e: Entity| app.world().get::<crate::Ship>(e).unwrap().sail_energy;
+    assert_eq!(energy(centre), 0.0);
+    assert!((energy(half) - 0.5).abs() < 1e-5);
+    assert_eq!(energy(dm), 1.0, "a Dark Matter hull is unchanged");
+    assert_eq!(energy(gone), 1.0, "a ship on the left list gets 0");
+    let lib = app.world().resource::<crate::data::Library>();
+    let health = crate::combat::Health::new(&lib.classes[0]);
+    assert_eq!(crate::ship::max_speed(app.world().get::<crate::Ship>(centre).unwrap(), &lib.classes[0], &health), 0.0, "speed 0 at the centre");
+}
+
+/// A trapping nebula folds its left list back at each refresh, so whatever it ever held stays listed.
+#[test]
+fn a_refresh_moves_leavers_to_the_left_list_unless_the_nebula_traps() {
+    let mut world = World::new();
+    let (a, b) = (world.spawn_empty().id(), world.spawn_empty().id());
+    let mut l = Lists::default();
+    l.refresh([a, b]);
+    l.refresh([b]);
+    assert_eq!((l.inside.as_slice(), l.left.as_slice()), (&[b][..], &[a][..]));
+    l.refresh([]);
+    assert_eq!((l.inside.as_slice(), l.left.as_slice()), (&[][..], &[b][..]), "a is on no list now");
+    l.trapping = true;
+    l.refresh([a]);
+    l.refresh([]);
+    assert_eq!((l.inside.as_slice(), l.left.as_slice()), (&[a][..], &[][..]), "a trapping nebula keeps a");
+}
+
+fn storm_app(nebula: Value) -> App {
+    let mut app = App::new();
+    app.insert_resource(crate::data::Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() })
+        .init_resource::<Time>()
+        .init_resource::<StormShift>()
+        .init_resource::<InNebula>()
+        .init_resource::<NebulaLists>()
+        .init_resource::<crate::combat::SimRng>()
+        .insert_resource(Storms::from_json(&serde_json::json!([nebula])))
+        .add_message::<crate::combat::Strike>()
+        .add_message::<crate::audio::Sfx>()
+        .add_message::<StormFlash>()
+        .add_systems(Update, super::weather::storms);
+    app
+}
+
+fn tick(app: &mut App, n: usize) {
+    for _ in 0..n {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(TICK));
+        app.update();
+    }
+}
+
+/// A ship that leaves the polygon stays listed (and within the nebula for the rules) until the next refresh, 1.5 s after the last.
+#[test]
+fn a_ship_that_leaves_stays_listed_until_the_next_refresh() {
+    let mut app = storm_app(serde_json::json!({ "name": "murk", "polygon": square(100.0) }));
+    let class = crate::fixed_tests::synthetic_class();
+    let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), crate::combat::Health::new(&class), Transform::from_xyz(10.0, 0.0, 0.0))).id();
+    let listed = |app: &App| app.world().resource::<InNebula>().0.contains(&ship);
+    tick(&mut app, 45);
+    assert!(!listed(&app), "no refresh before more than 1.5 s");
+    tick(&mut app, 1);
+    assert!(listed(&app), "the first refresh lists it");
+    app.world_mut().get_mut::<Transform>(ship).unwrap().translation.x = 500.0;
+    tick(&mut app, 40);
+    assert!(listed(&app), "outside, but still listed until the next refresh");
+    tick(&mut app, 10);
+    assert!(!listed(&app), "the next refresh puts it on the left list");
+    assert_eq!(app.world().resource::<NebulaLists>().0[0].left, [ship]);
+}
+
+/// The wind turns the direction to the centre by 60 degrees, 36 while the nebula traps; strength = authored x 1000, plus the
+/// nebula's velocity / tick; none within 5 % of the radius.
+#[test]
+fn wind_swirls_36_degrees_when_trapping_and_60_otherwise() {
+    assert_eq!((swirl_degrees(true), swirl_degrees(false)), (36.0, 60.0));
+    let at = Vec3::new(100.0, 0.0, 0.0);
+    for trap in [false, true] {
+        let (f, toward) = wind_force(at, Vec3::ZERO, 200.0, 12.0 * WIND_SCALE, trap, Vec3::ZERO).unwrap();
+        assert!((f.length() - 12000.0).abs() < 0.1 && toward == -Vec3::X);
+        assert!((f.angle_between(toward).to_degrees() - swirl_degrees(trap)).abs() < 1e-3, "{f}");
+    }
+    let (f, _) = wind_force(at, Vec3::ZERO, 200.0, 0.0, false, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    assert!((f - Vec3::Z / TICK).length() < 1e-3, "the nebula's velocity over the tick");
+    assert!(wind_force(Vec3::new(9.0, 0.0, 0.0), Vec3::ZERO, 200.0, 1.0, false, Vec3::ZERO).is_none(), "calm within 5 %");
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -50,6 +191,7 @@ fn a_bolt_that_finds_no_ship_is_announced_with_its_segment_and_changes_nothing_e
         .init_resource::<Time>()
         .init_resource::<StormShift>()
         .init_resource::<InNebula>()
+        .init_resource::<NebulaLists>()
         .init_resource::<crate::combat::SimRng>()
         .insert_resource(WeatherDamage(serde_json::from_value(crate::data::read_json(&assets_dir().join("data/nebula.json"))).unwrap()))
         .insert_resource(Storms::from_json(&serde_json::json!([{
@@ -60,7 +202,7 @@ fn a_bolt_that_finds_no_ship_is_announced_with_its_segment_and_changes_nothing_e
         .add_message::<crate::combat::Strike>()
         .add_message::<crate::audio::Sfx>()
         .add_message::<StormFlash>()
-        .add_systems(Update, storms);
+        .add_systems(Update, super::weather::storms);
     let mut bolts = vec![];
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
@@ -70,40 +212,7 @@ fn a_bolt_that_finds_no_ship_is_announced_with_its_segment_and_changes_nothing_e
     let bolts: Vec<_> = bolts.into_iter().filter(|f| f.from != f.to).collect();
     assert!(!bolts.is_empty(), "thirty seconds of storm with no ship: bolts still come");
     for f in &bolts {
-        assert!(!f.hit && f.at == f.from.lerp(f.to, 0.5) && f.from.distance(f.to) >= LIGHTNING_MIN_LENGTH, "{f:?}");
-    }
-}
-
-#[test]
-#[ignore = "needs imported assets"]
-fn thirty_seconds_in_a_storm_does_not_guarantee_lightning_damage() {
-    let lib = crate::testutil::lib();
-    let class = lib.index("Ship_Navy_Sloop");
-    let hp = crate::combat::Health::new(&lib.classes[class]);
-    let ship = crate::Ship { heading: 0.0, ..crate::Ship::new(class, crate::Side::Player) };
-    fn no_hits(mut hits: MessageReader<crate::combat::Strike>) {
-        assert_eq!(hits.read().count(), 0, "a random bolt must actually intersect the ship before emitting damage");
-    }
-    let mut app = App::new();
-    app.insert_resource(lib)
-        .init_resource::<Time>()
-        .init_resource::<StormShift>()
-        .init_resource::<InNebula>()
-        .init_resource::<crate::combat::SimRng>()
-        .insert_resource(WeatherDamage(serde_json::from_value(crate::data::read_json(&assets_dir().join("data/nebula.json"))).unwrap()))
-        .insert_resource(Storms::from_json(&serde_json::json!([{
-            "name":"test storm", "polygon":[[-1000.0,-1000.0],[1000.0,-1000.0],[1000.0,1000.0],[-1000.0,1000.0]],
-            "storm":{"lightning":true,"lightning_recharge":3.0,"winds":false,"points":[{"pos":[0.0,0.0,0.0],"magnitude":1000.0}]},
-            "meteors":{"on":false}
-        }])))
-        .add_message::<crate::combat::Strike>()
-        .add_message::<crate::audio::Sfx>()
-        .add_message::<StormFlash>()
-        .add_systems(Update, (storms, no_hits).chain());
-    app.world_mut().spawn((ship, hp, Transform::from_xyz(300.0, 0.0, 0.0), crate::collision::Drift::default()));
-    for _ in 0..300 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
-        app.update();
+        assert!(!f.hit && f.at == f.from.lerp(f.to, 0.5), "{f:?}");
     }
 }
 
@@ -196,30 +305,6 @@ fn a_cloud_whose_shell_the_profile_hides_keeps_running() {
     assert_eq!(age(hidden), age(shown), "hidden or not, the same ticks");
 }
 
-#[test]
-fn a_fuel_burning_hull_is_not_slowed_by_a_draining_cloud() {
-    let mut app = App::new();
-    let mut fuel = crate::fixed_tests::synthetic_class();
-    fuel.fuel = true;
-    app.insert_resource(crate::data::Library {
-        classes: vec![crate::fixed_tests::synthetic_class(), fuel],
-        guns: default(),
-        bullets: default(),
-        names: default(),
-        clips: default(),
-    })
-    .init_resource::<StormShift>()
-    .init_resource::<InNebula>()
-    .insert_resource(Storms::from_json(&serde_json::json!([{ "name": "murk", "polygon": [[-100.0, -100.0], [100.0, -100.0], [100.0, 100.0], [-100.0, 100.0]],
-            "cloud": { "drain": true, "points": [{ "pos": [0.0, 0.0, 0.0], "magnitude": 100.0 }] } }])))
-    .add_systems(Update, slowdown);
-    let sail = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), Transform::from_xyz(30.0, 0.0, 0.0))).id();
-    let burner = app.world_mut().spawn((crate::Ship::new(1, crate::Side::Player), Transform::from_xyz(30.0, 0.0, 0.0))).id();
-    app.update();
-    assert!(app.world().get::<crate::Ship>(sail).unwrap().sail_energy < 0.5, "the sail hull loses the wind");
-    assert_eq!(app.world().get::<crate::Ship>(burner).unwrap().sail_energy, 1.0, "the fuel hull does not");
-}
-
 /// A map's nebula setups are read once into typed layers; a missing or mistyped field reads as off or zero, as the per-tick reads did.
 #[test]
 fn nebula_setups_read_once_into_typed_layers() {
@@ -236,7 +321,49 @@ fn nebula_setups_read_once_into_typed_layers() {
     assert!(n.storm.lightning && !n.storm.winds, "only a JSON true switches a layer on");
     assert_eq!((n.storm.effect.as_deref(), n.storm.lightning_recharge, n.storm.wind_magnitude), (Some("SolarStorm"), 6.5, 2.0));
     assert!(n.meteors.on && n.meteors.recharge == 4.0);
-    assert!(n.holds(Vec3::new(5.0, 0.0, -2.0), Vec3::ZERO) && !n.holds(Vec3::new(5.0, 0.0, 2.0), Vec3::ZERO));
+    assert_eq!((n.centre, n.radius), (Vec3::new(5.0, 0.0, -5.0), 50.0_f32.sqrt()), "the polygon's box centre and farthest vertex");
+    assert!(n.polygon_holds(Vec3::new(5.0, 0.0, -2.0), Vec3::ZERO) && !n.polygon_holds(Vec3::new(5.0, 0.0, 2.0), Vec3::ZERO));
     let bare = &storms.0[1];
     assert!(bare.region.0.is_empty() && !bare.cloud.drain && !bare.storm.lightning && !bare.meteors.on && bare.storm.points.is_empty());
+}
+
+/// The wind pushes each listed ship inside the nebula through the field routine and kicks its turn with one battle draw per ship
+/// per tick; an unlisted ship gets nothing and draws nothing.
+#[test]
+fn the_wind_pushes_listed_ships_and_draws_one_number_per_ship_per_tick() {
+    let mut app = App::new();
+    let class = crate::fixed_tests::synthetic_class();
+    app.insert_resource(crate::data::Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() })
+        .init_resource::<Time>()
+        .init_resource::<StormShift>()
+        .init_resource::<crate::combat::SimRng>()
+        .insert_resource(Storms::from_json(&serde_json::json!([{ "name": "gale", "polygon": square(100.0), "storm": { "winds": true, "wind_magnitude": 12.0 } }])))
+        .add_systems(Update, super::weather::wind);
+    let spawn =
+        |app: &mut App, x: f32| app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), crate::combat::Health::new(&class), Transform::from_xyz(x, 0.0, 0.0))).id();
+    let (listed, unlisted) = (spawn(&mut app, 50.0), spawn(&mut app, -50.0));
+    app.insert_resource(NebulaLists(vec![Lists { inside: vec![listed], ..default() }]));
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(TICK));
+    let mut expect = crate::combat::SimRng::default();
+    app.update();
+    expect.f();
+    assert_eq!(app.world_mut().resource_mut::<crate::combat::SimRng>().f(), expect.f(), "one draw for the one listed ship");
+    let field = |e: Entity| *app.world().get::<crate::field::FieldVelocity>(e).unwrap();
+    assert!(field(listed).accel.length() > 0.0 && field(unlisted) == crate::field::FieldVelocity::default());
+    let want = 12000.0 * crate::field::ship_response(&class);
+    assert!((field(listed).accel.length() - want).abs() < 1e-3 * want, "authored 12 x 1000 through the hull's response");
+    assert!(app.world().get::<crate::Ship>(listed).unwrap().ang_vel != 0.0, "the torque kick turns it");
+}
+
+/// A ship destroyed while listed leaves both lists at the next refresh, so a trapping nebula cannot fold it back in.
+#[test]
+fn a_destroyed_ship_leaves_both_lists_at_the_next_refresh() {
+    let mut app = storm_app(serde_json::json!({ "name": "murk", "polygon": square(100.0) }));
+    let class = crate::fixed_tests::synthetic_class();
+    let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), crate::combat::Health::new(&class), Transform::from_xyz(10.0, 0.0, 0.0))).id();
+    tick(&mut app, 46);
+    app.world_mut().get_mut::<crate::combat::Health>(ship).unwrap().destroyed = true;
+    tick(&mut app, 46);
+    let l = &app.world().resource::<NebulaLists>().0[0];
+    assert!(l.inside.is_empty() && l.left.is_empty(), "{l:?}");
 }

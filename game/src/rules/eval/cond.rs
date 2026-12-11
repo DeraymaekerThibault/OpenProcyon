@@ -87,11 +87,9 @@ impl Script {
                 let (a, bb) = (members(w, s(c, "Dockers Group/Unit Name")), members(w, s(c, "Targets Group/Unit Name")));
                 a.iter().any(|x| bb.iter().any(|y| x.docked_at == Some(y.e)))
             }
-            // Retail reads each nebula's inside list, which keeps the ships a trapping nebula holds; a held ship rides the cloud's edge
-            // and can sit a step outside its polygon on this frame's positions, so the ships the nebulae acted on count too.
-            T::UnitIsWithinAnyNebula => {
-                members(w, s(c, "Unit Name")).iter().any(|u| u.alive && (self.in_nebula.contains(&u.e) || self.nebulae.iter().any(|p| in_volume(p, u.pos))))
-            }
+            // The group's first unit is on the inside list of a nebula (refreshed every 1.5 s, kept while a nebula traps); no polygon
+            // test of its own.
+            T::UnitIsWithinAnyNebula => members(w, s(c, "Unit Name")).first().is_some_and(|u| u.alive && self.in_nebula.contains(&u.e)),
             T::AllUnitsFromGroupHaveEnteredTriggerVolumeOnce => {
                 let key = Entered::AllOnce { group: s(c, "Group Name").into(), volume: s(c, "Volume Name").into() };
                 let vol = self.volume(s(c, "Volume Name")).clone();

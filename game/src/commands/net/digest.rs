@@ -288,7 +288,7 @@ fn class(h: &mut H, c: &Class) {
         sight,
         repair_fx,
         cloakable,
-        fuel,
+        dark_matter,
         points,
         crew_posts,
         length,
@@ -303,9 +303,7 @@ fn class(h: &mut H, c: &Class) {
         crew,
         boarding_points,
         // Looks: the model, its effects, sounds and decoration. `skirmish` is a menu flag (the lobby setup digest covers the fleets).
-        // `dark_matter` only picks a lookout's line.
         skirmish: _,
-        dark_matter: _,
         glb: _,
         flag: _,
         engines: _,
@@ -341,7 +339,8 @@ fn class(h: &mut H, c: &Class) {
     // The repair effect's name picks the repair time class.
     h.opt(repair_fx, |h, s| h.s(s));
     h.b(*cloakable);
-    h.b(*fuel);
+    // A Dark Matter hull is never slowed by a nebula.
+    h.b(*dark_matter);
     h.u(u64::from(*points));
     h.u(u64::from(*crew_posts));
     h.f(*length);

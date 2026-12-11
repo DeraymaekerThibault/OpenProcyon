@@ -133,7 +133,6 @@ pub(crate) fn synthetic_class() -> data::Class {
         sight: 100.0,
         repair_fx: None,
         cloakable: false,
-        fuel: false,
         cloak_points: None,
         points: 0,
         crew_posts: 0,
