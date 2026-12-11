@@ -147,13 +147,15 @@ skirmish, the shell position sampled about 30 times a second.
   constant over the radius) is not ported: its scale to ship motion is unmeasured. The Nova
   pattern is not rolled with the shell's spin; lifeboats are not struck. The remake bursts lob shells at their aim point's height,
   not at the flight plane.
-- **Gravity charge well** (unchecked against play): for 17 s after it lands (Radius 40) everything within 40 units (flat
-  distance, no friend/foe filter, the shooter's ships included) is pulled straight at the centre with force Magnitude (40000) x
-  4 s² for s < 0.5, 4 (1 - s)² beyond, s = (40 - d) / 40: zero at the centre and at the rim, the full 40000 at d = 20, a quarter of it
-  at 10 and 30. It does no damage. Remake: `combat::lob::GravWell::force`; ships get it through the black hole's pull
-  (`blackhole::pull`: the same force-to-acceleration scale, only ships not under way move, the rest snap and break-free rule),
-  so a resting Cutter is dragged in near the peak and a Man-O-War barely moves. PROVISIONAL: the scale is the black hole's,
-  and that ships under way are unmoved by a well is assumed from it.
+- **Gravity charge well** (unchecked against play): only once the shell has landed, for its Duration (17 s, Radius 40), every
+  other visible ship, rock and torpedo within 40 units (flat distance, height ignored; no friend/foe filter, the shooter's ships
+  included) is pulled along the flat unit vector toward the centre with force Magnitude (40000) x f(s), s = (40 - d) / 40,
+  f = 4 s² for s < 0.5, 4 (1 - s)² from 0.5: zero at the centre and at the rim, the full 40000 at d = 20, a quarter of it at 10
+  and 30. Mines, ordinary shells and dragons are not touched. It does no damage. The force goes through the field routine
+  (docs/re/effects.md "Black holes": horizontal part, response g over mass, the separate field velocity with its 0.1 snap):
+  ships the hull term, rocks 0.1, torpedoes 0.6. Each tick a cloakable crewed ship inside is also ordered to decloak (two
+  helm-state flags the original sets in the ship's AI record are never read and are not built). Remake: `combat::lob::GravWell`
+  (`force`), applied by `field::forces`.
 
 - **Star mortar impact glow** (`StarMortar_Heavy_Impact`): both particle systems start at rest within 1.5-4 units of the centre;
   the attractor (effects.md: constant acceleration along the unit direction) goes from +5 to -20 / -27 over 0.5 s, so they then
@@ -286,24 +288,46 @@ the player nor the gun's own aim decides when they fire. Every ship's saved AI b
 time of 10 s and a no-laying time of 20 s (retail saves: `LAYMINESMAXTIME` 10, `DONOTLAYMINESMAXTIME` 20, `LAYINGMINES`).
 - The routine only runs for a ship that carries a mine gun, and only while at least one hostile ship exists.
 - A laying spell lasts 10 s. During it every mine gun fires whenever it has reloaded (Gun_StarMine_Med: one mine per 10 s), the
-  mine leaving along the mount's rest direction at MuzzleSpeed and drifting.
+  mine dropped at the mount. The gun's MuzzleSpeed is stored on the mine's physics, but the mine's own step never reads it, so a
+  laid mine sits where it was dropped until its first think finds a target (see "Mine think and homing").
 - A new spell starts when the ship moves faster than 1 unit/s and 20 s have passed since the last spell ended (or since the
   ship appeared), or at once whenever the nearest enemy in sight is closer than 50 units. PROVISIONAL: the 1 unit/s and
   50-unit thresholds, and that the human player's minelayers run it too, are not yet observed in play.
 - Remake: `combat::gunnery::MineLaying`; mine guns never aim at a target.
 
-### Mine target pick
-Unchecked against play (the 5 s constant read from its data; not yet measured in play): a mine does not look for a target every
-frame. It picks the nearest hostile ship in sight only every 5 s, the first time 5 s after it was laid, keeps chasing that ship in
-between while it is alive and not cloaked, and coasts to rest when it has none. A ship that sails into sight is therefore noticed
-up to 5 s late, and one that leaves sight is still chased until the next pick.
+### Mine think and homing
+- **Cadence.** A mine thinks every 16 ticks (0.528 s; tick 0.033 s), on the same clock as a captain (`ship::ThinkClock`), its start
+  staggered by the world's count of mines of its class x 0.05 s (count mod 10). Inside a tick its physics (the drift below) runs
+  before its think. PROVISIONAL: whether the class count is 0 for the first mine is not read.
+- **Pick.** At a think, if more than 5.0 s passed since the last pick (the clock starts when the mine is created), it re-picks: the
+  nearest ship that passes the hostile-relation filter and the visibility filter (a fully cloaked ship unknown to the mine's owner is
+  dropped), by plain 3-D centre distance, kept only if that distance is at most the mine's sight (50 for the star mine; no target
+  radius added). Otherwise the stored target is kept untouched, whatever its state; a target that is gone is cleared (a sunk or hidden ship is homed on until then, though never hit). So a ship that
+  sails into sight is noticed up to about 5.3 s late, and one that leaves sight is still chased until the next pick.
+- **Homing.** With a target, at every think (not only at a pick), unless the target is a cloakable hull at cloak level exactly 1.0
+  (then the rest of the think is skipped: no turn, no speed, no height change): the direction is the target point (a ship's torpedo
+  homing point) minus the mine's position; the mine turns to look along it in 3-D and its speed is set (not added) to the mine's
+  speed constant (20 for the star mine). Then, with dz the vertical part of that direction, if |dz| >= 0.05 its height moves by
+  min(|dz|, 0.03) toward the target (at most about 0.06 per second).
+- **Drift.** Every tick: position += speed x forward x 0.033 along the mine's facing, then speed x= 0.9; under 0.001 it becomes 0.
+  One think thus carries a mine 0.66 x (1 - 0.9^16) / 0.1 = about 5.4 units in 16 ticks along the 3-D line to the target (6.5 after
+  40 ticks without another think, at most 6.6). A mine with no target never moves under its own power.
+- **No fields.** Wind and storm forces do not push mines (the nebula wind acts on crewed ships only), and the current, well and
+  black-hole pulls exclude mines.
+- **Owner's cap.** Creating a mine removes its owner's oldest mine once the owner has more than 100 (map-placed mines count for
+  their owner). It is one removal per creation: an owner handed more than 100 placed mines loses one per new mine.
+- Remake: `combat::minefield` (`drift` in the shell step, `enlist` for the clock and the cap, `think` after the shell step); the owner
+  is the mine's side. PROVISIONAL: wrecks and ships a mission rule hides are left out of the pick (the visibility filter is only read
+  for the cloak).
 
 ### Placed minefields
 Border Dispute (186 mines) and Red Rover (135) place `Bullet_StarMine_Med` world objects in the map. The script's `Set Group/Unit Owner` hands each
-field (a group of object ids) to a player; the mines then fight for that player's side with the same homing as a laid mine (sight 50,
-speed 20) and rest where they were put. Until given an owner a mine is hostile to every ship. Remake: `combat::minefield`
+field (a group of object ids) to a player; the mines then fight for that player's side with the same think and homing as a laid mine
+(sight 50, speed 20) and, like a laid mine, rest where they were put until a think finds a target. They count toward their owner's
+100-mine cap, one oldest removed per new mine once over it. Until given an owner a mine belongs to no player: allied with every ship
+(it damages none) and in no owner's cap. Remake: `combat::minefield`
 (`maps/<id>/map.json` `mines`). The mine's mesh is the scene's first mesh element (`StarmineV2_Layer1`), now exported so mines are visible.
-PROVISIONAL: whether an unowned mine really is hostile to all (the scripts always assign every field at world start).
+PROVISIONAL: how the original treats a mine with no owner (the scripts always assign every field at world start).
 
 ## Shots and land (unchecked against play, 2026-10-31)
 Every projectile (cannon shells, lob shells, harpoons, nets, torpedoes, mines and lancer bolts alike) has each step of its flight
@@ -466,12 +490,8 @@ cursor section), with no time-out.
   alliance with the mine's owner (own side included, matrix value 3): no damage, the mine stays live and rebounds at 0.6 of its speed
   (the normal ricochet motion). Every other ship is hit. Remake (`combat/shells.rs`): the same test (`boarding::allied_pair`: the owners'
   alliance, else the same side), then the normal ricochet motion; the roll is still drawn. Every other ship is hit.
-- **Mine cap.** When a mine that has an owner object is created, the game reads the world's list of mines (list number 2 of the 13
-  per-category object lists; "mines" for that list is inferred from point defence taking list 2 as its second target kind). If that
-  list then has more than 100 entries, the **first** (oldest) is removed. This is one removal per creation, **world-wide, not per
-  owner**: map-placed minefields (Border Dispute 186, Red Rover 135) are in the same list. Whether the new mine is already in the
-  list at that moment, and whether map-placed mines have an owner object, are not read. UNCHECKED: the earlier wording "an owner
-  keeps at most 100" is wrong on the code. Not built.
+- **Mine cap.** Creating a mine removes its owner's oldest mine once the owner has more than 100; map-placed mines count for their
+  owner (#958, which replaces the earlier reading of one world-wide list). Built: see "Mine think and homing".
 
 ### Computer captains shoot rocks on their course
 Once per second (1.0 s), every ship steered by the computer: take the ship's speed v; candidates are asteroids (not other scenery)

@@ -25,6 +25,7 @@ pub mod docking;
 pub mod dragons;
 pub mod environment;
 pub mod exit;
+pub mod field;
 #[cfg(test)]
 mod fixed_tests;
 pub mod flag;
@@ -70,6 +71,7 @@ pub mod theme;
 pub mod update;
 pub mod view;
 pub mod wake;
+pub mod waypoints;
 
 // Explicit crate-root re-exports, grouped by owning module. No glob re-exports here (docs/development.md).
 // scenario.rs: battle lifecycle and map objects.

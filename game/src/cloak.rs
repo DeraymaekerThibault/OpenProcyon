@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use bevy::prelude::*;
 
-use crate::alliance::Alliances;
+use crate::alliance::{Alliances, Party};
 use crate::audio::Sfx;
 use crate::combat::{Health, Hit, Library, Splashed};
 use crate::environment::ScanFactor;
@@ -296,7 +296,7 @@ fn sub_order(full: bool, overlap: bool, candidates: bool, targeted: bool, free: 
 
 /// Computer submarines, on the ship's think (`ship::ThinkClock`: every 0.5 s, the first one period plus 0.05 s x (spawn number mod
 /// 10) after its first tick); not the humans' ships, and not when the rules cleared 'AI Can Override'. Contacts: the ships in scan
-/// range but itself, its mutual allies and lifeboats. A contact whose hull overlaps this one decloaks it (the original's "within 1.5 x
+/// range but itself and those the relation test finds no enemy (allies, lifeboats, NO PLAYER: `Alliances::hostile`, #940). A contact whose hull overlaps this one decloaks it (the original's "within 1.5 x
 /// range" reads a field that is about zero). Candidates: contacts that are not script-hidden, abandoned, destroyed or fully cloaked
 /// and unknown to this side. Then `sub_order`. PROVISIONAL: "in scan range" is the centre distance below sight x lookout factor, and
 /// "inactive" / "disabled" are read as script-hidden / abandoned.
@@ -329,7 +329,7 @@ fn ai(
         let hull = (tf.transform_point(class.sphere.0), class.sphere.1 * tf.scale.abs().max_element());
         let contacts: Vec<_> = others
             .iter()
-            .filter(|(o, s, otf, ..)| *o != e && !mutual(&table, s.side, ship.side) && !lib.classes[s.class].is_lifeboat && otf.translation.distance(tf.translation) < scan_range)
+            .filter(|(o, s, otf, ..)| *o != e && table.hostile(Party::ship(s, &lib), Party::ship(ship, &lib)) && otf.translation.distance(tf.translation) < scan_range)
             .collect();
         let overlap = contacts.iter().any(|(_, s, otf, ..)| {
             let oc = &lib.classes[s.class];

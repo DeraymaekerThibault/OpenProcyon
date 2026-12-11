@@ -1050,11 +1050,11 @@ fn rivals(a: &Slot, b: &Slot) -> bool {
     !(a.team >= 0 && a.team == b.team) && a.player != b.player
 }
 
-/// What the skirmish lobby makes of a map (`map.json`), read with the lobby's own rules (`skirmish_entry`, `new_slots`,
-/// `launch_error`): whether it lists, its rows, and why a listed map cannot start.
+/// What the skirmish lobby makes of a map (`map.json` of a folder without a `mission.json`; a mission is never listed), read with
+/// the lobby's own rules (`skirmish_entry`, `new_slots`, `launch_error`): whether it lists, its rows, and why a listed map cannot start.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LobbyCheck {
-    /// `"skirmish": true`: the lobby lists the map.
+    /// The map is no campaign map (`campaign` not `true`): the lobby lists it.
     pub listed: bool,
     /// The lobby's rows: the indices into `players` of the playable players, in order; the first is the human's.
     pub rows: Vec<usize>,
@@ -1078,7 +1078,7 @@ pub fn lobby_check(map: &Value) -> LobbyCheck {
     let rows: Vec<usize> = slots.iter().map(|s| s.player).collect();
     let opponent = slots.first().is_some_and(|h| slots.iter().skip(1).any(|s| rivals(h, s)));
     let without_ships: Vec<usize> = if doc.assemble.unwrap_or(false) { vec![] } else { rows.iter().copied().filter(|&i| ships_of(&doc, i).is_empty()).collect() };
-    let listed = doc.skirmish == Some(true);
+    let listed = !doc.is_campaign(false);
     let mut problems = vec![];
     if listed {
         let players = JsonPath::default().key("players");
@@ -1112,8 +1112,9 @@ pub fn lobby_check(map: &Value) -> LobbyCheck {
     LobbyCheck { listed, rows, opponent, without_ships, problems }
 }
 
-/// The skirmish list: every `maps/<id>/map.json` flagged `"skirmish": true` (campaign maps are not offered), sorted by id, with
-/// whether it is open (fleets assembled) and its playable player count (the original's 'Players' column; ports and towns excluded).
+/// The skirmish list: every map that is not a campaign map (the original filters its map lists by the map's campaign flag, #939),
+/// sorted by id, with whether it is open (`assemble`: the Open radio button lists those, Historical the rest) and its playable player
+/// count (the original's 'Players' column; ports and towns excluded).
 pub fn skirmish_maps() -> Vec<(String, String, bool, usize)> {
     let mut maps: Vec<(String, String, bool, usize)> = std::fs::read_dir(assets_dir().join("maps"))
         .into_iter()
@@ -1121,17 +1122,18 @@ pub fn skirmish_maps() -> Vec<(String, String, bool, usize)> {
         .flatten()
         .filter_map(|e| {
             let m = crate::data::try_json(&e.path().join("map.json"))?;
-            skirmish_entry(e.file_name().to_string_lossy().into(), &m)
+            skirmish_entry(e.file_name().to_string_lossy().into(), &m, e.path().join("mission.json").is_file())
         })
         .collect();
     maps.sort();
     maps
 }
 
-/// One row of [`skirmish_maps`] from a map's `map.json`; none unless it is flagged `"skirmish": true`.
-pub(super) fn skirmish_entry(id: String, map: &Value) -> Option<(String, String, bool, usize)> {
+/// One row of [`skirmish_maps`] from a map's `map.json`; none for a campaign map (`MapDoc::is_campaign`) or a folder with a
+/// `mission.json` (`mission`): a mission, whose players are in that file, is played from the Custom Missions list, not the lobby.
+pub(super) fn skirmish_entry(id: String, map: &Value, mission: bool) -> Option<(String, String, bool, usize)> {
     let m = crate::data::MapDoc::from_value(map);
-    m.skirmish?.then(|| (id, m.name_or_empty().into(), m.assemble.unwrap_or(false), m.playable_players()))
+    (!mission && !m.is_campaign(mission)).then(|| (id, m.name_or_empty().into(), m.assemble.unwrap_or(false), m.playable_players()))
 }
 
 /// The fleet screen's ship information, as the original lists it.

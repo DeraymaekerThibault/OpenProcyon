@@ -312,7 +312,7 @@ fn callouts(
     let mut races = vec![];
     for (e, _, s, h) in &ships {
         match s.side {
-            _ if !world.table.friendly(s.side) => {
+            _ if !world.table.friendly(crate::alliance::Party::ship(s, &lib)) => {
                 enemies.push((e.to_bits(), world.sensors.player_sees(e, world.mission.as_deref()), h.destroyed));
                 races.push((e.to_bits(), sighting_kind(&lib.classes[s.class])));
             }

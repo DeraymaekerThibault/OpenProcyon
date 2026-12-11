@@ -347,12 +347,9 @@ pub(in crate::rules) fn apply(
                             shell.side = side;
                         }
                     }
-                    // A ship's one owner; a lifeboat keeps its friendly side and takes the name (#940).
-                    if let Ok(RuleShipItem { ship: mut sh, boat, .. }) = ships.get_mut(e) {
-                        match boat {
-                            Some(mut boat) => boat.owner = o.as_str().into(),
-                            None => sh.side = side,
-                        }
+                    // A ship's one owner, a lifeboat's too (#940).
+                    if let Ok(RuleShipItem { ship: mut sh, .. }) = ships.get_mut(e) {
+                        sh.side = side;
                     }
                 }
             }
@@ -414,7 +411,16 @@ pub(in crate::rules) fn apply(
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
                     let human = env.difficulty.human(None, s.ship.side);
-                    crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false))
+                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false));
+                    // No attacker: the core it takes counts only as the owner's damage taken.
+                    let victim = s.entity;
+                    if core > 0.0 {
+                        commands.queue(move |w: &mut World| {
+                            if let Some(mut out) = w.get_resource_mut::<Messages<crate::stats::Tally>>() {
+                                out.write(crate::stats::Tally::Core { by: None, victim, core });
+                            }
+                        });
+                    }
                 })
             }
             // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map: the controls stop at once (a later

@@ -2,19 +2,17 @@
 //! which drift away until any live ship touches one; the nearest such ship collects it. Lifeboats are identified by the class flag
 //! `Is Lifeboat` only, never by name (`Ship_Navy_Lifeboat_Mission9` is a combat ship). Boarding captures are a separate feature.
 use crate::EngineOrder;
+use crate::Ship;
 use crate::campaign::MissionShip;
 use crate::combat::{Health, Library};
 use crate::rules::BattleScript;
-use crate::{Ship, Side};
 use bevy::prelude::*;
 
-/// A lifeboat. `owner` is the rules' player name of the ship that left it (a pre-placed boat's, mission 4: its group, which 'Set
-/// Group/Unit Owner' changes); its side stays `Side::Player`, friendly to everyone (#940 keeps this exception for now). Pre-placed boats
-/// are rule units with a `MissionShip`; spawned boats have none: rules address groups, not them.
+/// A lifeboat. Its owner is its `Ship::side`, the owner of the ship that left it (a pre-placed boat's, mission 4: its group, which 'Set
+/// Group/Unit Owner' changes); the relation test makes it friendly to everyone (`alliance::Alliances::alliance`, #940). Pre-placed
+/// boats are rule units with a `MissionShip`; spawned boats have none: rules address groups, not them.
 #[derive(Component)]
-pub struct Lifeboat {
-    pub owner: crate::names::Owner,
-}
+pub struct Lifeboat;
 
 /// Not retail: a ship whose crew was ordered off by the mission rule `OP Abandon Ship`. The hull stays afloat and alive for the rules, but
 /// it cannot move or fire (the mission AI holds its throttle cap at 0, gunnery skips it); it can still be boarded and towed. Its lifeboats
@@ -77,12 +75,12 @@ fn lifeboats(
     (mut sfx, mut picked): (MessageWriter<crate::audio::Sfx>, MessageWriter<PickedUp>),
     (mission, mut table): (Option<ResMut<BattleScript>>, Option<ResMut<crate::alliance::Alliances>>),
     dying: Query<(&Ship, &Transform, Option<&MissionShip>), Without<Lifeboat>>,
-    boats: Query<(Entity, &Ship, &Transform, &Lifeboat)>,
+    boats: Query<(Entity, &Ship, &Transform), With<Lifeboat>>,
     // Not retail: an abandoned hull (`OP Abandon Ship`) has nobody aboard to take a boat in, its own or anyone's.
     ships: Query<(Entity, &Ship, &Transform, &Health, Option<&MissionShip>), (Without<Lifeboat>, Without<Abandoned>)>,
 ) {
     let names = table.as_deref().unwrap_or(crate::alliance::empty());
-    let mut present: Vec<(Option<Entity>, crate::names::Owner)> = boats.iter().map(|(e, _, _, l)| (Some(e), l.owner.clone())).collect();
+    let mut present: Vec<(Option<Entity>, crate::names::Owner)> = boats.iter().map(|(e, s, ..)| (Some(e), names.owner(s.side))).collect();
     // In spawn order of the lost ships: each boat's drift draws from the battle generator. A hull that was abandoned already
     // launched its boats (Not retail: `OP Abandon Ship`), so its destruction leaves none.
     for ShipLost(e) in crate::scenario::in_spawn_order(&spawn_order, lost.read(), |l| l.0) {
@@ -96,7 +94,7 @@ fn lifeboats(
     }
     let mut saved: Vec<(crate::names::Owner, crate::names::Owner)> = Vec::new();
     // Each boat is tested against the nearest live non-lifeboat ship (any owner, human or AI); contact of the bounding spheres collects it.
-    for (boat, bship, btf, l) in &boats {
+    for (boat, bship, btf) in &boats {
         let sphere = world_sphere(&lib, bship, btf);
         let Some((d, cm, by)) = ships
             .iter()
@@ -109,12 +107,13 @@ fn lifeboats(
         if d > 0.0 {
             continue;
         }
-        info!("lifeboat picked up: owner {} by {:?} at {:?} d={d}", l.owner, (cm.0.map(|m| &m.name), &cm.1), btf.translation);
+        let owner = names.owner(bship.side);
+        info!("lifeboat picked up: owner {owner} by {:?} at {:?} d={d}", (cm.0.map(|m| &m.name), &cm.1), btf.translation);
         crate::queue_removal(&mut commands, boat);
         present.retain(|p| p.0 != Some(boat));
         sfx.write(crate::audio::Sfx::ui(PICKUP_SOUND));
         picked.write(PickedUp(by));
-        saved.push((cm.1, l.owner.clone()));
+        saved.push((cm.1, owner));
     }
     let mut mission = mission;
     if let Some(m) = mission.as_mut() {
@@ -159,19 +158,19 @@ fn launch(
         let (offset, throttle) = drift(rng);
         let to = Vec3::new(offset.x, 0.0, -offset.y);
         let heading = if to.length_squared() > 1e-6 { crate::geom::heading_of(to) } else { ship.heading };
-        let id = crate::spawn_ship(commands, assets, lib, fxl, &boat.name, Side::Player, tf.translation, heading, None);
+        let id = crate::spawn_ship(commands, assets, lib, fxl, &boat.name, ship.side, tf.translation, heading, None);
         // Removed after the insert: inserting a `Ship` adds a missing `MissionShip` back (a required component).
         commands
             .entity(id)
             .insert((
-                Lifeboat { owner: owner.clone() },
+                Lifeboat,
                 Ship {
                     heading,
                     order: EngineOrder::Full,
                     waypoints: vec![tf.translation + to * 10000.0],
                     throttle: Some(throttle),
-                    // Side::Player: never an enemy, the original treats lifeboats as friendly to everyone
-                    ..Ship::new(lib.index(&boat.name), Side::Player)
+                    // The boat keeps its owner; the relation test makes it friendly to everyone.
+                    ..Ship::new(lib.index(&boat.name), ship.side)
                 },
             ))
             .remove::<(crate::boarding::Boardable, MissionShip, crate::crew_arms::CrewArms)>();

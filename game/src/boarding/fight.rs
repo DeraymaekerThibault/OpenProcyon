@@ -15,8 +15,8 @@ pub struct Boarders<'w, 's> {
     table: crate::alliance::Hostility<'w>,
 }
 impl Boarders<'_, '_> {
-    fn who(&self, e: Entity) -> Option<Side> {
-        thing_side(self.ships.get(e).ok().map(|s| s.0), self.bases.get(e).ok())
+    fn who(&self, e: Entity) -> Option<crate::alliance::Party> {
+        thing_party(&self.lib, self.ships.get(e).ok().map(|s| s.0), self.bases.get(e).ok())
     }
     pub fn hostile(&self, a: Entity, b: Entity) -> bool {
         hostile_pair(&self.table, self.who(a), self.who(b))
@@ -37,8 +37,7 @@ impl Boarders<'_, '_> {
         let class = &self.lib.classes[ship.class];
         let friends = ships.iter().filter(|o| o.0 != a).filter_map(|(e, otf, os)| {
             let oc = &self.lib.classes[os.class];
-            let friendly = class.is_lifeboat || oc.is_lifeboat || !hostile_pair(&self.table, self.who(a), self.who(e));
-            friendly.then(|| (otf.transform_point(oc.sphere.0), oc.sphere.1))
+            (!hostile_pair(&self.table, self.who(a), self.who(e))).then(|| (otf.transform_point(oc.sphere.0), oc.sphere.1))
         });
         crate::line_of_fire::friend_in_line(tf.translation, end, friends)
             || crate::line_of_fire::scenery_in_line(
@@ -224,7 +223,7 @@ pub(super) fn fights(
             continue;
         };
         let alive = |h: Option<&Health>| h.is_none_or(|h| !h.destroyed);
-        let hostile = hostile_pair(&table, thing_side(bi.1, bi.5), thing_side(ti.1, ti.5));
+        let hostile = hostile_pair(&table, thing_party(&lib, bi.1, bi.5), thing_party(&lib, ti.1, ti.5));
         let near = in_range(&lib, &(bi.0, bi.1, bi.2), &(ti.0, ti.1, ti.2), &ti.3.points);
         // The original drops a fight only on alliance or the range test, and never looks at the grapple: a fight whose crews have met
         // goes on after the line is lost. PROVISIONAL (the remake's wait below): a fight still waiting for the hulls to close is given
@@ -293,7 +292,7 @@ pub(super) fn settled(
     mut voice: Local<crate::combat::Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut captured: MessageWriter<Captured>,
-    mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable, Option<&crate::lifeboats::Lifeboat>)>,
+    mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable)>,
     (members, spawn_order, players, table): (
         Query<&crate::ship::FleetMember>,
         Query<&crate::scenario::SpawnIndex>,
@@ -304,7 +303,7 @@ pub(super) fn settled(
     mut tows: Option<ResMut<crate::docking::Tows>>,
 ) {
     for s in msgs.read() {
-        let Ok([(bship, _, bbase, bflag, bboat), (tship, tms, tbase, mut tflag, tboat)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
+        let Ok([(bship, _, bbase, bflag), (tship, tms, tbase, mut tflag)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
         // The one owner of each: a ship's side, else a base's.
         let (by_side, victim_side) = (thing_side(bship.as_deref(), bbase.as_deref()), thing_side(tship.as_deref(), tbase.as_deref()));
         // The crew speaks only for the local player's ships (#719): its boarder won or lost, or its ship (or, PROVISIONAL, a base it was
@@ -315,11 +314,9 @@ pub(super) fn settled(
         let r = voice.f();
         match s.outcome {
             Outcome::Won => {
-                // The rules' player names of the two owners (a lifeboat goes by the name it carries, #940).
-                let name = |side: Option<Side>, boat: Option<&crate::lifeboats::Lifeboat>| -> crate::names::Owner {
-                    boat.map(|b| b.owner.clone()).or_else(|| side.map(|s| table.owner(s))).unwrap_or_default()
-                };
-                let (by, victim) = (name(by_side, bboat), name(victim_side, tboat));
+                // The rules' player names of the two owners.
+                let name = |side: Option<Side>| -> crate::names::Owner { side.map(|s| table.owner(s)).unwrap_or_default() };
+                let (by, victim) = (name(by_side), name(victim_side));
                 info!("boarding: {} captured {}", by, victim);
                 captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target, boarder: s.boarder });
                 if let Some(mut m) = tms {

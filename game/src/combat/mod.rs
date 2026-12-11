@@ -20,7 +20,7 @@ mod minefield;
 mod shells;
 mod status;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use asteroid::*;
 pub use damage::*;
@@ -42,7 +42,8 @@ pub struct Health {
     pub destroyed: bool,
 }
 /// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
-/// 0 = perfect aim), a `silent` island (Dummy stance) never opens fire, a `neutral` one only fires at ships that target it.
+/// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
+/// opens fire, a `neutral` one only fires at ships that target it. A volcano's aim reads only `accuracy` (`gunnery::base_fire`).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct IslandGunnery {
     pub accuracy: f32,
@@ -106,6 +107,8 @@ pub struct Tethered {
 pub struct Hit {
     pub shooter: Entity,
     pub victim: Entity,
+    /// The attacking player's side: the shell's or blast's owner (None: a blast with no owner).
+    pub side: Option<Side>,
 }
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]
@@ -116,6 +119,8 @@ pub struct Splashed(pub Entity);
 pub struct Destroyed {
     pub by: Entity,
     pub victim: Entity,
+    /// The player credited (the battle statistics): the side of the shell, blast or ship whose hit or touch began the destruction.
+    pub side: Option<Side>,
 }
 /// A gun burst started at `target` (None never happens for ships; kept for asteroids/scenery later).
 #[derive(Message)]
@@ -428,7 +433,21 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes)
+                (
+                    minefield::arm,
+                    fire,
+                    beam::burn,
+                    base_fire,
+                    lob::shoot,
+                    minefield::enlist,
+                    shells,
+                    minefield::think,
+                    lob::detonate,
+                    lob::blasts,
+                    lob::grav_wells,
+                    lob::ram_damage,
+                    lob::strikes,
+                )
                     .chain()
                     .in_set(crate::battle::Step::Guns),
                 (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain().in_set(crate::battle::Step::Upkeep),
@@ -542,12 +561,12 @@ fn hide_time(d: &crate::data::Destruct) -> f32 {
 /// when the hull sinks. Fire and the collision with a rock add nothing, so they keep the earlier credit. PROVISIONAL: the original's
 /// rule for the killing blow is not measured; the Game Summary's "Ships Sunk" (`stats.rs`) uses the same last-shooter rule.
 #[derive(Resource, Default)]
-pub struct LastDamager(pub std::collections::HashMap<Entity, Entity>);
+pub struct LastDamager(pub std::collections::HashMap<Entity, (Entity, Option<Side>)>);
 
 fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
     for h in hits.read() {
         if h.shooter != h.victim {
-            last.0.insert(h.victim, h.shooter);
+            last.0.insert(h.victim, (h.shooter, h.side));
         }
     }
 }
@@ -555,8 +574,9 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// Gameplay death is immediate (`destroyed`: not a target, no collision, not alive for the rules); the hull keeps its speed and
 /// heading and is steered on by the computer (`collision::tick` drives it while `Sinking`), while the presentation breaks it up for a
 /// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
-/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship'). No credit, as in the retail summary, for
-/// a hull the black hole swallowed, for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
+/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship') and the statistics as a ship kill. No credit
+/// for a hull the black hole swallowed (the original credits the hole's owner; holes have no owner here), for a lifeboat, or when
+/// nothing ever damaged it (PROVISIONAL: lifeboats).
 fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
@@ -571,8 +591,8 @@ fn deaths(
         }
         hp.destroyed = true;
         lost.write(crate::lifeboats::ShipLost(e));
-        if let Some(by) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
-            killed.write(Destroyed { by, victim: e });
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
+            killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", lib.classes[ship.class].name);

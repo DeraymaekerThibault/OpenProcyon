@@ -70,6 +70,9 @@ pub struct FitView {
     pub message: String,
     /// The Drop button is live (a named crew member stands on the selected post).
     pub can_drop: bool,
+    /// The Auto Assign button is live: on the lobby's fleet screens, not on a campaign map's (the original turns it off there, #939).
+    /// PROVISIONAL: drawn greyed out; whether the original greys or hides it is not known.
+    pub auto_assign: bool,
     /// The list row of the carried (picked) crew member or weapon, highlighted.
     pub picked: Option<usize>,
     /// The crew list's sort field (the Sort By box).
@@ -497,6 +500,7 @@ pub(super) fn skirmish_screen_model(
             detail,
             message: choice.message.clone(),
             can_drop,
+            auto_assign: true,
             picked,
             sort: SORTS[sort],
             sort_open: sort_open && !choice.arms,

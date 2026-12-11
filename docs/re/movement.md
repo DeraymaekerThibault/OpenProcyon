@@ -431,7 +431,8 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   position when it ends. A player's Attack or "fire when possible" makes a ship Aggressive; a ship nothing gives a stance is
   Aggressive, and a stance name the parser does not know is a state of its own that picks nothing but obeys orders and paths. Every
   ship of the human's fleet but the one the human steers is captained, never explores and never docks on its own. Exploring draws its
-  quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally); a volcano is everyone's foe.
+  quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally), and a lifeboat is everyone's friend whoever owns it (#940); a volcano aims at
+  every ship with no relation test.
   Cutscenes redirect only the human's input.
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;

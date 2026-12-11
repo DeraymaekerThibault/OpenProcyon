@@ -397,7 +397,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Every map the mod brings: a skirmish map (`"skirmish": true`) against what the lobby needs to start it (`menu::lobby_check`),
+    /// Every map the mod brings: a skirmish map (no campaign map, no `mission.json`) against what the lobby needs to start it (`menu::lobby_check`),
     /// and what any `map.json` points at ([`map_index_findings`]); warnings the base game's own map has too are marked inherited.
     fn skirmish_maps(&mut self) {
         let maps = self.dir.join("maps");
@@ -407,7 +407,8 @@ impl Checker<'_> {
         for id in ids {
             let Some(map) = crate::data::try_json(&self.root.join("maps").join(&id).join("map.json")) else { continue };
             let file = format!("maps/{id}/map.json");
-            for (path, message) in crate::menu::lobby_check(&map).problems {
+            let mission = self.root.join("maps").join(&id).join("mission.json").is_file();
+            for (path, message) in if mission { vec![] } else { crate::menu::lobby_check(&map).problems } {
                 self.error(&file, path, message);
             }
             let mut found = map_index_findings(&self.root, &id, &map, self.have_base);
@@ -1300,8 +1301,8 @@ mod tests {
         let f = found.iter().find(|f| f.pointer == "/teams/1/race").unwrap_or_else(|| panic!("{found:#?}"));
         assert!(f.level == Level::Error && f.file == "maps/arena/map.json" && f.message.contains("TEAM_B") && f.message.contains("race"), "{f:?}");
         assert_eq!(found.iter().filter(|f| f.pointer.ends_with("/race")).count(), 1, "the team with a race is fine");
-        // not skirmish-listed, historical, free-for-all or complete: nothing
-        for (tag, extra) in [("t1", json!({"skirmish": false})), ("t2", json!({"assemble": false})), ("t3", json!({"alliance_change": true}))] {
+        // a campaign map (not listed), historical, free-for-all or complete: nothing
+        for (tag, extra) in [("t1", json!({"campaign": true})), ("t2", json!({"assemble": false})), ("t3", json!({"alliance_change": true}))] {
             assert!(run(tag, map(extra)).iter().all(|f| !f.pointer.ends_with("/race")), "{tag}");
         }
         let mut fixed = map(json!({}));
@@ -1613,7 +1614,8 @@ mod tests {
     fn a_map_json_with_an_unknown_key_or_a_value_of_the_wrong_type_is_reported_with_file_and_field() {
         let mod_dir = scratch("badmap");
         put_json(&mod_dir, "maps/oops/map.json", json!({"objectz": [], "objects": "oops", "world_half": "wide", "extends": "no_such_map"}));
-        put_json(&mod_dir, "maps/fine/map.json", json!({"world_half": 100, "objects": [{"type": "Rock", "scene": "Rock", "pos": [0, 0, 0]}]}));
+        // a campaign map, so the skirmish lobby does not list it and its lack of players is no problem (#939)
+        put_json(&mod_dir, "maps/fine/map.json", json!({"campaign": true, "world_half": 100, "objects": [{"type": "Rock", "scene": "Rock", "pos": [0, 0, 0]}]}));
         let found = check_mod_with(&mod_dir, None, &[]);
         let all = lines(&found).join("\n");
         assert!(has(&found, Level::Warning, "maps/oops/map.json", "objectz", "unknown key 'objectz'"), "{all}");
