@@ -477,7 +477,8 @@ def export(root, ship, outdir):
         engine=p.get("EngineType", "Solar Sail"),
         **lifeboat_fields(p, sections),
         physics=base_safe_physics(root, ship),
-        core_hp=float(p["Core Damage Section Max HitPoints"]),
+        # The dragon class defines no core: its core is 0 from the start (#950).
+        core_hp=float(p.get("Core Damage Section Max HitPoints", 0.0)),
         sections=sections,
         guns=guns,
         gun_defs=gun_defs,
@@ -510,7 +511,12 @@ def export(root, ship, outdir):
 
 
 def base_safe_physics(root, ship):
-    """Ship physics; bases author none (they never move), so they get static placeholders (Mass 1, no thrust/speed)."""
+    """Ship physics; bases author none (they never move), so they get static placeholders (Mass 1, no thrust/speed). An animal
+    class (the dragon) has physics but no core."""
+    if ship.startswith("Animal_"):
+        return export_physics(
+            root, ship, optional=("Core Damage Section Max HitPoints",)
+        )["properties"]
     try:
         return export_physics(root, ship)["properties"]
     except ValueError:

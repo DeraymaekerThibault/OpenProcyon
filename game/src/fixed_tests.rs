@@ -108,51 +108,7 @@ fn messages_survive_zero_tick_frames_and_are_not_replayed_in_catch_up() {
 
 /// A hand-authored class for tests that need a `Library` (no imported assets).
 pub(crate) fn synthetic_class() -> data::Class {
-    data::Class {
-        name: "Synthetic".into(),
-        kind: crate::scenario::ClassKind::by_name("Synthetic"),
-        race: String::new(),
-        dark_matter: false,
-        skirmish: false,
-        glb: String::new(),
-        scene: None,
-        mounts: vec![],
-        sections: vec![],
-        core_hp: 100.0,
-        phys: data::Physics { mass: 10.0, thrust: 30.0, max_speed: 10.0, rot_friction: 1.0, max_ang_acc: 0.2 },
-        centre: Vec3::ZERO,
-        radius: 1.0,
-        hull_bound: 1.0,
-        engage: 0.0,
-        flag: None,
-        engines: vec![],
-        wake: vec![],
-        explosion_fx: None,
-        engine_snd: [None, None, None],
-        ring: 1.0,
-        sight: 100.0,
-        repair_fx: None,
-        cloakable: false,
-        cloak_points: None,
-        points: 0,
-        crew_posts: 0,
-        display_name: None,
-        icon: None,
-        length: 2.0,
-        bow: 1.0,
-        collision_bounds: [Vec3::splat(-1.0), Vec3::splat(1.0)],
-        mass_centre: Vec3::ZERO,
-        lifeboats: 0,
-        is_lifeboat: false,
-        sphere: (Vec3::ZERO, 1.0),
-        pick_distance: 0.0,
-        tow_points: [Vec3::ZERO; 2],
-        homing_point: Vec3::ZERO,
-        crew: [0; 8],
-        boarding_points: vec![],
-        crew_nodes: vec![],
-        lamps: vec![],
-    }
+    data::Class::bare("Synthetic")
 }
 
 fn moving_ship() -> (App, Entity) {

@@ -261,7 +261,7 @@ fn callouts(
         hazards.push("asteroids");
     }
     for (e, a, dragon) in &world.animals {
-        if a.visible && !a.dead && world.sensors.player_sees(e, world.mission.as_deref()) {
+        if a.visible && world.sensors.player_sees(e, world.mission.as_deref()) {
             hazards.push(if dragon { "dragons" } else { "whale_spotted" });
         }
     }

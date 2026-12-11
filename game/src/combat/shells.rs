@@ -381,7 +381,7 @@ pub(super) fn shells(
     mut ships: ShipTargets,
     mut detonate: MessageWriter<Detonate>,
     (mut dragons, mut scars, mut shoot, land, tethers, mut tethered): (
-        Query<&mut crate::dragons::Dragon>,
+        Query<(&crate::dragons::Dragon, &mut Health), (Without<Ship>, Without<ArmedBase>)>,
         MessageWriter<crate::decals::Scar>,
         MessageWriter<Shoot>,
         Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>), (Without<Shell>, Without<Ship>, Without<Asteroid>)>,
@@ -492,23 +492,24 @@ pub(super) fn shells(
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let animal = animals
             .iter()
-            .filter(|(ae, _, a)| a.visible && !a.dead && exempt != Some(*ae))
+            .filter(|(ae, _, a)| a.visible && exempt != Some(*ae))
             .filter_map(|(ae, atf, a)| seg_sphere(p0, p1, atf.translation, a.radius).map(|t| (t, ae)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((t, ae)) = animal.filter(|a| best.as_ref().is_none_or(|b| a.0 < b.0) && rock.is_none_or(|r| a.0 < r.0)) {
             hits.write(Hit { shooter: s.shooter, victim: ae, side: Some(s.side) });
-            // Dragons have one 'Dragon Scale' section (500 HP). PROVISIONAL: whales have no exported strength/damage model; impacts
-            // consume shells but do not invent ship-style HP.
-            if let Ok(mut d) = dragons.get_mut(ae)
+            // A dragon takes the hit through the one hit routine on its one section (#950): the factor by owners (no dragon is a human
+            // player's), no ignition (only ships burn). It is never destroyed. PROVISIONAL: the hit is found on the dragon's sphere, not
+            // its section mesh. Whales have no damage sections: a shell only stops on one.
+            if let Ok((d, mut hp)) = dragons.get_mut(ae)
                 && !s.harmless
+                && let Some(section) = d.class(&lib).sections.first()
             {
-                let [lo, hi, ..] = bd.damage["Dragon"];
-                // Retail rolls the same difficulty factor against a dragon as against a computer ship (decoded; not measured on a dragon).
-                let alive = d.hp > 0.0;
-                d.hurt(rng.range(lo, hi).round() * difficulty.of(Some((s.shooter, s.side)), None));
-                if alive && d.hp <= 0.0 {
-                    tally.write(Tally::Kill { by: Some(s.side), kind: Kind::Dragon, n: 1 });
-                }
+                let class = d.class(&lib);
+                let key = material_key(&section.material);
+                let scale = difficulty.of(Some((s.shooter, s.side)), None);
+                let [lo, hi, crit, ..] = bd.damage[key];
+                let outcome = apply_hit(class, &mut hp, 0, [lo * scale, hi * scale, crit, 0.0, 0.0], 0.0, false, &mut rng);
+                tally.hit(Some(s.side), ae, outcome.core, outcome.guns);
             }
             hit_fx(&mut commands, &fxl, bd, p0 + (p1 - p0) * t, s.vel, None, Surface::default());
             crate::queue_removal(&mut commands, e);

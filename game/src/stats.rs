@@ -13,13 +13,12 @@ use crate::combat::{Destroyed, Health};
 
 /// The kind of an object whose destruction began, the kill table's second key ("Player Kill Count by World Object Type"): one per
 /// world object class, a mounted gun lost with its section, a shot-down shell. An island is destroyed as a whole only when it has a
-/// section vital to its survival (the armed asteroids, `combat::deaths`).
+/// section vital to its survival (the armed asteroids, `combat::deaths`); a dragon never is (#950).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Ship,
     Rock,
     Island,
-    Dragon,
     Gun,
     /// A shell shot down (point defence, a blast).
     Shot,
@@ -31,7 +30,6 @@ impl Kind {
             Kind::Ship => "Ship",
             Kind::Rock => "Rock",
             Kind::Island => "Island",
-            Kind::Dragon => "Dragon",
             Kind::Gun => "Gun",
             Kind::Shot => "Shot",
         };

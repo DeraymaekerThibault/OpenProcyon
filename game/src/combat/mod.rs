@@ -560,9 +560,9 @@ impl Sinking {
     }
 }
 
-/// The class of an object that holds damage sections: a ship's or an island's (#950).
-pub fn body_class<'a>(lib: &'a Library, ship: Option<&Ship>, base: Option<&ArmedBase>) -> Option<&'a Class> {
-    ship.map(|s| s.class).or(base.map(|b| b.class)).and_then(|c| lib.classes.get(c))
+/// The class of an object that holds damage sections: a ship's, an island's or a dragon's (#950).
+pub fn body_class<'a>(lib: &'a Library, ship: Option<&Ship>, base: Option<&ArmedBase>, dragon: Option<&crate::dragons::Dragon>) -> Option<&'a Class> {
+    ship.map(|s| s.class).or(base.map(|b| b.class)).and_then(|c| lib.classes.get(c)).or_else(|| dragon.map(|d| d.class(lib)))
 }
 
 /// Clip time at which a section's chunk is gone: when the clip passes `start` for sections with an effect (always just before the
@@ -651,7 +651,7 @@ fn breakup(
     mut nodes: Query<(&Name, &mut Transform, &mut Visibility), Without<Sinking>>,
 ) {
     for (e, tf, ship, base, mut sinking, dfx) in &mut ships {
-        let Some(class) = body_class(&lib, ship, base) else { continue };
+        let Some(class) = body_class(&lib, ship, base, None) else { continue };
         let clip = breakup_clip(&lib, class);
         let t = (sinking.elapsed - CLIP_DELAY).max(0.0);
         if !sinking.wiped && sinking.elapsed >= CLIP_DELAY {
@@ -715,7 +715,7 @@ fn sink_clock(
 ) {
     for (e, ship, base, mut sinking, mut vis) in &mut ships {
         sinking.elapsed += time.delta_secs();
-        let Some(class) = body_class(&lib, ship, base) else { continue };
+        let Some(class) = body_class(&lib, ship, base, None) else { continue };
         let clip = breakup_clip(&lib, class);
         if sinking.elapsed - CLIP_DELAY < clip.map_or(BREAKUP_FALLBACK, |c| c.duration) {
             continue;

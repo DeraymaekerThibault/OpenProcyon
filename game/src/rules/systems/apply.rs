@@ -14,6 +14,9 @@ pub(in crate::rules) type Bases<'w, 's> = Query<
     (Entity, &'static mut MissionBase, &'static Transform, Option<(&'static crate::combat::ArmedBase, &'static mut Health)>),
     (Without<Ship>, Without<crate::environment::SpaceAnimal>),
 >;
+/// The dragons as the rule dispatcher reads them: the brain and the damage sections (#950).
+pub(in crate::rules) type Dragons<'w, 's> =
+    Query<'w, 's, (&'static mut crate::dragons::Dragon, Option<&'static mut Health>), (With<crate::environment::SpaceAnimal>, Without<Ship>)>;
 pub(in crate::rules) type Mines<'w, 's> = Query<
     'w,
     's,
@@ -29,7 +32,7 @@ pub(in crate::rules) struct FxEnv<'a, 'w, 's> {
     pub paths: &'a Value,
     pub lib: &'a Library,
     pub bases: &'a mut Bases<'w, 's>,
-    pub dragons: &'a mut Query<'w, 's, &'static mut crate::dragons::Dragon>,
+    pub dragons: &'a mut Dragons<'w, 's>,
     pub dock: &'a mut MessageWriter<'w, DockMsg>,
     pub board: &'a mut MessageWriter<'w, crate::boarding::BoardMsg>,
     pub asteroids: &'a mut MessageWriter<'w, crate::combat::AsteroidSetup>,
@@ -58,7 +61,7 @@ pub(in crate::rules) struct FxParam<'w, 's> {
     pub bases: Bases<'w, 's>,
     /// Not retail: the mines a custom mission's (or a skirmish map's) map places (`mines`), which its rules hand to players and address by group.
     pub mines: Mines<'w, 's>,
-    pub dragons: Query<'w, 's, &'static mut crate::dragons::Dragon>,
+    pub dragons: Dragons<'w, 's>,
     pub difficulty: Option<Res<'w, crate::scenario::Difficulty>>,
     pub players: Option<Res<'w, crate::commands::Players>>,
     pub fleets: Option<Res<'w, crate::ship::Fleets>>,
@@ -176,7 +179,8 @@ pub(in crate::rules) fn apply(
                 s.mission.throttle = s.ship.throttle;
             }),
             // An island's core goes to 0 and the destroyed check follows (`combat::deaths`, #950): an armed asteroid with a vital section
-            // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). PROVISIONAL: a ship is still
+            // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). A dragon is never destroyed:
+            // its core is 0 already, and the check exempts it, so the action does nothing to it. PROVISIONAL: a ship is still
             // removed at once here (the original takes it through the same check, which would start its breakup and lifeboats).
             Fx::Destroy(u) => {
                 // PROVISIONAL (#950: read, not measured): islands. A rule's destruction is nobody's kill, as for a ship: the last shooter
@@ -423,13 +427,18 @@ pub(in crate::rules) fn apply(
                 });
             }
             Fx::Damage(u, p) => {
-                // Islands take it through the same hit routine (#950; PROVISIONAL, no retail script aims it at one): no attacker, so only
-                // an island of a human player takes the factor.
+                // Islands and dragons take it through the same hit routine (#950; PROVISIONAL, no retail script aims it at one): no
+                // attacker, so only an island of a human player takes the factor (no dragon is a human player's).
                 let (lib, difficulty) = (env.lib, env.difficulty);
                 each_island(env.bases, &u, |(base, owner), h| {
                     let scale = difficulty.scale(None, difficulty.human(None, owner));
                     crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale);
                 });
+                for &e in &u {
+                    if let Ok((d, Some(mut h))) = env.dragons.get_mut(e) {
+                        crate::combat::fraction_hit(d.class(lib), &mut h, p, 0.0, difficulty.scale(None, false));
+                    }
+                }
                 each_ship(ships, u, |s| {
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
@@ -635,9 +644,9 @@ fn each_island(bases: &mut Bases, units: &[Entity], mut f: impl FnMut((&crate::c
 }
 
 /// Runs `f` on each of `units` that is a dragon.
-pub(in crate::rules) fn each_dragon(dragons: &mut Query<&mut crate::dragons::Dragon>, units: &[Entity], mut f: impl FnMut(&mut crate::dragons::Dragon)) {
+pub(in crate::rules) fn each_dragon(dragons: &mut Dragons, units: &[Entity], mut f: impl FnMut(&mut crate::dragons::Dragon)) {
     for &e in units {
-        if let Ok(mut d) = dragons.get_mut(e) {
+        if let Ok((mut d, _)) = dragons.get_mut(e) {
             f(&mut d);
         }
     }

@@ -18,7 +18,8 @@ PLAN item: extend the exporter to emit `environment.dragons` like `environment.a
 ## Unit data (Animal_SpaceDragon.wot)
 AI factory `DragonAI` (default sight range 500), physics `DragonPhysics`: mass 1000, max thrust 15000, **max speed 12**, rotational friction 20, max angular accel 6.
 Render scene `AnimalSpaceDragon` (mesh `SpaceDragon_Layer1`), one mouth gun mount `MouthGunMount` -> `Gun_DragonBreath` (45, Bank00).
-Single damage section: material `Dragon Scale`, **500 hit points**, not vital to anything. Collision: bounding render entity, response type Ship.
+Single damage section: material `Dragon Scale`, **500 hit points**, not vital to anything; no core value (core 0 from the start). Collision: bounding render entity, response type Ship.
+The importer exports the class like the island classes (`ships/Animal_SpaceDragon/ship.json`, #950): that section, core 0, the breath gun mount and the physics above.
 Custom info: roar sounds `Animal_SpaceDragon_01..06` every 7..13 s random (range 700); reports spotting type `SPOTTER_DRAGONS` (crew line) ; selected indicator 0.4 of radius.
 
 ### Gun_DragonBreath
@@ -53,13 +54,16 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
 ## Behaviour (decoded from the original's AI; implemented in `game/src/dragons.rs`)
 **Damage.** Every bullet type has a `Dragon` material column, so any gun hurts it. Heavy/medium cannonballs and carronades do 20-60 per hit,
 plasma 25-45, harpoon 50-80, lancers 5-16, gattling 5-7. Light cannonball, torpedo, mines, grav charge, energy net and dark matter carry 0.5 in
-every field (an unset default: effectively harmless). HP lost = round(roll in lo..hi) x the difficulty factor of a player shell on a computer
-victim (Easy x3, Normal x2, Hard x1; not measured on a dragon). Ramming hurts it like any ship. Anything not allied to the dragon's player is hostile
+every field (an unset default: effectively harmless). Every hit goes through the hit routine ships and islands use (docs/re/movement.md "One hit routine", #950): round(roll in lo..hi)
+x the difficulty factor by owners (a human's shot x3 / x2 / x1 on Easy / Normal / Hard; no dragon is a human player's; not measured on
+a dragon), and lob blasts and the rules' `Damage Group/Unit by X percent` reach it too. **A dragon is never destroyed**: the destroyed
+check exempts it, so at 0 it stays in the world (still a target) and keeps fleeing by its threshold; missions remove dragons with their
+own rules. `Destroy Group/Unit` does nothing to it. Ramming hurts it like any ship (not built: dragons have no contact yet). Anything not allied to the dragon's player is hostile
 (missions toggle the alliance: mission 7 after docking, mission 8 "Dragons Go Friendly"). A dragon with no owner (NO PLAYER, allied with everyone) finds
 no target in its scan, and a lifeboat is never one (#940); every shipped dragon gets an owner from a `Set Group/Unit Owner` rule at world start.
 
-**Damage threshold.** `Set Damage Threshold` is the fraction of HP *lost*: the dragon breaks off while `(max - hp) / max >= threshold`
-(default 1.0). The test is redone every tick: no latch, no healing, no memory, so a rule that raises the threshold puts a fleeing dragon back in combat
+**Damage threshold.** `Set Damage Threshold` is the fraction of HP *lost*, over all its sections plus the core (#950): the dragon
+breaks off while `1 - (sections + core) / (their class maxima) >= threshold` (default 1.0). The test is redone every tick: no latch, no healing, no memory, so a rule that raises the threshold puts a fleeing dragon back in combat
 at once (mission 7: 0.25, later 0.85). While past it the dragon never attacks (Dummy aside). It flies at full speed (12) to the border-zone
 return point plus a random planar offset under 10 units, re-drawn every tick, so it loiters there and never arrives; the border-zone clamp does not apply.
 Nothing despawns it: mission 6's drive-off works because rules hide dragons that enter a removal volume.
@@ -73,7 +77,6 @@ routine. Nothing reacts to being hit: a dragon does not turn on whoever shot it.
 **Attack routine.** No stand-off: it flies to the target's current position (through it), then to a point 150 units beyond, and starts again after 20 s or
 once the surface distance is 150 or more.
 
-**PROVISIONAL / unknown.** Death at 0 HP (no death code found; we still explode and hide it, and the flee test keeps a 0 HP dragon fleeing at the default
-threshold); whether its core HP enters the fraction; breath firing conditions (we fire when in range and facing); what the extra Persistent/Neutral target
+**PROVISIONAL / unknown.** Breath firing conditions (we fire when in range and facing); what the extra Persistent/Neutral target
 filter and object categories 9-10 are; the flee goal when no return point is set; player click/auto-target rules; the direction of the point 150 beyond
 (we use the target's heading); the ship radius in the surface distance (we assume 8).

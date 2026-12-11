@@ -1035,8 +1035,7 @@ fn a_computer_captain_takes_a_dragon_hostile_to_its_own_side() {
         table.set(Side(1), Side(2), allied_with_reds);
         w.insert_resource(table);
         let ship = captain_ship(&mut w, Side(1), Vec3::ZERO);
-        let dragon =
-            w.spawn((Transform::from_xyz(30.0, 0.0, 0.0), crate::environment::SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 1, true), crate::dragons::Dragon::test(100.0))).id();
+        let dragon = w.spawn((Transform::from_xyz(30.0, 0.0, 0.0), crate::environment::SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 1, true), crate::dragons::Dragon::test())).id();
         think(&mut w);
         (w.get::<crate::ship::TargetSlot>(ship).and_then(crate::ship::TargetSlot::target), dragon)
     };

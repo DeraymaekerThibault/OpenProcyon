@@ -1,4 +1,4 @@
-//! #950 step 1: islands (bases, volcanoes, armed asteroids) take every hit through the ships' one hit routine. Asset-free.
+//! #950: islands (bases, volcanoes, armed asteroids) and dragons take every hit through the ships' one hit routine. Asset-free.
 use super::*;
 use crate::commands::{Player, PlayerId, Players};
 
@@ -27,11 +27,12 @@ fn island(core: f32, vital: bool) -> Class {
     c
 }
 
-/// A shell that deals 10 to wood, has no fire chance and never ricochets.
+/// A shell that deals 10 to wood and dragon scale, has no fire chance and never ricochets.
 fn bullets() -> std::collections::HashMap<String, BulletDef> {
-    let shell = serde_json::json!({"lifetime": 10.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {}, "damage": {"Wood": [10, 10, 0, 0, 0]}});
+    let shell = serde_json::json!({"lifetime": 10.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {},
+        "damage": {"Wood": [10, 10, 0, 0, 0], "Dragon": [10, 10, 0, 0, 0]}});
     let blast = serde_json::json!({"lifetime": 10.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {},
-        "damage": {"Wood": [10, 10, 0, 0, 0]}, "blast": {"radius": 100.0, "duration": 1.0}});
+        "damage": {"Wood": [10, 10, 0, 0, 0], "Dragon": [10, 10, 0, 0, 0]}, "blast": {"radius": 100.0, "duration": 1.0}});
     [("Bullet_Test".to_string(), crate::data::bullet_def(&shell)), ("Bullet_Blast".to_string(), crate::data::bullet_def(&blast))].into()
 }
 
@@ -198,4 +199,48 @@ fn an_armed_asteroid_breaks_up_once_its_vital_section_and_core_are_gone() {
     assert!(app.world().get::<Health>(base).unwrap().destroyed, "a core of 0 marks it dead");
     assert!(app.world().get::<Sinking>(base).is_none(), "nothing is shown: no breakup");
     assert!(app.world_mut().resource_mut::<Messages<Destroyed>>().drain().next().is_none(), "and no kill");
+}
+
+/// A dragon at the origin of the import's class (here the fallback: one 500 Dragon Scale section, no core), owned by nobody human.
+fn spawn_dragon(app: &mut App) -> Entity {
+    let dragon = crate::dragons::Dragon::test();
+    let hp = Health::new(dragon.class(app.world().resource::<Library>()));
+    let animal = crate::environment::SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 0, true);
+    app.world_mut().spawn((Transform::default(), Visibility::Inherited, animal, dragon, hp)).id()
+}
+
+/// #950 Tests: a shell strikes a dragon through the hit routine (the human's shot: x2 on Normal); a dragon at 0 hit points stays in the
+/// world (not destroyed, not hidden, no kill) and flees.
+#[test]
+fn a_dragon_at_0_stays_in_the_world_and_flees() {
+    let (mut app, _) = shell_app(island(100.0, false), Side(1));
+    app.init_resource::<LastDamager>().add_message::<crate::lifeboats::ShipLost>().add_systems(Update, deaths.after(shells));
+    let dragon = spawn_dragon(&mut app);
+    assert_eq!(shoot(&mut app, dragon, Side::Player, None), 20.0, "the human's shell: x2");
+    app.world_mut().get_mut::<Health>(dragon).unwrap().sections[0] = 5.0;
+    assert_eq!(shoot(&mut app, dragon, Side::Player, None), 5.0, "down to 0");
+    let world = app.world();
+    let hp = world.get::<Health>(dragon).expect("still in the world");
+    assert!(hp.sections[0] == 0.0 && hp.core == 0.0 && !hp.destroyed, "at 0, never destroyed");
+    assert!(world.get::<Visibility>(dragon) == Some(&Visibility::Inherited) && world.get::<crate::environment::SpaceAnimal>(dragon).unwrap().visible, "still shown");
+    assert!(world.get::<Sinking>(dragon).is_none(), "no breakup");
+    let d = world.get::<crate::dragons::Dragon>(dragon).unwrap();
+    assert!(d.flees(d.class(world.resource::<Library>()), hp), "it flees at the default threshold");
+    assert!(world.resource::<Messages<Destroyed>>().is_empty(), "no kill");
+}
+
+/// #950 Tests: a lob blast within its radius damages a dragon (it walked ships and islands only before).
+#[test]
+fn a_blast_within_its_radius_damages_a_dragon() {
+    let (mut app, _) = blast_hit(island(100.0, false));
+    // A second blast of the human's, 10 units from a dragon at the origin.
+    let dragon = spawn_dragon(&mut app);
+    let shooter = app.world_mut().spawn_empty().id();
+    app.world_mut().spawn((lob::Blast::new("Bullet_Blast", Some(shooter), Some(Side::Player), 100.0, 1.0), Transform::from_xyz(0.0, 0.0, 10.0)));
+    for _ in 0..40 {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 30.0));
+        app.update();
+    }
+    // 10 x (1 - 10 / 100) x 2 = 18.
+    assert_eq!(app.world().get::<Health>(dragon).unwrap().sections[0], 500.0 - 18.0);
 }

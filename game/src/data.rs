@@ -614,6 +614,55 @@ pub struct Class {
     pub lamps: Vec<lamps::Lamp>,
 }
 impl Class {
+    /// A class with no sections, guns or model, small hand-picked physics and a core of 100: what tests build on, and what a class the
+    /// import lacks falls back to (`dragons::class`).
+    pub fn bare(name: &str) -> Class {
+        Class {
+            name: name.into(),
+            kind: crate::scenario::ClassKind::by_name(name),
+            race: String::new(),
+            dark_matter: false,
+            skirmish: false,
+            glb: String::new(),
+            scene: None,
+            mounts: vec![],
+            sections: vec![],
+            core_hp: 100.0,
+            phys: Physics { mass: 10.0, thrust: 30.0, max_speed: 10.0, rot_friction: 1.0, max_ang_acc: 0.2 },
+            centre: Vec3::ZERO,
+            radius: 1.0,
+            hull_bound: 1.0,
+            engage: 0.0,
+            flag: None,
+            engines: vec![],
+            wake: vec![],
+            explosion_fx: None,
+            engine_snd: [None, None, None],
+            ring: 1.0,
+            sight: 100.0,
+            repair_fx: None,
+            cloakable: false,
+            cloak_points: None,
+            points: 0,
+            crew_posts: 0,
+            display_name: None,
+            icon: None,
+            length: 2.0,
+            bow: 1.0,
+            collision_bounds: [Vec3::splat(-1.0), Vec3::splat(1.0)],
+            mass_centre: Vec3::ZERO,
+            lifeboats: 0,
+            is_lifeboat: false,
+            sphere: (Vec3::ZERO, 1.0),
+            pick_distance: 0.0,
+            tow_points: [Vec3::ZERO; 2],
+            homing_point: Vec3::ZERO,
+            crew: [0; 8],
+            boarding_points: vec![],
+            crew_nodes: vec![],
+            lamps: vec![],
+        }
+    }
     /// The class's HUD icon of a bar ("ShipBar", "WeaponBar"): the WOT icon name (several classes share art, and names differ from
     /// class names, e.g. Ship_Navy_ManOWar -> Navy_Man_O_War), falling back to the class name.
     pub fn icon(&self, bar: &str) -> String {
