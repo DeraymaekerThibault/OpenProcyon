@@ -1,7 +1,8 @@
 //! The difficulty factor on damage (docs/re/movement.md "Difficulty"), one rule for every damage path: shells, beams, blasts, fires,
-//! rams, strikes and the rules' damage. Every hit is scaled by owner: x incoming when the struck ship belongs to a human player, else
-//! x outgoing when the attacker does (not a base's guns: measured x1); a hit with no attacker (fire, strikes, scripted damage) is
-//! scaled only through the victim. A networked match takes no factor at all, as in the original.
+//! rams, strikes and the rules' damage, on ships and islands alike (#950). Every hit is scaled by owners only: x incoming when the struck
+//! object belongs to a human player, else x outgoing when the attacker does (a shot carries its gun's owner, a base's guns their base's
+//! owner: no exception for bases); a hit with no attacker (fire, strikes, scripted damage) is scaled only through the victim. A networked
+//! match takes no factor at all, as in the original.
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -13,14 +14,15 @@ pub const INCOMING_BY_DIFFICULTY: [f32; 3] = [0.25, 0.5, 1.0];
 pub const OUTGOING_BY_DIFFICULTY: [f32; 3] = [3.0, 2.0, 1.0];
 
 /// The factor of one hit. `level`: 0 Easy, 1 Normal, 2 Hard. `networked`: the original skips the factor in a networked game.
-/// PROVISIONAL: computer-vs-computer, allied and hostile-base-on-player hits are not measured (x1 and the incoming factor here).
-pub fn factor(level: u8, networked: bool, attacker_human: bool, victim_human: bool, base: bool) -> f32 {
+/// PROVISIONAL: computer-vs-computer, allied and hostile-base-on-player hits are not measured (x1 and the incoming factor here); the
+/// factor on hits on and by bases is read from the hit routine, not measured (#950).
+pub fn factor(level: u8, networked: bool, attacker_human: bool, victim_human: bool) -> f32 {
     let d = level.min(2) as usize;
     if networked {
         1.0
     } else if victim_human {
         INCOMING_BY_DIFFICULTY[d]
-    } else if attacker_human && !base {
+    } else if attacker_human {
         OUTGOING_BY_DIFFICULTY[d]
     } else {
         1.0
@@ -53,8 +55,8 @@ impl<'a> Factors<'a> {
         }
     }
     /// The factor of a hit by an attacker (`Some(human)`; `None`: no attacker) on a victim (`victim_human`).
-    pub fn scale(&self, attacker_human: Option<bool>, victim_human: bool, base: bool) -> f32 {
-        factor(self.level, self.networked(), attacker_human.unwrap_or(false), victim_human, base)
+    pub fn scale(&self, attacker_human: Option<bool>, victim_human: bool) -> f32 {
+        factor(self.level, self.networked(), attacker_human.unwrap_or(false), victim_human)
     }
 }
 
@@ -75,10 +77,10 @@ impl DamageScale<'_, '_> {
     pub fn human(&self, e: Entity, side: Side) -> bool {
         self.factors().human(self.members.get(e).ok(), side)
     }
-    /// The factor of a hit by `attacker` (entity and side; `None`: no attacker) on `victim` (`None`: not a ship, a dragon). `base`: the
-    /// attacker is a base's gun.
-    pub fn of(&self, attacker: Option<(Entity, Side)>, victim: Option<(Entity, Side)>, base: bool) -> f32 {
+    /// The factor of a hit by `attacker` (entity and owner's side; `None`: no attacker) on `victim` (entity and owner's side; `None`:
+    /// a dragon).
+    pub fn of(&self, attacker: Option<(Entity, Side)>, victim: Option<(Entity, Side)>) -> f32 {
         let attacker = attacker.map(|(e, s)| self.human(e, s));
-        self.factors().scale(attacker, victim.is_some_and(|(e, s)| self.human(e, s)), base)
+        self.factors().scale(attacker, victim.is_some_and(|(e, s)| self.human(e, s)))
     }
 }

@@ -157,12 +157,11 @@ pub(super) fn burn(
                 pd: false,
                 hp: 0.0,
                 harmless: false,
-                base: false,
                 ricochet: 0.0,
                 mine_scan: Default::default(),
             };
             let material = Some(crate::combat::material_key(&lib.classes[victim_ship.class].sections[k].material));
-            let scale = difficulty.of(Some((me, ship.side)), Some((se, victim_ship.side)), false);
+            let scale = difficulty.of(Some((me, ship.side)), Some((se, victim_ship.side)));
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[victim_ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
             hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars, &mut tally), bd, &shell, target, &mut hp, &mut fires, k, at, victim, scale);
             hit_fx(&mut commands, &fxl, bd, at, shell.vel, Some((se, stf)), Surface { body: Some(se), normal: None, material });

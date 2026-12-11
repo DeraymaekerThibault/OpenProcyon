@@ -2,7 +2,7 @@
 //! object kind, the damage inflicted and received and the dock reservations. The rules' end text (missions) and the skirmish Game
 //! Summary page (classic view) show them.
 //! The simulation reports what it counts as `Tally` messages (a hit's core points, a gun, dragon or shot destroyed, a dock point
-//! reserved); `combat::Destroyed` reports a ship or a rock whose destruction began. PROVISIONAL: the bar art and the
+//! reserved); `combat::Destroyed` reports a ship, a rock or an island whose destruction began. PROVISIONAL: the bar art and the
 //! kill-by-object-type table of the retail screen are not reproduced.
 use bevy::prelude::*;
 use std::collections::BTreeMap;
@@ -12,12 +12,13 @@ use crate::Side;
 use crate::combat::{Destroyed, Health};
 
 /// The kind of an object whose destruction began, the kill table's second key ("Player Kill Count by World Object Type"): one per
-/// world object class, a mounted gun lost with its section, a shot-down shell. Bases are not destroyed as a whole here, so they have
-/// no kind yet.
+/// world object class, a mounted gun lost with its section, a shot-down shell. An island is destroyed as a whole only when it has a
+/// section vital to its survival (the armed asteroids, `combat::deaths`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Ship,
     Rock,
+    Island,
     Dragon,
     Gun,
     /// A shell shot down (point defence, a blast).
@@ -29,6 +30,7 @@ impl Kind {
         let name = match self {
             Kind::Ship => "Ship",
             Kind::Rock => "Rock",
+            Kind::Island => "Island",
             Kind::Dragon => "Dragon",
             Kind::Gun => "Gun",
             Kind::Shot => "Shot",
@@ -204,6 +206,7 @@ pub(crate) fn collect(
     mut captures: MessageReader<crate::boarding::Captured>,
     ships: Query<(&Ship, &Health, Option<&SummaryName>, Has<crate::lifeboats::Lifeboat>)>,
     rocks: Query<(), With<crate::combat::Asteroid>>,
+    islands: Query<(), With<crate::combat::ArmedBase>>,
     table: crate::alliance::Viewer,
 ) {
     let key = |side: Side| owner(table.friendly(side), table.owner(side));
@@ -262,13 +265,15 @@ pub(crate) fn collect(
             }
         }
     }
-    // A ship or rock whose destruction began, credited to the player whose hit or touch began it (the shell's owner, not the firing
+    // A ship, rock or island whose destruction began, credited to the player whose hit or touch began it (the shell's owner, not the firing
     // ship as it is now), own and allied kills too.
     for (by, victim) in destroyed {
         let kind = if ships.contains(victim) {
             Kind::Ship
         } else if rocks.contains(victim) {
             Kind::Rock
+        } else if islands.contains(victim) {
+            Kind::Island
         } else {
             continue;
         };

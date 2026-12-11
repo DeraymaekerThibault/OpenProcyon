@@ -224,23 +224,30 @@ pub fn damage_fx(
     mut rng: Local<Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut ships: Query<(Entity, &Transform, &Ship, &Health, &mut DamageFx)>,
-    mut bases: Query<(Entity, &Transform, &super::ArmedBase, &Health, &mut DamageFx), Without<Ship>>,
+    mut bases: Query<(Entity, &Transform, &super::ArmedBase, &Health, &mut DamageFx, Has<super::Sinking>), Without<Ship>>,
 ) {
-    for (e, tf, ship, h, mut d) in &mut ships {
-        // A destroyed ship's smoke goes at once: it would otherwise ride on the tumbling breakup pieces (owner's call).
-        if h.destroyed {
-            for (_, effect) in &mut d.0 {
-                if let Some(effect) = effect.take() {
-                    commands.entity(effect).try_despawn();
-                }
+    // A destroyed ship's (or a breaking island's) smoke goes at once: it would otherwise ride on the tumbling breakup pieces (owner's call).
+    let clear = |commands: &mut Commands, d: &mut DamageFx| {
+        for (_, effect) in &mut d.0 {
+            if let Some(effect) = effect.take() {
+                commands.entity(effect).try_despawn();
             }
+        }
+    };
+    for (e, tf, ship, h, mut d) in &mut ships {
+        if h.destroyed {
+            clear(&mut commands, &mut d);
             continue;
         }
         let vel = tf.rotation * Vec3::NEG_Z * ship.speed;
         section_smoke(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (e, tf, &lib.classes[ship.class], vel), true, h, &mut d);
     }
     // Bases lose sections the same way; no sight test gates it (decoded: only the effect manager's distance cull).
-    for (e, tf, base, h, mut d) in &mut bases {
+    for (e, tf, base, h, mut d, sinking) in &mut bases {
+        if sinking {
+            clear(&mut commands, &mut d);
+            continue;
+        }
         section_smoke(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (e, tf, &lib.classes[base.class], Vec3::ZERO), false, h, &mut d);
     }
 }
@@ -255,7 +262,7 @@ pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, 
     let mut core = 0.0;
     for k in 0..hp.sections.len() {
         let d = (hp.sections[k].round_ties_even() * fraction * scale).round_ties_even();
-        core += super::shells::apply_ship_hit(class, hp, k, [d, d, 0.0, 0.0, 0.0], invuln, false, &mut rng).core;
+        core += super::shells::apply_hit(class, hp, k, [d, d, 0.0, 0.0, 0.0], invuln, false, &mut rng).core;
     }
     core
 }
@@ -293,7 +300,7 @@ pub fn fires(
     let dt = time.delta_secs();
     for (me, _, ship, mut hp, mut fires, posts, mission, member) in &mut ships {
         let factors = super::difficulty::Factors::new(difficulty.0, players.as_deref(), fleets.as_deref());
-        let scale = factors.scale(None, factors.human(member, ship.side), false);
+        let scale = factors.scale(None, factors.human(member, ship.side));
         let fires = &mut *fires;
         if hp.destroyed {
             for f in fires.list.drain(..) {

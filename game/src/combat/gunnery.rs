@@ -443,7 +443,7 @@ pub(super) fn fire(
     // one is its own side's question (`rock`): a computer ship's foes are its owner's, not the human's.
     let space: Vec<(AimTarget, Option<Side>)> = objects
         .iter()
-        .filter(|(_, _, a, ..)| a.is_none_or(|a| a.visible))
+        .filter(|(_, _, a, b)| a.is_none_or(|a| a.visible) && b.is_none_or(|b| !b.1.destroyed))
         .filter_map(|(entity, transform, animal, base)| {
             let position = match base {
                 Some((b, h, _)) => transform.transform_point(base_aim_point(&lib.classes[b.class], h, None)?),
@@ -467,7 +467,7 @@ pub(super) fn fire(
     let base_targets: Vec<(AimTarget, Side)> = objects
         .iter()
         .filter_map(|(entity, transform, _, base)| {
-            let (b, h, mb) = base?;
+            let (b, h, mb) = base.filter(|b| !b.1.destroyed)?;
             let side = mb.side;
             let position = transform.transform_point(base_aim_point(&lib.classes[b.class], h, None)?);
             Some((AimTarget { entity, position, velocity: Vec3::ZERO }, side))
@@ -785,7 +785,6 @@ pub(super) fn fire(
                         aim: goal.filter(|_| is_indirect(&lib, &state.gun)),
                         pd: gun.point_defense,
                         harmless: mission.is_some_and(|ms| ms.warning_shots),
-                        base: false,
                         ricochet: band(gun, distance, gun.ricochet),
                         ours: table.friendly(ship.side),
                     };
@@ -886,7 +885,6 @@ pub(super) struct Launch {
     pub(super) aim: Option<Vec3>,
     pub(super) pd: bool,
     pub(super) harmless: bool,
-    pub(super) base: bool,
     pub(super) ricochet: f32,
     /// Fired from the local player's side of the alliance table (`alliance::Viewer`): drawn as friendly shells. Presentation only.
     pub(super) ours: bool,
@@ -956,7 +954,6 @@ pub(super) fn launch_shell(
                 pd: shot.pd,
                 hp: b.hitpoints,
                 harmless: shot.harmless,
-                base: shot.base,
                 ricochet: shot.ricochet,
                 mine_scan: Default::default(),
             },
@@ -1017,7 +1014,8 @@ pub(super) fn base_fire(
     while let Some(item) = walk.fetch_next() {
         let Ok((me, tf, base, armed, health, mut states, island, visibility)) = item else { continue };
         // A base a rule has hidden (mission 11's armed asteroids until a speech line) does not fire. PROVISIONAL: the original's rule for a hidden island's guns is not read.
-        if visibility.is_some_and(|v| *v == Visibility::Hidden) {
+        // Nor does a dead one (#950: an island whose core is gone, `combat::deaths`).
+        if visibility.is_some_and(|v| *v == Visibility::Hidden) || health.destroyed {
             continue;
         }
         let class = &lib.classes[armed.class];
@@ -1082,7 +1080,6 @@ pub(super) fn base_fire(
                     let shot = Launch {
                         vel: gun.lob.and_then(|a| lob_velocity(aim_at.position - origin, a, gun.shell_gravity())).map(|v| turn * v),
                         aim: (is_indirect(&lib, &mount.gun) || gun.lob.is_some()).then_some(aim_at.position),
-                        base: true,
                         ricochet: band(gun, distance, gun.ricochet),
                         ours: !volcano && table.friendly(side),
                         ..default()

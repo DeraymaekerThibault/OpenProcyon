@@ -11,7 +11,7 @@ use bevy::math::ops;
 pub(in crate::rules) type Bases<'w, 's> = Query<
     'w,
     's,
-    (Entity, &'static mut MissionBase, &'static Transform, Option<(&'static crate::combat::ArmedBase, &'static Health)>),
+    (Entity, &'static mut MissionBase, &'static Transform, Option<(&'static crate::combat::ArmedBase, &'static mut Health)>),
     (Without<Ship>, Without<crate::environment::SpaceAnimal>),
 >;
 pub(in crate::rules) type Mines<'w, 's> = Query<
@@ -175,11 +175,17 @@ pub(in crate::rules) fn apply(
                 s.ship.set_throttle(v);
                 s.mission.throttle = s.ship.throttle;
             }),
-            Fx::Destroy(u) => each_ship(ships, u, |s| {
-                s.health.core = 0.0;
-                s.health.destroyed = true;
-                *s.visibility = Visibility::Hidden;
-            }),
+            // An island's core goes to 0 and the destroyed check follows (`combat::deaths`, #950): an armed asteroid with a vital section
+            // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). PROVISIONAL: a ship is still
+            // removed at once here (the original takes it through the same check, which would start its breakup and lifeboats).
+            Fx::Destroy(u) => {
+                each_island(env.bases, &u, |_, h| h.core = 0.0);
+                each_ship(ships, u, |s| {
+                    s.health.core = 0.0;
+                    s.health.destroyed = true;
+                    *s.visibility = Visibility::Hidden;
+                })
+            }
             // Retail `Teleport Group/Unit`: every member goes to the first point. This engine keeps the group's layout round it, moves a hull
             // that would land in another to the nearest free spot and leaves the ships at rest (docs/re/collision.md "Teleport and overlap").
             Fx::Teleport(u, p) => {
@@ -407,11 +413,17 @@ pub(in crate::rules) fn apply(
                 });
             }
             Fx::Damage(u, p) => {
+                // Islands take it through the same hit routine (#950): no attacker, so only an island of a human player takes the factor.
+                let (lib, difficulty) = (env.lib, env.difficulty);
+                each_island(env.bases, &u, |(base, owner), h| {
+                    let scale = difficulty.scale(None, difficulty.human(None, owner));
+                    crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale);
+                });
                 each_ship(ships, u, |s| {
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
                     let human = env.difficulty.human(None, s.ship.side);
-                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false));
+                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human));
                     // No attacker: the core it takes counts only as the owner's damage taken.
                     let victim = s.entity;
                     if core > 0.0 {
@@ -595,6 +607,18 @@ pub(in crate::rules) fn each_ship(ships: &mut Query<RuleShip>, units: Vec<Entity
     for e in units {
         if let Ok(mut s) = ships.get_mut(e) {
             f(&mut s);
+        }
+    }
+}
+
+/// Runs `f` on each of `units` that is an island with damage sections (#950: a base, volcano or armed asteroid), with its class and
+/// owner, on its hit points; a dead one is left out.
+fn each_island(bases: &mut Bases, units: &[Entity], mut f: impl FnMut((&crate::combat::ArmedBase, crate::Side), &mut Health)) {
+    for &e in units {
+        if let Ok((_, base, _, Some((armed, mut h)))) = bases.get_mut(e)
+            && !h.destroyed
+        {
+            f((armed, base.side), &mut h);
         }
     }
 }

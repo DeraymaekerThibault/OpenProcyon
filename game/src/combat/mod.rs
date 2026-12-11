@@ -15,6 +15,8 @@ mod damage;
 pub mod difficulty;
 pub mod gunnery;
 mod hit_test;
+#[cfg(test)]
+mod island_tests;
 pub mod lob;
 mod minefield;
 mod shells;
@@ -113,8 +115,9 @@ pub struct Hit {
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]
 pub struct Splashed(pub Entity);
-/// An object crossed the death threshold: an asteroid (breakup and rules consume independent readers) or a ship (`deaths`, once, when
-/// it starts sinking; `by` is the ship that last damaged it). The rules count it as a kill by `by`'s owner.
+/// An object crossed the death threshold: an asteroid (breakup and rules consume independent readers), a ship or an island with a vital
+/// section (`deaths`, once, when it starts breaking up; `by` is the ship that last damaged it). The rules count it as a kill by `by`'s
+/// owner.
 #[derive(Message)]
 pub struct Destroyed {
     pub by: Entity,
@@ -557,6 +560,11 @@ impl Sinking {
     }
 }
 
+/// The class of an object that holds damage sections: a ship's or an island's (#950).
+pub fn body_class<'a>(lib: &'a Library, ship: Option<&Ship>, base: Option<&ArmedBase>) -> Option<&'a Class> {
+    ship.map(|s| s.class).or(base.map(|b| b.class)).and_then(|c| lib.classes.get(c))
+}
+
 /// Clip time at which a section's chunk is gone: when the clip passes `start` for sections with an effect (always just before the
 /// clip's end), else at `end` (retail's mid hulls carry no effect and have start 0). PROVISIONAL for effect-less sections.
 fn hide_time(d: &crate::data::Destruct) -> f32 {
@@ -577,19 +585,27 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
     }
 }
 
-/// Gameplay death is immediate (`destroyed`: not a target, no collision, not alive for the rules); the hull keeps its speed and
-/// heading and is steered on by the computer (`collision::tick` drives it while `Sinking`), while the presentation breaks it up for a
-/// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
-/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship') and the statistics as a ship kill. No credit
-/// for a hull the black hole swallowed (the original credits the hole's owner; holes have no owner here), for a lifeboat, or when
-/// nothing ever damaged it (PROVISIONAL: lifeboats).
-fn deaths(
+/// The destroyed check after the hits (#950), for ships and islands. Gameplay death is immediate (`destroyed`: not a target, no
+/// collision, not alive for the rules); the hull keeps its speed and heading and is steered on by the computer (`collision::tick` drives
+/// it while `Sinking`), while the presentation breaks it up for a few seconds, then removes it. A hull that starts sinking sends one
+/// `Destroyed` credited to the ship that last damaged it, which the rules count as that player's kill ('Player Killed A Object', 'Team
+/// has destroyed a ship') and the statistics as a kill by object kind. No credit for a hull the black hole swallowed (the original
+/// credits the hole's owner; holes have no owner here), for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
+///
+/// An island (base, volcano, armed asteroid) is checked when its core is exactly 0 (the hit routine clamps it there; several bases'
+/// exported cores are meaningless negative values that nothing ever brings to 0): with a section vital to its survival (the large and
+/// small armed asteroids) it starts the same destruction sequence and is credited and counted as a ship is; without one (bases,
+/// volcanoes, the medium armed asteroids) it is only marked dead: out of the target scans and its guns silent, still drawn, nothing
+/// shown. PROVISIONAL: a ship with no vital section still sinks (the original only marks it dead too; no shipped ship reaches it but a
+/// lifeboat a black hole swallows).
+pub(crate) fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
     mut lost: MessageWriter<crate::lifeboats::ShipLost>,
     mut killed: MessageWriter<Destroyed>,
     mut last: ResMut<LastDamager>,
     mut ships: Query<(Entity, &Ship, &mut Health, Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>)>,
+    mut islands: Query<(Entity, &ArmedBase, &mut Health), Without<Ship>>,
 ) {
     for (e, ship, mut hp, swallowed, boat) in &mut ships {
         if hp.destroyed || hp.core > 0.0 {
@@ -603,6 +619,22 @@ fn deaths(
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", lib.classes[ship.class].name);
     }
+    for (e, base, mut hp) in &mut islands {
+        if hp.destroyed || hp.core != 0.0 {
+            continue;
+        }
+        hp.destroyed = true;
+        let class = &lib.classes[base.class];
+        if !class.sections.iter().any(|s| s.vital) {
+            info!("{} marked dead", class.name);
+            continue;
+        }
+        if let Some((by, side)) = last.0.remove(&e) {
+            killed.write(Destroyed { by, victim: e, side });
+        }
+        commands.entity(e).insert(Sinking::new());
+        info!("{} destroyed", class.name);
+    }
 }
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
@@ -614,17 +646,17 @@ fn breakup(
     mut sfx: MessageWriter<Sfx>,
     children: Query<&Children>,
     assets: Res<AssetServer>,
-    mut ships: Query<(Entity, &Transform, &Ship, &mut Sinking, Option<&damage::DamageFx>)>,
-    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), Without<Ship>>,
+    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, Option<&damage::DamageFx>)>,
+    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), (Without<Ship>, Without<ArmedBase>)>,
 ) {
-    for (e, tf, ship, mut sinking, dfx) in &mut ships {
-        let class = &lib.classes[ship.class];
+    for (e, tf, ship, base, mut sinking, dfx) in &mut ships {
+        let Some(class) = body_class(&lib, ship, base) else { continue };
         let clip = breakup_clip(&lib, class);
         let t = (sinking.elapsed - CLIP_DELAY).max(0.0);
         if !sinking.wiped && sinking.elapsed >= CLIP_DELAY {
             sinking.wiped = true;
             if let Some(dfx) = dfx {
-                let vel = tf.rotation * Vec3::NEG_Z * ship.speed;
+                let vel = tf.rotation * Vec3::NEG_Z * ship.map_or(0.0, |s| s.speed);
                 damage::death_wipe(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (tf, class, vel), dfx);
             }
         }
@@ -672,10 +704,18 @@ fn breakup(
 
 /// The break-up clock runs on the tick (the death drive reads it, `Sinking::drive_health`), and so does the end of the break-up:
 /// the hull's presentation goes and the ship is queued for removal at the start of the next tick. `breakup` only draws from it.
-fn sink_clock(mut commands: Commands, lib: Res<Library>, time: Res<Time>, children: Query<&Children>, mut ships: Query<(Entity, &Ship, &mut Sinking, &mut Visibility)>) {
-    for (e, ship, mut sinking, mut vis) in &mut ships {
+#[expect(clippy::type_complexity, reason = "a Bevy query: ships and islands both sink")]
+fn sink_clock(
+    mut commands: Commands,
+    lib: Res<Library>,
+    time: Res<Time>,
+    children: Query<&Children>,
+    mut ships: Query<(Entity, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, &mut Visibility)>,
+) {
+    for (e, ship, base, mut sinking, mut vis) in &mut ships {
         sinking.elapsed += time.delta_secs();
-        let clip = breakup_clip(&lib, &lib.classes[ship.class]);
+        let Some(class) = body_class(&lib, ship, base) else { continue };
+        let clip = breakup_clip(&lib, class);
         if sinking.elapsed - CLIP_DELAY < clip.map_or(BREAKUP_FALLBACK, |c| c.duration) {
             continue;
         }

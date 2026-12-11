@@ -46,7 +46,7 @@ fn a_star_blast_strikes_every_section_once_as_its_ring_passes_and_spares_nobody(
     let e = app.world_mut().spawn((Transform::default(), ship, Health::new(c))).id();
     // Fired by the ship's own side: it is struck all the same (same side: no difficulty factor).
     let at = Vec3::new(20.0, 0.0, 0.0);
-    let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some((Side::Enemy, false)), radius, duration: 3.0, age: 0.0 };
+    let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some(Side::Enemy), radius, duration: 3.0, age: 0.0 };
     app.world_mut().spawn((blast, Transform::from_translation(at)));
     for _ in 0..100 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 30.0));
@@ -97,7 +97,7 @@ fn a_blast_rolls_its_damage_in_creation_order_not_query_order() {
             let hp = Health::new(&app.world().resource::<Library>().classes[class]);
             ids[n as usize] = app.world_mut().spawn((ship(n, x), hp)).id();
         }
-        let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some((Side::Enemy, false)), radius, duration: 3.0, age: 0.0 };
+        let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some(Side::Enemy), radius, duration: 3.0, age: 0.0 };
         app.world_mut().spawn((blast, Transform::default()));
         for _ in 0..100 {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 30.0));
@@ -150,7 +150,7 @@ fn storm_wind_uses_weather_damage_and_respects_mission_protection() {
         app.world_mut().write_message(Strike { victim: p, damage: tables["wind"].clone(), section: k });
     }
     app.update();
-    let f = crate::combat::difficulty::factor(app.world().resource::<crate::scenario::Difficulty>().0, false, false, true, false);
+    let f = crate::combat::difficulty::factor(app.world().resource::<crate::scenario::Difficulty>().0, false, false, true);
     let lost = before2 - app.world().get::<Health>(p).unwrap().sections[k];
     assert!(f < 1.0 && lost <= 21.0 * f + 3.0, "the human's ship takes the difficulty factor ({lost} lost, factor {f})");
 }
@@ -202,7 +202,7 @@ fn a_hit_on_a_dead_section_spills_four_tenths_to_its_neighbours() {
     let mut hp = Health::new(class);
     hp.sections[k] = 0.0;
     let full = hp.sections.clone();
-    apply_ship_hit(class, &mut hp, k, [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng(7));
+    apply_hit(class, &mut hp, k, [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng(7));
     for (n, (now, was)) in hp.sections.iter().zip(&full).enumerate() {
         let want = if class.sections[k].adjacent.contains(&n) { was - 4.0 } else { *was };
         assert!((now - want).abs() < 1e-4, "{}: {now} vs {want}", class.sections[n].label);

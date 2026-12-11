@@ -108,6 +108,36 @@ measured bank limit above.
 - Section damage roll = round(uniform(lo, hi)). Damage-smoke level from remaining HP fraction: >75% none,
   50-75 Light, 25-50 Medium, 0-25 Heavy, 0 Destroyed: identical to the remake's thresholds.
 
+## One hit routine for ships, islands and dragons (#950; unchecked against play)
+- Three kinds of object hold damage sections: ships, islands (every base, volcano and armed asteroid) and dragons. Plain rocks, whales,
+  mines and shells keep their own simple hit points. Islands take their sections and core from their class files (the retail `Base_*`,
+  `Island_Volcano_*` and `Asteroid_*_Armed` objects): the large armed asteroid has core 185 and its one section vital to survival, the
+  small one core 50 and a vital section, the medium ones core 75 and no vital section; no base or volcano section is vital, and several
+  of them have no authored core value at all (the exported number is meaningless and never matters, below).
+- Every hit on any of them runs the same steps; only the crew's speech depends on the kind. (1) The difficulty factor, by owners only
+  (below, "Player vs computer damage factor"): a shot carries its gun's owner, a base's guns their base's owner, with no exception for
+  bases. (2) The section roll and the spill (collision.md), each section at most once per hit; a section at 0 takes nothing more; the
+  script floor holds; criticals as below. A section that reaches 0 loses the guns mounted on it (gun kills) and, on an island, the dock
+  points on it. (3) Core bleed through dead vital sections, so a kind without a vital section never bleeds. (4) The destroyed check
+  when the core is 0: with a vital section the destruction sequence starts (the one ships use: every section to 0 after 0.14 s,
+  breakup, removal, a kill counted by object kind); without one the object is only marked dead (out of target scans, nothing shown).
+  Ignition follows, and only ships burn.
+- What reaches it: shells, torpedoes and mines (no side test; only mines glance off allied objects) and lob blasts reach all three
+  kinds; rams reach ships and dragons (land only pushes); nebula lightning, meteors, wind, fire and the black hole reach ships only; the
+  rules' `Damage Group/Unit by X percent` and `Destroy Group/Unit` (core to 0, then the destroyed check) reach all three. No retail
+  script aims the two rules at an island or a dragon.
+- So a large or small armed asteroid breaks up and leaves once its vital section and its core are gone; bases, volcanoes and the
+  medium asteroids never die as a whole, their parts fall one by one with their guns and docks.
+- Remake (#950 step 1): islands take every hit through the ships' routine (`combat::shells::apply_hit`: the factor by owners in
+  `combat::difficulty`, spill, core bleed clamped at 0, no ignition roll) from shells (any side's, an island's own shots exempt for their
+  first second as a ship's), lob blasts (one walk over ships then islands, each in creation order) and the rules' Damage and Destroy;
+  `combat::deaths` runs the destroyed check on islands at a core of exactly 0 (a meaningless negative exported core never reaches it): a
+  vital section starts the ships' breakup (`Sinking`) and a kill counted as `stats::Kind::Island`; none marks it dead (its guns stop,
+  rules see it dead, still drawn). Not yet: dragons as a class with sections, rams on dragons, a fresh roll per spill level, the floor
+  dropping a hit whole and the critical roll (later steps of #950); a ship with no vital section still sinks at core 0, and a rule's
+  Destroy still removes a ship at once (PROVISIONAL). Unchecked: the factor on base hits and the armed asteroid sinking are the two
+  checks planned in play.
+
 ## Player vs computer damage factor (measured, retail headless skirmishes 2026-10-16, Easy re-measured 2026-10-29)
 - 1-vs-1 skirmishes on The Diablo Strait (Navy Man-O-War vs one computer Pirate Barque or Carrack), one per difficulty
   level, section HP logged at 20 Hz on both ships. Drops match the bullet table scaled by side and the Single Player
@@ -124,7 +154,8 @@ measured bank limit above.
 - PROVISIONAL: computer-vs-computer and allied hits are not measured (the engine uses 1.0).
 - Our base's guns on a computer ship hit at x 1 on Normal, not x 2: a Minelayer sunk by our Navy base alone (Border Dispute) lost
   43-54 (heavy) and 38 (medium) per cannon or mortar round on wood, 36-38 / 23-29 on reinforced wood, each one round at the table's
-  value; x 2 would be 80-120. So the outgoing factor is the player's ships' only (the engine gives base shells x 1).
+  value; x 2 would be 80-120. That base belongs to the map's own base player, not to the human's player (#950), so by owners it takes
+  no factor: there is no exception for bases. The engine gives a base's shells its owner's factor (a human-owned base's x 2 on Normal).
   PROVISIONAL: a hostile base's guns on the player's ships keep the incoming factor (not measured).
   Whether the core bleed roll is scaled too is not measured (the engine scales it).
 - Volcano meteors (The Diablo Strait) hit every section of a ship at once for 10-20 each; they are not shells.
@@ -139,8 +170,8 @@ measured bank limit above.
   (scripted hits, fires) never counts as the local player's, so it is scaled only when the victim is the local player's ship. The factor
   multiplies the whole damage table (low, high, spill values) before any roll.
   Remake (#692, 2026-11-28): one rule for every damage path, `combat/difficulty.rs` (shells, beams, blasts, fires, rams, strikes, the
-  rules' Damage Group/Unit): by owner, not by alliance. The victim decides first (a human player's ship: incoming factor), else the
-  attacker (a human player's ship, not a base's gun: outgoing), else x 1; so an allied computer fleet hits and is hit at x 1, as in the
+  rules' Damage Group/Unit), on ships and islands alike (#950): by owner, not by alliance. The victim decides first (a human player's
+  ship or island: incoming factor), else the attacker (a human player's ship or base: outgoing), else x 1; so an allied computer fleet hits and is hit at x 1, as in the
   original. "The local player" reads as "a human player" (`commands::Players`); with one human they are the same ship. A match with
   more than one human player takes no factor at all, following the original's networked rule (PROVISIONAL: until networked play
   exists, more than one human is the only kind of networked match). The level is battle setup: the command log's header records it and
