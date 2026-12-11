@@ -658,3 +658,32 @@ fn a_tow_links_without_a_mission_and_ends_when_a_ship_sinks() {
     app.update();
     assert!(app.world().resource::<Tows>().0.is_empty(), "a sunk towee drops the tow");
 }
+
+/// #959 Tests: a docker assigned twice (a re-pick of the nearer point) to dock points tallies two dock reservations for the statistics,
+/// though it has not docked.
+#[test]
+fn a_docker_assigned_twice_by_a_re_pick_tallies_two_docks() {
+    #[derive(Resource, Default)]
+    struct Docks(Vec<Entity>);
+    fn count(mut tallies: MessageReader<crate::stats::Tally>, mut docks: ResMut<Docks>) {
+        docks.0.extend(tallies.read().filter_map(|t| if let crate::stats::Tally::Dock(e) = t { Some(*e) } else { None }));
+    }
+    let class = crate::fixed_tests::synthetic_class();
+    let mut app = App::new();
+    app.init_resource::<Tows>()
+        .init_resource::<Docks>()
+        .add_message::<Sfx>()
+        .add_message::<crate::stats::Tally>()
+        .insert_resource(Time::<()>::default())
+        .insert_resource(Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() })
+        .add_systems(Update, (routine, count).chain());
+    let dockee = app.world_mut().spawn((Transform::default(), Dockable::new(vec![point(-50.0), point(50.0)], true))).id();
+    let me = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), Ship::new(0, Side::Player), Health::new(&class), Docker::repair(dockee))).id();
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Docker>(me).unwrap().point, Some(0));
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(300.0, 0.0, 0.0);
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Docker>(me).unwrap().point, Some(1), "the nearer point is re-picked");
+    assert!(!app.world().get::<Docker>(me).unwrap().is_docked());
+    assert_eq!(app.world().resource::<Docks>().0, [me, me]);
+}

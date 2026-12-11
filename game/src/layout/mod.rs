@@ -432,7 +432,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             .ships
             .iter()
             .map(|(e, sh, h, ms, named, owner, player)| {
-                let friendly = src.table.friendly(sh.side);
+                let friendly = src.table.friendly(crate::alliance::Party::ship(sh, &src.lib));
                 let snap = ShipSnap {
                     name: crate::panels::banner_text(&src.lib, sh, ms, named),
                     health: crate::panels::hull_share(&src.lib.classes[sh.class], h),

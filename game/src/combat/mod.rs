@@ -42,7 +42,8 @@ pub struct Health {
     pub destroyed: bool,
 }
 /// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
-/// 0 = perfect aim), a `silent` island (Dummy stance) never opens fire, a `neutral` one only fires at ships that target it.
+/// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
+/// opens fire, a `neutral` one only fires at ships that target it. A volcano's aim reads only `accuracy` (`gunnery::base_fire`).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct IslandGunnery {
     pub accuracy: f32,
@@ -106,6 +107,8 @@ pub struct Tethered {
 pub struct Hit {
     pub shooter: Entity,
     pub victim: Entity,
+    /// The attacking player's side: the shell's or blast's owner (None: a blast with no owner).
+    pub side: Option<Side>,
 }
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]
@@ -116,6 +119,8 @@ pub struct Splashed(pub Entity);
 pub struct Destroyed {
     pub by: Entity,
     pub victim: Entity,
+    /// The player credited (the battle statistics): the side of the shell, blast or ship whose hit or touch began the destruction.
+    pub side: Option<Side>,
 }
 /// A gun burst started at `target` (None never happens for ships; kept for asteroids/scenery later).
 #[derive(Message)]
@@ -211,8 +216,6 @@ impl Default for Rng {
 pub struct SimRng {
     pub seed: u64,
     battle: Rng,
-    /// A cloaked ship being spotted when it fires a torpedo (`cloak::spotted`).
-    pub cloak: Rng,
     /// A computer captain's choice of the quarter of the map it explores (`ship::Explore`).
     pub explore: Rng,
 }
@@ -230,16 +233,16 @@ impl SimRng {
         };
         let battle = if seed == 0 { stream(0) } else { seed };
         rng_trace::reset(battle);
-        Self { seed, battle: Rng(battle), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
+        Self { seed, battle: Rng(battle), explore: Rng(stream(3)) }
     }
-    /// The three streams' states, for the desync check's hash (`commands::desync`).
-    pub fn states(&self) -> [u64; 3] {
-        [self.battle.0, self.cloak.0, self.explore.0]
+    /// The two streams' states, for the desync check's hash (`commands::desync`).
+    pub fn states(&self) -> [u64; 2] {
+        [self.battle.0, self.explore.0]
     }
     /// The generator states, to compare two `SimRng`s.
     #[cfg(test)]
-    pub fn clone_state(&self) -> (u64, u64, u64, u64) {
-        (self.seed, self.battle.0, self.cloak.0, self.explore.0)
+    pub fn clone_state(&self) -> (u64, u64, u64) {
+        (self.seed, self.battle.0, self.explore.0)
     }
     /// The seed of the next battle: a network match's (`set_match_seed`), else `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
     pub fn configured_seed() -> u64 {
@@ -436,7 +439,21 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes)
+                (
+                    minefield::arm,
+                    fire,
+                    beam::burn,
+                    base_fire,
+                    lob::shoot,
+                    minefield::enlist,
+                    shells,
+                    minefield::think,
+                    lob::detonate,
+                    lob::blasts,
+                    lob::grav_wells,
+                    lob::ram_damage,
+                    lob::strikes,
+                )
                     .chain()
                     .in_set(crate::battle::Step::Guns),
                 (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain().in_set(crate::battle::Step::Upkeep),
@@ -550,12 +567,12 @@ fn hide_time(d: &crate::data::Destruct) -> f32 {
 /// when the hull sinks. Fire and the collision with a rock add nothing, so they keep the earlier credit. PROVISIONAL: the original's
 /// rule for the killing blow is not measured; the Game Summary's "Ships Sunk" (`stats.rs`) uses the same last-shooter rule.
 #[derive(Resource, Default)]
-pub struct LastDamager(pub std::collections::HashMap<Entity, Entity>);
+pub struct LastDamager(pub std::collections::HashMap<Entity, (Entity, Option<Side>)>);
 
 fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
     for h in hits.read() {
         if h.shooter != h.victim {
-            last.0.insert(h.victim, h.shooter);
+            last.0.insert(h.victim, (h.shooter, h.side));
         }
     }
 }
@@ -563,8 +580,9 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// Gameplay death is immediate (`destroyed`: not a target, no collision, not alive for the rules); the hull keeps its speed and
 /// heading and is steered on by the computer (`collision::tick` drives it while `Sinking`), while the presentation breaks it up for a
 /// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
-/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship'). No credit, as in the retail summary, for
-/// a hull the black hole swallowed, for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
+/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship') and the statistics as a ship kill. No credit
+/// for a hull the black hole swallowed (the original credits the hole's owner; holes have no owner here), for a lifeboat, or when
+/// nothing ever damaged it (PROVISIONAL: lifeboats).
 fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
@@ -579,8 +597,8 @@ fn deaths(
         }
         hp.destroyed = true;
         lost.write(crate::lifeboats::ShipLost(e));
-        if let Some(by) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
-            killed.write(Destroyed { by, victim: e });
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
+            killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", lib.classes[ship.class].name);

@@ -238,7 +238,7 @@ pub(super) fn hook_flight(
     mut hooks: Query<(Entity, &mut Grapple)>,
     shells: Query<&crate::combat::Tether>,
     ships: Query<(&Transform, &Ship)>,
-    table: crate::alliance::Hostility,
+    (table, lib): (crate::alliance::Hostility, Res<Library>),
     local: Query<Entity, With<PlayerShip>>,
 ) {
     let dt = time.delta_secs();
@@ -254,7 +254,7 @@ pub(super) fn hook_flight(
             continue;
         };
         if let Some(&(_, victim, at)) = bites.iter().find(|b| b.0 == h) {
-            let linkable = |v: &Ship| victim != e && !held.contains(&(e, victim)) && hostile_pair(&table, Some(ship.side), Some(v.side));
+            let linkable = |v: &Ship| victim != e && !held.contains(&(e, victim)) && hostile_pair(&table, thing_party(&lib, Some(ship), None), thing_party(&lib, Some(v), None));
             let Some(vtf) = ships.get(victim).ok().filter(|(_, v)| linkable(v)).map(|(t, _)| *t) else {
                 info!("grapple: {e}'s harpoon struck {victim}, which cannot be held; the line is let go");
                 commands.entity(h).despawn();
@@ -302,7 +302,7 @@ pub(super) fn winch_upkeep(
     mut hooks: Query<(Entity, &mut Grapple)>,
     fighters: Query<(Entity, &Boarding)>,
     ships: Query<(&Transform, &Health), With<Ship>>,
-    table: crate::alliance::Hostility,
+    (table, lib): (crate::alliance::Hostility, Res<Library>),
     sides: Query<&Ship>,
 ) {
     let dt = time.delta_secs();
@@ -319,7 +319,7 @@ pub(super) fn winch_upkeep(
             commands.entity(hook).despawn();
             continue;
         }
-        let who = |x: Entity| sides.get(x).ok().map(|sh| sh.side);
+        let who = |x: Entity| thing_party(&lib, sides.get(x).ok(), None);
         if let (Some(a), Some(b)) = (who(e), who(g.target))
             && !hostile_pair(&table, Some(a), Some(b))
         {

@@ -171,6 +171,39 @@ impl Clone for Outsiders {
     }
 }
 
+/// One object in the relation test (`Alliances::alliance`): the side of its owner and whether it is a lifeboat. A bare side is an
+/// object that is no lifeboat (a base, a shell, a dragon, a player).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Party {
+    pub side: Side,
+    pub lifeboat: bool,
+}
+impl Party {
+    /// A ship: its owner's side, and a lifeboat by its class flag (`Class::is_lifeboat`, the only lifeboat test).
+    pub fn ship(ship: &crate::Ship, lib: &crate::combat::Library) -> Party {
+        Party { side: ship.side, lifeboat: lib.classes.get(ship.class).is_some_and(|c| c.is_lifeboat) }
+    }
+    /// The entity `e` as the relation test sees it: a ship, else a base; none for anything else.
+    pub fn of(world: &World, e: Entity) -> Option<Party> {
+        let lifeboat = |s: &crate::Ship| world.get_resource::<crate::combat::Library>().is_some_and(|l| l.classes.get(s.class).is_some_and(|c| c.is_lifeboat));
+        world.get::<crate::Ship>(e).map(|s| Party { side: s.side, lifeboat: lifeboat(s) }).or_else(|| world.get::<crate::campaign::MissionBase>(e).map(|b| b.side.into()))
+    }
+}
+impl From<Side> for Party {
+    fn from(side: Side) -> Party {
+        Party { side, lifeboat: false }
+    }
+}
+
+/// What the relation test asks (the original's three modes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Relation {
+    Hostile,
+    Friendly,
+    /// Either: every pair passes.
+    Any,
+}
+
 /// The battle's alliance table: the one answer to "is X hostile to Y" for ships, shells, bases, docks, boarding and the rules. Each
 /// player has a side (the human's is `Side::Player`); two sides are allied only while each counts the other an ally, and hostile
 /// otherwise. A side is always its own ally. Filled at setup (each lobby team, a mission's allied player pairs), then changed by the
@@ -234,21 +267,33 @@ impl Alliances {
     pub fn offered(&self, a: Side, b: Side) -> bool {
         a == b || self.offers.contains(&(a, b))
     }
-    /// Two sides allied both ways (a side with itself; NO PLAYER's with every side). A volcano's side (`HOSTILE_TO_ALL`) is nobody's
-    /// ally, NO PLAYER's included: it fires at every ship near it, whatever the owner (PROVISIONAL).
-    pub fn allied(&self, a: Side, b: Side) -> bool {
-        let volcano = crate::scenario::HOSTILE_TO_ALL;
-        if a != b && (a == volcano || b == volcano) {
-            return false;
+    /// The relation test (#940), the one every target finder, gun, captain and rule condition asks: whether two objects stand in
+    /// relation `want`. They are friendly when either is a lifeboat (friendly to everyone, whoever owns it), when either has no owner
+    /// (NO PLAYER, `NEUTRAL`, is allied with everyone), or when their owners are allied both ways (an owner with itself); hostile
+    /// otherwise, so a one-way offer is still hostile. The rule is the same on every map. A volcano's aim asks nothing
+    /// (`combat::gunnery::base_fire`).
+    pub fn alliance(&self, a: impl Into<Party>, b: impl Into<Party>, want: Relation) -> bool {
+        let (a, b) = (a.into(), b.into());
+        let friendly = a.lifeboat || b.lifeboat || a.side == NEUTRAL || b.side == NEUTRAL || (self.offered(a.side, b.side) && self.offered(b.side, a.side));
+        match want {
+            Relation::Hostile => !friendly,
+            Relation::Friendly => friendly,
+            Relation::Any => true,
         }
-        a == NEUTRAL || b == NEUTRAL || (self.offered(a, b) && self.offered(b, a))
     }
-    pub fn hostile(&self, a: Side, b: Side) -> bool {
-        !self.allied(a, b)
+    /// `alliance(a, b, Relation::Friendly)`.
+    pub fn allied(&self, a: impl Into<Party>, b: impl Into<Party>) -> bool {
+        self.alliance(a, b, Relation::Friendly)
     }
-    /// A ship of side `shooter` may shoot at `target`: a hostile, or (`by_hand`, the human's own aim) a thing of no player. PROVISIONAL.
-    pub fn targetable(&self, shooter: Side, target: Side, by_hand: bool) -> bool {
-        self.hostile(shooter, target) || (by_hand && target == NEUTRAL)
+    /// `alliance(a, b, Relation::Hostile)`.
+    pub fn hostile(&self, a: impl Into<Party>, b: impl Into<Party>) -> bool {
+        self.alliance(a, b, Relation::Hostile)
+    }
+    /// `shooter` may shoot at `target`: a hostile, or (`by_hand`, the human's own aim) a thing of no player that is no lifeboat.
+    /// PROVISIONAL.
+    pub fn targetable(&self, shooter: impl Into<Party>, target: impl Into<Party>, by_hand: bool) -> bool {
+        let target = target.into();
+        self.hostile(shooter, target) || (by_hand && target.side == NEUTRAL && !target.lifeboat)
     }
     /// On `Side::Player`'s side of the table (its own ships included): the single human's team, for the lobby's setup and the battle's
     /// end until it decides for every player alike (#369 phase 3 C, #720). The view asks `Viewer::friendly`, a ship's crew and AI its
@@ -305,11 +350,11 @@ impl Viewer<'_> {
         self.players.as_deref().map_or(Side::Player, crate::commands::Players::local_side)
     }
     /// On the local player's side of the table (its own ships included).
-    pub fn friendly(&self, s: Side) -> bool {
+    pub fn friendly(&self, s: impl Into<Party>) -> bool {
         self.table.allied(self.side(), s)
     }
     /// The local player may aim at a thing of side `s` by hand: a hostile, or a thing of no player.
-    pub fn aimable(&self, s: Side) -> bool {
+    pub fn aimable(&self, s: impl Into<Party>) -> bool {
         self.table.targetable(self.side(), s, true)
     }
 }
@@ -552,12 +597,28 @@ mod tests {
         assert!(Alliances::default().side_or_neutral("player 9") == Side(OUTSIDERS.start), "a new battle's table starts afresh");
     }
 
-    /// A volcano fires at every ship near it, a ship of NO PLAYER's included, in every mode.
+    /// #940, the original's relation test: a one-way offer is hostile, an offer both ways friendly; a lifeboat is friendly with every
+    /// object whoever owns it; NO PLAYER is never hostile; `Any` passes every pair.
     #[test]
-    fn a_volcano_is_everyones_foe_no_player_included() {
-        let (t, volcano) = (Alliances::default(), crate::scenario::HOSTILE_TO_ALL);
-        for s in [Side::Player, Side(1), NEUTRAL, Side(200)] {
-            assert!(t.hostile(volcano, s) && t.hostile(s, volcano), "{s:?}");
+    fn the_relation_test_follows_the_owners_and_the_lifeboat_exception() {
+        let (a, b) = (Side(1), Side(2));
+        let mut t = Alliances::default();
+        t.offer(a, b, true);
+        assert!(t.alliance(a, b, Relation::Hostile) && t.alliance(b, a, Relation::Hostile), "a one-way offer is hostile, both ways round");
+        assert!(!t.alliance(a, b, Relation::Friendly));
+        t.offer(b, a, true);
+        assert!(t.alliance(a, b, Relation::Friendly) && !t.alliance(a, b, Relation::Hostile), "allied both ways: friendly");
+        let boat = Party { side: Side(3), lifeboat: true };
+        for other in [Party::from(a), Party::from(Side(3)), Party::from(Side(9)), Party::from(NEUTRAL), Party { side: Side(4), lifeboat: true }] {
+            assert!(t.alliance(boat, other, Relation::Friendly) && t.alliance(other, boat, Relation::Friendly), "a lifeboat is friendly to {other:?}");
+            assert!(!t.hostile(boat, other) && !t.targetable(other, boat, true), "and never a target, by hand included");
+        }
+        assert_eq!(boat.side, Side(3), "it keeps its owner");
+        for s in [a, b, Side(9), Side(200)] {
+            assert!(!t.hostile(NEUTRAL, s) && !t.hostile(s, NEUTRAL), "NO PLAYER is never hostile to {s:?}");
+        }
+        for (x, y) in [(a, b), (a, Side(9)), (NEUTRAL, a)] {
+            assert!(t.alliance(x, y, Relation::Any) && t.alliance(boat, y, Relation::Any));
         }
     }
 }

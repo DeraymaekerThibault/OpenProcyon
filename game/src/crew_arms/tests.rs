@@ -491,3 +491,28 @@ fn the_screens_offer_the_missions_own_lists() {
     legacy.crew = vec!["Crew_C".into()];
     assert_eq!(legacy.offered_crew(), ["Crew_C".to_string()], "no mission offer: the availability list");
 }
+
+/// #939: Auto Assign is live on the lobby's Crew & Arms screens and off on a campaign map's (the original turns it off there); the
+/// shared screen model says which, the view only draws it.
+#[test]
+#[ignore = "needs imported assets"]
+fn auto_assign_is_off_on_the_campaign_screen_only() {
+    let lib = crate::testutil::lib();
+    let mut sk = crate::menu::Skirmish {
+        maps: crate::menu::skirmish_maps(),
+        fleet_size: crate::menu::FLEET_SIZE.default as usize,
+        victory_limit: crate::menu::VICTORY_LIMIT.default,
+        ..default()
+    };
+    assert!(sk.select_map("red_rover"), "an open map with the fleet type set by the team");
+    crate::menu::auto_assign(&mut sk, &lib);
+    let slot = sk.slots.iter().find(|s| s.kind == crate::menu::Kind::Human).expect("a human row").clone();
+    let lobby = skirmish_screen_model(&sk, &slot, &lib, &mut Choice::default(), &None, 0, false, 0);
+    assert!(lobby.fit.expect("the fleet has ships").auto_assign, "the lobby's screen offers Auto Assign");
+    let class = lib.index("Ship_Navy_Frigate");
+    let (ship, health) = (crate::Ship::new(class, crate::Side::Player), crate::combat::Health::new(&lib.classes[class]));
+    let ms = crate::campaign::MissionShip { id: 1, name: "test".into(), ..default() };
+    let fleet = [(Entity::PLACEHOLDER, &ship, &health, &ms)];
+    let campaign = campaign_screen_model(&CampaignPoints::default(), &lib, &fleet, &mut Choice::default());
+    assert!(!campaign.fit.expect("one surviving ship").auto_assign, "a campaign map's screen has Auto Assign off");
+}

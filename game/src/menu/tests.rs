@@ -86,17 +86,45 @@ fn skirmish_list_counts_playable_players_like_the_original() {
     for (id, n) in [("ambush", 4), ("bayles_stand", 2), ("iron_war", 3), ("locusts", 4), ("storm_front", 2), ("the_maw", 3)] {
         assert_eq!((get(id).2, get(id).3), (false, n), "{id}");
     }
+    // #939: the list is the maps without the campaign flag: every retail skirmish map, no mission or tutorial (an install with
+    // community maps may list more).
+    let ids: Vec<&str> = maps.iter().map(|m| m.0.as_str()).collect();
+    let retail = [
+        "ambush",
+        "bayles_stand",
+        "border_dispute",
+        "convoy_raid",
+        "diablo_straight",
+        "dragons_nest",
+        "iron_war",
+        "locusts",
+        "mousetrap",
+        "red_rover",
+        "shadow_dance",
+        "storm_front",
+        "the_maw",
+        "zemyatin",
+    ];
+    for id in retail {
+        assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
+    assert!(ids.iter().all(|id| !crate::campaign::is_campaign(id) && !id.contains("tutorial")), "{ids:?}");
 }
 
 #[test]
-fn skirmish_row_reads_the_flag_name_assembly_and_playable_slots_of_a_map_leniently() {
-    let map = serde_json::json!({"skirmish": true, "name": "Duel", "assemble": true, "players": [{"playable": true}, {"playable": false}, {}, {"playable": "yes"}, 7, {"playable": true}]});
-    assert_eq!(skirmish_entry("duel".into(), &map), Some(("duel".into(), "Duel".into(), true, 2)));
-    assert_eq!(skirmish_entry("bare".into(), &serde_json::json!({"skirmish": true})), Some(("bare".into(), String::new(), false, 0)));
-    assert_eq!(skirmish_entry("odd".into(), &serde_json::json!({"skirmish": true, "name": 5, "assemble": "x", "players": {}})), Some(("odd".into(), String::new(), false, 0)));
-    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"name": "x"})), None, "not flagged");
-    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"skirmish": "true"})), None, "the flag is a JSON boolean");
-    assert_eq!(skirmish_entry("no".into(), &serde_json::json!([1])), None);
+fn skirmish_row_lists_every_map_but_campaign_maps_and_missions_and_reads_it_leniently() {
+    let map = serde_json::json!({"name": "Duel", "assemble": true, "players": [{"playable": true}, {"playable": false}, {}, {"playable": "yes"}, 7, {"playable": true}]});
+    assert_eq!(skirmish_entry("duel".into(), &map, false), Some(("duel".into(), "Duel".into(), true, 2)));
+    assert_eq!(skirmish_entry("bare".into(), &serde_json::json!({}), false), Some(("bare".into(), String::new(), false, 0)));
+    assert_eq!(skirmish_entry("odd".into(), &serde_json::json!({"name": 5, "assemble": "x", "players": {}}), false), Some(("odd".into(), String::new(), false, 0)));
+    assert_eq!(skirmish_entry("odd".into(), &serde_json::json!([1]), false), Some(("odd".into(), String::new(), false, 0)), "not an object: nothing set");
+    // #939: the campaign flag filters the list; `skirmish` is no longer read.
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"campaign": true}), false), None, "a campaign map");
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"campaign": true, "skirmish": true}), false), None, "`skirmish` does not list it");
+    assert!(skirmish_entry("yes".into(), &serde_json::json!({"skirmish": false}), false).is_some(), "nor does `skirmish: false` hide one");
+    assert!(skirmish_entry("yes".into(), &serde_json::json!({"campaign": "true"}), false).is_some(), "the flag is a JSON boolean");
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({}), true), None, "a mission (campaign by default)");
+    assert_eq!(skirmish_entry("no".into(), &serde_json::json!({"campaign": false}), true), None, "a mission is never a lobby map");
 }
 
 #[test]

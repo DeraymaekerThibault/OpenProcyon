@@ -521,9 +521,9 @@ fn a_battle_start_reseeds_and_renumbers() {
     assert_eq!(draws(&mut a), draws(&mut b));
     assert_ne!(draws(&mut combat::SimRng::new(43)), draws(&mut combat::SimRng::new(42)));
     let mut c = combat::SimRng::new(42);
-    let cloak: Vec<f32> = (0..4).map(|_| c.cloak.f()).collect();
+    let explore: Vec<f32> = (0..4).map(|_| c.explore.f()).collect();
     assert_eq!(draws(&mut c), draws(&mut combat::SimRng::new(42)), "drawing from a named stream leaves the battle stream alone");
-    assert_ne!(cloak, draws(&mut combat::SimRng::new(42)));
+    assert_ne!(explore, draws(&mut combat::SimRng::new(42)));
     // The default seed keeps the battle stream every battle used before seeds were settable.
     assert_eq!(combat::Rng::default().f(), combat::SimRng::default().f());
 

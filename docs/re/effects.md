@@ -502,8 +502,6 @@ core: run by fx/) plus a `Vortex` primitive, implemented in `game/src/blackhole.
     measured lag of about 1.1 s (Cutter at 35.3 units, Frigate at 32.4) is the destruction sequence that follows, not a delay
     in the rule. The hull then breaks up where it is (the distances logged earlier, 33.6 and ~21 units, were where the wreck
     stopped).
-  - Destruction by the hole credits no kill: the Game Summary showed the computer with 0 Ships Sunk, and our Damage Taken only
-    counted the earlier gunfire.
   - **The rule (#961; unchecked against play).** Each tick, before ships and rocks take their own movement
     step, the hole walks every object in the world and acts on visible ships (hidden ones are skipped), rocks and torpedoes;
     nothing else (mines, ordinary shells, whales and dragons are untouched). It does not look at friend or foe, nor at whether

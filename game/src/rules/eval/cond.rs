@@ -98,11 +98,11 @@ impl Script {
                 seen.extend(m.iter().filter(|u| in_volume(&vol, u.pos)).map(|u| u.e));
                 !m.is_empty() && m.iter().all(|u| seen.contains(&u.e))
             }
-            // The original's count is the lifeboat table; an unknown player makes the condition false.
+            // The original's count is the lifeboat table only, never a boarding (#941); an unknown player makes the condition false.
             T::PlayerVsPlayerCaptureCount => {
                 let (a, bb) = (base(s(c, "Player Name A")), base(s(c, "Player Name B")));
                 let known = |p: &str| self.players.iter().any(|x| x == p);
-                let n = self.lifeboats_saved_by(a, bb) + self.base_captures.get(&(a.into(), bb.into())).copied().unwrap_or(0);
+                let n = self.lifeboats_saved_by(a, bb);
                 known(a) && known(bb) && cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Captures"))
             }
             // Captures by the team's players (mission 6 names its one team, whose member is the human's player).

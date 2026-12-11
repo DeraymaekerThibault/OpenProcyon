@@ -347,12 +347,9 @@ pub(in crate::rules) fn apply(
                             shell.side = side;
                         }
                     }
-                    // A ship's one owner; a lifeboat keeps its friendly side and takes the name (#940).
-                    if let Ok(RuleShipItem { ship: mut sh, boat, .. }) = ships.get_mut(e) {
-                        match boat {
-                            Some(mut boat) => boat.owner = o.as_str().into(),
-                            None => sh.side = side,
-                        }
+                    // A ship's one owner, a lifeboat's too (#940).
+                    if let Ok(RuleShipItem { ship: mut sh, .. }) = ships.get_mut(e) {
+                        sh.side = side;
                     }
                 }
             }
@@ -414,7 +411,16 @@ pub(in crate::rules) fn apply(
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
                     let human = env.difficulty.human(None, s.ship.side);
-                    crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false))
+                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human, false));
+                    // No attacker: the core it takes counts only as the owner's damage taken.
+                    let victim = s.entity;
+                    if core > 0.0 {
+                        commands.queue(move |w: &mut World| {
+                            if let Some(mut out) = w.get_resource_mut::<Messages<crate::stats::Tally>>() {
+                                out.write(crate::stats::Tally::Core { by: None, victim, core });
+                            }
+                        });
+                    }
                 })
             }
             // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map: the controls stop at once (a later
@@ -449,32 +455,10 @@ pub(in crate::rules) fn apply(
             Fx::Collidable(u, on) => marker(commands, u, !on, crate::collision::Ghost),
             Fx::Captain(u, human) => each_ship(ships, u, |s| s.mission.human = human),
             Fx::Cloak(u, on, ai_override) => {
+                // Through the cloak's own gates only (`cloak::rule_order`): a TRUE inside the 5 s idle gate does nothing.
                 for e in u {
                     if ships.contains(e) {
-                        // 'AI Can Override' is always stored. TRUE starts a cloak when one is allowed (never within 5 s of the ship's
-                        // creation: re-fire it later); FALSE stops one that is closing or closed. A ship without a keeper yet (world init)
-                        // starts in the ordered state. PROVISIONAL: that last case is the remake's.
-                        commands.queue(move |w: &mut World| {
-                            let side = w.get::<Ship>(e).map(|s| s.side);
-                            let table = w.get_resource::<crate::alliance::Alliances>().cloned().unwrap_or_default();
-                            match (w.get_mut::<crate::cloak::Cloak>(e), side) {
-                                (Some(mut c), Some(side)) => {
-                                    c.ai_modify = ai_override;
-                                    if on {
-                                        c.start(side, &table);
-                                    } else {
-                                        c.stop();
-                                    }
-                                }
-                                _ => {
-                                    if let Ok(mut x) = w.get_entity_mut(e) {
-                                        let mut c = crate::cloak::Cloak::new(on);
-                                        c.ai_modify = ai_override;
-                                        x.insert(c);
-                                    }
-                                }
-                            }
-                        });
+                        commands.queue(move |w: &mut World| crate::cloak::rule_order(w, e, on, ai_override));
                     }
                 }
             }

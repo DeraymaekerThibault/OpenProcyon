@@ -21,10 +21,8 @@ pub struct Asteroid {
     pub thrust: Vec3,
     pub axis: Vec3,
     pub tumble: f32,
-    pub path: Vec<Vec3>,
-    pub next: usize,
-    pub mode: PathMode,
-    pub forward: bool, // EndToEnd direction
+    /// The rock's path controller: its own offset copy of the belt path and its 0.5 s think clock.
+    pub follow: PathFollower,
 }
 
 impl Asteroid {
@@ -51,12 +49,29 @@ impl Asteroid {
             thrust: Vec3::ZERO,
             axis: Vec3::X,
             tumble: 0.0,
-            path: vec![],
-            next: 0,
-            mode: PathMode::ToEnd,
-            forward: true,
+            follow: PathFollower::default(),
         })
     }
+    /// A 30 hit point rock at rest with no path (test worlds).
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        Self {
+            kind: "Asteroid_Med".into(),
+            group: "rocks".into(),
+            id: -1,
+            radius: 1.0,
+            mass: 20000.0,
+            hp: 30.0,
+            velocity: Vec3::ZERO,
+            speed: 0.0,
+            acceleration: 0.0,
+            thrust: Vec3::ZERO,
+            axis: Vec3::X,
+            tumble: 0.0,
+            follow: PathFollower::default(),
+        }
+    }
+    /// Takes `amount` off the rock's hit points; true only on the positive to non-positive change.
     pub fn damage(&mut self, amount: f32) -> bool {
         if self.hp <= 0.0 {
             return false;
@@ -64,9 +79,9 @@ impl Asteroid {
         self.hp = (self.hp - amount).max(0.0);
         self.hp == 0.0
     }
-    /// `damage` by the shooter/ramming ship `by`: the `Destroyed` message to send when this hit broke the rock.
-    pub fn strike(&mut self, amount: f32, by: Entity, victim: Entity) -> Option<Destroyed> {
-        self.damage(amount).then_some(Destroyed { by, victim })
+    /// `damage` by the shooter/ramming ship `by` of player `side`: the `Destroyed` message to send when this hit broke the rock.
+    pub fn strike(&mut self, amount: f32, by: Entity, side: Option<Side>, victim: Entity) -> Option<Destroyed> {
+        self.damage(amount).then_some(Destroyed { by, victim, side })
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> crate::rules::Unit {
         crate::rules::Unit { name: self.kind.as_str().into(), owner: self.group.as_str().into(), alive: self.hp > 0.0, ..crate::rules::Unit::new(e, self.id, tf.translation) }
@@ -83,28 +98,12 @@ pub struct AsteroidSetup {
     pub mode: PathMode,
 }
 
-/// Rule 'Follow Mode' (values: to end 0, end to end 1, loop 2, teleport loop 3).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum PathMode {
-    #[default]
-    ToEnd,
-    EndToEnd,
-    Loop,
-    /// At the last point the object jumps to the first and carries on (an open conveyor path).
-    Teleport,
-}
+pub use crate::waypoints::PathMode;
+use crate::waypoints::{PathFollower, Think};
 
-impl PathMode {
-    pub fn parse(s: &str) -> Self {
-        match s {
-            "end to end" => Self::EndToEnd,
-            "loop" => Self::Loop,
-            "teleport loop" => Self::Teleport,
-            _ => Self::ToEnd,
-        }
-    }
-}
-
+/// Belt setup and motion (docs/re/asteroids.md). Setup, in group order: each rock draws speed, tumble rate, direction (velocity and
+/// speed cap) and tumble axis from the battle stream; then every rock gets its own offset path and the mode; then the start points.
+/// Each tick a live rock takes its physics step, then its path controller thinks if its 0.5 s clock is due.
 pub fn asteroid_motion(
     time: Res<Time>,
     mut setups: MessageReader<AsteroidSetup>,
@@ -116,121 +115,57 @@ pub fn asteroid_motion(
             setup.speed.iter().chain(&setup.tumble).all(|v| v.is_finite() && *v >= 0.0) && setup.speed[0] <= setup.speed[1] && setup.tumble[0] <= setup.tumble[1],
             "Invalid asteroid setup intervals"
         );
-        // In spawn order: each rock draws its velocity and axis from the battle generator.
-        for e in crate::scenario::in_spawn_order(&spawn_order, setup.units.iter().copied(), |e| *e) {
-            let Ok((_, mut rock, tf, mut drift)) = rocks.get_mut(e) else { continue };
+        let group: Vec<Entity> =
+            crate::scenario::in_spawn_order(&spawn_order, setup.units.iter().copied(), |e| *e).into_iter().filter(|e| rocks.get(*e).is_ok_and(|r| r.1.hp > 0.0)).collect();
+        for &e in &group {
+            let Ok((_, mut rock, _, mut drift)) = rocks.get_mut(e) else { continue };
             drift.0 = Vec3::ZERO; // A new rule-controlled velocity replaces previous contact motion.
             let speed = rng.range(setup.speed[0], setup.speed[1]);
+            rock.tumble = rng.range(setup.tumble[0], setup.tumble[1]);
             rock.velocity = rng.direction() * speed;
             rock.speed = speed;
             rock.axis = rng.direction();
-            rock.tumble = rng.range(setup.tumble[0], setup.tumble[1]);
-            rock.path = rock_path(&setup.path, tf.translation);
-            rock.next = if setup.closest { closest_point(&rock.path, tf.translation) } else { 0 };
-            rock.mode = setup.mode;
-            rock.forward = true;
+        }
+        for &e in &group {
+            let Ok((_, mut rock, tf, _)) = rocks.get_mut(e) else { continue };
+            rock.follow.set(crate::waypoints::offset_path(&setup.path, tf.translation), 0, setup.mode);
+        }
+        if setup.closest && !group.is_empty() {
+            let centroid = group.iter().filter_map(|e| rocks.get(*e).ok()).map(|r| r.2.translation).sum::<Vec3>() / group.len() as f32;
+            for &e in &group {
+                let Ok((_, mut rock, tf, _)) = rocks.get_mut(e) else { continue };
+                rock.follow.next = crate::waypoints::find_closest_point(&setup.path, centroid, &rock.follow.path, tf.translation);
+            }
         }
     }
     let dt = time.delta_secs();
-    for (_, mut rock, mut tf, _) in &mut rocks {
+    let now = time.elapsed_secs();
+    for (e, mut rock, mut tf, _) in &mut rocks {
         if rock.hp <= 0.0 {
             continue;
         }
         let r = &mut *rock;
-        control(&mut tf.translation, &mut r.thrust, &r.path, &mut r.next, &mut r.forward, r.mode);
         physics(&mut tf.translation, &mut r.velocity, r.thrust, r.acceleration, r.speed, dt);
         // PROVISIONAL world-axis multiplication order; native axis-angle rate is recovered.
-        tf.rotation = (Quat::from_axis_angle(rock.axis, rock.tumble * dt) * tf.rotation).normalize();
-    }
-}
-
-/// The rock's own copy of a belt path (docs/re/asteroids.md): every point moved sideways by the rock's signed horizontal offset
-/// from the path line nearest to it, and raised by the rock's height, so a belt keeps its cross-section instead of every rock
-/// flying to the same points. Sideways is the horizontal normal: the segment's perpendicular at the ends, the corner bisector
-/// inside. PROVISIONAL: the original's side test signs are inferred; a path of fewer than two points is left as is.
-pub fn rock_path(path: &[Vec3], at: Vec3) -> Vec<Vec3> {
-    if path.len() < 2 {
-        return path.to_vec();
-    }
-    let flat = |v: Vec3| v.with_y(0.0);
-    let last = path.len() - 1;
-    let normal = |i: usize| {
-        let d = flat(path[(i + 1).min(last)] - path[i.saturating_sub(1)]).normalize_or_zero();
-        Vec3::new(-d.z, 0.0, d.x) // the path direction turned 90 degrees (to starboard of travel)
-    };
-    let near = (0..path.len()).min_by(|&a, &b| path[a].distance_squared(at).total_cmp(&path[b].distance_squared(at))).unwrap_or(0);
-    let lateral = flat(at - path[near]).dot(normal(near));
-    (0..path.len()).map(|i| path[i] + normal(i) * lateral + Vec3::Y * at.y).collect()
-}
-
-/// Find Closest Point: the nearest path point that lies within 90 degrees of the bearing to the path's last point, as seen from
-/// the rock (so a rock never starts by flying back along the belt); point 0 when none does.
-pub fn closest_point(path: &[Vec3], at: Vec3) -> usize {
-    let Some(&end) = path.last() else { return 0 };
-    let bearing = |p: Vec3| (p - at).with_y(0.0);
-    let to_end = bearing(end);
-    (0..path.len())
-        .filter(|&i| bearing(path[i]).angle_between(to_end) < std::f32::consts::FRAC_PI_2)
-        .min_by(|&a, &b| path[a].distance_squared(at).total_cmp(&path[b].distance_squared(at)))
-        .unwrap_or(0)
-}
-
-/// Has the rock crossed the line through path point `i` across the path (docs/re/asteroids.md)? Horizontal test: the line runs
-/// across the path (perpendicular to the segment at the two ends, along the corner bisector inside) and a point counts as reached
-/// once the rock is on the far side, however far from it. A rock exactly on the point has not crossed. Travelling back (end to
-/// end, PROVISIONAL) mirrors the side. A path of fewer than two points is never reached (the original's distance test has radius 0).
-pub fn crossed(path: &[Vec3], i: usize, at: Vec3, forward: bool) -> bool {
-    let last = path.len().wrapping_sub(1);
-    if path.len() < 2 || i > last {
-        return false;
-    }
-    let flat = |v: Vec3| v.with_y(0.0);
-    let unit = |v: Vec3| flat(v).normalize_or_zero();
-    let along = match i {
-        0 => unit(path[1] - path[0]),
-        _ if i == last => unit(path[last] - path[last - 1]),
-        // Neighbour bisector: the direction out of the previous point plus the direction into the next one, so the test line is
-        // the bisector itself. (A collinear point has no bisector in the original and may never be reached; here the plain
-        // perpendicular line serves: PROVISIONAL.)
-        _ => unit(path[i + 1] - path[i]) - unit(path[i - 1] - path[i]),
-    };
-    let side = flat(at - path[i]);
-    side != Vec3::ZERO && side.dot(if forward { along } else { -along }) >= 0.0
-}
-
-/// The path controller, once per tick (docs/re/asteroids.md): moves on to the next point when the rock has crossed the line through
-/// the current one, applies the follow mode past the last point, and aims the thrust at the current point. `to end` never reaches its
-/// last point, so the rock keeps pushing at it and hovers there. A teleport loop jumps the rock to the first point and keeps its
-/// velocity. An empty path leaves the thrust alone (a rock a ship touched flies away on it).
-pub fn control(pos: &mut Vec3, thrust: &mut Vec3, path: &[Vec3], next: &mut usize, forward: &mut bool, mode: PathMode) {
-    if path.is_empty() {
-        return;
-    }
-    let last = path.len() - 1;
-    *next = (*next).min(last);
-    if !(mode == PathMode::ToEnd && *next == last && *forward) && crossed(path, *next, *pos, *forward) {
-        match (mode, *forward) {
-            (_, true) if *next < last => *next += 1,
-            (PathMode::Loop, true) => *next = 0,
-            (PathMode::Teleport, true) => {
-                *pos = path[0];
-                *next = 0;
-            }
-            // PROVISIONAL (unused by the retail data; the original's end-to-end arithmetic is faulty at the start end).
-            (PathMode::EndToEnd, true) => {
-                *forward = false;
-                *next = last.saturating_sub(1);
-            }
-            (PathMode::EndToEnd, false) if *next > 0 => *next -= 1,
-            (PathMode::EndToEnd, false) => {
-                *forward = true;
-                *next = 1.min(last);
-            }
-            _ => {}
+        tf.rotation = (Quat::from_axis_angle(r.axis, r.tumble * dt) * tf.rotation).normalize();
+        if r.follow.due(now, crate::scenario::SpawnIndex::of(&spawn_order, e).0 as usize) {
+            let think = r.follow.think(tf.translation);
+            steer(&mut tf.translation, &mut r.thrust, think);
         }
     }
-    if let Some(dir) = (path[*next] - *pos).try_normalize() {
-        *thrust = dir;
+}
+
+/// A rock acting on its controller's think: thrust = the unit vector to the point it aims at; a teleport moves it to the first
+/// point and keeps velocity and thrust; no path keeps the thrust (a rock a ship touched flies away on it).
+pub fn steer(pos: &mut Vec3, thrust: &mut Vec3, think: Think) {
+    match think {
+        Think::Aim(point) => {
+            if let Some(dir) = (point - *pos).try_normalize() {
+                *thrust = dir;
+            }
+        }
+        Think::Teleport(first) => *pos = first,
+        Think::Idle => {}
     }
 }
 
@@ -246,14 +181,13 @@ pub fn physics(pos: &mut Vec3, velocity: &mut Vec3, thrust: Vec3, acceleration: 
 /// ship at a quarter of the centre distance per second; that is also its new speed cap, so the push keeps it there.
 pub fn knock_off(rock: &mut Asteroid, rock_centre: Vec3, ship_centre: Vec3) {
     let away = rock_centre - ship_centre;
-    rock.path.clear();
-    rock.next = 0;
+    rock.follow.clear();
     rock.velocity = away * 0.25;
     rock.speed = rock.velocity.length();
     rock.thrust = away.normalize_or_zero();
 }
 
-/// Waypoint following for the nebula's meteor emitters (belt rocks use `control` and `physics`). PROVISIONAL: straight legs replace the native
+/// Waypoint following for the nebula's meteor emitters (belt rocks use `waypoints::PathFollower` and `physics`). PROVISIONAL: straight legs replace the native
 /// path controller. Moves `pos` toward `path[*next]` by `speed * dt` and, on reaching it, applies
 /// `mode` at the path end. Returns the velocity and whether the object has stopped for good (`to end` at the last point).
 /// Callers must pass a non-empty path with `*next` in range.
@@ -357,7 +291,7 @@ pub fn asteroid_demo(
     if cfg.frame == 180
         && let Some(e) = *selected
         && let Ok((_, mut rock, _)) = rocks.get_mut(e)
-        && let Some(d) = rock.strike(f32::MAX, *player, e)
+        && let Some(d) = rock.strike(f32::MAX, *player, Some(Side::Player), e)
     {
         killed.write(d);
     }
