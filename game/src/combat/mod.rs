@@ -213,8 +213,6 @@ pub struct SimRng {
     battle: Rng,
     /// Nebula storm lightning and meteor rolls (`nebula::storms`).
     pub nebula: Rng,
-    /// A cloaked ship being spotted when it fires a torpedo (`cloak::spotted`).
-    pub cloak: Rng,
     /// A computer captain's choice of the quarter of the map it explores (`ship::Explore`).
     pub explore: Rng,
 }
@@ -232,16 +230,16 @@ impl SimRng {
         };
         let battle = if seed == 0 { stream(0) } else { seed };
         rng_trace::reset(battle);
-        Self { seed, battle: Rng(battle), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
+        Self { seed, battle: Rng(battle), nebula: Rng(stream(1)), explore: Rng(stream(3)) }
     }
-    /// The four streams' states, for the desync check's hash (`commands::desync`).
-    pub fn states(&self) -> [u64; 4] {
-        [self.battle.0, self.nebula.0, self.cloak.0, self.explore.0]
+    /// The three streams' states, for the desync check's hash (`commands::desync`).
+    pub fn states(&self) -> [u64; 3] {
+        [self.battle.0, self.nebula.0, self.explore.0]
     }
     /// The generator states, to compare two `SimRng`s.
     #[cfg(test)]
     pub fn clone_state(&self) -> (u64, u64, u64, u64) {
-        (self.seed, self.battle.0, self.nebula.0, self.cloak.0)
+        (self.seed, self.battle.0, self.nebula.0, self.explore.0)
     }
     /// The seed of the next battle: a network match's (`set_match_seed`), else `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
     pub fn configured_seed() -> u64 {

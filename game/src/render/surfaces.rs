@@ -211,7 +211,7 @@ pub(super) fn cloaked<M: Material>(
     table: crate::alliance::Viewer,
 ) {
     for (e, r, styled) in &meshes {
-        let faded = r.ship.and_then(|s| cloaks.get(s).ok()).is_some_and(|c| c.alpha_for(table.side(), &table) < 1.0);
+        let faded = r.ship.and_then(|s| cloaks.get(s).ok()).is_some_and(|c| c.alpha_for(table.side()) < 1.0);
         if faded && styled {
             super::kit::swap::<M, _>(&mut commands, e, r.original.clone());
         } else if !faded && !styled {

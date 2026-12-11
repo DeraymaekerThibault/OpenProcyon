@@ -57,6 +57,19 @@ impl CrewPosts {
     pub fn scan(&self, caps: &[u32; 8]) -> f32 {
         self.post_factor(7, "spotting", caps[7]) * 1.125
     }
+    /// The lookouts' chance to spot a torpedo-firing cloaked ship (lookout factor - 1, 0 ..= 0.5; docs/re/cloaking.md): the mean over
+    /// the lookout post's slots (`caps`) of 0.5 x min(Spotting / 10 + `bonus`, 1), a slot without a crewman (or without data) rated 0.
+    /// A ship without a lookout slot borrows its first mate's slots, failing that its captain's, both without the bonus; with none of
+    /// the three it is 0. `bonus`: the ship's leadership bonus (`leadership_bonus`). PROVISIONAL: the original redraws the two
+    /// leadership chances every tick; here they are the ship's fixed draws, as for every other crew bonus.
+    pub fn spotting_chance(&self, caps: &[u32; 8], bonus: f32) -> f32 {
+        let post = |role: usize, bonus: f32| {
+            let slots = (caps[role] as usize).max(self.0[role].len());
+            let rating = |i: usize| self.0[role].get(i).and_then(|id| ability(id, "spotting")).unwrap_or(0.0);
+            (slots > 0).then(|| (0..slots).map(|i| 0.5 * (rating(i) + bonus).min(1.0)).sum::<f32>() / slots as f32)
+        };
+        post(7, bonus).or_else(|| post(2, 0.0)).or_else(|| post(1, 0.0)).unwrap_or(0.0)
+    }
     pub fn combat(&self, role: usize, generic: f32) -> Vec<f32> {
         self.0[role].iter().map(|c| ability(c, "combat").unwrap_or(generic)).collect()
     }

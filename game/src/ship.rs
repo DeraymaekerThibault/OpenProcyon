@@ -464,14 +464,14 @@ pub fn ai(
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
     let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
     let now = time.elapsed_secs();
-    // (entity, position, side, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed target, visible)
+    // (entity, position, side, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed target, script-visible)
     type Snap = (Entity, Vec3, Side, bool, f32, Option<Side>, (Transform, usize, Vec<f32>), Option<Entity>, bool);
     // In spawn order: a ship adopts the first fleet mate's or ally's target in this list, which must not follow query order (#369 section 3).
     let snap: Vec<Snap> = crate::scenario::in_spawn_order(&spawn_order, ships.iter(), |x| x.0)
         .into_iter()
         .map(|(e, t, s, h, _, _, m, _)| {
             let aimed = targets.of(e);
-            let visible = !scripted.get(e).is_ok_and(|m| !m.visible) && !cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
+            let visible = !scripted.get(e).is_ok_and(|m| !m.visible);
             (e, t.translation, s.side, !h.destroyed, lib.classes[s.class].radius, m.map(|_| s.side), (*t, s.class, h.sections.clone()), aimed, visible)
         })
         .collect();
@@ -528,9 +528,14 @@ pub fn ai(
         let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, s.side)) && !b.2.destroyed && !island(b.3);
         let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), s.side));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
+        // A fully cloaked ship is seen (and so attacks visibly) only by a side in its list (`cloak::Cloak::known`).
+        let hidden = |t: Entity| cloaks.get(t).is_ok_and(|c| c.hidden_from(s.side));
         let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_scan(e, t), targets_me };
-        let mut options: Vec<Seen> =
-            snap.iter().filter(|f| f.0 != e && table.hostile(f.2, s.side) && f.3).map(|f| seen(f.1, f.0, false, f.8 && (targets.of(f.0) == Some(e) || f.7 == Some(e)))).collect();
+        let mut options: Vec<Seen> = snap
+            .iter()
+            .filter(|f| f.0 != e && table.hostile(f.2, s.side) && f.3)
+            .map(|f| seen(f.1, f.0, false, f.8 && !hidden(f.0) && (targets.of(f.0) == Some(e) || f.7 == Some(e))))
+            .collect();
         options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
         options.extend(bases.iter().filter(|b| hostile_base(b)).map(|b| seen(b.1.translation, b.0, true, false)));
         let valid = |t: Entity| {
