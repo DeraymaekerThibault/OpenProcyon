@@ -293,11 +293,6 @@ fn rock_with_10_hit_points_rolls_4_and_6_destroyed_on_the_second_hit_only() {
     assert_eq!(r.hp, 6.0);
     assert!(r.damage(6.0), "the positive to non-positive change");
     assert!(!r.damage(6.0), "a dead rock is not destroyed again");
-    // Whole hit points: a roll is rounded to the nearest whole number (PROVISIONAL rounding mode, as for ship sections).
-    let mut r = rock(100.0);
-    r.hp = 10.0;
-    assert!(!r.damage(4.4) && r.hp == 6.0);
-    assert!(!r.damage(5.4) && r.hp == 1.0);
 }
 
 #[test]

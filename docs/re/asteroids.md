@@ -31,7 +31,8 @@ Mission 3's `MontgomeryIslands` setup names a group with no members in the map, 
 Skirmish maps move their belts too (see "Skirmish maps" below).
 
 ## Belt motion in detail (unchecked against play, 2026-12)
-- **Setup** (when the rule fires; group and path found by name, `NO PATH` gives no path): for each ordinary rock of the group, in group
+Source: the original's behaviour as read for issue #956 (the rule data names the inputs; timings and rules not yet measured in play).
+- **Setup** (when the rule fires; group and path found by name, `NO PATH` gives no path): for each ordinary live rock of the group, in group
   order, eight draws: speed (lower + (upper - lower) x u, units per second, no scaling), tumble rate (same form, radians per second), a
   direction (3 draws) giving velocity = speed x direction, with the speed cap = speed, then a second direction (3 draws) as the tumble
   axis. Then each rock's own path is built and the follow mode stored, then the start points are chosen. Nebula emitters in the
@@ -80,8 +81,8 @@ Skirmish maps move their belts too (see "Skirmish maps" below).
   PROVISIONAL: the first think comes one full period after the stagger, as for captains; the turn of the end normals is to port of
   travel (chosen so a rock beside the first segment keeps its side); the bearings ignore height (exact for paths at height 0, as the
   shipped belts are); a collinear interior point takes the port normal and the plain perpendicular crossing line; `end to end`
-  mirrors the side test when travelling back instead of the original's fault; the hit roll is rounded to the nearest whole number
-  (as for ship sections); the shell's Stone impact sounds stand for its sound on a rock; a ricochet off a rock plays no sound.
+  mirrors the side test when travelling back instead of the original's fault; the shell's Stone roll is rounded to the nearest whole number
+  (as for ship sections; contact and lob-blast damage stay unrounded), a warning shot does not damage a rock; the shell's Stone impact sounds stand for its sound on a rock; a ricochet off a rock plays no sound.
   The nebula's meteor emitters still use the old straight-leg follower (`combat::follow_path`).
 
 ## Authored strength and breakup

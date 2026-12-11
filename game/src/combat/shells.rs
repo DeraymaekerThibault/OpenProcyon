@@ -221,13 +221,13 @@ pub(super) fn base_parts_burst(commands: &mut Commands, fxl: &FxLib, class: &Cla
     }
 }
 
-/// The chance a shell striking a section glances off it unharmed, from the gun's range-band factor,
-/// the section's material and the angle in degrees between the shell's flight (relative to the target) reversed and the face's normal
-/// (0 head-on, 90 grazing).
 /// The ricochet material of a belt rock: its term is -100, so only a gun factor above 100 minus the impact angle can glance off one.
 /// PROVISIONAL: the original plays no known ricochet sound or effect off a rock; none is in the bullet data under this key.
 pub(super) const ROCK: &str = "Rock";
 
+/// The chance a shell striking a section glances off it unharmed, from the gun's range-band factor,
+/// the section's material and the angle in degrees between the shell's flight (relative to the target) reversed and the face's normal
+/// (0 head-on, 90 grazing).
 pub(super) fn ricochet_chance(factor: f32, material: &str, angle: f32) -> f32 {
     let m = match material {
         "Reinforced" => 25.0,
@@ -529,7 +529,10 @@ pub(super) fn shells(
             }
             let [lo, hi, ..] = bd.damage["Stone"];
             hits.write(Hit { shooter: s.shooter, victim: re });
-            if let Some(d) = rk.strike(rng.range(lo, hi), s.shooter, re) {
+            // Whole hit points: the roll is rounded (PROVISIONAL rounding mode, as for ship sections). A warning shot does no damage.
+            if !s.harmless
+                && let Some(d) = rk.strike(rng.range(lo, hi).round(), s.shooter, re)
+            {
                 destroyed.write(d);
             }
             // PROVISIONAL: the shell's impact sound for the Stone material stands for its sound on a rock.

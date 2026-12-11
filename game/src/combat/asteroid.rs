@@ -52,13 +52,12 @@ impl Asteroid {
             follow: PathFollower::default(),
         })
     }
-    /// Takes `amount` off the rock's whole-number hit points (the amount is rounded to the nearest whole number: PROVISIONAL, as for
-    /// ship sections, docs/re/gunnery.md); true only on the positive to non-positive change.
+    /// Takes `amount` off the rock's hit points; true only on the positive to non-positive change.
     pub fn damage(&mut self, amount: f32) -> bool {
         if self.hp <= 0.0 {
             return false;
         }
-        self.hp = (self.hp - amount.round()).max(0.0);
+        self.hp = (self.hp - amount).max(0.0);
         self.hp == 0.0
     }
     /// `damage` by the shooter/ramming ship `by`: the `Destroyed` message to send when this hit broke the rock.
@@ -97,7 +96,8 @@ pub fn asteroid_motion(
             setup.speed.iter().chain(&setup.tumble).all(|v| v.is_finite() && *v >= 0.0) && setup.speed[0] <= setup.speed[1] && setup.tumble[0] <= setup.tumble[1],
             "Invalid asteroid setup intervals"
         );
-        let group: Vec<Entity> = crate::scenario::in_spawn_order(&spawn_order, setup.units.iter().copied(), |e| *e).into_iter().filter(|e| rocks.contains(*e)).collect();
+        let group: Vec<Entity> =
+            crate::scenario::in_spawn_order(&spawn_order, setup.units.iter().copied(), |e| *e).into_iter().filter(|e| rocks.get(*e).is_ok_and(|r| r.1.hp > 0.0)).collect();
         for &e in &group {
             let Ok((_, mut rock, _, mut drift)) = rocks.get_mut(e) else { continue };
             drift.0 = Vec3::ZERO; // A new rule-controlled velocity replaces previous contact motion.
