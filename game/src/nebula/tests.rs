@@ -354,3 +354,16 @@ fn the_wind_pushes_listed_ships_and_draws_one_number_per_ship_per_tick() {
     assert!((field(listed).accel.length() - want).abs() < 1e-3 * want, "authored 12 x 1000 through the hull's response");
     assert!(app.world().get::<crate::Ship>(listed).unwrap().ang_vel != 0.0, "the torque kick turns it");
 }
+
+/// A ship destroyed while listed leaves both lists at the next refresh, so a trapping nebula cannot fold it back in.
+#[test]
+fn a_destroyed_ship_leaves_both_lists_at_the_next_refresh() {
+    let mut app = storm_app(serde_json::json!({ "name": "murk", "polygon": square(100.0) }));
+    let class = crate::fixed_tests::synthetic_class();
+    let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), crate::combat::Health::new(&class), Transform::from_xyz(10.0, 0.0, 0.0))).id();
+    tick(&mut app, 46);
+    app.world_mut().get_mut::<crate::combat::Health>(ship).unwrap().destroyed = true;
+    tick(&mut app, 46);
+    let l = &app.world().resource::<NebulaLists>().0[0];
+    assert!(l.inside.is_empty() && l.left.is_empty(), "{l:?}");
+}

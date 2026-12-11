@@ -194,6 +194,10 @@ pub(super) fn storms(
         let (offset, step) = shift.0.get(&n.name).copied().unwrap_or_default();
         l.trapping = trap;
         if due(&mut l.since_refresh, REFRESH_SECS, dt) {
+            // A destroyed or removed object leaves the lists (a trapping nebula would otherwise keep it for good).
+            let standing = |e: &Entity| listed(&ships, *e).is_some() || bases.get(*e).is_ok_and(|b| !b.2.destroyed);
+            l.inside.retain(standing);
+            l.left.retain(standing);
             let found_ships = crate::scenario::in_spawn_order(&spawn_order, ships.iter(), |x| x.0)
                 .into_iter()
                 .filter(|(_, tf, _, h, ms)| !h.destroyed && ms.is_none_or(|m| m.visible) && n.contains(tf.translation, offset));
@@ -206,7 +210,10 @@ pub(super) fn storms(
         // A trapping nebula carries what it holds by its own move this tick (PROVISIONAL: ships only; bases do not move).
         if l.trapping && step != Vec3::ZERO {
             for &e in &l.inside {
-                if let Ok((_, mut tf, ..)) = ships.get_mut(e) {
+                if let Ok((_, mut tf, _, h, ms)) = ships.get_mut(e)
+                    && !h.destroyed
+                    && ms.is_none_or(|m| m.visible)
+                {
                     tf.translation += step;
                 }
             }
@@ -288,7 +295,14 @@ pub(super) fn wind(
     lib: Res<crate::combat::Library>,
     (setups, lists, shift): (Option<Res<Storms>>, Res<NebulaLists>, Res<StormShift>),
     mut rng: ResMut<crate::combat::SimRng>,
-    mut ships: Query<(&mut crate::Ship, &Transform, &crate::combat::Health, &mut crate::field::FieldVelocity, Has<crate::collision::Pinned>, Option<&crate::docking::Docker>)>,
+    mut ships: Query<(
+        &mut crate::Ship,
+        &Transform,
+        &crate::combat::Health,
+        &mut crate::field::FieldVelocity,
+        Option<&crate::campaign::MissionShip>,
+        (Has<crate::collision::Pinned>, Option<&crate::docking::Docker>),
+    )>,
 ) {
     let Some(map) = setups else { return };
     let dt = time.delta_secs();
@@ -299,9 +313,9 @@ pub(super) fn wind(
         let (offset, step) = shift.0.get(&n.name).copied().unwrap_or_default();
         let velocity = if dt > 0.0 { step / dt } else { Vec3::ZERO };
         for &e in &l.inside {
-            let Ok((mut ship, tf, h, mut field, pinned, docker)) = ships.get_mut(e) else { continue };
+            let Ok((mut ship, tf, h, mut field, mission, (pinned, docker))) = ships.get_mut(e) else { continue };
             let at = tf.translation;
-            if h.destroyed || !n.contains(at, offset) {
+            if h.destroyed || mission.is_some_and(|m| !m.visible) || !n.contains(at, offset) {
                 continue;
             }
             let Some((force, toward)) = wind_force(at, n.centre + offset, n.radius, n.storm.wind_magnitude * WIND_SCALE, l.trapping, velocity) else { continue };

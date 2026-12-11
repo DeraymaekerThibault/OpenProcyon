@@ -89,7 +89,7 @@ impl Script {
             }
             // The group's first unit is on the inside list of a nebula (refreshed every 1.5 s, kept while a nebula traps); no polygon
             // test of its own.
-            T::UnitIsWithinAnyNebula => members(w, s(c, "Unit Name")).first().is_some_and(|u| self.in_nebula.contains(&u.e)),
+            T::UnitIsWithinAnyNebula => members(w, s(c, "Unit Name")).first().is_some_and(|u| u.alive && self.in_nebula.contains(&u.e)),
             T::AllUnitsFromGroupHaveEnteredTriggerVolumeOnce => {
                 let key = Entered::AllOnce { group: s(c, "Group Name").into(), volume: s(c, "Volume Name").into() };
                 let vol = self.volume(s(c, "Volume Name")).clone();
