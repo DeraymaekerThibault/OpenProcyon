@@ -541,7 +541,7 @@ pub fn ai(
         // adopts a target (the relation test already makes every ship, base and dragon its friend).
         let human = human || us.lifeboat;
         let hostile_base = |b: &Base| b.4.is_some_and(|o| table.hostile(o.side, us)) && !b.2.destroyed && !island(b.3);
-        let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && d.3.hp > 0.0 && table.hostile(table.side_or_neutral(&d.2.owner), us));
+        let dragon = |t: Entity| dragons.get(t).ok().filter(|d| d.2.visible && table.hostile(table.side_or_neutral(&d.2.owner), us));
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
         // A fully cloaked ship is seen (and so attacks visibly) only by a side in its list (`cloak::Cloak::known`).
         let hidden = |t: Entity| cloaks.get(t).is_ok_and(|c| c.hidden_from(s.side));

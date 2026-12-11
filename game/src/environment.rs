@@ -238,7 +238,7 @@ pub fn refresh_sensors(
                 sight: armed.map(|b| lib.classes[b.class].sight),
                 // An armed island (a volcano) aims on its own sight only: it belongs to no sight group, whatever its owner.
                 group: base.filter(|_| !armed.is_some_and(|a| lib.classes[a.class].kind.kind == crate::scenario::SceneryKind::Island)).map(|b| b.side),
-                shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible && !a.dead) && rock.is_none_or(|r| r.hp > 0.0),
+                shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible) && rock.is_none_or(|r| r.hp > 0.0),
                 cloak: None,
                 side: crate::Side(u8::MAX),
                 scenery: animal.is_none(),
@@ -388,8 +388,6 @@ pub struct SpaceAnimal {
     calls: usize,
     /// Another system (dragons.rs) is steering it: no path following or calls here.
     pub paused: bool,
-    /// Killed (dragons): gone from the rules' units.
-    pub dead: bool,
 }
 impl SpaceAnimal {
     pub fn new(home: &str, radius: f32, offset: Vec3, id: u64, visible: bool) -> Self {
@@ -408,7 +406,6 @@ impl SpaceAnimal {
             call_in: 3.0 + (id % 7) as f32,
             calls: id as usize,
             paused: false,
-            dead: false,
         }
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> Unit {
@@ -416,7 +413,6 @@ impl SpaceAnimal {
             name: self.home.as_str().into(),
             owner: self.owner.as_str().into(),
             groups: vec![self.home.as_str().into()],
-            alive: !self.dead,
             visible: self.visible,
             ..Unit::new(e, -1, tf.translation)
         }
@@ -540,8 +536,8 @@ pub fn plugin(app: &mut App) {
 
 /// The space whales and dragons a rule file names. They start visible, as every placed object does (#939); a map that hides them does
 /// so with its own world-start rules (missions 1 and 2).
-pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
-    crate::dragons::spawn(commands, assets, data);
+pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat::Library, data: &Value) {
+    crate::dragons::spawn(commands, assets, lib, data);
     let env = &data["environment"];
     let whale = &env["whale"];
     let animals = env["animals"].as_array().cloned().unwrap_or_default();

@@ -169,7 +169,7 @@ pub(super) fn nova_split(v: Vec3) -> [Vec3; 5] {
     [(0.0, 0.0), (-0.1, -0.1), (0.1, -0.1), (-0.1, 0.1), (0.1, 0.1)].map(|(yaw, pitch)| Quat::from_axis_angle(up, yaw) * Quat::from_axis_angle(right, pitch) * v)
 }
 
-/// The objects that hold damage sections (#950: ships and islands; dragons come with their class) as a blast or a rule walks them.
+/// The objects that hold damage sections (#950: ships, islands and dragons) as a blast walks them.
 pub(crate) type Bodies<'w, 's> = Query<
     'w,
     's,
@@ -182,21 +182,29 @@ pub(crate) type Bodies<'w, 's> = Query<
         &'static mut Health,
         Option<&'static crate::campaign::MissionShip>,
         Option<&'static Visibility>,
+        Option<&'static crate::dragons::Dragon>,
     ),
-    (Or<(With<Ship>, With<ArmedBase>)>, Without<crate::lifeboats::Lifeboat>, Without<Blast>, Without<Shell>),
+    (Or<(With<Ship>, With<ArmedBase>, With<crate::dragons::Dragon>)>, Without<crate::lifeboats::Lifeboat>, Without<Blast>, Without<Shell>),
 >;
 
-/// `bodies` in the order a hit that reaches several of them walks them: ships, then islands, each in creation order. Every struck
-/// section rolls on the battle generator, so the order is fixed (#369 section 3), not the query's, which moves whenever any system adds
-/// or removes a component of one of them.
+/// `bodies` in the order a hit that reaches several of them walks them: ships, then islands, then dragons, each in creation order. Every
+/// struck section rolls on the battle generator, so the order is fixed (#369 section 3), not the query's, which moves whenever any system
+/// adds or removes a component of one of them. Each kind is numbered by its own counter, so the kinds are never mixed in one sort.
 fn walk_order(spawn_order: &Query<&crate::scenario::SpawnIndex>, bodies: &Bodies) -> Vec<Entity> {
-    let (ships, islands): (Vec<_>, Vec<_>) = bodies.iter().map(|b| (b.0, b.2.is_some())).partition(|b| b.1);
-    let mut order = crate::scenario::in_spawn_order(spawn_order, ships.into_iter().map(|b| b.0), |e| *e);
-    order.extend(crate::scenario::in_spawn_order(spawn_order, islands.into_iter().map(|b| b.0), |e| *e));
-    order
+    let kind = |b: &(Entity, bool, bool)| {
+        if b.1 {
+            0
+        } else if b.2 {
+            1
+        } else {
+            2
+        }
+    };
+    let all: Vec<_> = bodies.iter().map(|b| (b.0, b.2.is_some(), b.3.is_some())).collect();
+    (0..3).flat_map(|k| crate::scenario::in_spawn_order(spawn_order, all.iter().filter(|b| kind(b) == k).map(|b| b.0), |e| *e)).collect()
 }
 
-/// Spreads each blast and strikes what its ring passes: every ship and island section, rock and shell in flight is struck once, when
+/// Spreads each blast and strikes what its ring passes: every ship, island and dragon section, rock and shell in flight is struck once, when
 /// the ring (radius MaxRadius x age / Duration) reaches its centre, for the bullet's damage roll for the material times
 /// max(0.1, 1 - distance / MaxRadius), through the one hit routine (`apply_hit`: the difficulty factor by owners, spill, core bleed);
 /// no fires start. Nobody is spared, the shooter's own ships and islands included; star-class shells are immune. PROVISIONAL: the
@@ -238,12 +246,13 @@ pub fn blasts(
         let order = walk_order(&spawn_order, &bodies);
         let mut walk = bodies.iter_many_mut(&order);
         while let Some(item) = walk.fetch_next() {
-            let Ok((se, stf, ship, base, mb, mut hp, ms, vis)) = item else { continue };
-            // An island a rule has hidden is not there (mission 11's armed asteroids until a speech line).
-            if hp.destroyed || (base.is_some() && vis == Some(&Visibility::Hidden)) {
+            let Ok((se, stf, ship, base, mb, mut hp, ms, vis, dragon)) = item else { continue };
+            // An island or dragon a rule has hidden is not there (mission 11's armed asteroids until a speech line).
+            if hp.destroyed || (ship.is_none() && vis == Some(&Visibility::Hidden)) {
                 continue;
             }
-            let Some(class) = super::body_class(&lib, ship, base) else { continue };
+            let Some(class) = super::body_class(&lib, ship, base, dragon) else { continue };
+            // No dragon belongs to a human player: it takes the outgoing factor only.
             let victim = ship.map(|s| s.side).or(mb.map(|m| m.side)).map(|side| (se, side));
             let scale = difficulty.of(b.shooter.zip(owner), victim);
             let mut struck = false;

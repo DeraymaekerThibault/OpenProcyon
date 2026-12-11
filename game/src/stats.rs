@@ -13,13 +13,12 @@ use crate::combat::{Destroyed, Health};
 
 /// The kind of an object whose destruction began, the kill table's second key ("Player Kill Count by World Object Type"): one per
 /// world object class, a mounted gun lost with its section, a shot-down shell. An island is destroyed as a whole only when it has a
-/// section vital to its survival (the armed asteroids, `combat::deaths`).
+/// section vital to its survival (the armed asteroids, `combat::deaths`); a dragon never is (#950).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Ship,
     Rock,
     Island,
-    Dragon,
     Gun,
     /// A shell shot down (point defence, a blast).
     Shot,
@@ -31,7 +30,6 @@ impl Kind {
             Kind::Ship => "Ship",
             Kind::Rock => "Rock",
             Kind::Island => "Island",
-            Kind::Dragon => "Dragon",
             Kind::Gun => "Gun",
             Kind::Shot => "Shot",
         };
@@ -46,7 +44,7 @@ pub enum Tally {
     /// A hit through the shared hit routine took `core` whole core hit points from ship `victim` (before minus after; section hit
     /// points are not counted). `by` the attacking player: a shell's owner, a blast's, a rammer's.
     Core { by: Option<Side>, victim: Entity, core: f32 },
-    /// The destruction of `n` objects of `kind` began, credited to `by` (the kinds `combat::Destroyed` does not report: guns, dragons,
+    /// The destruction of `n` objects of `kind` began, credited to `by` (the kinds `combat::Destroyed` does not report: guns,
     /// shots).
     Kill { by: Option<Side>, kind: Kind, n: u32 },
     /// The docking routine reserved a dock point for ship `.0` (a re-pick of a nearer point reserves again).
@@ -421,7 +419,7 @@ mod tests {
     }
 
     /// #959 Tests: a rock destroyed adds a kill (kind rock) for the shell's owner; a ship destroyed by its own owner's hit adds one
-    /// for that owner. Guns, dragons and shots count under their own kinds; a credit to no player goes nowhere.
+    /// for that owner. Guns and shots count under their own kinds; a credit to no player goes nowhere.
     #[test]
     fn a_rock_kill_counts_for_the_shells_owner_and_an_own_ship_kill_for_its_owner() {
         let (mut app, class) = world();

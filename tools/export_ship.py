@@ -25,7 +25,8 @@ KEYS = (
 OPTIONAL = ("MinExtents", "MaxExtents")
 
 
-def export(root, name):
+def export(root, name, optional=()):
+    """`optional`: keys of KEYS the caller lets the WOT leave out (beyond OPTIONAL)."""
     lines = read_wot(root, name)
     nodes, problems = parse_lines(lines)
     if problems:
@@ -36,7 +37,7 @@ def export(root, name):
             if p["name"] in out:
                 raise ValueError(f"duplicate {p['name']}")
             out[p["name"]] = dict(value=p["value"], line=p["source"]["line"])
-    missing = [k for k in KEYS if k not in out and k not in OPTIONAL]
+    missing = [k for k in KEYS if k not in out and k not in OPTIONAL + tuple(optional)]
     if missing:
         raise ValueError(f"missing {missing}")
     return dict(entity=name, source=f"WorldObjects/{name}.wot", properties=out)

@@ -42,7 +42,8 @@ def export_environment(root, out, mission):
         nodes = load_wot(root, "Animal_SpaceDragon")
         dragon = flat(nodes)
         gun = flat(load_wot(root, "Gun_DragonBreath"))
-        # Its one damage section ('material=Dragon Scale,hitpoints=500') is the dragon's strength.
+        # Its one damage section ('material=Dragon Scale,hitpoints=500'). Kept for format 1; the engine reads the dragon's
+        # sections from its class (ships/Animal_SpaceDragon, tools/export_bases.py, #950).
         hp = next(
             int(m[1])
             for p in properties(nodes)

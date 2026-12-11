@@ -117,7 +117,7 @@ The top-level keys the engine reads. `ships` and `rules` must exist (without one
 | `paths` | `{"Name": [[x, y, z], ...]}` for `Group to follow path` and the cutscene camera. Optional |
 | `points` | `[{"Name", "Position": [x, y, z]}]` objective markers for `Set Current Objective Point`. Optional |
 | `objective_point`, `objective_on_map` | the current objective point at the start (an index into `points`; -1 or absent: none) and whether the star map shows it (default `true`). Optional |
-| `environment` | `{"point_sets": {"Name": [{"pos": [x, y, z]}]}}` for `Teleport Group/Unit` and the like; `nebulae` (section 8); `animals` with `whale` (whales and their sounds: each animal needs a `group`, `game/src/environment.rs` has the keys) and `dragons`. Optional |
+| `environment` | `{"point_sets": {"Name": [{"pos": [x, y, z]}]}}` for `Teleport Group/Unit` and the like; `nebulae` (section 8); `animals` with `whale` (whales and their sounds: each animal needs a `group`, `game/src/environment.rs` has the keys) and `dragons` with `dragon` (`game/src/dragons.rs`; its `hp` is no longer read: a dragon's hit points come from the class `ships/Animal_SpaceDragon`, docs/data-format.md). Optional |
 | `tasks` | the objectives: `Name`, `text` (what the player reads), `Active` (a JSON boolean); engine-added `complete_when`, `fail_when`, `required` |
 | `rules` | the rule list (section 6) |
 | `map_text` | `[{"name", "text", "pos", "visible"}]`: labels on the star map (`Set Map Text Visibility`). Optional |

@@ -224,3 +224,17 @@ fn lob_arc_lands_on_the_aim_point() {
     assert!(p.distance(d) < 1.5, "landed {p} for {d}");
     assert!(super::super::lob_velocity(Vec3::new(10.0, 50.0, 0.0), 0.3, G).is_none(), "point above the arc");
 }
+
+/// #950: a blast walks ships, then islands, then dragons, each by its own creation number. Islands and dragons are numbered by
+/// separate counters, so an island and a dragon of the same number never tie whatever order the query meets them in.
+#[test]
+fn a_blast_walks_ships_then_islands_then_dragons() {
+    use crate::scenario::SpawnIndex;
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let dragon = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), crate::dragons::Dragon::test(), SpawnIndex(0))).id();
+    let island = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), ArmedBase { class: 0 }, SpawnIndex(0))).id();
+    let ship = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), Ship::new(0, Side::Player), SpawnIndex(5))).id();
+    let order = world.run_system_once(|spawn_order: Query<&SpawnIndex>, bodies: Bodies| walk_order(&spawn_order, &bodies)).unwrap();
+    assert_eq!(order, vec![ship, island, dragon]);
+}

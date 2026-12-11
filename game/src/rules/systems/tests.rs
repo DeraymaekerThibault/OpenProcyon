@@ -1145,3 +1145,28 @@ fn damage_and_destroy_rules_act_on_a_base() {
     let units = &app.world().resource::<RuleWorld>().0;
     assert!(!units.iter().find(|u| u.e == base).expect("still a unit").alive, "no longer alive for the rules");
 }
+
+/// #950 Tests: 'Damage Group/Unit by X percent' takes a dragon's section through the hit routine; 'Destroy Group/Unit' does nothing to
+/// it (a dragon is never destroyed: it stays shown and alive for the rules). Asset-free.
+#[test]
+fn damage_acts_on_a_dragon_and_destroy_does_nothing() {
+    let data = serde_json::json!({
+        "players": ["Reds", "Blues"],
+        "rules": [{"name": "raze", "conditions": [], "actions": [
+            {"Type": "Damage Group/Unit by X percent", "Group Name": "Wyrms", "Percent": 0.5},
+            {"Type": "Destroy Group/Unit", "Group Name": "Wyrms"}]}],
+    });
+    let (mut app, _, _) = skirmish_rules_app(data);
+    let d = crate::dragons::Dragon::test();
+    let hp = Health::new(d.class(app.world().resource::<Library>()));
+    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, Vec3::ZERO, 0, true);
+    let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(-100.0, 0.0, 0.0), Visibility::Inherited)).id();
+    app.init_resource::<crate::combat::LastDamager>().add_message::<crate::lifeboats::ShipLost>().add_systems(Update, crate::combat::deaths.after(update));
+    app.update();
+    let h = app.world().get::<Health>(dragon).unwrap();
+    assert_eq!((h.sections[0], h.core, h.destroyed), (250.0, 0.0, false), "half its section; Destroy does nothing");
+    assert_eq!(app.world().get::<Visibility>(dragon), Some(&Visibility::Inherited), "still drawn");
+    app.update();
+    let units = &app.world().resource::<RuleWorld>().0;
+    assert!(units.iter().find(|u| u.e == dragon).expect("still a unit").alive, "still alive for the rules");
+}

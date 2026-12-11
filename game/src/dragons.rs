@@ -1,16 +1,18 @@
 //! Space dragons (missions 6-8, docs/re/dragons.md): `Animal_SpaceDragon` placements from the mission JSON, spawned as space
 //! animals (so the rules' paths, owners, visibility and volumes work on them) plus a `Dragon` brain: stance, attack orders,
 //! damage threshold (past it the dragon breaks off to its border-zone return point), border zone, fire breath and roars.
-//! Data: `environment.dragon` (Animal_SpaceDragon.wot and Gun_DragonBreath.wot via tools/export_environment.py).
-//! Decoded (docs/re/dragons.md): flee test, stances, target scan and the fly-through attack. PROVISIONAL: death at 0 HP, firing
-//! conditions and the Neutral/Persistent target filter.
+//! Data: `environment.dragon` (Animal_SpaceDragon.wot and Gun_DragonBreath.wot via tools/export_environment.py) for its brain, and
+//! the class `Animal_SpaceDragon` (`ships/Animal_SpaceDragon/ship.json`) for its damage sections: a dragon carries `Health` and takes
+//! every hit through the one hit routine (#950). It is never destroyed: at 0 it stays in the world and flees.
+//! Decoded (docs/re/dragons.md): flee test, stances, target scan and the fly-through attack. PROVISIONAL: firing conditions and the
+//! Neutral/Persistent target filter.
 use bevy::math::ops;
 use bevy::math::ops::FloatPow;
 use bevy::prelude::*;
 use serde_json::Value;
 
 use crate::campaign::MissionShip;
-use crate::combat::Health;
+use crate::combat::{Class, Health, Library};
 use crate::environment::SpaceAnimal;
 use crate::rules::Stance;
 use crate::{Scenario, Ship, game_to_bevy};
@@ -23,8 +25,8 @@ pub struct Dragon {
     pub border: Option<String>,
     pub home: Option<Vec3>,
     pub attack: Vec<String>,
-    pub hp: f32,
-    max_hp: f32,
+    /// Its class in the library (`Animal_SpaceDragon`); `None` when the import has none (`Dragon::class` falls back).
+    class: Option<usize>,
     /// Current target: set by the scan or an attack order, kept while nothing nearer is in range.
     target: Option<Entity>,
     /// Attack pass: the point flown through after the target, and the time the pass began.
@@ -81,18 +83,38 @@ impl Default for DragonDef {
         DragonDef::from_json(&Value::Null)
     }
 }
+/// The dragon's class: one 'Dragon Scale' section, no core (docs/re/dragons.md).
+pub const CLASS: &str = "Animal_SpaceDragon";
+
+/// The class an import made before the dragon was exported as a class falls back to: the retail class's one section (Dragon Scale,
+/// 500 hit points, vital to nothing) and no core (docs/re/dragons.md).
+fn fallback() -> &'static Class {
+    static FALLBACK: std::sync::LazyLock<Class> = std::sync::LazyLock::new(|| Class {
+        sections: vec![crate::data::Section { label: "default".into(), material: "Dragon Scale".into(), hp: 500.0, ..default() }],
+        core_hp: 0.0,
+        ..Class::bare(CLASS)
+    });
+    &FALLBACK
+}
+
+/// The fraction of its strength a dragon has lost, over all its sections plus the core (#950).
+pub fn lost(class: &Class, hp: &Health) -> f32 {
+    let max = class.sections.iter().map(|s| s.hp).sum::<f32>() + class.core_hp;
+    let now = hp.sections.iter().map(|h| h.max(0.0)).sum::<f32>() + hp.core.max(0.0);
+    1.0 - now / max.max(1.0)
+}
+
 impl Dragon {
-    /// An Aggressive dragon of `hp` with no orders (test worlds).
+    /// An Aggressive dragon with no orders (test worlds), of the fallback class.
     #[cfg(test)]
-    pub(crate) fn test(hp: f32) -> Dragon {
+    pub(crate) fn test() -> Dragon {
         Dragon {
             stance: Stance::Aggressive,
             threshold: 1.0,
             border: None,
             home: None,
             attack: vec![],
-            hp,
-            max_hp: hp,
+            class: None,
             target: None,
             pass: None,
             pass_start: 0.0,
@@ -108,13 +130,14 @@ impl Dragon {
     pub fn target(&self) -> Option<Entity> {
         self.target
     }
-    /// A shell or blast struck it (combat.rs).
-    pub fn hurt(&mut self, amount: f32) {
-        self.hp = (self.hp - amount).max(0.0);
+    /// Its class: the library's `Animal_SpaceDragon`, else the fallback.
+    pub fn class<'a>(&self, lib: &'a Library) -> &'a Class {
+        self.class.and_then(|c| lib.classes.get(c)).unwrap_or_else(|| fallback())
     }
-    /// The flee test, redone every tick: no latch and no healing, so raising the threshold re-engages it.
-    pub fn flees(&self) -> bool {
-        1.0 - self.hp / self.max_hp.max(1.0) >= self.threshold
+    /// The flee test, redone every tick: no latch and no healing, so raising the threshold re-engages it. A dragon at 0 keeps fleeing
+    /// at the default threshold.
+    pub fn flees(&self, class: &Class, hp: &Health) -> bool {
+        lost(class, hp) >= self.threshold
     }
 }
 
@@ -127,11 +150,12 @@ pub fn plugin(app: &mut App) {
 /// The bullet a dragon breathes when the mission's `environment.dragon.gun` names none.
 pub(crate) const BREATH: &str = "Bullet_DragonBreath";
 
-pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
+pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, data: &Value) {
     let env = &data["environment"];
     let def = &env["dragon"];
     let Some(list) = env["dragons"].as_array().filter(|l| !l.is_empty()) else { return };
-    let hp = def["hp"].as_f64().unwrap_or(500.0) as f32;
+    let class = lib.classes.iter().position(|c| c.name == CLASS);
+    let model: &Class = class.map_or(fallback(), |c| &lib.classes[c]);
     let scene = def["scene"].as_str().unwrap_or("SpaceDragon");
     let parsed = std::sync::Arc::new(DragonDef::from_json(def));
     for d in list {
@@ -151,8 +175,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
                 border: None,
                 home: None,
                 attack: vec![],
-                hp,
-                max_hp: hp,
+                class,
                 target: None,
                 pass: None,
                 pass_start: 0.0,
@@ -163,6 +186,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
                 roars: id.max(0) as usize,
                 def: parsed.clone(),
             },
+            Health::new(model),
             crate::data::scene(assets, &format!("{scene}.glb")),
             crate::environment::Clip::load(assets, &format!("{scene}.glb")),
             Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
@@ -190,7 +214,7 @@ fn breath_dir(d: Vec3, s: f32) -> Vec3 {
 fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transform)>) {
     let dt = time.delta_secs();
     for (d, animal, mut tf) in &mut dragons {
-        if animal.dead || !animal.visible {
+        if !animal.visible {
             continue;
         }
         tf.translation += d.drive * dt;
@@ -203,9 +227,7 @@ fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transfor
 fn think(
     time: Res<Time>,
     active: Option<Res<crate::rules::BattleScript>>,
-    fxl: Option<Res<crate::fx::FxLib>>,
-    mut commands: Commands,
-    mut dragons: Query<(Entity, &mut Dragon, &mut SpaceAnimal, &Transform, &mut Visibility, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
+    mut dragons: Query<(Entity, &mut Dragon, &Health, &mut SpaceAnimal, &Transform, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
     ships: Query<(Entity, &Transform, &Ship, &Health, Option<&MissionShip>, Has<crate::commands::Commander>)>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
     (mut shoot, table, lib): (MessageWriter<crate::combat::Shoot>, crate::alliance::Hostility, Res<crate::combat::Library>),
@@ -213,26 +235,14 @@ fn think(
     let Some(sc) = active.as_ref().map(|a| &a.script) else { return };
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
-    for (e, mut d, mut animal, tf, mut vis, number) in &mut dragons {
+    for (e, mut d, hp, mut animal, tf, number) in &mut dragons {
         let def = d.def.clone();
         let DragonDef { max_speed, sight, muzzle, reload, range, .. } = *def;
-        if animal.dead || !animal.visible {
+        if !animal.visible {
             animal.paused = false;
             continue;
         }
-        // Death: the strength is gone.
-        if d.hp <= 0.0 {
-            animal.dead = true;
-            animal.visible = false;
-            *vis = Visibility::Hidden;
-            if let Some(fxl) = fxl.as_deref() {
-                let at = Transform::from_translation(tf.translation);
-                crate::fx::spawn(&mut commands, fxl, "ShipExplosion_Medium", None, at, at, true);
-            }
-            sfx.write(crate::audio::Sfx { name: "Animal_SpaceDragon_Impact".into(), at: Some(tf.translation), vol: 1.0, max: 2000.0 });
-            continue;
-        }
-        let flees = d.flees();
+        let flees = d.flees(d.class(&lib), hp);
         // Roars (WOT: every 7..13 s, heard within 700).
         d.roar_in -= dt;
         if d.roar_in <= 0.0 {
@@ -363,36 +373,29 @@ mod tests {
         assert!(v.y > 0.0 && (v.length() - 1.0).abs() < 1e-4);
         assert_eq!(breath_dir(Vec3::new(0.0, 0.0, -5000.0), 10.0), Vec3::NEG_Z);
     }
+    /// The flee test reads `Health`: the fraction lost over all the sections plus the core, redone every tick.
     #[test]
     fn flee_test_is_fraction_lost_at_least_threshold_and_not_latched() {
-        let mut d = Dragon {
-            stance: Stance::Aggressive,
-            threshold: 0.75,
-            border: None,
-            home: None,
-            attack: vec![],
-            hp: 500.0,
-            max_hp: 500.0,
-            target: None,
-            pass: None,
-            pass_start: 0.0,
-            cooldown: 0.0,
-            drive: Vec3::ZERO,
-            face: None,
-            roar_in: 0.0,
-            roars: 0,
-            def: default(),
-        };
-        d.hurt(374.0);
-        assert!(!d.flees());
-        d.hurt(1.0);
-        assert!(d.flees());
+        let class = fallback();
+        let mut d = Dragon { threshold: 0.75, ..Dragon::test() };
+        let mut hp = Health::new(class);
+        assert_eq!((hp.sections.as_slice(), hp.core), (&[500.0][..], 0.0), "one 500 section, no core");
+        hp.sections[0] = 126.0;
+        assert!(!d.flees(class, &hp));
+        hp.sections[0] = 125.0;
+        assert!(d.flees(class, &hp));
         d.threshold = 0.85; // a rule raises it: the dragon re-engages at once
-        assert!(!d.flees());
+        assert!(!d.flees(class, &hp));
         d.threshold = 1.0;
-        d.hurt(1000.0);
-        assert_eq!(d.hp, 0.0);
-        assert!(d.flees());
+        hp.sections[0] = 0.0;
+        assert!(d.flees(class, &hp));
+    }
+    /// A class's core enters the fraction (a mod's dragon may have one).
+    #[test]
+    fn the_core_counts_in_the_fraction_lost() {
+        let class = Class { core_hp: 500.0, ..fallback().clone() };
+        let hp = Health { sections: vec![0.0], ..Health::new(&class) };
+        assert_eq!(lost(&class, &hp), 0.5);
     }
 }
 
@@ -406,24 +409,7 @@ mod fly_tests {
     fn a_decision_moves_the_dragon_in_the_next_ticks_movement() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_plugins(crate::battle_schedule).insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::ZERO));
-        let dragon = Dragon {
-            stance: Stance::Aggressive,
-            threshold: 1.0,
-            border: None,
-            home: None,
-            attack: vec![],
-            hp: 500.0,
-            max_hp: 500.0,
-            target: None,
-            pass: None,
-            pass_start: 0.0,
-            cooldown: 0.0,
-            drive: Vec3::ZERO,
-            face: None,
-            roar_in: 0.0,
-            roars: 0,
-            def: default(),
-        };
+        let dragon = Dragon::test();
         let e = app.world_mut().spawn((dragon, SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 0, true), Transform::default())).id();
         // Stand-in for `think`: the decision, in the decision step.
         app.add_systems(FixedUpdate, (|mut q: Query<&mut Dragon>| q.iter_mut().for_each(|mut d| d.drive = Vec3::new(6.0, 0.0, 0.0))).in_set(crate::BattleSet::Ai));

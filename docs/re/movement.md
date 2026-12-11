@@ -133,7 +133,11 @@ measured bank limit above.
   first second as a ship's), lob blasts (one walk over ships then islands, each in creation order) and the rules' Damage and Destroy;
   `combat::deaths` runs the destroyed check on islands at a core of exactly 0 (a meaningless negative exported core never reaches it): a
   vital section starts the ships' breakup (`Sinking`) and a kill counted as `stats::Kind::Island`; none marks it dead (its guns stop,
-  rules see it dead and remember it as a sunk ship, still drawn, its parts still stop shots). An island a rule has hidden takes no hit. Not yet: dragons as a class with sections, rams on dragons, a fresh roll per spill level, the floor
+  rules see it dead and remember it as a sunk ship, still drawn, its parts still stop shots). An island a rule has hidden takes no hit.
+  #950 step 2: a dragon carries the sections and core of its class `Animal_SpaceDragon` (one Dragon Scale section of 500, core 0) and
+  takes shells (found on its sphere, PROVISIONAL), lob blasts (walked with the islands, in creation order) and the rules' Damage
+  through the same routine; no dragon belongs to a human player in retail, so only the shot's owner gives a factor. The destroyed check
+  exempts it: at 0 it stays in the world, a target, and flees (docs/re/dragons.md); the rules' Destroy does nothing to it. Not yet: rams on dragons, a fresh roll per spill level, the floor
   dropping a hit whole and the critical roll (later steps of #950); a ship with no vital section still sinks at core 0, and a rule's
   Destroy still removes a ship at once (PROVISIONAL). Unchecked: the factor on base hits and the armed asteroid sinking are the two
   checks planned in play.

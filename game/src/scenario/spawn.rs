@@ -331,7 +331,7 @@ fn spawn_map(
         Some(script) => {
             // The map's space whales and dragons (named in its script's environment). Placed objects start visible; missions 1 and 2
             // hide their whales with their own world-start rules.
-            crate::environment::spawn(commands, assets, &script.data);
+            crate::environment::spawn(commands, assets, lib, &script.data);
             commands.insert_resource(script);
             // After the script: the run hands the script the counters the mission before it handed on.
             if mission {
