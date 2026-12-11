@@ -477,8 +477,12 @@ def export(root, ship, outdir):
         engine=p.get("EngineType", "Solar Sail"),
         **lifeboat_fields(p, sections),
         physics=base_safe_physics(root, ship),
-        # The dragon class defines no core: its core is 0 from the start (#950).
-        core_hp=float(p.get("Core Damage Section Max HitPoints", 0.0)),
+        # The dragon class defines no core: its core is 0 from the start (#950). Any other class must have one.
+        core_hp=float(
+            p.get("Core Damage Section Max HitPoints", 0.0)
+            if ship.startswith("Animal_")
+            else p["Core Damage Section Max HitPoints"]
+        ),
         sections=sections,
         guns=guns,
         gun_defs=gun_defs,

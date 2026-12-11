@@ -179,7 +179,7 @@ pub(super) fn damage_roll(lo: f32, hi: f32, rng: &mut Rng) -> f32 {
     rng.range(lo, hi).round()
 }
 
-/// The one hit routine (#950) of every object that holds damage sections (ships and islands: bases, volcanoes, armed asteroids): a
+/// The one hit routine (#950) of every object that holds damage sections (ships, islands: bases, volcanoes, armed asteroids, and dragons): a
 /// hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength], the difficulty factor already applied,
 /// `combat::difficulty`). The roll comes off the section, a section left at 0 spills to its neighbours and bleeds the core through dead
 /// vital sections, and the script floor (`invuln`) holds. Nothing here depends on the kind but `burns`: only ships catch fire (islands

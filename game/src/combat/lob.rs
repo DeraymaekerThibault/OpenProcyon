@@ -187,14 +187,21 @@ pub(crate) type Bodies<'w, 's> = Query<
     (Or<(With<Ship>, With<ArmedBase>, With<crate::dragons::Dragon>)>, Without<crate::lifeboats::Lifeboat>, Without<Blast>, Without<Shell>),
 >;
 
-/// `bodies` in the order a hit that reaches several of them walks them: ships, then islands and dragons, each in creation order. Every struck
-/// section rolls on the battle generator, so the order is fixed (#369 section 3), not the query's, which moves whenever any system adds
-/// or removes a component of one of them.
+/// `bodies` in the order a hit that reaches several of them walks them: ships, then islands, then dragons, each in creation order. Every
+/// struck section rolls on the battle generator, so the order is fixed (#369 section 3), not the query's, which moves whenever any system
+/// adds or removes a component of one of them. Each kind is numbered by its own counter, so the kinds are never mixed in one sort.
 fn walk_order(spawn_order: &Query<&crate::scenario::SpawnIndex>, bodies: &Bodies) -> Vec<Entity> {
-    let (ships, islands): (Vec<_>, Vec<_>) = bodies.iter().map(|b| (b.0, b.2.is_some())).partition(|b| b.1);
-    let mut order = crate::scenario::in_spawn_order(spawn_order, ships.into_iter().map(|b| b.0), |e| *e);
-    order.extend(crate::scenario::in_spawn_order(spawn_order, islands.into_iter().map(|b| b.0), |e| *e));
-    order
+    let kind = |b: &(Entity, bool, bool)| {
+        if b.1 {
+            0
+        } else if b.2 {
+            1
+        } else {
+            2
+        }
+    };
+    let all: Vec<_> = bodies.iter().map(|b| (b.0, b.2.is_some(), b.3.is_some())).collect();
+    (0..3).flat_map(|k| crate::scenario::in_spawn_order(spawn_order, all.iter().filter(|b| kind(b) == k).map(|b| b.0), |e| *e)).collect()
 }
 
 /// Spreads each blast and strikes what its ring passes: every ship, island and dragon section, rock and shell in flight is struck once, when
