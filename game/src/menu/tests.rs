@@ -86,9 +86,28 @@ fn skirmish_list_counts_playable_players_like_the_original() {
     for (id, n) in [("ambush", 4), ("bayles_stand", 2), ("iron_war", 3), ("locusts", 4), ("storm_front", 2), ("the_maw", 3)] {
         assert_eq!((get(id).2, get(id).3), (false, n), "{id}");
     }
-    // #939: the list is the maps without the campaign flag: the 14 retail skirmish maps, no mission or tutorial.
+    // #939: the list is the maps without the campaign flag: every retail skirmish map, no mission or tutorial (an install with
+    // community maps may list more).
     let ids: Vec<&str> = maps.iter().map(|m| m.0.as_str()).collect();
-    assert_eq!(ids.len(), 14, "{ids:?}");
+    let retail = [
+        "ambush",
+        "bayles_stand",
+        "border_dispute",
+        "convoy_raid",
+        "diablo_straight",
+        "dragons_nest",
+        "iron_war",
+        "locusts",
+        "mousetrap",
+        "red_rover",
+        "shadow_dance",
+        "storm_front",
+        "the_maw",
+        "zemyatin",
+    ];
+    for id in retail {
+        assert!(ids.contains(&id), "{id}: {ids:?}");
+    }
     assert!(ids.iter().all(|id| !crate::campaign::is_campaign(id) && !id.contains("tutorial")), "{ids:?}");
 }
 
