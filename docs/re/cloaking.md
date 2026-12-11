@@ -22,7 +22,8 @@ Sources: retail ship/gun data (`Is Cloakable` is true only on `Ship_Procyon_Subm
 ## Who sees it
 - Each cloaked ship keeps a list of the players (sides) that know it. A viewer whose side is in the list sees the hull at
   `0.33 + 0.67 (1 - L)`; every other viewer sees `1 - L`, so it is gone at full cloak. Starting a cloak cuts the list down to the
-  sides mutually allied with the owner; it never shrinks otherwise, not even at decloak. The ship's own side is not added at the start,
+  sides mutually allied with the owner (each counts the other an ally; PROVISIONAL: NO PLAYER is not every side's ally here); it
+  never shrinks otherwise, not even at decloak. The ship's own side is not added at the start,
   so a new cloaker is hidden even from its owner (alpha 0, no banner, not pickable) until its first torpedo.
 - The list is filled in exactly one place: each time a torpedo launcher of the ship fires (each launcher gun that fires, after its
   shells are out) while the ship is fully cloaked. Firing any other gun, the light Gattling included, never does it. For each side not
@@ -43,7 +44,7 @@ Sources: retail ship/gun data (`Is Cloakable` is true only on `Ship_Procyon_Subm
   burst had several shots would spot once per shot (the retail launchers fire one shot a burst).
 - A hidden (fully cloaked, unknown) ship is skipped by cursor picking, labels and reticles, contact lists and every target scan:
   captains, island and volcano gunners, a gun's own target finder, HUD lists. A viewer whose side knows it can target it. Only mines
-  never home on a fully cloaked ship, whatever is known. Shells and torpedoes that reach it still hurt it.
+  never home on a fully cloaked ship, whatever is known (not built here yet: the remake's mines do not test the cloak). Shells and torpedoes that reach it still hurt it.
 - The moment a ship becomes fully cloaked, every ship holding it as target drops that target, an ordered one included, whether or
   not its team knows the ship is there; its guns lose it with it. A captain picks it again only once its team knows it. Without this
   a computer sub that was targeted before it dived finds itself targeted at full cloak and surfaces, then dives again 5 s later: a

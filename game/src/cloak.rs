@@ -91,15 +91,15 @@ impl Cloak {
             return false;
         }
         (self.state, self.elapsed) = (State::Cloaking, 0.0);
-        self.knows.retain(|t| table.allied(*t, side));
+        self.knows.retain(|t| mutual(table, *t, side));
         true
     }
     /// A start (`on`) or stop order, from the menu, the rules or the AI: each only through its own gate.
     pub fn order(&mut self, on: bool, side: Side, table: &Alliances) -> bool {
         if on { self.start(side, table) } else { self.stop() }
     }
-    /// `team` is in the list of sides that know the ship. Every target scan (captains, gunners, mines' visibility filter, HUD lists)
-    /// asks this, or `hidden_from`, about a cloaked ship.
+    /// `team` is in the list of sides that know the ship. Every target scan (captains, gunners, HUD lists) asks this, or
+    /// `hidden_from`, about a cloaked ship.
     pub fn known(&self, team: Side) -> bool {
         self.knows.contains(&team)
     }
@@ -154,11 +154,17 @@ impl Cloak {
             if self.known(side) {
                 continue;
             }
-            if table.allied(side, owner) || observers.iter().filter(|o| o.side == side).any(|o| o.at.distance(at) < o.reach && draw() < o.chance) {
+            if mutual(table, side, owner) || observers.iter().filter(|o| o.side == side).any(|o| o.at.distance(at) < o.reach && draw() < o.chance) {
                 self.knows.push(side);
             }
         }
     }
+}
+
+/// Two sides mutually allied for the cloak (each counts the other an ally; a side with itself). PROVISIONAL: NO PLAYER's side counts
+/// only by its offers here, not as every side's ally (`Alliances::allied`): the original's test reads the alliance value both ways.
+fn mutual(table: &Alliances, a: Side, b: Side) -> bool {
+    table.offered(a, b) && table.offered(b, a)
 }
 
 /// One ship as a watcher of a torpedo-firing cloaked ship (`Cloak::torpedo_fired`).
@@ -323,7 +329,7 @@ fn ai(
         let hull = (tf.transform_point(class.sphere.0), class.sphere.1 * tf.scale.abs().max_element());
         let contacts: Vec<_> = others
             .iter()
-            .filter(|(o, s, otf, ..)| *o != e && !table.allied(s.side, ship.side) && !lib.classes[s.class].is_lifeboat && otf.translation.distance(tf.translation) < scan_range)
+            .filter(|(o, s, otf, ..)| *o != e && !mutual(&table, s.side, ship.side) && !lib.classes[s.class].is_lifeboat && otf.translation.distance(tf.translation) < scan_range)
             .collect();
         let overlap = contacts.iter().any(|(_, s, otf, ..)| {
             let oc = &lib.classes[s.class];
@@ -355,7 +361,8 @@ fn slow(mut ships: Query<(&Cloak, &mut Ship), Without<crate::combat::Netted>>) {
 
 /// --script cloak (with `--ship Ship_Procyon_Submersible`): the command ship starts a cloak at frame 10 and stops it at frame 600, so
 /// a screenshot mid-fade (`--shot-frame 150`) and a late one (`--late-frame 400`, fully cloaked) show the hull alpha, the bubble and the
-/// periscope trail.
+/// periscope trail. Its own side is put in the list at the start, as after a first torpedo: a new cloaker is otherwise gone for its
+/// owner at full cloak, effects and all.
 fn cloak_smoke(world: &mut World) {
     let cfg = world.resource::<crate::Config>();
     if cfg.script != Some(crate::smoke::Script::Cloak) || ![10, 600].contains(&cfg.frame) {
@@ -368,6 +375,7 @@ fn cloak_smoke(world: &mut World) {
     keeper.idle = IDLE_GATE;
     if frame == 10 {
         assert!(keeper.start(side, crate::alliance::empty()), "cloak smoke: the start was refused");
+        keeper.knows.push(side);
     } else {
         assert!(keeper.stop(), "cloak smoke: the stop was refused");
     }
@@ -792,6 +800,10 @@ mod tests {
         let (draw, _) = draws(&[0.9, 0.1]);
         c.torpedo_fired(me, at, &mixed, e(), draw);
         assert_eq!(c.knows, vec![me, third], "the first draw was the enemy's (failed), the second the third side's");
+        // NO PLAYER is no mutual ally here: it is not added without a draw.
+        let mut c = full();
+        c.torpedo_fired(me, at, &[Observer::new(crate::alliance::NEUTRAL, Vec3::X, 200.0, 0.0)], e(), || 0.0);
+        assert!(!c.known(crate::alliance::NEUTRAL));
     }
 
     /// An observer with no lookout, first mate or captain slot has a chance of 0 and is never added, whatever it draws; an unrated

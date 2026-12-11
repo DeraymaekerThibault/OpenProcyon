@@ -639,7 +639,7 @@ pub fn ai(
         let r = if foe_base { range[1] } else { range[0] };
         let gap = attack::range_gap(routine, tf.translation, class.radius, foe_pos, foe_radius, foe_aim);
         let at = if routine == attack::Routine::Ram { foe_pos } else { foe_aim };
-        let submerged = cloaks.get(e).is_ok_and(|c| c.level() == 1.0);
+        let submerged = cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
         let ranges = if routine == attack::Routine::Frontal { attack::frontal_ranges(r, submerged) } else { (r, r) };
         let breakoff = breakoffs.entry(e).or_default();
         let Some(course) = attack::course_to(routine, tf.translation, s.heading, at, gap, ranges, now, breakoff) else {
