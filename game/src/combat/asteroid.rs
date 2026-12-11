@@ -57,6 +57,28 @@ impl Asteroid {
             forward: true,
         })
     }
+    /// A 30 hit point rock at rest with no path (test worlds).
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        Self {
+            kind: "Asteroid_Med".into(),
+            group: "rocks".into(),
+            id: -1,
+            radius: 1.0,
+            mass: 20000.0,
+            hp: 30.0,
+            velocity: Vec3::ZERO,
+            speed: 0.0,
+            acceleration: 0.0,
+            thrust: Vec3::ZERO,
+            axis: Vec3::X,
+            tumble: 0.0,
+            path: vec![],
+            next: 0,
+            mode: PathMode::ToEnd,
+            forward: true,
+        }
+    }
     pub fn damage(&mut self, amount: f32) -> bool {
         if self.hp <= 0.0 {
             return false;
@@ -64,9 +86,9 @@ impl Asteroid {
         self.hp = (self.hp - amount).max(0.0);
         self.hp == 0.0
     }
-    /// `damage` by the shooter/ramming ship `by`: the `Destroyed` message to send when this hit broke the rock.
-    pub fn strike(&mut self, amount: f32, by: Entity, victim: Entity) -> Option<Destroyed> {
-        self.damage(amount).then_some(Destroyed { by, victim })
+    /// `damage` by the shooter/ramming ship `by` of player `side`: the `Destroyed` message to send when this hit broke the rock.
+    pub fn strike(&mut self, amount: f32, by: Entity, side: Option<Side>, victim: Entity) -> Option<Destroyed> {
+        self.damage(amount).then_some(Destroyed { by, victim, side })
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> crate::rules::Unit {
         crate::rules::Unit { name: self.kind.as_str().into(), owner: self.group.as_str().into(), alive: self.hp > 0.0, ..crate::rules::Unit::new(e, self.id, tf.translation) }
@@ -357,7 +379,7 @@ pub fn asteroid_demo(
     if cfg.frame == 180
         && let Some(e) = *selected
         && let Ok((_, mut rock, _)) = rocks.get_mut(e)
-        && let Some(d) = rock.strike(f32::MAX, *player, e)
+        && let Some(d) = rock.strike(f32::MAX, *player, Some(Side::Player), e)
     {
         killed.write(d);
     }

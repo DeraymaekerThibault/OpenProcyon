@@ -863,6 +863,7 @@ fn routine(
     mut tows: ResMut<Tows>,
     mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
+    mut tally: crate::stats::Tallies,
 ) {
     let dt = time.delta_secs();
     let positions: Vec<(Entity, Vec3)> = dockers.iter().map(|(e, tf, ..)| (e, tf.translation)).collect();
@@ -898,9 +899,16 @@ fn routine(
         {
             dockable.release(e);
             claim(&mut dockable, &mut docker, e, n);
+            tally.write(crate::stats::Tally::Dock(e));
         }
         match docker.phase {
-            Phase::Wait => bumped.extend(wait_phase(&st, &mut dockable, &mut docker, &mut ship, &pos_of)),
+            Phase::Wait => {
+                bumped.extend(wait_phase(&st, &mut dockable, &mut docker, &mut ship, &pos_of));
+                // Each reservation of a dock point counts for the statistics (only a claim leaves the wait).
+                if docker.phase == Phase::Approach {
+                    tally.write(crate::stats::Tally::Dock(e));
+                }
+            }
             Phase::Approach => {
                 if approach_phase(&st, &dockable, &mut docker, &mut ship) {
                     arrive(&st, tf, kept, &dockable, &mut docker, &mut ship, (&mut commands, &mut sfx, fxl.as_deref()));
