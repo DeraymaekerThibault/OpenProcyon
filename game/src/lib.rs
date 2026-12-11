@@ -25,6 +25,7 @@ pub mod docking;
 pub mod dragons;
 pub mod environment;
 pub mod exit;
+pub mod field;
 #[cfg(test)]
 mod fixed_tests;
 pub mod flag;

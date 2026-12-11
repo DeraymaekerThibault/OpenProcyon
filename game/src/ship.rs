@@ -82,7 +82,7 @@ impl Side {
 pub const DEFAULT_SHIP: &str = "Ship_Navy_Cutter";
 
 #[derive(Component, Clone, PartialEq)]
-#[require(TargetSlot, campaign::MissionShip)]
+#[require(TargetSlot, campaign::MissionShip, crate::field::FieldVelocity)]
 pub struct Ship {
     pub class: usize,
     pub side: Side,

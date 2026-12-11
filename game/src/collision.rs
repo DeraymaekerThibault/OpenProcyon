@@ -454,6 +454,16 @@ pub fn set_velocity(ship: &mut crate::Ship, drift: &mut Drift, velocity: Vec3) {
     ship.speed = velocity.dot(f);
     drift.0 = velocity - f * ship.speed;
 }
+/// The box a hull turns as in contacts and field pushes: width and length, twice the collision box's starboard and forward extents.
+pub fn box_size(class: &crate::data::Class) -> Vec2 {
+    Vec2::new(2.0 * class.collision_bounds[1].x, -2.0 * class.collision_bounds[0].z)
+}
+/// Turn acceleration (rad/s²) of a rigid box `size` (width, length) from a force per unit of its mass `force` acting at `arm` (the
+/// horizontal offset from the centre): arm x force over the box's inertia (w² + l²) / 12, limited to +-60 (the original's limit on a
+/// tick's turn acceleration). Its sign is that of the 2-D cross product, so the point the force acts at swings toward the force.
+pub fn turn_accel(arm: Vec3, force: Vec3, size: Vec2) -> f32 {
+    (arm.cross(force).y * 12.0 / (size.x * size.x + size.y * size.y).max(1e-3)).clamp(-60.0, 60.0)
+}
 struct ContactBody {
     velocity: Vec3,
     inverse_mass: f32,
@@ -527,7 +537,6 @@ pub fn sail(
     mut sfx: Option<ResMut<Messages<crate::audio::Sfx>>>,
     mut rng: Option<ResMut<crate::combat::SimRng>>,
     flags: Query<(Has<Pinned>, Has<Ghost>)>,
-    currents: Query<&crate::environment::Current>,
     mut rams: Option<ResMut<Messages<Ram>>>,
     captains: Query<&crate::campaign::MissionShip>,
     (mut avoiders, mut rammed, mut moved, dying, mut broken, spawn_order): (
@@ -742,10 +751,6 @@ pub fn sail(
                 tf.rotation = Quat::from_rotation_y(s.heading);
             }
         }
-        // Etherium currents push along their path (environment.rs); force / mass, as for thrust.
-        for c in &currents {
-            drift.0 += c.force(tf.translation) / class.phys.mass * substep;
-        }
         // PROVISIONAL lateral damping; the original has lateral drag but its full mapping is not recovered.
         drift.0 *= ops::exp(-2.0 * substep);
         tf.translation += drift.0 * substep;
@@ -911,17 +916,15 @@ pub fn sail(
         moved.insert(eb, -push * (b_body.inverse_mass / total));
         let (ma, mb) = (ca.phys.mass, cb.phys.mass);
         let common = (a_body.velocity * ma + b_body.velocity * mb) / (ma + mb);
-        let kick = |body: &ContactBody, size: Vec3, dir: Vec3| {
+        let kick = |body: &ContactBody, class: &crate::data::Class, dir: Vec3| {
             let force = dir * 0.1 * (common - body.velocity).length() / TICK; // per unit of own mass
-            (body.arm.cross(force).y * 12.0 / (size.x * size.x + size.z * size.z).max(1e-3)).clamp(-60.0, 60.0) * substep
+            turn_accel(body.arm, force, box_size(class)) * substep
         };
-        // The box inertia's width and length: twice the collision box's starboard and forward extents.
-        let size = |c: &crate::data::Class| Vec3::new(2.0 * c.collision_bounds[1].x, 0.0, -2.0 * c.collision_bounds[0].z);
         if !pinned(ea) {
-            a.ang_vel += kick(&a_body, size(ca), normal);
+            a.ang_vel += kick(&a_body, ca, normal);
         }
         if !pinned(eb) {
-            b.ang_vel += kick(&b_body, size(cb), -normal);
+            b.ang_vel += kick(&b_body, cb, -normal);
         }
         bump(rng.as_deref_mut(), [(ca, &*ta), (cb, &*tb)], point, substep);
         // The ram hit, at most once per 3.5 s per ship, allies included (their hit does no damage but restarts the clock): ram

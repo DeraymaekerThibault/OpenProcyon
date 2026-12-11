@@ -3,7 +3,7 @@ use super::*;
 
 /// Ordinary asteroid state; authored strength, breakup and rule-driven physics (docs/re/asteroids.md).
 #[derive(Component)]
-#[require(crate::collision::Drift)]
+#[require(crate::collision::Drift, crate::field::FieldVelocity)]
 pub struct Asteroid {
     pub kind: String,
     /// TWT group from the map export; also the rules' owner of the rock. `id`: TWT world object id (fragments keep their parent's).

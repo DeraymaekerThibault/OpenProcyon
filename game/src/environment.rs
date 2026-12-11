@@ -573,8 +573,9 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, data: &Value) {
 }
 
 /// '*State Init* Setup Etherium Current': a stream along a mission path. Constants from `Terrain_Etherium_Current.wot`
-/// (custom info Magnitude 25000, Radius 60). PROVISIONAL: the force is the magnitude along the path's direction within the radius
-/// of the path (planar), applied as force / ship mass; the original's falloff and its use of the magnitude are unknown.
+/// (custom info Magnitude 25000, Radius 60). The push on an object is the path's segments within the radius, each weighted by how
+/// close the object is, summed and normalised, times the magnitude (`push`); `field.rs` applies it to visible ships and torpedoes
+/// through the field routine and turns the hull (docs/re/nebula-landmark.md "Etherium currents").
 #[derive(Component)]
 pub struct Current {
     path: Vec<Vec3>,
@@ -611,23 +612,31 @@ impl Current {
     pub fn is_on(&self) -> bool {
         self.on
     }
-    pub fn force(&self, p: Vec3) -> Vec3 {
-        if !self.on {
-            return Vec3::ZERO;
-        }
-        let flat = |v: Vec3| Vec2::new(v.x, v.z);
-        let q = flat(p);
+    /// The weighted flow at `p`: over every segment of the path (point i-1 to point i, its ends included) whose closest point is
+    /// nearer than the radius (3-D), (point i - point i-1) x (1 - d / radius), summed; the vertical part dropped.
+    pub fn flow(&self, p: Vec3) -> Vec3 {
         self.path
             .windows(2)
             .filter_map(|w| {
-                let (a, b) = (flat(w[0]), flat(w[1]));
-                let ab = b - a;
-                let t = ((q - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
-                let d = q.distance(a + ab * t);
-                (d < self.radius).then_some((d, ab.normalize_or_zero()))
+                let d = crate::geom::segment_distance(p, w[0], w[1]);
+                (d < self.radius).then(|| (w[1] - w[0]) * (1.0 - d / self.radius))
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map_or(Vec3::ZERO, |(_, dir)| Vec3::new(dir.x, 0.0, dir.y) * (CURRENT_FORCE * self.strength))
+            .sum::<Vec3>()
+            .with_y(0.0)
+    }
+
+    /// The push at `p`: the unit direction of the [`Current::flow`] and the force's size (Magnitude x the rules' strength); None
+    /// where the current is off or the flow is zero.
+    pub fn push(&self, p: Vec3) -> Option<(Vec3, f32)> {
+        if !self.on {
+            return None;
+        }
+        Some((self.flow(p).try_normalize()?, CURRENT_FORCE * self.strength))
+    }
+
+    /// The push at `p` as one force vector (zero where there is none).
+    pub fn force(&self, p: Vec3) -> Vec3 {
+        self.push(p).map_or(Vec3::ZERO, |(unit, magnitude)| unit * magnitude)
     }
 }
 

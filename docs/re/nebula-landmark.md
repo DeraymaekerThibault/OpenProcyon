@@ -128,8 +128,21 @@ This is an isolated, deterministic wiring check, not a normal-play or retail sid
 ## Etherium currents
 
 `*State Init* Setup Etherium Current` binds a mission path (missions 3, 4, 10).
-The existing planar force uses `Terrain_Etherium_Current.wot` Magnitude 25000 and Radius 60, divided by ship mass in `collision.rs`;
-force law/falloff remain provisional. The visual was incorrectly treated as particles, so nothing rendered.
+Force (#961, unchecked against play), with `Terrain_Etherium_Current.wot` Magnitude 25000 and Radius 60: each
+tick, for each visible ship or torpedo, over every segment of the path (point i-1 to point i, its ends included) find the
+closest point of the segment to the object; if it is closer than the radius, add (point i - point i-1) x (1 - d / 60) to a sum.
+The vertical part of the sum is dropped; a zero sum means nothing. Otherwise the sum is normalised and the force is Magnitude x
+that unit vector, through the field routine of docs/re/effects.md "Black holes" (horizontal part, response g over mass, the
+separate field velocity and its 0.1 snap): a = 25000 x min(0.31546 x bow / mass, 0.0005) for a ship, at most 12.5, and
+25000 x 0.6 / mass for a torpedo. Then a yaw push on the hull: a force of 0.1 x 25000 x |cos| of the angle between the push and
+the hull's forward axis, in the push direction, applied 10 units ahead of the hull's centre; the turn acceleration is lever x
+force x sin(angle) / (mass x (width² + length²) / 12), a rigid-box torque whose sign is that of the 2-D cross product (the bow
+turns toward the push), added to the tick's turn acceleration and limited to ±60, the same routine and limit as ship contacts.
+Remake: `environment::Current` (`flow`, `push`), applied by `field::forces` (the yaw push `field::yaw_push`, box and limit
+`collision::turn_accel`). The mission rule `OP Etherium Current` (not retail) still scales the magnitude, sets the lane's
+radius and switches the current off. PROVISIONAL: torpedoes get no yaw push here (the remake has no box for a torpedo); the
+distance is the 3-D one, so a path authored high above the sea reaches less far. The visual was incorrectly treated as
+particles, so nothing rendered.
 `EtheriumRiver.eft` has two `River` primitives accepting `SET_POINTS` and `SET_WIDTH`, with the retail `Current` texture.
 The original's river effect takes the path points, builds lateral pairs around the path using the supplied width and
 advances varying texture offsets. The remake now draws two continuous additive textured strips on the path in `environment.rs`,
