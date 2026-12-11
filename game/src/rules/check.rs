@@ -1062,7 +1062,7 @@ pub fn duplicate_ids(mission: &Value, map: &Value) -> Vec<Finding> {
 
 /// Warnings for a nebula whose three records disagree (docs/missions.md section 8): `map.json` `nebulae[]` (what is drawn, drains and
 /// damages), the mission's `environment.nebulae[]` (the `*State Init* Setup Nebula` record: what hides ships) and the `volumes` entry
-/// its `Polygon Name` names (what `Unit is Within any Nebula` and sight occlusion read). Reported: a map nebula with no record of that
+/// its `Polygon Name` names (what sight occlusion reads). Reported: a map nebula with no record of that
 /// `New Nebula Name`, a record with no map nebula of that name, a `Polygon Name` that is no volume (or one with fewer than three
 /// points), and a volume whose points differ from the map nebula's `polygon` (same points in the same order, to 0.001). `file` as for
 /// [`duplicate_ids`]. PROVISIONAL: reads the rules of agreement from the docs and the exporter (the retail exporter copies the polygon

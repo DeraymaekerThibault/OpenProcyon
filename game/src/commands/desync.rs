@@ -57,11 +57,11 @@ enum Value {
 
 /// Every value of a battle state the hash covers, in the hash's order: the random streams, then the ships and the shells in creation
 /// order (whatever order they are given in). `what` names each value for the dump (`PROCYON_SYNC_DUMP`).
-fn visit(mut ships: Vec<ShipState>, mut shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4], mut out: impl FnMut(&dyn Fn() -> String, Value)) {
+fn visit(mut ships: Vec<ShipState>, mut shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 3], mut out: impl FnMut(&dyn Fn() -> String, Value)) {
     ships.sort_by_key(|s| s.index);
     shells.sort_by_key(|s| s.0);
     for (i, w) in rng.into_iter().enumerate() {
-        out(&|| format!("rng,{},stream", ["battle", "nebula", "cloak", "explore"][i]), Value::Word(w));
+        out(&|| format!("rng,{},stream", ["battle", "cloak", "explore"][i]), Value::Word(w));
     }
     out(&|| "ships,,count".into(), Value::Word(ships.len() as u64));
     for s in &ships {
@@ -91,7 +91,7 @@ fn visit(mut ships: Vec<ShipState>, mut shells: Vec<(SpawnIndex, Vec3)>, rng: [u
 }
 
 /// The hash of a battle state: every value `visit` gives, in its order.
-pub fn state_hash(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4]) -> u64 {
+pub fn state_hash(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 3]) -> u64 {
     let mut h = Fnv::new();
     visit(ships, shells, rng, |_, v| match v {
         Value::Word(w) => h.word(w),
@@ -103,7 +103,7 @@ pub fn state_hash(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [
 /// `PROCYON_SYNC_DUMP=<file>`: every value the hash covers at each hash tick, one line each (`tick,kind,index,field,bits,value`, the
 /// bits in hex, Bevy axes), so `diff` of two machines' dumps names the first value that differs, to the last bit. A developer tool
 /// for desyncs between platforms (#369 phase 0); it costs a file write a second.
-fn dump(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 4], tick: u32) -> String {
+fn dump(ships: Vec<ShipState>, shells: Vec<(SpawnIndex, Vec3)>, rng: [u64; 3], tick: u32) -> String {
     let mut text = String::new();
     visit(ships, shells, rng, |what, v| {
         let (bits, value) = match v {
@@ -159,7 +159,7 @@ pub(super) fn check(
     }
     let state = || ships.iter().map(|(i, ship, transform, health)| ShipState { index: *i, ship, transform, health }).collect::<Vec<_>>();
     let shell_list = || shells.iter().map(|(i, tf)| (*i, tf.translation)).collect::<Vec<_>>();
-    let rng = rng.map_or([0; 4], |r| r.states());
+    let rng = rng.map_or([0; 3], |r| r.states());
     let mut hash = state_hash(state(), shell_list(), rng);
     // Dev hook (tools/battle_check.py `net_report_desync`): `PROCYON_DESYNC_AT=<tick>` makes this machine's hash differ from that tick
     // on in a network match, so the other machine finds a desync without one in the simulation.

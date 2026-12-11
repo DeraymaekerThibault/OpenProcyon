@@ -45,7 +45,6 @@ struct Extra<'w, 's> {
     /// Where the frame's units are left for the dev autopilot.
     snapshot: ResMut<'w, RuleWorld>,
     captured: MessageReader<'w, 's, crate::boarding::Captured>,
-    storm_shift: Res<'w, crate::nebula::StormShift>,
     in_nebula: Option<Res<'w, crate::nebula::InNebula>>,
     campaign_points: ResMut<'w, crate::campaign::CampaignPoints>,
     /// Not retail: what a won custom mission hands on to the next one (`OP Set Campaign Counter`).
@@ -272,7 +271,7 @@ fn update(
         crate::smoke::dock(&cfg, battle_script, &mut extra.dock_smoke_skipped, &mut ships, extra.alliances.as_deref().unwrap_or(crate::alliance::empty()));
     }
     let BattleScript { data, script, .. } = &mut *battle_script;
-    let (paths, environment, volumes) = (&data["paths"], &data["environment"], &data["volumes"]);
+    let paths = &data["paths"];
     // The script holds the battle's alliance table while it runs: its captures, 'Set alliance' and effects read the same table.
     if let Some(t) = extra.alliances.as_deref_mut() {
         script.lend(t);
@@ -329,8 +328,6 @@ fn update(
             commands.entity(e).despawn();
         }
     }
-    // The battle's storms move its nebulae, a mission's or a skirmish map's alike.
-    script.nebulae = crate::nebula::polygons(environment, volumes, &extra.storm_shift);
     script.in_nebula = extra.in_nebula.as_ref().map(|n| n.0.clone()).unwrap_or_default();
     let (fxs, voice) = script.step(&world, dt, opening);
     if let Some(file) = voice {

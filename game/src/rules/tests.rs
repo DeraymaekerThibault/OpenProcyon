@@ -123,25 +123,6 @@ fn mission_three_hidden_sloop_does_not_start_the_hunt_at_initialization() {
 
 #[test]
 #[ignore = "needs imported assets"]
-fn mission_three_nebula_entry_tracks_the_travelling_storm() {
-    let m = crate::rules::BattleScript::load_id("mission03");
-    let mut sc = m.script;
-    let mut player = unit("RLS Comet", sc.player(), Vec3::new(600.0, 0.0, 1400.0));
-    let cond = serde_json::json!({"Type":"Unit is Within any Nebula", "Unit Name":"Player0 Group,HUMAN CONTROLLED COMMAND SHIP"});
-    assert!(!sc.cond(&cond, &[player.clone()], false));
-    let mut shift = crate::nebula::StormShift::default();
-    shift.0.insert("Solar Storm".into(), (Vec3::X * 1300.0, Vec3::ZERO));
-    sc.nebulae = crate::nebula::polygons(&m.data["environment"], &m.data["volumes"], &shift);
-    assert!(sc.cond(&cond, &[player.clone()], false), "storm moved over the ship");
-    player.pos.x -= 1300.0;
-    assert!(!sc.cond(&cond, &[player.clone()], false), "original boundary must no longer count");
-    // A ship the storm holds rides the cloud's edge and can sit a step outside the polygon: it still counts (retail inside list).
-    sc.in_nebula.insert(player.e);
-    assert!(sc.cond(&cond, &[player], false), "a ship the storm holds is within it");
-}
-
-#[test]
-#[ignore = "needs imported assets"]
 fn fleet_rules_emit_real_named_fleet_and_primary_effects() {
     let mut s = script();
     for (name, expected, hold) in
@@ -226,6 +207,24 @@ fn menu_tow_links_are_kept_per_tower_and_broken() {
     assert_eq!(sc.tows(), &[(c, b)], "other towers keep their links");
     sc.tows.set(c, b, false);
     assert!(sc.tows().is_empty());
+}
+
+/// 'Unit is Within any Nebula' takes the group's first unit and reads the nebulae's inside lists: a group whose second unit only is
+/// listed is not within, and a listed unit counts wherever it is now (no polygon test of its own).
+#[test]
+fn within_any_nebula_reads_the_first_unit_of_the_group_from_the_inside_lists() {
+    let data = serde_json::json!({"rules": [], "ships": [], "volumes": null, "environment": {}});
+    let mut sc = Script::new(&data, Value::Null);
+    let mut world = World::new();
+    let mut first = unit("First", PLAYER, Vec3::ZERO);
+    let mut second = unit("Second", PLAYER, Vec3::ZERO);
+    (first.e, second.e) = (world.spawn_empty().id(), world.spawn_empty().id());
+    let cond = serde_json::json!({"Type": "Unit is Within any Nebula", "Unit Name": PLAYER});
+    sc.in_nebula.insert(second.e);
+    assert!(!sc.cond(&cond, &[first.clone(), second.clone()], false), "only the second unit is inside");
+    sc.in_nebula.insert(first.e);
+    first.pos = Vec3::splat(1.0e6);
+    assert!(sc.cond(&cond, &[first, second], false), "the first unit is listed");
 }
 
 /// A dock release removes the link between docker and dockee: docking at the own tower ends the tow, docking elsewhere leaves it.
@@ -449,23 +448,6 @@ fn top_speed_percentage_caps_the_named_ships_throttle() {
     let act = serde_json::json!({"Type": "Set Ship Top Speed Percentage", "Group Name": PLAYER, "Throttle Speed": 0.15});
     sc.act(&act, std::slice::from_ref(&player), &mut out, "test");
     assert!(matches!(&out[..], [Fx::Throttle(u, v)] if u == &[player.e] && (*v - 0.15).abs() < 1e-6));
-}
-
-#[test]
-#[ignore = "needs imported assets"]
-fn unit_within_any_nebula_uses_the_setup_polygons() {
-    // Mission 1's only nebula is the 'Clarke' polygon (game x, y); its vertex average lies inside it.
-    let m = crate::rules::BattleScript::load_id("mission01");
-    let Vec2 { x, y } = Region::from_json(&m.data["volumes"]["Clarke"]).centroid().unwrap();
-    let mut world = World::new();
-    let mut ship = unit("RLS Comet", PLAYER, Vec3::new(x, 0.0, -y));
-    ship.e = world.spawn_empty().id();
-    let cond = serde_json::json!({"Type": "Unit is Within any Nebula", "Unit Name": PLAYER});
-    let mut sc = m.script;
-    assert!(sc.nebulae.len() == 1, "one nebula in mission 1");
-    assert!(sc.cond(&cond, std::slice::from_ref(&ship), false));
-    ship.pos = Vec3::new(1.0e6, 0.0, 0.0);
-    assert!(!sc.cond(&cond, &[ship], false));
 }
 
 #[test]

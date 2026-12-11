@@ -382,10 +382,10 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Extension | Gate | Changes | Code |
 |---|---|---|---|
 | Beam guns: charge, then a held beam that burns ships | a `beam` block on a gun in `data/weapons/guns.json` | simulation | `game/src/combat/beam.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
-| Hulls that burn fuel, so a nebula's drain does not slow them | `"fuel": true` in `ship.json` | simulation | `game/src/data.rs` |
 | Mission rule extensions (`OP ` Types, `Is Active`, self-completing tasks, `victory`) | the keys in `mission.json` / `script.json` | simulation | `game/src/rules/eval/schema.rs`, `game/src/rules/check.rs` |
 | Mission rules that act on ships and the world (`OP Board Ship`, `OP Abandon Ship`, `OP Teleport`, `OP Spawn Ship`, `OP Follow Group`, `OP Place Mines`, `OP Etherium Current`, the campaign counters) | the `OP ` Types in a rule, and a custom mission's `mines` in `map.json` | simulation | `game/src/boarding.rs`, `game/src/boarding/order.rs`, `game/src/boarding/fight.rs`, `game/src/lifeboats.rs`, `game/src/combat/gunnery.rs`, `game/src/environment.rs`, `game/src/campaign.rs`, `game/src/scenario/spawn.rs`, `game/src/rules/systems.rs`, `game/src/rules/systems/apply.rs`, `game/src/rules/systems/mission_ai.rs` |
 | `OP Fade` (the picture fades to black and back) | the `OP Fade` Type in a mission rule | presentation | `game/src/rules/systems/presentation.rs`, `game/src/layout/messages.rs` |
+| Sheet lightning: a flicker and a distant crack inside a storm with lightning, beside the retail bolts (cosmetic draws, no battle roll) | a nebula `storm` with `"lightning": true` | presentation | `game/src/nebula/weather.rs` |
 | Skirmish map scripts and their speech | `maps/<id>/script.json`, `maps/<id>/media.json` | simulation | `game/src/rules/battle_script.rs`, `game/src/layout/messages.rs` |
 | Custom missions a mod adds, and the Single Player > Custom Missions page (missions grouped under a folding heading per campaign, # and Map columns, a scrollbar, a count) | a mod's `maps/<id>/mission.json` + `media.json` (the button is always there) | control | `game/src/campaign.rs`, `game/src/menu.rs`, `game/src/menu/missions.rs`, `game/src/classic/menu.rs` |
 | Debug launch options `--fire-rule`, `--start-at` | the command line | control | `game/src/campaign.rs` |

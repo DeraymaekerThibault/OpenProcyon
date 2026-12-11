@@ -66,8 +66,8 @@ pub(super) struct ShipDoc {
     #[serde(default)]
     #[schemars(title = "Race", extend("x-group" = "Basics"))]
     race: String,
-    /// Engine type, retail `EngineType`: "Solar Sail" (the default) or "Dark Matter" (the Procyon ironclads). Only the lookout's line
-    /// for a sighted Procyon ship reads it.
+    /// Engine type, retail `EngineType`: "Solar Sail" (the default) or "Dark Matter" (the Procyon ironclads). The lookout's line for a
+    /// sighted Procyon ship reads it, and a draining nebula never slows a Dark Matter hull.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     #[schemars(title = "Engine type", extend("x-group" = "Basics"))]
     engine: Option<String>,
@@ -119,8 +119,9 @@ pub(super) struct ShipDoc {
     /// Whether the ship can cloak. Default: `true` only for ids containing `Submersible`.
     #[schemars(title = "Can cloak", extend("x-group" = "Combat"))]
     cloakable: Option<bool>,
-    /// Not retail: `true` for a hull that burns fuel, so a nebula's drain does not slow it (default `false`).
-    #[schemars(title = "Burns fuel", extend("x-group" = "Movement"))]
+    /// Retired (read and ignored): a nebula's drain now spares the hulls whose `engine` is "Dark Matter", as the original does.
+    #[schemars(title = "Burns fuel (retired)", extend("x-group" = "Movement"))]
+    #[allow(dead_code, reason = "a retired mod key, still accepted so format-1 ship files keep loading")]
     fuel: Option<bool>,
     /// Fleet cost in victory points (default 0).
     #[serde(default)]
@@ -755,7 +756,6 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
         hull_bound,
         engage,
         cloakable: j.cloakable.unwrap_or_else(|| name.contains("Submersible")),
-        fuel: j.fuel.unwrap_or(false),
         cloak_points,
         points: j.points as u32,
         crew_posts: j.crew_posts.as_ref().map_or(0, |v| v.values().sum::<u64>() as u32),

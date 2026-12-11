@@ -99,7 +99,7 @@ which is the same split; its generator and seeding differ, so the sequences are 
 
 The remake reseeds its battle generator (`combat::SimRng`) at every battle start, a restart included, from `--seed N` / `PROCYON_SEED`
 or a fixed default, and logs the seed (`battle seed ...`), so the same seed and input replay the same battle. The original's seed comes
-from the map (PROVISIONAL: the remake uses one default for every map). Nebula storm and cloak-spotting rolls draw from their own named
+from the map (PROVISIONAL: the remake uses one default for every map). Nebula weather rolls (lightning, meteors, the wind's torque kick) draw from the battle generator, as in the original; cloak-spotting rolls draw from their own named
 streams, as they had private generators before; boarding draws from the battle generator, as in the original, and its crew lines
 (the take, and whether one plays: only for the local command ship) from a cosmetic generator on each machine (`boarding::say`, #699). Objects carry their
 creation number within their kind (`scenario::SpawnIndex`, from 0 each battle), and systems whose rolls or tie-breaks depend on order

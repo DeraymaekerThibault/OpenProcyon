@@ -296,12 +296,13 @@ A storm is described three times, and the names must agree:
 |---|---|---|
 | `map.json` `nebulae[]` | `{"name", "groups", "polygon", "cloud", "storm", "meteors", "sound_distance"}` in the layout of the retail maps: what is drawn, what drains and damages | `name` = the record's `New Nebula Name` (a rule that moves a storm addresses its `groups`) |
 | `mission.json` `environment.nebulae[]` | a raw `*State Init* Setup Nebula` record (not a rule): `"New Nebula Name"`, `"Polygon Name"`, `"Nebula Occlusion On/Off": "TRUE"` to hide ships, the effect and point-set names, `"World Object ID"` | `Polygon Name` = a key of `volumes` |
-| `mission.json` `volumes` | the polygon with that name | what `Unit is Within any Nebula` and sight occlusion read |
+| `mission.json` `volumes` | the polygon with that name | what sight occlusion reads |
 
 `--check-mod` warns when the three disagree: a map nebula with no record of its name, a record with no map nebula, a `Polygon Name` that is not a volume of three points or more, or a volume whose points differ from the map nebula's `polygon` (PROVISIONAL).
 
-The simplest is one name for all three. The map side is what is drawn, drains and damages; the mission side and the volume are what
-hide ships. Occlusion is one-way by polygon edge: ships outside cannot see in, ships inside see each other, and only a record with
+The simplest is one name for all three. The map side is what is drawn, drains, damages and counts for `Unit is Within any Nebula`
+(its polygon: a nebula lists the ships inside its polygon and within the polygon's radius of the polygon's centre, every 1.5 s); the
+mission side and the volume are what hide ships. Occlusion is one-way by polygon edge: ships outside cannot see in, ships inside see each other, and only a record with
 `"Nebula Occlusion On/Off": "TRUE"` occludes. A storm slows ships only when its `cloud` has `"drain": true`. Lightning and wind chip at
 ships rather than kill them. Mods can restyle the clouds (`docs/modding.md`, "Graphics mods"). The layout of a `nebulae` entry is
 easiest to learn from any imported `assets/maps/<id>/map.json`; write your own polygon and points, do not copy the game's.

@@ -1,8 +1,8 @@
 //! Nebula clouds and solar storms: the Nebula / SolarStorm effects are one mesh particle each (OvalNebula / GeoSolar) whose
 //! vertices shift and breathe every 30 Hz tick. The shifting rules follow the original's mesh-particle update, its
 //! parameters are the effect's MeshChunk (scaled by 0.001 on load, as the original does). Meteor showers reuse the MeteorStorm particle
-//! effect. PROVISIONAL: the cloud radius (= point magnitude), FADE_EDGES (alpha by view angle), the texture-spin axis (U),
-//! lightning, wind and meteor hazards (partly provisional; docs/re/nebula-landmark.md). Each meteor emitter belongs to the group named after its
+//! effect. PROVISIONAL: the drawn cloud's radius (= point magnitude), FADE_EDGES (alpha by view angle), the texture-spin axis (U).
+//! What a nebula does to ships (lists, slow-down, trapping, weather, wind) is `weather` (docs/re/nebula-landmark.md). Each meteor emitter belongs to the group named after its
 //! nebula and follows that group's `Group to follow path` / `Set Group Space Objects velocity` rules along the shared waypoint
 //! follower (`combat::follow_path`, as asteroid belts do). PROVISIONAL: emitters, not meteor objects, travel the path.
 use bevy::audio::Volume;
@@ -157,7 +157,7 @@ fn shift_params(chunk: &Value) -> Shift {
 pub struct StormFlash {
     /// Where it struck (a ship's hull), else the middle of the bolt or, for sheet lightning, the storm's centre.
     pub at: Vec3,
-    /// The bolt's segment, storm-wide and random (`storms()`); equal ends (sheet lightning) mean no bolt to draw.
+    /// The bolt's segment, storm-wide and random (`weather::storms`); equal ends (sheet lightning) mean no bolt to draw.
     pub from: Vec3,
     pub to: Vec3,
     /// The bolt struck a ship (PROVISIONAL: a bolt that finds none is announced too, so the render profile can draw it).
@@ -239,6 +239,13 @@ pub struct Nebula {
     pub groups: Vec<String>,
     /// The nebula's outline in game axes (x, y).
     pub region: crate::rules::Region,
+    /// Where it was placed (Bevy axes): the centre of the polygon's bounding box, at the nebula's own height. PROVISIONAL: height 0,
+    /// the plane ships sail in; the nebula object's map position (its height) is not exported.
+    pub centre: Vec3,
+    /// The largest distance of a polygon vertex from `centre`.
+    pub radius: f32,
+    /// The polygon's longest edge (the polygon test's quick reject).
+    pub longest_edge: f32,
     pub cloud: NebulaLayer,
     pub storm: NebulaLayer,
     pub meteors: NebulaLayer,
@@ -281,39 +288,47 @@ impl NebulaLayer {
 }
 impl Nebula {
     fn from_json(n: &Value) -> Self {
+        let region = crate::rules::Region::from_json(&n["polygon"]);
+        let (centre, radius, longest_edge) = Self::extent(&region.0);
         Nebula {
             name: n["name"].as_str().unwrap_or_default().into(),
             groups: n["groups"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
-            region: crate::rules::Region::from_json(&n["polygon"]),
+            region,
+            centre,
+            radius,
+            longest_edge,
             cloud: NebulaLayer::from_json(&n["cloud"]),
             storm: NebulaLayer::from_json(&n["storm"]),
             meteors: NebulaLayer::from_json(&n["meteors"]),
         }
     }
-    /// Whether the nebula, moved by `offset` (Bevy axes), holds the Bevy point `at` (its outline only; height is ignored).
-    fn holds(&self, at: Vec3, offset: Vec3) -> bool {
-        self.region.contains(Vec2::new(at.x - offset.x, -(at.z - offset.z)))
+    /// Centre (Bevy axes: the bounding box's centre at height 0), radius (largest vertex distance from it) and longest edge of a
+    /// polygon in game x, y. An empty polygon is a point at the origin.
+    fn extent(points: &[Vec2]) -> (Vec3, f32, f32) {
+        let (min, max) = points.iter().fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let c = if points.is_empty() { Vec2::ZERO } else { (min + max) / 2.0 };
+        let radius = points.iter().map(|p| p.distance(c)).fold(0.0, f32::max);
+        let longest = (0..points.len()).map(|i| points[i].distance(points[(i + 1) % points.len()])).fold(0.0, f32::max);
+        (Vec3::new(c.x, 0.0, -c.y), radius, longest)
     }
-}
-
-/// Damaging nebulae (a solar storm or meteors) as moving circles (bevy centre, mean vertex distance) for captains to keep out of
-/// (retail captains avoid nebulae, `ship::captain_steer`). PROVISIONAL: plain clouds are not avoided; the circle is a stand-in.
-pub fn storm_circles(storms: &Storms, shift: &StormShift) -> Vec<(Vec3, f32)> {
-    storms
-        .0
-        .iter()
-        .filter(|n| n.storm.effect.as_deref().is_some_and(|e| e != "EFFECT") || n.meteors.on)
-        .filter_map(|n| {
-            let pts = &n.region.0;
-            if pts.is_empty() {
-                return None;
-            }
-            let c = pts.iter().sum::<Vec2>() / pts.len() as f32;
-            let r = pts.iter().map(|p| p.distance(c)).sum::<f32>() / pts.len() as f32;
-            let offset = shift.0.get(&n.name).map_or(Vec3::ZERO, |s| s.0);
-            Some((Vec3::new(c.x, 0.0, -c.y) + offset, r))
-        })
-        .collect()
+    /// Whether the polygon, moved by `offset` (Bevy axes), holds the Bevy point `at` in game (x, y). A point farther than 10 x the
+    /// longest edge from every vertex is outside without a ray test; otherwise the crossing count decides (odd = inside).
+    /// The original retries its ray at another angle when it runs near-parallel to an edge; the half-open crossing rule of
+    /// `Region::contains` needs no retry and counts alike except for a point exactly on an edge.
+    pub fn polygon_holds(&self, at: Vec3, offset: Vec3) -> bool {
+        !self.beyond_reach(at, offset) && self.region.contains(Vec2::new(at.x - offset.x, -(at.z - offset.z)))
+    }
+    /// The polygon test's quick reject: the point is farther than 10 x the longest edge from every vertex. PROVISIONAL reading of
+    /// "from any vertex" as "from every vertex" (no inside point of a polygon less than 10 edges across is ever rejected).
+    pub fn beyond_reach(&self, at: Vec3, offset: Vec3) -> bool {
+        let p = Vec2::new(at.x - offset.x, -(at.z - offset.z));
+        let reach = 10.0 * self.longest_edge;
+        self.region.0.iter().all(|v| v.distance_squared(p) > reach * reach)
+    }
+    /// The original's inside test of the membership scan: 3-D distance to the (moved) centre under the radius and (x, y) in the polygon.
+    pub fn contains(&self, at: Vec3, offset: Vec3) -> bool {
+        at.distance(self.centre + offset) < self.radius && self.polygon_holds(at, offset)
+    }
 }
 
 /// Retail Terrain_Nebula damage potentials, independent of weapon bullets.
@@ -323,11 +338,6 @@ struct WeatherDamage(HashMap<String, HashMap<String, [f32; 5]>>);
 /// How far each nebula group has travelled from where it was placed, and this frame's step (its volume moves with it).
 #[derive(Resource, Default)]
 pub struct StormShift(pub HashMap<String, (Vec3, Vec3)>);
-
-/// The ships inside a nebula's polygon on the last storm step (those a trapping storm carries included), for 'Unit is Within any
-/// Nebula'. PROVISIONAL: retail refreshes its inside lists every 1.5 s; this is every step.
-#[derive(Resource, Default)]
-pub struct InNebula(pub std::collections::HashSet<Entity>);
 
 fn move_meteors(
     time: Res<Time>,
@@ -350,162 +360,6 @@ fn move_meteors(
         let before = tf.translation;
         step_meteor(&mut c.route, &mut tf.translation, plan, dt);
         shift.0.insert(c.route.group.clone(), (tf.translation - c.origin, tf.translation - before));
-    }
-}
-
-// Terrain_Nebula.wot constants; hit geometry/selection from the original game's behaviour.
-const LIGHTNING_MIN_SHIP_DISTANCE: f32 = 50.0;
-const LIGHTNING_MIN_LENGTH: f32 = 100.0;
-const LIGHTNING_HEIGHT: f32 = 200.0;
-const METEOR_HIT_MODIFIER: f32 = 80.0;
-
-fn storm_due(timers: &mut HashMap<(String, u8), f32>, name: &str, kind: u8, every: f32, dt: f32) -> bool {
-    let t = timers.entry((name.into(), kind)).or_insert(every);
-    *t -= dt;
-    if *t <= 0.0 {
-        *t = every;
-        true
-    } else {
-        false
-    }
-}
-
-fn meteor_hit_chance(radius: f32) -> f32 {
-    (2.0 * radius / METEOR_HIT_MODIFIER).clamp(0.0, 1.0)
-}
-
-/// PROVISIONAL sampler: uniform rejection in the polygon's bounds; retail samples weighted polygon vertices.
-fn lightning_point(poly: &crate::rules::Region, offset: Vec3, ships: &[Vec3], rnd: &mut impl FnMut() -> f32) -> Option<Vec3> {
-    let points = Some(&poly.0).filter(|p| p.len() >= 3)?;
-    let mut min = Vec2::splat(f32::INFINITY);
-    let mut max = Vec2::splat(f32::NEG_INFINITY);
-    for &p in points {
-        min = min.min(p);
-        max = max.max(p);
-    }
-    for _ in 0..50 {
-        let p = min + (max - min) * Vec2::new(rnd(), rnd());
-        let at = Vec3::new(p.x, (2.0 * rnd() - 1.0) * LIGHTNING_HEIGHT, -p.y) + offset;
-        if poly.contains(p) && ships.iter().all(|s| s.distance(at) >= LIGHTNING_MIN_SHIP_DISTANCE) {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// Lightning is one storm-wide random segment, not a guaranteed strike per ship. Meteors roll diameter / 80 and pick a section.
-/// PROVISIONAL: retain conservative 3 s lightning / 2 s meteor recharge floors until full retail timing is validated.
-/// Wind force remains a tangential push of 3% of its magnitude per second; damage excludes the inner 5% of the storm radius.
-fn storms(
-    time: Res<Time>,
-    lib: Res<crate::combat::Library>,
-    active: Option<Res<crate::rules::BattleScript>>,
-    setups: Option<Res<Storms>>,
-    damage: Option<Res<WeatherDamage>>,
-    shift: Res<StormShift>,
-    fxl: Option<Res<fx::FxLib>>,
-    mut commands: Commands,
-    mut ships: Query<(Entity, &mut Transform, &crate::Ship, &crate::combat::Health, &mut crate::collision::Drift, Option<&crate::campaign::MissionShip>)>,
-    mut strike: MessageWriter<crate::combat::Strike>,
-    mut sfx: MessageWriter<crate::audio::Sfx>,
-    mut flashes: MessageWriter<StormFlash>,
-    mut timers: Local<HashMap<(String, u8), f32>>,
-    (mut rng, spawn_order): (ResMut<crate::combat::SimRng>, Query<&crate::scenario::SpawnIndex>),
-    mut inside: ResMut<InNebula>,
-) {
-    inside.0.clear();
-    let (Some(map), Some(damage)) = (setups, damage) else { return };
-    if map.is_changed() {
-        timers.clear();
-    }
-    let trap = active.as_ref().is_some_and(|s| s.script.nebula_trap);
-    let dt = time.delta_secs();
-    let mut rnd = || rng.nebula.f();
-    for n in &map.0 {
-        let name = n.name.as_str();
-        let (offset, step) = shift.0.get(name).copied().unwrap_or_default();
-        let poly = &n.region;
-        let (storm, meteors) = (&n.storm, &n.meteors);
-        let centre = storm.points.first().map(|p| p.0 + offset);
-        let lightning = storm.lightning && storm_due(&mut timers, name, 0, storm.lightning_recharge.max(3.0), dt) && rnd() < 0.5;
-        let wind = storm.winds && storm.wind_damage_frequency > 0.0 && storm_due(&mut timers, name, 1, storm.wind_damage_frequency, dt);
-        let meteor = meteors.on && storm_due(&mut timers, name, 2, meteors.recharge.max(2.0), dt);
-        // Meteor rolls and the strikes they write go ship by ship in creation order (#369 section 3), not query order.
-        for (e, mut tf, ship, h, mut drift, ms) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
-            if h.destroyed || ms.is_some_and(|m| !m.visible) || !n.holds(tf.translation, offset) {
-                continue;
-            }
-            inside.0.insert(e);
-            if trap {
-                tf.translation += step;
-            }
-            let at = tf.translation;
-            let class = &lib.classes[ship.class];
-            if storm.winds
-                && let Some(c) = centre
-            {
-                let radial = (at - c).with_y(0.0);
-                let tangent = Vec3::new(-radial.z, 0.0, radial.x).normalize_or_zero();
-                drift.0 += tangent * storm.wind_magnitude * 0.03 * dt;
-                if wind && at.distance(c) > 0.05 * storm.points[0].1 {
-                    for (section, _) in class.sections.iter().enumerate().filter(|(_, s)| s.material.contains("Cloth")) {
-                        strike.write(crate::combat::Strike { victim: e, damage: damage.0["wind"].clone(), section });
-                    }
-                }
-            }
-            if meteor && !class.sections.is_empty() && rnd() < meteor_hit_chance(class.radius) {
-                let section = (rnd() * class.sections.len() as f32) as usize;
-                let s = &class.sections[section];
-                let hit = tf.transform_point((s.min + s.max) / 2.0);
-                strike.write(crate::combat::Strike { victim: e, damage: damage.0["meteor"].clone(), section });
-                let r = rnd();
-                sfx.write(crate::audio::Sfx { name: format!("Damage_Stone0{}", 1 + (r * 5.0) as u32 % 5), at: Some(hit), vol: 1.0, max: 600.0 });
-                if let Some(fxl) = fxl.as_deref() {
-                    let t = Transform::from_translation(hit);
-                    fx::spawn(&mut commands, fxl, "Explosion_Light", None, t, t, true);
-                }
-            }
-        }
-        if lightning {
-            let positions: Vec<_> = ships.iter().filter(|(_, _, _, h, _, ms)| !h.destroyed && ms.is_none_or(|m| m.visible)).map(|(_, tf, ..)| tf.translation).collect();
-            if let Some(a) = lightning_point(poly, offset, &positions, &mut rnd) {
-                let b = (0..50).filter_map(|_| lightning_point(poly, offset, &positions, &mut rnd)).find(|b| a.distance(*b) >= LIGHTNING_MIN_LENGTH);
-                if let Some(b) = b {
-                    let hit = ships
-                        .iter()
-                        .filter_map(|(e, tf, ship, h, _, ms)| {
-                            if h.destroyed || ms.is_some_and(|m| !m.visible) || !n.holds(tf.translation, offset) {
-                                return None;
-                            }
-                            let inv = tf.to_matrix().inverse();
-                            crate::combat::ship_segment_hit(&lib.classes[ship.class], h, inv.transform_point3(a), inv.transform_point3(b)).map(|(t, section)| (t, e, section))
-                        })
-                        .min_by(|x, y| x.0.total_cmp(&y.0));
-                    if let Some((t, victim, section)) = hit {
-                        let at = a.lerp(b, t);
-                        strike.write(crate::combat::Strike { victim, damage: damage.0["lightning"].clone(), section });
-                        sfx.write(crate::audio::Sfx { name: format!("Solar_Storm_Lightning_ShipImpact0{}", 1 + (rnd() * 6.0) as u32), at: Some(at), vol: 1.0, max: 800.0 });
-                        flashes.write(StormFlash { at, from: a, to: b, hit: true });
-                        if let Some(fxl) = fxl.as_deref() {
-                            let tf = Transform::from_translation(at);
-                            fx::spawn(&mut commands, fxl, "Lightning", None, tf, tf, true);
-                        }
-                    } else {
-                        flashes.write(StormFlash { at: a.lerp(b, 0.5), from: a, to: b, hit: false });
-                    }
-                }
-            }
-        }
-        // Sheet lightning inside the storm, heard when near.
-        if storm.lightning
-            && let Some(c) = centre
-        {
-            let r = rnd();
-            if r < dt * 0.4 {
-                sfx.write(crate::audio::Sfx { name: format!("Solar_Storm_Lightning0{}", 1 + (rnd() * 8.0) as u32 % 8), at: Some(c), vol: 0.8, max: 1500.0 }); // PROVISIONAL: lightning sound level and range are eyeballed
-                flashes.write(StormFlash { at: c, from: c, to: c, hit: false });
-            }
-        }
     }
 }
 
@@ -620,23 +474,6 @@ fn spawn_one(commands: &mut Commands, assets: &AssetServer, effect: &str, mesh_n
     ));
 }
 
-/// Nebula volumes of a battle's script (game x, y polygons): each 'Setup Nebula' names its polygon in the script's volumes.
-/// PROVISIONAL: every setup counts for 'Unit is Within any Nebula', whatever its cloud or storm effect.
-pub fn polygons(environment: &Value, volumes: &Value, shift: &StormShift) -> Vec<crate::rules::Region> {
-    environment["nebulae"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|n| volumes[n["Polygon Name"].as_str().unwrap_or("")].is_array())
-        .map(|n| {
-            let mut polygon = crate::rules::Region::from_json(&volumes[n["Polygon Name"].as_str().unwrap_or("")]);
-            let offset = shift.0.get(n["New Nebula Name"].as_str().unwrap_or("")).map_or(Vec3::ZERO, |s| s.0);
-            polygon.0.iter_mut().for_each(|p| *p += Vec2::new(offset.x, -offset.z));
-            polygon
-        })
-        .collect()
-}
-
 /// Forgets the last battle's nebula state at a battle start (`scenario::reset_sim`); `spawn` then sets up the new map's.
 pub fn reset(world: &mut World) {
     world.remove_resource::<Storms>();
@@ -644,6 +481,7 @@ pub fn reset(world: &mut World) {
     world.insert_resource(StormShift::default());
     world.insert_resource(MeteorPlans::default());
     world.insert_resource(InNebula::default());
+    world.insert_resource(NebulaLists::default());
 }
 
 /// Spawns every nebula setup of a map (`map["nebulae"]`, tools/export_nebulae.py).
@@ -692,31 +530,8 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, fxl: &fx::FxLib, map
     }
 }
 
-/// A ship inside a nebula whose cloud drains is slowed by how deep it is. The multiplier on top speed and
-/// thrust is the 3-D distance to the cloud's centre over its radius, clamped to 0..1 (0 at the centre, 1 at the rim), instant and with
-/// no recovery time; the deepest nebula counts. Not modelled: the hulls the original exempts.
-pub fn depth_factor(distance: f32, radius: f32) -> f32 {
-    if radius > 0.0 { (distance / radius).clamp(0.0, 1.0) } else { 1.0 }
-}
-
-fn slowdown(storms: Option<Res<Storms>>, shift: Res<StormShift>, lib: Res<crate::data::Library>, mut ships: Query<(&mut crate::Ship, &Transform)>) {
-    let Some(storms) = storms else { return };
-    for (mut ship, tf) in &mut ships {
-        let mut q = 1.0f32;
-        let fuel = lib.classes[ship.class].fuel;
-        for n in &storms.0 {
-            let Some(&(centre, radius)) = n.cloud.points.first().filter(|_| n.cloud.drain && !fuel) else { continue };
-            let offset = shift.0.get(&n.name).copied().unwrap_or_default().0;
-            if !n.holds(tf.translation, offset) {
-                continue;
-            }
-            q = q.min(depth_factor(tf.translation.distance(centre + offset), radius));
-        }
-        if ship.sail_energy != q {
-            ship.sail_energy = q;
-        }
-    }
-}
+mod weather;
+pub use weather::{InNebula, Lists, NebulaLists, avoid_spheres, depth_factor};
 
 pub fn plugin(app: &mut App) {
     app.add_message::<MeteorRoute>()
@@ -724,13 +539,15 @@ pub fn plugin(app: &mut App) {
         .init_resource::<MeteorPlans>()
         .init_resource::<StormShift>()
         .init_resource::<InNebula>()
+        .init_resource::<NebulaLists>()
         .add_systems(Update, update.run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             FixedUpdate,
-            (route_meteors, move_meteors, storms, slowdown)
+            (route_meteors, move_meteors, weather::storms, weather::wind, weather::slowdown)
                 .chain()
                 .in_set(crate::battle::Step::Fields)
-                .after(crate::field::integrate)
+                .after(crate::field::forces)
+                .before(crate::field::integrate)
                 .run_if(in_state(crate::menu::Screen::Battle)),
         );
 }

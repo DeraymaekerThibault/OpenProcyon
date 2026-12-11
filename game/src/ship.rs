@@ -272,7 +272,7 @@ impl Explore {
     }
 }
 
-/// Near a black hole or damaging nebula (`holes`: centre, radius) a captain turns straight away from it: the heading to take.
+/// Near a black hole or a nebula object (`holes`: centre, radius) a captain turns straight away from it: the heading to take.
 pub fn flee(holes: &[(Vec3, f32)], pos: Vec3) -> Option<f32> {
     holes.iter().find(|(c, r)| Vec2::new(pos.x - c.x, pos.z - c.z).length() < r + HOLE_MARGIN).map(|(c, _)| {
         let d = pos - *c;
@@ -280,7 +280,7 @@ pub fn flee(holes: &[(Vec3, f32)], pos: Vec3) -> Option<f32> {
     })
 }
 
-/// Areas captains keep out of, as (centre, radius) for `flee`: black holes and damaging nebulae.
+/// Areas captains keep out of, as (centre, radius) for `flee`: black holes and every nebula's unit sphere (`nebula::avoid_spheres`).
 pub fn hole_list(
     holes: &Query<(&Transform, &crate::blackhole::Pull), Without<Ship>>,
     storms: Option<&crate::nebula::Storms>,
@@ -288,7 +288,7 @@ pub fn hole_list(
 ) -> Vec<(Vec3, f32)> {
     let mut out: Vec<(Vec3, f32)> = holes.iter().map(|(t, p)| (t.translation, p.radius)).collect();
     if let (Some(storms), Some(shift)) = (storms, shift) {
-        out.extend(crate::nebula::storm_circles(storms, shift));
+        out.extend(crate::nebula::avoid_spheres(storms, shift));
     }
     out
 }
