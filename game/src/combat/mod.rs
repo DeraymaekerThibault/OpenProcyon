@@ -356,8 +356,9 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Self(seed)
     }
+    /// A random unit vector: three draws (x, y, z) uniform in the cube, normalised.
     #[track_caller]
-    fn direction(&mut self) -> Vec3 {
+    pub fn direction(&mut self) -> Vec3 {
         Vec3::new(self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0, self.f() * 2.0 - 1.0).try_normalize().unwrap_or(Vec3::X)
     }
     #[track_caller]
