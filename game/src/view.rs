@@ -244,7 +244,7 @@ fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointe
     // Attack Only Mode (held key): a click only picks targets, never a dock or a destination.
     let attack_only = pointer.binds.pressed(scene.keys, Act::AttackOnly);
     // An allied ship or base with dock points: left-click docks when it is dockable and in sight.
-    if let Some((e, ok)) = docks.under(ray, c.actor).filter(|_| !attack_only) {
+    if let Some((e, ok)) = docks.under(ray).filter(|_| !attack_only) {
         return Click::Dock(e, ok);
     }
     let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| {
@@ -709,12 +709,12 @@ mod camera_tests {
         world.resource_mut::<Orbit>().focus = Some(ids[5]);
         world.get_mut::<Transform>(ids[5]).unwrap().translation = Vec3::X * 3000.0;
         world.run_system_once(environment::refresh_sensors).unwrap();
-        world.resource_mut::<environment::Sensors>().advance_sightings(None, 0.0, 0.0);
+        world.resource_mut::<environment::Sensors>().advance_sightings(0.0, 0.0);
         world.run_system_once(camera).unwrap();
         assert_eq!(world.get::<Transform>(cam).unwrap().translation, Vec3::new(0.0, 3.0, 60.0));
         world.get_mut::<Transform>(ids[5]).unwrap().translation = Vec3::X * 120.0;
         world.run_system_once(environment::refresh_sensors).unwrap();
-        world.resource_mut::<environment::Sensors>().advance_sightings(None, 1.5, 1.5); // the next once-a-second re-test
+        world.resource_mut::<environment::Sensors>().advance_sightings(1.5, 1.5); // the next once-a-second re-test
         world.run_system_once(camera).unwrap();
         assert_eq!(world.get::<Transform>(cam).unwrap().translation, Vec3::new(120.0, 3.0, 60.0));
         let shell = world.spawn(Transform::from_xyz(600.0, 0.0, 0.0)).id();

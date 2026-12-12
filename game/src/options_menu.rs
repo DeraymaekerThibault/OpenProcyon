@@ -257,13 +257,6 @@ struct MenuScene<'w, 's> {
     ships: Query<'w, 's, (Entity, &'static Transform, &'static Ship, &'static Health)>,
     flags: Query<'w, 's, (Has<crate::ship::HoldPosition>, Option<&'static crate::cloak::Cloak>)>,
     scenery: Query<'w, 's, ScenerySpot, (Without<Ship>, Or<(With<crate::combat::Asteroid>, With<crate::environment::SpaceAnimal>, With<crate::collision::Obstacle>)>)>,
-    /// Uninhabited islands: a hull, no guns, no docks, not a rock.
-    islands: Query<
-        'w,
-        's,
-        (),
-        (With<crate::collision::Obstacle>, Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::combat::ArmedBase>, Without<crate::docking::Dockable>),
-    >,
 }
 
 /// Scenery a right click can open the menu on: an asteroid, a space animal or an island (its collision hull).
@@ -344,7 +337,7 @@ fn run_slot(act: Option<Act>, target: Entity, actor: Entity, orders: &mut Orders
             orders.send(CommandKind::Grapple { ship: actor, target: None });
             "HUD_Options_GrappleStop"
         }
-        Some(Act::Dock) if docks.can_dock(actor, target) => {
+        Some(Act::Dock) if docks.can_dock(target) => {
             orders.send(CommandKind::Dock { ship: actor, dockee: target });
             "HUD_Options_Dock"
         }
@@ -386,10 +379,10 @@ fn pick_target(
         if !scene.fleets.roster().contains(&e) {
             return None;
         }
-        Some((e, if e == actor { Kind::Selected } else { Kind::Friendly }, docks.can_dock(actor, e)))
+        Some((e, if e == actor { Kind::Selected } else { Kind::Friendly }, docks.can_dock(e)))
     } else if own.is_some() {
         Some((actor, Kind::Selected, false))
-    } else if let Some((e, ok)) = docks.under(ray, actor) {
+    } else if let Some((e, ok)) = docks.under(ray) {
         Some((e, Kind::Friendly, ok))
     } else if let Some((e, _)) = ally {
         Some((e, Kind::Friendly, false)) // any other friendly ship: Focus, Tow and a greyed Dock
@@ -407,7 +400,6 @@ fn pick_target(
 
 /// The state of the Board, Grapple, Hold and Cloak slots for `actor` and the menu's `target`.
 fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target: Entity, player_class: usize) -> Hooks {
-    let mission = scene.mission.as_deref();
     let (held, cloak) = scene.flags.get(actor).map(|(h, c)| (h, c.map(|c| (c.stop_shown(), c.stop_shown() || c.can_start())))).unwrap_or_default();
     let cloak = cloak.or_else(|| scene.lib.classes[player_class].cloakable.then_some((false, false)));
     let b = &boarding.boarders;
@@ -423,9 +415,8 @@ fn slot_hooks(scene: &MenuScene, boarding: &MenuBoarding, actor: Entity, target:
         Hooks { board: (on, on || b.can_board(actor, target)), grapple: (grappling, grappling || b.can_grapple(actor)), ..default() }
     };
     (hooks.hold, hooks.cloak) = (held, cloak);
-    // An uninhabited island can be focused whenever the player sees it (scenery has its own view policy, docs/re/visibility.md §1).
-    // PROVISIONAL: from play; the original's island focus rule is not decoded.
-    hooks.focus_unavailable = target != actor && !scene.islands.contains(target) && !scene.sensors.in_sight(actor, target, mission);
+    // Focus needs the interface's sight test (islands and bases by their distance from the camera's focus, docs/re/visibility.md §1).
+    hooks.focus_unavailable = target != actor && !scene.sensors.sees_now(target);
     hooks
 }
 
@@ -495,7 +486,7 @@ fn menu(
         state.swallow.store(true, Ordering::Relaxed);
         let act = slot.map(|i| open.items[i].0);
         let act = match act {
-            Some(Act::Focus) if open.target != actor && !scene.sensors.in_sight(actor, open.target, mission) => Some(Act::Unavailable),
+            Some(Act::Focus) if open.target != actor && !scene.sensors.sees_now(open.target) => Some(Act::Unavailable),
             act => act,
         };
         sfx.write(Sfx::ui(run_slot(act, open.target, actor, &mut orders, &mut orbit, &docks)));
@@ -628,7 +619,6 @@ fn dev_click(
     geometry: Option<Res<MenuGeometry>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut orbit: ResMut<Orbit>,
-    player: Single<Entity, With<crate::PlayerShip>>,
     tender: Query<(Entity, &Transform, &crate::campaign::MissionShip), With<crate::docking::Dockable>>,
     docks: Dockees,
     mut step: Local<u32>,
@@ -645,7 +635,7 @@ fn dev_click(
     match *step {
         0 => {
             orbit.focus = Some(target);
-            let ready = on_target.and_then(|p| docks.under(crate::view::cursor_ray(camera, gt, p)?, *player));
+            let ready = on_target.and_then(|p| docks.under(crate::view::cursor_ray(camera, gt, p)?));
             if ready == Some((target, true)) {
                 *step = 1;
             }
@@ -747,7 +737,7 @@ fn context_cursor(
             } else {
                 "Cursor_SecondaryShip_Select"
             }
-        } else if let Some((_, ok)) = docks.under(ray, actor) {
+        } else if let Some((_, ok)) = docks.under(ray) {
             if ok { "Cursor_Dock_With_WorldObject_Under_Cursor" } else { "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor" }
         } else if docks.hostile_base_hit(ray, ships.get(actor).ok()?.1.translation).is_some()
             || crate::view::object_hit(objects.iter(), ray, &sensors, mission.as_deref(), docks.viewer()).is_some()
