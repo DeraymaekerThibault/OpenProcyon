@@ -1,6 +1,8 @@
 //! Space dragons (missions 6-8, docs/re/dragons.md): `Animal_SpaceDragon` placements from the mission JSON, spawned as space
-//! animals (so the rules' paths, owners, visibility and volumes work on them) plus a `Dragon` brain: stance, attack orders,
-//! damage threshold (past it the dragon breaks off to its border-zone return point), border zone, fire breath and roars.
+//! animals (so the rules' owners, visibility and volumes work on them) plus a `Dragon` brain: stance, attack orders, damage threshold
+//! (past it the dragon breaks off to its border-zone return point), fire breath and roars. A dragon moves on the waypoint follower ships
+//! use (#951): its scripted path and attack pass are its waypoints, clamped to its border zone (`border::Zone`) when given, and its
+//! flee point too, unclamped; its own flight (`fly`) moves it.
 //! Data: `environment.dragon` (Animal_SpaceDragon.wot and Gun_DragonBreath.wot via tools/export_environment.py) for its brain, and
 //! the class `Animal_SpaceDragon` (`ships/Animal_SpaceDragon/ship.json`) for its damage sections: a dragon carries `Health` and takes
 //! every hit through the one hit routine (#950). It is never destroyed: at 0 it stays in the world and flees.
@@ -18,13 +20,18 @@ use crate::rules::Stance;
 use crate::{Scenario, Ship, game_to_bevy};
 
 #[derive(Component)]
+#[component(on_insert = crate::border::take_world)]
 pub struct Dragon {
     pub stance: Stance,
     /// 'Dragon - Set Damage Threshold': it breaks off while the fraction of its strength lost is at least this (default 1.0).
     pub threshold: f32,
-    pub border: Option<String>,
-    pub home: Option<Vec3>,
     pub attack: Vec<String>,
+    /// Its border zone (`Set/Clear Group/Unit Border Zone`, `Set Group/Unit Border Zone Return Point`), as a ship's.
+    pub zone: crate::border::Zone,
+    /// The follower's waypoints still ahead on its scripted path (`Follow Path`), clamped to the zone when given.
+    pub waypoints: Vec<Vec3>,
+    /// A looping path's points, as clamped when it was given: the follower starts them again once it has run out.
+    looping: Option<Vec<Vec3>>,
     /// Its class in the library (`Animal_SpaceDragon`); `None` when the import has none (`Dragon::class` falls back).
     class: Option<usize>,
     /// Current target: set by the scan or an attack order, kept while nothing nearer is in range.
@@ -111,9 +118,10 @@ impl Dragon {
         Dragon {
             stance: Stance::Aggressive,
             threshold: 1.0,
-            border: None,
-            home: None,
             attack: vec![],
+            zone: default(),
+            waypoints: vec![],
+            looping: None,
             class: None,
             target: None,
             pass: None,
@@ -133,6 +141,14 @@ impl Dragon {
     /// Its class: the library's `Animal_SpaceDragon`, else the fallback.
     pub fn class<'a>(&self, lib: &'a Library) -> &'a Class {
         self.class.and_then(|c| lib.classes.get(c)).unwrap_or_else(|| fallback())
+    }
+    /// `Follow Path` on the follower, as a ship's (`Ship::set_course`): every point clamped to the zone from `pos`, the course started
+    /// at the point nearest `pos` when `closest`; a loop starts the whole clamped path again once it has run out.
+    pub fn set_course(&mut self, pos: Vec3, points: &[Vec3], closest: bool, looping: bool) {
+        let full: Vec<Vec3> = points.iter().map(|p| self.zone.clamp(pos, *p)).collect();
+        let from = if closest { crate::nearest(0..full.len(), pos, |i| full[*i]).unwrap_or(0) } else { 0 };
+        self.waypoints = full[from..].to_vec();
+        self.looping = looping.then_some(full);
     }
     /// The flee test, redone every tick: no latch and no healing, so raising the threshold re-engages it. A dragon at 0 keeps fleeing
     /// at the default threshold.
@@ -164,17 +180,17 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, data:
         let forward = crate::scenario::game_rotation(&d["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
         let id = d["id"].as_i64().unwrap_or(-1);
-        let mut animal = SpaceAnimal::new(group, 9.0, Vec3::ZERO, id.max(0) as u64, true);
-        animal.speed = parsed.max_speed;
+        let animal = SpaceAnimal::new(group, 9.0, Vec3::ZERO, id.max(0) as u64, true);
         commands.spawn((
             Scenario,
             animal,
             Dragon {
                 stance: Stance::Aggressive,
                 threshold: 1.0,
-                border: None,
-                home: None,
                 attack: vec![],
+                zone: default(),
+                waypoints: vec![],
+                looping: None,
                 class,
                 target: None,
                 pass: None,
@@ -211,7 +227,7 @@ fn breath_dir(d: Vec3, s: f32) -> Vec3 {
 }
 
 /// Movement (step 7.2): a dragon is integrated like a ship; its decision only set the velocity and the heading to turn toward.
-fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transform)>) {
+pub(crate) fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transform)>) {
     let dt = time.delta_secs();
     for (d, animal, mut tf) in &mut dragons {
         if !animal.visible {
@@ -224,7 +240,7 @@ fn fly(time: Res<Time>, mut dragons: Query<(&Dragon, &SpaceAnimal, &mut Transfor
     }
 }
 
-fn think(
+pub(crate) fn think(
     time: Res<Time>,
     active: Option<Res<crate::rules::BattleScript>>,
     mut dragons: Query<(Entity, &mut Dragon, &Health, &mut SpaceAnimal, &Transform, Option<&crate::scenario::SpawnIndex>), Without<Ship>>,
@@ -239,9 +255,10 @@ fn think(
         let def = d.def.clone();
         let DragonDef { max_speed, sight, muzzle, reload, range, .. } = *def;
         if !animal.visible {
-            animal.paused = false;
             continue;
         }
+        let pos = tf.translation;
+        d.zone.note(pos);
         let flees = d.flees(d.class(&lib), hp);
         // Roars (WOT: every 7..13 s, heard within 700).
         d.roar_in -= dt;
@@ -279,19 +296,17 @@ fn think(
         if d.stance == Stance::Dummy {
             d.target = None;
         }
-        // Steering goal: while past its threshold it loiters at the border-zone return point (not clamped to the zone); otherwise
-        // return inside the border zone, or fly through the target and out 150 beyond it (restarting after 20 s or 150 clear), or
-        // follow the rules' path. A Persistent dragon only follows its scripted path.
-        let back = d.border.as_deref().and_then(|z| crate::rules::leash(sc, z, d.home, tf.translation));
+        // The follower's goal: while past its threshold it loiters at the border-zone return point (the one goal not clamped to the
+        // zone); otherwise it flies through the target and out 150 beyond it (restarting after 20 s or 150 clear), or follows the
+        // rules' path. A Persistent dragon only follows its scripted path. Every other goal is clamped to the zone when it is given, so
+        // a dragon outside its zone is sent to its return point; nothing else steers it back.
         let attacking = target.filter(|_| d.stance != Stance::Persistent);
         let goal = if flees {
             // Each dragon its own wobble, by its spawn number (not the entity id, #369 section 3).
             let n = number.map_or(0, |n| n.0) as f32;
             let k = ops::sin_cos(now * 7.3 + n * 1.7);
             let r = (ops::sin(now * 3.1 + n).abs()) * 10.0;
-            Some(d.home.unwrap_or(tf.translation + tf.forward() * 100.0) + Vec3::new(k.0, 0.0, k.1) * r)
-        } else if let Some(b) = back {
-            Some(b)
+            Some(d.zone.return_point.unwrap_or(pos + tf.forward() * 100.0) + Vec3::new(k.0, 0.0, k.1) * r)
         } else if let Some(t) = attacking {
             if d.pass.is_some() && (now - d.pass_start > 20.0 || surface(t.1) >= 150.0) {
                 d.pass = None;
@@ -303,24 +318,32 @@ fn think(
                 // PROVISIONAL: the point 150 beyond is taken along the target's heading.
                 d.pass = Some(t.1 + ships.get(t.0).map_or(Vec3::NEG_Z, |s| s.1.forward().as_vec3()) * 150.0);
             }
-            Some(d.pass.unwrap_or(t.1))
+            let to = d.pass.unwrap_or(t.1);
+            Some(d.zone.clamp(pos, to))
         } else {
-            None
+            // The scripted path: the follower's arrival test drops each point reached; a loop starts again from its first point.
+            if d.waypoints.is_empty()
+                && let Some(p) = &d.looping
+            {
+                d.waypoints = p.clone();
+            }
+            let speed = d.drive.length();
+            crate::ship::reached(&mut d.waypoints, pos, speed);
+            d.waypoints.first().copied()
         };
-        animal.paused = goal.is_some();
         (d.drive, d.face) = (Vec3::ZERO, None);
         if let Some(g) = goal {
             let delta = (g - tf.translation).with_y(0.0);
             let dist = delta.length();
             let speed = if dist < 2.0 { 0.0 } else { max_speed.min(dist / dt.max(1e-3)) };
             let dir = delta.normalize_or_zero();
-            animal.velocity = dir * speed;
             d.drive = dir * speed;
             let face = attacking.filter(|_| d.pass.is_none()).map_or(dir, |t| (t.1 - tf.translation).with_y(0.0).normalize_or(dir));
             if face.length_squared() > 0.5 {
                 d.face = Some(crate::geom::heading_of(face));
             }
         }
+        animal.velocity = d.drive;
         // Breath: in range and roughly facing.
         if let Some(t) = target
             && d.cooldown <= 0.0

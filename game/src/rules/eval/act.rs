@@ -6,7 +6,7 @@ use super::*;
 
 /// A follow-path order for `units` on the path named by field `path_key`; 'Follow Mode' "loop" repeats it.
 pub(super) fn follow(units: Vec<Entity>, a: &Value, path_key: &str, closest: bool) -> Fx {
-    Fx::Path { units, path: s(a, path_key).into(), closest, looping: s(a, "Follow Mode") == "loop" }
+    Fx::Path { units, path: s(a, path_key).into(), closest, mode: crate::combat::PathMode::parse(s(a, "Follow Mode")) }
 }
 
 impl Script {

@@ -470,7 +470,7 @@ fn whales_receive_paths_visibility_and_reprimand_after_attack() {
     sc.init_done = true;
     sc.flags.insert("All Ships @ Nebula".into(), true);
     let (effects, _) = sc.step(&units, 0.1, false);
-    assert!(effects.iter().any(|f| matches!(f, Fx::Path { units: u, path, looping: true, .. } if u.contains(&units[1].e) && path == "Space Whale Path")));
+    assert!(effects.iter().any(|f| matches!(f, Fx::Path { units: u, path, mode: crate::combat::PathMode::Loop, .. } if u.contains(&units[1].e) && path == "Space Whale Path")));
     assert!(effects.iter().any(|f| matches!(f, Fx::Velocity(u, v) if u.contains(&units[1].e) && *v == 12.0)));
     assert!(effects.iter().any(|f| matches!(f, Fx::Visible(u, true) if u.contains(&units[1].e))));
     assert!(sc.hostile(PLAYER, "Whales"));
@@ -893,9 +893,6 @@ fn polygons_skip_malformed_vertices_and_unknown_volumes_contain_nothing() {
     assert!(Region::from_json(&Value::Null).centroid().is_none());
     let sc = bare_script(serde_json::json!({"Zone": [[0, 0], [10, 0], [10, 10], [0, 10], [null, 3]]}), Value::Null);
     assert!(sc.volume("No Such Volume").is_empty());
-    assert!(leash(&sc, "No Such Volume", None, Vec3::new(1e6, 0.0, 0.0)).is_none());
-    assert!(leash(&sc, "Zone", None, Vec3::new(5.0, 2.0, -5.0)).is_none(), "inside its zone");
-    assert_eq!(leash(&sc, "Zone", None, Vec3::new(50.0, 2.0, -5.0)), Some(Vec3::new(5.0, 2.0, -5.0)), "outside: back to the centre");
 }
 #[test]
 #[ignore = "needs imported assets"]

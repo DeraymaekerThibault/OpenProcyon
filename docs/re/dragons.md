@@ -74,6 +74,14 @@ target a rule gave it. Aggressive, Persistent and Neutral scan every tick for th
 routine. Nothing reacts to being hit: a dragon does not turn on whoever shot it. With no target it follows a scripted path, else wanders (new waypoint
 100-200 units away in a random direction).
 
+**Movement (#951).** A dragon moves on the waypoint follower ships use, with its own flight (full speed 12 toward its goal, stopping within 2):
+its scripted path (`Group to follow path`), the attack pass and the flee point are its waypoints, with the follower's arrival test. Its border
+zone is a ship's (docs/re/movement.md "Border zone"): `Set/Clear Group/Unit Border Zone` and the return point act on it, the path and the
+attack goal are clamped to it when given, and nothing steers a dragon outside its zone back except that every goal it is then given becomes the
+return point (the fixed one, else its last inside point). The flee point alone is not clamped. Remake: `dragons.rs` (`Dragon::set_course`,
+`think`). PROVISIONAL: the remake gives the attack and flee goals each tick and resumes the scripted path once they end (the original's
+list after an attack is not read); wander is not built.
+
 **Attack routine.** No stand-off: it flies to the target's current position (through it), then to a point 150 units beyond, and starts again after 20 s or
 once the surface distance is 150 or more.
 
