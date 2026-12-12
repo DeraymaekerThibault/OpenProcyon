@@ -20,7 +20,6 @@ use serde_json::Value;
 use super::*;
 use apply::each_ship;
 pub use dev_console::enabled as console_enabled;
-pub use mission_ai::leash;
 use mission_ai::{follow_path, mission_ai, path_points};
 pub(super) use presentation::{EventFx, event_effect};
 pub use presentation::{MissionScreen, screen};
@@ -194,7 +193,7 @@ pub(super) fn build_world(
     script: &mut Script,
     kind: WorldKind,
     ships: &Query<RuleShip>,
-    animals: &Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    animals: &apply::Animals,
     rocks: &Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
     fx: &apply::FxParam,
     lib: &Library,
@@ -255,7 +254,7 @@ fn update(
     mut fired: MessageReader<Fired>,
     mut killed: MessageReader<Destroyed>,
     rocks: Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
-    mut animals: Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    mut animals: apply::Animals,
     mut commands: Commands,
     assets: Res<AssetServer>,
     mut ships: Query<RuleShip>,

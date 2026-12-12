@@ -193,7 +193,10 @@ pub enum Fx {
         units: Vec<Entity>,
         path: String,
         closest: bool,
-        looping: bool,
+        /// The follow mode: ships, dragons and space animals loop on `loop` only; rocks take every mode.
+        mode: crate::combat::PathMode,
+        /// `Group to follow path`: a fleet holding formation gives it to its leader (`follow_path`); a setup path or a flock's does not.
+        fleet: bool,
     },
     Asteroids {
         units: Vec<Entity>,
@@ -250,9 +253,9 @@ pub enum Fx {
     Damage(Vec<Entity>, f32),
     Hold(Vec<Entity>, bool),
     ResetHits(Vec<Entity>),
-    /// 'Set/Clear Group/Unit Border Zone': the volume the units are leashed to (None clears it).
+    /// 'Set/Clear Group/Unit Border Zone': the polygon the units' waypoints are clamped to (None: the world box again).
     Border(Vec<Entity>, Option<String>),
-    /// 'Set Group/Unit Border Zone Return Point': where a leashed unit heads when it strays outside its zone.
+    /// 'Set Group/Unit Border Zone Return Point': the waypoint a unit outside its zone is given instead of any other.
     ReturnPoint(Vec<Entity>, Vec3),
     Towable(Vec<Entity>, bool),
     Movable(Vec<Entity>, bool),

@@ -88,11 +88,18 @@ impl Asteroid {
     }
 }
 
+/// A belt's speed and tumble intervals, drawn for each rock at its setup (`Setup Asteroid Belt`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BeltDraw {
+    pub speed: [f32; 2],
+    pub tumble: [f32; 2],
+}
+
 #[derive(Message)]
 pub struct AsteroidSetup {
     pub units: Vec<Entity>,
-    pub speed: [f32; 2],
-    pub tumble: [f32; 2],
+    /// `Setup Asteroid Belt`'s draws; None for `Group to follow path`, which gives the rocks the path alone (#951).
+    pub draw: Option<BeltDraw>,
     pub path: Vec<Vec3>,
     pub closest: bool,
     pub mode: PathMode,
@@ -112,16 +119,18 @@ pub fn asteroid_motion(
 ) {
     for setup in setups.read() {
         assert!(
-            setup.speed.iter().chain(&setup.tumble).all(|v| v.is_finite() && *v >= 0.0) && setup.speed[0] <= setup.speed[1] && setup.tumble[0] <= setup.tumble[1],
+            setup.draw.is_none_or(|d| d.speed.iter().chain(&d.tumble).all(|v| v.is_finite() && *v >= 0.0) && d.speed[0] <= d.speed[1] && d.tumble[0] <= d.tumble[1]),
             "Invalid asteroid setup intervals"
         );
         let group: Vec<Entity> =
             crate::scenario::in_spawn_order(&spawn_order, setup.units.iter().copied(), |e| *e).into_iter().filter(|e| rocks.get(*e).is_ok_and(|r| r.1.hp > 0.0)).collect();
-        for &e in &group {
+        // `Group to follow path` (no draws) gives the path alone: the rocks keep their speed and tumble.
+        for &e in group.iter().filter(|_| setup.draw.is_some()) {
             let Ok((_, mut rock, _, mut drift)) = rocks.get_mut(e) else { continue };
+            let Some(d) = setup.draw else { continue };
             drift.0 = Vec3::ZERO; // A new rule-controlled velocity replaces previous contact motion.
-            let speed = rng.range(setup.speed[0], setup.speed[1]);
-            rock.tumble = rng.range(setup.tumble[0], setup.tumble[1]);
+            let speed = rng.range(d.speed[0], d.speed[1]);
+            rock.tumble = rng.range(d.tumble[0], d.tumble[1]);
             rock.velocity = rng.direction() * speed;
             rock.speed = speed;
             rock.axis = rng.direction();

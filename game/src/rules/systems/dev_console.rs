@@ -149,7 +149,7 @@ pub(super) fn run(
     lib: Res<Library>,
     mut orbit: ResMut<Orbit>,
     rocks: Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
-    mut animals: Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    mut animals: apply::Animals,
     mut commands: Commands,
     mut ships: Query<RuleShip>,
     mut extra: Extra,

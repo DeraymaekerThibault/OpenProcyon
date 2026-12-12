@@ -437,8 +437,8 @@ pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
 /// campaign map, at any range otherwise: `in_reach`), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
 /// failing both, a fleet mate's or an ally's target. An explicit order names a target that cannot be overridden (`choose_target`;
 /// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The attack itself is `attack`. With no target a skirmish computer ship explores (`Explore`); a mission
-/// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows, border
-/// leash, follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
+/// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows,
+/// follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
 pub fn ai(
     cfg: Res<Config>,
     mut ships: Query<(Entity, &Transform, &mut Ship, &Health, Has<crate::commands::Commander>, Option<&FleetPilot>, Option<&FleetMember>, Option<&combat::GunStates>)>,
@@ -728,15 +728,9 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         let target = fraction * max_speed(ship, class, health) * ship.avoid * ph.mass / (ph.mass + ship.tow_mass);
         let mut want = None;
         if let Some(&wp) = ship.waypoints.first() {
-            let d = wp - tf.translation;
-            let dist = d.length();
-            // Intermediate markers are taken early (about 3 s of travel) so the ship cuts the corner instead of overshooting wide.
-            let reach = if ship.waypoints.len() > 1 { (ship.speed.abs() * 3.0).max(3.0) } else { 3.0 };
-            if dist < reach {
-                // The original ship sails straight on past the last marker at the same order and speed.
-                ship.waypoints.remove(0);
-            } else {
-                want = Some(crate::geom::heading_of(d));
+            // The original ship sails straight on past the last marker at the same order and speed.
+            if !reached(&mut ship.waypoints, tf.translation, ship.speed.abs()) {
+                want = Some(crate::geom::heading_of(wp - tf.translation));
             }
         } else if let Some(g) = ship.goal {
             want = Some(g);
@@ -781,6 +775,19 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         let roll = roll + (lean - roll).clamp(-ROLL_RATE * dt, ROLL_RATE * dt);
         tf.rotation = Quat::from_rotation_y(ship.heading) * Quat::from_rotation_z(roll);
     }
+}
+
+/// The waypoint follower's arrival test, for ships and dragons alike (#951): the first point of `waypoints` counts as reached, and is
+/// dropped, within 3 of `pos` when it is the last, and within about 3 s of travel at `speed` (at least 3) when more follow, so the mover
+/// cuts the corner instead of overshooting wide. Returns whether it dropped one.
+pub fn reached(waypoints: &mut Vec<Vec3>, pos: Vec3, speed: f32) -> bool {
+    let Some(&wp) = waypoints.first() else { return false };
+    let reach = if waypoints.len() > 1 { (speed * 3.0).max(3.0) } else { 3.0 };
+    let hit = wp.distance(pos) < reach;
+    if hit {
+        waypoints.remove(0);
+    }
+    hit
 }
 
 pub fn approach_speed(speed: f32, target: f32, rate: f32, dt: f32) -> f32 {

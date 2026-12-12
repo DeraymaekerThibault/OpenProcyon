@@ -170,32 +170,39 @@ pub(super) fn mission_ai(
     }
 }
 
-/// Where a dragon outside its border zone `zone` should head: its return point, else the zone's centre. None while inside (or when
-/// the zone is unknown). PROVISIONAL: dragons leave this leash for the ship follower's clamp in #951 step 2; ships no longer use it.
-pub fn leash(sc: &Script, zone: &str, home: Option<Vec3>, pos: Vec3) -> Option<Vec3> {
-    let vol = sc.volume(zone);
-    if vol.len() < 3 || in_volume(vol, pos) {
-        return None;
-    }
-    home.or_else(|| vol.centroid().map(|c| Vec3::new(c.x, pos.y, -c.y)))
-}
-
+/// `Group to follow path` by mover (#951): when the group's first member is a ship of a fleet whose other members keep formation on
+/// their leader, the fleet's leader alone takes the path and the fleet follows it in formation; otherwise each member takes it in its own
+/// mover: a ship or a dragon on the waypoint follower (its border zone clamps every point; a loop restarts with the clamped points), a
+/// space animal on its own follower. Each chooses its closest start itself. Rocks take it on their path controller (`apply`, through
+/// `AsteroidSetup`). `fleet`: the rule `Group to follow path` (a ship's own setup path never goes to its leader). PROVISIONAL: "a fleet with members" is read as a fleet holding
+/// formation (`FleetPilot::hold` on a member other than the leader): this engine puts every ship of an owner in one fleet roster.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow_path(
     ships: &mut Query<RuleShip>,
-    animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    animals: &mut apply::Animals,
+    dragons: &mut apply::Dragons,
+    fleets: Option<&crate::ship::Fleets>,
+    fleet: bool,
     units: &[Entity],
     points: &[Vec3],
     closest: bool,
     looping: bool,
 ) {
-    for e in units {
+    let leader = units.first().filter(|_| fleet).and_then(|first| {
+        let fleet = fleets?.groups.get(&ships.get(*first).ok()?.ship.side).filter(|f| f.members.contains(first))?;
+        let formation = fleet.members.iter().skip(1).any(|m| ships.get(*m).ok().and_then(|s| s.pilot).is_some_and(|p| p.hold));
+        formation.then(|| fleet.members[0]).filter(|l| ships.contains(*l))
+    });
+    for e in leader.as_slice().iter().chain(if leader.is_some() { &[][..] } else { units }) {
         if let Ok((_, mut animal, tf, _)) = animals.get_mut(*e) {
-            animal.follow(points, tf.translation, closest, looping);
+            match dragons.get_mut(*e) {
+                Ok((mut d, _)) => d.set_course(tf.translation, points, closest, looping),
+                Err(_) => animal.follow(points, tf.translation, closest, looping),
+            }
             continue;
         }
         let Ok(RuleShipItem { ship: mut sh, transform: tf, mission: mut ms, .. }) = ships.get_mut(*e) else { continue };
-        // The path goes through the ship's follower, so its border zone clamps every point (`Ship::set_course`); a loop restarts
-        // with the clamped points. Continuous fleet followers supply leader-relative slots, not cloned path offsets.
+        // Continuous fleet followers supply leader-relative slots, not cloned path offsets.
         sh.set_course(tf.translation, points.iter().copied());
         let full = std::mem::take(&mut sh.waypoints);
         let from = if closest { (0..full.len()).nearest_to(tf.translation, |a| full[*a]).unwrap_or(0) } else { 0 };

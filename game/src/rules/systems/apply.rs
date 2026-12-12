@@ -17,6 +17,8 @@ pub(in crate::rules) type Bases<'w, 's> = Query<
 /// The dragons as the rule dispatcher reads them: the brain and the damage sections (#950).
 pub(in crate::rules) type Dragons<'w, 's> =
     Query<'w, 's, (&'static mut crate::dragons::Dragon, Option<&'static mut Health>), (With<crate::environment::SpaceAnimal>, Without<Ship>)>;
+/// The space animals (whales and dragons) as the rule dispatcher moves and shows them.
+pub(in crate::rules) type Animals<'w, 's> = Query<'w, 's, (Entity, &'static mut crate::environment::SpaceAnimal, &'static mut Transform, &'static mut Visibility), Without<Ship>>;
 pub(in crate::rules) type Mines<'w, 's> = Query<
     'w,
     's,
@@ -116,13 +118,7 @@ pub(in crate::rules) fn spawn_voice(commands: &mut Commands, assets: &AssetServe
 }
 
 /// Applies `fxs` to the world.
-pub(in crate::rules) fn apply(
-    fxs: Vec<Fx>,
-    env: &mut FxEnv,
-    commands: &mut Commands,
-    ships: &mut Query<RuleShip>,
-    animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
-) {
+pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Commands, ships: &mut Query<RuleShip>, animals: &mut Animals) {
     for fx in fxs {
         match fx {
             Fx::Formation(owner, kind, hold) => {
@@ -139,10 +135,13 @@ pub(in crate::rules) fn apply(
             }
             Fx::Asteroids { units, path, closest, mode, speed, tumble } => {
                 let path = path_points(env.paths, &path);
-                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, speed, tumble });
+                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: Some(crate::combat::BeltDraw { speed, tumble }) });
             }
-            Fx::Path { units, path, closest, looping } => {
-                follow_path(ships, animals, &units, &path_points(env.paths, &path), closest, looping);
+            Fx::Path { units, path, closest, mode, fleet } => {
+                let path = path_points(env.paths, &path);
+                follow_path(ships, animals, env.dragons, env.fleets, fleet, &units, &path, closest, mode == crate::combat::PathMode::Loop);
+                // The group's rocks on their own path controller, with the follow mode as it is (#951).
+                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: None });
             }
             Fx::MeteorPath { group, path, closest, mode } => {
                 let path = path_points(env.paths, &path);
@@ -471,13 +470,13 @@ pub(in crate::rules) fn apply(
                 }
             }
             Fx::Border(u, zone) => {
-                each_dragon(env.dragons, &u, |d| d.border.clone_from(&zone));
-                // A ship's zone: the named polygon, or the world box when cleared (or the volume is unknown).
+                // A ship's or dragon's zone: the named polygon, or the world box when cleared (or the volume is unknown).
                 let polygon = zone.as_deref().map(|z| env.script.volume(z)).filter(|r| r.len() >= 3);
+                each_dragon(env.dragons, &u, |d| d.zone.set_polygon(polygon.cloned()));
                 each_ship(ships, u, |s| s.ship.zone.set_polygon(polygon.cloned()));
             }
             Fx::ReturnPoint(u, p) => {
-                each_dragon(env.dragons, &u, |d| d.home = Some(p));
+                each_dragon(env.dragons, &u, |d| d.zone.return_point = Some(p));
                 each_ship(ships, u, |s| s.ship.zone.return_point = Some(p));
             }
             Fx::Towable(u, on) => marker(commands, u, !on, crate::docking::NoTow),
@@ -571,7 +570,7 @@ fn place(
     env: &FxEnv,
     commands: &mut Commands,
     ships: &mut Query<RuleShip>,
-    animals: &mut Query<(Entity, &mut crate::environment::SpaceAnimal, &mut Transform, &mut Visibility), Without<Ship>>,
+    animals: &mut Animals,
 ) {
     if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, mission, primary, .. }) = ships.get_mut(e) {
         tf.translation = p;

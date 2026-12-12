@@ -5,8 +5,8 @@ use serde_json::Value;
 use super::*;
 
 /// A follow-path order for `units` on the path named by field `path_key`; 'Follow Mode' "loop" repeats it.
-pub(super) fn follow(units: Vec<Entity>, a: &Value, path_key: &str, closest: bool) -> Fx {
-    Fx::Path { units, path: s(a, path_key).into(), closest, looping: s(a, "Follow Mode") == "loop" }
+pub(super) fn follow(units: Vec<Entity>, a: &Value, path_key: &str, closest: bool, fleet: bool) -> Fx {
+    Fx::Path { units, path: s(a, path_key).into(), closest, mode: crate::combat::PathMode::parse(s(a, "Follow Mode")), fleet }
 }
 
 impl Script {
@@ -59,7 +59,7 @@ impl Script {
                 self.map_text.insert(s(a, "Map Text Name").into(), b(a, "Visible On Starmap"));
             }
             T::GroupToFollowPath => {
-                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point")));
+                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point"), true));
                 out.push(Fx::MeteorPath {
                     group: s(a, "Group Name").into(),
                     path: s(a, "Path Name").into(),
@@ -68,7 +68,7 @@ impl Script {
                 });
             }
             T::SetupSpaceAnimalFlock => {
-                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point")));
+                out.push(follow(g("Group Name"), a, "Path Name", b(a, "Find Closest Point"), false));
                 out.push(Fx::Velocity(g("Group Name"), f(a, "Velocity")));
             }
             T::SetupAsteroidBelt => out.push(Fx::Asteroids {
@@ -218,7 +218,7 @@ impl Script {
                 let units: Vec<Entity> = w.iter().filter(|u| u.id == id).map(|u| u.e).collect();
                 out.push(Fx::Stance(units.clone(), Stance::parse(s(a, "AI Stance"))));
                 if self.paths.get(s(a, "Ship Path")).is_some() {
-                    out.push(follow(units, a, "Ship Path", false));
+                    out.push(follow(units, a, "Ship Path", false, false));
                 }
             }
             // Island setups are applied at spawn (campaign.rs: owner, combat strength); mission essential is the primary-alive loss rule.

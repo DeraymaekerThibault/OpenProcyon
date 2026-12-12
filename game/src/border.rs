@@ -1,6 +1,6 @@
-//! The border zone of a ship's waypoint follower (#951, docs/re/movement.md "Border zone"): every waypoint a ship is given is clamped
-//! to its zone when it is given (`Zone::clamp`, through `Ship::set_course`), and nothing steers a ship that is already outside back
-//! in. With no rule-set polygon the zone is the map's world box, buffer band included (`world_min`..`world_max`, else the square of
+//! The border zone of the waypoint follower ships and dragons share (#951, docs/re/movement.md "Border zone"): every waypoint a ship
+//! or dragon is given is clamped to its zone when it is given (`Zone::clamp`, through `Ship::set_course` and `Dragon::set_course`),
+//! and nothing steers one that is already outside back in. With no rule-set polygon the zone is the map's world box, buffer band included (`world_min`..`world_max`, else the square of
 //! `world_half`), so no ship is ever sent off the map. A human captain's ship outside its zone has its throttle zeroed at every think
 //! (`think`); the helmsman's line is `crew.rs`'s. PROVISIONAL: the default zone's exact edge is not yet checked against a stored
 //! waypoint in play.
@@ -123,13 +123,18 @@ impl Zone {
     }
 }
 
-/// The battle's world box for a ship created now: the `Playable` resource's, when battle setup has set one.
+/// The battle's world box for a ship or dragon created now: the `Playable` resource's, when battle setup has set one.
 pub(crate) fn take_world(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
     let Some(b) = world.get_resource::<Playable>().map(|p| p.0) else { return };
     if let Some(mut ship) = world.get_mut::<crate::Ship>(ctx.entity)
         && ship.zone.world != b
     {
         ship.zone.world = b;
+    }
+    if let Some(mut dragon) = world.get_mut::<crate::dragons::Dragon>(ctx.entity)
+        && dragon.zone.world != b
+    {
+        dragon.zone.world = b;
     }
 }
 

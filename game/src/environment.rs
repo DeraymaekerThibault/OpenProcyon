@@ -386,8 +386,6 @@ pub struct SpaceAnimal {
     line_from: Option<Vec3>,
     call_in: f32,
     calls: usize,
-    /// Another system (dragons.rs) is steering it: no path following or calls here.
-    pub paused: bool,
 }
 impl SpaceAnimal {
     pub fn new(home: &str, radius: f32, offset: Vec3, id: u64, visible: bool) -> Self {
@@ -405,7 +403,6 @@ impl SpaceAnimal {
             line_from: None,
             call_in: 3.0 + (id % 7) as f32,
             calls: id as usize,
-            paused: false,
         }
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> Unit {
@@ -720,7 +717,8 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
 fn update(
     time: Res<Time>,
     active: Option<Res<crate::rules::BattleScript>>,
-    mut animals: Query<(&mut SpaceAnimal, &mut Transform, Has<crate::dragons::Dragon>), (Without<Ship>, Without<crate::combat::Asteroid>)>,
+    // Dragons move on the ship waypoint follower (dragons.rs), not here.
+    mut animals: Query<(&mut SpaceAnimal, &mut Transform), (Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::dragons::Dragon>)>,
     ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
     rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
     lib: Option<Res<crate::combat::Library>>,
@@ -731,21 +729,18 @@ fn update(
     let def = active.as_ref().map_or(&Value::Null, |a| &a.environment()["whale"]);
     // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
     let mut bodies = vec![];
-    if animals.iter().any(|(a, _, dragon)| !dragon && a.visible && !a.paused && a.speed > 0.0) {
+    if animals.iter().any(|(a, _)| a.visible && a.speed > 0.0) {
         if let Some(lib) = lib {
             bodies
                 .extend(ships.iter().filter(|(_, _, v)| v.is_none_or(|v| *v != Visibility::Hidden)).map(|(tf, s, _)| avoid::Body::hull(lib.classes[s.class].collision_bounds, tf)));
         }
         bodies.extend(rocks.iter().filter(|(_, a)| a.radius > 0.0).map(|(tf, a)| avoid::Body::rock(tf.translation, a.radius)));
     }
-    for (mut animal, mut tf, dragon) in &mut animals {
-        if !animal.visible || animal.paused {
+    for (mut animal, mut tf) in &mut animals {
+        if !animal.visible {
             continue;
         }
-        animal.advance_around(&mut tf, dt, if dragon { &[] } else { &bodies });
-        if dragon {
-            continue; // dragons roar in dragons.rs
-        }
+        animal.advance_around(&mut tf, dt, &bodies);
         animal.call_in -= dt;
         if animal.call_in <= 0.0 {
             if let Some(sounds) = def["sounds"].as_array().filter(|a| !a.is_empty()) {
