@@ -46,7 +46,7 @@ fn a_star_blast_strikes_every_section_once_as_its_ring_passes_and_spares_nobody(
     let e = app.world_mut().spawn((Transform::default(), ship, Health::new(c))).id();
     // Fired by the ship's own side: it is struck all the same (same side: no difficulty factor).
     let at = Vec3::new(20.0, 0.0, 0.0);
-    let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some((Side::Enemy, false)), radius, duration: 3.0, age: 0.0 };
+    let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some(Side::Enemy), radius, duration: 3.0, age: 0.0 };
     app.world_mut().spawn((blast, Transform::from_translation(at)));
     for _ in 0..100 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 30.0));
@@ -97,7 +97,7 @@ fn a_blast_rolls_its_damage_in_creation_order_not_query_order() {
             let hp = Health::new(&app.world().resource::<Library>().classes[class]);
             ids[n as usize] = app.world_mut().spawn((ship(n, x), hp)).id();
         }
-        let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some((Side::Enemy, false)), radius, duration: 3.0, age: 0.0 };
+        let blast = Blast { bullet: bullet.into(), shooter: None, owner: Some(Side::Enemy), radius, duration: 3.0, age: 0.0 };
         app.world_mut().spawn((blast, Transform::default()));
         for _ in 0..100 {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0 / 30.0));
@@ -150,7 +150,7 @@ fn storm_wind_uses_weather_damage_and_respects_mission_protection() {
         app.world_mut().write_message(Strike { victim: p, damage: tables["wind"].clone(), section: k });
     }
     app.update();
-    let f = crate::combat::difficulty::factor(app.world().resource::<crate::scenario::Difficulty>().0, false, false, true, false);
+    let f = crate::combat::difficulty::factor(app.world().resource::<crate::scenario::Difficulty>().0, false, false, true);
     let lost = before2 - app.world().get::<Health>(p).unwrap().sections[k];
     assert!(f < 1.0 && lost <= 21.0 * f + 3.0, "the human's ship takes the difficulty factor ({lost} lost, factor {f})");
 }
@@ -180,7 +180,7 @@ fn a_ram_hits_only_the_section_nearest_the_contact() {
     app.world_mut().write_message(crate::collision::Ram { a, b, damage, at });
     app.update();
     let sounds: Vec<String> = app.world_mut().resource_mut::<Messages<crate::audio::Sfx>>().drain().map(|s| s.name).collect();
-    assert!(sounds.len() == 1 && sounds[0].starts_with("Damage_"), "the struck section's own damage sound: {sounds:?}");
+    assert!(sounds.is_empty(), "a ship's ram plays no Damage_ sound (the collision sound is the contact's): {sounds:?}");
     let hp = &app.world().get::<Health>(a).unwrap().sections;
     assert_eq!(hp[0], (full[0] - damage).max(0.0), "the nearest section takes it all");
     // It kills the 120-point bow, which spills 0.4 of the hit to its neighbours only.
@@ -202,7 +202,7 @@ fn a_hit_on_a_dead_section_spills_four_tenths_to_its_neighbours() {
     let mut hp = Health::new(class);
     hp.sections[k] = 0.0;
     let full = hp.sections.clone();
-    apply_ship_hit(class, &mut hp, k, [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng(7));
+    apply_hit(class, &mut hp, k, [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng(7));
     for (n, (now, was)) in hp.sections.iter().zip(&full).enumerate() {
         let want = if class.sections[k].adjacent.contains(&n) { was - 4.0 } else { *was };
         assert!((now - want).abs() < 1e-4, "{}: {now} vs {want}", class.sections[n].label);
@@ -223,4 +223,18 @@ fn lob_arc_lands_on_the_aim_point() {
     }
     assert!(p.distance(d) < 1.5, "landed {p} for {d}");
     assert!(super::super::lob_velocity(Vec3::new(10.0, 50.0, 0.0), 0.3, G).is_none(), "point above the arc");
+}
+
+/// #950: a blast walks ships, then islands, then dragons, each by its own creation number. Islands and dragons are numbered by
+/// separate counters, so an island and a dragon of the same number never tie whatever order the query meets them in.
+#[test]
+fn a_blast_walks_ships_then_islands_then_dragons() {
+    use crate::scenario::SpawnIndex;
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let dragon = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), crate::dragons::Dragon::test(), SpawnIndex(0))).id();
+    let island = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), ArmedBase { class: 0 }, SpawnIndex(0))).id();
+    let ship = world.spawn((Transform::default(), Health::new(&crate::fixed_tests::synthetic_class()), Ship::new(0, Side::Player), SpawnIndex(5))).id();
+    let order = world.run_system_once(|spawn_order: Query<&SpawnIndex>, bodies: Bodies| walk_order(&spawn_order, &bodies)).unwrap();
+    assert_eq!(order, vec![ship, island, dragon]);
 }

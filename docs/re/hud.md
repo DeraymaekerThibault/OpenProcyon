@@ -116,6 +116,8 @@ screen. Not yet read: how a complete or failed task looks in the panel (the rema
 panel just above the bar, centred on it, about 440 x 170 px at 1440x1080 (blue nine-part frame, a scrollbar on its right, the thumb at the bottom while the list is at its end).
 - Content: every text line of the battle so far, one entry per wrapped line, each in the colour of the event that produced it. Sources in the original: crew speech
   (`[ Speaker ] text`), the critical-system-hit message of the primary ship (red), chat and alliance messages, and mission speech that has text.
+  A speech line whose event names a speaker enters the history as `[ ` + speaker + ` ] ` + text (static reading, #290); the subtitle is the
+  text alone. Remake: mission speech (`media.json` `speaker_name`, the speaker string resolved by the importer).
 - A line is added when its speech event starts playing, not when it is queued. Lines are word-wrapped to the panel width and kept for the whole battle (no cap found); a new battle starts empty.
   New lines scroll the list to its end. The panel is empty at battle start.
 - Opening it closes the fleet-commands bar; opening the star map closes it. Pressing the button again closes it.
@@ -130,6 +132,8 @@ panel just above the bar, centred on it, about 440 x 170 px at 1440x1080 (blue n
 A ship's name ribbon is tinted with the colour of the map player that owns it: in a Diablo Strait skirmish our banner is green, the same green as our name in the
 top-right roster (slots 1-3 green, navy blue, teal; `players[].color` in the map file gives all eight). The banner is fully opaque with the camera close to
 the deck. A rule's banner type ('Banner BlueTeam' ...) still overrides in missions. Not observed: enemy and allied banners in a frame.
+A capture retints the ribbon to the capturing team's colour (confirmed on the original by the owner, 2026-12: a blue Procyon banner taking a teal pirate banner).
+The remake copies the roster colour of the fleet the ship joins onto `PlayerColor` (`panels::sync_banner_colour`).
 
 **When a banner shows** (unchecked against play, 2026-11-20). The profile option "Ship Name Banners" has four
 values: 0 off, 1 "On When Close" (the default profile's value), 2 "On When Far", 3 always on. Every frame each ship's banner is opened or closed: with

@@ -1,7 +1,8 @@
 //! Typed descriptions of two scenery tables a mod writes, for their JSON Schemas (`collision.schema.json`, `docks.schema.json`):
 //! `data/collision.json` (what a scenery type collides with, `collision::Shapes`) and `data/docks.json` (the dock points of bases,
-//! islands and tenders, `docking::dockable_for`). Like [`super::MissionDoc`] these are descriptions only: the game reads both files as
-//! `serde_json::Value`, so a key the game starts to read must be added here too. Both files are objects keyed by scenery (or ship)
+//! islands and tenders, `docking::dockable_for`). The game reads `data/docks.json` (and each ship's `docks.json`) as [`DocksDoc`];
+//! like [`super::MissionDoc`], `CollisionDoc` is a description only (the game reads that file as `serde_json::Value`), so a key the
+//! game starts to read must be added here too. Both files are objects keyed by scenery (or ship)
 //! type; a mod's file adds or replaces whole entries (`modding::MERGED`). Every key is optional in the schema, unknown keys allowed.
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -55,7 +56,7 @@ pub struct BoxNodeDoc {
 }
 
 /// One entry of `data/docks.json`: where ships dock at a base, an island or (by ship id) a tender.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, Default)]
 pub struct DocksDoc {
     /// The dock points. A type with none is not dockable.
     pub points: Option<Vec<DockPointDoc>>,
@@ -64,7 +65,7 @@ pub struct DocksDoc {
 }
 
 /// One dock point.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, Clone, Debug, Default)]
 pub struct DockPointDoc {
     /// The point's name; the digits in it number the dock (`Dock_Point2` is dock 2, none is 0).
     pub label: Option<String>,

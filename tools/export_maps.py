@@ -1,6 +1,6 @@
 """Export World/*.twt skirmish maps -> assets/maps/<id>.json + index.json, scenery/skybox GLBs, map backdrops, music.
 
-Per map: English name/description (Strings/English_GameStrings.txt), MustAssembleFleet, players (name, team, start point,
+Per map: English name/description (Strings/English_GameStrings.txt), MustAssembleFleet, IsCampaign, players (name, team, start point,
 forward vector, FormationType), allied player pairs (`alliances`), skybox mesh, music track (first 'Play Music Track'), backdrop texture, and the static
 objects (islands, asteroids, bases) whose WOT names a Mesh Scene. Positions stay in game axes (x starboard, y fwd, z up).
 
@@ -105,6 +105,10 @@ def parse_twt(text):
         ship_names={},
         primaries=[],  # lists, not sets: export_campaign writes this dict as JSON
     )
+    # The map's campaign flag (the world's first 'IsCampaign': the 13 missions and both tutorials), written only when set: a map without
+    # the key is no campaign map unless it has a mission.json, so a custom mission whose map `extends` a skirmish map inherits no `false`.
+    if metadata.get("IsCampaign", False):
+        m["campaign"] = True
     size, buf = metadata.get("World Size - Max"), metadata.get("World Buffer Size")
     m["world_half"] = size[0] - buf if size is not None and buf is not None else None
     for b in list(blocks(nodes, "Team List - Element"))[

@@ -274,6 +274,7 @@ fn finish(f: impl FnOnce(&mut H)) -> String {
 fn class(h: &mut H, c: &Class) {
     let Class {
         name,
+        kind,
         race,
         scene,
         mounts,
@@ -287,7 +288,7 @@ fn class(h: &mut H, c: &Class) {
         sight,
         repair_fx,
         cloakable,
-        fuel,
+        dark_matter,
         points,
         crew_posts,
         length,
@@ -319,6 +320,10 @@ fn class(h: &mut H, c: &Class) {
         pick_distance: _,
     } = c;
     h.s(name);
+    // What a map object of the class is: armed or not, whose.
+    h.u(kind.kind as u64);
+    h.b(kind.takes_owner);
+    h.b(kind.armed);
     h.s(race);
     // The scene keys the break-apart clip, whose length decides when a destroyed ship is removed.
     h.opt(scene, |h, s| h.s(s));
@@ -334,7 +339,8 @@ fn class(h: &mut H, c: &Class) {
     // The repair effect's name picks the repair time class.
     h.opt(repair_fx, |h, s| h.s(s));
     h.b(*cloakable);
-    h.b(*fuel);
+    // A Dark Matter hull is never slowed by a nebula.
+    h.b(*dark_matter);
     h.u(u64::from(*points));
     h.u(u64::from(*crew_posts));
     h.f(*length);
@@ -425,6 +431,7 @@ fn gun(h: &mut H, g: &GunDef) {
         deviation,
         gravity,
         bullet,
+        secondary,
         family,
         bullet_family,
         bullet_torpedo,
@@ -452,6 +459,7 @@ fn gun(h: &mut H, g: &GunDef) {
     h.f(*burst_reload);
     range.iter().chain(ricochet).chain(deviation).chain(pitch_limits).for_each(|x| h.f(*x));
     h.s(bullet);
+    h.opt(secondary, |h, s| h.s(s));
     h.s(&format!("{family:?}"));
     h.s(&format!("{bullet_family:?}"));
     // PROVISIONAL: the turret's parts count, as the shot leaves from their poses.

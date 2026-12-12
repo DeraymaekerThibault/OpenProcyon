@@ -1,16 +1,18 @@
-//! Mission 1 setup: retail ship placements and the HUD text nodes. All behaviour comes from the data-driven rule interpreter in
-//! rules.rs (World/SinglePlayer/Mission01.twt); this file only spawns the units and holds their mission state.
-use crate::{Side, assets_dir, combat::Library, game_to_bevy};
+//! The campaign: its run, points, saves and custom missions, and the per-ship and per-base world state the rules read. A mission's
+//! battle is spawned like every other map's (`scenario::spawn`); its rules run in the one interpreter (`rules`).
+use crate::{Side, assets_dir};
 use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// Mission state of one unit. `owner` is the rules' player name (changes with 'Set Group/Unit Owner'); `id` its TWT world object id.
-#[derive(Component, Default)]
+/// The world state of one ship, as the rules read and change it; every ship has one (`Ship` requires it), with the original's
+/// defaults: visible, no invulnerability, lifeboat creation off until a rule sets it, the stance its captain starts with. `id` is its
+/// world object id (-1: none, a lobby-built or rule-spawned ship). Its owner is not here: a ship has one owner, `Ship::side`, and the
+/// rules' player name of it is the alliance table's (`alliance::Alliances::owner`).
+#[derive(Component)]
 pub struct MissionShip {
     pub id: i64,
     pub name: String,
-    pub owner: crate::names::Owner,
     pub hold_fire: bool,
     pub invuln: f32,
     pub visible: bool,
@@ -39,23 +41,61 @@ pub struct MissionShip {
     pub towed_course: Option<Vec<Vec3>>,
     /// Not retail: the standing order of the mission rule `OP Follow Group` (`rules::systems` mission AI keeps the station).
     pub follow: Option<rules::FollowOrder>,
+    /// The current throttle a rule last set ('Set Group Throttle Percent'): the ship sails at it while its captain has no target and
+    /// no path end or follow order sets one. It is no cap: a captain's attack throttle or a path end replaces it while they act.
+    pub throttle: Option<f32>,
 }
 use crate::rules;
-impl MissionShip {
-    /// A ship the rules can address, with nothing ordered yet: visible, neutral, no flags (every other field is its default).
-    pub fn placed(id: i64, name: String, owner: crate::names::Owner) -> Self {
-        MissionShip { id, name, owner, visible: true, ..default() }
+impl Default for MissionShip {
+    /// A ship the rules can address, with nothing ordered yet: visible, no world object, no flags.
+    fn default() -> Self {
+        MissionShip {
+            id: -1,
+            name: String::new(),
+            hold_fire: false,
+            invuln: 0.0,
+            visible: true,
+            stance: rules::Stance::default(),
+            ordered: None,
+            attack: Vec::new(),
+            flag: String::new(),
+            banner: String::new(),
+            looping: None,
+            stop_at_end: false,
+            create_lifeboats: false,
+            border: None,
+            return_point: None,
+            human: false,
+            warning_shots: false,
+            ram: false,
+            towed_course: None,
+            follow: None,
+            throttle: None,
+        }
     }
 }
-/// A mission base/island that rules can address ('*State Init* Setup Island'): `owner` is its group, e.g. 'AbandonedCamp'.
-#[derive(Component)]
+impl MissionShip {
+    /// A placed ship: world object `id` named `name`, everything else at its default.
+    pub fn placed(id: i64, name: String) -> Self {
+        MissionShip { id, name, ..default() }
+    }
+}
+/// A base, island or wreck that rules can address: `id` its world object id, `side` its one owner (the player's side in the alliance
+/// table; `NEUTRAL` for NO PLAYER, NO PLAYER for a volcano no Setup Island names too), which a capture or a 'Set Group/Unit Owner' changes,
+/// and `start` its owner before any capture: the one it started with, or a later rule's (a base whose owner differs from it was
+/// captured, for the skirmish end rules; a rule's hand-over is no capture, PROVISIONAL).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct MissionBase {
     pub id: i64,
-    pub owner: String,
+    pub side: Side,
+    pub start: Side,
 }
 impl MissionBase {
-    pub fn unit(&self, e: Entity, tf: &Transform, damage: f32) -> rules::Unit {
-        rules::Unit { owner: self.owner.as_str().into(), damage, ..rules::Unit::new(e, self.id, tf.translation) }
+    pub fn new(id: i64, side: Side) -> Self {
+        MissionBase { id, side, start: side }
+    }
+    pub fn unit(&self, e: Entity, tf: &Transform, damage: f32, table: &crate::alliance::Alliances) -> rules::Unit {
+        rules::Unit { owner: table.owner(self.side).as_str().into(), damage, ..rules::Unit::new(e, self.id, tf.translation) }
     }
 }
 #[derive(Resource, Default)]
@@ -64,6 +104,9 @@ pub struct CampaignPoints {
     /// Retail availability lists, distinct from purchased crew and equipped guns.
     pub crew: Vec<String>,
     pub arms: Vec<String>,
+    /// What the Crew and Arms screens open now offer: the mission's own lists (`crew_pool`, `arms_pool`), when it authors them. Not
+    /// saved and not part of the roster: what is merely offered crews no gun.
+    pub offer: Option<(Vec<String>, Vec<String>)>,
     pub outfit: crate::crew_arms::Outfit,
     /// Mission-start saves may carry purchases funded by points that the replay has not earned yet.
     replay_debt: u32,
@@ -72,6 +115,14 @@ pub struct CampaignPoints {
 }
 
 impl CampaignPoints {
+    /// The crew the screens offer: the mission's list while it authors one, else the availability list.
+    pub fn offered_crew(&self) -> &[String] {
+        self.offer.as_ref().map_or(&self.crew, |o| &o.0)
+    }
+    /// The guns the screens offer, as `offered_crew`.
+    pub fn offered_arms(&self) -> &[String] {
+        self.offer.as_ref().map_or(&self.arms, |o| &o.1)
+    }
     pub fn load() -> Self {
         campaign_points_path().map_or_else(Self::default, Self::load_from)
     }
@@ -113,6 +164,7 @@ impl CampaignPoints {
             arms: self.arms.clone(),
             outfit: self.outfit.clone(),
             replay_debt: earned.saturating_add(self.replay_debt).saturating_sub(self.total),
+            saved: None,
         }
     }
 
@@ -205,6 +257,9 @@ pub struct CampaignSave {
     pub arms: Vec<String>,
     pub outfit: crate::crew_arms::Outfit,
     pub replay_debt: u32,
+    /// Not retail: for the Load Campaign columns and Continue, when its file was last written (the file's modification time, not
+    /// stored in it); `None` for a save not read from a file.
+    pub saved: Option<std::time::SystemTime>,
 }
 
 pub fn string_list(v: &Value) -> Vec<String> {
@@ -226,6 +281,7 @@ impl CampaignSave {
             arms: list("arms"),
             outfit: crate::crew_arms::Outfit::from_json(&v["outfit"]),
             replay_debt: v["replay_debt"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
+            saved: None,
         })
     }
     fn to_json(&self) -> Value {
@@ -233,13 +289,21 @@ impl CampaignSave {
     }
 }
 
-/// Saves the Load screen offers: the shipped mission-start saves (`assets/saves`, read-only) then the player's own
-/// (`<data dir>/openprocyon/saves`). The flag is true for shipped ones.
+/// Saves the Load screen offers: the shipped mission-start saves (`assets/saves`, read-only) by name, then the player's own
+/// (`<data dir>/openprocyon/saves`), newest first. The flag is true for shipped ones.
 pub fn list_saves() -> Vec<(CampaignSave, bool)> {
     let read = |dir: std::path::PathBuf, shipped| {
-        let mut v: Vec<_> =
-            std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| Some((CampaignSave::from_json(&crate::data::try_json(&e.path())?)?, shipped))).collect();
-        v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let mut save = CampaignSave::from_json(&crate::data::try_json(&e.path())?)?;
+                save.saved = e.metadata().and_then(|m| m.modified()).ok();
+                Some((save, shipped))
+            })
+            .collect();
+        v.sort_by(|a, b| if shipped { a.0.name.cmp(&b.0.name) } else { b.0.saved.cmp(&a.0.saved).then_with(|| a.0.name.cmp(&b.0.name)) });
         v
     };
     let mut all = read(assets_dir().join("saves"), true);
@@ -268,18 +332,39 @@ pub fn write_save(s: &CampaignSave) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// The mission-start save (#939, read from the original): launching a campaign map writes a save under the mission's title when the
+/// saved-games list (`saves`, `list_saves`) has none of that name yet; the counters are those the mission starts with. PROVISIONAL: the
+/// title is the map's `name` ("Mission 01"); the original's is the text of the map's `name_id` (the mission's journal title), which the
+/// importer does not export.
+pub fn start_save(saves: &[(CampaignSave, bool)], points: &CampaignPoints, title: &str, mission: &str) -> Option<CampaignSave> {
+    // Names that differ only in what a file name drops are one file (`save_path`): a save of the player's is never overwritten.
+    (!saves.iter().any(|(s, _)| clean_name(&s.name) == clean_name(title))).then(|| points.snapshot(title, mission))
+}
+
 pub fn delete_save(name: &str) {
     if let Some(p) = save_path(name) {
         let _ = std::fs::remove_file(p);
     }
 }
 
-#[derive(Resource)]
-pub struct Mission {
-    pub id: String,
-    pub data: Value,
-    pub opening: Option<crate::briefing::Opening>,
-    pub script: rules::Script,
+/// The campaign chain being played (#939): what the next/restart flow and the campaign saves read. It exists only while a mission of
+/// the campaign is the battle (a retail mission, a tutorial or a mod's custom mission: a map launched from its `mission.json`), from
+/// its spawn (`scenario::spawn`) to the next battle start or the way back to the menus. What kind of map the battle is lives in
+/// `scenario::Battle`, its script in `rules::BattleScript`.
+#[derive(Resource, Clone, Debug, PartialEq, Eq)]
+pub struct CampaignRun {
+    /// The mission being played ("mission03", "tutorial", a custom mission's id).
+    pub mission: String,
+    /// `--ship`: the class the human's own ship became for a play-test of this one mission (its points do not count, and the next
+    /// mission starts without it).
+    pub ship: Option<String>,
+}
+impl CampaignRun {
+    /// Whether this run's victory points count toward the campaign total: a retail mission, played without `--ship` (tutorials and
+    /// mods' custom missions run the same interpreter but do not count).
+    pub fn scores(&self) -> bool {
+        is_campaign(&self.mission) && self.ship.is_none()
+    }
 }
 /// True when `map` names a scripted world (a campaign mission "mission01"... or a tutorial), as opposed to a skirmish map.
 pub fn is_mission(map: Option<&str>) -> bool {
@@ -338,15 +423,6 @@ pub struct CustomMission {
     pub campaign: String,
 }
 
-/// Not retail: `id` is a mission one of this launch's mods adds (`custom_missions`): the places that read keys only custom missions have
-/// (a map's `mines`) ask this, so retail missions and the tutorials are never affected.
-pub fn is_custom(id: &str) -> bool {
-    is_custom_in(custom_missions(), id)
-}
-fn is_custom_in(list: &[CustomMission], id: &str) -> bool {
-    list.iter().any(|m| m.id == id)
-}
-
 /// The custom missions of this launch's mods (`modding::active`), read once.
 pub fn custom_missions() -> &'static [CustomMission] {
     static LIST: std::sync::OnceLock<Vec<CustomMission>> = std::sync::OnceLock::new();
@@ -389,245 +465,69 @@ fn next_custom(list: &[CustomMission], id: &str) -> Option<String> {
     list.get(i + 1).filter(|n| n.campaign == list[i].campaign).map(|n| n.id.clone())
 }
 
-#[cfg(test)]
-pub fn load() -> Mission {
-    load_id("mission01")
+/// The files of the map folder `dir` that belong to its mission, not to its map: `mission.json` (`rules::BattleScript::load` reads it), and
+/// `media.json` unless the folder has a skirmish `script.json`, whose script reads `media.json` too. The rest of
+/// the folder is the map's: `map.json`, `script.json`, `backdrop.png`, and the `speech/` files (found by name in any map's folder, so
+/// not tied to one mission).
+pub fn mission_files(dir: &std::path::Path) -> Vec<&'static str> {
+    if dir.join("script.json").is_file() { vec!["mission.json"] } else { vec!["mission.json", "media.json"] }
 }
 
-/// Not retail: debug launch options (`--fire-rule`, `--start-at`), set once by `run` and applied to every script loaded: a campaign mission's
-/// (`try_load_id`) and a skirmish map's (`SkirmishScript::load`).
-static START: std::sync::OnceLock<(Vec<String>, Option<(f32, f32)>)> = std::sync::OnceLock::new();
-/// Hands the debug launch options to a script about to run: a campaign mission's or a skirmish map's (`SkirmishScript::load`). The first
-/// `step` consumes them (`Script::fire_start_rules`).
-pub fn apply_start(script: &mut rules::Script) {
-    apply_start_options(script, START.get());
-}
-/// `apply_start` with the options given (a test's; the real ones are process-wide).
-pub fn apply_start_options(script: &mut rules::Script, options: Option<&(Vec<String>, Option<(f32, f32)>)>) {
-    if let Some((rules, at)) = options {
-        (script.start_rules, script.start_at) = (rules.clone(), *at);
-    }
-}
-/// Whether `--fire-rule` or `--start-at` was given.
-pub fn start_requested() -> bool {
-    START.get().is_some_and(|(rules, at)| !rules.is_empty() || at.is_some())
-}
-pub fn set_start(rules: Vec<String>, at: Option<(f32, f32)>) {
-    let _ = START.set((rules, at));
-}
-
-/// The findings of `rules::cli::report_lines` for a mission of mod `from`, each prefixed with the mod: what `load_id` logs.
-fn check_log_lines(id: &str, from: &str, dir: &std::path::Path) -> Vec<String> {
-    rules::cli::report_lines(id, dir).into_iter().map(|l| format!("mod {from}: {l}")).collect()
-}
-
-/// `mission.json` and `media.json` of a map folder; the error names the file and the mod that provides it.
-fn read_mission_files(dir: &std::path::Path) -> Result<(Value, Value), String> {
-    let from = ["mission", "media", "map"].iter().find_map(|n| crate::data::mod_of(&dir.join(format!("{n}.json"))));
-    let read = |name: &str| crate::data::load_as::<Value>(&dir.join(format!("{name}.json")), from.as_deref()).map_err(|e| e.to_string());
-    Ok((read("mission")?, read("media")?))
-}
-
-/// `try_load_id` for callers that cannot go on without the mission (the retail missions in tests).
-pub fn load_id(id: &str) -> Mission {
-    try_load_id(id).unwrap_or_else(|e| panic!("{e}"))
-}
-
-/// Loads `maps/<id>/mission.json` and `media.json`, or says which file (and which mod provides it) is missing or invalid.
-pub fn try_load_id(id: &str) -> Result<Mission, String> {
-    let (data, media) = read_mission_files(&assets_dir().join(format!("maps/{id}")))?;
-    // A mission a mod adds or overrides is checked like `--check-mission` does; retail missions are not re-checked at load.
-    let file = assets_dir().join(format!("maps/{id}/mission.json"));
-    if let (Some(from), Some(dir)) = (crate::data::mod_of(&file), file.parent()) {
-        for line in check_log_lines(id, &from, dir) {
-            eprintln!("{line}");
-        }
-    }
-    let mut script = rules::Script::new(&data, media);
-    // The scripted opening NIS (briefing.rs) only exists for mission 1; later missions start at once and run their own NIS rules.
-    // A mod's `mission01` without the data it reads starts without the opening.
-    script.briefing_opening = id == "mission01"
-        && match crate::briefing::opening_problem(&data) {
-            None => true,
-            Some(why) => {
-                eprintln!("error: mod {}: maps/mission01/mission.json: {why}; the mission starts without the scripted opening", crate::data::mod_of(&file).unwrap_or_default());
-                false
-            }
-        };
-    apply_start(&mut script);
-    Ok(Mission { id: id.into(), data, opening: script.briefing_opening.then(default), script })
-}
-
-/// `bases`: the map's scenery entities with their exported object records (id, type); those that a rule sets up become `MissionBase`s.
-pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, fxl: &crate::fx::FxLib, id: &str, bases: &[(Entity, Value)]) {
-    let mission = match try_load_id(id) {
-        Ok(m) => m,
-        Err(why) => {
-            eprintln!("error: {why}; the mission cannot start, back to the main menu");
-            commands.queue(|world: &mut World| world.resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Main));
-            return;
-        }
-    };
-    let setups =
-        |kind: &'static str| mission.data["rules"].as_array().into_iter().flatten().flat_map(|r| r["actions"].as_array().into_iter().flatten()).filter(move |a| a["Type"] == kind);
-    let islands: Vec<(i64, String, i32, crate::combat::IslandGunnery)> = setups("*State Init* Setup Island")
-        .filter_map(|a| {
-            let stance = a["AI Stance"].as_str().unwrap_or_default().to_lowercase();
-            let gunnery = crate::combat::IslandGunnery {
-                // Green/Average/Elite scale the spread by 0.7/0.4/0.1; the "CREW SKILL LEVEL" placeholder leaves it at 1.
-                accuracy: match a["Gunnery Level"].as_str().unwrap_or_default() {
-                    "Green" => 0.7,
-                    "Average" => 0.4,
-                    "Elite" => 0.1,
-                    _ => 1.0,
-                },
-                silent: stance.contains("dummy"),
-                neutral: stance.contains("neutral"),
-            };
-            Some((a["World Object ID"].as_i64()?, a["Player/Owner"].as_str()?.to_string(), a["Combat Strength"].as_i64().unwrap_or(0) as i32, gunnery))
-        })
-        .collect();
-    for (e, o) in bases {
-        // Wrecked hulls are scenery the rules address by their TWT group (mission 6 teleports them and turns their collision off).
-        if o["type"].as_str().is_some_and(crate::rules::refs::is_wrecked_hull) {
-            commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
-            continue;
-        }
-        let setup = islands.iter().find(|(i, ..)| Some(*i) == o["id"].as_i64()).map(|(_, o, c, g)| (o.clone(), *c, *g));
-        // A base no rule sets up (mission 5's Grant and pirate base, 7's Regina, 8's Mining Camp) is still a rules unit with its class's guns
-        // and hit points: the rules address it by its TWT group for docking, owner and dockable changes, and mission 5's pirate base must be
-        // destroyed. It belongs to the map object's player (none: NO PLAYER, and it shoots nobody) until a rule gives it another.
-        // PROVISIONAL: default gunnery (no skill level).
-        let placed = o["player"].as_u64().and_then(|i| mission.data["players"].get(i as usize)).and_then(Value::as_str).unwrap_or_default().to_string();
-        let unset_base = || (placed.clone(), 0, crate::combat::IslandGunnery { accuracy: 1.0, silent: false, neutral: false });
-        let Some((owner, combat, gunnery)) = setup.or_else(|| o["type"].as_str().is_some_and(|t| t.starts_with("Base_")).then(unset_base)) else {
-            // Most volcanoes have no setup rule; they still fire (docs/re/volcanoes.md).
-            if let Some(class) = o["type"].as_str().filter(|t| t.starts_with("Island_Volcano")).and_then(|t| lib.classes.iter().position(|c| c.name == t)) {
-                commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: String::new() });
-                let states = crate::combat::spawn_guns(commands, assets, lib, *e, class);
-                commands.entity(*e).insert((
-                    crate::combat::ArmedBase { class },
-                    crate::combat::DamageFx::new(&lib.classes[class]),
-                    crate::combat::Health::new(&lib.classes[class]),
-                    states,
-                    crate::combat::IslandGunnery { accuracy: 0.0, silent: false, neutral: false },
-                ));
-            }
-            continue;
-        };
-        commands.entity(*e).insert(MissionBase { id: o["id"].as_i64().unwrap_or(-1), owner: owner.clone() });
-        // Bases are boarded only once a rule sets them Boardable (their 'Combat Strength' is what the boarders must wear down).
-        commands.entity(*e).insert(crate::boarding::Boardable::base(o["type"].as_str().unwrap_or_default(), combat, false));
-        // Island gun towers: a `Base_*` class with mounts makes the base a shooter and a target (combat::base_fire).
-        if let Some(class) = lib.classes.iter().position(|c| Some(c.name.as_str()) == o["type"].as_str()) {
-            let states = crate::combat::spawn_guns(commands, assets, lib, *e, class);
-            commands.entity(*e).insert((
-                crate::combat::ArmedBase { class },
-                crate::combat::Health::new(&lib.classes[class]),
-                states,
-                crate::combat::DamageFx::new(&lib.classes[class]),
-                gunnery,
-                crate::combat::BaseFlag::new(&owner),
-            ));
-        }
-    }
-    let mut ships: Vec<Value> = mission.data["ships"].as_array().cloned().unwrap_or_else(|| {
-        eprintln!("error: maps/{id}/mission.json has no \"ships\" list; no ships are placed");
-        vec![]
+/// Picks the human's own ship among a mission's `ships` (those with a known class and an id) and returns its world-object id: the
+/// ship of the player group (`player_start.name`) flagged primary; if none is (missions 9, 13), the group's first; else a stand-in
+/// of the default ship pushed at the player start (id -1).
+/// `class` (`--ship` on the command line, a play-test) replaces that one ship's class. Its id, name, group, position and the mission's
+/// per-id setup (crew skill, boardable) stay, so the rules and tasks still address it; what is fitted to it comes from the new class
+/// (campaign fits are kept per class and name, so a saved fit of the old hull does not apply: the new class's stock guns and default
+/// crew, plus the command crew every command ship gets). An unknown class is not checked here: spawning it stops the game with the
+/// same "unknown ship" message as `--ship` on a skirmish map.
+pub fn human_ship(ships: &mut Vec<Value>, start: &Value, class: Option<&str>) -> i64 {
+    let group = &start["name"];
+    let found =
+        [|s: &Value, g: &Value| s["primary"] == true && s["group"] == *g, |s: &Value, g: &Value| s["group"] == *g].iter().find_map(|p| ships.iter().position(|s| p(s, group)));
+    let index = found.unwrap_or_else(|| {
+        warn!("mission has no player ship; spawning a stand-in {} at the start point", crate::ship::DEFAULT_SHIP);
+        let f = &start["forward"];
+        let rot = serde_json::json!([f[1], -f[0].as_f64().unwrap_or(0.0), 0.0, f[0], f[1], 0.0, 0.0, 0.0, 1.0]);
+        ships.push(serde_json::json!({"id": -1, "type": crate::ship::DEFAULT_SHIP, "pos": start["start"], "rot": rot, "name": "RLS Stand-in", "group": group}));
+        ships.len() - 1
     });
-    // Wrecks and other hulls without a ship class are not simulated yet (docs/re/campaign.md); a ship without an id is skipped.
-    ships.retain(|s| {
-        if !lib.classes.iter().any(|c| Some(c.name.as_str()) == s["type"].as_str()) {
-            return false;
-        }
-        let has_id = s["id"].as_i64().is_some();
-        if !has_id {
-            eprintln!("error: maps/{id}/mission.json: a ship of type {} has no integer `id`; skipped", s["type"]);
-        }
-        has_id
-    });
-    let player_group = mission.data["player_start"]["name"].clone();
-    // The human's ship is the one the TWT flags primary; if none is (missions 9, 13) use the player group's first, else a stand-in cutter.
-    let primary_id = [|s: &Value, g: &Value| s["primary"] == true && s["group"] == *g, |s: &Value, g: &Value| s["group"] == *g]
-        .iter()
-        .find_map(|p| ships.iter().find(|s| p(s, &player_group)))
-        .map(|s| s["id"].as_i64().unwrap());
-    if primary_id.is_none() {
-        warn!("mission has no player ship; spawning a stand-in Ship_Navy_Cutter at the start point");
-        let st = &mission.data["player_start"];
-        ships.push(serde_json::json!({"id": -1, "type": crate::ship::DEFAULT_SHIP, "pos": st["start"], "rot": [st["forward"][1], -st["forward"][0].as_f64().unwrap_or(0.0), 0.0, st["forward"][0], st["forward"][1], 0.0, 0.0, 0.0, 1.0], "name": "RLS Stand-in", "group": player_group}));
+    if let Some(class) = class {
+        info!("--ship: the mission's command ship, a {}, becomes a {class}", ships[index]["type"].as_str().unwrap_or_default());
+        ships[index]["type"] = class.into();
     }
-    let local_owner: crate::names::Owner = player_group.as_str().unwrap_or_default().into();
-    commands.queue(move |w: &mut World| {
-        w.resource_mut::<crate::ship::Fleets>().local = local_owner.clone();
-        crate::commands::Players::single(w, local_owner);
-    });
-    for (slot, s) in ships.iter().enumerate() {
-        let id = s["id"].as_i64().unwrap();
-        let primary = Some(id) == primary_id || (primary_id.is_none() && id == -1);
-        // Jim spawns at his placed position and drives the retail 'Jim Arriving @ Start of Mission' path (rule 1).
-        let pos = game_to_bevy(&s["pos"]);
-        let forward = crate::scenario::game_rotation(&s["rot"]) * Vec3::NEG_Z;
-        let heading = crate::geom::heading_of(forward);
-        let owner: crate::names::Owner = s["group"].as_str().unwrap_or("").into();
-        // Each ship fights for its owner's side in the alliance table (a lifeboat for the human's; mission_ai follows owner changes).
-        let boat = lib.classes.iter().any(|c| c.is_lifeboat && Some(c.name.as_str()) == s["type"].as_str());
-        let side = if boat { Side::Player } else { mission.script.alliances.side_or_neutral(&owner) };
-        let e = crate::spawn_ship(commands, assets, lib, fxl, s["type"].as_str().unwrap(), side, pos, heading, None);
-        commands.entity(e).insert(crate::ship::FleetMember(owner.clone(), slot));
-        commands.entity(e).insert(MissionShip::placed(id, s["name"].as_str().unwrap_or_default().into(), owner));
-        // A pre-placed lifeboat (mission 4) is a real one, found by the class flag; it is not part of any fleet roster.
-        if boat {
-            commands.entity(e).insert(crate::lifeboats::Lifeboat { owner: s["group"].as_str().unwrap_or("").into() }).remove::<crate::ship::FleetMember>();
-        }
-        // Setup Ship: 'Crew Skill Level' and 'Boardable' (ships without one cannot be boarded).
-        let setup = setups("*State Init* Setup Ship").find(|a| a["World Object ID"].as_i64() == Some(id));
-        let skill = crate::boarding::Skill::parse(setup.and_then(|a| a["Crew Skill Level"].as_str()).unwrap_or_default());
-        let boardable = setup.is_some_and(|a| crate::data::wot_flag(&a["Boardable"]));
-        commands.entity(e).insert(crate::boarding::Boardable::ship(s["type"].as_str().unwrap_or_default(), skill, boardable));
-        let f = skill.handling();
-        commands.entity(e).entry::<crate::Ship>().and_modify(move |mut ship| (ship.crew_speed, ship.crew_turn) = (f, f));
-        commands.entity(e).insert(crate::environment::ScanFactor(skill.scan()));
-        if primary && side == Side::Player {
-            commands.entity(e).insert(crate::commands::Commander::default());
-        }
-    }
-    crate::environment::spawn(commands, assets, &mission.data, false);
-    // Not retail: the campaign counters the mission before this one in the mod's campaign handed on.
-    let id = mission.id.clone();
-    // The battle's alliance table starts as the mission's (its allied player pairs); the rule update lends it back to the script.
-    let mut mission = mission;
-    commands.insert_resource(std::mem::take(&mut mission.script.alliances));
-    commands.insert_resource(mission);
-    commands.queue(move |w: &mut World| {
-        let values = w.get_resource::<CampaignValues>().map(|c| c.incoming(&id)).unwrap_or_default();
-        if let Some(mut m) = w.get_resource_mut::<Mission>() {
-            m.script.set_campaign_values(values);
-        }
-    });
-}
-
-/// Position of the rules' current objective point (None for 'NO OBJECTIVE POINT').
-pub fn objective_point(m: &Mission) -> Option<Vec3> {
-    m.script.point_pos.or_else(|| m.script.point.map(|i| game_to_bevy(&m.data["points"][i]["Position"])))
+    ships[index]["id"].as_i64().unwrap_or(-1)
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
+    /// `--ship` on a mission map: exactly the human's own ship changes class, keeping what the rules address it by.
     #[test]
-    fn a_mod_mission_with_a_bad_rule_is_reported_with_its_file_and_mod() {
-        let dir = std::env::temp_dir().join(format!("procyon-modmission-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let rules = json!({"players": [], "rules": [{"name": "R", "Run Once": true, "conditions": [{"Type": "World Initialize"}], "actions": [{"Type": "Nonsense"}]}]});
-        std::fs::write(dir.join("mission.json"), rules.to_string()).unwrap();
-        let lines = super::check_log_lines("mymission", "my-mod", &dir);
-        assert!(lines.iter().all(|l| l.starts_with("mod my-mod: mymission")), "{lines:?}");
-        assert!(lines.iter().any(|l| l.contains("mymission/mission.json: ERROR: rule \"R\"") && l.contains("unknown action Type")), "{lines:?}");
-        assert!(lines.last().is_some_and(|l| l.ends_with("errors, 1 warnings") || l.contains(" errors, ")), "a count line closes the report: {lines:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+    fn ship_flag_replaces_the_class_of_the_humans_own_ship_only() {
+        let start = json!({"name": "Navy", "start": [1.0, 2.0, 0.0], "forward": [0.0, 1.0, 0.0]});
+        let ship = |id: i64, group: &str, primary: bool| json!({"id": id, "type": "Ship_A", "name": format!("S{id}"), "group": group, "pos": [id, 0, 0], "primary": primary});
+        // The primary of the player group, not the group's first nor another group's primary.
+        let mut ships = vec![ship(1, "Pirates", true), ship(2, "Navy", false), ship(3, "Navy", true)];
+        assert_eq!(super::human_ship(&mut ships, &start, Some("Ship_B")), 3);
+        assert_eq!(ships.iter().map(|s| s["type"].as_str().unwrap()).collect::<Vec<_>>(), ["Ship_A", "Ship_A", "Ship_B"]);
+        assert_eq!((ships[2]["name"].as_str(), &ships[2]["group"], &ships[2]["pos"]), (Some("S3"), &json!("Navy"), &json!([3, 0, 0])));
+        // No primary: the group's first. No flag: nothing changes.
+        let mut ships = vec![ship(1, "Pirates", true), ship(2, "Navy", false), ship(4, "Navy", false)];
+        let before = ships.clone();
+        assert_eq!(super::human_ship(&mut ships, &start, None), 2);
+        assert_eq!(ships, before);
+        assert_eq!(super::human_ship(&mut ships, &start, Some("Ship_B")), 2);
+        assert_eq!(ships[1]["type"], "Ship_B");
+        assert_eq!(ships[2]["type"], "Ship_A");
+        // No ship of the player group: the stand-in at the start point takes the class (without the flag it is the default ship).
+        let mut ships = vec![ship(1, "Pirates", true)];
+        assert_eq!(super::human_ship(&mut ships, &start, None), -1);
+        assert_eq!((ships[1]["type"].as_str(), &ships[1]["pos"]), (Some(crate::ship::DEFAULT_SHIP), &start["start"]));
+        let mut ships = vec![ship(1, "Pirates", true)];
+        assert_eq!(super::human_ship(&mut ships, &start, Some("Ship_B")), -1);
+        assert_eq!((ships[1]["type"].as_str(), &ships[1]["group"]), (Some("Ship_B"), &json!("Navy")));
     }
 
     #[test]
@@ -638,68 +538,38 @@ mod tests {
     }
     use super::*;
 
-    /// Mission 5's Waystation Grant has no 'Setup Island' rule. It must still be a rules unit, or docking there never satisfies the
-    /// opening 'Group/Unit Docked' condition and the mission cannot advance. Its pirate base has none either.
+    /// #939 step 3: every ship carries its world state, with the original's defaults: visible, no invulnerability, no lifeboats until
+    /// a rule sets it, the captain's stance (Aggressive) and no script identity. Asset-free.
     #[test]
-    #[ignore = "needs imported assets"]
-    fn a_base_without_a_setup_rule_is_a_dock_target_of_the_rules() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
-            .init_asset::<bevy::world_serialization::WorldAsset>()
-            .init_asset::<Mesh>()
-            .init_asset::<Image>()
-            .init_asset::<StandardMaterial>();
-        app.insert_resource(Library::load(assets_dir())).init_resource::<crate::fx::FxLib>().init_resource::<crate::ship::Fleets>();
-        let map: Value = serde_json::from_slice(&std::fs::read(assets_dir().join("maps/mission05/map.json")).unwrap()).unwrap();
-        let objects: Vec<Value> = map["objects"].as_array().unwrap().iter().filter(|o| o["type"] == "Base_Grant" || o["type"] == "Base_Pirate").cloned().collect();
-        let bases: Vec<(Entity, Value)> = objects.into_iter().map(|o| (app.world_mut().spawn(Transform::default()).id(), o)).collect();
-        let grant = bases.iter().find(|(_, o)| o["type"] == "Base_Grant").unwrap().0;
-        let pirate = bases.iter().find(|(_, o)| o["type"] == "Base_Pirate").unwrap().0;
-        app.world_mut()
-            .run_system_once(move |mut commands: Commands, assets: Res<AssetServer>, lib: Res<Library>, fxl: Res<crate::fx::FxLib>| {
-                spawn(&mut commands, &assets, &lib, &fxl, "mission05", &bases)
-            })
-            .unwrap();
-        let base = app.world().get::<MissionBase>(grant).expect("Base_Grant is a MissionBase");
-        let mission = load_id("mission05");
-        let mut player = base.unit(Entity::PLACEHOLDER, &Transform::default(), 0.0);
-        (player.primary, player.owner, player.id) = (true, mission.script.player().into(), -2);
-        let mut w = vec![player, base.unit(grant, &Transform::default(), 0.0)];
-        mission.script.tag(&mut w);
-        assert!(mission.script.dock_targets(&w).contains(&grant), "the opening dock rule waits for Grant");
-        // The pirate base has no setup rule either, and the mission is won by destroying its mission section: it needs its guns and hit points.
-        assert!(app.world().get::<crate::combat::ArmedBase>(pirate).is_some() && app.world().get::<crate::combat::Health>(pirate).is_some());
-        assert_eq!(app.world().get::<MissionBase>(pirate).unwrap().owner, "", "no owner until 'Set Player Owners & AI'");
+    fn every_ship_carries_its_world_state_with_the_originals_defaults() {
+        let mut world = World::new();
+        let e = world.spawn(crate::Ship::new(0, crate::Side::Enemy)).id();
+        let m = world.get::<MissionShip>(e).expect("a required component of every ship");
+        assert!(m.visible && m.invuln == 0.0 && !m.create_lifeboats && !m.human);
+        assert_eq!((m.id, m.name.as_str(), m.stance), (-1, "", rules::Stance::Aggressive));
     }
 
-    /// Mission 11's pirate asteroids are island objects with guns and hit points (read from the original's data), owned by their own player.
+    /// #939 step 5: only a retail mission played without `--ship` counts toward the campaign total; the run says so, not the script.
     #[test]
-    #[ignore = "needs imported assets"]
-    fn mission_11_armed_asteroids_become_armed_bases_owned_by_the_armed_asteroids_player() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
-            .init_asset::<bevy::world_serialization::WorldAsset>()
-            .init_asset::<Mesh>()
-            .init_asset::<Image>()
-            .init_asset::<StandardMaterial>();
-        app.insert_resource(Library::load(assets_dir())).init_resource::<crate::fx::FxLib>().init_resource::<crate::ship::Fleets>();
-        let map: Value = serde_json::from_slice(&std::fs::read(assets_dir().join("maps/mission11/map.json")).unwrap()).unwrap();
-        let objects: Vec<Value> = map["objects"].as_array().unwrap().iter().filter(|o| o["type"].as_str().is_some_and(|t| t.ends_with("_Armed"))).cloned().collect();
-        assert_eq!(objects.len(), 32);
-        let bases: Vec<(Entity, Value)> = objects.into_iter().map(|o| (app.world_mut().spawn(Transform::default()).id(), o)).collect();
-        let ids: Vec<Entity> = bases.iter().map(|b| b.0).collect();
-        app.world_mut()
-            .run_system_once(move |mut commands: Commands, assets: Res<AssetServer>, lib: Res<Library>, fxl: Res<crate::fx::FxLib>| {
-                spawn(&mut commands, &assets, &lib, &fxl, "mission11", &bases)
-            })
-            .unwrap();
-        for e in ids {
-            let base = app.world().get::<MissionBase>(e).expect("an armed asteroid is a MissionBase");
-            assert_eq!(base.owner, "Armed Asteroids");
-            assert!(app.world().get::<crate::combat::ArmedBase>(e).is_some() && app.world().get::<crate::combat::Health>(e).is_some());
-        }
+    fn only_a_retail_mission_without_a_ship_override_scores() {
+        let run = |mission: &str, ship: Option<&str>| CampaignRun { mission: mission.into(), ship: ship.map(String::from) };
+        assert!(run("mission04", None).scores());
+        assert!(!run("mission04", Some("Ship_Navy_Cutter")).scores(), "a --ship play-test");
+        assert!(!run("tutorial", None).scores() && !run("my_custom_mission", None).scores());
+    }
+
+    /// #939: launching a campaign map writes a save under the mission's title when the list has none of that name yet, with the
+    /// counters the mission starts with (a replay's points are not part of them); a save of that name already there (the player's or a
+    /// shipped one) means none is written.
+    #[test]
+    fn the_mission_start_save_is_written_once_under_the_missions_title() {
+        let p = CampaignPoints { total: 30, crew: vec!["Crew_A".into()], mission: "mission04".into(), last_score: 5, ..default() };
+        let other = |name: &str, shipped| (CampaignSave { name: name.into(), mission: "mission02".into(), ..default() }, shipped);
+        let save = start_save(&[other("Mission 01 (start)", true), other("mine", false)], &p, "Mission 04", "mission04").expect("no save of that name yet");
+        assert_eq!((save.name.as_str(), save.mission.as_str(), save.points, save.crew.len()), ("Mission 04", "mission04", 25, 1));
+        assert_eq!(start_save(&[other("Mission 04", false)], &p, "Mission 04", "mission04"), None, "the player's save of that name");
+        assert_eq!(start_save(&[other("Mission 04", true)], &p, "Mission 04", "mission04"), None, "a shipped save of that name");
+        assert_eq!(start_save(&[other("Mission 04!", false)], &p, "Mission 04", "mission04"), None, "a save in the same file is not overwritten");
     }
 
     #[test]
@@ -778,24 +648,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_or_invalid_mission_file_is_an_error_naming_the_file_not_a_panic() {
-        let dir = std::env::temp_dir().join(format!("procyon-load-{}", std::process::id())).join("maps/m1");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("mission.json"), "{\"rules\": []}").unwrap();
-        let err = super::read_mission_files(&dir).unwrap_err();
-        assert!(err.contains("media.json"), "{err}");
-        std::fs::write(dir.join("media.json"), "not json").unwrap();
-        let err = super::read_mission_files(&dir).unwrap_err();
-        assert!(err.contains("media.json"), "{err}");
-        std::fs::write(dir.join("media.json"), "{}").unwrap();
-        std::fs::write(dir.join("mission.json"), "").unwrap();
-        assert!(super::read_mission_files(&dir).unwrap_err().contains("mission.json"));
-        std::fs::write(dir.join("mission.json"), "{}").unwrap();
-        assert!(super::read_mission_files(&dir).is_ok());
-        std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap()).unwrap();
-    }
-
-    #[test]
     fn custom_missions_are_listed_per_mod_in_campaign_order_and_chain_within_their_mod() {
         let dir = std::env::temp_dir().join(format!("procyon-custom-missions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -840,24 +692,5 @@ mod tests {
         assert!(values.incoming_in(&list, "not listed").is_empty());
         values.commit("one", HashMap::from([("rescued".to_string(), 5.0)]));
         assert_eq!(values.incoming_in(&list, "two").get("rescued"), Some(&5.0), "a mission won again hands on its new values");
-    }
-
-    /// Not retail: only a mission a mod adds takes the custom-mission paths (its map's `mines`); a retail id or a tutorial never does,
-    /// even when a mod ships a copy of it (`custom_missions_in` leaves those out).
-    #[test]
-    fn retail_missions_and_tutorials_are_never_custom() {
-        let dir = std::env::temp_dir().join(format!("procyon-is-custom-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        for id in ["harbour", "mission03", "tutorial", "basic_tutorial"] {
-            let p = dir.join(format!("saga/maps/{id}/mission.json"));
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(p, "{}").unwrap();
-        }
-        let list = custom_missions_in(&[dir.join("saga")], &dir.join("merged"));
-        assert!(is_custom_in(&list, "harbour"));
-        for retail in ["mission03", "mission01", "tutorial", "basic_tutorial", "red_rover"] {
-            assert!(!is_custom_in(&list, retail), "{retail}");
-        }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

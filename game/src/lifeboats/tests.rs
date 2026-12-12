@@ -1,4 +1,5 @@
 use super::*;
+use crate::Side;
 use crate::combat::Rng;
 use bevy::math::ops;
 
@@ -10,8 +11,10 @@ fn app(mission: &str) -> App {
         .insert_resource(crate::testutil::lib())
         .insert_resource(crate::combat::SimRng::new(5))
         .init_resource::<crate::scenario::Difficulty>()
-        .insert_resource(crate::campaign::load_id(mission))
+        .insert_resource(crate::rules::BattleScript::load_id(mission).script.alliances)
+        .insert_resource(crate::rules::BattleScript::load_id(mission))
         .add_message::<ShipLost>()
+        .add_message::<PickedUp>()
         .add_message::<crate::audio::Sfx>()
         .add_systems(Update, (crate::tick_start, lifeboats).chain());
     app
@@ -20,14 +23,14 @@ fn ship(app: &mut App, class: &str, owner: &str, at: Vec3, flag: bool) -> Entity
     let lib = app.world().resource::<Library>();
     let ci = lib.index(class);
     let health = Health::new(&lib.classes[ci]);
-    let s = Ship { heading: 0.0, ..Ship::new(ci, Side::Player) };
-    let ms = MissionShip { id: -1, name: class.into(), owner: owner.into(), visible: true, create_lifeboats: flag, ..Default::default() };
+    let s = Ship { heading: 0.0, ..Ship::new(ci, app.world().resource::<crate::alliance::Alliances>().side_or_neutral(owner)) };
+    let ms = MissionShip { id: -1, name: class.into(), visible: true, create_lifeboats: flag, ..Default::default() };
     app.world_mut().spawn((s, health, Transform::from_translation(at), ms)).id()
 }
 fn boats(app: &mut App) -> Vec<(crate::names::Owner, String, Vec3)> {
-    let mut q = app.world_mut().query::<(&Lifeboat, &Ship, &Transform)>();
-    let lib = app.world().resource::<Library>();
-    q.iter(app.world()).map(|(l, s, t)| (l.owner.clone(), lib.classes[s.class].name.clone(), t.translation)).collect()
+    let mut q = app.world_mut().query_filtered::<(&Ship, &Transform), With<Lifeboat>>();
+    let (lib, table) = (app.world().resource::<Library>(), app.world().resource::<crate::alliance::Alliances>());
+    q.iter(app.world()).map(|(s, t)| (table.owner(s.side), lib.classes[s.class].name.clone(), t.translation)).collect()
 }
 fn lose(app: &mut App, e: Entity) {
     app.world_mut().write_message(ShipLost(e));
@@ -84,9 +87,10 @@ fn boats_sail_straight_at_a_fraction_of_class_speed_and_never_collide_with_ships
     let mut app = app("mission02");
     let parent = ship(&mut app, "Ship_Pirate_Schooner", "Pirates", Vec3::ZERO, true);
     lose(&mut app, parent);
+    let pirates = app.world().resource::<crate::alliance::Alliances>().side_or_neutral("Pirates");
     let mut q = app.world_mut().query_filtered::<&Ship, With<Lifeboat>>();
     for s in q.iter(app.world()) {
-        assert_eq!((s.order, s.waypoints.len(), s.side), (EngineOrder::Full, 1, Side::Player));
+        assert_eq!((s.order, s.waypoints.len(), s.side), (EngineOrder::Full, 1, pirates), "a boat keeps its owner (#940)");
         assert!((0.2..=1.0).contains(&s.throttle.unwrap()) && s.waypoints[0].length() > 1.0e3);
         let to = s.waypoints[0].normalize();
         assert!((Vec3::new(-ops::sin(s.heading), 0.0, -ops::cos(s.heading)) - to).length() < 1e-3, "heading faces its goal");
@@ -102,7 +106,7 @@ fn boats_sail_straight_at_a_fraction_of_class_speed_and_never_collide_with_ships
     let health = |w: &App, c: usize| Health::new(&w.world().resource::<Library>().classes[c]);
     let (h1, h2) = (health(&w, cutter), health(&w, boat));
     let a = w.world_mut().spawn((mk(cutter), h1, Transform::from_xyz(0.0, 0.0, 0.0), crate::collision::Drift::default())).id();
-    let b = w.world_mut().spawn((mk(boat), h2, Transform::from_xyz(0.5, 0.0, 0.5), crate::collision::Drift::default(), Lifeboat { owner: "x".into() })).id();
+    let b = w.world_mut().spawn((mk(boat), h2, Transform::from_xyz(0.5, 0.0, 0.5), crate::collision::Drift::default(), Lifeboat)).id();
     for _ in 0..10 {
         w.update();
     }
@@ -116,14 +120,14 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
     let mut app = app("mission02");
     let boat = |app: &mut App, at| {
         let e = ship(app, "Ship_Pirate_Lifeboat", "Pirates", at, false);
-        app.world_mut().entity_mut(e).insert(Lifeboat { owner: "Pirates".into() }).remove::<MissionShip>();
+        app.world_mut().entity_mut(e).insert(Lifeboat).remove::<MissionShip>();
         e
     };
     let b = boat(&mut app, Vec3::ZERO);
     let far = ship(&mut app, "Ship_Navy_Cutter", "PlayerStart", Vec3::new(0.0, 0.0, 15.5), false); // just outside the 12 + boat sphere
     app.update();
     assert!(app.world().get_entity(b).is_ok(), "just outside contact: not collected");
-    assert!(!app.world().resource::<Mission>().script.lifeboat_owners().is_empty());
+    assert!(!app.world().resource::<BattleScript>().script.lifeboat_owners().is_empty());
     let dead = ship(&mut app, "Ship_Navy_Cutter", "Schooner2", Vec3::ZERO, false);
     app.world_mut().get_mut::<Health>(dead).unwrap().destroyed = true;
     let other_boat = boat(&mut app, Vec3::ZERO);
@@ -133,7 +137,7 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
     let nearer = ship(&mut app, "Ship_Navy_Cutter", "Schooner2", Vec3::new(0.0, 0.0, 3.0), false);
     app.update();
     app.update();
-    let m = &app.world().resource::<Mission>().script;
+    let m = &app.world().resource::<BattleScript>().script;
     assert_eq!((m.lifeboats_saved_by("Schooner2", "Pirates"), m.lifeboats_saved_by("PlayerStart", "Pirates")), (2, 0), "an AI ally collects both, only the nearest collects");
     assert!(app.world().get_entity(b).is_err() && app.world().get_entity(other_boat).is_err() && app.world().get_entity(nearer).is_ok());
     assert_eq!(m.score, 0, "AI collection scores nothing");
@@ -146,7 +150,7 @@ fn pickup_by_nearest_live_non_lifeboat_ship_in_sphere_contact() {
 fn preplaced_mission4_boats_are_lifeboats_by_flag_and_mission9_longboat_is_not() {
     let lib = crate::testutil::lib();
     let flagged = |mission: &str, id: i64| {
-        let d = crate::campaign::load_id(mission).data;
+        let d = crate::rules::BattleScript::load_id(mission).data;
         let s = d["ships"].as_array().unwrap().iter().find(|s| s["id"] == id).unwrap().clone();
         lib.classes.iter().any(|c| c.is_lifeboat && Some(c.name.as_str()) == s["type"].as_str())
     };
@@ -167,14 +171,15 @@ fn abandon_app() -> App {
         .insert_resource(Library { classes: vec![hull, boat], guns: default(), bullets: default(), names: default(), clips: default() })
         .insert_resource(crate::combat::SimRng::new(5))
         .add_message::<ShipLost>()
+        .add_message::<PickedUp>()
         .add_message::<crate::audio::Sfx>()
         .add_systems(Update, (crate::tick_start, lifeboats).chain());
     app
 }
 fn hull(app: &mut App, at: Vec3) -> Entity {
     let health = Health::new(&app.world().resource::<Library>().classes[0]);
-    let ms = MissionShip { name: "Hull".into(), owner: "Navy".into(), visible: true, create_lifeboats: true, ..default() };
-    app.world_mut().spawn((Ship::new(0, Side::Player), health, Transform::from_translation(at), ms)).id()
+    let ms = MissionShip { name: "Hull".into(), visible: true, create_lifeboats: true, ..default() };
+    app.world_mut().spawn((Ship::new(0, Side(3)), health, Transform::from_translation(at), ms)).id()
 }
 fn boat_count(app: &mut App) -> usize {
     app.world_mut().query::<&Lifeboat>().iter(app.world()).count()

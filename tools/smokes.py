@@ -22,7 +22,7 @@ MAP = [
         r"^game/src/(combat/|collision/|ship|scenario)",
         ["battles", "damage", "target", "course"],
     ),
-    (r"^game/src/victory", ["victory", "defeat", "battles"]),
+    (r"^game/src/(rules/eval/end|scenario/outcome)", ["victory", "defeat", "battles"]),
     (
         r"^game/src/(rules/|campaign|lifeboats|briefing)",
         ["briefing-skip", "lifeboat-m1", "storm-m3", "hunt-m3"],

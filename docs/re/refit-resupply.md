@@ -81,7 +81,7 @@ crew data's 1-10 values divided by 10.
   it with either leadership bonus (0.75 to 0.85), not without one (4 and 2). So the old flat 0.75 is gone; it was a fit to this
   number, not a rule.
 - PROVISIONAL in the engine: the order of materials past Iron in the factor table is assumed; the leadership draw is a fixed
-  per-ship pseudo-random value, not the original's generator; the player's side without a crew record counts rating-1 hands.
+  per-ship pseudo-random value, not the original's generator; empty slots count rating-1 hands (every ship carries a crew and arms record, crew.md).
 
 ### 3.5 Arms and crew
 - Rule action `Open Crew and Arms Screens` opens the Crew and Arms screens through the HUD; no state is changed by the rule itself. [C] Used in missions 3 (END NIS1), 5 (Player Undocks @ Grant), 7 (Docking), 9 (End NIS1), 11 (END NIS0); **not in mission 1 or 2**.
@@ -113,7 +113,7 @@ crew data's 1-10 values divided by 10.
 | Dock duration | `max(5 s, repair_secs)` (4 → 5 s) | `max(dock time, Repair Effect Time)` (7/15/25/35 s) |
 | Destroyed sections/guns | gradual refill revives sections with hp 0; no gun re-creation | campaign tender / any base: revive + recreate guns; skirmish tender: no |
 | Core hp | restored with sections | restored by a full heal (seen in play; the traced heal routine does not show the write) |
-| `IsCampaign` | not represented | selects the heal mode |
+| `IsCampaign` | the map's `campaign` flag (`map.json`, held in `scenario::Battle`) selects the tender's heal mode | selects the heal mode |
 | Scaffold effect | one effect at ship centre | per-section jobs unless (campaign ship / base) → one effect |
 | Crew passive repair | none | every 12 s: one damaged sail +3 (sometimes +6); hulls not repaired (measured) |
 | Arms/Crew screens | `Open Crew and Arms Screens` ignored (`rules/eval.rs`) | opens screens in missions 3, 5, 7, 9, 11 |

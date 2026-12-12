@@ -180,13 +180,16 @@ impl Bindings {
     pub fn just_pressed(&self, keys: &ButtonInput<KeyCode>, a: Act) -> bool {
         keys.just_pressed(self.key(a))
     }
-    /// Bind row `i` to `k`; a key already used by another row is swapped onto this row's old key so no key is ever doubled.
-    pub fn rebind(&mut self, i: usize, k: KeyCode) {
+    /// Bind row `i` to `k`; a key already used by another row is swapped onto this row's old key so no key is ever doubled. Returns
+    /// the row that was given the old key, if any.
+    pub fn rebind(&mut self, i: usize, k: KeyCode) -> Option<usize> {
         let old = self.rows[i].2;
-        if let Some(o) = self.rows.iter_mut().enumerate().find(|(j, r)| *j != i && r.2 == k) {
-            o.1.2 = old;
+        let swapped = self.rows.iter().enumerate().position(|(j, r)| j != i && r.2 == k);
+        if let Some(j) = swapped {
+            self.rows[j].2 = old;
         }
         self.rows[i].2 = k;
+        swapped
     }
     pub fn load() -> Self {
         let mut b = Self::default();
@@ -242,7 +245,9 @@ mod tests {
     #[test]
     fn rebinding_to_a_used_key_swaps() {
         let mut b = Bindings::default();
-        b.rebind(1, KeyW); // Increase Speed (=) takes W from Open Weapon Bar
+        let weapon_bar = b.rows.iter().position(|r| r.0 == Act::WeaponBar);
+        assert_eq!(b.rebind(1, KeyW), weapon_bar); // Increase Speed (=) takes W from Open Weapon Bar
         assert_eq!((b.key(Act::SpeedUp), b.key(Act::WeaponBar)), (KeyW, Equal));
+        assert_eq!(b.rebind(1, KeyW), None, "a key the row already has moves nothing");
     }
 }

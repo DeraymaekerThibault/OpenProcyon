@@ -22,6 +22,8 @@ pub enum Setting {
     Difficulty,
     /// Not retail: Display screen, whether the console key opens the developer console (rules/console.rs).
     Console,
+    /// Not retail: Display screen, whether a release asks GitHub for a newer one at start (`update.rs`, #894).
+    UpdateCheck,
     /// Not retail: Graphics screen. The Remaster look, the quality preset, one cost group, or restoring those.
     /// Comfort (shake, colour fringing, vignette, bloom, full-screen flashes) is not one of these: it is a later page,
     /// added beside Graphics on the options list (`classic/menu.rs`), not as more rows here.
@@ -165,6 +167,9 @@ pub struct Settings {
     /// `settings.json`): the release's default (`commands::net::default_relay`). Empty: off, local network games only, and the game
     /// contacts no relay. No address is built into the game.
     pub relay: Option<String>,
+    /// The Check for Updates option (#894): a release asks GitHub at start whether a newer release exists, and the main menu says
+    /// so. On by default; off, the game sends nothing.
+    pub update_check: bool,
     /// The Graphics page's Remaster switch. None (no `graphics.remaster` key) and `Some(false)` are Classic: a new player,
     /// and any launch with no graphics entry, does not load the Remaster look. `Some(true)` turns that mod on at the next start.
     pub remaster: Option<bool>,
@@ -190,6 +195,7 @@ impl Default for Settings {
             fps: false,
             player_name: String::new(),
             relay: None,
+            update_check: true,
             remaster: None,
             graphics: [GraphicsLevel::High; 5],
         }
@@ -287,6 +293,7 @@ impl Settings {
             // A hand-edited name is cleaned as a typed one would be.
             player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
             relay: v["relay"].as_str().map(clean_relay),
+            update_check: b("update_check", d.update_check),
             remaster: v["graphics"]["remaster"].as_bool(),
             graphics: graphics_levels(&v["graphics"]),
         }
@@ -300,7 +307,8 @@ impl Settings {
     /// What `settings.json` holds.
     fn to_json(&self) -> serde_json::Value {
         let mut v = serde_json::json!({"master": self.master, "music": self.music, "effects": self.effects, "dialogue": self.dialogue,
-            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps, "player_name": self.player_name});
+            "fullscreen": self.fullscreen, "vsync": self.vsync, "aa": self.aa, "detail": self.detail, "background": self.background, "flags": self.flags, "difficulty": self.difficulty, "console": self.console, "fps": self.fps, "player_name": self.player_name,
+            "update_check": self.update_check});
         // Left out while it is the release's default, so a later release's default reaches the player.
         if let Some(relay) = &self.relay {
             v["relay"] = serde_json::Value::String(relay.clone());
@@ -326,6 +334,7 @@ impl Settings {
             Setting::Flags => self.flags = !self.flags,
             Setting::Difficulty => self.difficulty = (self.difficulty + 1) % 3,
             Setting::Console => self.console = !self.console,
+            Setting::UpdateCheck => self.update_check = !self.update_check,
             Setting::RestoreDisplay => {
                 let d = Self::default();
                 (self.fullscreen, self.vsync, self.aa, self.detail, self.background, self.flags) = (d.fullscreen, d.vsync, d.aa, d.detail, d.background, d.flags);
@@ -349,6 +358,7 @@ impl Settings {
                 (Setting::Background, "Render Background", on(self.background)),
                 (Setting::Flags, "Flag Waving", on(self.flags)),
                 (Setting::Console, "Developer Console", on(self.console)),
+                (Setting::UpdateCheck, "Check for Updates", on(self.update_check)),
             ]
         } else {
             vec![
@@ -507,6 +517,16 @@ mod tests {
         let d = Settings::default();
         assert_eq!((s.master, s.music, s.effects, s.dialogue, s.aa, s.detail), (10, 10, 10, d.dialogue, 2, d.detail));
         assert_eq!(Settings::from_json(&serde_json::json!({"master": 7})).master, 7);
+    }
+
+    /// #894: an older settings file has no `update_check` (on); off survives a save.
+    #[test]
+    fn the_update_check_option_is_read_and_saved() {
+        assert!(Settings::from_json(&serde_json::json!({})).update_check, "an older settings file has none: on");
+        assert!(Settings::from_json(&serde_json::json!({"update_check": "no"})).update_check, "a wrong type is the default");
+        let off = Settings { update_check: false, ..Settings::default() };
+        assert_eq!(off.to_json()["update_check"], false);
+        assert!(!Settings::from_json(&off.to_json()).update_check);
     }
 
     #[test]

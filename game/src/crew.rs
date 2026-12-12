@@ -84,6 +84,8 @@ impl Tracker {
                         Some("pirate") => "enemy_ship_spotted_pirate",
                         Some("navy") => "enemy_ship_spotted_navy",
                         Some("procyon") => "enemy_ship_spotted_procyon",
+                        // The original's lookout: "Ironclad sighted, Cap'n!" for a Dark Matter hull.
+                        Some("ironclad") => "ironclad_spotted",
                         Some("civilian") => "enemy_ship_spotted_civilian",
                         _ => "enemy_ship_spotted",
                     });
@@ -153,6 +155,16 @@ const SPECIES_VOICE: [(&str, &str); 16] = [
     ("Zirrelian", "zi"),
 ];
 /// Dialogue post name -> `crew_arms::ROLES` index.
+/// What the lookout calls a sighted enemy: its race ("pirate", "navy", "procyon", "civilian", else ""), or "ironclad" for a Procyon
+/// hull with a Dark Matter engine (the original picks "Ironclad sighted" over "Procyon vessel sighted" by the engine type alone).
+fn sighting_kind(class: &crate::data::Class) -> &'static str {
+    let race = class.race.to_lowercase();
+    match ["pirate", "navy", "procyon", "civilian"].into_iter().find(|r| race.contains(r)).unwrap_or("") {
+        "procyon" if class.dark_matter => "ironclad",
+        kind => kind,
+    }
+}
+
 const POSTS: [(&str, usize); 7] = [("gunner", 0), ("captain", 1), ("firstmate", 2), ("helmsman", 3), ("engineer", 4), ("rigger", 5), ("spotter", 7)];
 
 /// The faction's generic crew (voice prefix, face) when no named crew member holds the post. The face is the Crew screen's default
@@ -195,7 +207,7 @@ pub fn plugin(app: &mut App) {
 /// The world around the player that crew callouts react to (beyond the ships).
 #[derive(bevy::ecs::system::SystemParam)]
 struct Surroundings<'w, 's> {
-    mission: Option<ResMut<'w, crate::campaign::Mission>>,
+    mission: Option<ResMut<'w, crate::rules::BattleScript>>,
     table: crate::alliance::Viewer<'w>,
     sensors: Res<'w, crate::environment::Sensors>,
     holes: Query<'w, 's, &'static GlobalTransform, With<crate::blackhole::BlackHole>>,
@@ -249,7 +261,7 @@ fn callouts(
         hazards.push("asteroids");
     }
     for (e, a, dragon) in &world.animals {
-        if a.visible && !a.dead && world.sensors.player_sees(e, world.mission.as_deref()) {
+        if a.visible && world.sensors.player_sees(e, world.mission.as_deref()) {
             hazards.push(if dragon { "dragons" } else { "whale_spotted" });
         }
     }
@@ -300,10 +312,9 @@ fn callouts(
     let mut races = vec![];
     for (e, _, s, h) in &ships {
         match s.side {
-            _ if !world.table.friendly(s.side) => {
+            _ if !world.table.friendly(crate::alliance::Party::ship(s, &lib)) => {
                 enemies.push((e.to_bits(), world.sensors.player_sees(e, world.mission.as_deref()), h.destroyed));
-                let race = lib.classes[s.class].race.to_lowercase();
-                races.push((e.to_bits(), ["pirate", "navy", "procyon", "civilian"].into_iter().find(|r| race.contains(r)).unwrap_or("")));
+                races.push((e.to_bits(), sighting_kind(&lib.classes[s.class])));
             }
             _ => allies_lost += h.destroyed as usize,
         }
@@ -412,6 +423,16 @@ mod tests {
         assert_eq!(t.observe(s), ["all_sails_destroyed", "mission_won"]);
     }
 
+    /// A Procyon hull with a Dark Matter engine is called an ironclad; other Procyon hulls and other races keep their race (#290).
+    #[test]
+    fn the_lookout_calls_dark_matter_procyon_hulls_ironclads() {
+        let class = |race: &str, dark_matter| crate::data::Class { race: race.into(), dark_matter, ..crate::fixed_tests::synthetic_class() };
+        assert_eq!(sighting_kind(&class("Procyon", true)), "ironclad");
+        assert_eq!(sighting_kind(&class("Procyon", false)), "procyon");
+        assert_eq!(sighting_kind(&class("Pirate", false)), "pirate");
+        assert_eq!(sighting_kind(&class("Monster", false)), "");
+    }
+
     #[test]
     #[ignore = "needs imported assets"]
     fn every_wired_event_has_a_voice_file() {
@@ -449,6 +470,7 @@ mod tests {
             "fire_weapon",
             "enemy_ship_spotted_pirate",
             "enemy_ship_spotted_procyon",
+            "ironclad_spotted",
         ] {
             let (f, _) = voice_line(ev, 0, "Navy", None, |_| false).unwrap_or_else(|| panic!("{ev}"));
             assert!(crate::assets_dir().join(format!("voice/{f}.ogg")).is_file(), "{f}");

@@ -36,6 +36,8 @@ EXTRAS = [
     "Wake_Hole",
     "ShipExplosion_Medium",
     "Splintering_Wood",
+    "Ship_Collision_Wood",  # ship-against-ship contact: splinters / sparks
+    "Ship_Collision_Metal",
     "Rock_Chunks",
     "Explosion_Huge",
     "Nebula",

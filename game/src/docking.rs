@@ -17,10 +17,11 @@ use serde_json::Value;
 use std::f32::consts::PI;
 
 use crate::audio::Sfx;
-use crate::campaign::{Mission, MissionBase};
+use crate::campaign::MissionBase;
 use crate::combat::{Health, Library, ray_hit, ray_sphere};
 use crate::fx::FxLib;
-use crate::{PlayerShip, Ship, assets_dir, game_to_bevy};
+use crate::rules::BattleScript;
+use crate::{PlayerShip, Ship, assets_dir};
 
 /// Docked once this close to the dock point (retail 10.0, also the approach-leg arrival tolerance here).
 const ARRIVE: f32 = 10.0;
@@ -111,35 +112,64 @@ fn repair_secs(class: Option<&str>) -> (f32, f32) {
     }
 }
 
-/// One ship's own `ships/<id>/docks.json`, if it has one.
-pub fn ship_docks(id: &str) -> Option<Value> {
-    crate::data::try_json(&assets_dir().join(format!("ships/{id}/docks.json")))
-}
+/// Dock entries by entity type: `data/docks.json` (bases, islands) plus each ship's own `ships/<id>/docks.json`.
+pub type Docks = std::collections::HashMap<String, crate::data::scenery_docs::DocksDoc>;
 
-/// Dock points by entity: `data/docks.json` (bases, islands) plus each ship's own `ships/<id>/docks.json`.
-pub fn load_docks() -> Value {
+/// Dock points by entity: `data/docks.json` (bases, islands) plus each ship's own `ships/<id>/docks.json`. A file that does not read,
+/// or an entry that is not a dock entry, is reported by file and field and left out: that type takes no docking ships.
+pub fn load_docks() -> Docks {
     let root = assets_dir();
-    let mut docks = crate::data::try_json(&root.join("data/docks.json")).unwrap_or_else(|| Value::Object(Default::default()));
+    let rel = "data/docks.json";
+    let mut docks = Docks::new();
+    if let Some(mut file) = crate::data::load_or_base::<std::collections::BTreeMap<String, Value>>(&root.join(rel), None, "no base or island takes docking ships") {
+        file.remove("$schema"); // an editor hint (`docs/modding.md` "JSON schemas"), not a type
+        // A null entry (a mod's `"Type": null` merged in) is no entry, as before the table was typed.
+        for (ty, entry) in file.into_iter().filter(|(_, e)| !e.is_null()) {
+            match serde_json::from_value(entry) {
+                Ok(d) => {
+                    docks.insert(ty, d);
+                }
+                Err(e) => eprintln!("error: {rel}: {ty:?}: {e}; {ty:?} takes no docking ships"),
+            }
+        }
+    }
     for id in crate::data::ship_ids(root) {
         if let Some(d) = ship_docks(&id) {
-            docks[id] = d;
+            docks.insert(id, d);
         }
     }
     docks
 }
+/// One ship's own `ships/<id>/docks.json`, if it has one that reads. One that does not is reported once per file for the run (every
+/// ship of the class is spawned through here), and the ship takes no docking ships.
+pub fn ship_docks(id: &str) -> Option<crate::data::scenery_docs::DocksDoc> {
+    static REPORTED: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let path = assets_dir().join(format!("ships/{id}/docks.json"));
+    if !path.is_file() {
+        return None;
+    }
+    match crate::data::load(&path) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            if REPORTED.lock().is_ok_and(|mut r| r.insert(path.clone())) {
+                eprintln!("error: {e}; the ship takes no docking ships");
+            }
+            None
+        }
+    }
+}
 /// `Dockable` for an entity type from `load_docks` (tools/export_docks.py), if it has dock points. Non-ship types (bases,
 /// islands) are always dockable; ships only when they are tenders.
-pub fn dockable_for(docks: &Value, entity: &str) -> Option<Dockable> {
+pub fn dockable_for(docks: &Docks, entity: &str) -> Option<Dockable> {
     let d = docks.get(entity)?;
-    let points: Vec<DockPoint> = d["points"]
-        .as_array()?
+    let list = d.points.as_ref()?;
+    let points: Vec<DockPoint> = list
         .iter()
-        .map(|p| DockPoint { pos: game_to_bevy(&p["pos"]), fwd: Quat::from_rotation_y(p["yaw"].as_f64().unwrap_or(0.0) as f32) * Vec3::NEG_Z })
+        .map(|p| DockPoint { pos: crate::authoring::game_to_bevy(p.pos.unwrap_or_default()), fwd: Quat::from_rotation_y(p.yaw.unwrap_or(0.0) as f32) * Vec3::NEG_Z })
         .collect();
-    let enabled = !entity.starts_with("Ship_") || d["tender"].as_bool().unwrap_or(false);
-    let numbers: Vec<u32> =
-        d["points"].as_array()?.iter().map(|p| p["label"].as_str().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)).collect();
-    let layers = d["points"].as_array()?.iter().map(|p| p["layer"].as_str().map(String::from)).collect();
+    let enabled = !entity.starts_with("Ship_") || d.tender.unwrap_or(false);
+    let numbers: Vec<u32> = list.iter().map(|p| p.label.as_deref().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)).collect();
+    let layers = list.iter().map(|p| p.layer.clone()).collect();
     (!points.is_empty()).then(|| Dockable { numbers, layers, ..Dockable::new(points, enabled) })
 }
 
@@ -186,14 +216,14 @@ pub fn tow_in_range(here: Vec3, there: Vec3, r_tower: f32, r_towee: f32) -> bool
     (here - there).with_y(0.0).length() - r_tower - r_towee < TOW_RANGE
 }
 
-/// A ship's own dock time, kept between dockings in a skirmish (a mission keeps it in its rule state, where 'Set Dock Time' sets it).
-#[derive(Component)]
-struct DockTime(f32);
+/// A ship's own dock time, on every map: 'Set Dock Time' (the rules) sets it, and each docking stores the docked time back
+/// (`dock_duration`), so the ship's later dockings keep it. None yet: the 5 s default.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct DockTime(pub f32);
 
-/// The docked time: the larger of the ship's dock time (a rule's, else the one kept from an earlier docking, else the default) and the
-/// repair effect time.
-fn dock_duration(rule: Option<f32>, kept: Option<f32>, effect: f32) -> f32 {
-    rule.or(kept).unwrap_or(MIN_DOCK_SECS).max(effect)
+/// The docked time: the larger of the ship's dock time (the default when it has none) and the repair effect time.
+fn dock_duration(time: Option<f32>, effect: f32) -> f32 {
+    time.unwrap_or(MIN_DOCK_SECS).max(effect)
 }
 
 /// The dock a computer ship picks for repair: the nearest by surface gap (centre distance minus both radii) over (object, sphere) pairs.
@@ -228,7 +258,7 @@ pub struct Docker {
     chosen: bool,
     /// The one-step heal has happened (it lands at Repair Time; the scaffold plays on until the dock duration ends).
     healed: bool,
-    /// Full refit (revive destroyed sections and re-create every gun): the dockee is a base, or this is a campaign world.
+    /// Full refit (revive destroyed sections and re-create every gun): the dockee is a base, or the battle is on a campaign map.
     full: bool,
     start: Vec3,
     /// While docked: the ship's position in the dockee's frame (it keeps station on a moving dockee).
@@ -257,8 +287,18 @@ impl Docker {
             offset: Vec3::ZERO,
         }
     }
+    /// A ship docked at `dockee` (test worlds).
+    #[cfg(test)]
+    pub(crate) fn docked_at(dockee: Entity) -> Docker {
+        Docker { phase: Phase::Docked, chosen: false, ..Docker::repair(dockee) }
+    }
     pub fn is_docked(&self) -> bool {
         self.phase == Phase::Docked
+    }
+    /// What the ship is docked with, while docked: the rules' 'Is Docked' reads this (the dock routine, not a relation list), so a
+    /// base or island counts as well as a ship.
+    pub fn docked_with(&self) -> Option<Entity> {
+        self.is_docked().then_some(self.dockee)
     }
     /// The docking status icon shows while the ship waits for, approaches or sits in a dock.
     pub fn shows_status(&self) -> bool {
@@ -642,17 +682,16 @@ struct Step<'a> {
     class: &'a crate::data::Class,
     core: f32,
     base: bool,
+    /// The battle is on a campaign map (`scenario::Battle`): a tender gives the full refit.
+    campaign: bool,
     human: bool,
     dockee_len: f32,
     dockee_tf: &'a Transform,
 }
 
-/// `e` leaves its dock: the point is released and the rules' docked and tow links between the pair end.
-fn release_dock(mission: &mut Option<ResMut<Mission>>, tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
+/// `e` leaves its dock: the point is released and the tow links between the pair end.
+fn release_dock(tows: &mut Tows, e: Entity, dockable: &mut Dockable, docker: &Docker) {
     dockable.release(e);
-    if let Some(m) = mission.as_mut() {
-        m.script.set_docked(e, docker.dockee, false);
-    }
     // Retail: releasing (or cancelling) a dock removes any link between the pair, so docking at one's own tower ends the tow.
     tows.break_between(e, docker.dockee);
 }
@@ -693,34 +732,27 @@ fn arrive(
     dockable: &Dockable,
     docker: &mut Docker,
     ship: &mut Ship,
-    world: (&mut Option<ResMut<Mission>>, &mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
+    world: (&mut Commands, &mut MessageWriter<Sfx>, Option<&FxLib>),
 ) {
-    let Step { e, here, class, base, dockee_tf, .. } = *st;
-    let (mission, commands, sfx, fxl) = world;
+    let Step { e, here, class, base, campaign, dockee_tf, .. } = *st;
+    let (commands, sfx, fxl) = world;
     docker.phase = Phase::Docked;
     docker.timer = 0.0;
     let (heal_at, effect) = if dockable.repairs { repair_secs(class.repair_fx.as_deref()) } else { (0.0, 0.0) };
     docker.repair_secs = heal_at;
     docker.healed = false;
-    // Campaign worlds (IsCampaign) and every base give the full refit; a skirmish tender only tops up.
-    docker.full = base || mission.is_some();
+    // Every base and, on a campaign map (IsCampaign), a tender give the full refit; elsewhere a tender only tops up.
+    docker.full = base || campaign;
     // The ship's dock time (5 s unless 'Set Dock Time' changed it) becomes the longer of itself and the repair time, and stays
     // that long for its later dockings.
-    docker.duration = dock_duration(mission.as_ref().and_then(|m| m.script.dock_time(e)), kept.map(|k| k.0), effect);
-    if let Some(m) = mission.as_mut() {
-        m.script.keep_dock_time(e, docker.duration);
-    } else {
-        commands.entity(e).insert(DockTime(docker.duration));
-    }
+    docker.duration = dock_duration(kept.map(|k| k.0), effect);
+    commands.entity(e).insert(DockTime(docker.duration));
     docker.offset = dockee_tf.compute_affine().inverse().transform_point3(here);
     info!("docking: {e} docked with {} for {:.1} s (repair {:.1} s)", docker.dockee, docker.duration, docker.repair_secs);
     ship.halt();
     ship.speed = 0.0;
-    // The rules' 'Is Docked' reads the docker's dock routine (state docked, dockee in the group), so a base or island
-    // counts as well: mission 11's Cydonia shipyard starts its cutscene and the Man-O-War handover from it.
-    if let Some(m) = mission.as_mut() {
-        m.script.set_docked(e, docker.dockee, true);
-    }
+    // The rules' 'Is Docked' reads the dock routine (`Docker::docked_with`), so a base or island counts as well: mission 11's Cydonia
+    // shipyard starts its cutscene and the Man-O-War handover from it.
     // Retail: the dock routine plays HUD_Options_Dock on docking (for every ship) and the repair setup starts the repair effect.
     sfx.write(Sfx::ui("HUD_Options_Dock"));
     if docker.repair_secs > 0.0
@@ -827,10 +859,11 @@ fn routine(
     fxl: Option<Res<FxLib>>,
     mut commands: Commands,
     mut sfx: MessageWriter<Sfx>,
-    mut mission: Option<ResMut<Mission>>,
+    battle: Option<Res<crate::scenario::Battle>>,
     mut tows: ResMut<Tows>,
     mut dockers: Query<(Entity, &Transform, &mut Ship, &Health, &mut Docker, Has<crate::commands::Commander>, Option<&DockTime>)>,
     mut dockees: Query<(&Transform, &mut Dockable, Option<&Ship>, Option<&Health>), Without<Docker>>,
+    mut tally: crate::stats::Tallies,
 ) {
     let dt = time.delta_secs();
     let positions: Vec<(Entity, Vec3)> = dockers.iter().map(|(e, tf, ..)| (e, tf.translation)).collect();
@@ -842,7 +875,7 @@ fn routine(
             continue;
         };
         if health.destroyed || dockee_health.is_some_and(|h| h.destroyed) || (!dockable.open() && matches!(docker.phase, Phase::Wait | Phase::Approach)) {
-            release_dock(&mut mission, &mut tows, e, &mut dockable, &docker);
+            release_dock(&mut tows, e, &mut dockable, &docker);
             commands.entity(e).remove::<Docker>();
             continue;
         }
@@ -853,6 +886,7 @@ fn routine(
             class: &lib.classes[ship.class],
             core: health.core,
             base: dockee_ship.is_none(),
+            campaign: crate::scenario::Battle::campaign(battle.as_deref()),
             human,
             dockee_len: dockee_ship.map_or(0.0, |s| lib.classes[s.class].length),
             dockee_tf,
@@ -865,17 +899,24 @@ fn routine(
         {
             dockable.release(e);
             claim(&mut dockable, &mut docker, e, n);
+            tally.write(crate::stats::Tally::Dock(e));
         }
         match docker.phase {
-            Phase::Wait => bumped.extend(wait_phase(&st, &mut dockable, &mut docker, &mut ship, &pos_of)),
+            Phase::Wait => {
+                bumped.extend(wait_phase(&st, &mut dockable, &mut docker, &mut ship, &pos_of));
+                // Each reservation of a dock point counts for the statistics (only a claim leaves the wait).
+                if docker.phase == Phase::Approach {
+                    tally.write(crate::stats::Tally::Dock(e));
+                }
+            }
             Phase::Approach => {
                 if approach_phase(&st, &dockable, &mut docker, &mut ship) {
-                    arrive(&st, tf, kept, &dockable, &mut docker, &mut ship, (&mut mission, &mut commands, &mut sfx, fxl.as_deref()));
+                    arrive(&st, tf, kept, &dockable, &mut docker, &mut ship, (&mut commands, &mut sfx, fxl.as_deref()));
                 }
             }
             Phase::Docked => {
                 if docked_phase(&st, &mut docker, &mut ship) {
-                    release_dock(&mut mission, &mut tows, e, &mut dockable, &docker);
+                    release_dock(&mut tows, e, &mut dockable, &docker);
                     leave_dock(&st, &mut docker);
                 }
             }
@@ -915,11 +956,11 @@ fn markers(
     mut commands: Commands,
     fxl: Option<Res<FxLib>>,
     table: crate::alliance::Viewer,
-    mut q: Query<(Entity, &Transform, &mut Dockable, Option<&Health>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
+    mut q: Query<(Entity, &Transform, &mut Dockable, Option<&Health>, Option<&MissionBase>)>,
 ) {
     let Some(fxl) = fxl else { return };
-    for (e, tf, mut dk, h, base, side) in &mut q {
-        let on = dk.open() && !h.is_some_and(|h| h.destroyed) && !hostile_base(&table, base, side);
+    for (e, tf, mut dk, h, base) in &mut q {
+        let on = dk.open() && !h.is_some_and(|h| h.destroyed) && !hostile_base(&table, base);
         if on && dk.markers.is_empty() {
             dk.markers = (0..dk.points.len())
                 .filter_map(|i| {
@@ -948,24 +989,23 @@ pub fn needs_repair(lib: &Library, ship: &Ship, h: &Health) -> bool {
 }
 
 /// Computer ships that need repair sail for the nearest friendly dock that repairs (docs/re/docking-and-orders.md, AI repair).
-/// Persistent captains never decide this (scripted convoys keep their route: mission 10's damaged merchants), and in a campaign the
-/// dock must be within the ship's sight range; skirmish has no limit. The nearest dock by surface gap (centre distance minus both
-/// collision radii) is picked at every think while the ship has not yet docked, so a nearer dock replaces an earlier pick; once docked
-/// the routine runs to its end.
+/// Persistent captains never decide this (scripted convoys keep their route: mission 10's damaged merchants), and on a campaign map
+/// (`scenario::Battle`) the dock must be within the ship's scan range; elsewhere there is no limit. The nearest dock by surface gap
+/// (centre distance minus both collision radii) is picked at every think while the ship has not yet docked, so a nearer dock replaces
+/// an earlier pick; once docked the routine runs to its end.
 #[expect(clippy::type_complexity, reason = "a Bevy query")]
 fn ai_repair_dock(
     lib: Res<Library>,
-    mission: Option<Res<Mission>>,
     mut msg: MessageWriter<DockMsg>,
     sensors: Option<Res<crate::environment::Sensors>>,
     ships: Query<
         (Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>, Option<&Docker>, Option<&crate::ship::FleetMember>),
-        Without<crate::commands::Commander>,
+        // A lifeboat is never computer-captained (it keeps its owner since #940, so it may be a computer player's).
+        (Without<crate::commands::Commander>, Without<crate::lifeboats::Lifeboat>),
     >,
-    docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
-    (table, players): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>),
+    docks: Query<(Entity, &Transform, &Dockable, Option<&Ship>, Option<&MissionBase>)>,
+    (table, players, battle): (crate::alliance::Hostility, Option<Res<crate::commands::Players>>, Option<Res<crate::scenario::Battle>>),
 ) {
-    let script = mission.as_deref().map(|m| &m.script);
     let factors = crate::combat::difficulty::Factors::new(0, players.as_deref(), None);
     for (e, ship, h, tf, ms, docking, member) in &ships {
         if docking.is_some_and(|d| !d.retargets()) {
@@ -973,19 +1013,16 @@ fn ai_repair_dock(
         }
         // Computer players only (#719: per owner player, not per side): mission ships the human does not own, and in a skirmish every
         // fleet no person plays, whatever its team.
-        let computer = match (ms, script) {
-            (Some(m), Some(sc)) => m.owner != sc.player(),
-            _ => !factors.human(ms.map(|m| &m.owner), member, ship.side),
-        } && seeks_repair(ms.map(|m| m.stance));
+        let computer = !factors.human(member, ship.side) && seeks_repair(ms.map(|m| m.stance));
         if h.destroyed || !computer || !needs_repair(&lib, ship, h) {
             continue;
         }
         // A dock of a ship or base the table does not call hostile.
-        let friendly = |dship: Option<&Ship>, base, side| dship.map(|d| d.side).or_else(|| table.base_side(base, side)).is_none_or(|d| table.allied(ship.side, d));
-        let candidates = docks.iter().filter(|(d, _, dk, dship, base, side)| *d != e && dk.open() && dk.repairs && friendly(*dship, *base, *side));
-        // In a campaign only a dock within scan range (the sight test, else the class's sight), in a skirmish any.
+        let friendly = |dship: Option<&Ship>, base: Option<&MissionBase>| dship.map(|d| d.side).or_else(|| base.map(|b| b.side)).is_none_or(|d| table.allied(ship.side, d));
+        let candidates = docks.iter().filter(|(d, _, dk, dship, base)| *d != e && dk.open() && dk.repairs && friendly(*dship, *base));
+        // On a campaign map only a dock within scan range (the sight test, else the class's sight), elsewhere any.
         let in_scan = |d: Entity, at: Vec3| sensors.as_ref().map_or(at.distance(tf.translation) <= lib.classes[ship.class].sight, |s| s.in_scan(e, d));
-        let candidates = candidates.filter(|d| crate::ship::in_reach(script.is_some(), || in_scan(d.0, d.1.translation)));
+        let candidates = candidates.filter(|d| crate::ship::in_reach(crate::scenario::Battle::campaign(battle.as_deref()), || in_scan(d.0, d.1.translation)));
         let sphere = |e: Entity, tf: &Transform| sensors.as_ref().and_then(|s| s.sphere(e)).unwrap_or((tf.translation, 0.0));
         let own = sphere(e, tf);
         let nearest = nearest_dock(own, candidates.map(|d| (d.0, sphere(d.0, d.1))));
@@ -1010,37 +1047,34 @@ pub struct Dockees<'w, 's> {
     q: Query<'w, 's, (Entity, &'static Transform, &'static Dockable, Option<&'static Ship>, Option<&'static MissionBase>)>,
     hulls: Query<'w, 's, &'static crate::collision::Obstacle>,
     armed: Query<'w, 's, (&'static crate::combat::ArmedBase, &'static Health)>,
-    sides: Query<'w, 's, &'static crate::combat::BaseSide>,
     untowable: Query<'w, 's, (), With<NoTow>>,
     lib: Res<'w, Library>,
     sensors: Res<'w, crate::environment::Sensors>,
-    mission: Option<Res<'w, Mission>>,
+    mission: Option<Res<'w, BattleScript>>,
     tows: Option<Res<'w, Tows>>,
     table: crate::alliance::Viewer<'w>,
 }
 /// A base hostile to the human in the alliance table.
-fn hostile_base(table: &crate::alliance::Viewer, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> bool {
-    base.is_some() && table.base_side(base, side).is_some_and(|s| !table.friendly(s))
+fn hostile_base(table: &crate::alliance::Viewer, base: Option<&MissionBase>) -> bool {
+    base.is_some_and(|b| !table.friendly(b.side))
 }
 impl<'w> Dockees<'w, '_> {
     /// The battle's alliance table, seen from the local player's side.
     pub fn viewer(&self) -> &crate::alliance::Viewer<'w> {
         &self.table
     }
-    fn base_hostile(&self, e: Entity, base: Option<&MissionBase>) -> bool {
-        hostile_base(&self.table, base, self.sides.get(e).ok())
+    fn base_hostile(&self, base: Option<&MissionBase>) -> bool {
+        hostile_base(&self.table, base)
     }
     pub fn can_dock(&self, actor: Entity, dockee: Entity) -> bool {
         let Ok((_, _, d, ship, base)) = self.q.get(dockee) else { return false };
-        d.open() && !self.base_hostile(dockee, base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
+        d.open() && !self.base_hostile(base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
     }
     /// Dockable ally under the ray, with whether the selected ship's group has sight (no separate dock range).
     pub fn under(&self, ray: Ray3d, actor: Entity) -> Option<(Entity, bool)> {
         self.q
             .iter()
-            .filter(|(e, _, _, ship, base)| {
-                ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*e, *base) && self.sensors.player_sees(*e, self.mission.as_deref())
-            })
+            .filter(|(e, _, _, ship, base)| ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*base) && self.sensors.player_sees(*e, self.mission.as_deref()))
             .filter_map(|(e, tf, d, ship, _)| {
                 // Islands hover on their collision hull: dock points sit far offshore, so a dock-point sphere swallowed nearby waypoint clicks.
                 let t = match (ship, self.hulls.get(e)) {
@@ -1062,7 +1096,7 @@ impl<'w> Dockees<'w, '_> {
             .iter()
             .filter_map(|(e, tf, _, _, base)| {
                 let base = base?;
-                if !self.base_hostile(e, Some(base)) || !self.sensors.can_see(at, tf.translation) {
+                if !self.base_hostile(Some(base)) || !self.sensors.can_see(at, tf.translation) {
                     return None;
                 }
                 let (armed, hp) = self.armed.get(e).ok()?;

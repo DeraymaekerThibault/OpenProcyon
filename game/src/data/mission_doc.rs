@@ -4,7 +4,7 @@
 //! PROVISIONAL scope: this is a typed description of the keys the engine and the retail exporter (`tools/export_campaign.py`,
 //! `tools/export_campaign_media.py`) use, built the way [`super::MapDoc`] is, so an editor can list and explain keys without spelling
 //! them itself. It is not what the game loads from: the interpreter, the briefing, the environment and the star map still read the file
-//! as a `serde_json::Value` (`rules::Script::new`, `campaign::try_load_id`), so a key the game starts to read must be added here too.
+//! as a `serde_json::Value` (`rules::Script::new`, `rules::BattleScript::load`), so a key the game starts to read must be added here too.
 //! The schema, like the map's, lists keys with their types, every key is optional (a file that extends another is partial), unknown
 //! keys are allowed, and a value of the wrong type counts as absent in the typed view. The entries of `conditions`, `actions`,
 //! `complete_when` and `fail_when` are the Types of the rule schema (`authoring::rule_schema`), not described here.
@@ -92,6 +92,12 @@ pub struct MissionDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<Value>")]
     pub arms_pool: Vec<Value>,
+    /// The current objective point at the start: an index into `points` (-1 or absent: none), before any rule sets one.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub objective_point: Option<i64>,
+    /// Whether the star map shows the current objective point at the start (default `true`).
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub objective_on_map: Option<bool>,
     /// Retail: play the end movie after the mission.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub play_end_movie: Option<bool>,
@@ -172,6 +178,7 @@ pub struct TaskDoc {
     pub name: Option<String>,
     /// What the player reads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub text: Option<String>,
     /// A JSON boolean: the task starts active.
     #[serde(rename = "Active", default, deserialize_with = "crate::data::lenient")]
@@ -329,6 +336,7 @@ impl MediaDoc {
 pub struct SpeechDoc {
     /// The subtitle.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub text: Option<String>,
     /// Seconds the line is held (the engine adds 0.3). Without it the line is text only: no sound.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -348,11 +356,14 @@ pub struct SpeechDoc {
     /// Retail exporter: the speaker id. Not read.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub speaker: Option<Value>,
+    /// The speaker's name: the Chat History shows the line as `[ name ] text` (none: the text alone).
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub speaker_name: Option<String>,
 }
 
 fn schema_of<T: JsonSchema>() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<T>()).expect("schema is JSON");
-    // `extends`, `merge` and `set` are consumed by the overlay merge before the loader reads the file (docs/modding.md "Extending a file").
+    // `extends`, `merge`, `set` and `unset` are consumed by the overlay merge before the loader reads the file (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
         props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the file: the id of the map whose file this one extends. The mod merge lays this file over it before the game reads it."}));
         props.insert(
@@ -360,6 +371,10 @@ fn schema_of<T: JsonSchema>() -> Value {
             serde_json::json!({"type": "object", "description": "Not part of the file (PROVISIONAL spelling): with `extends`, lists merged by key, as {\"/rules\": \"name\"}."}),
         );
         props.insert("set".into(), serde_json::json!({"type": "object", "description": "Not part of the file: with `extends`, JSON pointers mapped to the value that replaces what the merge left there."}));
+        props.insert(
+            "unset".into(),
+            serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Not part of the file: with `extends`, JSON pointers of object keys the merged file should not have; removed after `set`."}),
+        );
     }
     v
 }

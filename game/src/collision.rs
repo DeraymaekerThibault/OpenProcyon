@@ -14,6 +14,8 @@ struct Shape {
     max: [f32; 3],
     vertices: Vec<[f32; 3]>,
     indices: Vec<[usize; 3]>,
+    /// The type is an asteroid (`scenario::ClassKind`): it tumbles, so it collides by its triangles, never by a land box tree.
+    rock: bool,
 }
 fn layer(l: &serde_json::Value, name: &str) -> Layer {
     let vec = |v: &serde_json::Value| Vec3::from_array(serde_json::from_value(v.clone()).expect("Invalid collision tree vector"));
@@ -49,7 +51,8 @@ impl Shapes {
         names.sort();
         n(&mut h, [names.len()]);
         for name in names {
-            let Shape { layers, min, max, vertices, indices } = &self.0[name];
+            let Shape { layers, min, max, vertices, indices, rock } = &self.0[name];
+            n(&mut h, [usize::from(*rock)]);
             n(&mut h, [name.len()]);
             h.bytes(name.as_bytes());
             n(&mut h, [layers.len()]);
@@ -75,18 +78,21 @@ impl FromWorld for Shapes {
     fn from_world(_: &mut World) -> Self {
         let path = crate::assets_dir().join("data/collision.json");
         let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))).expect("Invalid collision data");
-        Self::from_doc(&doc)
+        Self::from_doc(&doc, Some(crate::assets_dir()))
     }
 }
 impl Shapes {
-    /// The shapes of a parsed `data/collision.json` (panics on a malformed entry, as loading the file does).
-    pub(crate) fn from_doc(doc: &serde_json::Value) -> Self {
+    /// The shapes of a parsed `data/collision.json` (panics on a malformed entry, as loading the file does). What each type is comes
+    /// from its ship class in `root` where it has one (`scenario::ClassKind::in_root`), else (and with no `root`) from its name.
+    pub(crate) fn from_doc(doc: &serde_json::Value, root: Option<&std::path::Path>) -> Self {
+        let kind = |name: &str| root.map_or_else(|| crate::scenario::ClassKind::by_name(name), |r| crate::scenario::ClassKind::in_root(r, name)).kind;
         let array = |v: &serde_json::Value| serde_json::from_value(v.clone()).expect("Invalid collision vector");
         Self(
             doc.as_object()
                 .expect("Collision type map")
                 .iter()
                 .filter(|(name, _)| *name != "$schema") // an editor hint (`docs/modding.md` "JSON schemas"), not a scenery type
+                .filter(|(_, s)| !s.is_null()) // a mod's `"Type": null`: no entry (`docs/modding.md`), as in the other per-class tables
                 .map(|(name, s)| {
                     let shape = Shape {
                         layers: s["layers"].as_array().map_or_else(Vec::new, |l| l.iter().map(|l| layer(l, name)).collect()),
@@ -96,6 +102,7 @@ impl Shapes {
                         indices: s["indices"]
                             .as_array()
                             .map_or_else(Vec::new, |v| v.iter().map(|t| serde_json::from_value(t.clone()).expect("Invalid collision indices")).collect()),
+                        rock: kind(name) == crate::scenario::SceneryKind::Asteroid,
                     };
                     assert!((0..3).all(|i| shape.min[i].is_finite() && shape.max[i].is_finite() && shape.min[i] <= shape.max[i]), "Invalid collision bounds: {name}");
                     assert!(
@@ -231,7 +238,7 @@ impl Shapes {
     pub fn obstacle(&self, name: &str, tf: &Transform) -> Option<Obstacle> {
         let s = self.0.get(name)?;
         // Tumbling box obstacles need their actual 3D faces, not a yaw-only footprint.
-        let (vertices, indices) = if name.starts_with("Asteroid") && s.indices.is_empty() {
+        let (vertices, indices) = if s.rock && s.indices.is_empty() {
             let (a, b) = (Vec3::from_array(s.min), Vec3::from_array(s.max));
             let vertices = vec![[a.x, a.y, a.z], [b.x, a.y, a.z], [b.x, b.y, a.z], [a.x, b.y, a.z], [a.x, a.y, b.z], [b.x, a.y, b.z], [b.x, b.y, b.z], [a.x, b.y, b.z]];
             let indices = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [3, 2, 6], [3, 6, 7], [0, 3, 7], [0, 7, 4], [1, 2, 6], [1, 6, 5]];
@@ -247,7 +254,7 @@ impl Shapes {
             })
             .collect();
         // Ships touch land by its box tree; a rock moves, so it keeps its triangles (docs/re/collision.md).
-        let tree = if name.starts_with("Asteroid") {
+        let tree = if s.rock {
             vec![]
         } else {
             s.layers
@@ -447,6 +454,16 @@ pub fn set_velocity(ship: &mut crate::Ship, drift: &mut Drift, velocity: Vec3) {
     ship.speed = velocity.dot(f);
     drift.0 = velocity - f * ship.speed;
 }
+/// The box a hull turns as in contacts and field pushes: width and length, twice the collision box's starboard and forward extents.
+pub fn box_size(class: &crate::data::Class) -> Vec2 {
+    Vec2::new(2.0 * class.collision_bounds[1].x, -2.0 * class.collision_bounds[0].z)
+}
+/// Turn acceleration (rad/s²) of a rigid box `size` (width, length) from a force per unit of its mass `force` acting at `arm` (the
+/// horizontal offset from the centre): arm x force over the box's inertia (w² + l²) / 12, limited to +-60 (the original's limit on a
+/// tick's turn acceleration). Its sign is that of the 2-D cross product, so the point the force acts at swings toward the force.
+pub fn turn_accel(arm: Vec3, force: Vec3, size: Vec2) -> f32 {
+    (arm.cross(force).y * 12.0 / (size.x * size.x + size.y * size.y).max(1e-3)).clamp(-60.0, 60.0)
+}
 struct ContactBody {
     velocity: Vec3,
     inverse_mass: f32,
@@ -489,6 +506,17 @@ const RAM_FACTOR: f32 = 0.0004;
 const RAM_COOLDOWN: f32 = 3.5;
 /// Ship-against-rock damage, to both, every physics tick (0.033 s) in contact: this x the rock's mass x the closing speed.
 const ROCK_FACTOR: f32 = 0.0002;
+/// How far a ship-against-ship collision sound carries (full volume within a tenth of it).
+const CONTACT_SOUND_MAX: f32 = 200.0;
+
+/// The contact effect and collision sound pool of a section's material: wood (and reinforced wood) or metal; others have none.
+fn contact_pool(material: &str) -> Option<&'static str> {
+    match crate::combat::material_key(material) {
+        "Wood" | "Reinforced" => Some("Wood"),
+        "Iron" => Some("Metal"),
+        _ => None,
+    }
+}
 use crate::TICK_SECS as TICK;
 
 /// Damage a rock and a ship do each other over `dt` seconds of contact: the rate is written per tick of `TICK` seconds.
@@ -501,7 +529,7 @@ pub fn sail(
     lib: Res<crate::Library>,
     obstacles: Query<(Entity, &Obstacle, Option<&Visibility>), (Without<crate::Ship>, Without<crate::combat::Asteroid>)>,
     mut rocks: Query<(Entity, &mut crate::combat::Asteroid, &mut Transform, &mut Obstacle, &mut Drift, Option<&Visibility>), Without<crate::Ship>>,
-    (mission, tows): (Option<Res<crate::campaign::Mission>>, Option<Res<crate::docking::Tows>>),
+    (mission, tows, mut commands, fxl): (Option<Res<crate::rules::BattleScript>>, Option<Res<crate::docking::Tows>>, Commands, Option<Res<crate::fx::FxLib>>),
     mut cables: Local<HashMap<(Entity, Entity), f32>>,
     human: Query<(), With<crate::commands::Commander>>,
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,
@@ -509,7 +537,6 @@ pub fn sail(
     mut sfx: Option<ResMut<Messages<crate::audio::Sfx>>>,
     mut rng: Option<ResMut<crate::combat::SimRng>>,
     flags: Query<(Has<Pinned>, Has<Ghost>)>,
-    currents: Query<&crate::environment::Current>,
     mut rams: Option<ResMut<Messages<Ram>>>,
     captains: Query<&crate::campaign::MissionShip>,
     (mut avoiders, mut rammed, mut moved, dying, mut broken, spawn_order): (
@@ -560,21 +587,20 @@ pub fn sail(
     let pinned = |e: Entity| stopped.contains(&e) || flags.get(e).is_ok_and(|f| f.0);
     let ghost = |e: Entity| flags.get(e).is_ok_and(|f| f.1);
     let dt = time.delta_secs();
-    // The original's collision sound: a 7 % chance per touching pair each 0.033 s tick; a coin picks one of the two hulls, and its
-    // section nearest the contact sounds wood or metal (cloth, stone and the rest are silent), heard out to 700 units.
-    let mut bump = |classes: [(&crate::data::Class, &Transform); 2], at: Vec3, dt: f32| {
-        let (Some(rng), Some(sfx)) = (rng.as_mut(), sfx.as_mut()) else { return };
+    // The original's contact effect (no sound): a 7 % chance per touching pair each 0.033 s tick; a coin picks one of the two hulls,
+    // and its section nearest the contact throws wood splinters or metal sparks (`Ship_Collision_Wood` / `_Metal`; cloth, stone and
+    // the rest show nothing).
+    let mut bump = |rng: Option<&mut crate::combat::SimRng>, classes: [(&crate::data::Class, &Transform); 2], at: Vec3, dt: f32| {
+        let Some(rng) = rng else { return };
         if rng.f() >= 0.07 * dt / TICK {
             return;
         }
         let (class, tf) = classes[usize::from(rng.f() < 0.5)];
-        let pool = nearest_section(class, tf, at).and_then(|k| match crate::combat::material_key(&class.sections[k].material) {
-            "Wood" | "Reinforced" => Some("Wood"),
-            "Iron" => Some("Metal"),
-            _ => None,
-        });
-        if let Some(pool) = pool {
-            sfx.write(crate::audio::Sfx { name: format!("Ship_Collision_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 700.0 });
+        if let Some(pool) = nearest_section(class, tf, at).and_then(|k| contact_pool(&class.sections[k].material))
+            && let Some(fxl) = fxl.as_deref()
+        {
+            let t = Transform::from_translation(at);
+            crate::fx::spawn(&mut commands, fxl, &format!("Ship_Collision_{pool}"), None, t, t, true);
         }
     };
     let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
@@ -725,10 +751,6 @@ pub fn sail(
                 tf.rotation = Quat::from_rotation_y(s.heading);
             }
         }
-        // Etherium currents push along their path (environment.rs); force / mass, as for thrust.
-        for c in &currents {
-            drift.0 += c.force(tf.translation) / class.phys.mass * substep;
-        }
         // PROVISIONAL lateral damping; the original has lateral drag but its full mapping is not recovered.
         drift.0 *= ops::exp(-2.0 * substep);
         tf.translation += drift.0 * substep;
@@ -830,14 +852,14 @@ pub fn sail(
             let delta = -push * (b.inverse_mass / (a.inverse_mass + b.inverse_mass));
             rock_tf.translation += delta;
             obstacle.translate(delta);
-            // PROVISIONAL: a rock touch sounds like a ship touch on the ship's side (the rock's own impact sound is not read).
-            bump([(class, &*tf), (class, &*tf)], contact.point, substep);
+            // PROVISIONAL: a rock touch throws the ship's contact effect (the original's ship-rock routine is not read for it).
+            bump(rng.as_deref_mut(), [(class, &*tf), (class, &*tf)], contact.point, substep);
             // ...and dropped from its belt for good (waypoints cleared on every touching tick); it keeps that speed afterwards.
             rock_drift.0 = Vec3::ZERO;
             crate::combat::knock_off(&mut rock, rock_tf.translation, tf.translation);
             let hurt = rock_hurt(rock.mass, (a.velocity - b.velocity).length(), substep);
             // A rock the touch breaks counts as destroyed by the ship (its owner is credited, as for a shell).
-            if let Some(destroyed) = rock.strike(hurt, e, rock_e)
+            if let Some(destroyed) = rock.strike(hurt, e, Some(s.side), rock_e)
                 && let Some(d) = broken.as_mut()
             {
                 d.write(destroyed);
@@ -894,28 +916,37 @@ pub fn sail(
         moved.insert(eb, -push * (b_body.inverse_mass / total));
         let (ma, mb) = (ca.phys.mass, cb.phys.mass);
         let common = (a_body.velocity * ma + b_body.velocity * mb) / (ma + mb);
-        let kick = |body: &ContactBody, size: Vec3, dir: Vec3| {
+        let kick = |body: &ContactBody, class: &crate::data::Class, dir: Vec3| {
             let force = dir * 0.1 * (common - body.velocity).length() / TICK; // per unit of own mass
-            (body.arm.cross(force).y * 12.0 / (size.x * size.x + size.z * size.z).max(1e-3)).clamp(-60.0, 60.0) * substep
+            turn_accel(body.arm, force, box_size(class)) * substep
         };
-        // The box inertia's width and length: twice the collision box's starboard and forward extents.
-        let size = |c: &crate::data::Class| Vec3::new(2.0 * c.collision_bounds[1].x, 0.0, -2.0 * c.collision_bounds[0].z);
         if !pinned(ea) {
-            a.ang_vel += kick(&a_body, size(ca), normal);
+            a.ang_vel += kick(&a_body, ca, normal);
         }
         if !pinned(eb) {
-            b.ang_vel += kick(&b_body, size(cb), -normal);
+            b.ang_vel += kick(&b_body, cb, -normal);
         }
-        bump([(ca, &*ta), (cb, &*tb)], point, substep);
-        // Ram damage: the other ship's mass x the closing speed on the section nearest the contact, at most once per 3.5 s
-        // per ship, never between allies.
+        bump(rng.as_deref_mut(), [(ca, &*ta), (cb, &*tb)], point, substep);
+        // The ram hit, at most once per 3.5 s per ship, allies included (their hit does no damage but restarts the clock): ram
+        // damage (the other ship's mass x the closing speed, on the section nearest the contact; never between allies) and the
+        // collision sound of that section's material (`Ship_Collision_Wood`/`_Metal` 01-05, heard to 200; cloth, stone and the rest
+        // are silent). The second ship stays quiet when both struck sections are of the same material.
         let closing = (a_body.velocity - b_body.velocity).length();
-        for (victim, other, m, side, other_side) in [(ea, eb, mb, a.side, b.side), (eb, ea, ma, b.side, a.side)] {
-            if side != other_side && !rammed.contains_key(&victim) && closing > 0.0 {
-                rammed.insert(victim, now + RAM_COOLDOWN);
-                if let Some(r) = rams.as_mut() {
-                    r.write(Ram { a: victim, b: other, damage: RAM_FACTOR * m * closing, at: point });
-                }
+        let struck = |c: &crate::data::Class, tf: &Transform| nearest_section(c, tf, point).map(|k| crate::combat::material_key(&c.sections[k].material));
+        let (sa, sb) = (struck(ca, &ta), struck(cb, &tb));
+        for (victim, other, m, side, other_side, mat, quiet) in [(ea, eb, mb, a.side, b.side, sa, false), (eb, ea, ma, b.side, a.side, sb, sa == sb)] {
+            if rammed.contains_key(&victim) {
+                continue;
+            }
+            rammed.insert(victim, now + RAM_COOLDOWN);
+            if side != other_side
+                && closing > 0.0
+                && let Some(r) = rams.as_mut()
+            {
+                r.write(Ram { a: victim, b: other, damage: RAM_FACTOR * m * closing, at: point });
+            }
+            if let (Some(pool), false, Some(rng), Some(sfx)) = (mat.and_then(contact_pool), quiet, rng.as_mut(), sfx.as_mut()) {
+                sfx.write(crate::audio::Sfx { name: format!("Ship_Collision_{pool}0{}", rng.variant(5)), at: Some(point), vol: 1.0, max: CONTACT_SOUND_MAX });
             }
         }
     }

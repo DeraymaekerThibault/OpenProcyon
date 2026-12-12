@@ -9,8 +9,9 @@ Disney or the original developers.
 
 ## Status
 
-Early development. Skirmish battles on the retail maps work; the current focus is skirmish end to end (milestone v0.2), then
-the campaign (v0.3). All 13 campaign missions load; missions 2-13 are first-pass. Status per rule of the original: the project board "OpenProcyon fidelity: every rule of the original".
+Early development. v0.3 plays skirmish battles on the retail maps against the computer or over the network (LAN, or the internet
+through a relay server: no port forwarding), and freezes the mod format (format 1). The mod and mission editor is a separate project,
+OpenProcyon-editor (v0.1). All 13 campaign missions load; missions 2-13 are first-pass. Status per rule of the original: the project board "OpenProcyon fidelity: every rule of the original".
 
 ## Download and play
 

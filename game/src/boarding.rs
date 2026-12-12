@@ -2,8 +2,8 @@
 //! A ship boards a hostile ship only while grappled to it (harpoon), a base only while beside one of its boarding points and slow;
 //! the fight then runs as in the original: one casualty per interval, a coin flip for who takes it, until a side's
 //! strength is gone. The winner captures: the loser's owner changes (mission rules count it) and the grapple is released.
-//! PROVISIONAL: crew skill (generic crew combat ability, no leader bonus, no per-man crews), the harpoon flight (no projectile; the hook
-//! lands after distance / muzzle speed), the winch that pulls grappled hulls together, AI boarding of boardable
+//! PROVISIONAL: crew skill (generic crew combat ability, no leader bonus, no per-man crews), the harpoon's aim (led like a gunner's
+//! shot, no spread) and what a miss does to its rope (it goes with the shell), the winch that pulls grappled hulls together, AI boarding of boardable
 //! bases (the original has no AI path to the command), first-mate lines picked by meaning, and the boarding status bar placement.
 use crate::Nearest;
 use bevy::ecs::system::SystemParam;
@@ -12,11 +12,12 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 use crate::audio::Sfx;
-use crate::campaign::{Mission, MissionBase, MissionShip};
+use crate::campaign::{MissionBase, MissionShip};
 use crate::collision::Drift;
 use crate::combat::{Health, Library, SimRng};
 use crate::data::conv;
 use crate::fx::FxLib;
+use crate::rules::BattleScript;
 use crate::{PlayerShip, Ship, Side, assets_dir};
 
 mod ai;
@@ -29,7 +30,7 @@ pub use fight::Boarders;
 use fight::{fights, handle_messages, per_tick, say, set_flags, settled};
 pub use grapple::Ropes;
 use grapple::{
-    Body, HARPOON_SPEED, cancel_grapple_order, grapple_limit, grapple_orders, harpoon_bears, has_harpoon, hook_flight, in_range, radius, ropes, velocity, winch_pull, winch_upkeep,
+    Body, cancel_grapple_order, fire_hook, grapple_limit, grapple_orders, harpoon_bears, has_harpoon, hook_flight, in_range, radius, ropes, velocity, winch_pull, winch_upkeep,
 };
 use odds::points;
 pub use odds::{Outcome, Skill, Strength, casualty, counts, interval, register, settle};
@@ -105,30 +106,56 @@ pub fn friendly_share(boarder: &Strength, target: &Strength, target_friendly: bo
     let (mine, theirs) = if target_friendly { (d, a) } else { (a, d) };
     if mine + theirs > 0.0 { mine / (mine + theirs) } else { 0.5 }
 }
-/// A harpoon on its way (`flight` > 0) or the grapple it became: `grappler` holds `target`. Each grapple is its own entity, so a ship
-/// with several harpoon banks can hold several (up to `grapple_limit`), at most one on a given target.
+/// A grappling harpoon in flight (`bite` None; its shell carries `combat::Tether` of this entity) or the grapple it became: `grappler`
+/// holds `target`. Each grapple is its own entity, so a ship with several harpoon banks can hold several (up to `grapple_limit`), at
+/// most one on a given target.
 #[derive(Component)]
 pub struct Grapple {
     grappler: Entity,
     target: Entity,
-    flight: f32,
+    /// Where the harpoon bit, in the target's frame; None while it flies.
+    bite: Option<Vec3>,
+    /// The firing gun's mount point in the grappler's frame: the rope's near end.
+    muzzle: Vec3,
+    /// Seconds since the harpoon was fired, and whether its shell has been seen in flight (`hook_flight`).
+    aloft: f32,
+    seen: bool,
     /// Centre distance when the hook bit (0 until then).
     span: f32,
     /// Rope length: the distance at the hit, shortened while a boarding reels (0 until the hook bit).
     length: f32,
     /// Per end (grappler, target): the hull axis the other ship lay along when the hook bit, pointing toward it.
     sides: [Vec3; 2],
+    /// The boarding mark: set once a fight is registered on the pair, and kept when that fight is dropped, so the line goes on
+    /// reeling the hulls in (docs/re/boarding.md §5).
+    reeling: bool,
 }
 impl Grapple {
-    fn new(grappler: Entity, target: Entity, flight: f32) -> Self {
-        Grapple { grappler, target, flight, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2] }
+    fn fired(grappler: Entity, target: Entity, muzzle: Vec3) -> Self {
+        Grapple { grappler, target, bite: None, muzzle, aloft: 0.0, seen: false, span: 0.0, length: 0.0, sides: [Vec3::ZERO; 2], reeling: false }
+    }
+    /// A grapple whose harpoon already bit at `at` (target frame).
+    #[cfg(test)]
+    fn bitten(grappler: Entity, target: Entity, at: Vec3) -> Self {
+        Grapple { bite: Some(at), ..Self::fired(grappler, target, Vec3::ZERO) }
+    }
+    /// The harpoon bit: the two ships are linked.
+    fn holds(&self) -> bool {
+        self.bite.is_some()
     }
 }
 
 /// The hull axis (local bow-stern or beam, signed) closest to the direction toward `other`: "grappled on the front" or "on the side".
+/// The sign is + only when the partner lies strictly on the axis's + side; on the dividing plane it is - (docs/re/boarding.md §5).
 fn side_of(tf: &Transform, other: Vec3) -> Vec3 {
     let d = tf.rotation.inverse() * (other - tf.translation);
-    if d.z.abs() >= d.x.abs() { Vec3::Z * d.z.signum() } else { Vec3::X * d.x.signum() }
+    let sign = |v: f32| if v > 0.0 { 1.0 } else { -1.0 };
+    if d.z.abs() >= d.x.abs() { Vec3::Z * sign(d.z) } else { Vec3::X * sign(d.x) }
+}
+/// Whether the partner at `other` now lies strictly on the other side of the hull axis `side` recorded at the bite: lying exactly on
+/// the dividing plane never breaks the line.
+fn crossed(tf: &Transform, other: Vec3, side: Vec3) -> bool {
+    (tf.rotation * side).dot(other - tf.translation) < 0.0
 }
 /// The Grapple order: steer for `target` until it is inside harpoon range, then fire.
 #[derive(Component)]
@@ -160,12 +187,15 @@ pub enum BoardMsg {
         target: Entity,
     },
 }
-/// A capture, for the mission rules' capture counts (owner names; skirmish sides are "Player" / "Enemy").
+/// A capture by boarding (the two owners' player names, `alliance::Alliances::owner`). The rules read `by` and `unit` for 'Team has
+/// captured' and the group rule; no boarding feeds 'Player Vs Player capture count', the lifeboat tally (#941).
 #[derive(Message)]
 pub struct Captured {
     pub by: crate::names::Owner,
     pub victim: String,
     pub unit: Entity,
+    /// The ship whose crew won the fight (the summary credits its row; a captured ship takes its cloth, `flag::recloth`).
+    pub boarder: Entity,
 }
 #[derive(Message)]
 struct Settled {
@@ -218,13 +248,17 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (dev_board, cancel_grapple_order, status, ropes).chain().before(crate::input).in_set(crate::battle::BattleActive));
 }
 
-/// Whether two objects (by their sides, none for a thing without one) are hostile in the alliance table.
-fn hostile_pair(table: &crate::alliance::Alliances, a: Option<Side>, b: Option<Side>) -> bool {
+/// Whether two objects (none for a thing that is neither a ship nor a base) are hostile by the relation test.
+fn hostile_pair(table: &crate::alliance::Alliances, a: Option<crate::alliance::Party>, b: Option<crate::alliance::Party>) -> bool {
     a.zip(b).is_some_and(|(a, b)| table.hostile(a, b))
 }
-/// The side of a ship, else of a base (`Alliances::base_side`).
-fn thing_side(table: &crate::alliance::Alliances, ship: Option<&Ship>, base: Option<&MissionBase>, side: Option<&crate::combat::BaseSide>) -> Option<Side> {
-    ship.map(|s| s.side).or_else(|| table.base_side(base, side))
+/// A ship (its owner, and whether it is a lifeboat), else a base, as the relation test sees it.
+fn thing_party(lib: &Library, ship: Option<&Ship>, base: Option<&MissionBase>) -> Option<crate::alliance::Party> {
+    ship.map(|s| crate::alliance::Party::ship(s, lib)).or_else(|| base.map(|b| b.side.into()))
+}
+/// The owner of a ship, else of a base.
+fn thing_side(ship: Option<&Ship>, base: Option<&MissionBase>) -> Option<Side> {
+    ship.map(|s| s.side).or_else(|| base.map(|b| b.side))
 }
 
 /// Dev hook `--script board`: the player grapples the nearest enemy and boards it as soon as the menu would allow (smoke test, screenshots).
@@ -234,7 +268,7 @@ fn dev_board(
     mut msg: MessageWriter<BoardMsg>,
     mut step: Local<u8>,
     me: Query<(Entity, &Transform), With<PlayerShip>>,
-    foes: Query<(Entity, &Transform, &Ship)>,
+    foes: Query<(Entity, &Transform, &Ship), Without<crate::lifeboats::Lifeboat>>,
 ) {
     if cfg.script != Some(crate::smoke::Script::Board) || cfg.frame < 5 {
         return;

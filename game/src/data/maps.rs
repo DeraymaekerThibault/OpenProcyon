@@ -65,8 +65,10 @@ pub struct MapDoc {
     pub name: Option<String>,
     /// Description shown in the lists (default empty).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-multiline" = true))]
     pub description: Option<String>,
-    /// `true`: the map is offered in the skirmish menu (default `false`).
+    /// No longer read (#939): the skirmish lists show every map that is not a campaign map (`campaign`) and has no `mission.json`.
+    /// The importer still writes `true` on the retail skirmish maps; the key is kept so existing files still parse.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub skirmish: Option<bool>,
     /// `true`: an open map where the players assemble their fleets; `false`: a historical map with pre-placed `ships` (default `false`).
@@ -75,7 +77,7 @@ pub struct MapDoc {
     /// A sky name: a retail one (`skybox_22_Layer1`, the `_LayerN` suffix is dropped) or a mod's own sky mesh or HD sky (default `skybox_07`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub sky: Option<String>,
-    /// Music track of a skirmish map (default `BTL_NavyBig_Full02`). Not read for a mission: its `Play Music Track` rule chooses.
+    /// The map's music track, the one its world-start `Play Music Track` rule plays. The battle plays it only on a skirmish map without a script; otherwise the rules start the music.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub music: Option<String>,
     /// The star map picture: a name (retail) or `true`. Either one turns the picture on; the file is `maps/<id>/backdrop.png`. PROVISIONAL:
@@ -88,6 +90,12 @@ pub struct MapDoc {
     /// Half the side of the map's square (default 1000).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub world_half: Option<f64>,
+    /// The map's campaign flag (retail `IsCampaign`: the 13 missions and both tutorials). On a campaign map a computer ship looks for
+    /// a target and a repair dock only within its scan range, a tender gives the full refit, and the change-command-ship key does
+    /// nothing (`scenario::Battle`); the skirmish map lists leave it out (`menu::skirmish_maps`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
+    /// key), `false` otherwise.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub campaign: Option<bool>,
     /// `true`: the lobby may change alliances (default `false`). Skirmish maps.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub alliance_change: Option<bool>,
@@ -135,8 +143,8 @@ pub struct MapDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<MineDoc>")]
     pub mines: Vec<MineDoc>,
-    /// The map's own end rules (skirmish): the first whose conditions all hold ends the game. A map without usable rules keeps the plain
-    /// "no enemy ships left" outcome. (In `script.json`, `victory` is the string `"script"`; here it is a list.)
+    /// No longer read (#939 step 8): a copy of the end rules of the map's `script.json`, which the importer still writes. A map's end
+    /// rules live only in its script, as in the original; the key is kept so existing files still parse.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<VictoryRuleDoc>")]
     pub victory: Vec<VictoryRuleDoc>,
@@ -159,6 +167,10 @@ impl MapDoc {
     /// `description`, or empty.
     pub fn description_or_empty(&self) -> &str {
         self.description.as_deref().unwrap_or_default()
+    }
+    /// `campaign`, else whether the map is a mission (has a `mission.json`): files written before the key keep the rules they had.
+    pub fn is_campaign(&self, mission: bool) -> bool {
+        self.campaign.unwrap_or(mission)
     }
     /// `world_half`, default 1000.
     pub fn half(&self) -> f64 {
@@ -492,8 +504,7 @@ pub struct VictoryConditionDoc {
     /// `Does Group Contain Unit Name`: the game's `"TRUE"` / `"FALSE"` string (any case; anything else is false).
     #[serde(rename = "Exists?", default, deserialize_with = "crate::data::lenient")]
     pub exists: Option<String>,
-    /// Retail rule fields the exporter keeps on a condition. The skirmish victory reader does not read them (it takes `objects` or
-    /// `group`); they are the spelling and types of the mission rule conditions (`docs/rule-types.md`, `--dump-rule-schema`):
+    /// Retail rule fields the exporter keeps on a condition. They are the spelling and types of the mission rule conditions (`docs/rule-types.md`, `--dump-rule-schema`):
     /// `Group/Unit Name`, `Group Name`, `Unit Name` and `Group/Unit` name a group or unit (text), `Volume Name` a volume (text),
     /// `Vital Section` a section kind (text; the rules ignore it).
     #[serde(rename = "Group/Unit Name", default, deserialize_with = "crate::data::lenient")]
@@ -524,12 +535,16 @@ pub struct VictoryConditionDoc {
 /// The JSON Schema of `map.json`, generated from [`MapDoc`].
 pub fn schema() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<MapDoc>()).expect("schema is JSON");
-    // `extends` and `set` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
+    // `extends`, `set` and `unset` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
         props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "description": "Not part of the map: with `extends`, JSON pointers (`/objects/0/pos`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
+        );
+        props.insert(
+            "unset".into(),
+            serde_json::json!({"type": "array", "items": {"type": "string"}, "description": "Not part of the map: with `extends`, JSON pointers of object keys the merged map should not have; removed after `set`."}),
         );
     }
     v
@@ -679,6 +694,14 @@ mod tests {
     }
 
     #[test]
+    fn the_campaign_flag_is_the_maps_own_and_a_file_without_it_keeps_its_old_kind() {
+        let flag = |v: Value, mission| MapDoc::from_value(&v).is_campaign(mission);
+        assert!(flag(json!({"campaign": true}), false) && !flag(json!({"campaign": false}), true), "the key wins");
+        assert!(flag(json!({}), true) && !flag(json!({}), false), "absent: a mission is a campaign map, a skirmish map is not");
+        assert!(!flag(json!({"campaign": "yes"}), false), "a wrong type counts as absent");
+    }
+
+    #[test]
     fn a_bare_or_odd_file_reads_as_the_value_readers_did() {
         let d = MapDoc::from_value(&json!({}));
         assert_eq!((d.half(), d.name_or_empty(), d.wants_backdrop(), d.playable_players()), (1000.0, "", false, 0));
@@ -771,6 +794,7 @@ mod tests {
             "victory",
             "extends",
             "set",
+            "unset",
         ] {
             assert!(s["properties"][key].is_object(), "{key}");
         }
@@ -853,6 +877,9 @@ mod tests {
                 assert_eq!(v["id"].as_i64(), o.id, "{id}");
             }
             assert_eq!(value["world_half"].as_f64(), doc.world_half, "{id}");
+            // the campaign flag: the 13 missions and both tutorials, no skirmish map (retail `IsCampaign`)
+            let retail_campaign = crate::campaign::is_campaign(&id) || matches!(id.as_str(), "tutorial" | "basic_tutorial");
+            assert_eq!(doc.is_campaign(entry.path().join("mission.json").is_file()), retail_campaign, "{id}: campaign flag");
             assert_eq!(value["name"].as_str().unwrap_or_default(), doc.name_or_empty(), "{id}");
         }
         assert!(maps > 0, "no maps under {}: import the game assets first", crate::assets_dir().display());

@@ -3,7 +3,7 @@
 Sources: `World/SinglePlayer/Mission*.twt` and `World/*.twt` (rule `*State Init* Setup Nebula`, point sets, polygons), `WorldObjects/Terrain_Nebula.wot`,
 `Effects/Nebula.eft`, `BD_Meshes/OvalNebula_Layer1.mdb`, observed behaviour of the original game and the retail
 `SavedGames/*.twt`. Already in the repo: `tools/export_nebulae.py` (per-map `nebulae`), `assets/fx/Nebula.json`, `assets/models/scenery/OvalNebula.glb`,
-`game/src/nebula.rs` (mesh-shifting renderer), `game/src/environment.rs` (sensor occlusion; the slow-down is `nebula::slowdown`). Uncertain parts are PROVISIONAL.
+`game/src/nebula.rs` (mesh-shifting renderer), `game/src/nebula/weather.rs` (what a nebula does to ships), `game/src/environment.rs` (sensor occlusion). Uncertain parts are PROVISIONAL.
 
 ## 1. How a nebula is defined
 
@@ -22,7 +22,7 @@ A nebula is **not** a placed mesh. Each map/mission contains:
    Other actions: `Make Nebula into a Meteor Shower`, `Set All Nebulas To Trap Objects`, `Set All Nebulas Fadeout Distance`; condition
    `Unit Is Within Any Nebula`.
 3. A **point set** (`Nebula Cloud Point Set Name`): a list of `(position, magnitude)`. Each point spawns one cloud instance; **magnitude is the
-   cloud radius in world units** (PROVISIONAL, matches the original's use as the effect's radius variable `SET_MESH_RENDER_INFO_RADIUS`). Clarke has one point:
+   drawn cloud's radius in world units** (the gameplay radius comes from the polygon, section 3; PROVISIONAL, matches the original's use as the effect's radius variable `SET_MESH_RENDER_INFO_RADIUS`). Clarke has one point:
    centre (-0.42, -65.94, 4.0), magnitude 381.0, polygon `Clarke`, effect `Nebula`, energy drain TRUE, occlusion TRUE, lightning/meteors/winds off,
    sound `Ambience_Nebula` with 300 max distance.
 
@@ -48,72 +48,84 @@ Other missions using the same cloud effect: 4 (Calyan Nebula), 5, 7 (also solar 
 
 The reference footage shows a large purple-white luminous cloud at Clarke, which is exactly this additive, textured, shifting ovoid.
 
-## 3. Gameplay behaviour recovered from the original (new)
+## 3. Gameplay behaviour recovered from the original
 
-Each nebula keeps, from its `Terrain_Nebula` state: centre, radius,
-"inside" list, "left" list, `IsTrapping`, `Update WorldObjects Within Nebula Timer`,
-`Nebula Cloud Drain Sail Energy On/Off`, `Make Nebula into a Meteor Shower`.
-- **Membership**: on the update timer the nebula scans world objects of selected types (a small type list that includes ships, see the type
-  filter in the function) and puts an object in the *inside* list when its 3-D distance to the centre is less than the radius **and** its (x,y)
-  is inside the nebula's polygon (the original calls its polygon test with x,y). Objects that left are dropped from the list unless `IsTrapping`
-  is set, in which case they stay inside ("trap objects" action). The update timer is 1.5 s.
-- **'Unit is Within any Nebula'** takes the first unit of the named group and is true when that unit is on the inside list of any nebula:
-  it reads the list, it does not test the polygon itself. So the condition turns true at the first list update after the unit enters
-  (up to 1.5 s later) and stays true while a trapping nebula holds it. Mission 3's storm cutscene ("Start NIS 2") therefore starts as soon as
-  the travelling storm has caught the ship: with the ship waiting at (600, -1050) the storm (50 units/s along its path from its own position)
-  covers it 20.3 s after the trigger. Remake: the condition also counts every ship a nebula acted on in the last step (`nebula::InNebula`);
-  before, a ship the storm carried rode the polygon's edge one step outside it on the rules' positions, and the cutscene came 5 s late.
-  PROVISIONAL: the remake updates membership every step, not every 1.5 s, and checks every unit of the group, not only the first.
-- **Slow-down factor**: every frame, each inside *ship* gets `Nebula Slow Down Factor = clamp(1 - distance_to_centre / radius, 0, 1)`; ships not in
-  the list are reset to 0. The value is a ship field saved in the TWT (`Nebula Slow Down Factor`; observed non-zero saves 0.25-0.56) and the sail
-  update copies it into the sail/movement state (the same step that raises crew sail-strength announcements at 25/50/75/100 %).
-  So ships slow more the deeper they are; the exact use of the factor (probably a speed/accel multiplier of `1 - factor` or a sail-power
-  drain) is PROVISIONAL.
-- **Slow-down** (was "sail energy drain"): the flag only gates the depth factor. While a ship is inside a cloud whose flag is on, its top speed and
-  thrust are multiplied by the 3-D distance to the cloud's centre over its radius, clamped to 0..1 (not yet measured):
-  half the radius deep halves the speed, the exact centre stops the ship. Instant, no recovery time, the deepest nebula counts. Hulls with a certain
-  class flag are exempt (not modelled; its meaning is unknown). `Nebula Occlusion` blocks sensors/line of sight through the polygon
-  (retail AI also treats `TYPEAVOID 'Nebula'` as an area to avoid on path planning; the remake only does the occlusion).
+Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind); the setup's centre, radius and inside test are
+`nebula::Nebula` (`contains`, `polygon_holds`). Every roll below takes the next value of the battle generator (docs/re/tick.md).
+
+- **Setup**: `*State Init* Setup Nebula` is applied once at map load (the shipped scripts hold it in the initial rule and in the
+  environment block). It binds a polygon and builds three cloud records (cloud, solar storm, meteor shower; the kind comes from which
+  effect name is set) and stores: drain flag, occlusion flag, lightning on + recharge, meteors on + recharge, winds on, wind strength
+  = authored `Wind Magnitude` x 1000, wind-damage period. Every nebula has an inside list and a left list. Remake: built from the
+  exported `map.json` `nebulae` entry when the battle starts; the rule action itself does nothing at run time.
+- **Centre and radius**: centre = the centre of the polygon's bounding box (x, y) at the nebula's own height; radius = the largest
+  distance of a vertex from it. (The point-set magnitude is only the drawn cloud's size.) PROVISIONAL: the remake puts the centre at
+  height 0, because the nebula object's map position is not exported.
+- **Membership**: whenever more than 1.5 s of game time has passed since the last refresh, a nebula rebuilds its inside list from
+  ships and from bases/islands only (mines, shells, rocks, dragons and other nebulae are never listed). The previous inside list is
+  first copied to the left list and the inside list emptied; an object found inside is appended to the inside list and erased from
+  the left list; whatever stays on the left list is outside. Inside = 3-D distance to the centre under the radius AND (x, y) inside
+  the polygon. Polygon test: rejected first when the point is farther than 10 x the longest polygon edge from the vertices; then a ray
+  crossing count (retried at another angle when the ray runs near-parallel to an edge), odd = inside. Remake: ships in creation
+  order, then bases and armed islands (`combat::ArmedBase`); unarmed islands are not listed, nor destroyed ships or ships the rules
+  hide (PROVISIONAL). The crossing count is `Region::contains` (half-open, needs no retry). PROVISIONAL: "from any vertex" is read as
+  "from every vertex", and the clock starts at the battle start, so the first refresh comes after 1.5 s (46 ticks at 30 Hz).
+- **'Unit is Within any Nebula'** takes the FIRST unit of the group and is true when its id is on the inside list of any nebula; no
+  polygon test of its own. So it turns true at the first refresh after the unit enters (up to 1.5 s later) and stays true while a
+  trapping nebula holds it. Mission 3's storm cutscene ("Start NIS 2") starts once the travelling storm has caught the ship: with the
+  ship waiting at (600, -1050) the storm (50 units/s along its path from its own position) covers it 20.3 s after the trigger.
+- **Slow-down** (only while the nebula's drain flag is set): each tick every ship on the inside list gets factor = clamp(1 - 3-D
+  distance to the centre / radius, 0, 1); ships on the left list get 0. The factor (saved as the ship field `Nebula Slow Down Factor`;
+  observed saves 0.25-0.56) is one of the four (1 - x) multipliers on both thrust and top speed (docs/re/movement.md). Hulls whose
+  engine type is Dark Matter are skipped; Solar Sail hulls are slowed. Remake: `Ship::sail_energy` = 1 - factor; a ship keeps the last
+  factor a nebula gave it; the exemption reads the ship's `engine` (`"Dark Matter"`), and the remake-only `fuel` flag is retired.
+- **Trapping** ('Set All Nebulas To Trap Objects') sets a per-nebula flag on every nebula. While set, each refresh appends the whole
+  left list back to the inside list and empties it, so every object that was ever inside stays; every listed object with a physics
+  body is moved each tick by the nebula's own displacement since the last tick (zero for a nebula that does not move); the wind swirls
+  by 36 degrees instead of 60. Remake: the carry applies while the flag is set (the rule text puts it under trapping), to ships only
+  (PROVISIONAL: bases do not move).
+- **Lightning** (lightning on): when more than the authored recharge period has passed (no floor; shipped 0.05 s in mission 3, 2 or
+  20 s), one draw; a bolt when bit 2 of its raw 32-bit value is set (one pulse in two). Point sampler: per try one draw per polygon
+  vertex (the weights) and one for the height; the point is the weighted mean of the vertices, its height uniform within 200 of the
+  nebula's. A point is retried while within 50 units of any object on the inside list, at most 50 tries (the 50th is used anyway). The
+  second point is sampled the same way, again up to 50 times while closer than 100 to the first; the last try is used even if short.
+  The segment is tested against the triangles of the ships on the inside list; the hit nearest the first point takes lightning damage
+  on its nearest section. The bolt effect plays whether or not it hits. Remake: the hit is `combat::ship_segment_hit`; a missing bolt
+  plays its effect at the segment's middle (PROVISIONAL). Not retail: the sheet-lightning flicker and sound inside a storm, kept as
+  presentation (cosmetic draws, no battle roll).
+- **Meteors** (meteors on): when more than the authored recharge period has passed (no floor; shipped 0.05 to 4 s), each ship on the
+  inside list takes one draw u and is hit when u < 2 x collision radius / 80 (the WOT modifier); one more draw picks the section (the
+  generator's value as a signed integer, modulo the section count, absolute value), which takes the meteor damage table. A ship of
+  radius 20 is hit one pulse in two; the sloop (8.75) 21.875 %.
+- **Wind damage**: on its own authored period, every ship on the inside list farther than 0.05 x radius from the centre (3-D) has
+  every cloth section hit once with the wind table. No sphere or polygon test beyond list membership.
+- **Wind force** (winds on), each tick, for each listed ship inside the sphere and polygon and beyond 5 % of the radius: the vector to
+  the centre is turned about the vertical by 36 (trapping) or 60 degrees, normalised and scaled by the wind strength (authored x 1000,
+  shipped 12 to 100), and the nebula object's own velocity divided by the tick (1/30 s) is added (zero for a nebula that does not
+  move): F = strength x turned unit vector + nebula velocity / tick. F goes through the shared field routine (docs/re/effects.md
+  "Black holes"): horizontal acceleration |F| x g / mass along its horizontal part. A torque kick follows: 8 x F x u (one draw per
+  ship per tick) applied 10 units from the ship toward the centre through the force-at-point routine (turn acceleration = lever x
+  force / (mass x (width² + length²) / 12), limited to ±60). Remake: `weather::wind`, between `field::forces` and `field::integrate`,
+  with `field::ship_response` and `field::yaw_push`. PROVISIONAL: the sense of the turn (counter-clockwise seen from above) is not
+  checked; the vector to the centre is taken in world axes (the original builds it in the nebula's own frame, the same for the
+  unrotated shipped nebulae); ships the helm does not steer (pinned or docked) take no turn, as with the current's yaw push.
+  The issue (#957) writes the ship's response as min(0.31546 x hull box height, 0.0005 x mass), the effects.md routine as the box's
+  forward extent; the remake uses the one shared routine (forward extent) until the term is checked.
 - **Camera effect**: the world saves `DATA_NEBULA_CAMERA_EFFECT`, `..._FADE_IN_TIMER`, `..._SPIN_TIMER`, `DATA_NEXT_NEBULA_CAMERA_EFFECT`:
   when the camera is inside a nebula the original fades in a full-screen/spinning overlay (unchecked against play, 2026-11; not measured; textures not read).
-  The camera counts as inside a cloud when its 3-D distance to the cloud's centre is under 1.03 x (radius + 50) (not the polygon); the nearest such cloud wins.
+  The camera counts as inside a cloud when its squared distance to a cloud point is under ((50 + radius) x 1.03)² (not the polygon); the nearest such cloud wins.
   Overlay kind 1 for a nebula cloud, 2 for the other weather kind, 0 outside. A change of kind fades the old overlay out over 0.5 s, then the new one in
   over 0.5 s (a first entry fades in at once). The overlay is one or two scrolling cloud textures over the whole view; two drift vectors do the 'spin':
-  each tick position += velocity, velocity += -0.003 (first) or -0.005 (second) x the unit vector of the position. Not built.
-- **Wind force and gust** (unchecked against play, 2026-11; not measured): when winds are on, each ship inside the cloud (3-D distance under the
-  radius, polygon test passed) and farther than 0.05 x radius from the centre gets a force. The unit vector from the ship to the centre is turned about
-  the vertical axis by 60 degrees (36 when the cloud traps objects; sense of rotation not checked), F = wind magnitude x that vector + the cloud's own
-  velocity / 0.033, applied through the same force helper as black holes (acceleration about 0.148 x F x hull length / mass). On top of that, each tick a random
-  impulse 8 x F x U[0,1) is applied at a point 10 units from the ship toward the centre, so it spins the ship as well as pushing it. Remake: `nebula.rs` pushes
-  tangentially by 3 percent of the magnitude per second into a damped drift, with no gust torque, velocity term or inner exclusion (Different/Missing).
-- Lightning, winds and meteor strikes (solar storm / meteor shower variants) use separate WOT damage potentials.
-  These are now exported into `data/nebula.json` and applied through the shared damage pipeline. Previously wind used full weapon-lightning
-  damage and meteors used heavy-cannon damage. For cloth, weather wind is 5–7 damage versus lightning's 15–40; for wood, meteors are 5–10.
-  Hit selection now follows the executable evidence below rather than guaranteed per-ship hits. Recharge floors (3 s lightning / 2 s meteors),
-  endpoint sampling, wind force and membership/trap details remain provisional; critical/fire handling retains the existing environmental-hit limitations.
-  The mission 3 `storm-m3-damage` smoke uses the 45% hull floor (`Invulnerable Percent` 0.45) from its retail trigger rule (not forced invulnerability)
-  and verifies carriage, release and survival.
-
-### Weather hit-selection follow-up
-
-Original game behaviour:
-- recharge clocks belong to the nebula, not individual ships. A lightning pulse has a 50% chance to generate a bolt.
-- generate two random points in the storm with height variation, rejecting endpoints near ships
-  (WOT minimum 50 units). Enforce a 100-unit minimum bolt length and test the segment against the contained ships;
-  only the closest intersection takes damage, on the struck section. Ambient bolts commonly miss every ship.
-- each contained ship's meteor hit probability is its bounding-sphere diameter divided by the WOT modifier 80.
-  On a successful roll, pick a section uniformly, not a point near the mast. The sloop's authored radius 8.75 gives a 21.875% chance per pulse.
-- wind damages cloth sections only when the ship is outside the inner 5% of the nebula radius
-  ( holds 0.05). Its clock is the configured wind-damage frequency.
-
-The remake now uses storm-wide clocks, geometric lightning intersections via the existing ship hit test, size-based meteor rolls,
-explicit section indices and the wind centre exclusion. It no longer guarantees repeated lightning hits near the sails.
-Remaining differences: uniform rejection endpoint sampling instead of the original polygon sampler, conservative 3/2-second recharge floors
-instead of the authored shorter lightning/meteor intervals, simplified membership/retention and wind force. These are not established retail parity.
-Regression tests cover clocks, size probability, endpoint exclusion and a seeded 30-second storm with no ship intersections;
-existing weather damage/protection tests now also reject invalid section indices. Runtime smoke `local/mission03-storm-hit-selection.log`
-completed the ride with core 80/80 and sections 206.66/210, 180/180, 70.75/80 (sails). The previous smoke left sails at 31.64/80.
-This is an isolated, deterministic wiring check, not a normal-play or retail side-by-side measurement.
+  each tick position += velocity, velocity += -0.003 (first) or -0.005 (second) x the unit vector of the position. Presentation only; not built.
+- **Computer captains**: every nebula object (cloud, storm or meteor) is a sphere obstacle for the collision avoider; a nebula object
+  has no collision shape, so it is the default unit bounding sphere: radius 1 around the nebula object's own position (not the polygon
+  centre). Remake: `nebula::avoid_spheres` feeds `ship::flee`; PROVISIONAL: the sphere sits at the polygon's centre (moved with the
+  nebula), as the object's map position is not exported. `Nebula Occlusion` blocks sensors/line of sight through the polygon
+  (`environment.rs`).
+- Damage tables: lightning, wind and meteor strikes use the separate `Terrain_Nebula.wot` potentials exported to `data/nebula.json`,
+  applied through the shared damage pipeline. For cloth, wind is 5-7 damage versus lightning's 15-40; for wood, meteors are 5-10.
+  The mission 3 `storm-m3-damage` smoke uses the 45 % hull floor (`Invulnerable Percent` 0.45) from its retail trigger rule.
+  Weather kills: the nebula has no owner here, so nobody is credited.
 
 ## 4. Status in the remake / discrepancies found
 
@@ -128,8 +140,21 @@ This is an isolated, deterministic wiring check, not a normal-play or retail sid
 ## Etherium currents
 
 `*State Init* Setup Etherium Current` binds a mission path (missions 3, 4, 10).
-The existing planar force uses `Terrain_Etherium_Current.wot` Magnitude 25000 and Radius 60, divided by ship mass in `collision.rs`;
-force law/falloff remain provisional. The visual was incorrectly treated as particles, so nothing rendered.
+Force (#961, unchecked against play), with `Terrain_Etherium_Current.wot` Magnitude 25000 and Radius 60: each
+tick, for each visible ship or torpedo, over every segment of the path (point i-1 to point i, its ends included) find the
+closest point of the segment to the object; if it is closer than the radius, add (point i - point i-1) x (1 - d / 60) to a sum.
+The vertical part of the sum is dropped; a zero sum means nothing. Otherwise the sum is normalised and the force is Magnitude x
+that unit vector, through the field routine of docs/re/effects.md "Black holes" (horizontal part, response g over mass, the
+separate field velocity and its 0.1 snap): a = 25000 x min(0.31546 x bow / mass, 0.0005) for a ship, at most 12.5, and
+25000 x 0.6 / mass for a torpedo. Then a yaw push on the hull: a force of 0.1 x 25000 x |cos| of the angle between the push and
+the hull's forward axis, in the push direction, applied 10 units ahead of the hull's centre; the turn acceleration is lever x
+force x sin(angle) / (mass x (width² + length²) / 12), a rigid-box torque whose sign is that of the 2-D cross product (the bow
+turns toward the push), added to the tick's turn acceleration and limited to ±60, the same routine and limit as ship contacts.
+Remake: `environment::Current` (`flow`, `push`), applied by `field::forces` (the yaw push `field::yaw_push`, box and limit
+`collision::turn_accel`). The mission rule `OP Etherium Current` (not retail) still scales the magnitude, sets the lane's
+radius and switches the current off. PROVISIONAL: torpedoes get no yaw push here (the remake has no box for a torpedo); the
+distance is the 3-D one, so a path authored high above the sea reaches less far. The visual was incorrectly treated as
+particles, so nothing rendered.
 `EtheriumRiver.eft` has two `River` primitives accepting `SET_POINTS` and `SET_WIDTH`, with the retail `Current` texture.
 The original's river effect takes the path points, builds lateral pairs around the path using the supplied width and
 advances varying texture offsets. The remake now draws two continuous additive textured strips on the path in `environment.rs`,

@@ -7,7 +7,7 @@ use crate::EngineOrder;
 /// Owners -> sides, hold fire, the script's attack orders and scripted movement for every unit but the player's; towing. Runs after
 /// the captain (`ship::ai`), which picks targets and attacks.
 pub(super) fn mission_ai(
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     lib: Res<Library>,
     rocks: Query<(Entity, &Transform, &Asteroid), Without<Ship>>,
     mut ships: Query<(
@@ -32,9 +32,10 @@ pub(super) fn mission_ai(
     let tows = tows.as_deref().map_or(&[][..], |t| &t.0[..]);
     // Targets for orders and hostility: ships, then rocks (rocks only answer attack orders, never hostility); tagged with TWT groups.
     let unit = |e, id, name: &str, owner: &str, pos, alive| Unit { name: name.into(), owner: owner.into(), alive, visible: alive, ..Unit::new(e, id, pos) };
-    // Lifeboats (mission 4's pre-placed ones) are never an enemy or a target, whoever owns them.
+    // Lifeboats (mission 4's pre-placed ones) are left out: the relation test makes them friendly to everyone, so an attack order that
+    // named one would only be dropped by the captain (`ship::ai`), and they lead no follower.
     let mut snap: Vec<Unit> =
-        ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, _, tf, h, m, ..)| unit(e, m.id, &m.name, &m.owner, tf.translation, !h.destroyed && m.visible)).collect();
+        ships.iter().filter(|s| !boats.contains(s.0)).map(|(e, s, tf, h, m, ..)| unit(e, m.id, &m.name, &table.owner(s.side), tf.translation, !h.destroyed && m.visible)).collect();
     let n_ships = snap.len();
     snap.extend(rocks.iter().map(|(e, tf, a)| unit(e, a.id, &a.kind, &a.group, tf.translation, a.hp > 0.0)));
     sc.tag(&mut snap);
@@ -50,16 +51,10 @@ pub(super) fn mission_ai(
         line.iter().take_while(|l| l.1 != e).filter(|l| (&l.2, l.3, l.4) == (&me.2, me.3, me.4)).count()
     };
     for (e, mut ship, tf, h, mut ms, primary, pilot, abandoned) in &mut ships {
-        let is_boat = boats.contains(e);
-        // Each ship fights for its owner's side in the alliance table (an owner change moves it); a lifeboat for the human's.
-        let side = if is_boat { Side::Player } else { table.side_or_neutral(&ms.owner) };
-        if ship.side != side {
-            ship.side = side;
-        }
-        if is_boat {
+        if boats.contains(e) {
             continue; // drifts or sits where it was placed; no captain AI
         }
-        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&ms.owner) || abandoned;
+        let hold = ms.stance == Stance::Dummy || sc.holds_fire(&table.owner(ship.side)) || abandoned;
         if ms.hold_fire != hold {
             ms.hold_fire = hold;
         }
@@ -104,9 +99,9 @@ pub(super) fn mission_ai(
         if primary || h.destroyed || busy.contains(e) || held.contains(e) || pilot.is_some_and(crate::ship::FleetPilot::is_steering) {
             continue;
         }
-        // The captain's attack throttle stands between its thinks.
-        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() {
-            ship.throttle = None;
+        // The captain's attack throttle stands between its thinks; without a target the ship sails at the rules' throttle, if any.
+        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() && ship.throttle != ms.throttle {
+            ship.throttle = ms.throttle;
         }
         // loops: restart an exhausted path
         if ship.waypoints.is_empty()
@@ -198,28 +193,36 @@ pub fn leash(sc: &Script, zone: &str, home: Option<Vec3>, pos: Vec3) -> Option<V
     home.or_else(|| vol.centroid().map(|c| Vec3::new(c.x, pos.y, -c.y)))
 }
 
-/// The human's command ship on a border zone (missions 3, 9): steered back inside with the helmsman's off-course line.
+/// A human's command ship on a border zone (missions 3, 9): steered back inside with the helmsman's off-course line. Every
+/// command ship is leashed on its own (a match has one per human).
 /// PROVISIONAL: the retail helm takeover is not decoded; the ship turns for the zone and resumes the player's orders inside.
-pub(super) fn leash_player(mut mission: ResMut<Mission>, mut ships: Query<(&mut Ship, &Transform, &MissionShip, &Health), With<crate::commands::Commander>>, mut out: Local<bool>) {
-    let Ok((mut ship, tf, ms, h)) = ships.single_mut() else { return };
-    let back = ms.border.as_deref().filter(|_| !h.destroyed).and_then(|z| leash(&mission.script, z, ms.return_point, tf.translation));
-    match back {
-        Some(p) => {
-            if !*out {
-                mission.script.helm_off_course = true;
+pub(super) fn leash_player(
+    mut mission: ResMut<BattleScript>,
+    mut ships: Query<(Entity, &mut Ship, &Transform, &MissionShip, &Health), With<crate::commands::Commander>>,
+    mut out: Local<std::collections::HashSet<Entity>>,
+) {
+    for (e, mut ship, tf, ms, h) in &mut ships {
+        let back = ms.border.as_deref().filter(|_| !h.destroyed).and_then(|z| leash(&mission.script, z, ms.return_point, tf.translation));
+        let was_out = out.contains(&e);
+        match back {
+            Some(p) => {
+                if !was_out {
+                    mission.script.helm_off_course = true;
+                }
+                ship.waypoints = vec![p];
+                ship.goal = None;
+                if ship.order == EngineOrder::Stop {
+                    ship.order = EngineOrder::Slow;
+                }
+                out.insert(e);
             }
-            ship.waypoints = vec![p];
-            ship.goal = None;
-            if ship.order == EngineOrder::Stop {
-                ship.order = EngineOrder::Slow;
+            None if was_out => {
+                ship.waypoints.clear();
+                out.remove(&e);
             }
+            None => {}
         }
-        None if *out => {
-            ship.waypoints.clear();
-        }
-        None => {}
     }
-    *out = back.is_some();
 }
 
 pub(super) fn follow_path(

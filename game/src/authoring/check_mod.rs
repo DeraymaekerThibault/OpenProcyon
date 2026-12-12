@@ -31,9 +31,23 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 
 /// `check_mod` with the installed mods given (the `requires` of the mod are looked up among them).
 pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
+    check(dir, base, installed, None)
+}
+
+/// `check_mod` that builds its overlay in `scratch`, a folder the caller owns and keeps (missing, empty, or used by an earlier
+/// `check_mod_in`), instead of a new one it removes. Checking again builds much faster: the overlay of the earlier check is reused
+/// (`authoring::overlay_into`). For a tool that checks a mod again after each edit (the editor); checks into one folder run one at a time.
+pub fn check_mod_in(dir: &Path, base: Option<&Path>, scratch: &Path) -> Vec<Finding> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    check(dir, base, &modding::installed(crate::bundled_mods_dir().as_deref()), Some(scratch))
+}
+
+fn check(dir: &Path, base: Option<&Path>, installed: &[Installed], kept: Option<&Path>) -> Vec<Finding> {
     // A folder with no `ships/` is not an import (an empty user folder): treat it as no assets.
     let base = base.filter(|b| b.join("ships").is_dir());
-    let mut c = Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![] };
+    let mut c =
+        Checker { dir, root: PathBuf::new(), base: base.map(Path::to_path_buf), have_base: base.is_some(), out: vec![], unchecked: 0, deps: vec![], spellings: Default::default() };
     if !dir.is_dir() {
         c.error("", "", format!("{} is not a folder", dir.display()));
         return c.out;
@@ -43,11 +57,13 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
     c.deps.clone_from(&deps);
     // The overlay: the base (or an empty folder), the required mods, the mod.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let scratch = std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let _ = std::fs::remove_dir_all(&scratch);
+    let scratch = kept.map_or_else(|| std::env::temp_dir().join(format!("procyon-check-mod-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))), Path::to_path_buf);
+    if kept.is_none() {
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
     let (empty, root) = (scratch.join("base"), scratch.join("overlay"));
     if std::fs::create_dir_all(&empty).is_err() {
-        c.error("", "", format!("cannot create a scratch folder in {}", std::env::temp_dir().display()));
+        c.error("", "", format!("cannot create a scratch folder in {}", scratch.display()));
         return c.out;
     }
     let layers: Vec<PathBuf> = deps.iter().cloned().chain([dir.to_path_buf()]).collect();
@@ -83,8 +99,10 @@ pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) 
         }
         Err(e) => c.error("", "", e),
     }
-    modding::forget_overlay(&scratch.join("overlay"));
-    let _ = std::fs::remove_dir_all(&scratch);
+    if kept.is_none() {
+        modding::forget_overlay(&scratch.join("overlay"));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
     if !c.have_base {
         let files = if c.unchecked > 0 { format!(", and {} file(s) that extend a retail file", c.unchecked) } else { String::new() };
         c.out.push(Finding::in_file(
@@ -116,6 +134,31 @@ struct Checker<'a> {
     unchecked: usize,
     /// The mods this one `requires`, in overlay order.
     deps: Vec<PathBuf>,
+    /// The folders `tidy` takes out of messages ([`folder_spellings`] of the overlay and the mod), made at the first message.
+    spellings: std::cell::OnceCell<Vec<String>>,
+}
+
+/// Every way a message may spell the folders `folders`, longest first, each ending with the platform's separator (`join("")`, the
+/// one a joined path has after it): as given, resolved, and resolved without Windows' verbatim prefix (`\\?\C:\x` is `C:\x`,
+/// `\\?\UNC\server\share` is `\\server\share`). The overlay names its files by the resolved path, and on Windows that differs from
+/// the given one by the prefix and by long names (`C:\Users\RUNNER~1` resolves to `C:\Users\runneradmin`).
+fn folder_spellings(folders: &[&Path]) -> Vec<String> {
+    let mut all: Vec<String> = vec![];
+    for folder in folders {
+        let resolved = std::fs::canonicalize(folder).ok();
+        let plain = resolved.as_ref().and_then(|r| plain_windows_path(r.to_str()?)).map(PathBuf::from);
+        let spelled = [Some(folder.to_path_buf()), resolved, plain];
+        all.extend(spelled.into_iter().flatten().filter(|p| !p.as_os_str().is_empty()).map(|p| p.join("").display().to_string()));
+    }
+    all.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    all.dedup();
+    all
+}
+
+/// A resolved Windows path without its verbatim prefix: `\\?\UNC\server\share` as `\\server\share`, `\\?\C:\x` as `C:\x`; `None` for
+/// a path without the prefix.
+fn plain_windows_path(path: &str) -> Option<String> {
+    path.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}")).or_else(|| path.strip_prefix(r"\\?\").map(str::to_string))
 }
 
 impl Checker<'_> {
@@ -354,7 +397,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Every skirmish map the mod brings (`map.json` `"skirmish": true`), against what the lobby needs to start it.
+    /// Every map the mod brings: a skirmish map (no campaign map, no `mission.json`) against what the lobby needs to start it (`menu::lobby_check`),
+    /// and what any `map.json` points at ([`map_index_findings`]); warnings the base game's own map has too are marked inherited.
     fn skirmish_maps(&mut self) {
         let maps = self.dir.join("maps");
         let mut ids: Vec<String> =
@@ -363,9 +407,17 @@ impl Checker<'_> {
         for id in ids {
             let Some(map) = crate::data::try_json(&self.root.join("maps").join(&id).join("map.json")) else { continue };
             let file = format!("maps/{id}/map.json");
-            for (path, message) in skirmish_team_problems(&map) {
+            let mission = self.root.join("maps").join(&id).join("mission.json").is_file();
+            for (path, message) in if mission { vec![] } else { crate::menu::lobby_check(&map).problems } {
                 self.error(&file, path, message);
             }
+            let mut found = map_index_findings(&self.root, &id, &map, self.have_base);
+            if let Some(base) = &self.base
+                && let Some(base_map) = crate::data::try_json(&base.join("maps").join(&id).join("map.json"))
+            {
+                mark_inherited(&mut found, &map_index_findings(base, &id, &base_map, true));
+            }
+            self.out.extend(found);
         }
     }
 
@@ -430,9 +482,8 @@ impl Checker<'_> {
         }
         self.out.extend(findings);
         // Every gun entry the mod touches fires a bullet that exists.
-        let merged = |rel: &str| crate::data::try_json(&self.root.join(rel)).unwrap_or_default();
-        let bullets: Vec<String> = merged("data/weapons/bullets.json").as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
-        let guns = merged("data/weapons/guns.json");
+        let bullets: Vec<String> = resolved_table(&self.root, crate::data::BULLETS).0.keys().cloned().collect();
+        let guns = Value::Object(resolved_table(&self.root, crate::data::GUNS).0);
         if let Some(mine) = crate::data::try_json(&self.dir.join("data/weapons/guns.json")).filter(Value::is_object) {
             for gun in mine.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| *k != "$schema") {
                 if let Some(bullet) = guns[gun.as_str()]["BulletTypeName_Primary"].as_str().filter(|b| !bullets.iter().any(|x| x == b)) {
@@ -458,11 +509,19 @@ impl Checker<'_> {
         }
         let schemas = crate::data::schemas();
         let before = self.out.iter().filter(|f| f.level == Level::Error).count();
-        for (file, schema_file, is_bullet) in [("data/weapons/guns.json", "guns.schema.json", false), ("data/weapons/bullets.json", "bullets.schema.json", true)] {
-            let (Some(mine), Some(merged)) = (crate::data::try_json(&self.dir.join(file)).filter(Value::is_object), crate::data::try_json(&self.root.join(file))) else { continue };
+        for (file, schema_file, is_bullet) in [(crate::data::GUNS, "guns.schema.json", false), (crate::data::BULLETS, "bullets.schema.json", true)] {
+            let Some(mine) = crate::data::try_json(&self.dir.join(file)).filter(Value::is_object) else { continue };
+            let (merged, unresolved) = resolved_table(&self.root, file);
             let Some((_, schema)) = schemas.iter().find(|(n, _)| *n == schema_file) else { continue };
             for key in mine.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| *k != "$schema") {
-                let entry = &merged[key.as_str()];
+                if let Some((_, why)) = unresolved.iter().find(|(name, _)| name == key) {
+                    // An unknown parent gets the nearest entry name as a hint.
+                    let parent = merged.get(key.as_str()).and_then(|e| e["extends"].as_str()).filter(|p| !merged.contains_key(*p));
+                    let best = parent.and_then(|p| nearest(p, merged.keys().map(String::as_str).filter(|k| *k != key && *k != "$schema"))).map(String::from);
+                    self.with_hint(Level::Error, file, JsonPath::default().key(key.as_str()).key("extends"), why.clone(), best.as_deref());
+                    continue;
+                }
+                let entry = merged.get(key.as_str()).unwrap_or(&Value::Null);
                 if !entry.is_object() {
                     self.error(file, JsonPath::default().key(key.as_str()), format!("the entry must be an object, not {entry}"));
                     continue;
@@ -508,6 +567,8 @@ impl Checker<'_> {
             let Some(ship) = crate::data::try_json(&self.root.join(&file)).filter(Value::is_object) else { continue };
             let before = self.out.iter().filter(|f| f.level == Level::Error).count();
             self.ship_names(&id, &file, &ship);
+            self.ship_listing(&id, &file, &ship);
+            self.ship_kind(&id, &file);
             let new = self.base.as_ref().is_some_and(|b| !b.join(&file).is_file()) && !crate::data::try_json(&self.dir.join(&file)).is_some_and(|m| m.get("extends").is_some());
             if new {
                 self.new_ship_fields(&file, &ship);
@@ -523,6 +584,51 @@ impl Checker<'_> {
             if let (false, Some(Err(e))) = (errors_here, result) {
                 let message = self.tidy(&e);
                 self.error(&file, "", format!("the game cannot load this ship: {message}"));
+            }
+        }
+    }
+
+    /// A kind key (`kind`, `takes_owner`, `armed`: `scenario::ClassKind`) the mod's own `ship.json` sets against what the class's name
+    /// says: a warning, where the name says something (a kind other than `other`, or `true`). The key wins; a free name that the
+    /// name rule reads as nothing is what the keys are for, and is not reported.
+    fn ship_kind(&mut self, id: &str, file: &str) {
+        use crate::scenario::{ClassKind, SceneryKind};
+        let Some(own) = crate::data::try_json(&self.dir.join(file)) else { return };
+        let (named, set) = (ClassKind::by_name(id), ClassKind::over(&own, ClassKind::by_name(id)));
+        let says = |key: &'static str, a: Value, b: Value| (own.get(key).is_some() && a != b && b != Value::Bool(false) && b != "other").then_some((key, a, b));
+        let to = |k: SceneryKind| serde_json::to_value(k).unwrap_or_default();
+        let found = [
+            says("kind", to(set.kind), to(named.kind)),
+            says("takes_owner", set.takes_owner.into(), named.takes_owner.into()),
+            says("armed", set.armed.into(), named.armed.into()),
+        ];
+        for (key, value, by_name) in found.into_iter().flatten() {
+            let message = format!("`{key}` is {value} here, but the name '{id}' reads as {by_name} (PROVISIONAL name rule); the key wins");
+            self.warn(file, key, message);
+        }
+    }
+
+    /// What the menus make of a ship: a ship flagged for the fleet screen (`skirmish`) whose `race` is no fleet race is never offered;
+    /// with imported assets, a `display_name` with no text in the merged `menu/strings.json` shows the ship's id instead. Warnings.
+    fn ship_listing(&mut self, id: &str, file: &str, ship: &Value) {
+        let race = ship["race"].as_str().unwrap_or_default();
+        if ship["skirmish"] == true && crate::scenario::Race::from_class(race).is_none() {
+            let fleet: Vec<&str> = crate::scenario::Race::PLAYABLE.iter().filter_map(|r| r.class_name()).collect();
+            let message = format!(
+                "the ship is flagged for the fleet screen (`skirmish`), but its race '{race}' is not a fleet race ({}): the fleet screen never offers it",
+                fleet.join(", ")
+            );
+            self.warn(file, "race", message);
+        }
+        if let (true, Some(name)) = (self.have_base, ship["display_name"].as_str()) {
+            let strings = crate::data::try_json(&self.root.join("menu/strings.json")).unwrap_or_default();
+            if !strings[name].is_string() {
+                let shown = crate::menu::shown_ship_name(id, None, &strings);
+                self.warn(
+                    file,
+                    "display_name",
+                    format!("'{name}' has no text in menu/strings.json: the menus show \"{shown}\" instead (add the string to the mod's menu/strings.json)"),
+                );
             }
         }
     }
@@ -550,8 +656,18 @@ impl Checker<'_> {
     /// An error text of the loader with the folders taken out of its paths (the scratch overlay and the mod), and the
     /// `(source <path>)` the loader adds to a path it has already named.
     fn tidy(&self, text: &str) -> String {
-        // `join("")` ends a folder with the platform's separator (`\` on Windows), the one a joined path has after it.
-        let mut text = text.replace(&self.root.join("").display().to_string(), "").replace(&self.dir.join("").display().to_string(), "");
+        let mut text = text.to_string();
+        // Made once the overlay is built (its folder is part of them); before that, made for this message only.
+        let early;
+        let spellings = if self.root.as_os_str().is_empty() {
+            early = folder_spellings(&[self.dir]);
+            &early
+        } else {
+            self.spellings.get_or_init(|| folder_spellings(&[&self.root, self.dir]))
+        };
+        for spelling in spellings {
+            text = text.replace(spelling.as_str(), "");
+        }
         while let Some(i) = text.find(" (source ") {
             let Some(len) = text[i..].find(')') else { break };
             text.replace_range(i..=i + len, "");
@@ -560,8 +676,8 @@ impl Checker<'_> {
     }
 
     fn ship_names(&mut self, id: &str, file: &str, ship: &Value) {
-        let model_id = ship["model"].as_str().unwrap_or(id);
-        let model_file = format!("ships/{model_id}/model.glb");
+        // The model the loader derives from: the ship's own, or a base's scenery model (`data::ship_models`).
+        let (_, model_file) = crate::data::ship_models(&self.root, id, ship["model"].as_str(), ship["geometry"].as_str(), ship["scene"].as_str());
         let facts = std::fs::read(self.root.join(&model_file)).ok().and_then(|b| derive::read(&b));
         let geometry = ship["geometry"].as_str().unwrap_or(id);
         // The layers a section may name: a `geometry.json` when there is one, else the model's meshes.
@@ -637,12 +753,23 @@ impl Checker<'_> {
                 );
             }
         }
+        // `boarding` of a type the retail boarding table lists: the table's points are used (`boarding::register`).
+        if ship["boarding"].is_array() && crate::data::try_json(&self.root.join("data/boarding.json")).is_some_and(|t| !t[id].is_null()) {
+            self.warn(file, JsonPath::from("boarding"), "data/boarding.json lists this type, so its points (and its crew) are used, not these".to_string());
+        }
         // Mounts: the gun, and a hardpoint node for a mount that gives no place.
         let guns: Option<Vec<String>> = self
             .have_base
             .then(|| crate::data::try_json(&self.root.join("data/weapons/guns.json")).and_then(|g| g.as_object().map(|m| m.keys().cloned().collect())).unwrap_or_default());
         let nodes: Vec<&derive::Point> = facts.iter().flat_map(|f| f.points.iter()).filter(|p| p.kind == "GunPlacement").collect();
         for (label, g) in ship["guns"].as_object().into_iter().flatten() {
+            // The loader needs both keys of every mount (`MountDoc`): say which one is missing, at the mount.
+            let lacking: Vec<&str> = ["gun", "arc_deg"].into_iter().filter(|k| g.get(*k).is_none_or(Value::is_null)).collect();
+            if !lacking.is_empty() {
+                let what = lacking.iter().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(" and ");
+                let message = format!("the mount has no {what}: the game cannot load the ship (a mount needs the gun it fits and its firing arc in degrees)");
+                self.error(file, JsonPath::from("guns").key(label.as_str()), message);
+            }
             if let (Some(guns), Some(gun)) = (&guns, g["gun"].as_str())
                 && !guns.iter().any(|x| x == gun)
             {
@@ -797,25 +924,85 @@ fn mark_inherited(found: &mut [Finding], base: &[Finding]) {
     }
 }
 
-/// What the skirmish lobby cannot start on a map's `teams` (the team list of a listed, open map whose fleet types are not free):
-/// `(path, message)` for each team without a numeric `race`. The lobby takes the human's fleet type from the team and, with the
-/// team's fleet type left open, cannot launch (`PLEASE_SELECT_A_RACE`) because the pull-down only works on free-for-all maps. Free-for-all
-/// maps (`alliance_change` true, or no teams) and historical maps (`assemble` false, which place their fleets) are not affected.
-fn skirmish_team_problems(map: &Value) -> Vec<(JsonPath, String)> {
-    let doc = crate::data::MapDoc::from_value(map);
-    let free = doc.alliance_change.unwrap_or(doc.teams.is_empty());
-    if doc.skirmish != Some(true) || doc.assemble != Some(true) || free {
-        return vec![];
+/// What the `map.json` of map `id` (`map`, merged, under `root`) points at: a player's `team` that is no index of `teams` and the
+/// `player` of an object that takes an owner (`scenario::ClassKind`) that is no index of the owners (the map's `players`, or its
+/// `mission.json` `players` when it has one) are errors. With `lookups` (the imported assets are there): a mine `type` that is no
+/// bullet of the merged `bullets.json` is an error; a base (an object that takes an owner) whose type is no ship class, or a class
+/// with no guns, stays plain scenery (it never fires and cannot be boarded), and one with no `id` cannot be named by a script:
+/// warnings (PROVISIONAL: retail has gunless bases).
+fn map_index_findings(root: &Path, id: &str, map: &Value, lookups: bool) -> Vec<Finding> {
+    let file = format!("maps/{id}/map.json");
+    let mut out = vec![];
+    let mut push = |level: Level, path: JsonPath, message: String| out.push(Finding::in_file(level, &file, path, message));
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let (players, teams) = (list(&map["players"]), list(&map["teams"]));
+    for (i, p) in players.iter().enumerate() {
+        if let Some(t) = p["team"].as_i64().filter(|&t| t >= 0 && t as usize >= teams.len()) {
+            let message = format!("team {t} is not an index of `teams` (the map has {} team(s); -1 is none): the lobby finds no fleet type or team name for it", teams.len());
+            push(Level::Error, JsonPath::from("players").index(i).key("team"), message);
+        }
     }
-    let raw = map["teams"].as_array().cloned().unwrap_or_default();
-    raw.iter()
-        .enumerate()
-        .filter(|(_, t)| t["race"].as_u64().is_none())
-        .map(|(i, t)| {
-            let name = t["name_id"].as_str().map_or(String::new(), |n| format!(" ({n})"));
-            (JsonPath::default().key("teams").index(i).key("race"), format!("team {i}{name} has no `race`: the skirmish lobby takes each team's fleet type from it and cannot start the map (set the team's `race`, or make the map free-for-all with `alliance_change`)"))
-        })
-        .collect()
+    let mission = crate::data::try_json(&root.join("maps").join(id).join("mission.json"));
+    let (owners, whose) = match mission.as_ref().and_then(|m| m["players"].as_array()) {
+        Some(list) => (list.len(), "the players of the map's mission.json"),
+        None => (players.len(), "the map's `players`"),
+    };
+    let objects = list(&map["objects"]);
+    for (i, o) in objects.iter().enumerate() {
+        let ty = o["type"].as_str().unwrap_or_default();
+        if !crate::scenario::ClassKind::in_root(root, ty).takes_owner {
+            continue;
+        }
+        if let Some(p) = o["player"].as_i64().filter(|&p| p >= 0 && p as usize >= owners) {
+            let message = format!("owner {p} is not an index of {whose} ({owners} of them; -1 is none): the object belongs to nobody and never fires");
+            push(Level::Error, JsonPath::from("objects").index(i).key("player"), message);
+        }
+        if !lookups {
+            continue;
+        }
+        let class = crate::data::try_json(&root.join("ships").join(ty).join("ship.json"));
+        match class {
+            None => push(
+                Level::Warning,
+                JsonPath::from("objects").index(i).key("type"),
+                format!("'{ty}' is no ship class (no ships/{ty}/ship.json): this base stays plain scenery, never fires and cannot be boarded"),
+            ),
+            Some(c) if c["guns"].as_object().is_none_or(serde_json::Map::is_empty) => push(
+                Level::Warning,
+                JsonPath::from("objects").index(i).key("type"),
+                format!("the ship class '{ty}' has no `guns`: this base stays plain scenery, never fires and cannot be boarded"),
+            ),
+            Some(_) => {}
+        }
+        if o["id"].as_i64().is_none() {
+            push(Level::Warning, JsonPath::from("objects").index(i), "this base has no `id`: no script rule or end condition can name it".into());
+        }
+    }
+    if lookups {
+        let bullets = resolved_table(root, crate::data::BULLETS).0;
+        for (i, m) in list(&map["mines"]).iter().enumerate() {
+            if let Some(ty) = m["type"].as_str().filter(|t| !bullets.contains_key(*t)) {
+                let best = nearest(ty, bullets.keys().map(String::as_str)).map(String::from);
+                let mut f = Finding::in_file(
+                    Level::Error,
+                    &file,
+                    JsonPath::from("mines").index(i).key("type"),
+                    format!("mine type '{ty}' is not in data/weapons/bullets.json{}", did_you_mean(best.as_deref())),
+                );
+                f.suggestion = best;
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The merged weapons table `rel` of `root` with every entry's `extends` resolved as the loader resolves it, and the entries that
+/// cannot be resolved (`data::extend_entries`). Empty when the file is missing or no object.
+fn resolved_table(root: &Path, rel: &str) -> (serde_json::Map<String, Value>, Vec<(String, String)>) {
+    let mut table = crate::data::try_json(&root.join(rel)).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+    let unresolved = crate::data::resolve_entries(rel, &mut table);
+    (table, unresolved)
 }
 
 /// The schema file (`authoring::schemas`) that describes the mod file at `rel`, if any.
@@ -1036,6 +1223,43 @@ mod tests {
         glb(json, &bin)
     }
 
+    /// A resolved Windows path is also taken out of messages without its verbatim prefix, a network share as `\\server\share`.
+    #[test]
+    fn a_resolved_windows_path_is_also_spelled_without_its_prefix() {
+        assert_eq!(plain_windows_path(r"\\?\C:\Temp\overlay").as_deref(), Some(r"C:\Temp\overlay"));
+        assert_eq!(plain_windows_path(r"\\?\UNC\server\share\overlay").as_deref(), Some(r"\\server\share\overlay"));
+        assert_eq!(plain_windows_path("/tmp/overlay"), None);
+        let spellings = folder_spellings(&[Path::new("no-such-folder-here")]);
+        assert_eq!(spellings, [Path::new("no-such-folder-here").join("").display().to_string()], "a folder that cannot be resolved: as given");
+    }
+
+    /// `check_mod_in` finds what `check_mod` finds, keeps its folder for the next check, and sees the mod's latest files there.
+    #[test]
+    fn a_check_into_a_kept_folder_finds_the_same_and_follows_the_mod() {
+        let (base, m, kept) = (scratch("kept-base"), scratch("kept-mod"), scratch("kept-scratch"));
+        put_json(&base, "ships/Ship_A/ship.json", new_ship(json!({})));
+        put_json(&m, "mod.json", json!({"id": "kept", "name": "Kept"}));
+        put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_Gone"}));
+        let once = check_mod_in(&m, Some(&base), &kept);
+        assert_eq!(lines(&once), lines(&check_mod(&m, Some(&base))));
+        assert!(has(&once, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown 'Ship_Gone'"), "{:?}", lines(&once));
+        assert!(kept.join("overlay").is_dir(), "the folder is kept for the next check");
+        // The message names the file in the overlay, never where the overlay is, whatever spelling of the folder the tool gave
+        // (here not its resolved path, as with Windows short names like `C:\Users\RUNNER~1`, or the `\\?\` prefix).
+        let unresolved = check_mod_in(&m, Some(&base), &kept.join("."));
+        assert_eq!(lines(&unresolved), lines(&once));
+        let message = &once.iter().find(|f| f.file == "ships/Ship_B/ship.json").unwrap().message;
+        let named = message.strip_prefix("extends unknown 'Ship_Gone' (no ").and_then(|m| m.strip_suffix(')')).unwrap_or_else(|| panic!("{message}"));
+        assert_eq!(named.replace('\\', "/"), "ships/Ship_Gone/ship.json", "{message}");
+        put_json(&m, "ships/Ship_B/ship.json", json!({"extends": "Ship_A"}));
+        let again = check_mod_in(&m, Some(&base), &kept);
+        assert_eq!(lines(&again), lines(&check_mod(&m, Some(&base))));
+        assert!(!has(&again, Level::Error, "ships/Ship_B/ship.json", "", "extends unknown"), "the fixed file is checked, not the old one");
+        for d in [base, m, kept] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     #[test]
     fn a_hud_layout_that_does_not_parse_is_an_error() {
         let m = scratch("layout-json");
@@ -1077,13 +1301,202 @@ mod tests {
         let f = found.iter().find(|f| f.pointer == "/teams/1/race").unwrap_or_else(|| panic!("{found:#?}"));
         assert!(f.level == Level::Error && f.file == "maps/arena/map.json" && f.message.contains("TEAM_B") && f.message.contains("race"), "{f:?}");
         assert_eq!(found.iter().filter(|f| f.pointer.ends_with("/race")).count(), 1, "the team with a race is fine");
-        // not skirmish-listed, historical, free-for-all or complete: nothing
-        for (tag, extra) in [("t1", json!({"skirmish": false})), ("t2", json!({"assemble": false})), ("t3", json!({"alliance_change": true}))] {
+        // a campaign map (not listed), historical, free-for-all or complete: nothing
+        for (tag, extra) in [("t1", json!({"campaign": true})), ("t2", json!({"assemble": false})), ("t3", json!({"alliance_change": true}))] {
             assert!(run(tag, map(extra)).iter().all(|f| !f.pointer.ends_with("/race")), "{tag}");
         }
         let mut fixed = map(json!({}));
         fixed["teams"][1]["race"] = json!(1);
         assert!(run("t4", fixed).iter().all(|f| !f.pointer.ends_with("/race")));
+    }
+
+    #[test]
+    fn mounts_lobby_rows_fleet_races_and_indices_are_checked_without_assets() {
+        let mod_dir = scratch("lobby");
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(
+            &mod_dir,
+            "ships/Ship_Odd/ship.json",
+            new_ship(
+                json!({"race": "Civilian", "skirmish": true, "guns": {"M": {"pos": [0, 0, 0], "rot": [0, 0, 0]}, "N": {"gun": "G", "arc_deg": 30, "pos": [0, 0, 0], "rot": [0, 0, 0]}}}),
+            ),
+        );
+        put_json(&mod_dir, "maps/empty/map.json", json!({"skirmish": true}));
+        put_json(&mod_dir, "maps/nobody/map.json", json!({"skirmish": true, "players": [{"name": "A"}]}));
+        put_json(
+            &mod_dir,
+            "maps/alone/map.json",
+            json!({"skirmish": true, "assemble": true, "players": [{"playable": true, "team": 0}, {"playable": true, "team": 0}], "teams": [{"race": 0}]}),
+        );
+        put_json(
+            &mod_dir,
+            "maps/placed/map.json",
+            json!({"skirmish": true, "players": [{"name": "A", "playable": true, "team": 0}, {"name": "B", "playable": true, "team": 3}], "teams": [{"race": 0}, {"race": 2}],
+                "ships": [{"id": 1, "type": "Ship_X", "player": 0}], "objects": [{"type": "Base_Test", "id": 7, "player": 2}, {"type": "Rock", "player": 9}]}),
+        );
+        // a mission map's owners are the mission's players
+        put_json(&mod_dir, "maps/quest/map.json", json!({"objects": [{"type": "Base_Test", "id": 7, "player": 1}]}));
+        put_json(&mod_dir, "maps/quest/mission.json", json!({"players": ["P1", "P2"]}));
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let all = lines(&found).join("\n");
+        let ship = "ships/Ship_Odd/ship.json";
+        assert!(has(&found, Level::Error, ship, "guns.M", "no `gun` and `arc_deg`"), "{all}");
+        assert!(found.iter().all(|f| !f.pointer.starts_with("/guns/N")), "{all}");
+        assert!(found.iter().all(|f| !(f.file == ship && f.message.starts_with("the game cannot load"))), "the mount's own error stands for the loader's: {all}");
+        assert!(has(&found, Level::Warning, ship, "race", "not a fleet race"), "{all}");
+        assert!(has(&found, Level::Error, "maps/empty/map.json", "players", "no players"), "{all}");
+        assert!(has(&found, Level::Error, "maps/nobody/map.json", "players", "no player is `playable`"), "{all}");
+        assert!(has(&found, Level::Error, "maps/alone/map.json", "players", "no opponent"), "{all}");
+        let placed = "maps/placed/map.json";
+        assert!(has(&found, Level::Error, placed, "players[1]", "no entry of `ships` names it"), "{all}");
+        assert!(!has(&found, Level::Error, placed, "players[0]", "no entry of `ships`"), "{all}");
+        assert!(has(&found, Level::Error, placed, "players[1].team", "team 3 is not an index of `teams`"), "{all}");
+        assert!(has(&found, Level::Error, placed, "objects[0].player", "owner 2 is not an index of the map's `players`"), "{all}");
+        assert!(found.iter().all(|f| f.pointer != "/objects/1/player"), "a rock takes no owner: {all}");
+        assert!(found.iter().all(|f| f.file != "maps/quest/map.json"), "owner 1 of two mission players is fine: {all}");
+        std::fs::remove_dir_all(mod_dir).unwrap();
+    }
+
+    /// #935: a class's `geometry.json` and `model.glb` follow `extends` (own folder or key, else the nearest ancestor's): a bare
+    /// `extends` of a base with a geometry.json and no `geometry` key loads and checks clean, through a chain too, for the loader, the
+    /// overlay and the authoring calls (an unsaved value too); a class with its own file or key keeps it.
+    #[test]
+    fn class_folder_files_follow_extends() {
+        let (base, mod_dir, root) = (scratch("files-base"), scratch("files-mod"), scratch("files-overlay"));
+        let deck = json!({"Deck": {"layer": "Hull", "material": "Stone", "hp": 1, "core_pct": 1, "vital_ship": true, "vital_speed": false, "vital_turn": false}});
+        let hull = |x: i32| json!({"Hull": {"aabb": [[0, 0, 0], [x, 1, 1]], "tris": [0, 0, 0, x, 0, 0, 0, 1, 0]}});
+        put_json(&base, "ships/Base_P/ship.json", new_ship(json!({"scene": "Fort", "sections": deck})));
+        put_json(&base, "ships/Base_P/geometry.json", hull(1));
+        put_json(&base, "ships/Base_Other/geometry.json", hull(3));
+        put(&base, "ships/Ship_A/model.glb", small_model(false));
+        put_json(&base, "ships/Ship_A/ship.json", new_ship(json!({})));
+        put(&base, "ships/Ship_G/model.glb", small_model(false));
+        put_json(&base, "ships/Ship_G/geometry.json", hull(5));
+        put_json(&base, "ships/Ship_G/ship.json", new_ship(json!({})));
+        let extends = |p: &str| json!({"extends": p});
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(&mod_dir, "ships/Base_C/ship.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_D/ship.json", extends("Base_C"));
+        put_json(&mod_dir, "ships/Base_Own/ship.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_Own/geometry.json", hull(2));
+        put_json(&mod_dir, "ships/Base_Key/ship.json", json!({"extends": "Base_P", "geometry": "Base_Other"}));
+        put_json(&mod_dir, "ships/Ship_Copy/ship.json", extends("Ship_A"));
+        put_json(&mod_dir, "ships/Ship_Own/ship.json", extends("Ship_A"));
+        put(&mod_dir, "ships/Ship_Own/model.glb", small_model(true));
+        // a file of its own wins over a key the parent got this way, in the middle of a chain too
+        put_json(&mod_dir, "ships/Base_DOwn/ship.json", extends("Base_C"));
+        put_json(&mod_dir, "ships/Base_DOwn/geometry.json", hull(4));
+        put_json(&mod_dir, "ships/Ship_Mk2/ship.json", extends("Ship_Copy"));
+        put(&mod_dir, "ships/Ship_Mk2/model.glb", small_model(true));
+        // a class of the mod laid before (by name) a parent whose geometry.json extends another still sees that file
+        put_json(&mod_dir, "ships/Base_Q/ship.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_Q/geometry.json", extends("Base_P"));
+        put_json(&mod_dir, "ships/Base_A2/ship.json", extends("Base_Q"));
+        let found = check_mod_with(&mod_dir, Some(&base), &[]);
+        let all = lines(&found).join("\n");
+        for id in ["Base_C", "Base_D", "Base_Own", "Base_Key", "Ship_Copy", "Ship_Own", "Base_DOwn", "Ship_Mk2", "Base_A2"] {
+            assert!(found.iter().all(|f| f.file != format!("ships/{id}/ship.json")), "{id}: {all}");
+        }
+
+        crate::authoring::overlay_into(&base, std::slice::from_ref(&mod_dir), &root).unwrap();
+        let ship = |id: &str| crate::data::try_json(&root.join(format!("ships/{id}/ship.json"))).unwrap();
+        let width = |r: &Path, id: &str, v: &Value| crate::authoring::class_geometry(r, id, v).unwrap().layers[0].aabb[1][0];
+        for (id, key, w) in [("Base_C", "Base_P", 1.0), ("Base_D", "Base_P", 1.0), ("Base_Key", "Base_Other", 3.0)] {
+            assert_eq!(ship(id)["geometry"], key, "{id}");
+            assert!(ship(id).get("model").is_none(), "{id}: the parent has no model.glb");
+            assert_eq!(width(&root, id, &ship(id)), w, "{id}");
+            crate::data::try_load_class_without_weapons(&root, id).unwrap();
+        }
+        assert!(ship("Base_Own").get("geometry").is_none(), "a geometry.json of its own");
+        assert_eq!(width(&root, "Base_Own", &ship("Base_Own")), 2.0);
+        assert!(ship("Base_DOwn").get("geometry").is_none(), "its own geometry.json, not the key Base_C got");
+        assert_eq!(width(&root, "Base_DOwn", &ship("Base_DOwn")), 4.0);
+        assert!(ship("Base_Q").get("geometry").is_none());
+        assert_eq!((&ship("Base_A2")["geometry"], width(&root, "Base_A2", &ship("Base_A2"))), (&json!("Base_Q"), 1.0));
+        // unsaved values that still have `extends` answer as the overlay does; `authoring::extend` writes what the overlay writes
+        assert_eq!(width(&base, "Base_C", &extends("Base_P")), 1.0);
+        assert_eq!(width(&root, "Base_E", &extends("Base_D")), 1.0, "through the chain");
+        assert_eq!(width(&root, "Base_Own", &extends("Base_P")), 2.0);
+        assert_eq!(crate::authoring::extend(&base, "ships/Base_C/ship.json", ship("Base_P"), &extends("Base_P")).unwrap().0, ship("Base_C"));
+        // a model of its parent's: the model key, and the layers of that model; a model of its own: no key
+        assert_eq!(ship("Ship_Copy")["model"], "Ship_A");
+        assert!(ship("Ship_Copy").get("geometry").is_none(), "the parent derives from its model, so does the copy");
+        assert_eq!(crate::authoring::class_models(&root, "Ship_Copy", &ship("Ship_Copy")).points, "ships/Ship_A/model.glb");
+        assert_eq!(crate::authoring::class_models(&base, "Ship_Copy", &extends("Ship_A")).drawn, "ships/Ship_A/model.glb");
+        assert!(ship("Ship_Own").get("model").is_none() && ship("Ship_Own").get("geometry").is_none());
+        assert!(ship("Ship_Mk2").get("model").is_none(), "its own model.glb, not the key Ship_Copy got");
+        assert_eq!(crate::authoring::class_models(&root, "Ship_Mk2", &ship("Ship_Mk2")).drawn, "ships/Ship_Mk2/model.glb");
+        // a class that names a scene of its own keeps it: no model, and no geometry, of its parent's
+        let laid = |p: &Value, d: Value| crate::authoring::extend(&root, "ships/Base_S/ship.json", p.clone(), &d).unwrap().0;
+        let scenic = laid(&ship("Ship_Copy"), json!({"extends": "Ship_Copy", "scene": "Fort"}));
+        assert!(scenic.get("model").is_none() && scenic.get("geometry").is_none(), "{scenic}");
+        // the same model named or inherited reads the same layers; `unset` of the model drops the parent's geometry with it
+        assert_eq!(laid(&ship("Ship_G"), extends("Ship_G"))["geometry"], "Ship_G");
+        assert_eq!(laid(&ship("Ship_G"), json!({"extends": "Ship_G", "model": "Ship_G"}))["geometry"], "Ship_G");
+        let unset = laid(&ship("Ship_G"), json!({"extends": "Ship_G", "unset": ["/model"]}));
+        assert!(unset.get("model").is_none() && unset.get("geometry").is_none(), "{unset}");
+        crate::data::try_load_class_without_weapons(&root, "Ship_Copy").unwrap();
+        // `unset` drops an inherited key: the class reads its own folder again
+        assert!(crate::authoring::class_geometry(&root, "Base_F", &json!({"extends": "Base_Key", "unset": ["/geometry"]})).is_err(), "nothing of its own");
+        for dir in [base, mod_dir, root] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// A class's kind keys win over its name (#927): a key against what the name says is a warning; a free name is what they are for.
+    #[test]
+    fn kind_keys_against_the_name_rule_are_warned_and_decide_the_owner() {
+        let mod_dir = scratch("kind");
+        put_json(&mod_dir, "mod.json", json!({"id": "m"}));
+        put_json(&mod_dir, "ships/Asteroid_X_Armed/ship.json", new_ship(json!({"kind": "other", "armed": true})));
+        put_json(&mod_dir, "ships/Fort/ship.json", new_ship(json!({"kind": "base", "takes_owner": true, "armed": true})));
+        put_json(
+            &mod_dir,
+            "maps/m1/map.json",
+            json!({"players": [{"name": "A"}], "objects": [{"type": "Fort", "id": 1, "player": 4}, {"type": "Fort_Old", "id": 2, "player": 4}]}),
+        );
+        let found = check_mod_with(&mod_dir, None, &[]);
+        let all = lines(&found).join("\n");
+        let rock = "ships/Asteroid_X_Armed/ship.json";
+        assert!(has(&found, Level::Warning, rock, "kind", "reads as \"asteroid\""), "{all}");
+        assert!(!has(&found, Level::Warning, rock, "armed", ""), "the key agrees with the name: {all}");
+        assert!(found.iter().all(|f| f.file != "ships/Fort/ship.json" || f.pointer != "/kind"), "a free name says nothing: {all}");
+        assert!(has(&found, Level::Error, "maps/m1/map.json", "objects[0].player", "owner 4"), "Fort takes an owner by its key: {all}");
+        assert!(found.iter().all(|f| f.pointer != "/objects/1/player"), "a type with no class and a plain name takes none: {all}");
+        std::fs::remove_dir_all(mod_dir).unwrap();
+    }
+
+    #[test]
+    fn with_assets_mines_bases_and_ship_names_are_looked_up() {
+        let (base, mod_dir) = (scratch("mines-base"), scratch("mines-mod"));
+        put_json(&base, "data/weapons/bullets.json", json!({"Bullet_StarMine_Test": bullet()}));
+        put_json(&base, "data/weapons/guns.json", json!({}));
+        put_json(&base, "menu/strings.json", json!({"IDS_KNOWN": "Known"}));
+        put_json(&base, "ships/Base_Armed/ship.json", new_ship(json!({"guns": {"M": {"gun": "G", "arc_deg": 90, "pos": [0, 0, 0], "rot": [0, 0, 0]}}})));
+        put_json(&base, "ships/Base_Bare/ship.json", new_ship(json!({})));
+        put_json(&mod_dir, "ships/Ship_Named/ship.json", new_ship(json!({"display_name": "IDS_UNKNOWN"})));
+        put_json(&mod_dir, "ships/Ship_Known/ship.json", new_ship(json!({"display_name": "IDS_KNOWN"})));
+        put_json(
+            &mod_dir,
+            "maps/field/map.json",
+            json!({"mines": [{"type": "Bullet_StarMine_Tset", "id": 1}, {"type": "Bullet_StarMine_Test", "id": 2}],
+                "objects": [{"type": "Base_Armed", "id": 3}, {"type": "Base_Bare", "id": 4}, {"type": "Base_None", "id": 5}, {"type": "Base_Armed"}]}),
+        );
+        let found = check_mod_with(&mod_dir, Some(&base), &[]);
+        let all = lines(&found).join("\n");
+        let map = "maps/field/map.json";
+        let mine = found.iter().find(|f| f.pointer == "/mines/0/type").unwrap_or_else(|| panic!("{all}"));
+        assert!(mine.level == Level::Error && mine.suggestion.as_deref() == Some("Bullet_StarMine_Test"), "{mine:?}");
+        assert!(found.iter().all(|f| f.pointer != "/mines/1/type"), "{all}");
+        assert!(found.iter().all(|f| !(f.file == map && f.pointer.starts_with("/objects/0"))), "an armed base with an id is fine: {all}");
+        assert!(has(&found, Level::Warning, map, "objects[1].type", "has no `guns`"), "{all}");
+        assert!(has(&found, Level::Warning, map, "objects[2].type", "no ship class"), "{all}");
+        assert!(has(&found, Level::Warning, map, "objects[3]", "no `id`"), "{all}");
+        assert!(has(&found, Level::Warning, "ships/Ship_Named/ship.json", "display_name", "'IDS_UNKNOWN' has no text"), "{all}");
+        assert!(has(&found, Level::Warning, "ships/Ship_Named/ship.json", "display_name", "\"Named\""), "the name shown instead: {all}");
+        assert!(found.iter().all(|f| f.file != "ships/Ship_Known/ship.json" || f.pointer != "/display_name"), "{all}");
+        std::fs::remove_dir_all(base).unwrap();
+        std::fs::remove_dir_all(mod_dir).unwrap();
     }
 
     #[test]
@@ -1146,7 +1559,7 @@ mod tests {
     #[test]
     fn loader_messages_name_files_relative_to_the_mod_not_the_scratch_overlay() {
         let (root, dir) = (std::env::temp_dir().join("procyon-check-mod-1-2").join("overlay"), std::env::temp_dir().join("my_mod"));
-        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0, deps: vec![] };
+        let c = Checker { dir: &dir, root: root.clone(), base: None, have_base: false, out: vec![], unchecked: 0, deps: vec![], spellings: Default::default() };
         let parent = root.join("ships/Ship_Nowhere/ship.json");
         assert_eq!(c.tidy(&format!("extends unknown 'Ship_Nowhere' (no {})", parent.display())), "extends unknown 'Ship_Nowhere' (no ships/Ship_Nowhere/ship.json)");
         assert_eq!(c.tidy(&format!("{}: bad", dir.join("ships/A/ship.json").display())), "ships/A/ship.json: bad");
@@ -1201,7 +1614,8 @@ mod tests {
     fn a_map_json_with_an_unknown_key_or_a_value_of_the_wrong_type_is_reported_with_file_and_field() {
         let mod_dir = scratch("badmap");
         put_json(&mod_dir, "maps/oops/map.json", json!({"objectz": [], "objects": "oops", "world_half": "wide", "extends": "no_such_map"}));
-        put_json(&mod_dir, "maps/fine/map.json", json!({"world_half": 100, "objects": [{"type": "Rock", "scene": "Rock", "pos": [0, 0, 0]}]}));
+        // a campaign map, so the skirmish lobby does not list it and its lack of players is no problem (#939)
+        put_json(&mod_dir, "maps/fine/map.json", json!({"campaign": true, "world_half": 100, "objects": [{"type": "Rock", "scene": "Rock", "pos": [0, 0, 0]}]}));
         let found = check_mod_with(&mod_dir, None, &[]);
         let all = lines(&found).join("\n");
         assert!(has(&found, Level::Warning, "maps/oops/map.json", "objectz", "unknown key 'objectz'"), "{all}");
@@ -1308,7 +1722,8 @@ mod tests {
         put_json(
             &mod_dir,
             "data/weapons/guns.json",
-            json!({"Gun": {"MuzzleSpeed": 5}, "Gun_Scratch": {"BulletTypeName_Primary": "B", "visual": {"base": "a"}}, "Gun_Bad": bad_type, "Gun_Ok": gun()}),
+            json!({"Gun": {"MuzzleSpeed": 5}, "Gun_Scratch": {"BulletTypeName_Primary": "B", "visual": {"base": "a"}}, "Gun_Bad": bad_type, "Gun_Ok": gun(),
+                "Gun_Child": {"extends": "Gun_Ok", "MuzzleSpeed": 7, "set": {"/visual/pivot/0": 1}}, "Gun_Lost": {"extends": "Gun_Okk"}}),
         );
         put_json(&mod_dir, "data/weapons/bullets.json", json!({"B": {"lifetime": 2}, "B_New": {"lifetime": 1, "hit_fx": "H"}}));
         let found = check_mod_with(&mod_dir, Some(&base), &[]);
@@ -1333,6 +1748,11 @@ mod tests {
         let mut got: Vec<&str> = errors(bullets).iter().map(|f| f.pointer.as_str()).collect();
         got.sort();
         assert_eq!(got, ["/B_New/damage", "/B_New/impact_max", "/B_New/impact_snd", "/B_New/impact_vol"], "{all}");
+        // an entry that extends another is checked whole; an unknown parent is an error at its `extends`, with the nearest entry
+        assert!(found.iter().all(|f| !f.pointer.starts_with("/Gun_Child")), "{all}");
+        let lost = found.iter().find(|f| f.pointer == "/Gun_Lost/extends").unwrap_or_else(|| panic!("{all}"));
+        assert!(lost.level == Level::Error && lost.message.contains("extends unknown entry 'Gun_Okk'") && lost.suggestion.as_deref() == Some("Gun_Ok"), "{lost:?}");
+        assert_eq!(found.iter().filter(|f| f.pointer.starts_with("/Gun_Lost")).count(), 1, "{all}");
         // no finding is filed under the bare directory any more
         assert!(found.iter().all(|f| f.file != "data/weapons"), "{all}");
         std::fs::remove_dir_all(base).unwrap();
@@ -1366,6 +1786,18 @@ mod tests {
         );
         put(&mod_dir, "ships/Ship_S/model.glb", small_model(false));
         put(&mod_dir, "ships/Ship_Ok/model.glb", small_model(false));
+        put_json(&base, "data/boarding.json", json!({"Ship_Listed": {"points": [[0, 0, 0]]}}));
+        put(&mod_dir, "ships/Ship_Listed/model.glb", small_model(false));
+        put_json(&mod_dir, "ships/Ship_Listed/ship.json", new_ship(json!({"boarding": [[1, 2, 3]]})));
+        // A new base: no model or geometry of its own; its layers are the scenery model's that its `scene` names.
+        put(&mod_dir, "models/bases/Fort.glb", small_model(false));
+        put_json(
+            &mod_dir,
+            "ships/Base_New/ship.json",
+            new_ship(
+                json!({"scene": "Fort", "sections": {"Deck": {"layer": "Hulll", "material": "Stone", "hp": 1, "core_pct": 1, "vital_ship": true, "vital_speed": false, "vital_turn": false}}}),
+            ),
+        );
         put_json(&mod_dir, "ships/Ship_Ok/ship.json", new_ship(json!({})));
         put(&mod_dir, "ships/Ship_Bad/model.glb", small_model(false));
         put_json(&mod_dir, "ships/Ship_Bad/ship.json", new_ship(json!({"core_hp": "lots"})));
@@ -1397,6 +1829,8 @@ mod tests {
             (Level::Warning, "ships/Ship_M/model.glb", "HullDamage_Two", "is a damaged variant of 'Hull_Two'"),
             (Level::Error, "ships/Ship_S/ship.json", "sections.Deck.layer", "layer 'Hulll' is not a layer of the model ships/Ship_S/model.glb"),
             (Level::Warning, "ships/Ship_S/ship.json", "sections.Deck.adjacent[1]", "'Ghost' is the layer of no section"),
+            (Level::Warning, "ships/Ship_Listed/ship.json", "boarding", "data/boarding.json lists this type"),
+            (Level::Error, "ships/Base_New/ship.json", "sections.Deck.layer", "layer 'Hulll' is not a layer of the model models/bases/Fort.glb"),
             (Level::Error, "ships/Ship_Bad/ship.json", "", "the game cannot load this ship"),
             (Level::Error, "data/weapons/guns.json", "Gun_New.BulletTypeName_Primary", "bullet 'Bb' is not in data/weapons/bullets.json"),
             (Level::Warning, "data/weapons/guns.json", "Gun_New.MuzzleFlashEffect", "'Nope' is not a effect"),
@@ -1525,7 +1959,7 @@ mod tests {
         let found = check_mod_with(&mod_dir, Some(&base), &[]);
         let all = lines(&found).join("\n");
         assert!(found.iter().any(|f| f.level == Level::Error && f.file == "data/weapons/bullets.json" && f.pointer == "/B_New/damage"), "{all}");
-        assert!(has(&found, Level::Error, "ships/Ship_A/ship.json", "", "arc_deg"), "the ship's own error shows with the bullets: {all}");
+        assert!(has(&found, Level::Error, "ships/Ship_A/ship.json", "guns.Mount_1", "arc_deg"), "the ship's own error shows with the bullets, at the mount: {all}");
         assert!(!all.contains("unknown weapon"), "{all}");
         std::fs::remove_dir_all(base).unwrap();
         std::fs::remove_dir_all(mod_dir).unwrap();

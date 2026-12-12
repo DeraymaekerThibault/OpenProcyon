@@ -9,12 +9,10 @@ use crate::{campaign::CampaignPoints, combat::Library};
 mod fitting;
 mod posts;
 mod view;
-pub use fitting::{COMMAND_CREW, Outfit, ShipFit, SkirmishCrew, WeaponFit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
-use fitting::{Carry, apply_outfit, apply_skirmish_crew, apply_skirmish_weapons, bank_delta, banks_for, fit_guns, fit_message, ship_key, signed, upgrade};
-pub use posts::{
-    CrewPosts, ability, accuracy, auto_post, best, crew_points, fallback_posts, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species,
-};
-use posts::{crew_data, name, place_crew, recruit, spend, unpost};
+pub use fitting::{COMMAND_CREW, CrewArms, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
+use fitting::{Carry, apply, bank_delta, banks_for, campaign_records, fit_guns, fit_message, ship_key, signed, upgrade};
+pub use posts::{CrewPosts, ability, auto_post, best_post, crew_points, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species};
+use posts::{member, name, place_crew, recruit, spend, unpost};
 pub use view::{Action, CrewSet, Detail, FitView, RowInfo, ScreenModel, crew_detail, roster, selectable_banks, weapon_banks, weapon_detail};
 use view::{campaign_screen_model, skirmish_screen_model};
 pub const ROLES: [&str; 8] = ["Gunners", "Captains", "First mates", "Navigators", "Engineers", "Riggers", "Fighters", "Lookouts"];
@@ -48,7 +46,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<ScreenModel>()
         .add_systems(Update, button_sounds.run_if(|m: Res<ScreenModel>| m.open))
         .add_systems(Update, (screen, skirmish_screen).chain().in_set(CrewSet).after(crate::menu::RunButtons).before(crate::input))
-        .add_systems(FixedUpdate, (apply_outfit, apply_skirmish_weapons, apply_skirmish_crew).chain().in_set(crate::battle::Step::Joining));
+        .add_systems(FixedUpdate, (campaign_records, apply).chain().in_set(crate::battle::Step::Joining));
 }
 
 /// The retail front-end sound for pointing at (`select == false`) or pressing a widget of these screens (names as `menu::button_sound`).
@@ -106,7 +104,7 @@ fn button_sounds(
 
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn screen(
-    mission: Option<ResMut<crate::campaign::Mission>>,
+    (mut mission, run): (Option<ResMut<crate::rules::BattleScript>>, Option<Res<crate::campaign::CampaignRun>>),
     state: Res<State<crate::menu::Screen>>,
     mut points: ResMut<CampaignPoints>,
     lib: Res<Library>,
@@ -114,7 +112,7 @@ fn screen(
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut vtime: ResMut<Time<Virtual>>,
     mut model: ResMut<ScreenModel>,
-    ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &crate::campaign::MissionShip)>,
+    ships: Query<(Entity, &crate::Ship, &crate::combat::Health, &crate::campaign::MissionShip), Without<crate::lifeboats::Lifeboat>>,
     command: Query<(), With<crate::PlayerShip>>,
     buttons: Query<(&Action, &Interaction), Changed<Interaction>>,
     mut choice: Local<Choice>,
@@ -124,10 +122,20 @@ fn screen(
     if *state.get() != crate::menu::Screen::Battle || loading.is_some() {
         return;
     }
-    let want = mission.as_deref().is_some_and(|m| m.script.crew_screen && !crate::rules::nis(Some(m)));
+    // The campaign roster's screen: a campaign run's script opens it ('Open Crew and Arms Screens'). The action runs on every map, but
+    // this screen edits the campaign roster, which only a campaign run has. Not built: the screen for a battle outside one (the
+    // lobby's crews); there the request is dropped, so it does not hold the player's input.
+    if run.is_none()
+        && let Some(m) = mission.as_mut().filter(|m| m.script.crew_screen)
+    {
+        warn!("'Open Crew and Arms Screens': the in-battle Crew & Arms screen exists only in a campaign run; ignored");
+        m.script.crew_screen = false;
+    }
+    let want = run.is_some() && mission.as_deref().is_some_and(|m| m.script.crew_screen && !crate::rules::nis(Some(m)));
     if !want {
         if model.open {
             *model = ScreenModel::default();
+            points.offer = None;
             if choice.paused_here && *state.get() == crate::menu::Screen::Battle {
                 vtime.unpause();
             }
@@ -139,8 +147,10 @@ fn screen(
     if !model.open {
         choice.paused_here = !vtime.is_paused();
         vtime.pause();
+        // The crew and guns on offer are the mission's own lists (authored per mission; docs/re/scoring-saves.md).
+        points.offer = mission_pools(&mission.data);
     }
-    let mut fleet: Vec<_> = ships.iter().filter(|(_, _, h, m)| !h.destroyed && m.owner == mission.script.player()).collect();
+    let mut fleet: Vec<_> = ships.iter().filter(|(_, s, h, _)| !h.destroyed && s.side == crate::Side::Player).collect();
     fleet.sort_by_key(|(e, _, _, m)| (!command.contains(*e), m.id)); // the command ship is always slot 1
     choice.ship = choice.ship.min(fleet.len().saturating_sub(1));
     // Jim Hawkins and Mister Onyx stand on the command ship whatever was saved (a new command ship takes them from the old one)
@@ -168,6 +178,7 @@ fn screen(
         }
         *choice = Choice::default();
         *model = ScreenModel::default();
+        points.offer = None;
         return;
     }
     if let Some(action) = action {
@@ -547,6 +558,13 @@ fn skirmish_screen(
     if *model != next {
         *model = next;
     }
+}
+
+/// The crew and arms lists a mission's Crew and Arms screens offer (`crew_pool`, `arms_pool`); None when the mission authors neither.
+fn mission_pools(data: &serde_json::Value) -> Option<(Vec<String>, Vec<String>)> {
+    let list = |k: &str| data[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect::<Vec<_>>();
+    let (crew, arms) = (list("crew_pool"), list("arms_pool"));
+    (!crew.is_empty() || !arms.is_empty()).then_some((crew, arms))
 }
 
 #[cfg(test)]

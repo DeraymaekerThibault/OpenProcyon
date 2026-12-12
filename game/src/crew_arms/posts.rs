@@ -1,13 +1,7 @@
 //! Crew data and posting rules: abilities, posts, recruitment and placement.
 use super::*;
 
-/// The roster as the JSON object the crew screens (`view.rs`, `fitting.rs`) still index: the typed entries, serialised once.
-/// PROVISIONAL shim until those files read `data::roster()` directly.
-pub(super) fn crew_data() -> &'static Value {
-    static DATA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    DATA.get_or_init(|| serde_json::to_value(crate::data::roster()).unwrap_or_default())
-}
-fn member(id: &str) -> Option<&'static crate::data::CrewMember> {
+pub(super) fn member(id: &str) -> Option<&'static crate::data::CrewMember> {
     crate::data::roster().get(id)
 }
 pub fn ability(id: &str, skill: &str) -> Option<f32> {
@@ -24,15 +18,6 @@ pub(super) fn name(id: &str) -> &str {
     member(id).and_then(|m| m.name.as_deref()).unwrap_or(id)
 }
 
-/// The best `skill` among the campaign roster's crew.
-pub fn best(points: &CampaignPoints, skill: &str) -> Option<f32> {
-    points.crew.iter().filter_map(|c| ability(c, skill)).reduce(f32::max)
-}
-/// Legacy mission-start saves have availability lists but no post assignments: the roster's best gunner crews every gun.
-pub fn accuracy(points: Option<&CampaignPoints>) -> f32 {
-    points.and_then(|p| best(p, "gunnery")).map_or(0.5, |g| 1.0 - 0.8 * g)
-}
-
 #[derive(Component, Clone, PartialEq)]
 pub struct CrewPosts(pub [Vec<String>; 8]);
 impl CrewPosts {
@@ -41,9 +26,13 @@ impl CrewPosts {
         let values: Vec<_> = self.0[role].iter().filter_map(|id| ability(id, skill)).collect();
         (!values.is_empty()).then(|| values.iter().sum::<f32>() / values.len() as f32)
     }
-    /// Gunnery of the gunner in slot `slot` (the order of the ship's selectable banks); a generic hand (0.1) when the slot is empty or hidden.
+    /// Gunnery (0..1) of the gunner in slot `slot` (the order of the ship's selectable banks). An empty slot is manned by the stand-in,
+    /// the captain (failing that the first mate), and a ship with neither has skill 0 (#939, read from the original). PROVISIONAL: the
+    /// captain before the first mate, as for the other posts' stand-in (`post_factor`); a crewman with no data (a mod no longer loaded)
+    /// counts as an empty seat.
     pub fn gunner_skill(&self, slot: Option<usize>) -> f32 {
-        slot.and_then(|k| self.0[0].get(k)).and_then(|id| ability(id, "gunnery")).unwrap_or(DEFAULT_HAND)
+        let gunnery = |id: Option<&String>| id.and_then(|id| ability(id, "gunnery"));
+        gunnery(slot.and_then(|k| self.0[0].get(k))).or_else(|| gunnery(self.0[1].first())).or_else(|| gunnery(self.0[2].first())).unwrap_or(0.0)
     }
     /// (top-speed, rudder-torque) factors: engineers' engineering and the helmsman's navigation (docs/re/crew.md).
     pub fn handling(&self, caps: &[u32; 8]) -> (f32, f32) {
@@ -68,6 +57,19 @@ impl CrewPosts {
     pub fn scan(&self, caps: &[u32; 8]) -> f32 {
         self.post_factor(7, "spotting", caps[7]) * 1.125
     }
+    /// The lookouts' chance to spot a torpedo-firing cloaked ship (lookout factor - 1, 0 ..= 0.5; docs/re/cloaking.md): the mean over
+    /// the lookout post's slots (`caps`) of 0.5 x min(Spotting / 10 + `bonus`, 1), a slot without a crewman (or without data) rated 0.
+    /// A ship without a lookout slot borrows its first mate's slots, failing that its captain's, both without the bonus; with none of
+    /// the three it is 0. `bonus`: the ship's leadership bonus (`leadership_bonus`). PROVISIONAL: the original redraws the two
+    /// leadership chances every tick; here they are the ship's fixed draws, as for every other crew bonus.
+    pub fn spotting_chance(&self, caps: &[u32; 8], bonus: f32) -> f32 {
+        let post = |role: usize, bonus: f32| {
+            let slots = (caps[role] as usize).max(self.0[role].len());
+            let rating = |i: usize| self.0[role].get(i).and_then(|id| ability(id, "spotting")).unwrap_or(0.0);
+            (slots > 0).then(|| (0..slots).map(|i| 0.5 * (rating(i) + bonus).min(1.0)).sum::<f32>() / slots as f32)
+        };
+        post(7, bonus).or_else(|| post(2, 0.0)).or_else(|| post(1, 0.0)).unwrap_or(0.0)
+    }
     pub fn combat(&self, role: usize, generic: f32) -> Vec<f32> {
         self.0[role].iter().map(|c| ability(c, "combat").unwrap_or(generic)).collect()
     }
@@ -88,16 +90,6 @@ pub fn generic_posts(skill: crate::boarding::Skill, caps: &[u32; 8], race: &str)
     };
     let id = format!("Crew_General_{faction}_{level}");
     CrewPosts(std::array::from_fn(|r| vec![id.clone(); caps[r] as usize]))
-}
-
-/// The crew a ship fights with when it has no posts of its own: its level's generic crew of its hull's faction. `None` for a human
-/// player's ship (`human`: default hands, or the campaign roster, which the caller knows). The original tests neither owner nor side
-/// for the generic crew (#719): only a human's own ships carry a roster instead.
-pub fn fallback_posts(human: bool, boarding: Option<&crate::boarding::Boardable>, class: &crate::data::Class) -> Option<CrewPosts> {
-    if human {
-        return None;
-    }
-    Some(generic_posts(boarding?.skill, &crate::boarding::counts(&class.name), &class.race))
 }
 
 /// Leadership (docs/re/crew.md): each ship draws two chances in [0, 1) once; every crewman but the captain and first mate gains 0.1
@@ -174,8 +166,19 @@ pub(super) fn unpost(crew: &mut [Vec<String>; 8], r: usize, k: usize) -> Option<
 /// post is selected. PROVISIONAL.
 pub fn auto_post(crew: &[Vec<String>; 8], class: &str, id: &str) -> Option<usize> {
     let caps = crate::boarding::counts(class);
-    let best = SKILLS.iter().filter_map(|s| ability(id, s).map(|v| (*s, v))).fold(None::<(&str, f32)>, |a, b| a.filter(|a| a.1 >= b.1).or(Some(b)))?.0;
+    let best = best_skill(id)?;
     (0..8).find(|&r| SKILLS[r] == best && (crew[r].len() as u32) < caps[r])
+}
+
+/// The crew member's highest skill (the first in `SKILLS` order on a tie), `None` without skills.
+fn best_skill(id: &str) -> Option<&'static str> {
+    SKILLS.iter().filter_map(|s| ability(id, s).map(|v| (*s, v))).fold(None::<(&str, f32)>, |a, b| a.filter(|a| a.1 >= b.1).or(Some(b))).map(|b| b.0)
+}
+
+/// Not retail: the first post (`ROLES` order) that counts the crew member's highest skill, for the info panel; `None` without skills.
+/// Leadership names only Captains (the First mates share it), so the line fits the panel's value column.
+pub fn best_post(id: &str) -> Option<&'static str> {
+    best_skill(id).and_then(|b| (0..8).find(|&r| SKILLS[r] == b)).map(|r| ROLES[r])
 }
 
 pub(super) fn spend(points: &mut CampaignPoints, cost: u32) -> Result<(), String> {
@@ -184,7 +187,7 @@ pub(super) fn spend(points: &mut CampaignPoints, cost: u32) -> Result<(), String
 }
 pub(super) fn recruit(points: &mut CampaignPoints, id: &str, race: &str) -> Result<(), String> {
     let d = member(id);
-    if d.and_then(|m| m.race.as_deref()) != Some(race) || (!points.crew.is_empty() && !points.crew.iter().any(|c| c == id)) {
+    if d.and_then(|m| m.race.as_deref()) != Some(race) || (!points.offered_crew().is_empty() && !points.offered_crew().iter().any(|c| c == id)) {
         return Err("This crew member is not available to this fleet.".into());
     }
     if points.outfit.hired.iter().any(|c| c == id) {

@@ -9,10 +9,7 @@ fn skirmish_dock_lights_show_on_friendly_bases_only() {
     let mut app = App::new();
     app.init_resource::<FxLib>().add_systems(Update, markers);
     let point = DockPoint { pos: Vec3::Z * 3.0, fwd: Vec3::NEG_Z };
-    let mut base = |side| {
-        let base = MissionBase { id: 1, owner: "b".into() };
-        app.world_mut().spawn((Transform::default(), Dockable::new(vec![point], true), base, crate::combat::BaseSide(side))).id()
-    };
+    let mut base = |side| app.world_mut().spawn((Transform::default(), Dockable::new(vec![point], true), MissionBase::new(1, side))).id();
     let (own, enemy) = (base(Side::Player), base(Side::Enemy));
     app.update();
     assert!(!app.world().get::<Dockable>(own).unwrap().markers.is_empty(), "our base shows its dock lights");
@@ -139,7 +136,7 @@ fn coventry_docks_and_repairs_at_norville_on_the_flight_plane() {
 #[ignore = "needs imported assets"]
 fn towing_detaches_only_its_formation_follower() {
     let (mut w, ids) = crate::ship::movement_tests::fleet_world();
-    crate::ship::set_formation(&mut w, "Player", Some(crate::ship::Formation::Column), true);
+    crate::ship::set_formation(&mut w, Side::Player, Some(crate::ship::Formation::Column), true);
     w.entity_mut(ids[1]).insert(Tower { towee: ids[4] });
     crate::ship::fleet_follow(&mut w);
     assert!(!w.get::<crate::ship::FleetPilot>(ids[1]).unwrap().hold);
@@ -187,16 +184,19 @@ fn repair_docking_is_for_computer_players_whatever_their_team() {
     app.add_systems(Update, ai_repair_dock.before(handle_messages));
     let docks = load_docks();
     let dock = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), dockable_for(&docks, "Base_Safetytown").unwrap())).id();
-    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
-    let list = [(PlayerId(0), player("Hero", Side::Player, true)), (PlayerId(1), player("Rival", Side::Enemy, true)), (PlayerId(2), player("Ally", Side::Player, false))];
+    let player = |side, human| Player { side, human };
+    let list = [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side::Enemy, true)), (PlayerId(2), player(Side(2), false))];
     app.insert_resource(Players { list: list.into(), local: PlayerId(0), ..Default::default() });
-    let hurt = |app: &mut App, owner: &str, side: Side| {
+    let mut table = crate::alliance::Alliances::default();
+    table.set(Side::Player, Side(2), true); // the computer ally, on the human's team
+    app.insert_resource(table);
+    let hurt = |app: &mut App, side: Side| {
         let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", side);
         h.sections[0] *= 0.5;
         h.sections[1] *= 0.5;
-        app.world_mut().spawn((Transform::default(), s, h, crate::collision::Drift::default(), crate::ship::FleetMember(owner.into(), 1))).id()
+        app.world_mut().spawn((Transform::default(), s, h, crate::collision::Drift::default(), crate::ship::FleetMember(1))).id()
     };
-    let (rival, ally) = (hurt(&mut app, "Rival", Side::Enemy), hurt(&mut app, "Ally", Side::Player));
+    let (rival, ally) = (hurt(&mut app, Side::Enemy), hurt(&mut app, Side(2)));
     tick(&mut app, 0.1);
     tick(&mut app, 0.1);
     assert!(app.world().get::<Docker>(rival).is_none(), "a human player's ship never docks on its own, on any team");
@@ -213,15 +213,16 @@ fn campaign_repair_skips_persistent_captains_and_docks_out_of_sight() {
     // "merchants" is a player of the battle, on the ships' side: an owner outside the table would be a side of its own, hostile to them.
     let mut table = crate::alliance::Alliances::default();
     table.add_player("merchants", Side::Enemy);
-    app.insert_resource(table).insert_resource(crate::campaign::load_id("mission10")).add_systems(Update, ai_repair_dock.before(handle_messages));
+    app.insert_resource(table).insert_resource(crate::rules::BattleScript::load_id("mission10")).insert_resource(crate::scenario::Battle { campaign: true });
+    app.add_systems(Update, ai_repair_dock.before(handle_messages));
     let docks = load_docks();
-    let dock = app.world_mut().spawn((Transform::default(), dockable_for(&docks, "Base_Safetytown").unwrap(), MissionBase { id: 1, owner: "merchants".into() })).id();
+    let dock = app.world_mut().spawn((Transform::default(), dockable_for(&docks, "Base_Safetytown").unwrap(), MissionBase::new(1, Side::Enemy))).id();
     let sight = lib.classes[lib.index("Ship_Pirate_Barque")].sight;
     let hurt = |app: &mut App, x: f32, stance: Stance| {
         let (s, mut h) = ship(&lib, "Ship_Pirate_Barque", Side::Enemy);
         h.sections[0] *= 0.5;
         h.sections[1] *= 0.5;
-        let ms = crate::campaign::MissionShip { owner: "merchants".into(), stance, visible: true, ..default() };
+        let ms = crate::campaign::MissionShip { stance, visible: true, ..default() };
         app.world_mut().spawn((Transform::from_xyz(x, 0.0, 0.0), s, h, ms, crate::collision::Drift::default())).id()
     };
     let near = hurt(&mut app, 0.5 * sight, Stance::Aggressive);
@@ -232,6 +233,28 @@ fn campaign_repair_skips_persistent_captains_and_docks_out_of_sight() {
     assert_eq!(app.world().get::<Docker>(near).map(|d| d.dockee), Some(dock));
     assert!(app.world().get::<Docker>(persistent).is_none(), "Persistent captains keep their scripted route");
     assert!(app.world().get::<Docker>(far).is_none(), "campaign docks out of sight are not chosen");
+}
+
+/// The map's campaign flag (`scenario::Battle`), not a loaded mission, makes docking at a tender the full refit (#939); a base
+/// always gives it.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_tender_refits_fully_only_on_a_campaign_map() {
+    for campaign in [false, true] {
+        let (mut app, lib) = app();
+        app.insert_resource(crate::scenario::Battle { campaign });
+        let tender = ship(&lib, "Ship_Navy_Tender", Side::Player);
+        let dockee = app.world_mut().spawn((Transform::default(), Dockable::new(vec![point(10.0)], true), tender.0, tender.1)).id();
+        let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
+        let me = app.world_mut().spawn((Transform::from_xyz(10.0, 0.0, 1.0), s, h)).id();
+        app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+        for _ in 0..3 {
+            tick(&mut app, 0.1);
+        }
+        let d = app.world().get::<Docker>(me).unwrap();
+        assert!(d.is_docked(), "campaign {campaign}");
+        assert_eq!(d.full, campaign, "a tender refits fully only on a campaign map");
+    }
 }
 
 fn app() -> (App, Library) {
@@ -490,14 +513,14 @@ fn docked_hold_is_applied_before_movement_in_the_same_tick() {
 #[test]
 fn the_longer_dock_time_is_kept_for_later_dockings() {
     // First docking at a repairing dock: the 15 s repair effect beats the 5 s default and is kept.
-    let first = dock_duration(None, None, 15.0);
+    let first = dock_duration(None, 15.0);
     assert_eq!(first, 15.0);
     // A later docking with nothing to repair (effect 0) still lasts the kept 15 s.
-    assert_eq!(dock_duration(None, Some(first), 0.0), 15.0);
-    // A rule's dock time replaces the kept one, and the repair time still raises it.
-    assert_eq!(dock_duration(Some(8.0), Some(first), 0.0), 8.0);
-    assert_eq!(dock_duration(Some(8.0), Some(first), 25.0), 25.0);
-    assert_eq!(dock_duration(None, None, 0.0), MIN_DOCK_SECS);
+    assert_eq!(dock_duration(Some(first), 0.0), 15.0);
+    // A rule's dock time (it replaced the kept one in `DockTime`) holds, and the repair time still raises it.
+    assert_eq!(dock_duration(Some(8.0), 0.0), 8.0);
+    assert_eq!(dock_duration(Some(8.0), 25.0), 25.0);
+    assert_eq!(dock_duration(None, 0.0), MIN_DOCK_SECS);
 }
 
 #[test]
@@ -540,7 +563,6 @@ fn only_a_ships_own_pick_is_replaced_before_it_docks() {
 fn a_base_dockee_counts_as_docked_for_the_rules_like_a_ship() {
     for base in [false, true] {
         let (mut app, lib) = app();
-        app.insert_resource(crate::campaign::load_id("mission10"));
         let mut dockee = app.world_mut().spawn((Transform::from_xyz(100.0, 0.0, 0.0), Dockable::new(vec![point(-20.0)], true)));
         if !base {
             let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
@@ -554,9 +576,9 @@ fn a_base_dockee_counts_as_docked_for_the_rules_like_a_ship() {
         tick(&mut app, 0.1);
         app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
         tick(&mut app, 0.1);
-        assert!(app.world().get::<Docker>(me).unwrap().is_docked());
-        let registered = app.world().resource::<crate::campaign::Mission>().script.is_docked(me, dockee);
-        assert!(registered, "base: {base}");
+        assert_eq!(app.world().get::<Docker>(me).unwrap().docked_with(), Some(dockee), "base: {base}");
+        // The docked time is kept on the ship for its later dockings.
+        assert!(app.world().get::<DockTime>(me).is_some_and(|t| t.0 >= MIN_DOCK_SECS), "base: {base}");
     }
 }
 
@@ -613,7 +635,7 @@ fn a_waiting_frigate_cuts_at_eighty_and_coasts_to_rest_as_in_retail() {
     assert!((rest - 46.3).abs() < 2.0, "rests {rest:.1} from the node (retail 46.3)");
 }
 
-/// #774: a tow is made in any battle (no `Mission` here, as in a skirmish), and ends when either ship sinks.
+/// #774: a tow is made in any battle (no `BattleScript` here, as in a skirmish without a script), and ends when either ship sinks.
 #[test]
 #[ignore = "needs imported assets"]
 fn a_tow_links_without_a_mission_and_ends_when_a_ship_sinks() {
@@ -635,4 +657,33 @@ fn a_tow_links_without_a_mission_and_ends_when_a_ship_sinks() {
     app.world_mut().get_mut::<Health>(towee).unwrap().destroyed = true;
     app.update();
     assert!(app.world().resource::<Tows>().0.is_empty(), "a sunk towee drops the tow");
+}
+
+/// #959 Tests: a docker assigned twice (a re-pick of the nearer point) to dock points tallies two dock reservations for the statistics,
+/// though it has not docked.
+#[test]
+fn a_docker_assigned_twice_by_a_re_pick_tallies_two_docks() {
+    #[derive(Resource, Default)]
+    struct Docks(Vec<Entity>);
+    fn count(mut tallies: MessageReader<crate::stats::Tally>, mut docks: ResMut<Docks>) {
+        docks.0.extend(tallies.read().filter_map(|t| if let crate::stats::Tally::Dock(e) = t { Some(*e) } else { None }));
+    }
+    let class = crate::fixed_tests::synthetic_class();
+    let mut app = App::new();
+    app.init_resource::<Tows>()
+        .init_resource::<Docks>()
+        .add_message::<Sfx>()
+        .add_message::<crate::stats::Tally>()
+        .insert_resource(Time::<()>::default())
+        .insert_resource(Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() })
+        .add_systems(Update, (routine, count).chain());
+    let dockee = app.world_mut().spawn((Transform::default(), Dockable::new(vec![point(-50.0), point(50.0)], true))).id();
+    let me = app.world_mut().spawn((Transform::from_xyz(-300.0, 0.0, 0.0), Ship::new(0, Side::Player), Health::new(&class), Docker::repair(dockee))).id();
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Docker>(me).unwrap().point, Some(0));
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(300.0, 0.0, 0.0);
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Docker>(me).unwrap().point, Some(1), "the nearer point is re-picked");
+    assert!(!app.world().get::<Docker>(me).unwrap().is_docked());
+    assert_eq!(app.world().resource::<Docks>().0, [me, me]);
 }

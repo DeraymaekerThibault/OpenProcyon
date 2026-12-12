@@ -249,7 +249,7 @@ struct MenuInput<'w> {
 /// What the menu looks up about the battle.
 #[derive(SystemParam)]
 struct MenuScene<'w, 's> {
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     fleets: Res<'w, crate::ship::Fleets>,
     sensors: Res<'w, crate::environment::Sensors>,
     lib: Res<'w, Library>,
@@ -345,7 +345,7 @@ fn run_slot(act: Option<Act>, target: Entity, actor: Entity, orders: &mut Orders
             "HUD_Options_GrappleStop"
         }
         Some(Act::Dock) if docks.can_dock(actor, target) => {
-            orders.send(CommandKind::Dock { ship: actor, dockee: target, release: true });
+            orders.send(CommandKind::Dock { ship: actor, dockee: target });
             "HUD_Options_Dock"
         }
         Some(Act::TowStart) => {
@@ -379,8 +379,8 @@ fn pick_target(
             .filter_map(|(e, tf, sh, _)| ray_hit(&scene.lib.classes[sh.class], tf, ray).map(|t| (e, t)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
     };
-    let ally = nearest(&|sh| docks.viewer().friendly(sh.side), Some(actor));
-    let enemy = nearest(&|sh| !docks.viewer().friendly(sh.side), None);
+    let ally = nearest(&|sh| docks.viewer().friendly(crate::alliance::Party::ship(sh, &scene.lib)), Some(actor));
+    let enemy = nearest(&|sh| !docks.viewer().friendly(crate::alliance::Party::ship(sh, &scene.lib)), None);
     let own = ray_hit(&scene.lib.classes[player_class], player_at, ray);
     if let Some(e) = bar_target {
         if !scene.fleets.roster().contains(&e) {
@@ -700,7 +700,7 @@ fn context_cursor(
     hud: Option<Res<HudData>>,
     lib: Res<Library>,
     focus: crate::panels::UiFocus,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(Entity, &Transform, &Ship, &Health)>,
     objects: Query<
         (Entity, &Transform, Option<&crate::combat::Asteroid>, Option<&crate::environment::SpaceAnimal>),
@@ -757,7 +757,7 @@ fn context_cursor(
             ships.iter().find(|(e, tf, sh, h)| !h.destroyed && sensors.player_sees(*e, mission.as_deref()) && ray_hit(&lib.classes[sh.class], tf, ray).is_some())
         {
             // Retail hover: attack an enemy; any other friendly ship that is not dockable is "can't do anything".
-            if !docks.viewer().friendly(sh.side) {
+            if !docks.viewer().friendly(crate::alliance::Party::ship(sh, &lib)) {
                 if fleets.direct() { "Cursor_PrimaryShip_AttackShip" } else { "Cursor_SecondaryShip_AttackShip" }
             } else {
                 "Cursor_Cant_Do_Anything_To_WorldObject_Under_Cursor"

@@ -294,13 +294,13 @@ fn objectives_victory_wins_when_every_required_task_is_complete_and_loses_when_o
     assert!(s.ended.is_none(), "t2 is still open; the bonus task does not matter");
     s.flags.insert("two".into(), true);
     s.step(&[], 0.1, false);
-    assert_eq!(s.ended.as_ref().map(|e| e.1), Some(true));
+    assert_eq!(s.won(), Some(true));
 
     let mut s = script(tasks_data(true), Value::Null);
     s.flags.insert("lost".into(), true);
     s.flags.insert("two".into(), true);
     s.step(&[], 0.1, false);
-    assert_eq!(s.ended.as_ref().map(|e| e.1), Some(false), "a failed required task loses even when the others are done");
+    assert_eq!(s.won(), Some(false), "a failed required task loses even when the others are done");
 }
 
 #[test]
@@ -343,11 +343,11 @@ fn objectives_victory_reads_its_messages_from_the_media() {
     s.flags.insert("one".into(), true);
     s.flags.insert("two".into(), true);
     s.step(&[], 0.1, false);
-    assert_eq!(s.ended, Some(("Well sailed.".into(), true)));
+    assert_eq!(s.ended.as_ref().map(|e| (s.won(), e.winner_message.as_deref())), Some((Some(true), Some("Well sailed."))));
     let mut s = script(d, media);
     s.flags.insert("lost".into(), true);
     s.step(&[], 0.1, false);
-    assert_eq!(s.ended, Some(("The Comet is gone.".into(), false)));
+    assert_eq!(s.ended.as_ref().map(|e| (s.won(), e.loser_message.as_deref())), Some((Some(false), Some("The Comet is gone."))));
 }
 
 /// A mission that uses every engine-added Type, key and field: it must pass `--check-mission` with no error and no warning, and run.
@@ -396,7 +396,8 @@ fn the_fixture_mission_passes_check_mission_and_runs() {
         s.step(&w, 0.1, false);
     }
     assert!(s.flag("later"), "the cutscene ran to its end and switched the later rule on");
-    assert_eq!(s.ended, Some(("Well sailed.".into(), true)), "the required task completed through its counter");
+    assert_eq!(s.won(), Some(true), "the required task completed through its counter");
+    assert_eq!(s.ended.and_then(|e| e.winner_message).as_deref(), Some("Well sailed."));
 }
 
 #[test]
@@ -447,47 +448,60 @@ fn a_sunk_ship_removed_from_the_world_still_counts_as_destroyed() {
     assert_eq!(again.len(), 1, "a unit present in the world is not added twice");
 }
 
-// ---- skirmish scripts that decide their own game (`"victory": "script"`) -------------------------------------------------------
-
-fn deciding(data: Value) -> Script {
-    let mut s = script(data, Value::Null);
-    s.decide_game(true);
-    s
-}
+// ---- the end of a battle (#939 step 8): end rules in every map's script, the end conditions and the winners -------------------
 
 #[test]
-fn an_end_rule_sets_the_winner_and_the_messages_only_for_a_script_that_decides() {
+fn an_end_rule_sets_the_winner_and_the_messages_on_every_map() {
     let data = json!({"rules": [rule("win", true, json!([]), json!([
         {"Type": "Team X Wins", "Team Name": "NAVY"},
-        {"Type": "End Game", "Winner - Custom Message String ID": "IDGS_WON", "Loser - Custom Message String ID": "GAME STRING"},
+        {"Type": "End Game", "Winner - Custom Message String ID": "IDGS_WON", "Loser - Custom Message String ID": "GAME STRING", "Show Stats Screen": "TRUE"},
     ]))]});
-    let mut s = deciding(data.clone());
+    let mut s = script(data, Value::Null);
+    s.set_teams(vec![("NAVY".into(), vec!["Player0 Group".into(), "Navy 2".into()])]);
     assert_eq!(s.end, None);
     s.step(&[], 0.1, false);
-    assert_eq!(s.end, Some(ScriptEnd { kind: EndKind::Team("NAVY".into()), winner_message: Some("IDGS_WON".into()), loser_message: None }));
-    let mut plain = script(data, Value::Null);
-    plain.step(&[], 0.1, false);
-    assert_eq!(plain.end, None, "a script that does not opt in leaves the ending to victory.rs");
+    assert_eq!(s.end, Some(ScriptEnd { kind: EndKind::Team("NAVY".into()), winner_message: Some("IDGS_WON".into()), loser_message: None, hide_summary: false }));
+    let ended = s.ended.clone().expect("sealed at the end of the step");
+    assert_eq!((ended.winners, ended.summary), (vec!["Navy 2".to_string(), "Player0 Group".to_string()], true));
+    assert_eq!(s.won(), Some(true));
 }
 
 #[test]
-fn remaining_team_wins_and_a_bare_end_game_leave_the_winner_open_and_the_first_rule_wins() {
+fn remaining_team_wins_leaves_the_winner_open_and_the_first_rule_wins() {
     let data = json!({"rules": [
         rule("one", true, json!([]), json!([{"Type": "Remaining Team Wins"}])),
         rule("two", true, json!([]), json!([{"Type": "Team X Wins", "Team Name": "PIRATES"}])),
     ]});
-    let mut s = deciding(data);
+    let mut s = script(data, Value::Null);
     s.step(&[], 0.1, false);
     assert_eq!(s.end.as_ref().map(|e| &e.kind), Some(&EndKind::Winner), "the second rule fired in the same step but speaks second");
     s.step(&[], 0.1, false);
     assert_eq!(s.end.as_ref().map(|e| &e.kind), Some(&EndKind::Winner));
 }
 
+/// 'End Game' with no winner action: a mission's defeat path names nobody (and `Show Stats Screen` FALSE, mission 13, skips the Game
+/// Summary); on a skirmish map the survivors win (the retail free-for-all maps end on 'Skirmish Game Complete' with 'End Game' alone).
+#[test]
+fn end_game_alone_is_a_mission_defeat_and_a_skirmish_survivors_win() {
+    let data = json!({"rules": [rule("lost", true, json!([]), json!([
+        {"Type": "End Game", "Loser - Custom Message String ID": "dead", "Show Stats Screen": "FALSE"}]))]});
+    let w = [fleet(1, "Player0 Group", true)];
+    let mut s = script(data.clone(), json!({"messages": {"dead": "The Comet is gone."}}));
+    s.mission = true;
+    s.step(&w, 0.1, false);
+    let ended = s.ended.clone().unwrap();
+    assert!(ended.winners.is_empty() && !ended.summary);
+    assert_eq!(ended.for_player("Player0 Group"), (false, Some("The Comet is gone.".into())), "a media message becomes its text");
+    let mut skirmish = script(data, Value::Null);
+    skirmish.step(&w, 0.1, false);
+    assert_eq!(skirmish.won(), Some(true));
+}
+
 #[test]
 fn a_required_task_decides_for_its_team() {
     let task = |name: &str, team: &str| json!({"Name": name, "Active": true, "required": true, "team": team, "complete_when": [flag_is(&format!("{name}-done"), true)], "fail_when": [flag_is(&format!("{name}-lost"), true)]});
     let data = json!({"rules": [], "victory": "script", "tasks": [task("A", "NAVY"), task("B", "NAVY"), task("C", "PIRATES")]});
-    let mut s = deciding(data);
+    let mut s = script(data, Value::Null);
     s.step(&[], 0.1, false);
     assert_eq!(s.end, None);
     s.flags.insert("A-done".into(), true);
@@ -496,19 +510,128 @@ fn a_required_task_decides_for_its_team() {
     s.flags.insert("B-done".into(), true);
     s.step(&[], 0.1, false);
     assert_eq!(s.end.as_ref().map(|e| &e.kind), Some(&EndKind::Team("NAVY".into())));
-    let mut lost = deciding(json!({"rules": [], "tasks": [task("C", "PIRATES")]}));
+    let mut lost = script(json!({"rules": [], "victory": "objectives", "tasks": [task("C", "PIRATES")]}), Value::Null);
     lost.flags.insert("C-lost".into(), true);
     lost.step(&[], 0.1, false);
     assert_eq!(lost.end.as_ref().map(|e| &e.kind), Some(&EndKind::Loser("PIRATES".into())));
 }
 
 #[test]
-fn a_required_task_without_a_team_never_decides_a_skirmish() {
+fn a_required_task_without_a_team_decides_for_the_human_players() {
     let t = json!({"Name": "A", "Active": true, "required": true, "complete_when": [flag_is("done", true)]});
-    let mut s = deciding(json!({"rules": [], "victory": "objectives", "tasks": [t]}));
+    let mut s = script(json!({"rules": [], "victory": "script", "tasks": [t]}), Value::Null);
     s.flags.insert("done".into(), true);
     s.step(&[], 0.1, false);
-    assert_eq!((s.end.clone(), s.ended.clone()), (None, None));
+    assert_eq!(s.won(), Some(true));
+}
+
+/// A fleet ship of `owner` (sunk when `!alive`).
+fn fleet(n: u32, owner: &str, alive: bool) -> Unit {
+    Unit { owner: owner.into(), alive, speed: Some(0.0), ..Unit::new(e(n), -1, Vec3::ZERO) }
+}
+
+/// A script on a two-team map (NAVY: the human `Player0 Group` and `Navy 2`; PROC: `Proc`), with one end rule.
+fn two_teams(cond: Value, winner: Value) -> Script {
+    let data = json!({"players": ["Player0 Group", "Navy 2", "Proc"], "alliances": [["Player0 Group", "Navy 2"]],
+        "rules": [rule("end", true, json!([cond]), json!([winner, {"Type": "End Game"}]))]});
+    let mut s = script(data, Value::Null);
+    s.set_teams(vec![("NAVY".into(), vec!["Player0 Group".into(), "Navy 2".into()]), ("PROC".into(), vec!["Proc".into()])]);
+    s
+}
+fn remaining() -> Value {
+    json!({"Type": "Remaining Team Wins"})
+}
+
+#[test]
+fn the_end_conditions_count_fleet_ships_by_owner_and_team() {
+    let holds = |cond: Value, w: &[Unit]| {
+        let mut s = two_teams(cond, remaining());
+        s.step(w, 0.1, false);
+        s.ended.is_some()
+    };
+    let (me, ally, foe) = (fleet(1, "Player0 Group", true), fleet(2, "Navy 2", true), fleet(3, "Proc", true));
+    let mut boat = fleet(4, "Player0 Group", true);
+    boat.lifeboat = true;
+    let none = json!({"Type": "No Human Controlled Ships Remain"});
+    assert!(!holds(none.clone(), &[me.clone(), foe.clone()]));
+    assert!(holds(none.clone(), &[fleet(1, "Player0 Group", false), ally.clone(), boat.clone(), foe.clone()]), "an ally's ship and a lifeboat are not the human's");
+    assert!(holds(json!({"Type": "No Team Has Ships"}), &[fleet(1, "Player0 Group", false), boat]));
+    let no_ships = |team: &str| json!({"Type": "Team X has no ships", "Team Name": team});
+    assert!(!holds(no_ships("PROC"), &[me.clone(), foe.clone()]));
+    assert!(holds(no_ships("PROC"), &[me.clone(), fleet(3, "Proc", false)]));
+    assert!(holds(no_ships("NOBODY"), &[me.clone(), foe.clone()]), "a team the map does not list has no ships");
+    // Allies are one team; the game completes once one team sails (or, for Skirmish Game Complete, no human ship is left).
+    let team = json!({"Type": "Team Game Complete"});
+    let skirmish = json!({"Type": "Skirmish Game Complete"});
+    assert!(!holds(team.clone(), &[me.clone(), ally.clone(), foe.clone()]));
+    assert!(holds(team.clone(), &[fleet(1, "Player0 Group", false), ally.clone(), fleet(3, "Proc", false)]));
+    assert!(!holds(team.clone(), &[fleet(1, "Player0 Group", false), fleet(3, "Proc", false)]), "no team left: not complete");
+    assert!(holds(skirmish.clone(), &[fleet(1, "Player0 Group", false), ally.clone(), foe.clone()]), "no human ship: over");
+    assert!(!holds(skirmish.clone(), &[me.clone(), foe]));
+    let mut alone = script(json!({"rules": [rule("end", true, json!([skirmish]), json!([remaining(), {"Type": "End Game"}]))]}), Value::Null);
+    alone.step(&[fleet(1, "Player0 Group", false)], 0.1, false);
+    assert!(alone.ended.is_none(), "one player only (a test or dev run): never complete");
+}
+
+#[test]
+fn the_winners_are_the_named_team_the_survivors_or_nobody() {
+    let winners = |winner: Value, w: &[Unit]| {
+        let mut s = two_teams(flag_is("go", false), winner);
+        s.step(w, 0.1, false);
+        s.ended.clone().map(|e| e.winners)
+    };
+    let (me, ally, foe) = (fleet(1, "Player0 Group", false), fleet(2, "Navy 2", true), fleet(3, "Proc", false));
+    // A named team wins with its sunk players.
+    assert_eq!(winners(json!({"Type": "Team X Wins", "Team Name": "PROC"}), &[me.clone(), ally.clone()]), Some(vec!["Proc".to_string()]));
+    // The survivors and every player that fights with them: a sunk human whose ally cleared the field wins (retail Border Dispute).
+    assert_eq!(winners(remaining(), &[me.clone(), ally.clone(), foe.clone()]), Some(vec!["Navy 2".to_string(), "Player0 Group".to_string()]));
+    // Hostile survivors, or none at all: nobody wins.
+    assert_eq!(winners(remaining(), &[me.clone(), ally, fleet(3, "Proc", true)]), Some(vec![]));
+    assert_eq!(winners(remaining(), &[me.clone(), foe.clone()]), Some(vec![]));
+    // Goto Next Level: the human players and their allies.
+    assert_eq!(winners(json!({"Type": "Goto Next Level", "World": ""}), &[me, foe]), Some(vec!["Navy 2".to_string(), "Player0 Group".to_string()]));
+}
+
+/// Review of #949: a neutral ship ('NO PLAYER') fights nobody, and map players nobody plays (no ships) do not make a battle of one
+/// player complete.
+#[test]
+fn neutral_ships_and_unplayed_map_players_do_not_count() {
+    let complete = |w: &[Unit]| {
+        let mut s = two_teams(json!({"Type": "Skirmish Game Complete"}), remaining());
+        s.step(w, 0.1, false);
+        s.ended.clone().map(|e| e.winners)
+    };
+    let (me, ally) = (fleet(1, "Player0 Group", true), fleet(2, "Navy 2", true));
+    assert_eq!(complete(&[me.clone(), ally, fleet(3, "Proc", false), fleet(4, "NO PLAYER", true)]), Some(vec!["Navy 2".to_string(), "Player0 Group".to_string()]));
+    // Only the human's fleet is in the battle: the map's other players are on its teams but have no ships.
+    assert_eq!(complete(&[me]), None);
+}
+
+/// Review of #949: 'Does Group Contain Unit Name' FALSE does not hold for a unit the battle never had (Ambush's RLS Mercy when its
+/// fleet is not placed), and does once the unit is sunk or sails for someone else.
+#[test]
+fn a_unit_the_battle_never_had_is_not_missing() {
+    let mut s = script(json!({"rules": []}), Value::Null);
+    let gone = json!({"Type": "Does Group Contain Unit Name", "Unit Name": "Navy,RLS Mercy", "Exists?": "FALSE"});
+    let mercy = |owner: &str, alive: bool| Unit { name: "RLS Mercy".into(), ..fleet(1, owner, alive) };
+    assert!(!s.cond(&gone, &[fleet(2, "Navy", true)], false));
+    assert!(!s.cond(&gone, &[mercy("Navy", true)], false));
+    assert!(s.cond(&gone, &[mercy("Navy", false)], false));
+    assert!(s.cond(&gone, &[mercy("Pirates", true)], false), "captured");
+}
+
+/// #720: in a match every machine reads its own result from one winners list; the humans are the battle's (`set_humans`).
+#[test]
+fn a_match_has_one_winners_list_and_each_player_reads_its_own_result() {
+    let data = json!({"players": ["A", "B", "C"], "rules": [rule("end", true, json!([{"Type": "Skirmish Game Complete"}]), json!([remaining(), {"Type": "End Game"}]))]});
+    let mut s = script(data, Value::Null);
+    s.set_humans(vec!["A".into(), "B".into()]);
+    s.step(&[fleet(1, "A", false), fleet(2, "B", true), fleet(3, "C", true)], 0.1, false);
+    assert!(s.ended.is_none(), "a human and a foe still sail");
+    s.step(&[fleet(1, "A", false), fleet(2, "B", true), fleet(3, "C", false)], 0.1, false);
+    let ended = s.ended.clone().unwrap();
+    assert_eq!(ended.winners, ["B"]);
+    assert_eq!((ended.for_player("A").0, ended.for_player("B").0), (false, true));
 }
 
 // ---- Orders and conditions that act on ships: OP Board Ship, OP Abandon Ship, OP Teleport, OP Follow Group, OP Place Mines,
@@ -536,6 +659,43 @@ fn holds(cond: Value, w: &[Unit]) -> bool {
     let mut s = script(json!({"rules": [rule("r", true, json!([cond]), json!([set_flag("yes")]))]}), Value::Null);
     s.step(w, 0.1, false);
     s.flag("yes")
+}
+
+/// A group or player with no ships is never destroyed, so an ending on `Group Destroyed` does not end a mission that has no ships yet:
+/// it never holds while the group stays empty (until `OP Spawn Ship` or a transfer gives it a ship).
+#[test]
+fn group_destroyed_never_holds_for_a_group_with_no_ships() {
+    let cond = json!({"Type": "Group Destroyed", "Group Name": "Raiders"});
+    assert!(!holds(cond.clone(), &[]));
+    assert!(!holds(cond, &[unit(1, "Hero", 0.0, 0.0)]));
+    let mut s =
+        script(json!({"groups": {"Empty": []}, "rules": [rule("r", true, json!([{"Type": "Group Destroyed", "Group Name": "Empty"}]), json!([set_flag("yes")]))]}), Value::Null);
+    s.step(&[], 0.1, false);
+    assert!(!s.flag("yes"));
+}
+
+/// The `survive` template, run: won once its timer passes the seconds, lost when the player's group sinks first.
+#[test]
+fn the_survive_template_wins_after_its_seconds_and_loses_with_the_players_group() {
+    let t = crate::authoring::templates().into_iter().find(|t| t.id == "survive").unwrap();
+    let params = [("group".to_string(), "Hero".to_string()), ("seconds".to_string(), "2".to_string())].into();
+    let x = crate::authoring::expand_template(&t, &params).unwrap();
+    let mut data = json!({"rules": x.rules, "tasks": x.tasks});
+    for (k, v) in x.mission {
+        data[k] = v;
+    }
+    let run = |hero_alive: bool, steps: usize| {
+        let mut s = script(data.clone(), Value::Null);
+        let mut w = [unit(1, "Hero", 0.0, 0.0), unit(2, "Raiders", 50.0, 0.0)];
+        w[0].alive = hero_alive;
+        for _ in 0..steps {
+            s.step(&w, 0.1, false);
+        }
+        s.won()
+    };
+    assert_eq!(run(true, 15), None, "1.5 s of 2: still going");
+    assert_eq!(run(true, 25), Some(true));
+    assert_eq!(run(false, 2), Some(false));
 }
 
 #[test]
@@ -760,6 +920,7 @@ fn check_mission_knows_the_ship_and_world_types() {
             {"Type": "OP Follow Group", "Group Name": "Fleet", "Target Group": "Fleet", "Station": "Astern"},
             {"Type": "OP Etherium Current", "Etherium Path": "lan"},
             {"Type": "OP Place Mines", "Point Set Name": "habour"},
+            {"Type": "OP Spawn Ship", "Ship Type": "Pirate_Sloop", "Player/Owner": "Player0 Group", "Point Set Name": "harbour", "Point Index": 3},
         ]),
     );
     for want in [
@@ -773,9 +934,25 @@ fn check_mission_knows_the_ship_and_world_types() {
         "field \"Station\": 'Behind' is not one of",
         "field \"Distance\": missing; reads as 0",
         "unknown path 'lan'",
+        "field \"Ship Type\": 'Pirate_Sloop' is no ship class",
+        "field \"Point Index\": point set 'harbour' has 2 points (0..1); index 3 is past its end, so nothing is moved or placed",
     ] {
         assert!(text.contains(want), "missing {want:?} in\n{text}");
     }
+}
+
+#[test]
+fn unnamed_spawned_ships_get_distinct_names_even_in_one_rule() {
+    let mut data = json!({"rules": [rule("go", true, json!([{"Type": "World Initialize"}]), json!([
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour"},
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Unit Name": "Cutlass"},
+        {"Type": "OP Spawn Ship", "Ship Type": "Ship_Pirate_Sloop", "Player/Owner": "Pirates", "Point Set Name": "harbour", "Point Index": 1},
+    ]))]});
+    data["environment"] = json!({"point_sets": {"harbour": [{"pos": [0.0, 0.0, 0.0]}, {"pos": [9.0, 9.0, 0.0]}]}});
+    let mut s = script(data, Value::Null);
+    let (fx, _) = s.step(&[], 0.1, false);
+    let names: Vec<&str> = fx.iter().filter_map(|f| if let Fx::Spawn { name, .. } = f { Some(name.as_str()) } else { None }).collect();
+    assert_eq!(names, ["Spawned 1", "Cutlass", "Spawned 2"]);
 }
 
 #[test]

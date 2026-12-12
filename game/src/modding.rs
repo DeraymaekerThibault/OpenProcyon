@@ -1,5 +1,6 @@
 //! Mods: `--mod <dir>` (repeatable) overlays a folder onto the base assets. The merged tree is built once per launch under
-//! `<assets>/../local/overlay` as symlinks (hard links, or copies, off Unix) so every loader, Bevy's included, sees a single root.
+//! `<assets>/../local/overlay` as symlinks (hard links, or copies, off Unix) so every loader, Bevy's included, sees a single root;
+//! the base links of the previous build are reused while the base is unchanged (`build_overlay`).
 //! Rules: a mod file replaces the base file of the same path (a new `ships/<id>/` or `maps/<id>/` folder is new content);
 //! a JSON with `"extends": "Ship_Navy_Cutter"` is deep-merged over the same file of that base ship/map, so a new ship is a few lines.
 //! Not retail: a mod's `textures/<retail texture name>.png` swaps that texture in every model of the overlay that uses it; only those
@@ -45,11 +46,15 @@ pub(crate) fn is_name(name: &str) -> bool {
 pub(crate) struct Writer {
     root: PathBuf,
     checked: HashSet<PathBuf>,
+    /// Every file placed, in order: a reused overlay undoes what the mods placed (`build_overlay`).
+    placed: Vec<PathBuf>,
+    /// A file was copied, not linked: it does not follow the file it came from.
+    copied: bool,
 }
 
 impl Writer {
     pub(crate) fn new(root: &Path) -> io::Result<Self> {
-        Ok(Self { root: std::fs::canonicalize(root)?, checked: HashSet::new() })
+        Ok(Self { root: std::fs::canonicalize(root)?, checked: HashSet::new(), placed: vec![], copied: false })
     }
 
     /// Whether `dir` is inside the overlay: its nearest folder that exists, resolved, followed by the plain names still to be made.
@@ -84,7 +89,10 @@ impl Writer {
             self.folder(to)?;
             let _ = std::fs::remove_file(&tmp);
             match make(&tmp).and_then(|()| std::fs::rename(&tmp, to)) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    self.placed.push(to.to_path_buf());
+                    return Ok(());
+                }
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
                     if attempt >= 16 || e.kind() != io::ErrorKind::NotFound {
@@ -109,11 +117,19 @@ impl Writer {
     /// overlay is on another volume.
     pub(crate) fn link(&mut self, from: &Path, to: &Path) -> io::Result<()> {
         let from = std::fs::canonicalize(from)?;
+        let copied = std::cell::Cell::new(false);
         #[cfg(unix)]
         let make = |tmp: &Path| std::os::unix::fs::symlink(&from, tmp);
         #[cfg(not(unix))]
-        let make = |tmp: &Path| std::fs::hard_link(&from, tmp).or_else(|_| std::fs::copy(&from, tmp).map(drop));
-        self.place(to, &make)
+        let make = |tmp: &Path| {
+            std::fs::hard_link(&from, tmp).or_else(|_| {
+                copied.set(true);
+                std::fs::copy(&from, tmp).map(drop)
+            })
+        };
+        let placed = self.place(to, &make);
+        self.copied |= copied.get();
+        placed
     }
 }
 
@@ -377,10 +393,22 @@ pub(crate) fn keyed_pointers(doc: &Value, file: &str) -> Vec<String> {
 
 /// What an `extends` file does to its parent: `diff` merged over `parent` (objects deep, everything else replaced), except the lists
 /// of `keyed_defaults(file)` and those named by `"merge": {"<pointer>": "<key field>"}`, which merge by key (`merge_keyed`); then
-/// `"set"`. `"merge": {"<pointer>": false}` makes a default list replace whole instead. `extends`, `merge` and `set` are dropped from
-/// the result. Order: the whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed
-/// merge. Returns the result and the warnings.
-pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Value, Vec<String>), String> {
+/// `"set"`, then `"unset": ["<pointer>", ...]`, which removes those object keys (what a ship or entry inherits and should not have;
+/// an optional addition to format 1, absent changes nothing; a pointer with nothing to remove is a warning). `"merge": {"<pointer>":
+/// false}` makes a default list replace whole instead. `extends`, `merge`, `set` and `unset` are dropped from the result. Order: the
+/// whole merge (keyed lists included) first, then `set`, so a `set` pointer counts the entries after the keyed merge, then `unset`.
+/// A `ships/<id>/ship.json` that extends another class gets that class's kind keys it lacks (or holds as `null`) where they differ
+/// from what its own id says (`scenario::ClassKind::fill`), and, with `root` (the asset tree the file is laid over), the `model` and
+/// `geometry` keys that make its folder files follow `extends` ([`inherit_class_files`]); both after `set` and before `unset`.
+/// Returns the result and the warnings.
+pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str, root: Option<&Path>) -> Result<(Value, Vec<String>), String> {
+    // A class based on another is what that one is unless it says otherwise (`scenario::ClassKind`, step 2): the merged `ship.json`
+    // gets the parent's resolved kind keys it does not set. A ship that extends its own id changes that class in place.
+    let class = class_of(file).zip(diff["extends"].as_str()).filter(|(id, p)| id != p);
+    let kind = class.map(|(id, p)| (id, crate::scenario::ClassKind::of(p, &parent)));
+    // What the class's folder files need (`inherit_class_files`): the parent's keys and the keys the class's own document names.
+    let before = serde_json::json!({"model": parent.get("model"), "scene": parent.get("scene")});
+    let original = diff;
     let mut diff = diff.clone();
     // A `merge` that is not an object is not this feature: it stays data.
     let explicit = match diff.as_object_mut().filter(|o| o.get("merge").is_some_and(Value::is_object)).and_then(|o| o.remove("merge")) {
@@ -399,6 +427,11 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
     let obj = parent.as_object_mut().ok_or("the merged file is not a JSON object")?;
     obj.remove("extends");
     let set = obj.remove("set");
+    // Like `merge`, an `unset` that is not a list of pointers is not this feature: it stays data.
+    let unset = obj.get("unset").and_then(Value::as_array).filter(|l| l.iter().all(Value::is_string)).cloned();
+    if unset.is_some() {
+        obj.remove("unset");
+    }
     let mut warnings = vec![];
     for (ptr, field, list) in lists {
         merge_keyed(&mut parent, &ptr, &field, &list, &mut warnings)?;
@@ -411,6 +444,20 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
             }
         }
     }
+    // Before `unset`, so `"unset": ["/kind"]` drops an inherited kind key too: the class then reads its own id.
+    if let Some((id, kind)) = kind {
+        kind.fill(id, &mut parent);
+    }
+    if let Some(((id, p), root)) = class.zip(root) {
+        let own = |key: &str| original.get(key).is_some() || original["set"].get(format!("/{key}")).is_some();
+        let gone = |key: &str| unset.iter().flatten().any(|u| u.as_str() == Some(&format!("/{key}")));
+        inherit_class_files(root, id, p, &before, &own, &gone, &mut parent);
+    }
+    for ptr in unset.into_iter().flatten().filter_map(|p| p.as_str().map(String::from)) {
+        if let Some(w) = unset_key(&mut parent, &ptr) {
+            warnings.push(w);
+        }
+    }
     // A HUD layout's edits by widget id (docs/hud-layout.md "Changing another layout"): an edit that cannot apply is left out.
     if file.starts_with("data/hud/") && parent.get("edits").is_some() {
         let mut r = crate::hud_layout::Report::default();
@@ -418,6 +465,58 @@ pub(crate) fn extend(mut parent: Value, diff: &Value, file: &str) -> Result<(Val
         warnings.extend(r.problems.into_iter().map(|p| format!("{}: {}", p.at.dotted(), p.message)));
     }
     Ok((parent, warnings))
+}
+
+/// A class's folder files follow `extends`: what the merged `ship` of class `id`, which extends class `p`, gets so that the loader,
+/// which reads only the class's own folder or the one a key names, finds them in its own folder, else the nearest ancestor's.
+/// `before` is `p`'s merged file (only its `model` and `scene` are read); `own(key)` says the class's document writes the key (at the
+/// top or through `set`), `gone(key)` that its `unset` removes it next. Files are looked up in `root`.
+///
+/// - A class that neither writes nor unsets `model` draws a model of its own when it has a `ships/<id>/model.glb` or writes a `scene`
+///   other than `p`'s (a scenery class made from a ship class keeps its scene; PROVISIONAL: so a ship copy that only changes its
+///   fleet screen scene gets no model of its parent's): a `model` key it inherits is dropped. Else it gets `"model": p` when it has no
+///   `model` key and `ships/<p>/model.glb` exists.
+/// - A class that neither writes nor unsets `geometry` reads layers of its own when it has a `ships/<id>/geometry.json` or is not
+///   drawn with `p`'s model (a class with a model of its own derives its layers from it): a `geometry` key it inherits is dropped.
+///   Else it gets `"geometry": p` when it has no `geometry` key and `ships/<p>/geometry.json` exists.
+///
+/// A key `p`'s merged file has (its own, or one written here when `p` was laid) is merged in already, so a chain needs nothing more,
+/// and a file in the class's own folder wins over it.
+fn inherit_class_files(root: &Path, id: &str, p: &str, before: &Value, own: &dyn Fn(&str) -> bool, gone: &dyn Fn(&str) -> bool, ship: &mut Value) {
+    let has = |class: &str, file: &str| root.join("ships").join(class).join(file).is_file();
+    let Some(o) = ship.as_object_mut() else { return };
+    let missing = |o: &serde_json::Map<String, Value>, key: &str| !o.get(key).is_some_and(Value::is_string);
+    let mine = |key: &str| own(key) || gone(key);
+    let own_scene = own("scene") && !gone("scene") && o.get("scene") != before.get("scene");
+    if !mine("model") {
+        if has(id, "model.glb") || own_scene {
+            o.remove("model");
+        } else if missing(o, "model") && has(p, "model.glb") {
+            o.insert("model".into(), p.into());
+        }
+    }
+    // Drawn with the parent's model: the same `model` key once `unset` is done, or neither has one and the class has no model.glb or
+    // scene of its own.
+    let parent_model = before.get("model").and_then(Value::as_str).map(String::from).or_else(|| has(p, "model.glb").then(|| p.to_string()));
+    let model = o.get("model").and_then(Value::as_str).filter(|_| !gone("model")).map(String::from);
+    let drawn_as_parent = model == parent_model && (model.is_some() || !has(id, "model.glb") && !own_scene);
+    if !mine("geometry") {
+        if has(id, "geometry.json") || !drawn_as_parent {
+            o.remove("geometry");
+        } else if missing(o, "geometry") && has(p, "geometry.json") {
+            o.insert("geometry".into(), p.into());
+        }
+    }
+}
+
+/// Removes the object key the JSON pointer `ptr` names from `doc` (an `unset` entry of an `extends` file); the warning when there is
+/// none to remove (the parent no longer has it, a list entry, not a pointer): the file still loads.
+fn unset_key(doc: &mut Value, ptr: &str) -> Option<String> {
+    let removed = ptr.rsplit_once('/').filter(|_| ptr.starts_with('/')).and_then(|(parent, last)| {
+        let key = last.replace("~1", "/").replace("~0", "~");
+        doc.pointer_mut(parent)?.as_object_mut()?.remove(&key)
+    });
+    removed.is_none().then(|| format!("unsets '{ptr}', which is no key of an object here: nothing removed"))
 }
 
 /// The file-format version of `mod.json` and of the mod layout this engine reads. A `mod.json` without `format` is version 1.
@@ -430,36 +529,47 @@ pub const MOD_FORMAT: u32 = 1;
 pub struct ModJson {
     /// Editor hint: the schema this file follows. Ignored by the loader.
     #[serde(rename = "$schema", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Schema")]
     pub schema: Option<String>,
     /// The mod's id, which `mods.json` and other mods' `requires` use. Default: the folder name.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Id")]
     pub id: Option<String>,
     /// The name shown in the Mods screen. Default: the id.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Name")]
     pub name: Option<String>,
     /// The mod's own version, shown in the Mods screen.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Version")]
     pub version: Option<String>,
     /// A line shown in the Mods screen.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Description", extend("x-multiline" = true))]
     pub description: Option<String>,
     /// The Mods screen's filter (`Ships`, `Visuals`, ...). Default `Other`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Category")]
     pub category: Option<String>,
     /// The order of a mod campaign's missions (map ids); missions not listed follow, by id.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Mission order")]
     pub missions: Option<Vec<String>>,
     /// Bundled mods only: on until the player switches it off. Ignored in user mods.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "On by default")]
     pub default: Option<bool>,
     /// The mod file-format version (an integer). The engine reads format 1; absent means 1.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Format")]
     pub format: Option<u32>,
     /// The oldest engine version the mod was made for, as `"x.y.z"`. A newer requirement logs a warning naming the mod; the mod still loads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Engine version")]
     pub game_version: Option<String>,
     /// Ids of mods this one needs. A missing or switched-off one logs a warning naming both; the mod still loads.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(title = "Requires")]
     pub requires: Option<Vec<String>>,
 }
 
@@ -605,6 +715,31 @@ pub fn installed(bundled: Option<&Path>) -> Vec<Installed> {
     crate::campaign::user_dir().map(|d| installed_in(&d, bundled)).unwrap_or_else(|| installed_in(Path::new(""), bundled))
 }
 
+/// What the mod folder `dir` replaces whole when it loads, as keys two mods can share: where two switched-on mods share one, the later
+/// one's copy is used. A replaced file (`MergeRule::Replaced`) is its `/`-separated path in lower case (Windows paths ignore case); a
+/// texture override is `texture <key>`, the texture it replaces whatever its file name's case. Merged files and `extends` files combine
+/// with the layers below them, and the files at the top of the folder (`LICENSE`, a readme) are no asset, so all of those are left
+/// out. Read quietly: a file that does not parse is the overlay's to report when the mod loads. Empty for a folder that does not read.
+pub fn replaced_files(dir: &Path) -> std::collections::BTreeSet<String> {
+    let (mut files, mut links) = (vec![], vec![]);
+    if !dir.as_os_str().is_empty() {
+        walk_mod(dir, Path::new(""), &mut files, &mut links);
+    }
+    files
+        .into_iter()
+        .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+        .filter(|rel| rel.contains('/'))
+        .filter_map(|rel| {
+            let doc = if rel.ends_with(".json") { std::fs::read(dir.join(&rel)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) } else { None };
+            match merge_rule(&rel, doc.as_ref()) {
+                MergeRule::Texture => texture_override(Path::new(&rel)).map(|key| format!("texture {key}")),
+                MergeRule::Replaced => Some(rel.to_lowercase()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Writes `mods.json` from the list's enabled mods, in list order, and the default mods switched off.
 pub fn save_enabled_in(dir: &Path, mods: &[Installed]) {
     let ids = |keep: fn(&Installed) -> bool| -> Vec<&str> { mods.iter().filter(|m| keep(m)).map(|m| m.id.as_str()).collect() };
@@ -624,6 +759,7 @@ pub const MERGED: &[&str] = &[
     "data/docks.json",
     "data/scenery.json",
     "data/crew_nodes.json",
+    "data/boarding.json",
     crate::data::lamps::SCENERY_LIGHTS,
     "data/weapons/guns.json",
     "data/weapons/bullets.json",
@@ -633,13 +769,48 @@ pub const MERGED: &[&str] = &[
     crate::render::NEBULAE,
 ];
 
+/// The [`MERGED`] tables keyed by ship class (a map object's `type`): the one list (`authoring::class_tables`). A class that `extends`
+/// another and has no entry of its own in one of them gets its parent's, through the chain (`inherit_class_tables`).
+pub const CLASS_TABLES: &[&str] =
+    &["data/collision.json", "data/docks.json", "data/scenery.json", "data/crew_nodes.json", "data/boarding.json", crate::data::lamps::SCENERY_LIGHTS];
+
+/// The class whose `ship.json` the overlay path `rel` (`/` separators) is: `ships/<id>/ship.json`.
+fn class_of(rel: &str) -> Option<&str> {
+    match rel.split('/').collect::<Vec<_>>()[..] {
+        ["ships", id, "ship.json"] => Some(id),
+        _ => None,
+    }
+}
+
+/// Gives each class of `parents` (class -> the class its `ship.json` extends, the last layer's word) that has no entry of its own in a
+/// table of [`CLASS_TABLES`] the entry of its nearest ancestor that has one (a `null` entry counts as one: it stops the chain).
+/// Run once every mod is laid, so a parent's entry from any layer is seen. A table `keep` leaves out, or that the overlay has not, is
+/// left alone.
+fn inherit_class_tables(out: &mut Writer, root: &Path, parents: &BTreeMap<String, String>, keep: Option<&dyn Fn(&Path) -> bool>) {
+    if parents.is_empty() {
+        return;
+    }
+    for rel in CLASS_TABLES.iter().filter(|rel| keep.is_none_or(|k| k(Path::new(rel)))) {
+        let path = root.join(rel);
+        let Some(Value::Object(mut table)) = path.is_file().then(|| read(&path)).flatten() else { continue };
+        // At most as many steps as there are classes, so a circle (the overlay breaks it, `--check-mod` reports it) ends.
+        let ancestor = |class: &String| std::iter::successors(parents.get(class), |p| parents.get(*p)).take(parents.len()).find_map(|p| table.get(p).cloned());
+        let inherited: Vec<(String, Value)> = parents.keys().filter(|c| !table.contains_key(*c)).filter_map(|c| Some((c.clone(), ancestor(c)?))).collect();
+        let changed = !inherited.is_empty();
+        table.extend(inherited);
+        if changed && let Err(e) = serde_json::to_vec(&table).map_err(io::Error::other).and_then(|b| out.write(&path, &b)) {
+            eprintln!("warning: mod overlay: cannot write {rel}: {e}");
+        }
+    }
+}
+
 fn read(p: &Path) -> Option<Value> {
     crate::data::try_json(p)
 }
 
 /// What one mod file did to the overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Applied {
+pub(crate) enum Applied {
     /// `mod.json`: metadata only.
     Meta,
     /// A plain file put in place: an override when the overlay already had one, else a new file (the caller tells which).
@@ -736,9 +907,10 @@ impl ModReport {
 /// Marks a `PROCYON_OVERLAY` folder as one the game built, and so may delete and rebuild.
 const OVERLAY_MARK: &str = ".openprocyon-overlay";
 
-/// True when the game may delete `dir` to rebuild an overlay there: missing, empty, or marked as an overlay it built earlier.
+/// True when the game may delete `dir` to rebuild an overlay there: missing, empty (but for the lock of a build that stopped before
+/// it placed anything, `lock_overlay`), or marked as an overlay it built earlier.
 fn disposable(dir: &Path) -> bool {
-    dir.join(OVERLAY_MARK).exists() || std::fs::read_dir(dir).map_or(true, |mut d| d.next().is_none())
+    dir.join(OVERLAY_MARK).exists() || std::fs::read_dir(dir).map_or(true, |mut d| d.all(|e| e.is_ok_and(|e| e.file_name() == OVERLAY_LOCK)))
 }
 
 /// Builds the overlay and returns its root; with no mods returns `base` unchanged. `own`: a folder of the launch's own
@@ -759,7 +931,7 @@ pub fn overlay_report(base: &Path, mods: &[PathBuf], own: Option<PathBuf>) -> (P
         assert!(disposable(dir), "PROCYON_OVERLAY {} holds files that are not an overlay; refusing to delete it", dir.display());
     }
     let root = own.clone().unwrap_or_else(|| base.join("../local/overlay"));
-    match build_overlay(base, mods, &root, own.is_some(), &|_| true) {
+    match build_overlay(base, mods, &root, own.is_some(), None) {
         Ok(report) => (root, report),
         Err(e) => {
             eprintln!("error: {e}; starting without mods");
@@ -769,8 +941,9 @@ pub fn overlay_report(base: &Path, mods: &[PathBuf], own: Option<PathBuf>) -> (P
 }
 
 /// Builds the overlay of `mods` over `base` into `out`, a folder the caller chose (a tool's own scratch folder, so it never touches the
-/// game's shared `local/overlay`, #136). `out` is rebuilt whole; it must be missing, empty or an overlay built earlier, else an error
-/// and nothing is deleted. With no mods nothing is built (the base is the root). See `authoring::overlay_into`.
+/// game's shared `local/overlay`, #136). `out` must be missing, empty or an overlay built earlier, else an error and nothing is
+/// deleted; an overlay built earlier over the same, unchanged base is reused (see `build_overlay`). With no mods nothing is built (the
+/// base is the root). See `authoring::overlay_into`.
 pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModReport, String> {
     if mods.is_empty() {
         return Ok(ModReport::default());
@@ -778,7 +951,7 @@ pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModRepo
     if !disposable(out) {
         return Err(format!("{} holds files that are not an overlay; refusing to delete it", out.display()));
     }
-    build_overlay(base, mods, out, true, &|_| true)
+    build_overlay(base, mods, out, true, None)
 }
 
 /// `overlay_into` of only the files `keep` takes (paths relative to the base or the mod): a partial tree, quick to build, for a
@@ -787,43 +960,189 @@ pub fn overlay_some_into(base: &Path, mods: &[PathBuf], out: &Path, keep: &dyn F
     if !disposable(out) {
         return Err(format!("{} holds files that are not an overlay; refusing to delete it", out.display()));
     }
-    build_overlay(base, mods, out, true, keep)
+    build_overlay(base, mods, out, true, Some(keep))
 }
 
-/// The shared core: replaces `root` with base links plus the mods' files, those `keep` takes. `marked` writes the overlay mark (a
-/// folder the caller chose). A bad mod file is reported as skipped; only a root that cannot be made is an error.
-fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep: &dyn Fn(&Path) -> bool) -> Result<ModReport, String> {
-    let _one_at_a_time = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut report = ModReport::default();
-    forget_overlay(root);
-    let _ = std::fs::remove_dir_all(root);
-    let cannot = |e: io::Error| format!("cannot make the mod overlay {}: {e}", root.display());
-    std::fs::create_dir_all(root).map_err(cannot)?;
-    if marked {
-        std::fs::write(root.join(OVERLAY_MARK), "").map_err(cannot)?;
-    }
-    // Resolved, so every path below is the overlay's own and not, say, `assets/../local/overlay/...`.
-    let root = &std::fs::canonicalize(root).map_err(cannot)?;
-    let mut out = Writer::new(root).map_err(cannot)?;
-    let mut files = vec![];
-    walk(base, Path::new(""), &mut files);
-    files.retain(|rel| keep(rel));
-    for rel in &files {
-        if let Err(e) = out.link(&base.join(rel), &root.join(rel)) {
-            eprintln!("warning: mod overlay: cannot place {}: {e}", rel.display());
+/// In a built overlay: what it was built over and which files the mods placed, so the next build over the same base can keep the
+/// base links and only undo and redo the mods' files (`build_overlay`).
+const OVERLAY_STATE: &str = ".openprocyon-overlay-state";
+
+/// The base's files and a stamp of them: their paths, sizes and modification times (one listing, no file is opened). A base that
+/// is imported again, or edited, gets another stamp.
+fn base_listing(base: &Path) -> (Vec<PathBuf>, String) {
+    use std::hash::{Hash, Hasher};
+    fn go(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>, h: &mut std::hash::DefaultHasher) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let r = rel.join(e.file_name());
+            r.hash(h);
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                // Not a folder's time: NTFS updates the copy of it in the parent's listing late. Its files and their names say enough.
+                go(&e.path(), &r, out, h);
+            } else {
+                // From the folder listing (on Windows it costs nothing more); a hard-linked file is stamped by its own name in the base.
+                // A symlink is stamped by the file it points to, which is what the overlay links (`Writer::link` resolves it).
+                let meta = if e.file_type().is_ok_and(|t| t.is_symlink()) { std::fs::metadata(e.path()) } else { e.metadata() };
+                if let Ok(m) = meta {
+                    m.len().hash(h);
+                    m.modified().ok().hash(h);
+                }
+                out.push(r);
+            }
         }
     }
+    let mut h = std::hash::DefaultHasher::new();
+    let mut files = vec![];
+    go(base, Path::new(""), &mut files, &mut h);
+    (files, format!("{:016x}", h.finish()))
+}
+
+/// The state file of an overlay: the base it was built over (resolved) and its stamp, then the files the mods placed, relative to
+/// the overlay, one per line.
+fn state_text(base: &Path, stamp: &str, placed: &[PathBuf]) -> String {
+    let mut text = format!("1\n{}\n{stamp}\n", base.display());
+    for p in placed {
+        text.push_str(&p.to_string_lossy().replace('\\', "/"));
+        text.push('\n');
+    }
+    text
+}
+
+/// The files the mods placed in the overlay at `root`, read from its state file, when it was built over `base` with `stamp`. A path
+/// that is not plain names (`..`, a drive, a root) makes the whole file unusable: the overlay is then built whole.
+fn reusable(root: &Path, base: &Path, stamp: &str) -> Option<Vec<PathBuf>> {
+    let text = std::fs::read_to_string(root.join(OVERLAY_STATE)).ok()?;
+    let mut lines = text.lines();
+    let head = (lines.next()?, lines.next()?, lines.next()?);
+    let plain = |p: &Path| p.components().next().is_some() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    let placed: Vec<PathBuf> = lines.map(PathBuf::from).collect();
+    (head == ("1", &*base.display().to_string(), stamp) && placed.iter().all(|p| plain(p))).then_some(placed)
+}
+
+/// The lock file in an overlay (`lock_overlay`); a whole rebuild keeps it (`empty_overlay`).
+const OVERLAY_LOCK: &str = ".openprocyon-overlay-lock";
+
+/// Locks the overlay at `root` against other processes building it (#136: game instances share `local/overlay`) until the file is
+/// dropped. The lock file is in the overlay, so nothing is written beside the folder the caller chose. `None` when it cannot be
+/// made; the build goes on.
+fn lock_overlay(root: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(root).ok()?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join(OVERLAY_LOCK)).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
+/// Removes everything in the overlay at `root` but its lock file, which this build holds (a held file cannot be deleted on Windows).
+/// A link in it is removed, never what it points to.
+fn empty_overlay(root: &Path) {
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if e.file_name() == OVERLAY_LOCK {
+            continue;
+        }
+        let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+    }
+}
+
+/// Puts back what the mods placed in a reused overlay: a base file's link again, else nothing (with the folders it made). False when
+/// any of them could not be undone (a file in use, a folder in its place): the overlay is then built whole.
+fn undo_placed(out: &mut Writer, root: &Path, base: &Path, files: &[PathBuf], placed: &[PathBuf]) -> bool {
+    let in_base: HashSet<&PathBuf> = files.iter().collect();
+    let mut all = true;
+    for rel in placed {
+        let to = root.join(rel);
+        if in_base.contains(rel) {
+            all &= out.link(&base.join(rel), &to).is_ok();
+            continue;
+        }
+        if !to.parent().is_some_and(|d| out.inside(d).is_ok()) {
+            all = false;
+            continue;
+        }
+        match std::fs::remove_file(&to) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(&to).is_err() => {}
+            Err(_) => {
+                all = false;
+                continue;
+            }
+        }
+        // The folders a mod's new file needed go with it, so no empty `ships/<id>/` is left.
+        for dir in to.ancestors().skip(1).take_while(|d| d.starts_with(root) && *d != root) {
+            if std::fs::remove_dir(dir).is_err() {
+                break;
+            }
+        }
+    }
+    all
+}
+
+/// The shared core: makes `root` base links plus the mods' files, those `keep` takes (`None`: all). `marked` writes the overlay mark
+/// (a folder the caller chose). A bad mod file is reported as skipped; only a root that cannot be made is an error.
+///
+/// Linking every base file is slow (thousands of files; on Windows each hard link takes a millisecond or more), so a whole overlay
+/// built earlier over the same base, whose stamp (`base_listing`) has not changed, is reused: the files the mods placed then are put
+/// back to the base's link (or removed), and the mods are laid down again. Anything else (a partial overlay, a changed base, a
+/// build that did not finish, a base file that had to be copied, a mod file that could not be undone) rebuilds the folder whole.
+/// Builds of one folder never overlap, in this process (`BUILDING`) or across processes (`lock_overlay`).
+fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep: Option<&dyn Fn(&Path) -> bool>) -> Result<ModReport, String> {
+    let _one_at_a_time = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _no_other_process = lock_overlay(root);
+    let mut report = ModReport::default();
+    forget_overlay(root);
+    let cannot = |e: io::Error| format!("cannot make the mod overlay {}: {e}", root.display());
+    let (mut files, stamp) = base_listing(base);
+    let canonical_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let mut reuse = keep.is_none().then(|| reusable(root, &canonical_base, &stamp)).flatten();
+    // Gone before anything changes: a build that stops half way is not reused.
+    let _ = std::fs::remove_file(root.join(OVERLAY_STATE));
+    // The folder, emptied first unless it is reused, and resolved, so every path below is the overlay's own and not, say,
+    // `assets/../local/overlay/...`.
+    let prepare = |whole: bool| -> Result<(PathBuf, Writer), String> {
+        if whole {
+            empty_overlay(root);
+        }
+        std::fs::create_dir_all(root).map_err(cannot)?;
+        if marked {
+            std::fs::write(root.join(OVERLAY_MARK), "").map_err(cannot)?;
+        }
+        let resolved = std::fs::canonicalize(root).map_err(cannot)?;
+        let out = Writer::new(&resolved).map_err(cannot)?;
+        Ok((resolved, out))
+    };
+    let (mut resolved, mut out) = prepare(reuse.is_none())?;
+    if let Some(keep) = keep {
+        files.retain(|rel| keep(rel));
+    }
+    if let Some(placed) = &reuse
+        && !undo_placed(&mut out, &resolved, base, &files, placed)
+    {
+        eprintln!("warning: mod overlay: a file of the last build could not be undone; building {} whole", root.display());
+        reuse = None;
+        (resolved, out) = prepare(true)?;
+    }
+    let root = &resolved;
+    if reuse.is_none() {
+        for rel in &files {
+            if let Err(e) = out.link(&base.join(rel), &root.join(rel)) {
+                eprintln!("warning: mod overlay: cannot place {}: {e}", rel.display());
+            }
+        }
+    }
+    // A base file that cannot be linked (another volume) is copied, and a copy does not follow the base: such an overlay is not reused.
+    let copied = out.copied;
+    out.placed.clear();
     // Retail texture key -> the PNG bytes, and who gave them (index of the mod in the report, its file); a later mod replaces an earlier one.
     let mut images: HashMap<String, Vec<u8>> = HashMap::new();
     let mut owners: HashMap<String, (usize, String)> = HashMap::new();
     let mut models: BTreeSet<PathBuf> = files.iter().filter(|r| is_model(r)).cloned().collect();
+    let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for m in mods {
         let modname = m.file_name().map_or_else(|| m.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned());
         let mut entry = ModEntry { name: modname.clone(), dir: m.clone(), ..Default::default() };
         let (mut mf, mut links) = (vec![], vec![]);
         walk_mod(m, Path::new(""), &mut mf, &mut links);
-        mf.retain(|rel| keep(rel) || rel == Path::new("mod.json"));
-        for rel in links.iter().filter(|rel| keep(rel)) {
+        mf.retain(|rel| keep.is_none_or(|k| k(rel)) || rel == Path::new("mod.json"));
+        for rel in links.iter().filter(|rel| keep.is_none_or(|k| k(rel))) {
             entry.skipped.push((rel.to_string_lossy().replace('\\', "/"), LINK_SKIPPED.into()));
         }
         // A JSON file that does not parse is skipped with one error line naming file and mod (the base file stays); the
@@ -845,7 +1164,8 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
             }
         });
         // Files that extend another go last, after the files they extend in this mod (`extends_order`), so they see sibling mod
-        // files, not only the base.
+        // files, not only the base; a class's `ship.json` after every other one, so the folder files it looks for
+        // (`inherit_class_files`) are laid, even a `geometry.json` that extends another.
         mf.sort();
         mf.retain(|rel| {
             let Some(k) = texture_override(rel) else { return true };
@@ -862,7 +1182,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
             false
         });
         models.extend(mf.iter().filter(|r| is_model(r)).cloned());
-        mf.sort_by_key(|r| docs.get(r).is_some_and(|v| v.get("extends").is_some()));
+        mf.sort_by_key(|r| docs.get(r).is_some_and(|v| v.get("extends").is_some()).then(|| class_of(&r.to_string_lossy().replace('\\', "/")).is_some()));
         extends_order(&mut mf, &docs);
         for rel in mf {
             let (from, to) = (m.join(&rel), root.join(&rel));
@@ -871,6 +1191,18 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
             let mut warned = vec![];
             let applied = apply_file(&mut out, &name, &from, &to, base, docs.get(&rel), &mut warned);
             entry.warnings.extend(warned.into_iter().map(|w| (name.clone(), w)));
+            // Which class a class's ship.json now extends, for the tables (`inherit_class_tables`): a whole file extends none.
+            if let Some(id) = class_of(&name) {
+                match (&applied, docs.get(&rel).and_then(|d| d["extends"].as_str())) {
+                    (Ok(Applied::Extends), Some(parent)) if parent != id => {
+                        parents.insert(id.to_string(), parent.to_string());
+                    }
+                    (Ok(Applied::Placed), _) => {
+                        parents.remove(id);
+                    }
+                    _ => {}
+                }
+            }
             if applied.as_ref().is_ok_and(|a| *a != Applied::Meta) {
                 record_origin(&to, m, &from);
             }
@@ -890,6 +1222,7 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
         }
         report.mods.push(entry);
     }
+    inherit_class_tables(&mut out, root, &parents, keep);
     retexture_models(&mut out, root, &models, &images, &owners, &mut report);
     // Ships the mods bring get the UI art their model implies, unless they ship their own (shipart.rs).
     let mut ids: Vec<String> =
@@ -897,6 +1230,12 @@ fn build_overlay(base: &Path, mods: &[PathBuf], root: &Path, marked: bool, keep:
     ids.sort();
     ids.dedup();
     crate::shipart::generate(&mut out, root, &ids);
+    if keep.is_none() && !copied {
+        let placed: Vec<PathBuf> = out.placed.iter().filter_map(|p| p.strip_prefix(root).ok()).map(Path::to_path_buf).collect();
+        if let Err(e) = std::fs::write(root.join(OVERLAY_STATE), state_text(&canonical_base, &stamp, &placed)) {
+            eprintln!("warning: mod overlay: cannot write {}: {e}", OVERLAY_STATE);
+        }
+    }
     Ok(report)
 }
 
@@ -1030,6 +1369,36 @@ pub fn extends_parent(rel: &str, parent: &str) -> Option<String> {
     }
 }
 
+/// What the mod's JSON file `name` (`/` separators; `doc`, its parsed content) becomes when laid over the overlay `root` built so far
+/// (the base and the layers below it): a [`MERGED`] file merged into `root`'s (a missing or non-object one starts empty), a file with
+/// `extends` laid over its parent in `root` ([`extends_parent`], [`extend`]). `None`: neither, the file is placed as it is. An `Err`
+/// is why the overlay skips the file (the layer below's stays). The overlay's own step (`apply_file`), and `authoring::resolve_doc`'s.
+pub(crate) fn lay_json(root: &Path, name: &str, doc: Option<&Value>, warnings: &mut Vec<String>) -> Result<Option<(Value, Applied)>, String> {
+    if MERGED.contains(&name) {
+        // The file earlier layers left in the overlay; a missing one starts empty, an unreadable one is an error.
+        let to = root.join(name);
+        let mut b = if to.exists() { crate::data::load_as::<Value>(&to, None).map_err(|e| e.to_string())? } else { Value::Null };
+        if !b.is_object() {
+            b = Value::Object(Default::default())
+        }
+        merge(&mut b, doc.unwrap_or(&Value::Null));
+        return Ok(Some((b, Applied::Merged)));
+    }
+    let Some(v) = doc.filter(|v| name.ends_with(".json") && v.get("extends").is_some()) else { return Ok(None) };
+    let parent = v["extends"].as_str().unwrap_or_default();
+    if !is_name(parent) {
+        return Err(format!("extends takes the name of a ship, a map or a file beside this one, not a path: {}", v["extends"]));
+    }
+    let parent_path = extends_parent(name, parent).map(|rel| root.join(rel)).ok_or_else(|| format!("cannot place the file extended by '{parent}'"))?;
+    if !parent_path.exists() {
+        return Err(format!("extends unknown '{parent}' (no {})", parent_path.display()));
+    }
+    let b = crate::data::load_as::<Value>(&parent_path, None).map_err(|e| format!("extends '{parent}': {e}"))?;
+    let (b, found) = extend(b, v, name, Some(root))?;
+    warnings.extend(found);
+    Ok(Some((b, Applied::Extends)))
+}
+
 /// Puts one mod file into the overlay at `to`. An `Err` leaves the base file in place; the caller logs it and goes on.
 /// `doc`: the file's parsed JSON, for a `.json` file. `warnings`: what went wrong without stopping the file (a keyed removal of an
 /// entry the list has not).
@@ -1041,32 +1410,13 @@ fn apply_file(out: &mut Writer, name: &str, from: &Path, to: &Path, base: &Path,
     if name == "mod.json" {
         return Ok(Applied::Meta);
     }
-    if MERGED.contains(&name) {
-        // The file earlier layers left in the overlay; a missing one starts empty, an unreadable one is an error.
-        let mut b = if to.exists() { crate::data::load_as::<Value>(to, None).map_err(|e| e.to_string())? } else { Value::Null };
-        if !b.is_object() {
-            b = Value::Object(Default::default())
+    if MERGED.contains(&name) || (name.ends_with(".json") && doc.is_some_and(|v| v.get("extends").is_some())) {
+        // The overlay's root is `to` minus `name`.
+        let root = name.split('/').try_fold(to, |p, _| p.parent()).ok_or("cannot place the file")?;
+        if let Some((b, applied)) = lay_json(root, name, doc, warnings)? {
+            out.write(to, &json(&b)?).map_err(io("cannot write the merged file"))?;
+            return Ok(applied);
         }
-        merge(&mut b, doc.unwrap_or(&Value::Null));
-        out.write(to, &json(&b)?).map_err(io("cannot write the merged file"))?;
-        return Ok(Applied::Merged);
-    }
-    if let (true, Some(v)) = (name.ends_with(".json"), doc.filter(|v| v.get("extends").is_some())) {
-        let parent = v["extends"].as_str().unwrap_or_default();
-        if !is_name(parent) {
-            return Err(format!("extends takes the name of a ship, a map or a file beside this one, not a path: {}", v["extends"]));
-        }
-        // The overlay's root is `to` minus `name`; the parent is found there (`extends_parent` has the rule).
-        let root = name.split('/').try_fold(to, |p, _| p.parent()).ok_or_else(|| format!("cannot place the file extended by '{parent}'"))?;
-        let parent_path = extends_parent(name, parent).map(|rel| root.join(rel)).ok_or_else(|| format!("cannot place the file extended by '{parent}'"))?;
-        if !parent_path.exists() {
-            return Err(format!("extends unknown '{parent}' (no {})", parent_path.display()));
-        }
-        let b = crate::data::load_as::<Value>(&parent_path, None).map_err(|e| format!("extends '{parent}': {e}"))?;
-        let (b, found) = extend(b, v, name)?;
-        warnings.extend(found);
-        out.write(to, &json(&b)?).map_err(io("cannot write the merged file"))?;
-        return Ok(Applied::Extends);
     }
     // A model that names retail textures (`retail:<name>`) gets them from the player's import (retail_tex.rs).
     let model = name.ends_with(".glb") && (name.starts_with("ships/") || name.starts_with("models/"));
@@ -1200,11 +1550,170 @@ mod tests {
         assert!(disposable(&dir), "a missing folder");
         std::fs::create_dir_all(&dir).unwrap();
         assert!(disposable(&dir), "an empty folder");
+        std::fs::write(dir.join(OVERLAY_LOCK), "").unwrap();
+        assert!(disposable(&dir), "only the lock of a build that stopped at once");
         std::fs::write(dir.join("notes.txt"), "mine").unwrap();
         assert!(!disposable(&dir), "somebody's files are never deleted");
         std::fs::write(dir.join(OVERLAY_MARK), "").unwrap();
         assert!(disposable(&dir), "an overlay the game built");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every file under `root` (the overlay's own bookkeeping files left out) with its bytes.
+    fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        let mut files = vec![];
+        walk(root, Path::new(""), &mut files);
+        let own = |r: &PathBuf| r == Path::new(OVERLAY_MARK) || r == Path::new(OVERLAY_STATE) || r == Path::new(OVERLAY_LOCK) || r == Path::new("sentinel");
+        files.into_iter().filter(|r| !own(r)).map(|r| (r.to_string_lossy().replace('\\', "/"), std::fs::read(root.join(&r)).unwrap())).collect()
+    }
+
+    /// The folders under `root`, to see that no empty one is left behind.
+    fn folders(root: &Path) -> BTreeSet<PathBuf> {
+        fn go(d: &Path, out: &mut BTreeSet<PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_type().unwrap().is_dir()) {
+                out.insert(e.path());
+                go(&e.path(), out);
+            }
+        }
+        let mut out = BTreeSet::new();
+        go(root, &mut out);
+        out.into_iter().map(|p| p.strip_prefix(root).unwrap().to_path_buf()).collect()
+    }
+
+    /// An overlay built again over the same base keeps its base links and redoes only the mods' files, and comes out exactly as a fresh
+    /// build: a file the mod no longer has goes (with the folder it made), an override is undone, a merge starts again from the base.
+    /// A changed base, or a partial overlay, is built whole again.
+    #[test]
+    fn an_overlay_built_again_over_the_same_base_is_reused_and_equals_a_fresh_build() {
+        let dir = std::env::temp_dir().join(format!("procyon-overlay-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (base, m, out, fresh) = (dir.join("assets"), dir.join("mod"), dir.join("out"), dir.join("fresh"));
+        for d in ["ships/Ship_A", "data"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(base.join("ships/Ship_A/ship.json"), r#"{"hp": 10, "speed": 5}"#).unwrap();
+        std::fs::write(base.join("data/kept.json"), r#"{"k": 1}"#).unwrap();
+        std::fs::write(base.join("data/replaced.json"), r#"{"r": 1}"#).unwrap();
+        let write = |rel: &str, text: &str| {
+            std::fs::create_dir_all(m.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(m.join(rel), text).unwrap();
+        };
+        write("ships/Ship_New/ship.json", r#"{"extends": "Ship_A", "hp": 99}"#);
+        write("data/replaced.json", r#"{"r": 2}"#);
+        write("ships/Ship_A/ship.json", r#"{"extends": "Ship_A", "speed": 7}"#);
+        let same_as_fresh = |why: &str| {
+            let _ = std::fs::remove_dir_all(&fresh);
+            let want = overlay_into(&base, std::slice::from_ref(&m), &fresh).unwrap();
+            let got = overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
+            assert_eq!(tree(&out), tree(&fresh), "{why}");
+            assert_eq!(folders(&out), folders(&fresh), "{why}: no folder is left behind");
+            assert_eq!(format!("{:?}", got.mods[0].overrides), format!("{:?}", want.mods[0].overrides), "{why}: the report too");
+            assert_eq!(format!("{:?}", got.mods[0].added), format!("{:?}", want.mods[0].added), "{why}: the report too");
+        };
+        overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
+        assert!(out.join(OVERLAY_STATE).is_file());
+        // A file no build makes: it outlives a reuse, not a rebuild.
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        std::fs::remove_file(m.join("ships/Ship_New/ship.json")).unwrap();
+        std::fs::remove_dir(m.join("ships/Ship_New")).unwrap();
+        std::fs::remove_file(m.join("data/replaced.json")).unwrap();
+        write("ships/Ship_A/ship.json", r#"{"extends": "Ship_A", "hp": 3}"#);
+        write("data/added.json", r#"{"a": 1}"#);
+        same_as_fresh("the mod changed");
+        assert!(out.join("sentinel").exists(), "the overlay was reused, not rebuilt");
+        assert!(!out.join("ships/Ship_New").exists(), "the mod's new ship is gone with its folder");
+        assert_eq!(std::fs::read_to_string(out.join("data/replaced.json")).unwrap(), r#"{"r": 1}"#, "the override is undone");
+        let ship: Value = serde_json::from_slice(&std::fs::read(out.join("ships/Ship_A/ship.json")).unwrap()).unwrap();
+        assert_eq!((ship["hp"].as_i64(), ship["speed"].as_i64()), (Some(3), Some(5)), "the extend starts from the base again");
+        assert_eq!(std::fs::read_to_string(base.join("ships/Ship_A/ship.json")).unwrap(), r#"{"hp": 10, "speed": 5}"#, "the base is untouched");
+        // The base changes (imported again): a new stamp, so the overlay is built whole and has the base's new file.
+        std::fs::write(base.join("data/new_in_base.json"), "{}").unwrap();
+        same_as_fresh("the base changed");
+        assert!(!out.join("sentinel").exists(), "a changed base rebuilds the overlay");
+        assert!(out.join("data/new_in_base.json").exists());
+        // A partial overlay leaves no state: the next whole build does not reuse it.
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        overlay_some_into(&base, std::slice::from_ref(&m), &out, &|r| r.starts_with("ships")).unwrap();
+        assert!(!out.join(OVERLAY_STATE).exists() && !out.join("data/kept.json").exists());
+        same_as_fresh("after a partial overlay");
+        assert!(out.join("data/kept.json").exists());
+        // A build that stopped half way left no state, so it is not reused either.
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        std::fs::remove_file(out.join(OVERLAY_STATE)).unwrap();
+        same_as_fresh("after a build that did not finish");
+        assert!(!out.join("sentinel").exists());
+        // A state file that names a path out of the overlay is not followed: nothing outside is removed, the overlay is built whole.
+        std::fs::write(dir.join("outside.json"), "{}").unwrap();
+        let state = std::fs::read_to_string(out.join(OVERLAY_STATE)).unwrap();
+        std::fs::write(out.join(OVERLAY_STATE), format!("{state}../outside.json\n")).unwrap();
+        std::fs::write(out.join("sentinel"), "").unwrap();
+        same_as_fresh("after a state file that names a path outside");
+        assert!(dir.join("outside.json").exists() && !out.join("sentinel").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A base and a mod with one file each (`data/base.json`, `data/added.json`) under a new scratch folder.
+    fn small_overlay(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("procyon-overlay-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (base, m) = (dir.join("assets"), dir.join("mod"));
+        for d in [base.join("data"), m.join("data")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(base.join("data/base.json"), "{}").unwrap();
+        std::fs::write(m.join("data/added.json"), r#"{"a": 1}"#).unwrap();
+        (dir, base, m)
+    }
+
+    /// A mod file of the last build that cannot be undone (here a folder stands where it was; on Windows, a file another program
+    /// holds) is not forgotten: the overlay is built whole, so nothing the mod no longer has is left in it.
+    #[test]
+    fn a_mod_file_that_cannot_be_undone_rebuilds_the_overlay_whole() {
+        let (dir, base, m) = small_overlay("undo-fails");
+        let out = dir.join("out");
+        overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
+        std::fs::remove_file(out.join("data/added.json")).unwrap();
+        std::fs::create_dir_all(out.join("data/added.json/held")).unwrap();
+        std::fs::write(out.join("data/added.json/held/x"), "").unwrap();
+        std::fs::remove_file(m.join("data/added.json")).unwrap();
+        overlay_into(&base, std::slice::from_ref(&m), &out).unwrap();
+        assert!(!out.join("data/added.json").exists(), "what the mod no longer has is gone");
+        assert!(out.join("data/base.json").is_file() && out.join(OVERLAY_STATE).is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Builds of one overlay by two processes do not overlap (#136: a state file of one would forget the other's files): a build waits
+    /// while another process holds `<overlay>.lock`. A second handle on the lock file stands in for the other process.
+    #[test]
+    fn a_build_waits_while_another_process_holds_the_overlay_lock() {
+        let (dir, base, m) = small_overlay("lock");
+        let out = dir.join("out");
+        let held = lock_overlay(&out).expect("the lock file can be made");
+        assert!(out.join(OVERLAY_LOCK).is_file(), "the lock is in the overlay, nothing is written beside it");
+        let build = std::thread::spawn({
+            let (base, m, out) = (base.clone(), m.clone(), out.clone());
+            move || overlay_into(&base, std::slice::from_ref(&m), &out).unwrap()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!out.join(OVERLAY_STATE).exists() && !build.is_finished(), "the build waits for the lock");
+        drop(held);
+        build.join().unwrap();
+        assert!(out.join(OVERLAY_STATE).is_file() && out.join("data/added.json").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A base file that is a symlink is stamped by the file it points to: the overlay links that file (resolved), so a changed target
+    /// is a changed base and the overlay is not reused.
+    #[cfg(unix)]
+    #[test]
+    fn the_stamp_follows_a_symlinked_base_file() {
+        let (dir, base, _) = small_overlay("symlink-stamp");
+        std::fs::write(dir.join("target.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(dir.join("target.json"), base.join("data/linked.json")).unwrap();
+        let before = base_listing(&base).1;
+        std::fs::write(dir.join("target.json"), r#"{"changed": true}"#).unwrap();
+        assert_ne!(base_listing(&base).1, before, "the symlink is unchanged, its target is not");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// #136: several game instances start at once and build the same shared `local/overlay`; none may panic. Threads stand in for the
@@ -1363,6 +1872,24 @@ mod tests {
         assert!(c["Base_X"]["points"].is_array() && c["FerrumTown"]["points"].is_array(), "a mod's dock points are added beside the retail ones");
         std::fs::remove_dir_all(dir).unwrap();
     }
+    /// A mod's `data/boarding.json` adds types beside the retail ones and changes only what it gives of a type it names.
+    #[test]
+    fn boarding_points_merge_by_type() {
+        let dir = std::env::temp_dir().join(format!("procyon-mod-boarding-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (base, m) = (dir.join("assets"), dir.join("mod"));
+        for d in [base.join("data"), m.join("data")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(base.join("data/boarding.json"), r#"{"Base_X": {"points": [[0, 0, 0]]}, "Ship_Y": {"points": [[1, 0, 0]], "crew": [1, 1, 1, 1, 1, 1, 1, 0]}}"#).unwrap();
+        std::fs::write(m.join("data/boarding.json"), r#"{"Base_New": {"points": [[5, 5, 0]]}, "Ship_Y": {"points": [[2, 0, 0], [3, 0, 0]]}}"#).unwrap();
+        let c: Value = read(&overlay(&base, &[m], None).join("data/boarding.json")).unwrap();
+        assert_eq!(c["Base_X"]["points"], serde_json::json!([[0, 0, 0]]), "a retail type the mod leaves alone stays");
+        assert_eq!(c["Base_New"]["points"], serde_json::json!([[5, 5, 0]]), "a new type is added");
+        assert_eq!(c["Ship_Y"]["points"].as_array().unwrap().len(), 2, "the points the mod gives replace the type's");
+        assert_eq!(c["Ship_Y"]["crew"][0], 1, "the type's crew it does not give stays");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn crew_nodes_merge_by_scenery_type_across_mods() {
         let dir = std::env::temp_dir().join(format!("procyon-mod-crew-nodes-{}", std::process::id()));
@@ -1406,6 +1933,45 @@ mod tests {
         let root = overlay(&base, &[m], None);
         let a: Value = read(&root.join("data/a.json")).unwrap();
         assert_eq!(a, serde_json::json!({"list": [{"fx": "x", "pos": 1}, {"fx": "z"}]}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// #927: the kind a class inherits through `extends` is what resolving the chain gives: a `null` key is no key (the loader reads
+    /// it so), and `unset` drops an inherited kind key, so the class reads its own id.
+    #[test]
+    fn an_inherited_kind_fills_a_null_key_and_yields_to_unset() {
+        use crate::scenario::ClassKind;
+        let parent = serde_json::json!({"race": "Navy"});
+        let file = "ships/Rock_Gun/ship.json";
+        let (null, _) = extend(parent.clone(), &serde_json::json!({"extends": "Asteroid_Big_Armed", "kind": null}), file, None).unwrap();
+        assert_eq!(null["kind"], "asteroid", "{null}");
+        assert_eq!(ClassKind::of("Rock_Gun", &null), ClassKind::by_name("Asteroid_Big_Armed"));
+        let (unset, _) = extend(parent, &serde_json::json!({"extends": "Asteroid_Big_Armed", "unset": ["/kind"]}), file, None).unwrap();
+        assert!(unset.get("kind").is_none() && unset["armed"] == true, "{unset}");
+    }
+    #[test]
+    fn unset_removes_an_inherited_key_and_only_a_list_of_pointers_is_the_feature() {
+        let (dir, root) = bad_mod(
+            "unset",
+            &[("ships/Ship_X/ship.json", r#"{"race": "Navy", "tow": {"tower": [0, 1, 0]}, "guns": {"G": {"gun": "Y"}, "H": {"gun": "Z"}}, "a/b": 1}"#)],
+            &[
+                ("ships/Ship_Y/ship.json", r#"{"extends": "Ship_X", "core_hp": 5, "unset": ["/tow", "/guns/H", "/a~1b", "/nope", "/race/0"]}"#),
+                ("ships/Ship_Z/ship.json", r#"{"extends": "Ship_X", "unset": "data"}"#),
+            ],
+        );
+        let y: Value = read(&root.join("ships/Ship_Y/ship.json")).unwrap();
+        assert_eq!(y, serde_json::json!({"race": "Navy", "guns": {"G": {"gun": "Y"}}, "core_hp": 5}));
+        let z: Value = read(&root.join("ships/Ship_Z/ship.json")).unwrap();
+        assert_eq!(z["unset"], "data", "not a list of pointers: plain data, as before");
+        // the warnings name each pointer with nothing to remove; the file still loads
+        let parent: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("assets/ships/Ship_X/ship.json")).unwrap()).unwrap();
+        let diff = serde_json::json!({"extends": "Ship_X", "unset": ["/tow", "/nope", "/race/0", "", "x"], "set": {"/tow/tower": [1, 1, 1]}});
+        let (out, warnings) = extend(parent, &diff, "ships/Ship_Y/ship.json", None).unwrap();
+        assert!(out.get("tow").is_none() && out.get("unset").is_none(), "set first, then unset: {out}");
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings[0].contains("'/nope'"), "{warnings:?}");
+        // RFC 6901: `/a/` names the key "" of `a`
+        let (out, warnings) = extend(serde_json::json!({"a": {"": 1, "b": 2}}), &serde_json::json!({"extends": "x", "unset": ["/a/"]}), "x.json", None).unwrap();
+        assert!(out == serde_json::json!({"a": {"b": 2}}) && warnings.is_empty(), "{out} {warnings:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
     /// A synthetic base + one mod in a temp dir; `files` are the mod's (path, text). Returns the overlay root and the stderr-free state.

@@ -66,6 +66,9 @@ pub const RETAIL_START_DIST: f32 = 20.0;
 /// The original steps its camera keys once per world update; here they run on real time at this rate.
 const RETAIL_STEPS_PER_SEC: f32 = 30.0;
 
+/// Not retail: how far the developer console's free camera may zoom out.
+const FREE_CAM_FAR: f32 = 3000.0;
+
 /// Retail input: the pitch is not a control. Steps change the wanted distance (`orbit.dist`): outward by their size, inward by twice it.
 fn retail_camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>, pointer: &Pointer, orbit: &mut Orbit, dt: f32, radius: f32) {
     let mut step = -pointer.scroll.delta.y * 10.0; // One scroll unit = one wheel notch (line units); pixel-unit touchpads zoom fast
@@ -87,6 +90,7 @@ fn retail_camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyC
         step += 3.0 * per_tick;
     }
     let (near, far) = retail_zoom_limits(radius);
+    let far = if crate::rules::console::free_cam() { FREE_CAM_FAR } else { far };
     orbit.dist = (orbit.dist + if step > 0.0 { step } else { 2.0 * step }).clamp(near, far);
 }
 
@@ -99,7 +103,9 @@ fn camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>, p
         orbit.yaw -= pointer.motion.delta.x * 0.005;
         orbit.pitch = (orbit.pitch + pointer.motion.delta.y * 0.005).clamp(free.pitch.0, free.pitch.1);
     }
-    orbit.dist = (orbit.dist - pointer.scroll.delta.y * 3.0).clamp(10.0, 300.0);
+    // The developer console's free camera zooms out further, to see a whole map.
+    let far = if crate::rules::console::free_cam() { FREE_CAM_FAR } else { 300.0 };
+    orbit.dist = (orbit.dist - pointer.scroll.delta.y * 3.0).clamp(10.0, far);
     if pointer.binds.pressed(keys, Act::RotateLeft) {
         orbit.yaw += 1.5 * dt;
     }
@@ -107,10 +113,10 @@ fn camera_input(mouse: &ButtonInput<MouseButton>, keys: &ButtonInput<KeyCode>, p
         orbit.yaw -= 1.5 * dt;
     }
     if pointer.binds.pressed(keys, Act::ZoomIn) {
-        orbit.dist = (orbit.dist - 60.0 * dt).clamp(10.0, 300.0);
+        orbit.dist = (orbit.dist - 60.0 * dt).clamp(10.0, far);
     }
     if pointer.binds.pressed(keys, Act::ZoomOut) {
-        orbit.dist = (orbit.dist + 60.0 * dt).clamp(10.0, 300.0);
+        orbit.dist = (orbit.dist + 60.0 * dt).clamp(10.0, far);
     }
 }
 
@@ -137,7 +143,7 @@ struct ClickScene<'a> {
     keys: &'a ButtonInput<KeyCode>,
     lib: &'a Library,
     sensors: &'a environment::Sensors,
-    mission: Option<&'a campaign::Mission>,
+    mission: Option<&'a crate::rules::BattleScript>,
     others: &'a [Clickable],
     objects: &'a ObjectQuery<'a, 'a>,
     player_pos: Vec3,
@@ -241,7 +247,9 @@ fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointe
     if let Some((e, ok)) = docks.under(ray, c.actor).filter(|_| !attack_only) {
         return Click::Dock(e, ok);
     }
-    let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| docks.viewer().aimable(s.side) && !*h && *m && scene.sensors.player_sees(*e, scene.mission));
+    let hit = nearest_ship(scene.others, scene.lib, ray, |(e, _, s, h, m)| {
+        docks.viewer().aimable(crate::alliance::Party::ship(s, scene.lib)) && !*h && *m && scene.sensors.player_sees(*e, scene.mission)
+    });
     let object = object_hit(scene.objects.iter(), ray, scene.sensors, scene.mission, docks.viewer());
     let base = docks.hostile_base_hit(ray, scene.player_pos);
     let pick = [hit, object, base.map(|(e, t, _)| (e, t))].into_iter().flatten().min_by(|a, b| a.1.total_cmp(&b.1));
@@ -263,8 +271,7 @@ fn click_intent(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &Pointe
 /// A left click that is not a selection: dock, pick a target or give a move order.
 fn left_click(c: &Controlled, ray: Ray3d, scene: &ClickScene, pointer: &mut Pointer, docks: &docking::Dockees, orders: &mut Orders) {
     match click_intent(c, ray, scene, pointer, docks) {
-        // PROVISIONAL: unlike the menu's Dock, the click leaves a hold on (as before); not observed in the original.
-        Click::Dock(e, true) => orders.send(Kind::Dock { ship: c.actor, dockee: e, release: false }),
+        Click::Dock(e, true) => orders.send(Kind::Dock { ship: c.actor, dockee: e }),
         Click::Target(e, spot) => orders.send(Kind::Target { ship: c.actor, target: Some(e), spot }),
         Click::Move(point) => move_order(c, point, scene.keys, pointer, orders),
         Click::Dock(_, false) | Click::Nothing => {}
@@ -304,7 +311,7 @@ pub fn input(
     mut vtime: ResMut<Time<Virtual>>,
     focus: panels::UiFocus,
     docks: docking::Dockees,
-    (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<campaign::Mission>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
+    (sensors, mission, mut sfx, lob, mut orders): (Res<environment::Sensors>, Option<Res<crate::rules::BattleScript>>, MessageWriter<audio::Sfx>, Res<combat::LobAim>, Orders),
     objects: ObjectQuery,
     (players, mut hover): (Option<Res<crate::commands::Players>>, ResMut<MoveHover>),
 ) {
@@ -349,7 +356,7 @@ pub fn fleet_keys(
     binds: Res<bindings::Bindings>,
     mut fleets: ResMut<ship::Fleets>,
     mut orbit: ResMut<Orbit>,
-    mission: Option<Res<campaign::Mission>>,
+    battle: Option<Res<crate::scenario::Battle>>,
     mut orders: Orders,
     mut sfx: MessageWriter<audio::Sfx>,
     focus: panels::UiFocus,
@@ -385,7 +392,7 @@ pub fn fleet_keys(
         sfx.write(audio::Sfx::ui(if fleets.bar_open { "HUD_ShipBar_Open" } else { "HUD_ShipBar_Close" }));
     }
     if binds.just_pressed(&keys, Act::ChangePrimary)
-        && mission.is_none()
+        && !crate::scenario::Battle::campaign(battle.as_deref())
         && let Some(e) = fleets.selected
     {
         orders.send(Kind::Promote { ship: e });
@@ -563,10 +570,12 @@ pub fn camera(
     contacts: Query<(), Or<(With<Ship>, With<environment::SpaceAnimal>)>>,
     sensors: Res<environment::Sensors>,
     mut cam: Single<&mut Transform, (With<Camera3d>, With<crate::MainCamera>)>,
-    mission: Option<Res<campaign::Mission>>,
-    (free, time, mut shown): (Option<Res<FreeCamera>>, Option<Res<Time<Real>>>, Local<Option<f32>>),
+    mission: Option<Res<crate::rules::BattleScript>>,
+    (free, time, mut shown, mut dev): (Option<Res<FreeCamera>>, Option<Res<Time<Real>>>, Local<Option<f32>>, Option<ResMut<rules::console::DevView>>),
 ) {
-    if briefing::active(mission.as_deref()) || (rules::nis(mission.as_deref()) && !rules::nis_camera_idle(mission.as_deref())) || rules::console::free_cam() {
+    // The console's free camera is this camera about a point of its own (`DevView::point`); it also stays on through cutscenes.
+    let free_cam = dev.as_ref().is_some_and(|d| d.free_cam);
+    if !free_cam && (briefing::active(mission.as_deref()) || (rules::nis(mission.as_deref()) && !rules::nis_camera_idle(mission.as_deref()))) {
         return;
     }
     // `--look x,y[,z]` (game axes) aims screenshots at a world point instead of the player's ship.
@@ -577,7 +586,14 @@ pub fn camera(
     });
     let tracked = orbit.focus.filter(|e| !contacts.contains(*e) || sensors.player_sees(*e, mission.as_deref()));
     let lift = if free.is_some() { 3.0 } else { 2.0 };
-    let focus = look.unwrap_or_else(|| tracked.and_then(|e| tfs.get(e).ok()).or_else(|| ship.iter().next()).map_or(Vec3::ZERO, |t| t.translation)) + Vec3::Y * lift;
+    let mut focus = look.unwrap_or_else(|| tracked.and_then(|e| tfs.get(e).ok()).or_else(|| ship.iter().next()).map_or(Vec3::ZERO, |t| t.translation)) + Vec3::Y * lift;
+    if let Some(dev) = dev.as_mut() {
+        if dev.free_cam {
+            focus = dev.point;
+        } else if dev.point != focus {
+            dev.point = focus; // where a free camera switched on next starts
+        }
+    }
     let len = if free.is_some() {
         orbit.dist
     } else {
@@ -651,7 +667,7 @@ pub fn object_hit<'a>(
     objects: impl Iterator<Item = (Entity, &'a Transform, Option<&'a combat::Asteroid>, Option<&'a environment::SpaceAnimal>)>,
     ray: Ray3d,
     sensors: &environment::Sensors,
-    mission: Option<&campaign::Mission>,
+    mission: Option<&crate::rules::BattleScript>,
     table: &crate::alliance::Viewer,
 ) -> Option<(Entity, f32)> {
     objects

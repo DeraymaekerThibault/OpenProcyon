@@ -6,7 +6,8 @@
 //! Joining: the machine asks what the match is (`net::start_join`); a host in its lobby answers `lobby_open` with the map, so the
 //! machine digests that map's data, opens the lobby screen and sends `join` with its hello on the same connection. The host
 //! checks in the original's order, the first failure deciding: versions, the match has started, the lobby is full, the simulation
-//! data (`Refusal`). An accepted machine takes the first Open row, as a human who is not ready. A machine that leaves the lobby
+//! data (`Refusal`). An accepted machine takes the first Open row (a computer on another row does not block a later one), as a human
+//! who is not ready. A machine that leaves the lobby
 //! frees its row (a machine started with `--as-player N` asks for row N). The map is fixed for the lobby's life (the original picks
 //! it on Create Network Game, before hosting): a host that picks another map sends every joined machine away.
 //!
@@ -110,12 +111,14 @@ impl Lobby {
 
     /// The row a joining machine takes: `want` if it is free, else the first free one. A free row is Open, or a human row nobody
     /// holds (a lobby filled in from a setup, `--lobby`, keeps its other human rows and their fleets for the machines that join).
+    /// A computer row is not free, and it does not hide an Open row after it.
     pub fn free_row(&self, want: usize) -> Option<usize> {
         let free = |i: usize| self.setup.slots[i].kind == SlotKind::Open || (self.setup.slots[i].kind == SlotKind::Human && self.seats[i].machine.is_none());
         (want < self.setup.slots.len() && free(want)).then_some(want).or_else(|| (0..self.setup.slots.len()).find(|&i| free(i)))
     }
 
-    /// Machine `machine` takes row `row` as a human who is not ready.
+    /// Machine `machine` takes row `row` as a human who is not ready. The row keeps its flag: in the original a joining player picks
+    /// their own, and two fleets of a type may fly one flag (`docs/re/skirmish-setup.md`).
     pub fn seat(&mut self, row: usize, machine: u32, name: &str) {
         self.setup.slots[row].kind = SlotKind::Human;
         self.seats[row] = Seat { name: name_for(name, row), machine: Some(machine), ..Seat::default() };
@@ -539,6 +542,10 @@ impl NetLobby {
                 bevy::log::error!("--map {map}: no such skirmish map");
                 world.write_message(crate::exit::app_exit(2));
                 return;
+            } else if !self.command_line {
+                // Create Network Game: the map's own rows. Aborting a lobby, or leaving a match, leaves the previous seats in
+                // `Skirmish` until the map is picked again; a new game must not open on them.
+                world.resource_mut::<Skirmish>().opening_rows();
             }
             let Some(setup) = SkirmishSetup::capture(world.resource::<Skirmish>(), world.resource::<crate::combat::Library>()) else { return };
             let hello = Hello::lobby(world, &self.name, &setup.map);
@@ -583,7 +590,9 @@ impl NetLobby {
                     if let Err(e) = merged.set(&mut sk, lib) {
                         // The host's edits do not fit the new rows: the lobby's rows stand, so no stale row goes back to it.
                         bevy::log::warn!("network: the host's edits do not fit the lobby's new rows ({e}); they are dropped");
-                        let _ = now.set(&mut sk, lib);
+                        if let Err(e) = now.set(&mut sk, lib) {
+                            bevy::log::warn!("network: the lobby screen cannot show the lobby's new rows ({e})");
+                        }
                     }
                     // A machine that took an Open row gets a team of its own on a free-for-all map (`Skirmish::own_team`); the change
                     // goes to every machine below as a host edit.

@@ -22,7 +22,7 @@ from PIL import Image
 
 from tools import importlog
 from tools.gamefs import ci_file, ci_files
-from tools.mdb import MdbError, normal, parse
+from tools.mdb import MdbError, normal, parse, vertex_rgba
 from tools.msb import parse as parse_msb
 from tools.msb import parse_scene, parse_scene_file
 from tools.skin import build as build_skin
@@ -77,6 +77,27 @@ def scene_layers(root, scene):
     return sorted(
         found,
         key=lambda p: int(re.search(r"Layer(\d+)", p.name, re.IGNORECASE).group(1)),
+    )
+
+
+# glTF sampler wrap modes for the MDB texture addressing 0 wrap, 1 mirror, 2 clamp.
+WRAP = {0: 10497, 1: 33648, 2: 33071}
+
+
+def srgb_to_linear(c):
+    """One 0..1 colour channel stored for gamma-space blending, as glTF's linear COLOR_0: the product with the texture is then the
+    same as the original's multiply in gamma space."""
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def vertex_colors(vertices):
+    """COLOR_0 as linear RGBA floats, or None when every vertex is white (the colour changes nothing)."""
+    rgba = [vertex_rgba(v.color) for v in vertices]
+    if all(c == (255, 255, 255, 255) for c in rgba):
+        return None
+    return b"".join(
+        struct.pack("<4f", *(srgb_to_linear(x / 255) for x in c[:3]), c[3] / 255)
+        for c in rgba
     )
 
 
@@ -146,6 +167,7 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
         [],
         [],
     )
+    samplers, sampler_index, image_index = [], {}, {}
     skins, animations, extra_roots = [], [], []
     mat_index = {}
 
@@ -158,9 +180,38 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
         views.append(v)
         return len(views) - 1
 
-    def material(name):
-        if name in mat_index:
-            return mat_index[name]
+    def sampler(address):
+        """The glTF sampler of an MDB material's (U, V) addressing; None for wrap on both, glTF's default."""
+        if address == (0, 0):
+            return None
+        if address not in sampler_index:
+            u, v = (WRAP.get(a, WRAP[0]) for a in address)
+            samplers.append({"wrapS": u, "wrapT": v})
+            sampler_index[address] = len(samplers) - 1
+        return sampler_index[address]
+
+    def image(path):
+        """The PNG of a texture, once per file; (image index, whether any texel is not fully opaque)."""
+        if path not in image_index:
+            im = Image.open(path).convert("RGBA")
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            images.append(
+                {"bufferView": add_view(buf.getvalue()), "mimeType": "image/png"}
+            )
+            image_index[path] = (
+                len(images) - 1,
+                im.getchannel("A").getextrema()[0] < 255,
+            )
+        return image_index[path]
+
+    def material(name, address=(0, 0), translucent=False):
+        """A material per texture, addressing and translucency. Mesh colours come from the vertices (COLOR_0) under the lighting;
+        the MDB material's own colours have no visible effect in the original and are not used. A texture with transparent texels
+        is alpha-tested, or blended (drawn sorted after the opaque world) when the mesh is translucent."""
+        key = (name, address, translucent)
+        if key in mat_index:
+            return mat_index[key]
         found = ci_files(root / "BD_Textures", name.rsplit(".", 1)[0] + ".dds")
         path = found[0] if found else root / "BD_Textures" / "missing.dds"
         mat = {
@@ -169,25 +220,21 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
             "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": 1},
         }
         if path.exists():
-            im = Image.open(path).convert("RGBA")
-            buf = io.BytesIO()
-            im.save(buf, "PNG")
-            images.append(
-                {"bufferView": add_view(buf.getvalue()), "mimeType": "image/png"}
-            )
-            textures.append({"source": len(images) - 1})
+            source, cutout = image(path)
+            texture = {"source": source}
+            if (s := sampler(address)) is not None:
+                texture["sampler"] = s
+            if texture not in textures:
+                textures.append(texture)
             mat["pbrMetallicRoughness"]["baseColorTexture"] = {
-                "index": len(textures) - 1
+                "index": textures.index(texture)
             }
-            if im.getchannel("A").getextrema()[0] < 255:
-                mat["alphaMode"] = "MASK"
+            if cutout:
+                # A translucent mesh blends; the original keeps depth writes on, so its opaque texels draw as if opaque, and
+                # only a texture with transparent texels needs the blended pass.
+                mat["alphaMode"] = "BLEND" if translucent else "MASK"
         else:
             print(f"warning: missing texture {path.name}", file=sys.stderr)
-        if (
-            "sail" in name.lower()
-        ):  # shortcut: reference sails are translucent; opacity not decoded from the MDB, fixed 0.75, find the real field to replace
-            mat["alphaMode"] = "BLEND"
-            mat["pbrMetallicRoughness"]["baseColorFactor"] = [1, 1, 1, 0.75]
         if scene.lower().startswith(("skybox", "selection_indicator")):
             mat["extensions"] = {"KHR_materials_unlit": {}}
             if scene.lower().startswith("skybox"):
@@ -195,8 +242,8 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
             elif "alphaMode" in mat:
                 mat["alphaMode"] = "BLEND"
         materials.append(mat)
-        mat_index[name] = len(materials) - 1
-        return mat_index[name]
+        mat_index[key] = len(materials) - 1
+        return mat_index[key]
 
     read = 0
     for f in files:
@@ -249,6 +296,17 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
             }
         )
         na = len(accessors) - 1
+        attributes = {"POSITION": pa, "NORMAL": na, "TEXCOORD_0": ua}
+        if (colors := vertex_colors(m.vertices)) is not None:
+            accessors.append(
+                {
+                    "bufferView": add_view(colors, 34962),
+                    "componentType": 5126,
+                    "count": len(m.vertices),
+                    "type": "VEC4",
+                }
+            )
+            attributes["COLOR_0"] = len(accessors) - 1
         by_mat = {}
         for a, b, c, mi in m.faces:
             by_mat.setdefault(mi, []).extend((a, c, b))
@@ -266,11 +324,12 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
                     "type": "SCALAR",
                 }
             )
+            address = mdb.address[mi] if mi < len(mdb.address) else (0, 0)
             prims.append(
                 {
-                    "attributes": {"POSITION": pa, "NORMAL": na, "TEXCOORD_0": ua},
+                    "attributes": dict(attributes),
                     "indices": len(accessors) - 1,
-                    "material": material(mdb.textures[mi]),
+                    "material": material(mdb.textures[mi], address, mdb.translucent),
                     "mode": 4,
                 }
             )
@@ -334,6 +393,7 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
         "meshes": meshes,
         "materials": materials,
         "textures": textures,
+        **({"samplers": samplers} if samplers else {}),
         "images": images,
         "accessors": accessors,
         **({"skins": skins} if skins else {}),

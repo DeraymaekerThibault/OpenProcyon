@@ -445,6 +445,13 @@ impl Font {
         let f = self.metrics.as_scaled(ab_glyph::PxScale::from(self.size));
         text.chars().map(|c| self.advance(c).unwrap_or_else(|| f.h_advance(f.glyph_id(c)))).sum()
     }
+    /// Text width in reference px as the vector face draws it (narrower than the retail advances): for cutting a name to the room
+    /// left on screen. Wrapping keeps `width`, so wrapped text breaks where retail's did.
+    pub fn drawn_width(&self, text: &str) -> f32 {
+        use ab_glyph::{Font as _, ScaleFont};
+        let f = self.metrics.as_scaled(ab_glyph::PxScale::from(self.size));
+        self.shown(text).chars().map(|c| f.h_advance(f.glyph_id(c))).sum()
+    }
     /// Text components at `scale` (reference px to screen px).
     pub fn text(&self, s: &str, scale: f32, color: Color) -> impl Bundle {
         (Text::new(self.shown(s)), TextFont { font: self.face.clone().into(), font_size: FontSize::Px(self.size * scale), ..default() }, TextColor(color))

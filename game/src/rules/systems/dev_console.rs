@@ -5,7 +5,7 @@ use bevy::input::keyboard::KeyboardInput;
 
 use super::*;
 use crate::menu::Screen;
-use crate::rules::console::{Caps, Cheats, Command, Console, DevView, Edit, Env, FrameStats, Needs, ShipInfo, ViewChange, marks_path, parse};
+use crate::rules::console::{Caps, Cheats, Command, Console, DevView, Edit, Env, FrameStats, ShipInfo, ViewChange, marks_path, parse};
 
 /// Whether the console is on without the Display option "Developer Console": debug builds, `--console` or `PROCYON_CONSOLE` in the
 /// environment. A release build otherwise leaves it to the option (off by default), so a stray `~` never hands a player the cheats.
@@ -31,9 +31,9 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(PreUpdate, keys.after(bevy::input::InputSystems).run_if(in_state(Screen::Battle)).run_if(crate::menu::overlay_closed).run_if(not(crate::commands::in_match)))
         .init_resource::<crate::rules::console::FrameStats>()
         .add_systems(Last, frame_stats)
-        .add_systems(Update, free_camera.after(crate::camera).run_if(in_state(Screen::Battle)))
+        .add_systems(Update, free_camera.before(crate::camera).run_if(in_state(Screen::Battle)))
         // One dispatch for every singleplayer battle: what a command needs decides whether it runs (`Command::needs`), not which rules resource exists.
-        .add_systems(Update, (attach_ship_state, run).chain().after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
+        .add_systems(Update, run.after(update).run_if(in_state(Screen::Battle)).run_if(not(crate::commands::in_match)));
 }
 
 /// Feeds the frame-rate counter from the real-time clock while it is shown.
@@ -135,27 +135,6 @@ fn keys(
     }
 }
 
-/// A battle whose ships carry no `MissionShip` (a skirmish map without a script, a lobby battle) gets one on each ship the first time a
-/// command needs them: the rule actions (`god`, `tp`, `kill`...) and the unit list read and change a ship through it. The ship is named
-/// after its banner and owned by its fleet, as a scripted skirmish's are; nothing else about it changes. PROVISIONAL: some systems read
-/// `MissionShip` when it exists (owners in the statistics, alliances), so a battle in which the console ran such a command counts its
-/// ships by fleet owner from then on, which is already how the scripted skirmishes work.
-pub(super) fn attach_ship_state(
-    console: Res<Console>,
-    ships: Query<(Entity, &Ship, Option<&crate::ship::FleetMember>, Option<&crate::ShipName>), (Without<MissionShip>, Without<crate::lifeboats::Lifeboat>)>,
-    lib: Res<Library>,
-    mut commands: Commands,
-) {
-    if console.pending.is_empty() || ships.is_empty() || !console.pending.iter().any(|l| parse(l, "", false).is_ok_and(|c| c.needs() >= Needs::World)) {
-        return;
-    }
-    for (e, ship, member, name) in &ships {
-        let owner = member.map_or_else(|| if ship.side == crate::Side::Player { "player".to_string() } else { "enemy".to_string() }, |m| m.0.to_string());
-        let name = name.map_or_else(|| lib.classes[ship.class].name.clone(), |n| n.0.clone());
-        commands.entity(e).insert(MissionShip::placed(-1, name, owner.as_str().into()));
-    }
-}
-
 /// Runs the lines submitted since the last frame: each becomes a rule action or condition on the battle's script (the mission's, the
 /// skirmish map's, or an empty one), and its effects are applied as a rule's would be. A command the battle cannot serve is answered
 /// with what it needs (`Command::refusal`).
@@ -163,7 +142,7 @@ pub(super) fn run(
     mut console: ResMut<Console>,
     mut dev: ResMut<DevView>,
     mut restart: ResMut<crate::scenario::RestartRequest>,
-    mut active: crate::rules::active::ActiveScriptMut,
+    active: Option<ResMut<crate::rules::BattleScript>>,
     mut bare: ResMut<BareScript>,
     fleets: Option<Res<crate::ship::Fleets>>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
@@ -179,16 +158,13 @@ pub(super) fn run(
     if console.pending.is_empty() && !console.open {
         return;
     }
-    // The script the battle runs, with what applying its effects needs: a campaign mission, a skirmish map's script, or neither.
-    let in_mission = active.is_mission();
+    // The script the battle runs, with what applying its effects needs, or none. Every command acts the same on every map.
     let null = serde_json::Value::Null;
-    let (script, paths, caps, mission_id): (&mut Script, &serde_json::Value, _, _) = if let Some(p) = active.parts() {
-        match p.mission_id {
-            Some(id) => (p.script, p.paths, Caps::MISSION, id.to_string()),
-            None => (p.script, p.paths, Caps::SKIRMISH_SCRIPT, String::new()),
-        }
+    let mut active = active;
+    let (script, paths, caps): (&mut Script, &serde_json::Value, _) = if let Some(BattleScript { script, data, .. }) = active.as_deref_mut() {
+        (script, &data["paths"], Caps::SCRIPT)
     } else {
-        (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE, String::new())
+        (bare.0.get_or_insert_with(|| Script::new(&serde_json::json!({"rules": []}), serde_json::Value::Null)), &null, Caps::BARE)
     };
     // The console's alliance commands edit the battle's table, as the rules' 'Set alliance' does; its tow commands, the battle's tows.
     if let Some(t) = extra.alliances.as_deref_mut() {
@@ -205,8 +181,8 @@ pub(super) fn run(
     if console.open {
         console.names = script.console_names(&world);
     }
-    // The rules address the human's fleet by its owner name: the script's player in a mission, else the local fleet's owner.
-    let player = match fleets.as_deref().map(|f| f.local.to_string()).filter(|o| !o.is_empty() && !in_mission) {
+    // The rules address the human's fleet by its owner name: the local fleet's owner, else the script's player.
+    let player = match fleets.as_deref().map(|f| script.alliances.owner(f.local).to_string()).filter(|o| !o.is_empty()) {
         Some(owner) => owner,
         None => script.player().to_string(),
     };
@@ -222,10 +198,11 @@ pub(super) fn run(
         let mut fx = vec![];
         let env = Env {
             target: command.single().ok().and_then(crate::ship::TargetSlot::ordered).map(|o| o.0),
-            mission: mission_id.clone(),
             marks: marks_path(),
             word: line.split_whitespace().next().unwrap_or_default().to_lowercase(),
             caps,
+            player: player.clone(),
+            ship_classes: lib.classes.iter().filter(|c| c.name.starts_with("Ship_") && !c.is_lifeboat).map(|c| c.name.clone()).collect(),
             ships: ships
                 .iter()
                 .map(|s| ShipInfo {
@@ -271,7 +248,11 @@ pub(super) fn run(
         }
         apply_view(&outcome.view, &mut console, &mut dev, settings.as_deref_mut());
         each_ship(&mut ships, outcome.repair, |s| crate::docking::repair(&lib, &s.ship, &mut s.health, true));
-        let mut env = extra.fx.env(script, paths, &lib, Some(&mut orbit), in_mission);
+        // Gone at once (the battle is paused while the console is open), with what it carries; a ship named twice is removed once.
+        for gone in outcome.despawn {
+            commands.entity(gone).try_despawn();
+        }
+        let mut env = extra.fx.env(script, paths, &lib, Some(&mut orbit));
         apply::apply(fx, &mut env, &mut commands, &mut ships, &mut animals);
     }
     if let Some(t) = extra.alliances.as_deref_mut() {
@@ -294,38 +275,41 @@ fn apply_view(changes: &[ViewChange], console: &mut Console, dev: &mut DevView, 
     }
 }
 
-/// `cam free`: arrows fly the camera along its view, PageUp / PageDown rise and sink, dragging with the right mouse button looks,
-/// Shift is five times faster. It runs on real time, so it also works with the battle paused.
+/// `cam free`: the battle's orbit camera with its own controls and bindings (right drag turns, the wheel and the zoom keys zoom, the
+/// rotate keys turn; `view::camera_input`), about `DevView::point` instead of a ship. Dragging with the middle mouse button moves the
+/// point over the sea, PageUp / PageDown raise and lower it, Shift is five times faster; a new camera focus (Focus On Selected Ship,
+/// next / previous ship, `cam follow`) puts the point on it. Real time, so it also works with the battle paused.
 fn free_camera(
     mut dev: ResMut<DevView>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
     time: Res<Time<Real>>,
-    mut cam: Single<&mut Transform, (With<Camera3d>, With<crate::MainCamera>)>,
-    mut angles: Local<(f32, f32)>,
+    orbit: Res<Orbit>,
+    places: Query<&Transform, Without<Camera3d>>,
+    mut last_focus: Local<Option<Entity>>,
 ) {
     if !dev.free_cam {
+        *last_focus = orbit.focus;
         return;
     }
-    if dev.free_fresh {
-        dev.free_fresh = false;
-        let (yaw, pitch, _) = cam.rotation.to_euler(EulerRot::YXZ);
-        *angles = (yaw, pitch);
+    if orbit.focus != *last_focus {
+        *last_focus = orbit.focus;
+        if let Some(at) = orbit.focus.and_then(|e| places.get(e).ok()) {
+            dev.point = at.translation;
+        }
     }
-    if mouse.pressed(MouseButton::Right) {
-        angles.0 -= motion.delta.x * 0.003;
-        angles.1 = (angles.1 - motion.delta.y * 0.003).clamp(-1.5, 1.5);
+    let fast = if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 5.0 } else { 1.0 };
+    let turn = Quat::from_rotation_y(orbit.yaw);
+    let (right, ahead) = (turn * Vec3::X, turn * Vec3::NEG_Z);
+    let mut step = Vec3::ZERO;
+    if mouse.pressed(MouseButton::Middle) {
+        // The sea follows the mouse: a drag to the right moves the point left, a drag down moves it away.
+        step += (-right * motion.delta.x + ahead * motion.delta.y) * orbit.dist.max(10.0) * 0.0025;
     }
-    cam.rotation = Quat::from_euler(EulerRot::YXZ, angles.0, angles.1, 0.0);
-    let axis = |plus: KeyCode, minus: KeyCode| f32::from(keys.pressed(plus)) - f32::from(keys.pressed(minus));
-    let speed = 80.0 * if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) { 5.0 } else { 1.0 };
-    let step = (*cam.forward() * axis(KeyCode::ArrowUp, KeyCode::ArrowDown)
-        + *cam.right() * axis(KeyCode::ArrowRight, KeyCode::ArrowLeft)
-        + Vec3::Y * axis(KeyCode::PageUp, KeyCode::PageDown))
-        * speed
-        * time.delta_secs();
-    cam.translation += step;
+    let rise = f32::from(keys.pressed(KeyCode::PageUp)) - f32::from(keys.pressed(KeyCode::PageDown));
+    step += Vec3::Y * rise * 80.0 * time.delta_secs();
+    dev.point += step * fast;
 }
 
 #[cfg(test)]
@@ -358,9 +342,36 @@ mod tests {
     }
 
     #[test]
+    fn the_free_camera_point_follows_a_middle_drag_the_height_keys_and_a_new_focus() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(DevView { free_cam: true, point: Vec3::ZERO, ..default() })
+            .insert_resource(Orbit { yaw: 0.0, pitch: 0.5, dist: 100.0, focus: None })
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .insert_resource(bevy::input::mouse::AccumulatedMouseMotion { delta: Vec2::new(40.0, 0.0) })
+            .add_systems(Update, free_camera);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        let p = app.world().resource::<DevView>().point;
+        assert!(p.x < 0.0 && p.z.abs() < 1e-4 && p.y == 0.0, "a drag to the right moves the point left: {p:?}");
+        // A new focus (Focus On Selected Ship, `cam follow`) puts the point on it.
+        let ship = app.world_mut().spawn(Transform::from_xyz(50.0, 0.0, -70.0)).id();
+        app.world_mut().resource_mut::<Orbit>().focus = Some(ship);
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Middle);
+        app.update();
+        assert_eq!(app.world().resource::<DevView>().point, Vec3::new(50.0, 0.0, -70.0));
+        // Off, the point is the battle camera's (`view::camera` keeps it) and nothing here moves it.
+        app.world_mut().resource_mut::<DevView>().free_cam = false;
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Middle);
+        app.update();
+        assert_eq!(app.world().resource::<DevView>().point, Vec3::new(50.0, 0.0, -70.0));
+    }
+
+    #[test]
     fn the_console_opens_without_mission_rules() {
         let mut app = skirmish();
-        assert!(app.world().get_resource::<Mission>().is_none());
+        assert!(app.world().get_resource::<BattleScript>().is_none());
         press(&mut app, KeyCode::Backquote);
         app.update();
         assert!(app.world().resource::<Console>().open, "the console key opens it in a skirmish");

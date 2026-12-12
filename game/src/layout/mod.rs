@@ -268,7 +268,7 @@ struct Sources<'w, 's> {
     vtime: Res<'w, Time<Virtual>>,
     /// The frame's game clock, as the classic HUD's animations read it.
     time: Res<'w, Time>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
     toggles: Res<'w, crate::panels::Toggles>,
     fleet: Res<'w, crate::panels::FleetHud>,
     chat: Res<'w, crate::panels::ChatLog>,
@@ -333,7 +333,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     let end = src.end_line.as_ref().and_then(|l| l.0.as_deref());
     if end != s.end_line.as_ref().map(|(id, _)| id.as_str()) {
         // The string table is read once, when the line appears.
-        s.end_line = end.map(|id| (id.to_string(), crate::menu::text_of(crate::menu::strings(), id)));
+        s.end_line = end.map(|id| (id.to_string(), crate::menu::end_text(crate::menu::strings(), id)));
     }
     s.loading = src.loading.is_some();
     let overlay = src.mission.as_ref().and_then(|m| m.script.overlay.as_deref());
@@ -401,7 +401,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
     s.hull = gauge(crate::panels::Gauge::Health);
     s.crew = gauge(crate::panels::Gauge::Combat);
     s.sail = gauge(crate::panels::Gauge::Sail);
-    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| class.name.clone());
+    s.ship_name = name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| class.name.clone());
     s.ship_class = class.name.clone();
     s.ship_icon = class.icon("ShipBar");
     s.outline = class.icon("WeaponBar");
@@ -432,7 +432,7 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             .ships
             .iter()
             .map(|(e, sh, h, ms, named, owner, player)| {
-                let friendly = src.table.friendly(sh.side);
+                let friendly = src.table.friendly(crate::alliance::Party::ship(sh, &src.lib));
                 let snap = ShipSnap {
                     name: crate::panels::banner_text(&src.lib, sh, ms, named),
                     health: crate::panels::hull_share(&src.lib.classes[sh.class], h),
@@ -504,7 +504,8 @@ impl Snap {
             Flag::MissionBars => self.mission.bars,
             Flag::MissionFade => self.mission.fade > 0.0,
             Flag::MissionHint => self.mission.hint.is_some(),
-            Flag::MissionEnd => self.mission.end.is_some(),
+            // Kept so layouts written before #939 step 8 still load: every battle's end now shows the Game Summary.
+            Flag::MissionEnd => false,
             Flag::Briefing => self.mission.briefing.is_some(),
             Flag::BriefingLine => self.mission.briefing.as_ref().is_some_and(|l| !l.is_empty()),
             Flag::Players => !self.players.is_empty(),
@@ -586,7 +587,7 @@ impl Snap {
             (hl::Text::MissionSpeech, _) => self.mission.speech.clone().unwrap_or_default(),
             (hl::Text::MissionCutscene, _) => self.mission.cutscene.clone().unwrap_or_default(),
             (hl::Text::MissionHint, _) => self.mission.hint.clone().unwrap_or_default(),
-            (hl::Text::MissionEnd, _) => self.mission.end.clone().unwrap_or_default(),
+            (hl::Text::MissionEnd, _) => String::new(),
             (hl::Text::BriefingLine, _) => self.mission.briefing.clone().unwrap_or_default(),
             (hl::Text::PlayersCount, _) => self.players.len().to_string(),
             (hl::Text::ItemFlag, _) => self.player_row(item).map(|p| p.flag.to_string()).unwrap_or_default(),

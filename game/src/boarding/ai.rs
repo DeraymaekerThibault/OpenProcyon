@@ -1,4 +1,5 @@
-//! AI boarding of boardable bases.
+//! The computer's grapple-and-board routine. It boards ships only: the original's computer never starts a fight against a base
+//! (docs/re/boarding.md, mission usage).
 use super::*;
 
 /// Chance per tick (0.033 s) that a computer captain fires its harpoons at its target, and that a grappled one sends its
@@ -7,8 +8,8 @@ const AI_HARPOON_CHANCE: f32 = 0.05;
 pub(super) const AI_BOARD_CHANCE: f32 = 0.2;
 pub(super) const AI_MIN_ATTACK: i32 = 10;
 /// The original's grapple-and-board routine, run by every AI-steered ship (not the player's command ship) against its current
-/// target: with a free harpoon whose arc covers the target in harpoon range it fires at a 5 % chance per tick; once the grapple holds (or, at a
-/// base, a boarding point is in reach) it boards at 20 % per tick if its boarding party is strong enough. It skips the harpoon (no
+/// target ship: with a free harpoon whose arc covers the target in harpoon range it fires at a 5 % chance per tick; once the grapple
+/// holds it boards at 20 % per tick if its boarding party is strong enough. It skips the harpoon (no
 /// roll) while a friendly ship or scenery is on the line to the target (line_of_fire.rs). PROVISIONAL: only a ship its target has fired
 /// at grapples (a retail Barque left an idle target alone and grappled ~17 s after being attacked).
 #[expect(clippy::type_complexity, reason = "Bevy query filters spelled out where they are used")]
@@ -17,15 +18,14 @@ pub(super) fn ai_boarding(
     lib: Res<Library>,
     (mut rng, spawn_order): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>),
     mut commands: Commands,
-    mut sfx: MessageWriter<Sfx>,
+    (mut sfx, mut shoot): (MessageWriter<Sfx>, MessageWriter<crate::combat::Shoot>),
     boarders: Boarders,
     mut msg: MessageWriter<BoardMsg>,
     ships: Query<
         (Entity, &Ship, &Transform, &Health, Option<&crate::combat::GunStates>, &Boardable, Option<&MissionShip>, Option<&crate::ship::FleetPilot>),
         Without<crate::commands::Commander>,
     >,
-    bases: Query<Entity, With<MissionBase>>,
-    targets: Query<(&Transform, &Ship)>,
+    targets: Query<(&Transform, &Ship, Option<&Drift>)>,
     all_ships: Query<(Entity, &Transform, &Ship)>,
     scenery: Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>, Has<crate::combat::Asteroid>), (Without<Ship>, Without<crate::combat::GunPart>)>,
     (mut fired, mut attacked, captains, mut start): (
@@ -50,9 +50,8 @@ pub(super) fn ai_boarding(
         let target = captains.get(e).ok().and_then(crate::ship::TargetSlot::target);
         let strong = own.strength.attack > AI_MIN_ATTACK;
         if let Some(t) = target.filter(|t| boarders.hostile(e, *t))
-            && let Ok((ttf, tship)) = targets.get(t)
+            && let Ok((ttf, tship, tdrift)) = targets.get(t)
         {
-            let surface = tf.translation.distance(ttf.translation) - lib.classes[ship.class].radius - lib.classes[tship.class].radius;
             if attacked.contains(&(t, e))
                 && boarders.can_grapple(e)
                 && !boarders.grappling(e, t)
@@ -60,20 +59,13 @@ pub(super) fn ai_boarding(
                 && !boarders.line_blocked(e, ttf.translation, t, &all_ships, &scenery)
                 && rng.f() < per_tick(AI_HARPOON_CHANCE, dt)
             {
-                commands.spawn(Grapple::new(e, t, (surface.max(0.0) / HARPOON_SPEED).max(0.1)));
-                sfx.write(Sfx { name: "Weapon_GrapHarpoon_Fire".into(), at: Some(tf.translation), vol: 0.7, max: 600.0 });
+                let tvel = velocity(&(ttf, Some(tship), tdrift));
+                // `harpoon_bears` checked a mount covers the target, so this fires.
+                fire_hook(&mut commands, &lib, (&mut shoot, &mut sfx), (e, ship, health, guns, tf), (t, ttf.translation, tvel));
             }
             if strong && boarders.can_board(e, t) && rng.f() < per_tick(AI_BOARD_CHANCE, dt) {
                 msg.write(BoardMsg::Board { boarder: e, target: t });
             }
-        }
-        // PROVISIONAL: mission ships also board a boardable hostile base in reach without targeting it.
-        if ms.is_some()
-            && strong
-            && let Some(t) = bases.iter().find(|t| boarders.can_board(e, *t))
-            && rng.f() < per_tick(AI_BOARD_CHANCE, dt)
-        {
-            msg.write(BoardMsg::Board { boarder: e, target: t });
         }
     }
 }

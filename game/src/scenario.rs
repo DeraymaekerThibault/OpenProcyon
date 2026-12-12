@@ -4,22 +4,41 @@ use crate::*;
 mod lighting;
 mod outcome;
 mod script;
+pub mod setup;
 mod spawn;
 
 pub use lighting::{Lighting, MapLighting, apply_lighting, lighting_of};
 #[cfg(test)]
 use outcome::end_line_id;
-pub use outcome::{END_LINE_SECS, EndLine, EndMessage, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
+pub use outcome::{END_LINE_SECS, EndLine, EndMessage, EndSummary, Outcome, RULE_PASS_SECS, RulePass, decide, force_outcome, outcome, start_undecided};
 pub use script::{scripted_kills, scripted_steps};
 pub use spawn::{
-    HOSTILE_TO_ALL, MapObject, Namer, PlayerColor, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, scenery_transform, spawn_scenario,
-    spawn_ship,
+    ClassKind, Namer, PlayerColor, SceneryKind, battle_alliances, faction, game_rotation, game_to_bevy, load_scenery, load_scenery_in, may_be_armed, scenery_kind,
+    scenery_transform, spawn_scenario, spawn_ship, takes_owner,
 };
 #[cfg(test)]
-use spawn::{ambient_effect, base_owner, setup_islands};
+use spawn::{ambient_effect, base_owner, skirmish_refusal};
 
 #[derive(Component)]
 pub struct Scenario;
+
+/// What kind of battle this is, set from the map at every battle start (`spawn_scenario`). `campaign` is the map's campaign flag
+/// (`map.json` `campaign`, `data::MapDoc::is_campaign`) and the only map-kind test of the rules it changes (#939): a computer ship
+/// looks for a target and a repair dock only within its scan range (`ship::in_reach`), docking at a tender gives the full refit
+/// (`docking`), the change-command-ship key does nothing (`ship::promote`), a ship captured by boarding leaves its named groups
+/// (`rules::Script::leave_groups`), and launching a mission writes the mission-start save (`campaign::start_save`). Absent (unit-test worlds) or without a map (the test
+/// arena): not a campaign map.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battle {
+    pub campaign: bool,
+}
+
+impl Battle {
+    /// Whether the battle (if any) is on a campaign map.
+    pub fn campaign(battle: Option<&Battle>) -> bool {
+        battle.is_some_and(|b| b.campaign)
+    }
+}
 
 /// Creation order within one kind of object (ships among ships, shells among shells), counted from 0 at every battle start. The
 /// original updates objects in creation order (docs/re/tick.md); systems whose random draws or tie-breaks depend on order go by this
@@ -115,12 +134,11 @@ pub fn reset_sim(world: &mut World) {
     world.insert_resource(fx::DetailScale(menu::detail_scale()));
     world.get_resource_or_insert_with(BattleEpoch::default).0 += 1;
     // Per-battle state no other start path clears: a restart (R, N, `restart`) never re-enters the Battle screen, so the summary
-    // counts started over only on the first battle; a mission sets no lobby roster or end rules, so a skirmish's stayed; the
+    // counts started over only on the first battle; a mission sets no lobby roster, so a skirmish's stayed; the
     // nebula module only replaces what the next map has (meteor plans and the in-nebula set were kept).
     world.insert_resource(crate::stats::GameStats::default());
     world.insert_resource(crate::docking::Tows::default());
     world.remove_resource::<crate::alliance::Roster>();
-    world.remove_resource::<crate::victory::Victory>();
     crate::nebula::reset(world);
 }
 
@@ -232,7 +250,7 @@ pub fn enter_battle(
     if sk.map.is_some() {
         cfg.map = sk.map.clone();
         cfg.groups = sk.plan(&lib);
-        cfg.ended = None;
+        (cfg.ended, cfg.mission_ship) = (None, None);
     }
     spawn_scenario(&mut commands, &assets, &lib, &fxl, &shapes, &asteroids, &cfg);
 }
@@ -246,8 +264,9 @@ pub fn leave_battle(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, old
     for e in &old {
         commands.entity(e).despawn();
     }
-    commands.remove_resource::<campaign::Mission>();
-    commands.remove_resource::<crate::rules::skirmish::SkirmishScript>();
+    commands.remove_resource::<crate::rules::BattleScript>();
+    commands.remove_resource::<campaign::CampaignRun>();
+    commands.remove_resource::<Battle>();
     commands.insert_resource(ship::Fleets::default());
     commands.queue(|world: &mut World| {
         world.resource_mut::<Orbit>().focus = None;
@@ -257,7 +276,9 @@ pub fn leave_battle(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands, old
 
 /// A fresh scenario must not inherit pause from the battle it replaces; keep the chosen game speed.
 pub fn reset_fleets(world: &mut World) {
-    world.remove_resource::<campaign::Mission>();
+    world.remove_resource::<crate::rules::BattleScript>();
+    world.remove_resource::<campaign::CampaignRun>();
+    world.remove_resource::<Battle>();
     world.insert_resource(ship::Fleets::default());
     world.insert_resource(crate::environment::Sensors::default());
     if let Some(mut orbit) = world.get_resource_mut::<Orbit>() {
@@ -308,6 +329,16 @@ fn apply_kills(ships: &mut Query<(&Ship, &mut Health), Without<lifeboats::Lifebo
 #[derive(Resource, Default)]
 pub struct RestartRequest(pub bool);
 
+/// A request to start the campaign's next mission (the Game Summary's next arrow, or the end of a battle without a summary), taken
+/// by `restart` once the battle runs again.
+#[derive(Resource, Default)]
+pub struct NextMission(pub bool);
+
+/// The campaign's next mission after this battle: a won battle of a campaign run whose mission has a next one (`campaign::next`).
+pub fn next_mission(run: Option<&campaign::CampaignRun>, outcome: Outcome) -> Option<String> {
+    run.filter(|_| outcome == Outcome::Victory).and_then(|r| campaign::next(&r.mission))
+}
+
 /// The respawned scenario is a fresh battle for the console: no cheats used, `god` off (the new script is vulnerable again).
 /// The developer view survives a restart of the same mission (`show` overlays are rebuilt) but not a different mission.
 fn reset_console_state(cheats: &mut crate::rules::console::Cheats, dev: &mut crate::rules::console::DevView, new_mission: bool) {
@@ -327,7 +358,7 @@ pub fn restart(
     mut cfg: ResMut<Config>,
     mut cheats: ResMut<crate::rules::console::Cheats>,
     mut dev: ResMut<crate::rules::console::DevView>,
-    mission: Option<Res<campaign::Mission>>,
+    (outcome, run, mut next_asked): (Res<Outcome>, Option<Res<campaign::CampaignRun>>, ResMut<NextMission>),
     shapes: Res<collision::Shapes>,
     asteroids: Res<data::AsteroidDefs>,
     old: Query<Entity, Or<(With<Scenario>, With<Transient>)>>,
@@ -343,15 +374,17 @@ pub fn restart(
     }
     // Not while the restarted battle loads: the frame count stands still then, and frame 400 would restart it again.
     let scripted = cfg.script == Some(crate::smoke::Script::Restart) && cfg.frame == 400 && loading.is_none();
-    // N after a won mission continues the campaign.
-    let next = mission.filter(|m| keys.just_pressed(KeyCode::KeyN) && m.script.ended.as_ref().is_some_and(|e| e.1)).and_then(|m| campaign::next(&m.id));
+    // N after a won mission, or the Game Summary's next arrow, continues the campaign.
+    let next_key = keys.just_pressed(KeyCode::KeyN) || std::mem::take(&mut next_asked.0);
+    let next = next_mission(run.as_deref(), *outcome).filter(|_| next_key);
     let asked = request.as_mut().is_some_and(|r| std::mem::take(&mut r.0));
     if !keys.just_pressed(KeyCode::KeyR) && !scripted && !asked && next.is_none() {
         return;
     }
     let new_mission = next.is_some();
     if new_mission {
-        cfg.map = next;
+        // `--ship` play-tests the one mission it was given with.
+        (cfg.map, cfg.mission_ship) = (next, None);
     }
     cfg.ended = None;
     reset_console_state(&mut cheats, &mut dev, new_mission);
@@ -366,6 +399,8 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(Outcome::Playing)
         .init_resource::<EndMessage>()
         .init_resource::<EndLine>()
+        .init_resource::<EndSummary>()
+        .init_resource::<NextMission>()
         .init_resource::<MapLighting>()
         .add_systems(Update, apply_lighting.run_if(resource_changed::<MapLighting>))
         .add_systems(OnEnter(menu::Screen::Battle), enter_battle)

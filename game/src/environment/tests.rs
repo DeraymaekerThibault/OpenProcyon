@@ -1,15 +1,25 @@
 use super::*;
 
-fn sensor_object(position: Vec3, radius: f32, group: &str, sight: f32) -> SensorObject {
-    SensorObject { at: position, sphere: (position, radius), sight: Some(sight), group: group.into(), shown: true, cloak: None, side: crate::Side(u8::MAX), scenery: false }
+/// `group`: the owner whose things share sight (a test's own numbering).
+fn sensor_object(position: Vec3, radius: f32, group: u8, sight: f32) -> SensorObject {
+    SensorObject {
+        at: position,
+        sphere: (position, radius),
+        sight: Some(sight),
+        group: Some(crate::Side(group)),
+        shown: true,
+        cloak: None,
+        side: crate::Side(u8::MAX),
+        scenery: false,
+    }
 }
 
 #[test]
 fn sight_uses_strict_surface_distance_and_three_dimensions() {
     let (a, b) = (Entity::from_bits(1), Entity::from_bits(2));
     let mut sensors = Sensors { primary: Some(a), ..default() };
-    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 10.0, "A", 100.0));
-    sensors.objects.insert(b, sensor_object(Vec3::X * 130.0, 20.0, "B", 100.0));
+    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 10.0, 0, 100.0));
+    sensors.objects.insert(b, sensor_object(Vec3::X * 130.0, 20.0, 1, 100.0));
     assert!(!sensors.in_sight(a, b, None), "equal to the range is outside");
     sensors.objects.get_mut(&b).unwrap().sphere.0.x -= 0.01;
     assert!(sensors.sees_now(b, None), "surface, not centre distance");
@@ -21,11 +31,11 @@ fn sight_uses_strict_surface_distance_and_three_dimensions() {
 fn group_sharing_excludes_unrelated_hidden_or_dead_observers() {
     let (a, b, c) = (Entity::from_bits(1), Entity::from_bits(2), Entity::from_bits(3));
     let mut sensors = Sensors { primary: Some(a), ..default() };
-    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, "A", 100.0));
-    sensors.objects.insert(b, sensor_object(Vec3::X * 200.0, 0.0, "B", 100.0));
-    sensors.objects.insert(c, sensor_object(Vec3::X * 150.0, 0.0, "Other ally", 100.0));
+    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, 0, 100.0));
+    sensors.objects.insert(b, sensor_object(Vec3::X * 200.0, 0.0, 1, 100.0));
+    sensors.objects.insert(c, sensor_object(Vec3::X * 150.0, 0.0, 2, 100.0));
     assert!(!sensors.sees_now(b, None));
-    sensors.objects.get_mut(&c).unwrap().group = "A".into();
+    sensors.objects.get_mut(&c).unwrap().group = Some(crate::Side(0));
     assert!(sensors.sees_now(b, None));
     sensors.objects.get_mut(&c).unwrap().shown = false;
     assert!(!sensors.sees_now(b, None));
@@ -38,8 +48,8 @@ fn group_sharing_excludes_unrelated_hidden_or_dead_observers() {
 fn cloak_script_visibility_no_primary_and_scenery_are_separate() {
     let (a, b) = (Entity::from_bits(1), Entity::from_bits(2));
     let mut sensors = Sensors { primary: Some(a), ..default() };
-    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, "A", 100.0));
-    sensors.objects.insert(b, sensor_object(Vec3::X * 80.0, 0.0, "B", 100.0));
+    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, 0, 100.0));
+    sensors.objects.insert(b, sensor_object(Vec3::X * 80.0, 0.0, 1, 100.0));
     sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![]);
     assert!(!sensors.sees_now(b, None));
     sensors.objects.get_mut(&b).unwrap().sphere.0.x = 10.0;
@@ -73,10 +83,7 @@ fn sensor_snapshot_tracks_ship_spheres_script_changes_and_cleanup() {
     app.insert_resource(lib).init_resource::<Sensors>().add_systems(Update, refresh_sensors);
     let tf = Transform::from_xyz(10.0, 20.0, 30.0).with_rotation(Quat::from_rotation_y(0.8));
     let ship = Ship { heading: 0.8, ..Ship::new(class, crate::Side::Player) };
-    let e = app
-        .world_mut()
-        .spawn((ship, tf, health, crate::PlayerShip, crate::ship::FleetMember("Player".into(), 0), crate::campaign::MissionShip { visible: true, ..default() }))
-        .id();
+    let e = app.world_mut().spawn((ship, tf, health, crate::PlayerShip, crate::ship::FleetMember(0), crate::campaign::MissionShip { visible: true, ..default() })).id();
     // Another human's command ship (a match, #744): the view stays the local player's, whichever ship the query meets last.
     let other = app
         .world_mut()
@@ -129,7 +136,7 @@ fn current_ribbon_follows_the_path_and_matches_the_push_width() {
 #[ignore = "needs imported assets"]
 fn mission4_current_pushes_the_way_nelsons_fleet_sails_out() {
     use bevy::mesh::VertexAttributeValues;
-    let mission = crate::campaign::load_id("mission04");
+    let mission = crate::rules::BattleScript::load_id("mission04");
     let path = |name: &str| -> Vec<Vec3> { mission.data["paths"][name].as_array().unwrap().iter().map(game_to_bevy).collect() };
     let current = Current::new(path("Mucullough path"));
     let route = path("Nelson exit route");
@@ -145,12 +152,12 @@ fn mission4_current_pushes_the_way_nelsons_fleet_sails_out() {
 
 #[test]
 fn cloud_blocks_crossing_and_interior_not_exterior_segments() {
-    let polygon = serde_json::json!([[0, 0], [10, 0], [10, 10], [0, 10]]);
+    let polygon = crate::rules::Region::from_json(&serde_json::json!([[0, 0], [10, 0], [10, 10], [0, 10]]));
     assert!(crosses(&polygon, Vec2::new(-5.0, 5.0), Vec2::new(15.0, 5.0)));
     assert!(crosses(&polygon, Vec2::new(5.0, 5.0), Vec2::new(15.0, 5.0)));
     assert!(!crosses(&polygon, Vec2::new(3.0, 5.0), Vec2::new(7.0, 5.0)), "same cloud does not obscure its interior");
     assert!(!crosses(&polygon, Vec2::new(-5.0, 15.0), Vec2::new(15.0, 15.0)));
-    let concave = serde_json::json!([[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [4, 4], [4, 10], [0, 10]]);
+    let concave = crate::rules::Region::from_json(&serde_json::json!([[0, 0], [10, 0], [10, 10], [6, 10], [6, 4], [4, 4], [4, 10], [0, 10]]));
     assert!(crosses(&concave, Vec2::new(2.0, 8.0), Vec2::new(8.0, 8.0)), "same cloud endpoints can cross its boundary");
 }
 /// The nebulae come from the battle's script, a campaign mission's or a skirmish map's alike (skirmish maps used to have none).
@@ -165,11 +172,11 @@ fn enabled_nebula_gates_short_sight_and_group_members_can_see_around_it() {
     assert!(sensors.can_see(Vec3::new(2.0, 0.0, -5.0), Vec3::new(8.0, 0.0, -5.0)));
     assert_eq!(sensors.hazards_at(Vec3::new(5.0, 0.0, -5.0)).collect::<Vec<_>>(), ["nebula"]);
     assert_eq!(sensors.hazards_at(Vec3::new(15.0, 0.0, -5.0)).count(), 0);
-    sensors.objects.insert(a, sensor_object(Vec3::new(-5.0, 0.0, -5.0), 0.0, "A", 100.0));
-    sensors.objects.insert(b, sensor_object(Vec3::new(15.0, 0.0, -5.0), 0.0, "B", 100.0));
+    sensors.objects.insert(a, sensor_object(Vec3::new(-5.0, 0.0, -5.0), 0.0, 0, 100.0));
+    sensors.objects.insert(b, sensor_object(Vec3::new(15.0, 0.0, -5.0), 0.0, 1, 100.0));
     assert!(!sensors.sees_now(b, None));
     assert!(sensors.in_scan(a, b), "the computer captain's scan is not blocked (not read)");
-    sensors.objects.insert(c, sensor_object(Vec3::new(15.0, 0.0, -15.0), 0.0, "A", 100.0));
+    sensors.objects.insert(c, sensor_object(Vec3::new(15.0, 0.0, -15.0), 0.0, 0, 100.0));
     assert!(sensors.sees_now(b, None));
     sensors.objects.remove(&c);
     env["nebulae"][0]["Nebula Occlusion On/Off"] = Value::from("FALSE");
@@ -194,7 +201,7 @@ fn whale_paths_loop_and_duplicate_points_do_not_hang() {
     assert_eq!(tf.translation, Vec3::ZERO);
 }
 
-/// A skirmish has no `Mission`: its whales still take their route and swim, so their clip plays (`clip_rates` reads the velocity).
+/// A skirmish map without a script has no `BattleScript`: its whales still take their route and swim, so their clip plays (`clip_rates` reads the velocity).
 /// They used to wait for a mission and float still on Shadow Dance (#707).
 #[test]
 fn a_skirmish_maps_whales_swim_without_a_mission() {
@@ -209,7 +216,7 @@ fn a_skirmish_maps_whales_swim_without_a_mission() {
     for _ in 0..30 {
         app.update();
     }
-    assert!(app.world().get_resource::<crate::campaign::Mission>().is_none());
+    assert!(app.world().get_resource::<crate::rules::BattleScript>().is_none());
     let x = app.world().get::<Transform>(whale).unwrap().translation.x;
     assert!(x > 1.0, "it swims along its route: {x}");
     let speed = app.world().get::<SpaceAnimal>(whale).unwrap().velocity.length();
@@ -235,8 +242,8 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
         .unwrap();
     // The player's ship sees 500 (a Man-O-War): the other ship 520 away (surface) is out of sight, 480 away in it.
     let mut sensors = Sensors { primary: Some(own), ..default() };
-    sensors.objects.insert(own, sensor_object(Vec3::ZERO, 0.0, "A", 500.0));
-    sensors.objects.insert(other, sensor_object(Vec3::X * 520.0, 0.0, "B", 500.0));
+    sensors.objects.insert(own, sensor_object(Vec3::ZERO, 0.0, 0, 500.0));
+    sensors.objects.insert(other, sensor_object(Vec3::X * 520.0, 0.0, 1, 500.0));
     sensors.advance_sightings(None, 0.0, 0.0);
     world.insert_resource(sensors);
     world.run_system_once(mark_unseen_ship_effects).unwrap();
@@ -272,8 +279,8 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
 fn view(apart: f32) -> (Sensors, Entity, Entity) {
     let (a, b) = (Entity::from_bits(1), Entity::from_bits(2));
     let mut sensors = Sensors { primary: Some(a), ..default() };
-    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, "A", 500.0));
-    sensors.objects.insert(b, sensor_object(Vec3::X * apart, 0.0, "B", 500.0));
+    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, 0, 500.0));
+    sensors.objects.insert(b, sensor_object(Vec3::X * apart, 0.0, 1, 500.0));
     (sensors, a, b)
 }
 fn fade(sensors: &Sensors, e: Entity) -> f32 {
@@ -368,7 +375,7 @@ fn fixed_step_sightings(sleep: std::time::Duration) -> Vec<(bool, f32)> {
     (0..120)
         .map(|i| {
             if i == 40 {
-                app.world_mut().resource_mut::<Sensors>().objects.insert(b, sensor_object(Vec3::X * 520.0, 0.0, "B", 500.0));
+                app.world_mut().resource_mut::<Sensors>().objects.insert(b, sensor_object(Vec3::X * 520.0, 0.0, 1, 500.0));
             }
             std::thread::sleep(sleep);
             app.update();

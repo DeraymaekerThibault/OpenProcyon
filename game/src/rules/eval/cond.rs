@@ -10,10 +10,13 @@ impl Script {
     fn hit_total(&self, w: &[Unit], c: &Value, by: Option<&str>) -> u32 {
         members(w, s(c, "Group/Unit Name")).iter().map(|u| by.map_or_else(|| self.hits.get(&u.e), |by| self.hits_by.get(&(by.into(), u.e))).copied().unwrap_or(0)).sum()
     }
-    /// How many entries of `list` (captures or kills by player) are of a unit of the condition's "Group/Unit" made by the team ("Team Name").
-    fn team_tally(&self, list: &[(Owner, Entity)], w: &[Unit], c: &Value) -> u32 {
-        let (team, ids) = (s(c, "Team Name"), ids(w, s(c, "Group/Unit")));
-        list.iter().filter(|(by, e)| ids.contains(e) && self.in_team(team, by)).count() as u32
+    /// How many entries of `list` (captures or kills by player) are of a unit of the condition's "Group/Unit" made by the team ("Team Name");
+    /// `left`: the groups a unit left since (a capture on a campaign map, `Script::leave_groups`) count too.
+    fn team_tally(&self, list: &[(Owner, Entity)], w: &[Unit], c: &Value, left: Option<&HashMap<Entity, Vec<GroupName>>>) -> u32 {
+        let (team, spec) = (s(c, "Team Name"), s(c, "Group/Unit"));
+        let ids = ids(w, spec);
+        let was_in = |e: &Entity| left.and_then(|l| l.get(e)).is_some_and(|g| g.iter().any(|g| *g == spec));
+        list.iter().filter(|(by, e)| (ids.contains(e) || was_in(e)) && self.in_team(team, by)).count() as u32
     }
     pub(in crate::rules) fn cond(&mut self, c: &Value, w: &[Unit], repeating: bool) -> bool {
         let Some(t) = RuleType::of(Role::Condition, c) else {
@@ -31,7 +34,7 @@ impl Script {
             }
             T::IsGroupInVolume | T::EnterVolume => self.group_in_volume(c, w, t == T::EnterVolume, repeating),
             T::ExitVolume => self.group_exited_volume(c, w),
-            // A live, visible ship of one of the team's players inside the volume (skirmish teams; anyone in the campaign).
+            // A live, visible ship of one of the team's players inside the volume.
             T::TeamMemberEntersVolume => {
                 let (team, vol) = (s(c, "Team Name"), self.volume(s(c, "Volume Name")));
                 w.iter().any(|u| u.alive && u.visible && self.in_team(team, &u.owner) && in_volume(vol, u.pos))
@@ -49,7 +52,9 @@ impl Script {
             T::GroupUnitVitalSectionHasXDamage => vital_section_holds(c, w),
             T::DoesGroupContainUnitName => {
                 let (g, unit) = s(c, "Unit Name").split_once(',').unwrap_or((s(c, "Unit Name"), ""));
-                w.iter().any(|u| u.alive && u.owner == g && u.name == unit) == b(c, "Exists?")
+                // A unit the battle never had (a historical map's placed ship whose fleet is not in play) answers neither way: the
+                // world keeps sunk units (`keep_sunk`), so only a never-placed one is missing. PROVISIONAL: the original always places it.
+                w.iter().any(|u| u.name == unit) && w.iter().any(|u| u.alive && u.owner == g && u.name == unit) == b(c, "Exists?")
             }
             T::IsShipInTow => {
                 let (x, y) = (ids(w, s(c, "Towing Group")), ids(w, s(c, "Target to Tow")));
@@ -80,13 +85,11 @@ impl Script {
             }
             T::GroupUnitDocked | T::GroupUnitIsDocked => {
                 let (a, bb) = (members(w, s(c, "Dockers Group/Unit Name")), members(w, s(c, "Targets Group/Unit Name")));
-                a.iter().any(|x| bb.iter().any(|y| self.docked.contains(&(x.e, y.e))))
+                a.iter().any(|x| bb.iter().any(|y| x.docked_at == Some(y.e)))
             }
-            // Retail reads each nebula's inside list, which keeps the ships a trapping nebula holds; a held ship rides the cloud's edge
-            // and can sit a step outside its polygon on this frame's positions, so the ships the nebulae acted on count too.
-            T::UnitIsWithinAnyNebula => {
-                members(w, s(c, "Unit Name")).iter().any(|u| u.alive && (self.in_nebula.contains(&u.e) || self.nebulae.iter().any(|p| in_volume(p, u.pos))))
-            }
+            // The group's first unit is on the inside list of a nebula (refreshed every 1.5 s, kept while a nebula traps); no polygon
+            // test of its own.
+            T::UnitIsWithinAnyNebula => members(w, s(c, "Unit Name")).first().is_some_and(|u| u.alive && self.in_nebula.contains(&u.e)),
             T::AllUnitsFromGroupHaveEnteredTriggerVolumeOnce => {
                 let key = Entered::AllOnce { group: s(c, "Group Name").into(), volume: s(c, "Volume Name").into() };
                 let vol = self.volume(s(c, "Volume Name")).clone();
@@ -95,22 +98,22 @@ impl Script {
                 seen.extend(m.iter().filter(|u| in_volume(&vol, u.pos)).map(|u| u.e));
                 !m.is_empty() && m.iter().all(|u| seen.contains(&u.e))
             }
-            // The original's count is the lifeboat table; an unknown player makes the condition false.
+            // The original's count is the lifeboat table only, never a boarding (#941); an unknown player makes the condition false.
             T::PlayerVsPlayerCaptureCount => {
                 let (a, bb) = (base(s(c, "Player Name A")), base(s(c, "Player Name B")));
                 let known = |p: &str| self.players.iter().any(|x| x == p);
-                let n = self.lifeboats_saved_by(a, bb) + self.base_captures.get(&(a.into(), bb.into())).copied().unwrap_or(0);
+                let n = self.lifeboats_saved_by(a, bb);
                 known(a) && known(bb) && cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Captures"))
             }
-            // Campaign maps have no teams: a capture by anyone of a unit of the group counts there.
+            // Captures by the team's players (mission 6 names its one team, whose member is the human's player).
             T::TeamHasCapturedAShipFromGroupUnit => {
                 let (team, group) = (s(c, "Team Name"), s(c, "Group/Unit"));
-                let n = self.team_tally(&self.captured, w, c);
+                let n = self.team_tally(&self.captured, w, c, Some(&self.captured_from));
                 self.event(EventKey::Captured { team: team.into(), group: group.into() }, n, f(c, "Number Of Captures"))
             }
             T::TeamHasDestroyedAShipFromGroupUnit => {
                 let (team, group) = (s(c, "Team Name"), s(c, "Group/Unit"));
-                let n = self.team_tally(&self.destroyed, w, c);
+                let n = self.team_tally(&self.destroyed, w, c, None);
                 self.event(EventKey::Destroyed { team: team.into(), group: group.into() }, n, f(c, "Number Of Ships Destroyed"))
             }
             // Each unit of the group counts once, the first time it is inside. PROVISIONAL: 'Team Name' is read as the team the rule
@@ -146,6 +149,7 @@ impl Script {
                 let n = self.kills.get(&(player.to_string(), kind == KillKind::Asteroid)).copied().unwrap_or(0);
                 self.event(EventKey::Killed { player: player.into(), kind }, n, 0.0)
             }
+            T::NoHumanControlledShipsRemain | T::NoTeamHasShips | T::TeamXHasNoShips | T::SkirmishGameComplete | T::TeamGameComplete => self.end_cond(t, c, w),
             t if t.is_engine() => self.ext_cond(t, c, w, repeating),
             other => {
                 self.warn(&format!("condition '{}'", other.name()));

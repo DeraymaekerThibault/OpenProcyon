@@ -108,6 +108,28 @@ fn a_joining_machine_takes_the_row_it_asks_for_when_free_and_a_filled_in_lobby_k
     assert_eq!((lobby.setup.slots[1].fleet.len(), lobby.free_row(1)), (1, None), "taken, with the setup's fleet");
 }
 
+/// Border Dispute's rows: Navy, Procyon, Navy, Procyon. Open map, every flag 0, the host on row 0.
+fn border_dispute() -> SkirmishSetup {
+    let row = |kind, race, team| SlotSetup { kind, race, team, flag: 0, fleet: vec![] };
+    SkirmishSetup {
+        map: "border_dispute".into(),
+        points: 300,
+        limit: 5,
+        draw: 0,
+        slots: vec![row(SlotKind::Human, Race::Navy, 0), row(SlotKind::Open, Race::Procyon, 1), row(SlotKind::Open, Race::Navy, 0), row(SlotKind::Open, Race::Procyon, 1)],
+    }
+}
+
+#[test]
+fn a_computer_on_the_other_team_leaves_the_next_open_row() {
+    // The host filled team 2 (row 1, Procyon). The joiner takes row 2, the second Navy, not the computer, and keeps its flag.
+    let mut lobby = Lobby::new(border_dispute(), "Host");
+    lobby.setup.slots[1].kind = SlotKind::Computer;
+    assert_eq!(lobby.free_row(0), Some(2));
+    lobby.seat(2, 1, "SYPIAC");
+    assert_eq!((lobby.setup.slots[2].kind, lobby.setup.slots[2].flag, lobby.seats[2].machine), (SlotKind::Human, 0, Some(1)));
+}
+
 #[test]
 fn ready_is_one_way_until_the_host_changes_that_rows_fleet_type_and_a_leaver_frees_its_row() {
     let mut lobby = Lobby::new(setup(2), "Host");
@@ -170,6 +192,23 @@ fn until(peers: &mut [&mut NetPeer], what: &str, done: impl Fn(&[&mut NetPeer]) 
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_machine_joining_past_a_computer_is_seated_on_the_next_open_row() {
+    let mut setup = border_dispute();
+    setup.slots[1].kind = SlotKind::Computer;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let mut h = NetPeer::host(listener);
+    let lobby = Lobby::new(setup, "Host");
+    h.open_lobby(hello("Host"), lobby);
+    let mut bob = joiner(&addr, hello("Bob"));
+    until(&mut [&mut h, &mut bob], "Bob on row 2", |p| {
+        // Bob's own copy of the lobby can arrive after his seat (a slower machine): wait for it too.
+        p[1].seat() == Some((2, 1)) && p[1].lobby().is_some() && p[0].lobby().is_some_and(|l| l.seats[2].name == "Bob")
+    });
+    assert_eq!(bob.lobby().unwrap().setup.slots[2].kind, SlotKind::Human, "the lobby Bob was sent has him on row 2");
 }
 
 #[test]
