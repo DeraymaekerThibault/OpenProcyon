@@ -691,7 +691,9 @@ pub fn sail(
                 if (d - tf.translation).with_y(0.0).length() < (s.speed.abs() * 3.0).max(lib.classes[s.class].radius) {
                     a.detour = None;
                 } else {
-                    s.waypoints.insert(0, d);
+                    // The detour is a waypoint like any other: clamped to the ship's border zone (kept as clamped, so it is
+                    // recognised and taken off next tick).
+                    a.detour = Some(s.add_waypoint(tf.translation, 0, d));
                 }
             }
         }

@@ -537,11 +537,13 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
         &Kind::Move { ship, to, append } => {
             release(world, ship);
             if direct(world, ship, player) {
+                let pos = world.get::<Transform>(ship).map_or(Vec3::ZERO, |t| t.translation);
                 if let Some(mut s) = world.get_mut::<Ship>(ship) {
                     if !append {
                         s.waypoints.clear();
                     }
-                    s.waypoints.push(to);
+                    let end = s.waypoints.len();
+                    s.add_waypoint(pos, end, to);
                     sail_on(&mut s);
                 }
             } else if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
@@ -553,8 +555,9 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if *ends {
                 release(world, *ship);
             }
+            let pos = world.get::<Transform>(*ship).map_or(Vec3::ZERO, |t| t.translation);
             if let Some(mut s) = world.get_mut::<Ship>(*ship) {
-                s.waypoints.clone_from(points);
+                s.set_course(pos, points.iter().copied());
                 sail_on(&mut s);
             }
             if let Some(&last) = points.last() {

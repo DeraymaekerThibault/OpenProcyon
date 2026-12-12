@@ -472,11 +472,13 @@ pub(in crate::rules) fn apply(
             }
             Fx::Border(u, zone) => {
                 each_dragon(env.dragons, &u, |d| d.border.clone_from(&zone));
-                each_ship(ships, u, |s| s.mission.border.clone_from(&zone));
+                // A ship's zone: the named polygon, or the world box when cleared (or the volume is unknown).
+                let polygon = zone.as_deref().map(|z| env.script.volume(z)).filter(|r| r.len() >= 3);
+                each_ship(ships, u, |s| s.ship.zone.polygon = polygon.cloned());
             }
             Fx::ReturnPoint(u, p) => {
                 each_dragon(env.dragons, &u, |d| d.home = Some(p));
-                each_ship(ships, u, |s| s.mission.return_point = Some(p));
+                each_ship(ships, u, |s| s.ship.zone.return_point = Some(p));
             }
             Fx::Towable(u, on) => marker(commands, u, !on, crate::docking::NoTow),
             Fx::Movable(u, on) => marker(commands, u, !on, crate::collision::Pinned),

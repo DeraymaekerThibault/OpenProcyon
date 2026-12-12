@@ -530,11 +530,30 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   computer skirmish ships carry swapped guns and that run's fit was not recorded, so it is unresolved. Simulated circles round an idle
   Cutter, aiming at its nearest section, with the computer helm: Carrack 43-48 units (retail 45-50), Barque 53-58 (retail 51-58).
 
-## Border zone for the human's ship, the dormant simple attack, the scanner (unchecked against play, 2026-11)
+## Border zone, the dormant simple attack, the scanner (unchecked against play, 2026-11; border zone #951)
+- **Every ship has a border zone on its waypoint follower** (#951). Its shape is the polygon of `Set Group/Unit Border Zone`, or, when none is
+  set, the world box with its buffer band (`world_min`..`world_max` in the map JSON, retail `World Size - Min` / `Max`; a map without them uses
+  the square of `world_half`). `Clear Group/Unit Border Zone` returns to the world box; `Set Group/Unit Border Zone Return Point` sets a fixed
+  return point. The zone exists on every map, not only in missions. Observable source for the box rather than the smaller `world_half` square
+  (the world box shrunk by `World Buffer Size`): the retail missions hide ships that sail off the map with "leave the world" volumes that lie
+  wholly in the buffer band, beyond `world_half` but inside the world box (mission 1 "FF Leave World" from 1722 with `world_half` 1500, mission 2
+  "ameliainvis" from 1574, mission 5 "Fishing Boats Go Out Of World" from 1866 with 1775, mission 6 "Dragonsremoved from world" from 1629,
+  mission 11 "Civ Galleon Goes Invisible" from 1948 with 1750, the tutorial's "AI Ships Off the World" from 2084 with 1925); their exit paths end
+  there too. A default zone of `world_half` would make them unreachable. PROVISIONAL: the exact edge (the box itself, or something between it
+  and `world_half`) is not measured.
+- **Waypoints are clamped when they are given**, never followed up afterwards. While the ship is inside its zone and no fixed return point is set,
+  it remembers its position as its last inside point. A new waypoint inside the zone is kept; one outside, given while the ship is inside, is moved
+  to where the line from the ship toward it leaves the zone; any waypoint given while the ship is outside is replaced by the return point (the fixed
+  one if set, else the last inside point). Nothing steers a ship that is already outside back in. Every goal goes through it (move orders,
+  avoidance, the attack routines, boarding, docking, towing, exploring, `Follow Path`, lifeboat launch); a fleet follower's formation slot does not.
 - **The human captain is held at a border.** At every captain think (0.5 s), for the fleet's human-captain ship that is outside its border zone, the throttle is set to zero;
   if it is the primary ship the helmsman's off-course line is spoken. Nothing steers the ship back: it coasts, and the player's throttle is zeroed again on the next think. A flag
-  on the captain that could switch this off was never found set for ships. Remake: `leash_player` steers the player's ship back toward the zone instead (Different, PROVISIONAL; the
-  original's rule is not built because the player's recovery under a zeroed throttle was not observed).
+  on the captain that could switch this off was never found set for ships. With the default zone this is what stops the human at the edge of the world.
+- Remake: `border.rs` (`Zone::clamp` through `Ship::set_course`, `think` for the human's throttle; the helm line in `crew.rs`). PROVISIONAL: the
+  default zone is unchecked in play (planned: order a ship beyond the world box and read its stored waypoint); a ship outside that was never inside
+  and has no fixed point keeps the waypoint it was given (the original's start value of the last inside point is unknown); the not-retail
+  `OP Follow Group` station is followed unclamped like a formation slot; the refused (red) order cursor for a point outside the zone is not drawn.
+  Dragons keep their own leash until #951's second step.
 - **Simple attack routine.** A stand-off attack (stand-off U(100, 250) for non-ship targets, or U(0.75 x mean effective range, mean long range) for ships, circling a random side, 1 % chance
   per update of re-drawing both) exists in the code but nothing selects it for a captain: no stance, order or chooser reaches it. Its only live effect is that creating a ship captain draws the
   follower's minimum throttle from U(0.65, 0.75) and its maximum as 1.0 (the remake's per-ship throttle draw). Nothing to build.

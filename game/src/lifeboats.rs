@@ -159,21 +159,13 @@ fn launch(
         let to = Vec3::new(offset.x, 0.0, -offset.y);
         let heading = if to.length_squared() > 1e-6 { crate::geom::heading_of(to) } else { ship.heading };
         let id = crate::spawn_ship(commands, assets, lib, fxl, &boat.name, ship.side, tf.translation, heading, None);
+        // The boat keeps its owner; the relation test makes it friendly to everyone. Its far drift point goes through its follower,
+        // so its border zone (the world box) clamps it to the map's edge.
+        let mut sail = Ship { heading, order: EngineOrder::Full, throttle: Some(throttle), ..Ship::new(lib.index(&boat.name), ship.side) };
+        sail.zone.world = ship.zone.world;
+        sail.set_course(tf.translation, [tf.translation + to * 10000.0]);
         // Removed after the insert: inserting a `Ship` adds a missing `MissionShip` back (a required component).
-        commands
-            .entity(id)
-            .insert((
-                Lifeboat,
-                Ship {
-                    heading,
-                    order: EngineOrder::Full,
-                    waypoints: vec![tf.translation + to * 10000.0],
-                    throttle: Some(throttle),
-                    // The boat keeps its owner; the relation test makes it friendly to everyone.
-                    ..Ship::new(lib.index(&boat.name), ship.side)
-                },
-            ))
-            .remove::<(crate::boarding::Boardable, MissionShip, crate::crew_arms::CrewArms)>();
+        commands.entity(id).insert((Lifeboat, sail)).remove::<(crate::boarding::Boardable, MissionShip, crate::crew_arms::CrewArms)>();
         present.push((None, owner.clone()));
     }
 }

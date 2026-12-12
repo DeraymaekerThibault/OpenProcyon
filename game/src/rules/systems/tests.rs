@@ -263,10 +263,10 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         ..Default::default()
     };
     let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true, None))).id();
-    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
-    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
+    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship.clone() }, health(), Transform::default(), ms(true, None))).id();
+    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship.clone() }, health(), Transform::default(), ms(true, None))).id();
     let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true, Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
-    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship }, health(), Transform::default(), ms(true, None))).id();
+    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship.clone() }, health(), Transform::default(), ms(true, None))).id();
     let target = side_for(&app, "Target");
     let foe = app
         .world_mut()
@@ -281,7 +281,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let persistent = app
         .world_mut()
         .spawn((
-            Ship { waypoints: route.clone(), ..ship },
+            Ship { waypoints: route.clone(), ..ship.clone() },
             health(),
             Transform::from_xyz(300.0, 0.0, 0.0),
             MissionShip { attack: vec!["Target".into()], stance: Stance::Persistent, ..ms(true, None) },
@@ -1205,4 +1205,30 @@ fn damage_acts_on_a_dragon_and_destroy_does_nothing() {
     app.update();
     let units = &app.world().resource::<RuleWorld>().0;
     assert!(units.iter().find(|u| u.e == dragon).expect("still a unit").alive, "still alive for the rules");
+}
+
+/// `Set Group/Unit Border Zone` gives a ship its polygon on any map: a path given afterwards is clamped to it point by point, and
+/// `Clear Group/Unit Border Zone` returns it to the world box, where an unknown volume also leaves it.
+#[test]
+fn a_border_zone_rule_clamps_the_path_given_after_it_and_clearing_it_returns_to_the_world_box() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group"],
+        "groups": {"Fleet": [1]},
+        "volumes": {"Zone": [[0, 0], [100, 0], [100, 100], [0, 100]]},
+        "paths": {"Out": [[50, 50, 0], [300, 50, 0]]},
+        "rules": [
+            once("zone", init(), serde_json::json!([{"Type": "Set Group/Unit Border Zone", "Group/Unit Name": "Fleet", "Polygon Name": "Zone"},
+                {"Type": "Group to follow path", "Group Name": "Fleet", "Path Name": "Out", "Find Closest Point": "FALSE", "Follow Mode": "to end"}])),
+            once("clear", when("Clear"), serde_json::json!([{"Type": "Clear Group/Unit Border Zone", "Group/Unit Name": "Fleet"}])),
+        ],
+    }));
+    let ship = order_ship(&mut app, 1, "Navy", Vec3::new(20.0, 0.0, -50.0));
+    app.update();
+    let s = app.world().get::<Ship>(ship).unwrap();
+    assert!(s.zone.polygon.is_some());
+    assert_eq!(s.waypoints[0], Vec3::new(50.0, 0.0, -50.0), "inside: kept");
+    assert!((s.waypoints[1] - Vec3::new(100.0, 0.0, -50.0)).length() < 1e-3, "outside: where the line leaves the zone: {}", s.waypoints[1]);
+    app.world_mut().resource_mut::<BattleScript>().script.flags.insert("Clear".into(), true);
+    app.update();
+    assert_eq!(app.world().get::<Ship>(ship).unwrap().zone.polygon, None, "back to the world box");
 }

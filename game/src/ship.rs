@@ -83,6 +83,7 @@ pub const DEFAULT_SHIP: &str = "Ship_Navy_Cutter";
 
 #[derive(Component, Clone, PartialEq)]
 #[require(TargetSlot, campaign::MissionShip, crate::field::FieldVelocity)]
+#[component(on_insert = crate::border::take_world)]
 pub struct Ship {
     pub class: usize,
     pub side: Side,
@@ -91,17 +92,18 @@ pub struct Ship {
     pub ang_vel: f32,
     pub order: EngineOrder,
     pub waypoints: Vec<Vec3>,
-    pub goal: Option<f32>,     // AI: heading to hold when there are no waypoints
-    pub cap: f32,              // script 'Max Throttle Percent': fraction of the ordered speed the ship may use
-    pub throttle: Option<f32>, // continuous command/captain speed fraction, independent of script cap
-    pub sail_energy: f32,      // nebula drain, separate from permanent sail damage
-    pub crew_speed: f32,       // engineers' factor on top speed (crew_arms::skill_factor)
-    pub crew_turn: f32,        // helmsman's factor on rudder torque
-    pub net: f32,              // energy nets on the hull: product of (1 - dissipated) over the active nets; 1.0 = free
-    pub avoid: f32,            // speed fraction with land close ahead (collision::contact_slow, AI ships only); 1.0 = clear
-    pub helm: Helm,            // rudder and torque boost as last set by the steer-to-point routine, held between its runs
-    pub towed: bool,           // on the end of a tow cable (rules `Tow Ship`): its engines are idle (exhaust)
-    pub tow_mass: f32,         // mass of the ship this one tows (0 = none): thrust works on both hulls
+    pub goal: Option<f32>,         // AI: heading to hold when there are no waypoints
+    pub cap: f32,                  // script 'Max Throttle Percent': fraction of the ordered speed the ship may use
+    pub throttle: Option<f32>,     // continuous command/captain speed fraction, independent of script cap
+    pub sail_energy: f32,          // nebula drain, separate from permanent sail damage
+    pub crew_speed: f32,           // engineers' factor on top speed (crew_arms::skill_factor)
+    pub crew_turn: f32,            // helmsman's factor on rudder torque
+    pub net: f32,                  // energy nets on the hull: product of (1 - dissipated) over the active nets; 1.0 = free
+    pub avoid: f32,                // speed fraction with land close ahead (collision::contact_slow, AI ships only); 1.0 = clear
+    pub helm: Helm,                // rudder and torque boost as last set by the steer-to-point routine, held between its runs
+    pub towed: bool,               // on the end of a tow cable (rules `Tow Ship`): its engines are idle (exhaust)
+    pub tow_mass: f32,             // mass of the ship this one tows (0 = none): thrust works on both hulls
+    pub zone: crate::border::Zone, // the border zone its waypoints are clamped to when given (`set_course`)
 }
 
 /// The original runs its steer-to-point law once per think (`THINK_SECS`) and keeps the rudder between runs; the physics still
@@ -140,7 +142,22 @@ impl Ship {
             helm: Helm::default(),
             towed: false,
             tow_mass: 0.0,
+            zone: default(),
         }
+    }
+
+    /// Gives the ship a new course from `pos`: every waypoint is clamped to its border zone as it is given (`border::Zone::clamp`).
+    /// The one way a course is set, except a fleet follower's formation slot (`follow_station`), which skips the clamp.
+    pub fn set_course(&mut self, pos: Vec3, points: impl IntoIterator<Item = Vec3>) {
+        self.waypoints = points.into_iter().map(|p| self.zone.clamp(pos, p)).collect();
+    }
+
+    /// Adds one waypoint, clamped as `set_course`, at `index` of the course (the end: an appended move order; the front: the collision
+    /// avoider's detour). Returns the point stored.
+    pub fn add_waypoint(&mut self, pos: Vec3, index: usize, p: Vec3) -> Vec3 {
+        let p = self.zone.clamp(pos, p);
+        self.waypoints.insert(index.min(self.waypoints.len()), p);
+        p
     }
 
     /// Drops the course and heading goal and orders a stop (the speed bleeds off on its own).
@@ -603,7 +620,9 @@ pub fn ai(
         let class = &lib.classes[s.class];
         let scan = class.sight * scans.get(e).map_or(1.0, |f| f.0);
         let explore_now = |s: &mut Ship, explore: &mut Explore, rng: &mut combat::SimRng| {
-            (s.waypoints, s.goal, s.order) = (vec![explore.goal(&cfg, e, tf.translation, scan, &mut rng.explore)], None, EngineOrder::Emergency);
+            let goal = explore.goal(&cfg, e, tf.translation, scan, &mut rng.explore);
+            s.set_course(tf.translation, [goal]);
+            (s.goal, s.order) = (None, EngineOrder::Emergency);
         };
         // A course the captain did not set itself and the ship is still under way on: a script's path or one the player drew. An
         // ended path (no waypoints left) or leftover points of a stopped ship are none.
@@ -657,7 +676,7 @@ pub fn ai(
         let ranges = if routine == attack::Routine::Frontal { attack::frontal_ranges(r, submerged) } else { (r, r) };
         let breakoff = breakoffs.entry(e).or_default();
         let Some(course) = attack::course_to(routine, tf.translation, s.heading, at, gap, ranges, now, breakoff) else {
-            s.waypoints = kept; // no new course: the one it held stands, with its speed order
+            s.waypoints = kept; // no new course: the one it held stands (clamped when it was given), with its speed order
             continue;
         };
         s.throttle = if routine == attack::Routine::Standoff && breakoff.is_none() {
@@ -665,8 +684,9 @@ pub fn ai(
         } else {
             attack::throttle(routine, key, tf.translation, s.heading, course[0])
         };
-        courses.insert(e, *course.last().unwrap_or(&tf.translation));
-        (s.waypoints, s.goal, s.order) = (course, None, EngineOrder::Emergency);
+        s.set_course(tf.translation, course);
+        courses.insert(e, *s.waypoints.last().unwrap_or(&tf.translation));
+        (s.goal, s.order) = (None, EngineOrder::Emergency);
         // A finished chase waits for orders at its last point (rules::mission_ai's path end).
         if let Ok(mut m) = scripted.get_mut(e) {
             m.stop_at_end = true;
@@ -1306,8 +1326,14 @@ pub(crate) struct FollowHelm {
 
 /// Puts a follower on its station: the course (`aim` while farther than 3 from the slot), the heading to hold, and the speed order and
 /// throttle for `wanted`. Shared by the fleet's followers (`fleet_follow`) and `OP Follow Group` (rules/systems/mission_ai.rs).
-pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Option<f32>, wanted: f32, helm: FollowHelm) {
-    ship.waypoints = if distance > 3.0 { vec![aim] } else { vec![] };
+/// `clamp_from`: the ship's position when the point is a destination clamped to its border zone (`Ship::set_course`); None for a
+/// formation slot, which the original follows unclamped.
+pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Option<f32>, wanted: f32, helm: FollowHelm, clamp_from: Option<Vec3>) {
+    match (distance > 3.0, clamp_from) {
+        (true, Some(pos)) => ship.set_course(pos, [aim]),
+        (true, None) => ship.waypoints = vec![aim],
+        (false, _) => ship.waypoints.clear(),
+    }
     ship.goal = goal;
     ship.order = if wanted < 0.01 {
         EngineOrder::Stop
@@ -1390,7 +1416,7 @@ pub fn fleet_follow(world: &mut World) {
                 if let Some(mut s) = world.get_mut::<Ship>(e) {
                     let goal = if pilot.hold { Some(crate::geom::heading_of(tf.rotation * Vec3::NEG_Z)) } else { None };
                     let helm = FollowHelm { top: full, max_share: EngineOrder::Emergency.fraction(), emergency_over_top: true };
-                    follow_station(&mut s, aim, distance, goal, wanted, helm);
+                    follow_station(&mut s, aim, distance, goal, wanted, helm, (!pilot.hold).then_some(here));
                 }
             }
         }

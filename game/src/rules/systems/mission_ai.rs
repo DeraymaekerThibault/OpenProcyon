@@ -1,5 +1,5 @@
-//! Mission AI, the rules' scripted layer over the computer captain (`ship::ai`): sides, hold fire, attack orders, tows, border
-//! leashes, follow orders and path following.
+//! Mission AI, the rules' scripted layer over the computer captain (`ship::ai`): sides, hold fire, attack orders, tows, follow
+//! orders and path following. Border zones are the waypoint follower's (`border.rs`).
 
 use super::*;
 use crate::EngineOrder;
@@ -79,22 +79,9 @@ pub(super) fn mission_ai(
             continue; // Movement/turning come from the shared tow constraint, not a rigid teleport.
         }
         if ms.towed_course.is_some() && !h.destroyed {
+            // The course it was given before the tow (clamped then) is taken up again as it was.
             ship.waypoints = ms.towed_course.take().unwrap_or_default();
             ship.order = EngineOrder::Full;
-        }
-        // Border zone: a ship outside its leash volume drops what it was doing and heads back (to its return point, else the
-        // zone's centre). PROVISIONAL: the original's border AI is unknown; this re-enters and resumes on the next frame inside.
-        if !primary
-            && !h.destroyed
-            && !busy.contains(e)
-            && let Some(back) = ms.border.as_deref().and_then(|z| leash(sc, z, ms.return_point, tf.translation))
-        {
-            ship.waypoints = vec![back];
-            ship.goal = None;
-            ship.order = EngineOrder::Full;
-            ship.throttle = None;
-            ms.stop_at_end = true;
-            continue;
         }
         if primary || h.destroyed || busy.contains(e) || held.contains(e) || pilot.is_some_and(crate::ship::FleetPilot::is_steering) {
             continue;
@@ -103,7 +90,7 @@ pub(super) fn mission_ai(
         if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() && ship.throttle != ms.throttle {
             ship.throttle = ms.throttle;
         }
-        // loops: restart an exhausted path
+        // loops: restart an exhausted path (its points were clamped when the path was given)
         if ship.waypoints.is_empty()
             && let Some(p) = ms.looping.clone()
         {
@@ -144,7 +131,7 @@ pub(super) fn mission_ai(
                 let aim = crate::ship::steer_round(here, slot, lpos, class.radius + lib.classes[lclass].radius);
                 let wanted = crate::ship::follow_speed(true, to.length(), lspeed, top, error);
                 let helm = crate::ship::FollowHelm { top, max_share: 1.0, emergency_over_top: false };
-                crate::ship::follow_station(&mut ship, aim, to.length(), Some(lheading), wanted, helm);
+                crate::ship::follow_station(&mut ship, aim, to.length(), Some(lheading), wanted, helm, None);
                 ms.stop_at_end = false;
             } else {
                 // Nothing to follow (the group is gone): stand still until a ship of it shows up.
@@ -183,46 +170,14 @@ pub(super) fn mission_ai(
     }
 }
 
-/// Where a unit outside its border zone `zone` should head: its return point, else the zone's centre. None while inside
-/// (or when the zone is unknown).
+/// Where a dragon outside its border zone `zone` should head: its return point, else the zone's centre. None while inside (or when
+/// the zone is unknown). PROVISIONAL: dragons leave this leash for the ship follower's clamp in #951 step 2; ships no longer use it.
 pub fn leash(sc: &Script, zone: &str, home: Option<Vec3>, pos: Vec3) -> Option<Vec3> {
     let vol = sc.volume(zone);
     if vol.len() < 3 || in_volume(vol, pos) {
         return None;
     }
     home.or_else(|| vol.centroid().map(|c| Vec3::new(c.x, pos.y, -c.y)))
-}
-
-/// A human's command ship on a border zone (missions 3, 9): steered back inside with the helmsman's off-course line. Every
-/// command ship is leashed on its own (a match has one per human).
-/// PROVISIONAL: the retail helm takeover is not decoded; the ship turns for the zone and resumes the player's orders inside.
-pub(super) fn leash_player(
-    mut mission: ResMut<BattleScript>,
-    mut ships: Query<(Entity, &mut Ship, &Transform, &MissionShip, &Health), With<crate::commands::Commander>>,
-    mut out: Local<std::collections::HashSet<Entity>>,
-) {
-    for (e, mut ship, tf, ms, h) in &mut ships {
-        let back = ms.border.as_deref().filter(|_| !h.destroyed).and_then(|z| leash(&mission.script, z, ms.return_point, tf.translation));
-        let was_out = out.contains(&e);
-        match back {
-            Some(p) => {
-                if !was_out {
-                    mission.script.helm_off_course = true;
-                }
-                ship.waypoints = vec![p];
-                ship.goal = None;
-                if ship.order == EngineOrder::Stop {
-                    ship.order = EngineOrder::Slow;
-                }
-                out.insert(e);
-            }
-            None if was_out => {
-                ship.waypoints.clear();
-                out.remove(&e);
-            }
-            None => {}
-        }
-    }
 }
 
 pub(super) fn follow_path(
@@ -239,7 +194,10 @@ pub(super) fn follow_path(
             continue;
         }
         let Ok(RuleShipItem { ship: mut sh, transform: tf, mission: mut ms, .. }) = ships.get_mut(*e) else { continue };
-        let full = points.to_vec(); // Continuous fleet followers supply leader-relative slots, not cloned path offsets.
+        // The path goes through the ship's follower, so its border zone clamps every point (`Ship::set_course`); a loop restarts
+        // with the clamped points. Continuous fleet followers supply leader-relative slots, not cloned path offsets.
+        sh.set_course(tf.translation, points.iter().copied());
+        let full = std::mem::take(&mut sh.waypoints);
         let from = if closest { (0..full.len()).nearest_to(tf.translation, |a| full[*a]).unwrap_or(0) } else { 0 };
         sh.throttle = None;
         ms.follow = None;

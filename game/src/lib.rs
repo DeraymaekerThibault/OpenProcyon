@@ -8,6 +8,7 @@ pub mod battle;
 pub mod bindings;
 pub mod blackhole;
 pub mod boarding;
+pub mod border;
 pub mod briefing;
 pub mod campaign;
 pub mod cli;

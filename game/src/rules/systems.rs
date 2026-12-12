@@ -21,7 +21,7 @@ use super::*;
 use apply::each_ship;
 pub use dev_console::enabled as console_enabled;
 pub use mission_ai::leash;
-use mission_ai::{follow_path, leash_player, mission_ai, path_points};
+use mission_ai::{follow_path, mission_ai, path_points};
 pub(super) use presentation::{EventFx, event_effect};
 pub use presentation::{MissionScreen, screen};
 use presentation::{music, nis_camera, presentation};
@@ -108,7 +108,7 @@ pub fn plugin(app: &mut App) {
                 (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
                     .run_if(resource_exists::<crate::campaign::CampaignRun>),
                 // The scripted-captain layer runs wherever a script does, as in the original (#939 step 7).
-                (mission_ai, leash_player).chain().after(crate::ai).in_set(crate::battle::Step::Captains),
+                mission_ai.after(crate::ai).before(crate::border::think).in_set(crate::battle::Step::Captains),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),

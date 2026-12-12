@@ -945,7 +945,7 @@ fn autopilot(
             s.ship.throttle = None;
         } else if g.distance(p.pos) > 60.0 || unrouted.is_some_and(|u| u.distance(p.pos) > 60.0) || foe.is_none() {
             // Near the goal itself (not a route point on the way, mission 6's shore) the bot creeps instead (order 1).
-            s.ship.waypoints = vec![g];
+            s.ship.set_course(p.pos, [g]);
             // Emergency Speed while the goal is far (a human's "+"; the computer captains run in at it too), Ahead Full for the last stretch
             // so the slower Emergency turn does not overshoot it.
             s.ship.order = if unrouted.is_some_and(|u| u.distance(p.pos) > EMERGENCY_DIST) { EngineOrder::Emergency } else { EngineOrder::Full };
