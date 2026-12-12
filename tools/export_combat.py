@@ -288,8 +288,10 @@ def scene_name(nodes):
 
 def gun_visual(root, gun, outdir):
     """Base + barrel models (own GLBs in outdir), barrel pivot and muzzle points, from the gun's MSB scene.
-    Base = the root node, barrel = its GunVerticalPivotPlacement child (optional), muzzles = GunMuzzlePlacement nodes
-    (positions in the base's frame, like the barrel mesh: the game draws both at minus the pivot inside the pitching barrel).
+    Base = the root node, barrel = the GunVerticalPivotPlacement node (optional). That pivot is usually a child
+    of the root (StarMortarHeavy). When it is the root itself (NovaMortar, Plasma2ndDeckMediumDestroyerSides)
+    the one mesh is the barrel and no base model is written. Muzzles = GunMuzzlePlacement nodes (positions in the
+    base's frame, like the barrel mesh: the game draws both at minus the pivot inside the pitching barrel).
     Node rotations other than yaw are ignored.
     """
     scene = scene_name(load(root, gun))
@@ -301,7 +303,7 @@ def gun_visual(root, gun, outdir):
     muzzles = [n for n in nodes.values() if n.kind == "GunMuzzlePlacement"]
     out = {}
     for role, n in (("base", base), ("barrel", barrel)):
-        if n is None:
+        if n is None or (role == "base" and barrel is base):
             continue
         glb = f"gun_{n.name}.glb"
         try:
@@ -350,8 +352,13 @@ def export(root, ship, outdir):
                     }
                     | {"visual": gun_visual(root, gun, outdir)}
                 )
+                # The second bullet a gun can be switched to: only the harpoon guns' grappling harpoon in retail.
+                second = g.get("BulletTypeName_Secondary")
+                if second and second != "NoBulletType":
+                    gun_defs[gun]["BulletTypeName_Secondary"] = second
             b = gun_defs[gun]["BulletTypeName_Primary"]
-            for name in (b, *EXTRA_BULLETS.get(b, ())):
+            second = gun_defs[gun].get("BulletTypeName_Secondary")
+            for name in (b, *EXTRA_BULLETS.get(b, ()), *((second,) if second else ())):
                 if name not in bullets:
                     bullets[name] = bullet_record(root, name, outdir)
             if label not in hp:
@@ -466,9 +473,16 @@ def export(root, ship, outdir):
         entity=ship,
         scene=scene,
         race=p.get("Ship Race", ""),
+        # "Solar Sail" or "Dark Matter" (the Procyon ironclads): picks the lookout's line for a sighted Procyon ship.
+        engine=p.get("EngineType", "Solar Sail"),
         **lifeboat_fields(p, sections),
         physics=base_safe_physics(root, ship),
-        core_hp=float(p["Core Damage Section Max HitPoints"]),
+        # The dragon class defines no core: its core is 0 from the start (#950). Any other class must have one.
+        core_hp=float(
+            p.get("Core Damage Section Max HitPoints", 0.0)
+            if ship.startswith("Animal_")
+            else p["Core Damage Section Max HitPoints"]
+        ),
         sections=sections,
         guns=guns,
         gun_defs=gun_defs,
@@ -501,7 +515,12 @@ def export(root, ship, outdir):
 
 
 def base_safe_physics(root, ship):
-    """Ship physics; bases author none (they never move), so they get static placeholders (Mass 1, no thrust/speed)."""
+    """Ship physics; bases author none (they never move), so they get static placeholders (Mass 1, no thrust/speed). An animal
+    class (the dragon) has physics but no core."""
+    if ship.startswith("Animal_"):
+        return export_physics(
+            root, ship, optional=("Core Damage Section Max HitPoints",)
+        )["properties"]
     try:
         return export_physics(root, ship)["properties"]
     except ValueError:

@@ -260,6 +260,47 @@ pickup rules have isolated regressions for volume entry, effect-release action, 
 Validation: 191 Rust / 75 Python tests, seven skips, and Classic isolated beacon screenshot `local/m2-sos-visible.png`.
 Normal-timeline pickup/rescue/towing continuation still needs owner playtesting.
 
+## Placement setups: every map (#939)
+
+The original applies a map's `*State Init* Setup Ship` and `*State Init* Setup Island` the same way on every map, campaign mission or
+skirmish map: neither action depends on the map's campaign flag (the rule recorded in #939; the actions carry no map-kind field, and
+the retail skirmish scripts use them exactly as the missions do). So on a skirmish map with a script, as in a mission:
+
+- **Setup Ship** gives the placed ship with its `World Object ID` its Can Be Boarded flag (`Boardable`; off unless TRUE) and the generic
+  crew of its `Crew Skill Level` (boarding strength, handling and sight; [crew.md](crew.md)), which adjusts the ship's crew and arms record. Iron War gives every ship `Boardable:
+  FALSE`, so nothing on that map can be captured, and its Ironclad an Elite crew. A human player's ship takes only the flag; its crew
+  comes from its posts. A fleet built in the lobby is not placed by the map, so no Setup Ship names it: it keeps its lobby crew and
+  stays boardable. Its stance and path run as ordinary rules.
+- **Setup Island** gives the base its owner (`Player/Owner`), its boarding strength (`Combat Strength`) and how its guns shoot: `Gunnery
+  Level` Green / Average / Elite scales the burst spread by 0.7 / 0.4 / 0.1 (the `CREW SKILL LEVEL` placeholder leaves it at 1), and
+  `AI Stance` Dummy keeps its guns silent, Neutral makes them fire only at ships that target it.
+- **A base is boardable from the start** on every map. Setup Island has no boardable field; a `Set Group/Unit Boardable` rule changes the
+  flag (missions 2, 5, 6, 11 and the tutorial turn theirs off at world init). A map file can store a per-object "can be boarded"
+  value in an object's state, but no shipped map has object state (every placed object's `HasState` is false), so the importer has
+  nothing to carry. A base takes part in boarding only with a combat strength ([boarding.md](boarding.md) §1).
+
+Implementation (#939 step 9): one spawn path for every map, `scenario::spawn::spawn_map`. It loads the map's rule file with one loader
+(`rules::BattleScript::load`: `mission.json` for a mission, else `script.json`), places the map's objects, reads the setups with one reader
+(`scenario/setup.rs`), places the bases (`spawn_bases`), then spawns every fleet through one fleet routine (`spawn_fleet_ship`) that writes
+each ship's crew and arms record: a mission's ships from its rule file, a skirmish map's from the lobby (or, on the command line, a
+historical map's own placed fleets as the lobby launches them). The human's ships in a campaign run fill their record from the roster
+(`crew_arms::campaign_records`); `crew_arms::apply` applies every record. One rule for what has no setup, on every map (PROVISIONAL, the
+original's values are not read):
+
+- A ship no Setup Ship names is boardable (a placed object starts boardable) and, when a computer plays it and its fleet brings no named
+  crew, has the Average generic crew. No retail map places such a ship; a lobby-built fleet is not placed by the map, so it is one.
+- A base no Setup Island names belongs to its map object's player, takes no part in boarding (it has no combat strength: the field is
+  what seeds it, so a Setup Island's `Combat Strength: 0`, as Convoy Raid's armed asteroid 138 and every mission base, stands too) and
+  fires with the unscaled spread (factor 1, what the placeholder leaves). Before step 9 a skirmish base without one had strength 50 (also
+  for an explicit 0) and fired at factor 0.5; every retail skirmish base has a Setup Island, so only asteroid 138 and mods' maps without a
+  script see the change. A gunless base class is still a rules unit with its sections on every map (mission 6 wins on the stockade's).
+- An island no Setup Island names is NO PLAYER's; with guns (a volcano) it fires on every ship with perfect aim and cannot be boarded. A
+  volcano a Setup Island names takes it, as any base.
+- Placed space whales and dragons start visible; missions 1 and 2 hide their whales with their own world-start rules.
+
+When two setups name one object, the first in rule order counts (PROVISIONAL: which one the original keeps is not checked; the old
+skirmish reader kept the last).
+
 ## Missions 2-13 (first pass, untested in play)
 `--mission N` loads `maps/missionNN/mission.json` through the same rule interpreter; only mission 1 has the scripted opening NIS (`briefing.rs`).
 Rules call the human group "Player0 Group"; `Script::new` rewrites it to the TWT's player name. That group is every ship the human
@@ -325,7 +366,7 @@ Added: Exit Volume, Group Destroyed/Under Attack, Fired X Shots, vital-section (
 Set Group Throttle Percent, Stop Timer, Destroy, Teleport, Transfer, Ram (as attack), Task Failed, All Units entered volume once,
 Set Current Objective Point On Ship, NIS Focus on Main Ship, NIS Position Camera Relative to Object (PROVISIONAL: as Attach Camera),
 Cloak State (PROVISIONAL: hidden and untargetable).
-Also: Unit is Within any Nebula (PROVISIONAL: any 'Setup Nebula' polygon counts, nebula.rs `polygons`), Set Ship Name (the
+Also: Unit is Within any Nebula (the group's first unit on a nebula's inside list, docs/re/nebula-landmark.md), Set Ship Name (the
 retail string from the install's strings, exported as `ship_names` in the media JSON; sets the banner label only), Set Ship Top
 Speed Percentage (PROVISIONAL: same cap as max throttle), and the 'Goto Next Level' victory line ("Mission N complete.", N = the
 mission just won, from its World name). Silently ignored presentation/leash actions: NIS Zoom, NIS gun accuracy, NIS object visibility,
@@ -336,10 +377,9 @@ Still missing (warned at runtime, ignored), with the missions they block:
   (`lifeboats.rs`, `docs/re/lifeboats.md` §9); boarding is separate (`docs/re/boarding.md`: missions 6, 9-12 capture/defence), with AI boarding
   limited to boardable bases. Mission 1 and 2 pickup/fallback paths are exercised by scripted smoke only, not yet by a normal-combat replay.
 - (done) mission 9 specials (`If Mortar explodes within Area`, Dark Matter explosion, Teleport Longboat): the autoplay bot completes
-  mission 9 with them (#68). A ship handed to the human in the same rule as `Set Group Throttle Percent` is stopped, not capped:
-  the hand-off is applied after the rule's other actions, and a cap of 0 left mission 9's Longboat unable to move. The human's other
-  fleet ships are treated the same way: mission 4 stops 'Player0 Group' at each cutscene and never sets it back, and as a cap that froze
-  the RLS Beans (and the RLS Swiftsure once it joins) for the rest of the mission.
+  mission 9 with them (#68). `Set Group Throttle Percent` sets the current throttle (0..1) of every
+  ship of the group, the human's included, on every map; it is no cap (the original's rule as recorded in #939), so mission 9's Longboat
+  and mission 4's escorts stop and sail again on the next order.
 - dragons (`Dragon - Set AI Stance/Damage Threshold`; dragons are not spawned): missions 6-8 dragon encounters.
 - (done, provisional) Etherium currents (`*State Init* Setup Etherium Current`, missions 3, 4, 10): planar push plus two flowing textured river ribbons
   on each available path; one mission 10 setup references missing `ebend`. Weather damage now uses the separate retail nebula tables instead of weapon bullets

@@ -9,8 +9,9 @@ Disney or the original developers.
 
 ## Status
 
-Early development. Skirmish battles on the retail maps work; the current focus is skirmish end to end (milestone v0.2), then
-the campaign (v0.3). All 13 campaign missions load; missions 2-13 are first-pass. Status per rule of the original: the project board "OpenProcyon fidelity: every rule of the original".
+Early development. v0.3 plays skirmish battles on the retail maps against the computer or over the network (LAN, or the internet
+through a relay server: no port forwarding), and freezes the mod format (format 1). The mod and mission editor is a separate project,
+OpenProcyon-editor (v0.1). All 13 campaign missions load; missions 2-13 are first-pass. Status per rule of the original: the project board "OpenProcyon fidelity: every rule of the original".
 
 ## Download and play
 
@@ -48,15 +49,17 @@ The import goes to `assets/` in this checkout. Pass `--out <dir>` to put it else
 `~/.local/share/openprocyon/assets` (Windows: `%APPDATA%\openprocyon\assets`) or `PROCYON_ASSETS`.
 Installs with community mods can be imported too.
 
-Options > Graphics (also Esc > Options in a battle) turns the Remaster look on or off and sets how heavy that look is.
-With nothing saved, the game starts in the classic look. Quality Low, Medium or High sets every group at once; each group
-can be set on its own, and the page then shows Custom. Lighting and shadows, volumes (nebulae, black holes, sky gas),
-particles and smoke, crew and sails, and screen effects (contact shadows and ambient occlusion) are the five groups.
-Once Remaster is on, High leaves that profile as it was made. A change of Remaster or of a group applies the next time
-the game starts. In a battle, L (Control Options: Remaster / Classic) compares the two looks when Remaster is on, and
-does nothing while it is off. Options > Comfort (also in the Esc menu), not retail, is separate from those
-groups: camera shake, colour fringing, vignette, bloom and screen flashes, each on until turned off. A change
-applies when the next battle starts. With nothing saved, the picture stays as it is. What each toggle turns off is in
+Options > Graphics (also Esc > Options in a battle) chooses the look and how heavy it is.
+Look is Classic, or any installed mod that ships a render profile (the bundled Remaster look, or one you added).
+That choice is the mod list, the same one as the Mods screen, and a different look is drawn the next time the game starts.
+Quality Low, Medium or High sets every group at once; each group can be set on its own, and the page then shows Custom.
+Lighting and shadows, volumes (nebulae, black holes, sky gas), particles and smoke, crew and sails, and screen effects
+(contact shadows and ambient occlusion) are the five groups. They apply to whichever look is loaded. High leaves that
+profile as it was made. With Classic the quality rows are greyed out, because there is nothing to turn down.
+A change of quality applies from the next battle, including a restart of the one you are in.
+Options > Comfort, beside Graphics, is camera shake, colour fringing, vignette, bloom and screen flashes.
+Each starts on. Turning one off clears that effect from the next battle. With nothing saved, the picture stays as authored.
+With the classic look the page says "Classic look". What each row changes is in
 [docs/modding.md](docs/modding.md) under "Graphics mods".
 
 ## How to help

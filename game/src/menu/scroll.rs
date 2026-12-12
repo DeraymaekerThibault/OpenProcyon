@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use super::{CtrlUi, InGame, MISSION_ROWS, MOD_ROWS, MissionList, ModList, Page, SaveUi, Screen, Skirmish, offered};
+use super::{CtrlUi, InGame, MISSION_ROWS, MOD_ROWS, MissionList, ModList, NetMenu, Page, SaveUi, Screen, Skirmish, offered};
 use crate::bindings::Bindings;
 use crate::combat::Library;
 
@@ -11,6 +11,8 @@ use crate::combat::Library;
 pub const MAP_ROWS: usize = 8;
 /// Rows of the Ship Types Available list.
 pub const SHIP_ROWS: usize = 8;
+/// Rows of the multiplayer game list that fit its area. PROVISIONAL: the original's list scrolls; its row count is not measured.
+pub const GAME_ROWS: usize = 7;
 /// Rows of a save list.
 pub const SAVE_ROWS: usize = 10;
 /// Rows of the Control Options list on its own screen and inside the in-game menu.
@@ -58,9 +60,23 @@ pub fn scroll_mods(mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, sta
 pub fn scroll_missions(mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, state: Res<State<Screen>>, mut missions: ResMut<MissionList>) {
     let dy = wheel_dy(&mut wheel);
     if dy != 0.0 && *state.get() == Screen::Missions {
-        let max = max_first(missions.list.len(), MISSION_ROWS);
+        let max = max_first(missions.rows().len(), MISSION_ROWS);
         missions.scroll = wheel_step(missions.scroll, dy, max);
     }
+}
+
+/// Mouse wheel scrolls the multiplayer game list.
+pub fn scroll_games(mut wheel: MessageReader<bevy::input::mouse::MouseWheel>, state: Res<State<Screen>>, mut net: ResMut<NetMenu>) {
+    let dy = wheel_dy(&mut wheel);
+    if dy != 0.0 && *state.get() == Screen::GameList {
+        let max = max_first(net.rows.len(), GAME_ROWS);
+        net.scroll = wheel_step(net.scroll.min(max), dy, max);
+    }
+}
+
+/// The game list's first visible row: its scroll, kept in range as games come and go.
+pub fn game_first(net: &NetMenu) -> usize {
+    net.scroll.min(max_first(net.rows.len(), GAME_ROWS))
 }
 
 /// Mouse wheel scrolls the save lists.
@@ -150,5 +166,37 @@ mod tests {
         assert_eq!(app.world().resource::<SaveUi>().scroll, 2, "stops at the last full window");
         wheel(&mut app, 1.0);
         assert_eq!(app.world().resource::<SaveUi>().scroll, 1);
+    }
+
+    /// The game list scrolls past its seven rows, and its first row follows games going away.
+    #[test]
+    fn the_game_list_scrolls_and_stays_in_range_as_games_go() {
+        let row = |id| super::super::GameRow {
+            id,
+            name: "g".into(),
+            map: "m".into(),
+            historical: false,
+            players: 1,
+            max: 2,
+            status: crate::commands::net::discovery::Status::Ready,
+            selected: false,
+            code: None,
+            other_version: false,
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
+            .init_state::<Screen>()
+            .insert_resource(NetMenu { rows: (0..GAME_ROWS as u64 + 3).map(row).collect(), ..default() })
+            .add_message::<bevy::input::mouse::MouseWheel>()
+            .add_systems(Update, scroll_games);
+        app.world_mut().resource_mut::<NextState<Screen>>().set(Screen::GameList);
+        app.update();
+        for _ in 0..5 {
+            wheel(&mut app, -1.0);
+        }
+        assert_eq!(app.world().resource::<NetMenu>().scroll, 3, "stops at the last full window");
+        let mut net = app.world_mut().resource_mut::<NetMenu>();
+        net.rows.truncate(GAME_ROWS + 1);
+        assert_eq!(game_first(&net), 1, "two games went: the list shows its last window");
     }
 }

@@ -11,6 +11,16 @@ mod ambient_tests {
     }
 }
 
+mod refusal_tests {
+    use super::skirmish_refusal;
+    #[test]
+    fn a_map_without_players_is_refused_with_a_message_not_a_panic() {
+        assert!(skirmish_refusal("m", &serde_json::json!({"players": []})).unwrap().contains("map \"m\" has no players"));
+        assert!(skirmish_refusal("m", &serde_json::json!({})).is_some(), "no `players` key at all");
+        assert_eq!(skirmish_refusal("m", &serde_json::json!({"players": [{"name": "P"}]})), None);
+    }
+}
+
 mod rule_pass_tests {
     use super::*;
     #[test]
@@ -184,6 +194,143 @@ mod rotation_tests {
         let scenery = w.query_filtered::<&crate::docking::Dockable, Without<Ship>>().iter(w).filter(|d| d.enabled).count();
         assert_eq!(ships, 1, "the player's tender");
         assert_eq!(scenery, 2, "red_rover's Montgomery and pirate bases");
+        assert_eq!(w.get_resource::<crate::scenario::Battle>(), Some(&crate::scenario::Battle { campaign: false }), "a skirmish map is no campaign map");
+    }
+
+    /// A battle spawned from `cfg` as `enter_battle` spawns it, the commands applied.
+    fn battle(lib: Library, cfg: Config) -> App {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy::world_serialization::WorldAsset>()
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<AudioSource>()
+            .init_asset::<crate::fx::EffectMaterial>()
+            .insert_resource(lib)
+            .init_resource::<fx::FxLib>()
+            .init_resource::<collision::Shapes>()
+            .init_resource::<data::AsteroidDefs>()
+            .init_resource::<ship::Fleets>()
+            .init_resource::<crate::combat::ArmedBank>()
+            .init_resource::<State<crate::menu::Screen>>()
+            .init_resource::<NextState<crate::menu::Screen>>()
+            .insert_resource(Orbit { yaw: 0.0, pitch: 0.0, dist: 60.0, focus: None })
+            .insert_resource(Config { speed: 1.0, ..cfg });
+        app.world_mut()
+            .run_system_once(|mut c: Commands, a: Res<AssetServer>, l: Res<Library>, f: Res<fx::FxLib>, s: Res<collision::Shapes>, r: Res<data::AsteroidDefs>, cfg: Res<Config>| {
+                spawn_scenario(&mut c, &a, &l, &f, &s, &r, &cfg)
+            })
+            .unwrap();
+        app
+    }
+
+    /// Each ship's world object id, Boardable flag and skill, generic crew, and whether it is a command ship.
+    fn placed_ships(w: &mut World) -> Vec<(i64, bool, crate::boarding::Skill, Option<crate::boarding::Skill>, bool)> {
+        w.query::<(&crate::campaign::MissionShip, &crate::boarding::Boardable, &crate::crew_arms::CrewArms, Has<crate::commands::Commander>)>()
+            .iter(w)
+            .map(|(m, b, r, c)| (m.id, b.on, b.skill, r.generic, c))
+            .collect()
+    }
+
+    /// #939: a skirmish map's Setup Ship applies as in a mission. Iron War's script makes no ship boardable and gives the Ironclad an
+    /// Elite crew; the human's ships keep the crew of their posts.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn iron_war_from_the_lobby_takes_its_setup_ships() {
+        let lib = crate::testutil::lib();
+        let mut sk = crate::menu::tests::skirmish("iron_war");
+        crate::menu::LobbyScenario::parse("map=iron_war;slots=human,computer,computer").unwrap().apply(&mut sk, &lib).unwrap();
+        let groups = sk.plan(&lib);
+        assert_eq!(groups.len(), 3, "Navy 1, Navy 2 and the Ironclad play");
+        let mut app = battle(lib, Config { map: Some("iron_war".into()), groups, ..default() });
+        let ships = placed_ships(app.world_mut());
+        assert_eq!(ships.len(), 6, "{ships:?}");
+        assert!(ships.iter().all(|s| !s.1), "Setup Ship 'Boardable: FALSE' on every ship: {ships:?}");
+        let ironclad = ships.iter().find(|s| s.0 == 1).unwrap();
+        assert_eq!((ironclad.2, ironclad.3), (crate::boarding::Skill::Elite, Some(crate::boarding::Skill::Elite)), "the Ironclad's crew is Elite");
+        // The human's command ship (RLS Star Finder, Elite in the script) keeps the crew of its posts, not the script's skill.
+        let ours = ships.iter().find(|s| s.4).unwrap();
+        assert_eq!((ours.0, ours.2, ours.3), (22, crate::boarding::Skill::Average, None));
+    }
+
+    /// #939 step 9: `--map` on a historical map places the map's own fleets, as the lobby launches it (the command-line fleets would
+    /// leave out the fleets its end rules name), with their Setup Ships; an open map takes the command-line fleets.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_historical_map_from_the_command_line_places_its_own_fleets() {
+        let cutters = |map: &str| Config { map: Some(map.into()), player: "Ship_Navy_Cutter".into(), enemies: vec!["Ship_Navy_Cutter".into()], ..default() };
+        let mut app = battle(crate::testutil::lib(), cutters("iron_war"));
+        let w = app.world_mut();
+        let ships = placed_ships(w);
+        let mut ids: Vec<i64> = ships.iter().map(|s| s.0).collect();
+        ids.sort();
+        let mut placed: Vec<i64> = crate::data::map_json("iron_war").unwrap()["ships"].as_array().unwrap().iter().filter_map(|s| s["id"].as_i64()).collect();
+        placed.sort();
+        assert_eq!(ids, placed, "every ship is one the map placed: {ships:?}");
+        assert!(ships.iter().all(|s| !s.1), "with their Setup Ships");
+        assert_eq!(ships.iter().filter(|s| s.4).count(), 1, "one command ship, the human's");
+        let mut app = battle(crate::testutil::lib(), cutters("red_rover"));
+        let w = app.world_mut();
+        assert!(placed_ships(w).iter().all(|s| s.0 == -1), "an open map takes the command-line fleets");
+    }
+
+    /// #939 step 9: one base rule on every map. Mission 5's Waystation Grant and pirate base have no Setup Island: each is a rules unit
+    /// (the opening dock rule waits for Grant; the mission is won by destroying the pirate base's mission section, so it needs its guns
+    /// and hit points), of the map object's player (none here: NO PLAYER until 'Set Player Owners & AI'), boardable but with no combat
+    /// strength, and firing with the unscaled spread, as a skirmish base without one.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_base_without_a_setup_island_is_the_same_rules_unit_on_every_map() {
+        let mut app = battle(crate::testutil::lib(), Config { map: Some("mission05".into()), ..default() });
+        let w = app.world_mut();
+        let bases: Vec<(String, crate::campaign::MissionBase, Option<i32>, Option<crate::combat::IslandGunnery>, bool)> =
+            w.query::<(
+                &data::crew_nodes::SceneryType,
+                &crate::campaign::MissionBase,
+                Option<&crate::boarding::Boardable>,
+                Option<&crate::combat::IslandGunnery>,
+                Has<crate::combat::Health>,
+            )>()
+            .iter(w)
+            .map(|(t, b, board, g, h)| (t.0.clone(), *b, board.map(|b| b.strength.defend), g.copied(), h))
+            .collect();
+        let grant = bases.iter().find(|b| b.0 == "Base_Grant").expect("Base_Grant is a MissionBase");
+        let pirate = bases.iter().find(|b| b.0 == "Base_Pirate").expect("Base_Pirate is a MissionBase");
+        let mission = crate::rules::BattleScript::load_id("mission05");
+        let table = w.resource::<crate::alliance::Alliances>();
+        let mut player = grant.1.unit(Entity::PLACEHOLDER, &Transform::default(), 0.0, table);
+        (player.primary, player.owner, player.id) = (true, mission.script.player().into(), -2);
+        let e = w
+            .query_filtered::<Entity, With<crate::campaign::MissionBase>>()
+            .iter(w)
+            .find(|e| w.get::<data::crew_nodes::SceneryType>(*e).is_some_and(|t| t.0 == "Base_Grant"))
+            .unwrap();
+        let mut units = vec![player, grant.1.unit(e, &Transform::default(), 0.0, w.resource::<crate::alliance::Alliances>())];
+        mission.script.tag(&mut units);
+        assert!(mission.script.dock_targets(&units).contains(&e), "the opening dock rule waits for Grant");
+        assert!(pirate.4, "the pirate base has its hit points");
+        assert_eq!(pirate.1.side, crate::alliance::NEUTRAL, "no owner until 'Set Player Owners & AI'");
+        let unset = crate::scenario::setup::IslandSetup::UNSET.gunnery;
+        assert_eq!((pirate.2, pirate.3), (Some(0), Some(unset)), "no Setup Island: no part in boarding, the unscaled spread");
+    }
+
+    /// Mission 11's pirate asteroids are island objects with guns and hit points (read from the original's data), owned by their own player.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn mission_11_armed_asteroids_become_armed_bases_owned_by_the_armed_asteroids_player() {
+        let mut app = battle(crate::testutil::lib(), Config { map: Some("mission11".into()), ..default() });
+        let w = app.world_mut();
+        let side = w.resource::<crate::alliance::Alliances>().side_of("Armed Asteroids");
+        let rocks: Vec<(Side, bool)> = w
+            .query::<(&data::crew_nodes::SceneryType, &crate::campaign::MissionBase, Has<crate::combat::ArmedBase>, Has<crate::combat::Health>)>()
+            .iter(w)
+            .filter(|(t, ..)| t.0.ends_with("_Armed"))
+            .map(|(_, b, a, h)| (b.side, a && h))
+            .collect();
+        assert_eq!(rocks.len(), 32);
+        assert!(rocks.iter().all(|r| Some(r.0) == side && r.1), "{rocks:?}");
     }
 
     /// A skirmish fleet starts with its map slot's formation type but holds none: no ship follows a slot, so the captain drives them.
@@ -248,35 +395,46 @@ mod rotation_tests {
     fn decided_outcome_is_final() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.init_resource::<Time>().insert_resource(Outcome::Victory).init_resource::<EndMessage>().init_resource::<EndLine>().insert_resource(Config {
-            player: "Ship_Navy_Cutter".into(),
-            map: Some("red_rover".into()),
-            speed: 1.0,
-            ..default()
-        });
+        app.init_resource::<Time>()
+            .insert_resource(Outcome::Victory)
+            .init_resource::<EndMessage>()
+            .init_resource::<EndLine>()
+            .init_resource::<EndSummary>()
+            .insert_resource(Config { player: "Ship_Navy_Cutter".into(), map: Some("red_rover".into()), speed: 1.0, ..default() });
         app.world_mut().run_system_once(outcome).unwrap(); // no PlayerShip left
         assert!(*app.world().resource::<Outcome>() == Outcome::Victory);
     }
-    /// A mission's rules end it through the same decision as a skirmish: the outcome is set at once (the Game Summary countdown starts),
-    /// and the battlefield shows no end line (the mission keeps its own end text). Asset-free.
+    /// #939 step 8: one end path. A battle's rules end it (a mission's as a skirmish's) on the once-a-second pass: the end line shows
+    /// the rule's message (or Game Won / Lost), the Game Summary follows when the rule asks, and the outcome stays decided. Asset-free.
     #[test]
-    fn a_mission_end_sets_the_outcome_without_an_end_line() {
-        use bevy::ecs::system::RunSystemOnce;
-        for won in [true, false] {
+    fn the_rules_end_a_battle_on_the_once_a_second_pass() {
+        for (won, summary) in [(true, true), (false, false)] {
             let mut app = App::new();
             let data = serde_json::json!({"rules": []});
             let mut script = crate::rules::Script::new(&data, serde_json::Value::Null);
-            script.ended = Some(("Mission complete.".into(), won));
-            app.init_resource::<Time>().insert_resource(Outcome::Playing).init_resource::<EndMessage>().init_resource::<EndLine>().insert_resource(Config {
-                frame: 5,
-                speed: 1.0,
+            let me = script.player().to_string();
+            script.ended = Some(crate::rules::Ended {
+                winners: if won { vec![me] } else { vec![] },
+                loser_message: Some("IDGS_TPINGAMEMESSAGE_GAME_M01_FAILED_GRAD_EXERCISES".into()),
+                summary,
                 ..default()
             });
-            app.insert_resource(campaign::Mission { id: "synthetic".into(), script, data, opening: None });
-            app.world_mut().run_system_once(outcome).unwrap();
+            app.init_resource::<Time>().insert_resource(Outcome::Playing).init_resource::<EndMessage>().init_resource::<EndLine>().init_resource::<EndSummary>();
+            app.insert_resource(Config { frame: 5, speed: 1.0, ..default() });
+            app.insert_resource(script.alliances.clone());
+            app.insert_resource(crate::rules::BattleScript { map: "synthetic".into(), script, data, opening: None });
+            app.add_systems(Update, outcome);
+            let step = |app: &mut App| {
+                app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(600));
+                app.update();
+            };
+            step(&mut app);
+            assert_eq!(*app.world().resource::<Outcome>(), Outcome::Playing, "not before the first pass");
+            step(&mut app);
             assert_eq!(*app.world().resource::<Outcome>(), if won { Outcome::Victory } else { Outcome::Defeat });
-            assert_eq!(app.world().resource::<EndLine>().0, None, "no end line");
-            assert_eq!(app.world().resource::<Config>().ended, Some(5));
+            let line = app.world().resource::<EndLine>().0.clone();
+            assert_eq!(line.as_deref(), Some(if won { "IDGS_TPINGAMEMESSAGE_GAME_WON" } else { "IDGS_TPINGAMEMESSAGE_GAME_M01_FAILED_GRAD_EXERCISES" }));
+            assert_eq!((app.world().resource::<EndSummary>().0, app.world().resource::<Config>().ended), (summary, Some(5)));
         }
     }
 }
@@ -298,27 +456,20 @@ mod lighting_tests {
     fn a_tower_belongs_to_its_map_player_unless_its_setup_names_another() {
         let players = [serde_json::json!({"name": "navy"}), serde_json::json!({"name": "pirate base"})];
         let tower = serde_json::json!({"id": 4, "player": 1});
-        assert_eq!(base_owner(&tower, &players, None), "pirate base", "the map object's player, played or not");
-        assert_eq!(base_owner(&tower, &players, Some(&(Some("navy".into()), None))), "navy", "a Setup Island's Player wins");
-        assert_eq!(base_owner(&serde_json::json!({"id": 5, "player": -1}), &players, None), "", "no player: NO PLAYER");
+        assert_eq!(base_owner(&tower, &players, None, true), "pirate base", "the map object's player, played or not");
+        assert_eq!(base_owner(&tower, &players, Some("navy"), true), "navy", "a Setup Island's Player wins");
+        assert_eq!(base_owner(&serde_json::json!({"id": 5, "player": -1}), &players, None, true), "", "no player: NO PLAYER");
+        // A class with `"takes_owner": false` ignores `player` (#927); a Setup Island still names its owner.
+        assert_eq!(base_owner(&tower, &players, None, false), "", "takes no owner: NO PLAYER");
+        assert_eq!(base_owner(&tower, &players, Some("navy"), false), "navy");
         // Border Dispute's base players are slots nobody plays: with the map's pairs each fights for its own side, hostile to the
         // other team, so the fleets go for it; a tower of NO PLAYER is everyone's ally and never fires.
         let group = |player, side, team| crate::Group { player, side: Side(side), team, ..default() };
         let players = [serde_json::json!({"name": "navy", "team": 0}), serde_json::json!({"name": "pirates", "team": 1}), serde_json::json!({"name": "pirate base", "team": 1})];
         let t = battle_alliances(&[group(0, 0, 0), group(1, 1, 1)], &players, Some(&serde_json::json!([["pirates", "pirate base"]])));
-        let base = t.side_or_neutral(&base_owner(&tower, &players, None));
+        let base = t.side_or_neutral(&base_owner(&tower, &players, None, true));
         assert!(t.hostile(base, Side(0)) && t.allied(base, Side(1)), "the camp of an unplayed slot: the navy's foe, the pirates' ally");
         assert!(t.allied(t.side_or_neutral(""), Side(0)) && t.allied(t.side_or_neutral(""), Side(1)));
-    }
-
-    #[test]
-    fn setup_island_owners_and_strengths_come_from_the_script() {
-        let script = serde_json::json!({"rules": [{"actions": [
-            {"Type": "*State Init* Setup Island", "World Object ID": 1, "Combat Strength": 60, "Player/Owner": "pirate base"},
-            {"Type": "*State Init* Setup Island", "World Object ID": 133, "Combat Strength": 80},
-            {"Type": "Play Music Track"}]}]});
-        let s = setup_islands(&script);
-        assert_eq!((s[&1].clone(), s[&133].clone(), s.len()), ((Some("pirate base".into()), Some(60)), (None, Some(80)), 2));
     }
 }
 
@@ -370,9 +521,9 @@ fn a_battle_start_reseeds_and_renumbers() {
     assert_eq!(draws(&mut a), draws(&mut b));
     assert_ne!(draws(&mut combat::SimRng::new(43)), draws(&mut combat::SimRng::new(42)));
     let mut c = combat::SimRng::new(42);
-    let nebula: Vec<f32> = (0..4).map(|_| c.nebula.f()).collect();
+    let explore: Vec<f32> = (0..4).map(|_| c.explore.f()).collect();
     assert_eq!(draws(&mut c), draws(&mut combat::SimRng::new(42)), "drawing from a named stream leaves the battle stream alone");
-    assert_ne!(nebula, draws(&mut combat::SimRng::new(42)));
+    assert_ne!(explore, draws(&mut combat::SimRng::new(42)));
     // The default seed keeps the battle stream every battle used before seeds were settable.
     assert_eq!(combat::Rng::default().f(), combat::SimRng::default().f());
 
@@ -422,22 +573,20 @@ fn a_battle_start_is_seen_once_per_system_and_snapshots_detail() {
     assert_eq!(*app.world().resource::<fx::DetailScale>(), fx::DetailScale(menu::detail_scale()));
 }
 
-/// Every battle start, a restart included, begins with fresh summary counts and without the last battle's lobby roster, skirmish
-/// end rules or nebula state: a restart does not re-enter the Battle screen and a mission sets none of these itself.
+/// Every battle start, a restart included, begins with fresh summary counts and without the last battle's lobby roster or nebula
+/// state: a restart does not re-enter the Battle screen and a mission sets none of these itself.
 #[test]
-fn a_battle_start_forgets_the_last_battles_summary_roster_end_rules_and_nebula_state() {
+fn a_battle_start_forgets_the_last_battles_summary_roster_and_nebula_state() {
     let mut world = World::new();
     let mut stats = crate::stats::GameStats::default();
     stats.players.insert("Hero".into(), crate::stats::Line { start: 3, ..default() });
     world.insert_resource(stats);
     world.insert_resource(crate::alliance::Roster::default());
-    world.insert_resource(crate::victory::Victory::scripted(vec![]));
-    world.insert_resource(crate::nebula::Storms(serde_json::json!([{ "name": "old" }])));
+    world.insert_resource(crate::nebula::Storms::from_json(&serde_json::json!([{ "name": "old" }])));
     world.insert_resource(crate::nebula::InNebula([Entity::from_raw_u32(7).unwrap()].into_iter().collect()));
     reset_sim(&mut world);
     assert!(world.resource::<crate::stats::GameStats>().players.is_empty(), "a restart counts the new battle only");
     assert!(!world.contains_resource::<crate::alliance::Roster>(), "a mission after a skirmish shows no player list");
-    assert!(!world.contains_resource::<crate::victory::Victory>());
     assert!(!world.contains_resource::<crate::nebula::Storms>(), "a map without a nebula setup keeps none of the last one's");
     assert!(world.resource::<crate::nebula::InNebula>().0.is_empty());
 }

@@ -25,6 +25,7 @@ pub mod docking;
 pub mod dragons;
 pub mod environment;
 pub mod exit;
+pub mod field;
 #[cfg(test)]
 mod fixed_tests;
 pub mod flag;
@@ -67,9 +68,10 @@ pub mod stats;
 #[cfg(test)]
 mod testutil;
 pub mod theme;
-pub mod victory;
+pub mod update;
 pub mod view;
 pub mod wake;
+pub mod waypoints;
 
 // Explicit crate-root re-exports, grouped by owning module. No glob re-exports here (docs/development.md).
 // scenario.rs: battle lifecycle and map objects.
@@ -176,14 +178,10 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     if player && let Some(dir) = base.parent() {
         setup::report_crashes(dir.to_path_buf());
     }
-    // `--only-mod` never lists the player's installed mods and does not read or write `mods.json`. The normal path writes
-    // `mods.json` so the Remaster mod matches Graphics: missing or off is classic (`menu::apply_saved_remaster`).
+    // `--only-mod` never lists the player's installed mods and does not read or write `mods.json`. Which look is on is
+    // that list: the Graphics page reads and writes the same record as the Mods screen.
     let only_mod = args.iter().skip(1).any(|a| a == modding::ONLY_MOD);
-    let mut installed = if only_mod { vec![] } else { modding::installed(bundled_mods_dir().as_deref()) };
-    // The Graphics page's Remaster switch. Absent from settings.json, the Mods screen's list is left as it is.
-    if !only_mod {
-        menu::apply_saved_remaster(&mut installed);
-    }
+    let installed = if only_mod { vec![] } else { modding::installed(bundled_mods_dir().as_deref()) };
     let (all_mods, dirs) = modding::pick_mods(args, installed, mods.clone()).unwrap_or_else(|error| {
         eprintln!("error: {error}");
         exit::quit(2)
@@ -207,11 +205,12 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     set_fixed_step(wants_fixed_step(args, std::env::var("PROCYON_FIXED_STEP").ok().as_deref()));
     // Debug aids for mission authors: fire named rules at the start (repeatable) and place the primary ship (x,y in game units).
     let at: Option<Vec<f32>> = arg("--start-at").map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect());
-    campaign::set_start(args.windows(2).filter(|w| w[0] == "--fire-rule").map(|w| w[1].clone()).collect(), at.and_then(|c| (c.len() == 2).then(|| (c[0], c[1]))));
+    rules::battle_script::set_start(args.windows(2).filter(|w| w[0] == "--fire-rule").map(|w| w[1].clone()).collect(), at.and_then(|c| (c.len() == 2).then(|| (c[0], c[1]))));
     let shot_frames = shot::parse_shot_frames(arg("--shot-frame").as_deref());
     let cfg = Config {
         groups: vec![],
         player: arg("--ship").unwrap_or(ship::DEFAULT_SHIP.into()),
+        mission_ship: arg("--ship"),
         allies: arg("--allies").map(|v| v.split(',').map(String::from).collect()).unwrap_or_default(),
         map: arg("--mission").map(|id| format!("mission{:02}", id.parse::<u32>().expect("--mission takes a number"))).or_else(|| arg("--map")),
         enemies: arg("--enemies").unwrap_or("Ship_Pirate_Schooner,Ship_Pirate_Sloop".into()).split(',').filter(|n| *n != "none").map(String::from).collect(),
@@ -249,7 +248,7 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             options_menu::plugin,
             starmap::plugin,
         ))
-        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin, report::plugin))
+        .add_plugins((alliance::plugin, lifeboats::plugin, dragons::plugin, cloak::plugin, decals::plugin, stats::plugin, crew_arms::plugin, report::plugin, update::plugin))
         .add_plugins((sail_sides::plugin, sail_fade::plugin))
         // The presentation (docs/development.md "Layers"): views live outside this library, so shared code cannot reach into them.
         .add_plugins(view)

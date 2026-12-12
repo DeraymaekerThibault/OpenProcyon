@@ -12,11 +12,35 @@ pub struct SaveUi {
     pub scroll: usize,
     pub name: String,
     pub status: Option<&'static str>, // string id (or plain text) shown above the list
+    /// Not retail: the list is sorted oldest first (the Saved heading flips it); newest first otherwise.
+    pub oldest_first: bool,
 }
 impl SaveUi {
     pub(super) fn open(&mut self) {
         *self = Self { list: crate::campaign::list_saves(), ..default() };
     }
+    /// The player's newest save (shipped mission-start saves do not count), if any.
+    pub fn newest(&self) -> Option<usize> {
+        self.list.iter().enumerate().filter(|(_, s)| !s.1).max_by_key(|(_, s)| s.0.saved).map(|(i, _)| i)
+    }
+}
+
+/// Not retail: how long ago a save was written, for the Load Campaign list ("just now", "5 min ago", "3 h ago", "2 days ago");
+/// empty when unknown. Relative, so no calendar or time zone is needed.
+pub fn save_age(saved: Option<std::time::SystemTime>, now: std::time::SystemTime) -> String {
+    let Some(secs) = saved.and_then(|s| now.duration_since(s).ok()).map(|d| d.as_secs()) else { return String::new() };
+    match secs {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        86400..172800 => "1 day ago".into(),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
+/// Not retail: a save's mission as the list shows it: "Mission 4" for a retail campaign mission, else the mission id.
+pub fn mission_label(id: &str) -> String {
+    if crate::campaign::is_campaign(id) { format!("Mission {}", id["mission".len()..].trim_start_matches('0')) } else { id.to_owned() }
 }
 
 pub(super) const QUICK: &str = "QuickSave";
@@ -31,7 +55,7 @@ pub(super) fn save_actions(
     (mut ui, ig, mut points, mut sk): (ResMut<SaveUi>, InGame, ResMut<CampaignPoints>, ResMut<Skirmish>),
     (mut paused, mut overlay): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
     mut cfg: ResMut<crate::Config>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::campaign::CampaignRun>>,
     old: Query<Entity, Or<(With<crate::Scenario>, With<crate::Transient>)>>,
     roots: Query<Entity, With<MenuRoot>>,
     mut vtime: ResMut<Time<Virtual>>,
@@ -63,8 +87,13 @@ pub(super) fn save_actions(
         match a {
             Action::QuickSave => {
                 if let Some(m) = &mission {
-                    match crate::campaign::write_save(&points.snapshot(QUICK, &m.id)) {
-                        Ok(()) => info!("quick saved {}", m.id),
+                    match crate::campaign::write_save(&points.snapshot(QUICK, &m.mission)) {
+                        Ok(()) => {
+                            info!("quick saved {}", m.mission);
+                            // The main menu's Continue reads this list: it must know the new save.
+                            ui.list = crate::campaign::list_saves();
+                            ui.selected = None;
+                        }
                         Err(e) => warn!("quick save failed: {e}"),
                     }
                 }
@@ -77,16 +106,33 @@ pub(super) fn save_actions(
                     acts.push(Action::DoLoad);
                 }
             }
+            Action::Continue => {
+                ui.open();
+                if let Some(n) = ui.newest() {
+                    ui.selected = Some(n);
+                    acts.push(Action::DoLoad);
+                }
+            }
             Action::OpenLoad => {
                 ui.open();
                 next.set(Screen::Load);
             }
             Action::Ingame(None) => close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime),
+            Action::NextMission => {
+                close_overlay(&mut commands, &roots, &mut paused, &mut overlay, &mut vtime);
+                commands.insert_resource(crate::scenario::NextMission(true));
+            }
             Action::Ingame(Some(p)) => {
                 if p != Page::Menu {
                     ui.open();
                 }
                 overlay.set(Overlay::Open(p));
+            }
+            Action::SortSaves => {
+                ui.oldest_first = !ui.oldest_first;
+                let oldest = ui.oldest_first;
+                ui.list.sort_by(|a, b| if oldest { a.0.saved.cmp(&b.0.saved) } else { b.0.saved.cmp(&a.0.saved) });
+                (ui.selected, ui.scroll) = (None, 0);
             }
             Action::PickSave(n) => {
                 ui.selected = Some(n);
@@ -98,7 +144,7 @@ pub(super) fn save_actions(
             Action::DoLoad => {
                 let Some(save) = ui.selected.and_then(|n| ui.list.get(n)).map(|s| s.0.clone()) else { continue };
                 points.restore(&save);
-                (sk.map, cfg.map, cfg.ended) = (None, Some(save.mission), None);
+                (sk.map, cfg.map, cfg.ended, cfg.mission_ship) = (None, Some(save.mission), None, None);
                 if *state.get() == Screen::Battle {
                     for e in &old {
                         commands.entity(e).despawn();
@@ -112,8 +158,8 @@ pub(super) fn save_actions(
                     ui.status = Some("Only campaign missions can be saved.");
                     continue;
                 };
-                let name = if ui.name.trim().is_empty() { format!("Mission {}", m.id.trim_start_matches("mission")) } else { ui.name.trim().to_string() };
-                match crate::campaign::write_save(&points.snapshot(&name, &m.id)) {
+                let name = if ui.name.trim().is_empty() { format!("Mission {}", m.mission.trim_start_matches("mission")) } else { ui.name.trim().to_string() };
+                match crate::campaign::write_save(&points.snapshot(&name, &m.mission)) {
                     Ok(()) => {
                         ui.list = crate::campaign::list_saves();
                         ui.selected = ui.list.iter().position(|s| !s.1 && s.0.name == name);
@@ -202,3 +248,35 @@ pub(super) fn profile_keys(
 
 /// Rows of the dialog's file list (the retail list area is 90 units high).
 pub const PROFILE_ROWS: usize = 4;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::campaign::CampaignSave;
+    use std::time::{Duration, SystemTime};
+
+    fn save(name: &str, shipped: bool, age: Option<u64>) -> (CampaignSave, bool) {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let saved = age.map(|a| now - Duration::from_secs(a));
+        (CampaignSave { name: name.into(), mission: "mission02".into(), saved, ..default() }, shipped)
+    }
+
+    #[test]
+    fn continue_picks_the_newest_save_of_the_player() {
+        let mut ui = SaveUi { list: vec![save("start", true, Some(1)), save("old", false, Some(500)), save("new", false, Some(20))], ..default() };
+        assert_eq!(ui.newest(), Some(2));
+        ui.list.retain(|s| s.1);
+        assert_eq!(ui.newest(), None, "a shipped mission-start save is not something to continue");
+    }
+
+    #[test]
+    fn the_list_reads_ages_and_missions_in_words() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let ago = |s: u64| save_age(Some(now - Duration::from_secs(s)), now);
+        assert_eq!([ago(5), ago(300), ago(7200), ago(90_000), ago(400_000)], ["just now", "5 min ago", "2 h ago", "1 day ago", "4 days ago"]);
+        assert_eq!(save_age(None, now), "");
+        assert_eq!(mission_label("mission04"), "Mission 4");
+        assert_eq!(mission_label("mission12"), "Mission 12");
+        assert_eq!(mission_label("my_mod_01"), "my_mod_01");
+    }
+}

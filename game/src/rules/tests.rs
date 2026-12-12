@@ -6,7 +6,7 @@ fn unit(name: &str, owner: &str, pos: Vec3) -> Unit {
     Unit { name: name.into(), owner: owner.into(), primary: name == "RLS Comet", ..Unit::new(Entity::PLACEHOLDER, -1, pos) }
 }
 fn script() -> Script {
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     m.script
 }
 
@@ -16,7 +16,7 @@ fn mission_two_sos_rockets_pick_up_by_entering_their_volume_without_clicking() {
     for (rule, set, gate, flag) in
         [("BottleOnePickup1", "Schooner1SOS", "PlayerHasDockedWithCamp", "PlayerHasPickedUpBottleOne"), ("BottleTwoPickup1", "Schooner2SOS", "NotTowed", "BottleTwoNotPickedUp")]
     {
-        let mut s = crate::campaign::load_id("mission02").script;
+        let mut s = crate::rules::BattleScript::load_id("mission02").script;
         s.rules.retain(|r| r.name == rule);
         s.flags.insert(gate.into(), true);
         let point = crate::game_to_bevy(&s.point_sets[set][0]["pos"]);
@@ -36,7 +36,7 @@ fn mission_two_sos_rockets_pick_up_by_entering_their_volume_without_clicking() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission_three_hidden_sloop_does_not_start_the_hunt_at_initialization() {
-    let m = crate::campaign::load_id("mission03");
+    let m = crate::rules::BattleScript::load_id("mission03");
     let mut w: Vec<_> = m.data["ships"]
         .as_array()
         .unwrap()
@@ -123,25 +123,6 @@ fn mission_three_hidden_sloop_does_not_start_the_hunt_at_initialization() {
 
 #[test]
 #[ignore = "needs imported assets"]
-fn mission_three_nebula_entry_tracks_the_travelling_storm() {
-    let m = crate::campaign::load_id("mission03");
-    let mut sc = m.script;
-    let mut player = unit("RLS Comet", sc.player(), Vec3::new(600.0, 0.0, 1400.0));
-    let cond = serde_json::json!({"Type":"Unit is Within any Nebula", "Unit Name":"Player0 Group,HUMAN CONTROLLED COMMAND SHIP"});
-    assert!(!sc.cond(&cond, &[player.clone()], false));
-    let mut shift = crate::nebula::StormShift::default();
-    shift.0.insert("Solar Storm".into(), (Vec3::X * 1300.0, Vec3::ZERO));
-    sc.nebulae = crate::nebula::polygons(&m.data["environment"], &m.data["volumes"], &shift);
-    assert!(sc.cond(&cond, &[player.clone()], false), "storm moved over the ship");
-    player.pos.x -= 1300.0;
-    assert!(!sc.cond(&cond, &[player.clone()], false), "original boundary must no longer count");
-    // A ship the storm holds rides the cloud's edge and can sit a step outside the polygon: it still counts (retail inside list).
-    sc.in_nebula.insert(player.e);
-    assert!(sc.cond(&cond, &[player], false), "a ship the storm holds is within it");
-}
-
-#[test]
-#[ignore = "needs imported assets"]
 fn fleet_rules_emit_real_named_fleet_and_primary_effects() {
     let mut s = script();
     for (name, expected, hold) in
@@ -155,7 +136,7 @@ fn fleet_rules_emit_real_named_fleet_and_primary_effects() {
     s.act(&serde_json::json!({"Type":"Set Fleet Hold Formation", "Player Name":"Player", "Hold Formation":"TRUE"}), &[], &mut out, "t");
     assert!(matches!(&out[0], Fx::Formation(owner, None, true) if owner == "Player"));
     for (mission, group, ship) in [(5, "Jim", "RLS Superior"), (9, "Players Ships", "RLS St Roch")] {
-        let mut s = crate::campaign::load_id(&format!("mission{mission:02}")).script;
+        let mut s = crate::rules::BattleScript::load_id(&format!("mission{mission:02}")).script;
         let mut candidate = unit(ship, group, Vec3::ZERO);
         candidate.e = Entity::from_raw_u32(30).unwrap();
         let mut out = vec![];
@@ -173,7 +154,7 @@ fn human_captain_actions_hand_over_the_primary_ship() {
         (9, "Charge Longboat", "Longboat"),
         (9, "Docks with Frigate", "RLS St Roch"),
     ] {
-        let m = crate::campaign::load_id(&format!("mission{mission:02}"));
+        let m = crate::rules::BattleScript::load_id(&format!("mission{mission:02}"));
         let action = m.data["rules"].as_array().unwrap().iter().find(|r| r["name"] == rule).unwrap()["actions"]
             .as_array()
             .unwrap()
@@ -228,6 +209,24 @@ fn menu_tow_links_are_kept_per_tower_and_broken() {
     assert!(sc.tows().is_empty());
 }
 
+/// 'Unit is Within any Nebula' takes the group's first unit and reads the nebulae's inside lists: a group whose second unit only is
+/// listed is not within, and a listed unit counts wherever it is now (no polygon test of its own).
+#[test]
+fn within_any_nebula_reads_the_first_unit_of_the_group_from_the_inside_lists() {
+    let data = serde_json::json!({"rules": [], "ships": [], "volumes": null, "environment": {}});
+    let mut sc = Script::new(&data, Value::Null);
+    let mut world = World::new();
+    let mut first = unit("First", PLAYER, Vec3::ZERO);
+    let mut second = unit("Second", PLAYER, Vec3::ZERO);
+    (first.e, second.e) = (world.spawn_empty().id(), world.spawn_empty().id());
+    let cond = serde_json::json!({"Type": "Unit is Within any Nebula", "Unit Name": PLAYER});
+    sc.in_nebula.insert(second.e);
+    assert!(!sc.cond(&cond, &[first.clone(), second.clone()], false), "only the second unit is inside");
+    sc.in_nebula.insert(first.e);
+    first.pos = Vec3::splat(1.0e6);
+    assert!(sc.cond(&cond, &[first, second], false), "the first unit is listed");
+}
+
 /// A dock release removes the link between docker and dockee: docking at the own tower ends the tow, docking elsewhere leaves it.
 #[test]
 fn releasing_a_dock_at_the_own_tower_ends_the_tow_only_there() {
@@ -265,7 +264,7 @@ fn repeating_rules_have_no_run_limit_and_rule_names_need_not_be_unique() {
 #[test]
 #[ignore = "needs imported assets"]
 fn asteroid_setup_selects_named_groups_and_preserves_kill_attribution() {
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     let mut sc = m.script;
     let mut world = World::new();
     let mut belt = unit("Asteroid_Large", "Asteroid Belt", Vec3::ZERO);
@@ -287,7 +286,7 @@ fn asteroid_setup_selects_named_groups_and_preserves_kill_attribution() {
 #[test]
 #[ignore = "needs imported assets"]
 fn all_rule_condition_and_action_types_are_handled() {
-    let m = crate::campaign::load();
+    let m = crate::rules::BattleScript::load_id("mission01");
     let mut s = m.script;
     let w = vec![unit("RLS Comet", PLAYER, Vec3::ZERO)];
     let mut out = vec![];
@@ -340,7 +339,7 @@ fn convoy_raid_scores_team_points_once_per_event() {
     assert!(!s.cond(&serde_json::json!({"Type": "Team has X points", "Team Name": pirates, "Points": 400}), &w, false));
 }
 
-/// Every condition and action the skirmish maps' own scripts use is handled (end rules belong to victory.rs).
+/// Every condition and action the skirmish maps' own scripts use is handled, their end rules included.
 #[test]
 #[ignore = "needs imported assets"]
 fn skirmish_script_rule_types_are_handled() {
@@ -362,7 +361,6 @@ fn skirmish_script_rule_types_are_handled() {
         "zemyatin",
     ] {
         let Some(data) = crate::data::try_json(&crate::assets_dir().join(format!("maps/{map}/script.json"))) else { return };
-        let data = without_end_rules(&data);
         let mut s = Script::new(&data, Value::Null);
         let mut out = vec![];
         for r in data["rules"].as_array().unwrap() {
@@ -378,20 +376,50 @@ fn skirmish_script_rule_types_are_handled() {
     }
 }
 
+/// #939 step 8: the retail skirmish maps end through their own scripts. On every map whose end rules wait for the game to be complete
+/// (or a team to have no ships), a battle where only the human's ship is left afloat ends within a few seconds with the human among the winners.
+#[test]
+#[ignore = "needs imported assets"]
+fn retail_skirmish_scripts_end_through_their_rules() {
+    let mut checked = 0;
+    for map in ["border_dispute", "diablo_straight", "dragons_nest", "iron_war", "mousetrap", "red_rover", "shadow_dance", "storm_front", "the_maw", "zemyatin"] {
+        let dir = crate::assets_dir().join(format!("maps/{map}"));
+        let (Some(data), Some(doc)) = (crate::data::try_json(&dir.join("script.json")), crate::data::try_json(&dir.join("map.json"))) else { return };
+        let text = data.to_string();
+        if !["Skirmish Game Complete", "Team Game Complete", "Team X has no ships"].iter().any(|c| text.contains(c)) {
+            continue;
+        }
+        let players: Vec<String> = doc["players"].as_array().unwrap().iter().filter(|p| p["playable"] == true).filter_map(|p| p["name"].as_str().map(String::from)).collect();
+        let human = players[0].clone();
+        let w: Vec<Unit> = players.iter().enumerate().map(|(i, p)| Unit { alive: i == 0, speed: Some(0.0), ..unit(&format!("ship {i}"), p, Vec3::ZERO) }).collect();
+        let mut s = Script::new(&data, Value::Null);
+        s.set_teams(crate::rules::map_teams(&doc));
+        s.set_humans(vec![human.as_str().into()]);
+        for _ in 0..50 {
+            s.step(&w, 0.1, false);
+        }
+        let ended = s.ended.clone().unwrap_or_else(|| panic!("{map}: the rules did not end the battle"));
+        assert!(ended.for_player(&human).0, "{map}: {human} is not among the winners {:?}", ended.winners);
+        checked += 1;
+    }
+    assert!(checked >= 8, "only {checked} maps end on a complete game");
+}
+
 /// A script with no rules of its own, for evaluating single rule records against the given media.
 fn bare_script(data: Value, media: Value) -> Script {
     let data = serde_json::json!({"rules": [], "ships": [], "volumes": data, "environment": {}});
     Script::new(&data, media)
 }
 
+/// #939 step 8: 'Goto Next Level' ends the battle with the human players as the winners, at the end of the step.
 #[test]
-fn victory_line_names_the_mission_just_won() {
-    assert_eq!(victory_text("Mission02.twt"), "Mission 1 complete.");
-    assert_eq!(victory_text("mission11.twt"), "Mission 10 complete.");
-    assert_eq!(victory_text("???"), "Mission complete.");
+fn goto_next_level_makes_the_human_players_the_winners() {
     let mut sc = bare_script(Value::Null, Value::Null);
     sc.act(&serde_json::json!({"Type": "Goto Next Level", "World": "Mission03.twt"}), &[], &mut vec![], "test");
-    assert_eq!(sc.ended, Some(("Mission 2 complete.".into(), true)));
+    assert_eq!(sc.won(), None, "decided at the end of the step");
+    sc.step(&[], 0.1, false);
+    assert_eq!(sc.won(), Some(true));
+    assert_eq!(sc.ended.as_ref().map(|e| e.summary), Some(true));
 }
 
 #[test]
@@ -420,23 +448,6 @@ fn top_speed_percentage_caps_the_named_ships_throttle() {
     let act = serde_json::json!({"Type": "Set Ship Top Speed Percentage", "Group Name": PLAYER, "Throttle Speed": 0.15});
     sc.act(&act, std::slice::from_ref(&player), &mut out, "test");
     assert!(matches!(&out[..], [Fx::Throttle(u, v)] if u == &[player.e] && (*v - 0.15).abs() < 1e-6));
-}
-
-#[test]
-#[ignore = "needs imported assets"]
-fn unit_within_any_nebula_uses_the_setup_polygons() {
-    // Mission 1's only nebula is the 'Clarke' polygon (game x, y); its vertex average lies inside it.
-    let m = crate::campaign::load();
-    let Vec2 { x, y } = Region::from_json(&m.data["volumes"]["Clarke"]).centroid().unwrap();
-    let mut world = World::new();
-    let mut ship = unit("RLS Comet", PLAYER, Vec3::new(x, 0.0, -y));
-    ship.e = world.spawn_empty().id();
-    let cond = serde_json::json!({"Type": "Unit is Within any Nebula", "Unit Name": PLAYER});
-    let mut sc = m.script;
-    assert!(sc.nebulae.len() == 1, "one nebula in mission 1");
-    assert!(sc.cond(&cond, std::slice::from_ref(&ship), false));
-    ship.pos = Vec3::new(1.0e6, 0.0, 0.0);
-    assert!(!sc.cond(&cond, &[ship], false));
 }
 
 #[test]
@@ -512,7 +523,7 @@ fn alliances_hold_fire_and_run_once() {
 #[ignore = "needs imported assets"]
 fn every_mission_loads_and_aliases_the_player_group() {
     for n in 1..=13 {
-        let m = crate::campaign::load_id(&format!("mission{n:02}"));
+        let m = crate::rules::BattleScript::load_id(&format!("mission{n:02}"));
         assert!(!m.script.player().is_empty(), "mission {n}");
         if m.script.player() != PLAYER {
             assert!(!m.data["rules"].to_string().is_empty());
@@ -535,23 +546,24 @@ fn dock_rules_emit_effects_and_read_the_docked_relation() {
     assert!(matches!(&out[1], Fx::DockTime(u, secs) if u == &[a.e] && *secs == 300.0));
     let c = serde_json::json!({"Type": "Group/Unit Is Docked", "Dockers Group/Unit Name": "Schooner1", "Targets Group/Unit Name": "Norville"});
     assert!(!s.cond(&c, &w, false));
-    s.set_docked(a.e, b.e, true);
-    assert!(s.cond(&c, &w, false));
-    s.set_docked(a.e, b.e, false);
-    assert!(!s.cond(&c, &w, false));
+    // The docker's dock routine says what it is docked with (`docking::Docker::docked_with`).
+    let docked = [Unit { docked_at: Some(b.e), ..a.clone() }, b.clone()];
+    assert!(s.cond(&c, &docked, false));
+    let elsewhere = [Unit { docked_at: Some(a.e), ..a.clone() }, b.clone()];
+    assert!(!s.cond(&c, &elsewhere, false));
 }
 #[test]
 #[ignore = "needs imported assets"]
 fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
-    let mut s = crate::campaign::load_id("mission06").script;
+    let mut s = crate::rules::BattleScript::load_id("mission06").script;
     let mut world = World::new();
     let mut thief = unit("The Little Thief", "PirateRunner", Vec3::ZERO);
     thief.e = world.spawn_empty().id();
     let pvp = serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "PlayerStart", "Player Name B": "PirateRunner", "Equivalence": "Greater Than", "Number Of Captures": 0});
-    let team = serde_json::json!({"Type": "Team has captured a ship from Group/Unit", "Group/Unit": "PirateRunSloop,The Little Thief", "Number Of Captures": 0});
+    let team = serde_json::json!({"Type": "Team has captured a ship from Group/Unit", "Team Name": "IDGS_TPTEAMNAMES_TEAM_1", "Group/Unit": "PirateRunSloop,The Little Thief", "Number Of Captures": 0});
     assert!(!s.cond(&pvp, &[thief.clone()], false) && !s.cond(&team, &[thief.clone()], false));
     // boarding.rs reports a ship capture: the unit now belongs to its captor but still counts as taken from the group
-    s.record_capture("PlayerStart", "PirateRunner", thief.e, false);
+    s.record_capture("PlayerStart", thief.e);
     thief.owner = "PlayerStart".into();
     thief.groups = vec!["PirateRunSloop".into()];
     assert!(s.cond(&team, &[thief.clone()], false));
@@ -569,21 +581,63 @@ fn boarding_feeds_team_capture_not_the_lifeboat_capture_count() {
     assert!(!s.cond(&eq(0, "Greater Than", "Nobody"), &[], false), "an unknown player is false");
     assert!(!s.cond(&eq(1, "Roughly", "PlayerStart"), &[], false), "an unknown comparison is false");
 }
+/// #941: mission 6's two routes to the Little Thief each fire their own rule: boarding it starts the capture pause through 'Team has
+/// captured' (PirateCapture1), picking up its lifeboat through 'Player Vs Player capture count' (PirateCapture1alt).
 #[test]
 #[ignore = "needs imported assets"]
-fn mission12_defeat_keeps_a_provisional_base_boarding_bridge() {
-    let mut m12 = crate::campaign::load_id("mission12").script;
-    let e = World::new().spawn_empty().id();
-    let procs =
-        serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "Procs", "Player Name B": "RoyalPalace", "Equivalence": "Equal To", "Number Of Captures": 1});
-    assert!(!m12.cond(&procs, &[], false));
-    m12.record_capture("Procs2", "RoyalPalace", e, false);
-    assert!(!m12.cond(&procs, &[], false), "a boarded ship is not the base bridge");
-    // the ironclads belong to Procs2, allied with Procs, and taking the palace (a base) counts as Procs' capture
-    m12.record_capture("Procs2", "RoyalPalace", e, true);
-    assert!(m12.cond(&procs, &[], false), "an ally's base capture is credited");
-    let player = serde_json::json!({"Type": "Player Vs Player capture count", "Player Name A": "PlayerStart", "Player Name B": "RoyalPalace", "Equivalence": "Greater Than", "Number Of Captures": 0});
-    assert!(!m12.cond(&player, &[], false), "an enemy's is not");
+fn mission06_little_thief_routes_fire_their_own_rules() {
+    let run = |route: &dyn Fn(&mut Script, &mut Unit)| {
+        let mut s = crate::rules::BattleScript::load_id("mission06").script;
+        let mut thief = Unit { groups: vec!["PirateRunSloop".into()], ..unit("The Little Thief", "PirateRunner", Vec3::ZERO) };
+        thief.e = World::new().spawn_empty().id();
+        s.step(&[thief.clone()], 0.1, true);
+        s.step(&[thief.clone()], 0.1, false);
+        assert!(!s.timers.contains_key("CapturePause"), "nothing taken yet");
+        route(&mut s, &mut thief);
+        s.step(&[thief], 0.1, false);
+        let fired = |name: &str| s.rules.iter().zip(&s.runs).any(|(r, runs)| r.name.trim() == name && runs.count > 0);
+        (s.timers.contains_key("CapturePause"), fired("PirateCapture1"), fired("PirateCapture1alt"))
+    };
+    let boarded = run(&|s, thief| {
+        s.record_capture("PlayerStart", thief.e);
+        thief.owner = "PlayerStart".into();
+    });
+    assert_eq!(boarded, (true, true, false), "boarding: the team-capture rule, not the lifeboat count");
+    let saved = run(&|s, _| s.lifeboat_saved("PlayerStart", "PirateRunner"));
+    assert_eq!(saved, (true, false, true), "a lifeboat pickup: the capture count rule");
+}
+/// #941: mission 12's 'ParliamentCaptured' reads the lifeboat tally only. The Procs boarding the Royal Palace (a base) does not end the
+/// mission by itself; the palace's mission section destroyed still does, and so would a Royal Palace lifeboat picked up by the Procs.
+#[test]
+#[ignore = "needs imported assets"]
+fn mission12_boarding_the_palace_does_not_end_the_mission() {
+    let start = || {
+        let mut s = crate::rules::BattleScript::load_id("mission12").script;
+        let mut world = World::new();
+        let jim = Unit { primary: true, e: world.spawn_empty().id(), ..unit("Jim", s.player(), Vec3::ZERO) };
+        // the palace: TWT id 10 (group 'Parliament'), owner RoyalPalace, its mission section intact
+        let palace = Unit { owner: "RoyalPalace".into(), vital: Some([Some(0.0), None, None, Some(0.0)]), ..Unit::new(world.spawn_empty().id(), 10, Vec3::ZERO) };
+        let mut w = vec![jim, palace];
+        s.tag(&mut w);
+        s.step(&w, 0.1, true);
+        s.step(&w, 0.1, false);
+        assert!(s.ended.is_none(), "the battle runs");
+        (s, w)
+    };
+    let (mut s, mut w) = start();
+    s.record_capture("Procs2", w[1].e);
+    w[1].owner = "Procs2".into();
+    for _ in 0..20 {
+        s.step(&w, 0.1, false);
+    }
+    assert!(s.ended.is_none(), "a boarded palace ends nothing by itself");
+    w[1].vital = Some([Some(0.0), None, None, Some(1.0)]);
+    s.step(&w, 0.1, false);
+    assert_eq!(s.won(), Some(false), "its mission section destroyed is still the defeat");
+    let (mut s, w) = start();
+    s.lifeboat_saved("Procs", "RoyalPalace");
+    s.step(&w, 0.1, false);
+    assert_eq!(s.won(), Some(false), "the capture count's own source still ends it");
 }
 #[test]
 #[ignore = "needs imported assets"]
@@ -651,7 +705,7 @@ fn skip_to_tender_then_volume_and_dock_progress_the_mission() {
     let (fx, _) = s.step(&w, 0.1, false);
     assert!(!fx.iter().any(|f| matches!(f, Fx::Path { path, .. } if path.contains("Archipelago"))), "earlier story rules stay skipped");
     assert!(s.task_active("Dock With Tender") && s.played.is_empty() && s.queue.contains(&"M01JIM00E".to_string()));
-    s.set_docked(w[0].e, w[2].e, true);
+    w[0].docked_at = Some(w[2].e);
     s.step(&w, 0.1, false);
     assert_eq!(s.flags.get("Player Has Docked w/ Weapons Tender"), Some(&true));
     assert!(s.queue.contains(&"M01AMELIA12".to_string()));
@@ -726,7 +780,7 @@ fn speech_events_play_their_twt_file_and_lines_without_audio_still_complete() {
 #[test]
 #[ignore = "needs imported assets"]
 fn twt_groups_alliances_and_setup_stances_drive_later_missions() {
-    let m = crate::campaign::load_id("mission03");
+    let m = crate::rules::BattleScript::load_id("mission03");
     let sc = m.script;
     let mut world = World::new();
     // Ships 247 and 362 form the TWT group 'Pirate Barque & Sloop' but are owned by the 'Pirate Silver' player.
@@ -746,7 +800,7 @@ fn twt_groups_alliances_and_setup_stances_drive_later_missions() {
     assert!(!sc.hostile("Players Ship", "Navy"));
     assert!(!sc.hostile("Players Ship", "NO PLAYER"));
     // '*State Init* Setup Ship' applies its AI stance to the placed ship (mission 2's SS Lady J is a dummy).
-    let m2 = crate::campaign::load_id("mission02");
+    let m2 = crate::rules::BattleScript::load_id("mission02");
     let mut sc2 = m2.script;
     let lady = Unit { id: 61, e: world.spawn_empty().id(), ..unit("SS Lady J", "Schooner2", Vec3::ZERO) };
     let (fx, _) = sc2.step(std::slice::from_ref(&lady), 0.1, false);
@@ -794,7 +848,7 @@ fn all_units_entered_once_remembers_members_that_left_again() {
 fn later_missions_only_warn_about_known_missing_features() {
     let mut warned = std::collections::BTreeSet::new();
     for id in (2..=13).map(|n| format!("mission{n:02}")).chain(["tutorial".into(), "basic_tutorial".into()]) {
-        let m = crate::campaign::load_id(&id);
+        let m = crate::rules::BattleScript::load_id(&id);
         let mut s = m.script;
         let w = vec![unit("x", PLAYER, Vec3::ZERO)];
         for r in m.data["rules"].as_array().unwrap() {
@@ -815,7 +869,7 @@ fn later_missions_only_warn_about_known_missing_features() {
 #[test]
 #[ignore = "needs imported assets"]
 fn event_effects_and_special_effects_are_forwarded() {
-    let mut s = crate::campaign::load_id("mission02").script;
+    let mut s = crate::rules::BattleScript::load_id("mission02").script;
     let w = vec![unit("x", PLAYER, Vec3::ZERO)];
     let mut out = vec![];
     s.act(&serde_json::json!({"Type": "Create/Release Event Effect", "Point Set": "Moonfish", "Effect Name": "MoonFish", "Boolean State": "TRUE"}), &w, &mut out, "");
@@ -848,7 +902,7 @@ fn polygons_skip_malformed_vertices_and_unknown_volumes_contain_nothing() {
 fn full_tutorial_camera_objective_clears_by_timer_or_by_leaving_the_start_area() {
     // No rule watches the camera: 'Try Out Camera' ends 30 s after line 03D, or when the ship leaves 'Player Wander @ Start'.
     for leave in [false, true] {
-        let mut sc = crate::campaign::load_id("tutorial").script;
+        let mut sc = crate::rules::BattleScript::load_id("tutorial").script;
         let mut p = unit("RLS Intrepid", sc.player(), Vec3::new(-1316.7, 0.0, 1407.8)); // the start, in Bevy axes
         p.groups = vec![sc.player().into()];
         p.primary = true;
@@ -1094,7 +1148,7 @@ fn team_objectives_resolve_to_a_point_and_a_task_text() {
 #[test]
 #[ignore = "needs imported assets"]
 fn mission_ten_tow_is_requested_not_linked() {
-    let mut s = crate::campaign::load_id("mission10").script;
+    let mut s = crate::rules::BattleScript::load_id("mission10").script;
     s.rules.retain(|r| r.name == "Spot Pirates");
     let mut world = World::new();
     let mut ship = |id: i64, name: &str, owner: &str, pos: Vec3| Unit { e: world.spawn_empty().id(), id, ..unit(name, owner, pos) };
@@ -1139,7 +1193,7 @@ fn fire_rule_runs_named_rules_at_start_once_and_in_order() {
     assert!(sc.flags["unrelated"], "a rule that was not fired still runs when its conditions hold");
 }
 
-/// `--fire-rule` and `--start-at` reach a skirmish map's script too (`SkirmishScript::load` hands them over with `campaign::apply_start`):
+/// `--fire-rule` and `--start-at` reach a skirmish map's script too (`BattleScript::load` hands them over with `battle_script::apply_start`):
 /// a script set up the way a skirmish's is runs the named rule on its first step and moves the primary ship, once.
 #[test]
 fn start_options_work_on_a_skirmish_style_script() {
@@ -1147,11 +1201,10 @@ fn start_options_work_on_a_skirmish_style_script() {
     let data = serde_json::json!({"rules": [
         {"name": "Reinforcements", "conditions": [never], "actions": [{"Type": "Set Flag Action", "Flag Name": "arrived", "Boolean Value": "TRUE"}]},
     ], "ships": [], "volumes": null, "environment": {}});
-    let mut sc = Script::new(&crate::rules::without_end_rules(&data), serde_json::json!({}));
+    let mut sc = Script::new(&data, serde_json::json!({}));
     sc.set_teams(vec![("TEAM_A".into(), vec!["Player0".into()])]);
-    sc.decide_game(false);
     let options = (vec!["Reinforcements".to_string()], Some((120.0_f32, -40.0_f32)));
-    crate::campaign::apply_start_options(&mut sc, Some(&options));
+    crate::rules::battle_script::apply_start_options(&mut sc, Some(&options));
     assert_eq!((sc.start_rules.len(), sc.start_at), (1, Some((120.0, -40.0))), "handed over at load");
     let mut flagship = unit("Flagship", "Player0", Vec3::ZERO);
     flagship.primary = true;
@@ -1164,14 +1217,14 @@ fn start_options_work_on_a_skirmish_style_script() {
     assert!(fx.iter().all(|f| !matches!(f, Fx::Teleport(..))), "the placement happens once");
     // Without options nothing is set.
     let mut plain = Script::new(&data, serde_json::json!({}));
-    crate::campaign::apply_start_options(&mut plain, None);
+    crate::rules::battle_script::apply_start_options(&mut plain, None);
     assert!(plain.start_rules.is_empty() && plain.start_at.is_none());
 }
 
 #[test]
 fn a_started_speech_line_with_text_is_handed_to_the_chat_history_once() {
     let media = serde_json::json!({"speech": {
-        "A": {"text": "First.", "duration": null, "color": [1.0, 0.0, 0.0, 1.0]},
+        "A": {"text": "First.", "duration": null, "color": [1.0, 0.0, 0.0, 1.0], "speaker_name": "Amelia"},
         "Mute": {"text": "", "duration": null},
         "B": {"text": "Second.", "duration": null}}});
     let mut sc = Script::new(&serde_json::json!({"rules": []}), media);
@@ -1181,7 +1234,11 @@ fn a_started_speech_line_with_text_is_handed_to_the_chat_history_once() {
     for _ in 0..8 {
         sc.speech_tick(5.0);
     }
-    assert_eq!(sc.started, vec![("First.".to_string(), Some([1.0, 0.0, 0.0, 1.0])), ("Second.".to_string(), None)], "in order, textless lines skipped");
+    assert_eq!(
+        sc.started,
+        vec![("[ Amelia ] First.".to_string(), Some([1.0, 0.0, 0.0, 1.0])), ("Second.".to_string(), None)],
+        "in order, textless lines skipped, the speaker's name in front when the event names one"
+    );
 }
 
 /// Needs no assets: the kill kind of 'Player Killed A Object' and the owner-keyed alliance and hold-fire state.
@@ -1207,9 +1264,11 @@ fn kill_kinds_alliances_and_hold_fire_are_typed_and_asset_free() {
     let mut world = World::new();
     let e = world.spawn_empty().id();
     s.set_teams(vec![("Navy".into(), vec!["Reds".into()]), ("Pirates".into(), vec!["Blues".into()])]);
-    s.record_capture("Reds", "Blues", e, false);
+    s.record_capture("Reds", e);
     s.record_destroyed("Blues", e);
     assert!(s.in_team("Navy", "Reds") && !s.in_team("Navy", "Blues"));
+    // #939 step 7: a team the map does not list has no members (it used to count anyone), on every map.
+    assert!(!s.in_team("Smugglers", "Reds") && !s.in_team("", "Reds"));
     assert_eq!(s.team_of("Blues"), Some("Pirates"));
     assert_eq!(s.captured.len(), 1);
     assert_eq!(s.destroyed[0].0, "Blues");
@@ -1288,4 +1347,46 @@ fn no_stance_is_aggressive_and_an_unknown_name_is_its_own_state() {
     for (name, st) in names {
         assert_eq!(Stance::parse(name), st, "{name:?}");
     }
+}
+
+/// The objective system's start state: missions 2, 3, 5 and 7 start with a current point (shown on the star map) before any rule runs;
+/// -1, an index past the points or no key at all leave none (#290). Asset-free.
+#[test]
+fn the_mission_starts_on_its_initial_objective_point() {
+    let points = serde_json::json!([{"Name": "A", "Position": [1, 2, 0]}, {"Name": "B", "Position": [3, 4, 0]}]);
+    let start = |extra: serde_json::Value| {
+        let mut data = serde_json::json!({"rules": [], "points": points});
+        data.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let sc = Script::new(&data, serde_json::json!({}));
+        (sc.point, sc.point_on_map)
+    };
+    assert_eq!(start(serde_json::json!({"objective_point": 1, "objective_on_map": true})), (Some(1), true));
+    assert_eq!(start(serde_json::json!({"objective_point": 0, "objective_on_map": false})), (Some(0), false));
+    assert_eq!(start(serde_json::json!({"objective_point": -1})), (None, true));
+    assert_eq!(start(serde_json::json!({"objective_point": 5})), (None, true), "no such point");
+    assert_eq!(start(serde_json::json!({})), (None, true));
+}
+
+/// #939 step 7: the map's teams are read the same way on every map: each `teams` entry by index, its members the map players carrying
+/// that index. Asset-free.
+#[test]
+fn map_teams_are_the_players_carrying_each_teams_index() {
+    let map = serde_json::json!({
+        "teams": [{"name_id": "NAVY"}, {"name_id": "PIRATES"}],
+        "players": [{"name": "navy", "team": 0}, {"name": "pirate", "team": 1}, {"name": "navy2", "team": 0}, {"name": "base", "team": -1}, {"team": 1}],
+    });
+    let teams = crate::rules::map_teams(&map);
+    assert_eq!(teams, vec![("NAVY".to_string(), vec!["navy".to_string(), "navy2".to_string()]), ("PIRATES".to_string(), vec!["pirate".to_string()])]);
+    assert!(crate::rules::map_teams(&serde_json::json!({"players": [{"name": "a", "team": 0}]})).is_empty(), "no teams listed: none");
+}
+
+/// Mission 6 names its one team ('IDGS_TPTEAMNAMES_TEAM_1', the human's player) in its capture rule: a mission loads its map's teams
+/// as a skirmish map does, so only the team's captures count.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_mission_loads_its_maps_teams() {
+    let mission = crate::rules::BattleScript::load_id("mission06");
+    let script = &mission.script;
+    assert_eq!(script.team_of("PlayerStart"), Some("IDGS_TPTEAMNAMES_TEAM_1"));
+    assert!(script.in_team("IDGS_TPTEAMNAMES_TEAM_1", "PlayerStart") && !script.in_team("IDGS_TPTEAMNAMES_TEAM_1", "Pirates"));
 }

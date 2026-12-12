@@ -120,6 +120,10 @@ pub struct Unit {
     /// Ships and bases: per section kind (survival, max velocity, manoeuvrability, mission) the damage of that kind's sections,
     /// `crate::combat::vital_damage` (None for a kind with no section); None for what is neither a ship nor a base.
     pub vital: Option<[Option<f32>; 4]>,
+    /// What the unit is docked with, while its dock routine has it docked (`docking::Docker::docked_with`); 'Is Docked' reads it.
+    pub docked_at: Option<Entity>,
+    /// A lifeboat: a ship for the rules' groups, but never one of a player's ships for the end conditions.
+    pub lifeboat: bool,
 }
 
 impl Unit {
@@ -143,7 +147,13 @@ impl Unit {
             speed: None,
             cloaked: false,
             vital: None,
+            docked_at: None,
+            lifeboat: false,
         }
+    }
+    /// One of a player's ships as the end conditions count them: a ship (it has a speed), not a lifeboat.
+    pub fn is_fleet_ship(&self) -> bool {
+        self.speed.is_some() && !self.lifeboat
     }
 }
 
@@ -207,7 +217,7 @@ pub enum Fx {
     IslandRepair(Vec<Entity>, bool),
     /// 'Set Dock Time': seconds a docker stays docked.
     DockTime(Vec<Entity>, f32),
-    /// 'Set Group Throttle Percent': the current speed (0 stops the ship), not the player's selectable maximum.
+    /// 'Set Group Throttle Percent': the current throttle (0..1) of every ship of the group, the human's included; not a cap.
     Speed(Vec<Entity>, f32),
     Destroy(Vec<Entity>),
     Teleport(Vec<Entity>, Vec3),
@@ -281,6 +291,15 @@ pub enum Fx {
     Place {
         units: Vec<(Entity, Vec3)>,
         heading: Option<f32>,
+    },
+    /// 'OP Spawn Ship' (engine-added): a new ship of library class `class` for player `owner` at `pos` (Bevy axes), heading `heading`
+    /// (radians about +Y, as `Place`; none: 0), named `name` for the rules (the rule's `Unit Name`, else "Spawned N").
+    Spawn {
+        class: String,
+        owner: String,
+        pos: Vec3,
+        heading: Option<f32>,
+        name: String,
     },
     /// 'OP Follow Group' (engine-added): the ships keep `station` at `distance` from a ship of `group` (`MissionShip::follow`).
     Follow {
@@ -450,39 +469,59 @@ impl Region {
 pub(in crate::rules) fn in_volume(vol: &Region, pos: Vec3) -> bool {
     vol.contains(Vec2::new(pos.x, -pos.z))
 }
-/// Victory line of 'Goto Next Level'. Its World is the mission being started ("Mission02.twt" after mission 1), so the line
-/// names the one just won (the ending overlay reads "Mission 1 complete", docs/re/campaign.md).
-pub(in crate::rules) fn victory_text(next_world: &str) -> String {
-    let digits: String = next_world.chars().filter(char::is_ascii_digit).collect();
-    match digits.parse::<u32>() {
-        Ok(n) if n > 1 => format!("Mission {} complete.", n - 1),
-        _ => "Mission complete.".into(),
-    }
-}
 /// Same test for game-axes (x, y) coordinates.
 pub fn in_game_volume(vol: &Value, x: f32, y: f32) -> bool {
     Region::from_json(vol).contains(Vec2::new(x, y))
 }
 
-/// How a skirmish map script ended the game (`"victory": "script"`, see `SkirmishScript`); victory.rs turns it into the human's
-/// outcome.
+/// Who an end rule names as the winners (#939 step 8: every map's end rules run in its script).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub enum EndKind {
-    /// 'Team X Wins' names the team; 'Remaining Team Wins' (and an 'End Game' alone) leaves it open: the survivors win when they are
-    /// one team.
+    /// 'End Game' with no winner action: on a skirmish map the survivors win, as `Winner` (retail FFA maps end on 'Skirmish Game
+    /// Complete' with 'End Game' alone); in a mission nobody wins (every mission's defeat path). PROVISIONAL: the original's campaign
+    /// game is read as a defeat unless 'Goto Next Level' ran.
     #[default]
+    Unnamed,
+    /// Nobody wins: every player loses (a required objective of no team failed).
+    Nobody,
+    /// 'Remaining Team Wins' (and 'Team X Wins' with no team): the survivors win when they fight together.
     Winner,
+    /// 'Team X Wins': the team's players, sunk or not.
     Team(String),
     /// A team whose required objective failed: it loses, the others win (engine-added objectives, `ext.rs`).
     Loser(String),
+    /// 'Goto Next Level' (and engine-added objectives won, the console's `win`): the human players and every player fighting with
+    /// one of them. PROVISIONAL: who else the original counts as a winner of a level is not read; only the human's result shows.
+    Human,
 }
 
+/// What the end rule that fired said: who wins and the messages for the winners and the losers.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ScriptEnd {
     pub kind: EndKind,
-    /// String ids of the 'End Game' messages for the winners and the losers (placeholders such as "GAME STRING" are dropped).
+    /// The 'End Game' messages for the winners and the losers: a game-string id, or the text of the map's media `messages` entry it
+    /// names (placeholders such as "GAME STRING" are dropped).
     pub winner_message: Option<String>,
     pub loser_message: Option<String>,
+    /// 'End Game' with `Show Stats Screen` false: no Game Summary (mission 13's credits end straight to the main menu).
+    pub hide_summary: bool,
+}
+
+/// A battle its rules have ended: the winners by player name (the same list on every machine of a match, #720) and the firing
+/// rule's messages. The battle's outcome (`scenario::outcome`) takes it on its once-a-second pass.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Ended {
+    pub winners: Vec<String>,
+    pub winner_message: Option<String>,
+    pub loser_message: Option<String>,
+    /// The Game Summary shows once the end line has (else the next mission or the main menu follows).
+    pub summary: bool,
+}
+impl Ended {
+    /// Whether `player` is among the winners, and the message it sees.
+    pub fn for_player(&self, player: &str) -> (bool, Option<String>) {
+        if self.winners.iter().any(|w| w == player) { (true, self.winner_message.clone()) } else { (false, self.loser_message.clone()) }
+    }
 }
 
 /// What 'Player Killed A Object' counts: the schema's `World Object Type` choice. Anything but "Asteroid" reads as a ship, as the

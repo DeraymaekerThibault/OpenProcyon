@@ -103,8 +103,8 @@ pub(super) enum Blend {
 
 /// Shortest lifetime (seconds) given to an effect whose life is worked out from its curves or `Duration`. Engine choice, not the original's.
 const MIN_EFFECT_SECONDS: f32 = 0.05;
-/// PROVISIONAL: scale of a rectangle primitive that has no size entry (planks, boarding sprites); a guess, see docs/re/effects.md.
-const RECT_SCALE_NO_SIZE: f32 = 0.1;
+/// A particle's size when its primitive has no size curve (docs/re/effects.md "Particle quad").
+pub(super) const DEFAULT_SIZE: f32 = 0.08;
 /// Effect meshes drawn without a morph (exported by tools/export_effects.py too).
 const STATIC_MESHES: [&str; 1] = ["Periscope_Layer1"];
 
@@ -155,7 +155,8 @@ pub(super) struct Prim {
     pub(super) rgb: [Curve; 3],
     pub(super) alpha: Curve,
     pub(super) rect: Option<[Curve; 4]>,
-    pub(super) rect_scale: f32, // PROVISIONAL: 0.1 for a rectangle with no size entry (planks, boarding sprites), else 1; see docs/re/effects.md
+    /// `DistanceSizeScaling`: (min distance, max distance, size multiply at the min distance), shrinking particles near the camera.
+    pub(super) distance_scale: Option<[f32; 3]>,
     pub(super) flat: bool,
     pub(super) along_velocity: bool,
     pub(super) pseudo_dir: Option<Vec3>, // fixed streak axis in effect space (PseudoBillboardChunk)
@@ -272,9 +273,11 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
     let rgb = c3(cc);
     let alpha = Curve::from(get(cp, &["ColorFaderChunk", "AlphaComponentChunk"]));
     let size = Curve::from(get(cp, &["SizeChunk", "SizeInterpolatorChunk"]));
-    let rect_scale = if get(cp, &["Rectangle2dChunk"]).is_some() && size.is_empty() { RECT_SCALE_NO_SIZE } else { 1.0 };
     let rect = get(cp, &["Rectangle2dChunk"])
         .map(|r| ["TopLeftXInterpolatorChunk", "TopLeftYInterpolatorChunk", "BottomRightXInterpolatorChunk", "BottomRightYInterpolatorChunk"].map(|k| Curve::from(r.get(k))));
+    let distance_scale = get(cp, &["DistanceSizeScaling"])
+        .map(|d| ["Min distance scaling", "Max distance scaling", "min distance size multiply"].map(|k| d[k].as_f64().unwrap_or(f64::NAN) as f32))
+        .filter(|d| d.iter().all(|v| v.is_finite()));
     let life = get(cp, &["ExpirationChunk", "ExpirationInterpolateChunk"]).map(|c| Curve::from(Some(c))).filter(|c| !c.is_empty());
     let attract = get(cp, &["AttractionChunk"]).map(|a| {
         (
@@ -354,8 +357,8 @@ pub(super) fn parse_prim(p: &Value, tex_names: &mut Vec<String>) -> Prim {
         size,
         rgb,
         alpha,
-        rect_scale,
         rect,
+        distance_scale,
         flat: cp.get("Flat").is_some(),
         along_velocity: get(cp, &["PseudoBillboardChunk", "PseudoDirectionUseVelocity"]).and_then(|v| v.as_bool()).unwrap_or(false),
         pseudo_dir: get(cp, &["PseudoBillboardChunk", "DirectionInterpolator3Chunk"]).map(|d| {

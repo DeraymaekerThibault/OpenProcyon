@@ -53,7 +53,27 @@ fn bad_lines_say_what_is_wrong() {
     for line in ["frobnicate", "god maybe", "tp", "fire", "set", "task Escape sideways", "act {not json}", "act {\"x\": 1}", "timer t pause"] {
         assert!(parse(line, "Hero", false).is_err(), "{line}");
     }
-    assert!(parse("spawn Ship_Pirate_Sloop", "Hero", false).unwrap_err().contains("no rule action creates ships"));
+    assert!(parse("spawn", "Hero", false).unwrap_err().contains("usage: spawn"));
+    assert!(parse("spawn Ship_Pirate_Sloop 10 x", "Hero", false).is_err(), "a number then a word is half a position");
+    assert!(parse("spawn Ship_Pirate_Sloop 10", "Hero", false).unwrap_err().contains("x and y"), "a lone number is not an owner");
+    assert!(parse("spawn Ship_Pirate_Sloop 10 20", "Hero", false).is_ok());
+}
+
+#[test]
+fn spawn_despawn_hide_and_show_parse() {
+    let spawn = |class: &str, at, owner: Option<&str>| Command::Spawn { class: class.into(), at, owner: owner.map(Into::into) };
+    assert_eq!(parse("spawn Ship_Pirate_Sloop", "Hero", false), Ok(spawn("Ship_Pirate_Sloop", None, None)));
+    assert_eq!(parse("spawn Ship_Pirate_Sloop 10 -20", "Hero", false), Ok(spawn("Ship_Pirate_Sloop", Some((10.0, -20.0)), None)));
+    assert_eq!(parse("spawn Ship_Pirate_Sloop 10 -20 Pirate Fleet", "Hero", false), Ok(spawn("Ship_Pirate_Sloop", Some((10.0, -20.0)), Some("Pirate Fleet"))));
+    assert_eq!(parse("spawn Ship_Pirate_Sloop Raiders", "Hero", false), Ok(spawn("Ship_Pirate_Sloop", None, Some("Raiders"))));
+    assert_eq!(parse("despawn", "Hero", false), Ok(Command::Despawn(None)));
+    assert_eq!(parse("despawn \"Raiders\"", "Hero", false), Ok(Command::Despawn(Some("Raiders".into()))));
+    assert!(parse("spawn Ship_Pirate_Sloop", "Hero", false).unwrap().cheats() && parse("despawn", "Hero", false).unwrap().cheats());
+    assert_eq!(parse("hide Raiders", "Hero", false), Ok(Command::Acts { acts: vec![visibility("Raiders", false)], god: None }));
+    assert_eq!(parse("show Raiders", "Hero", false), Ok(Command::Acts { acts: vec![visibility("Raiders", true)], god: None }));
+    assert_eq!(parse("hide paths", "Hero", false), Ok(Command::Hide(Some(ShapeKind::Paths), None)));
+    assert_eq!(parse("hide all", "Hero", false), Ok(Command::Hide(None, None)));
+    assert!(parse("hide", "Hero", false).is_err() && parse("show", "Hero", false).is_err());
 }
 
 #[test]
@@ -90,6 +110,83 @@ fn kill_destroys_the_target_only() {
     assert!(matches!(&fx[..], [Fx::Destroy(u)] if u == &[e(3)]));
     let (fx, o) = run(&mut sc, "kill", &mut world(), None);
     assert!(fx.is_empty() && o.lines[0].contains("no target"));
+}
+
+#[test]
+fn despawn_removes_the_target_or_a_group_without_destroying_and_spares_the_human() {
+    let mut sc = script();
+    let env = |target| Env { target, ships: [1, 2, 3].map(|i| ShipInfo { e: Some(e(i)), human: i == 1, ..ShipInfo::default() }).into(), ..Env::default() };
+    let go = |sc: &mut Script, line: &str, target| {
+        let cmd = parse(line, "Hero", false).unwrap();
+        let mut out = vec![];
+        let o = sc.console_run_with(&cmd, &mut world(), &env(target), &mut out);
+        assert!(out.is_empty(), "no rule effect: the ships are not destroyed");
+        o
+    };
+    assert_eq!(go(&mut sc, "despawn", Some(e(3))).despawn, vec![e(3)]);
+    assert!(go(&mut sc, "despawn", None).lines[0].contains("no target"));
+    assert_eq!(go(&mut sc, "despawn Pirates", None).despawn, vec![e(3)]);
+    let o = go(&mut sc, "despawn Hero", None);
+    assert_eq!(o.despawn, vec![e(2)], "the human's ship stays");
+    assert!(o.lines[0].contains("human"));
+    // A tow it is part of ends with it.
+    sc.tows.set(e(2), e(3), true);
+    sc.tows.set(e(1), e(2), true);
+    go(&mut sc, "despawn", Some(e(3)));
+    assert_eq!(sc.tows.0, vec![(e(1), e(2))]);
+}
+
+#[test]
+fn spawn_checks_the_class_and_the_owner_and_takes_the_battles_name_for_the_human() {
+    let mut sc = script();
+    let env = |player: &str| Env { player: player.into(), ship_classes: vec!["Ship_Pirate_Sloop".into()], ..Env::default() };
+    let go = |sc: &mut Script, line: &str, env: &Env| {
+        let mut out = vec![];
+        let o = sc.console_run_with(&parse(line, "Hero", false).unwrap(), &mut world(), env, &mut out);
+        (out, o)
+    };
+    let (fx, o) = go(&mut sc, "spawn Ship_Pirate_Slop", &env(""));
+    assert!(fx.is_empty() && o.rejected && o.lines[0].contains("did you mean 'Ship_Pirate_Sloop'"), "{:?}", o.lines);
+    let (fx, o) = go(&mut sc, "spawn Ship_Pirate_Sloop Pirtes", &env(""));
+    assert!(fx.is_empty() && o.rejected && o.lines[0].contains("did you mean 'Pirates'"), "{:?}", o.lines);
+    let (fx, _) = go(&mut sc, "spawn ship_pirate_sloop Pirates", &env(""));
+    assert!(matches!(&fx[..], [Fx::Spawn { class, .. }] if class == "Ship_Pirate_Sloop"), "the class is matched without case");
+    // The battle's name for the human decides who is hostile: with "Pirates" as the human, the default owner is another fleet.
+    let (fx, _) = go(&mut sc, "spawn Ship_Pirate_Sloop", &env("Pirates"));
+    assert!(matches!(&fx[..], [Fx::Spawn { owner, .. }] if owner != "Pirates"), "never the human's own fleet");
+}
+
+#[test]
+fn spawn_runs_the_rule_action_with_the_console_defaults() {
+    let mut sc = script();
+    let spawned = |fx: &[Fx]| match fx {
+        [Fx::Spawn { class, owner, pos, heading, .. }] => (class.clone(), owner.clone(), *pos, *heading),
+        other => panic!("expected one Spawn, got {} effect(s)", other.len()),
+    };
+    // Given a position and an owner.
+    let (fx, o) = run(&mut sc, "spawn Ship_Pirate_Sloop 10 20 Pirates", &mut world(), None);
+    assert!(!o.rejected, "{:?}", o.lines);
+    let (class, owner, pos, _) = spawned(&fx);
+    assert_eq!((class.as_str(), owner.as_str(), pos), ("Ship_Pirate_Sloop", "Pirates", Vec3::new(10.0, 0.0, -20.0)));
+    // Left out: 150 units ahead of the flagship (heading 0 looks along -Z in Bevy axes), the first other fleet as its owner.
+    let (fx, o) = run(&mut sc, "spawn Ship_Pirate_Sloop", &mut world(), None);
+    assert!(!o.rejected, "{:?}", o.lines);
+    let (_, owner, pos, heading) = spawned(&fx);
+    assert_ne!(owner, "Hero");
+    assert!((pos - Vec3::new(0.0, 0.0, -150.0)).length() < 1.0, "{pos:?}");
+    assert!(heading.is_some());
+}
+
+#[test]
+fn hide_and_show_a_group_set_its_visibility() {
+    let mut sc = script();
+    let mut w = world();
+    let (fx, _) = run(&mut sc, "show Pirates", &mut w, None);
+    assert!(matches!(&fx[..], [Fx::Visible(u, true)] if u == &[e(3)]));
+    assert!(w[2].visible);
+    let (fx, _) = run(&mut sc, "hide Pirates", &mut w, None);
+    assert!(matches!(&fx[..], [Fx::Visible(u, false)] if u == &[e(3)]));
+    assert!(!w[2].visible);
 }
 
 #[test]
@@ -628,11 +725,13 @@ fn what_each_command_needs_follows_what_it_touches() {
         "untow A B",
         "say Opening",
         r#"act {"Type": "Set Flag Action", "Flag Name": "x", "Boolean Value": true}"#,
+        // Cutscenes, the ship handoff, the camera and music are rule actions like any other: every map with a script runs them.
+        "nis end",
+        "primary Hero,Escort",
+        "cam follow Raiders",
+        "music Battle",
     ] {
         assert_eq!(needs(line), Needs::Rules, "{line}: reads or writes the rules' state");
-    }
-    for line in ["nis end", "primary Hero,Escort", "cam follow Raiders", "music Battle"] {
-        assert_eq!(needs(line), Needs::Mission, "{line}: a campaign mission's cutscene, level or handoff");
     }
 }
 
@@ -695,10 +794,10 @@ fn rule_commands_say_what_they_need_in_a_battle_without_rules() {
 }
 
 #[test]
-fn a_skirmish_script_runs_the_rule_commands_but_not_the_campaigns() {
+fn a_skirmish_script_runs_every_rule_command() {
     let mut sc = script();
     let mut w = world();
-    let skirmish = Caps::SKIRMISH_SCRIPT;
+    let skirmish = Caps::SCRIPT;
     assert_eq!(run_in(skirmish, &mut sc, "flags", &mut w, None).1.lines, vec!["no flag has been set"]);
     assert!(run_in(skirmish, &mut sc, "rules", &mut w, None).1.lines.iter().any(|l| l.contains("Open the gate")));
     let (_, o) = run_in(skirmish, &mut sc, "fire vault", &mut w, None);
@@ -706,24 +805,21 @@ fn a_skirmish_script_runs_the_rule_commands_but_not_the_campaigns() {
     assert!(sc.flag("vault"));
     let (fx, o) = run_in(skirmish, &mut sc, "tp Harbour", &mut w, None);
     assert!(!o.rejected && matches!(fx.as_slice(), [Fx::Teleport(..)]), "{:?}", o.lines);
-    // `win` / `lose` end any battle; a skirmish ends it as the human side's victory or defeat, a mission goes through the rules.
+    // #939 step 8: `win` / `lose` end every battle with a script through its rules' actions (one end path); without a script the
+    // battle is decided at once.
     for (line, won) in [("win", true), ("lose", false)] {
-        let (fx, o) = run_in(skirmish, &mut sc, line, &mut w, None);
-        assert!(!o.rejected && fx.is_empty() && o.end_battle == Some(won), "{line}: {:?}", o.lines);
-        let (_, o) = run_in(Caps::MISSION, &mut sc, line, &mut w, None);
-        assert!(!o.rejected && o.end_battle.is_none() && o.lines[0].starts_with("mission "), "{line}: a mission keeps its rule action: {:?}", o.lines);
+        let mut sc = script();
+        let (_, o) = run_in(skirmish, &mut sc, line, &mut w, None);
+        assert!(!o.rejected && o.end_battle.is_none() && o.lines[0].starts_with("battle "), "{line}: {:?}", o.lines);
+        let kind = if won { crate::rules::EndKind::Human } else { crate::rules::EndKind::Nobody };
+        assert_eq!(sc.end.as_ref().map(|e| &e.kind), Some(&kind), "{line}: the rules' end");
         assert_eq!(run_in(Caps::BARE, &mut sc, line, &mut w, None).1.end_battle, Some(won), "{line} with no script");
     }
+    // #939 step 7: a skirmish script runs the cutscene, handoff, camera and music actions as a mission does.
     for line in ["nis end", "primary Hero,Escort", "cam follow Hero", "music Battle"] {
-        let (fx, o) = run_in(skirmish, &mut sc, line, &mut w, None);
-        let word = line.split(' ').next().unwrap();
-        assert_eq!(o.lines, vec![format!("{word}: needs a campaign mission (this battle is a skirmish: its own rules do not hand over levels, cutscenes or the ship)")], "{line}");
-        assert!(o.rejected && fx.is_empty(), "{line} must not run");
-    }
-    // The same lines run in a campaign mission.
-    let mut sc = script();
-    for line in ["win", "cam follow Hero", "primary Hero,Escort"] {
-        assert!(!run_in(Caps::MISSION, &mut sc, line, &mut w, None).1.rejected, "{line}");
+        let (_, o) = run_in(skirmish, &mut sc, line, &mut w, None);
+        assert!(!o.rejected, "{line} runs: {:?}", o.lines);
+        assert!(run_in(Caps::BARE, &mut sc, line, &mut w, None).1.rejected, "{line} needs a script");
     }
 }
 

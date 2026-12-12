@@ -69,10 +69,10 @@ fn commander_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs:
     world.commands().entity(ctx.entity).try_remove::<crate::PlayerShip>();
 }
 
-/// One player of the battle: the fleet it commands (`ship::Fleets` key), its side, and whether a person plays it.
+/// One player of the battle: its side in the alliance table (the owner of its ships, and its `ship::Fleets` key), and whether a
+/// person plays it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Player {
-    pub owner: crate::names::Owner,
     pub side: crate::Side,
     pub human: bool,
 }
@@ -89,18 +89,18 @@ pub struct Players {
 }
 
 impl Players {
-    /// A battle with one human, player 0, commanding `owner`'s fleet (campaign missions, the test arena).
-    pub fn single(world: &mut World, owner: crate::names::Owner) {
-        let list = [(PlayerId(0), Player { owner, side: crate::Side::Player, human: true })].into();
+    /// A battle with one human, player 0, commanding the fleet of `Side::Player` (campaign missions, the test arena).
+    pub fn single(world: &mut World) {
+        let list = [(PlayerId(0), Player { side: crate::Side::Player, human: true })].into();
         world.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });
     }
     /// The side of the player this machine plays (`Side::Player` when it is not in the table).
     pub fn local_side(&self) -> crate::Side {
         self.list.get(&self.local).map_or(crate::Side::Player, |p| p.side)
     }
-    /// Whether a person plays the fleet `owner` (#369 D: "a human player" is per owner, not per side).
-    pub fn human_owner(&self, owner: &crate::names::Owner) -> bool {
-        self.list.values().any(|p| p.human && &p.owner == owner)
+    /// Whether a person plays the player of `side` (#369 D: "a human player" is per owner, not per team).
+    pub fn human_side(&self, side: crate::Side) -> bool {
+        self.list.values().any(|p| p.human && p.side == side)
     }
     /// A match: more than one human player (#369 phase 3), counting those whose machine left (#750 N: a match stays one when the
     /// computer takes a leaver's fleet, so the last machine gets no pause, restart or difficulty factor mid-battle). PROVISIONAL:
@@ -139,17 +139,17 @@ pub fn local_player(world: &World) -> PlayerId {
 
 /// The fleet `player` commands: its table entry, else (a world without one: unit tests, a battle before setup) the local fleet for the
 /// local player, none for any other.
-pub fn fleet_of(world: &World, player: PlayerId) -> Option<crate::names::Owner> {
+pub fn fleet_of(world: &World, player: PlayerId) -> Option<crate::Side> {
     match world.get_resource::<Players>().and_then(|p| p.list.get(&player)) {
-        Some(p) => Some(p.owner.clone()),
-        None if player == local_player(world) => world.get_resource::<crate::ship::Fleets>().map(|f| f.local.clone()),
+        Some(p) => Some(p.side),
+        None if player == local_player(world) => world.get_resource::<crate::ship::Fleets>().map(|f| f.local),
         None => None,
     }
 }
 
 /// The human players and their fleets, by id. A world without a table has one: the local player with the local fleet.
-pub fn humans(world: &World) -> Vec<(PlayerId, crate::names::Owner)> {
-    let listed: Vec<_> = world.get_resource::<Players>().into_iter().flat_map(|p| p.list.iter()).filter(|(_, p)| p.human).map(|(id, p)| (*id, p.owner.clone())).collect();
+pub fn humans(world: &World) -> Vec<(PlayerId, crate::Side)> {
+    let listed: Vec<_> = world.get_resource::<Players>().into_iter().flat_map(|p| p.list.iter()).filter(|(_, p)| p.human).map(|(id, p)| (*id, p.side)).collect();
     if !listed.is_empty() {
         return listed;
     }
@@ -189,9 +189,9 @@ pub enum Kind {
     Hold { ship: Entity, on: bool },
     /// The menu's Cloak Start / Stop, for a ship that can cloak (`cloak::Cloak`).
     Cloak { ship: Entity, on: bool },
-    /// Dock with `dockee` (a left click on it, or the menu's Dock). `release`: the menu's Dock also ends a hold; the click does not.
-    /// PROVISIONAL: kept as the engine did it; whether the original's left-click dock also ends a hold is not observed.
-    Dock { ship: Entity, dockee: Entity, release: bool },
+    /// Dock with `dockee` (a left click on it, or the menu's Dock). Both end a hold, as the original's dock orders do
+    /// (`docs/re/docking-and-orders.md`; PROVISIONAL: read from the original's data, not yet checked against play).
+    Dock { ship: Entity, dockee: Entity },
     /// The menu's Tow Start (`Some`, which ends a hold) and Tow Stop (`None`). Tows are made in campaign missions only.
     Tow { ship: Entity, towee: Option<Entity> },
     /// The menu's Board Start (`Some`, which ends a hold) and Board Stop (`None`).
@@ -210,7 +210,7 @@ pub enum Kind {
     FleetAttack,
     /// Fleet Commands Cease Fire: the fleet's hold fire toggles.
     CeaseFire,
-    /// P (Change Primary, skirmish only): `ship` becomes the fleet's command ship (`ship::promote`).
+    /// P (Change Primary; nothing on a campaign map): `ship` becomes the fleet's command ship (`ship::promote`).
     Promote { ship: Entity },
     /// Panic fire (X, or the panic button): every gun of the command ship picks its own nearest enemy until the player retargets.
     PanicFire { ship: Entity },
@@ -298,6 +298,15 @@ pub struct Clock {
     skipped: u32,
 }
 
+/// Run condition of the battle's tick: a battle has loaded and runs (the battle screen, nothing loading), as the frame clock counts it
+/// at the start of each frame (`frame_start`). No tick system runs in the menus, a network lobby or while a battle loads, so a clock
+/// a tick system keeps never banks time from before the battle's first tick, which differs per machine and per run (#840, #792). A
+/// world without the frame clock (unit tests) always ticks; an app with it (this plugin) needs the `menu::Screen` state, whose `Battle`
+/// screen is what starts the clock.
+pub fn battle_running(clock: Option<Res<Clock>>) -> bool {
+    clock.is_none_or(|c| c.active)
+}
+
 /// Farthest a point in an order may be from the world's origin, per coordinate (#369 section 7). PROVISIONAL: far past any map (battle
 /// reports' farthest position is about 1400); squaring a much larger number overflows to infinity, which the movement maths turns into
 /// NaN.
@@ -363,12 +372,12 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
         Kind::Dock { .. } | Kind::Tow { .. } | Kind::Board { .. } | Kind::Grapple { .. } | Kind::CancelDock { .. } | Kind::DropGrapple { .. } => apply_links(world, kind),
         Kind::Formation { formation, hold } => {
             if let Some(owner) = fleet_of(world, player) {
-                crate::ship::set_formation(world, &owner, Some(formation), hold);
+                crate::ship::set_formation(world, owner, Some(formation), hold);
             }
         }
         Kind::FleetAttack | Kind::CeaseFire => {
             if let Some(owner) = fleet_of(world, player) {
-                crate::ship::fleet_help(world, &owner, *kind == Kind::FleetAttack);
+                crate::ship::fleet_help(world, owner, *kind == Kind::FleetAttack);
             }
         }
         Kind::Promote { ship } => {
@@ -444,17 +453,16 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
 /// docks, `docking::Dockees::can_dock`). A dockee of no side (an island no player owns) is not hostile.
 fn dock_hostile(world: &World, ship: Entity, dockee: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let Some(side) = world.get::<Ship>(ship).map(|s| s.side) else { return false };
-    let theirs = world.get::<Ship>(dockee).map(|s| s.side).or_else(|| table.base_side(world.get(dockee), world.get(dockee)));
-    theirs.is_some_and(|t| table.hostile(side, t))
+    let Some(me) = world.get::<Ship>(ship).and(crate::alliance::Party::of(world, ship)) else { return false };
+    crate::alliance::Party::of(world, dockee).is_some_and(|t| table.hostile(me, t))
 }
 
 /// A captain's attack order stands only against a thing hostile to its ship (an order against an ally or a thing of no player is
 /// dropped); a target without a side (a rock, an animal) stands.
 fn attackable(world: &World, ship: Entity, target: Entity) -> bool {
     let table = world.get_resource::<crate::alliance::Alliances>().unwrap_or(crate::alliance::empty());
-    let side = |e: Entity| world.get::<Ship>(e).map(|s| s.side).or_else(|| table.base_side(world.get(e), world.get(e)));
-    side(ship).zip(side(target)).is_none_or(|(a, b)| table.hostile(a, b))
+    let party = |e: Entity| crate::alliance::Party::of(world, e);
+    party(ship).zip(party(target)).is_none_or(|(a, b)| table.hostile(a, b))
 }
 
 /// Direct control: `ship` is the command ship of the player who gave the order (`Commander`); an order to any other ship is a
@@ -465,7 +473,7 @@ fn attackable(world: &World, ship: Entity, target: Entity) -> bool {
 /// and only its interface limits what a player can order. Single player is unchanged: the one human owns every ship the UI orders.
 fn may_order(world: &World, player: PlayerId, ship: Entity) -> bool {
     let Some(fleet) = fleet_of(world, player) else { return true };
-    crate::ship::owner_of(world, ship).is_none_or(|owner| owner == fleet)
+    world.get::<Ship>(ship).is_none_or(|s| s.side == fleet)
 }
 
 fn direct(world: &World, ship: Entity, player: PlayerId) -> bool {
@@ -592,30 +600,12 @@ fn apply_menu(world: &mut World, kind: &Kind) {
             }
             dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
         }
-        Kind::Hold { ship, on: true } => {
-            let Ok(mut e) = world.get_entity_mut(ship) else { return };
-            e.insert(crate::ship::HoldPosition);
-            if let Some(mut s) = e.get_mut::<Ship>() {
-                s.stand_still();
-            }
-            if let Some(mut p) = e.get_mut::<crate::ship::FleetPilot>() {
-                p.hold_position();
-            }
-        }
-        Kind::Hold { ship, on: false } => {
-            if let Ok(mut e) = world.get_entity_mut(ship) {
-                e.remove::<crate::ship::HoldPosition>();
-            }
-        }
+        Kind::Hold { ship, on } => crate::ship::set_hold(world, ship, on),
         Kind::Cloak { ship, on } => {
             let side = world.get::<Ship>(ship).map(|s| s.side);
             let table = world.get_resource::<crate::alliance::Alliances>().cloned().unwrap_or_default();
             if let (Some(mut c), Some(side)) = (world.get_mut::<crate::cloak::Cloak>(ship), side) {
-                if on {
-                    c.start(side, &table);
-                } else {
-                    c.stop();
-                }
+                c.order(on, side, &table);
             }
         }
         _ => {}
@@ -627,10 +617,8 @@ fn apply_links(world: &mut World, kind: &Kind) {
     use crate::boarding::BoardMsg;
     use crate::docking::DockMsg;
     match *kind {
-        Kind::Dock { ship, dockee, release } => {
-            if release {
-                release_hold(world, ship);
-            }
+        Kind::Dock { ship, dockee } => {
+            release_hold(world, ship);
             dock_msg(world, DockMsg::Dock { docker: ship, dockee });
         }
         Kind::Tow { ship, towee: Some(towee) } => {
@@ -721,7 +709,8 @@ pub fn apply_tick(world: &mut World) {
         clock.tick += 1;
         clock.frame_ticks += 1;
     } else {
-        // Not counted (a world without the frame clock: unit tests): applied as they come.
+        // Not counted (no running battle clock: a unit test that runs this outside the tick; the tick itself needs a running battle,
+        // `battle_running`): applied as they come.
         for c in sent {
             apply(world, c.player, &c.kind);
         }
@@ -865,6 +854,8 @@ pub enum Saved {
     Dock {
         ship: NetId,
         dockee: NetId,
+        /// Always written true and not read: every dock order ends a hold now. Kept so the saved layout stays the same.
+        #[serde(default)]
         release: bool,
     },
     Tow {
@@ -1037,7 +1028,7 @@ impl Saved {
             Kind::Stop { ship } => Saved::Stop { ship: id(ship)? },
             Kind::Hold { ship, on } => Saved::Hold { ship: id(ship)?, on },
             Kind::Cloak { ship, on } => Saved::Cloak { ship: id(ship)?, on },
-            Kind::Dock { ship, dockee, release } => Saved::Dock { ship: id(ship)?, dockee: id(dockee)?, release },
+            Kind::Dock { ship, dockee } => Saved::Dock { ship: id(ship)?, dockee: id(dockee)?, release: true },
             Kind::Tow { ship, towee } => Saved::Tow { ship: id(ship)?, towee: towee.map(id).transpose()? },
             Kind::Board { ship, target } => Saved::Board { ship: id(ship)?, target: target.map(id).transpose()? },
             Kind::Grapple { ship, target } => Saved::Grapple { ship: id(ship)?, target: target.map(id).transpose()? },
@@ -1072,7 +1063,7 @@ impl Saved {
             Saved::Stop { ship } => Kind::Stop { ship: ship.find(world)? },
             Saved::Hold { ship, on } => Kind::Hold { ship: ship.find(world)?, on },
             Saved::Cloak { ship, on } => Kind::Cloak { ship: ship.find(world)?, on },
-            Saved::Dock { ship, dockee, release } => Kind::Dock { ship: ship.find(world)?, dockee: dockee.find(world)?, release },
+            Saved::Dock { ship, dockee, .. } => Kind::Dock { ship: ship.find(world)?, dockee: dockee.find(world)? },
             Saved::Tow { ship, towee } => Kind::Tow { ship: ship.find(world)?, towee: find(world, towee)? },
             Saved::Board { ship, target } => Kind::Board { ship: ship.find(world)?, target: find(world, target)? },
             Saved::Grapple { ship, target } => Kind::Grapple { ship: ship.find(world)?, target: find(world, target)? },

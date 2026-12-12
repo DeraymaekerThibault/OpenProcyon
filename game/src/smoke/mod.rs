@@ -9,7 +9,7 @@ mod trace;
 pub use fleet::fleet_smoke;
 
 use crate::EngineOrder;
-use crate::{Config, campaign::Mission, rules::RuleShip};
+use crate::{Config, rules::BattleScript, rules::RuleShip};
 use bevy::prelude::*;
 
 // One list defines accepted CLI names and their existing string representation.
@@ -63,7 +63,7 @@ scripts! {
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
     LifeboatM2 => "lifeboat-m2", LifeboatM2Ladyj => "lifeboat-m2-ladyj",
     LifeboatM4 => "lifeboat-m4", LifeboatM9 => "lifeboat-m9", LifeboatKill => "lifeboat-kill",
-    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
+    MapInfo => "map-info", MenuSelected => "menu-selected", MenuFriendly => "menu-friendly", MenuEnemy => "menu-enemy", MissionsPlay => "missions-play", ModsBake => "mods-bake", ModsPick => "mods-pick", NetJoin => "net-join", NetMenuHost => "net-menu-host", NetMenuJoin => "net-menu-join", NetPlayHost => "net-play-host", NetPlayJoin => "net-play-join", WaitingScreen => "waiting-screen", NetDialogs => "net-dialogs", NetDialogBattle => "net-dialog-battle", GameListVersions => "game-list-versions", RelayOption => "relay-option",
     Mission => "mission", Pause => "pause", PauseRestart => "pause-restart", Quick => "quick",
     Restart => "restart", Shells => "shells", Sight => "sight", Speedtest => "speedtest",
     AllStop => "allstop", StormFlash => "stormflash", StormM3 => "storm-m3", StormM3Damage => "storm-m3-damage", Talk => "talk", Target => "target", Victory => "victory",
@@ -107,15 +107,18 @@ pub fn plugin(app: &mut App) {
 /// `--script console-view --mission N --dist D --pitch P`: shows the mission's volumes, paths and points, hides the HUD and switches to
 /// the free camera (which starts where the orbit camera was), for a screenshot of the drawing.
 /// `--script console --mission 1`: opens the developer console at frame 30 and submits a few lines (`god`, `tasks`, `flags`, `why`),
-/// then checks at frame 60 that `god` reached the player's ship and that the session is marked as cheated. Shot frames after 60
-/// show the open console. The batch has no `restart`: a restart clears the cheats and `god` (docs/development.md), so the checks
+/// then checks at frame 60 that `god` reached the player's ship and that the session is marked as cheated. It also spawns a pirate
+/// ship (`spawn`, through `OP Spawn Ship`), checks at frame 60 that it stands armed in its owner's fleet and despawns it, and at frame
+/// 75 that it is gone. Shot frames after 60 show the open console. The batch has no `restart`: a restart clears the cheats and `god` (docs/development.md), so the checks
 /// could not hold afterwards.
 fn console(
     cfg: Res<Config>,
-    mission: Option<Res<Mission>>,
+    mission: Option<Res<BattleScript>>,
     mut console: ResMut<crate::rules::console::Console>,
     cheats: Res<crate::rules::console::Cheats>,
     player: Query<&crate::campaign::MissionShip, With<crate::PlayerShip>>,
+    spawned: Query<(&crate::campaign::MissionShip, Has<crate::combat::GunStates>, Has<crate::ship::FleetMember>, &crate::Ship)>,
+    table: crate::alliance::Hostility,
     mut submitted: Local<bool>,
 ) {
     if cfg.script == Some(Script::ConsoleView) && mission.is_some() && cfg.frame >= 30 && !*submitted {
@@ -131,7 +134,20 @@ fn console(
     if !*submitted {
         *submitted = true;
         console.open = true;
-        for line in ["god", "tasks", "why Player Reaches Tender", "schema Set Flag Action", "kill", "rules", "ships", "where", "list groups", "list objects", "find a"] {
+        for line in [
+            "god",
+            "tasks",
+            "why Player Reaches Tender",
+            "schema Set Flag Action",
+            "kill",
+            "rules",
+            "ships",
+            "where",
+            "list groups",
+            "list objects",
+            "find a",
+            "spawn Ship_Pirate_Gunboat",
+        ] {
             console.submit(line);
         }
     }
@@ -143,7 +159,16 @@ fn console(
     if cfg.frame == 60 {
         assert!(cheats.used && cheats.god, "the console's god command was not run");
         assert!(player.iter().all(|m| m.invuln >= 1.0), "god did not reach the player's ship");
+        let new: Vec<_> = spawned.iter().filter(|(m, ..)| m.name == "Spawned 1").collect();
+        assert!(matches!(new[..], [(_, true, true, _)]), "spawn did not place one armed fleet ship ({} found)", new.len());
+        let owner = table.owner(new[0].3.side);
+        info!("console smoke: spawned a ship for {owner}");
+        console.submit(&format!("despawn \"{owner},Spawned 1\"",));
         info!("console smoke: {} lines of output", console.log.len());
+    }
+    if cfg.frame == 75 {
+        assert!(!spawned.iter().any(|(m, ..)| m.name == "Spawned 1"), "despawn did not take the spawned ship out");
+        info!("console smoke: despawned it");
     }
 }
 
@@ -249,7 +274,7 @@ fn animals(
 }
 
 /// Jump to the tender and damage the player to exercise repair; called at the original point in rule dispatch.
-pub(crate) fn dock(cfg: &Config, mission: &mut Mission, skipped: &mut bool, ships: &mut Query<RuleShip>) {
+pub(crate) fn dock(cfg: &Config, mission: &mut BattleScript, skipped: &mut bool, ships: &mut Query<RuleShip>, table: &crate::alliance::Alliances) {
     if !matches!(cfg.script, Some(Script::Dock | Script::DockClick | Script::DockMenu)) || mission.opening.is_some() || *skipped {
         return;
     }
@@ -261,7 +286,7 @@ pub(crate) fn dock(cfg: &Config, mission: &mut Mission, skipped: &mut bool, ship
         if s.primary {
             s.transform.translation = tender + Vec3::new(-100.0, 0.0, 0.0);
             s.health.scale(0.5);
-        } else if s.mission.owner == "Small Ships (Red Team)" {
+        } else if table.owner(s.ship.side) == "Small Ships (Red Team)" {
             k += 1.0;
             s.transform.translation = tender + Vec3::new(-170.0, 0.0, 45.0 * k - 110.0);
         } else {
@@ -284,7 +309,7 @@ pub struct ShotHooks {
 
 /// PROCYON_END_SHOT=<png> saves a screenshot 3 s after the mission ends and quits; PROCYON_NIS_SHOT=<png> saves one 4 s into the
 /// third script NIS (rule time > 400 s) and quits shortly after.
-pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<Mission>, mut hooks: Local<ShotHooks>, mut exit: MessageWriter<AppExit>) {
+pub fn screenshot_hooks(mut commands: Commands, time: Res<Time>, mission: Res<BattleScript>, mut hooks: Local<ShotHooks>, mut exit: MessageWriter<AppExit>) {
     static ENV: std::sync::OnceLock<(Option<std::ffi::OsString>, Option<std::ffi::OsString>)> = std::sync::OnceLock::new();
     let (end_path, nis_path) = ENV.get_or_init(|| (std::env::var_os("PROCYON_END_SHOT"), std::env::var_os("PROCYON_NIS_SHOT")));
     let dt = time.delta_secs();
@@ -332,7 +357,7 @@ pub fn autoplay() -> bool {
 /// `STUCK_NIS`, the player's ship stops getting anywhere or the time limit passes, log one `autoplay end` line (outcome and the rules that never fired) and quit.
 pub fn autoplay_end(
     time: Res<Time>,
-    mission: Res<Mission>,
+    mission: Res<BattleScript>,
     player: Query<&Transform, With<crate::PlayerShip>>,
     mut nis: Local<f32>,
     mut since_end: Local<f32>,
@@ -357,9 +382,9 @@ pub fn autoplay_end(
     if sc.ended.is_some() {
         *since_end += time.delta_secs(); // let the end rules (score, speech) run before reporting
     }
-    let outcome = match &sc.ended {
-        Some((_, true)) if *since_end > 3.0 => "won",
-        Some((_, false)) if *since_end > 3.0 => "lost",
+    let outcome = match sc.won() {
+        Some(true) if *since_end > 3.0 => "won",
+        Some(false) if *since_end > 3.0 => "lost",
         _ if *nis > STUCK_NIS => "stuck in NIS",
         _ if still.1 > STUCK_NIS => "player stuck",
         _ if sc.time > limit => "time limit",
@@ -369,7 +394,7 @@ pub fn autoplay_end(
     let point = sc.point.and_then(|i| mission.data["points"][i]["Name"].as_str()).unwrap_or("none");
     info!("autoplay state point={point:?} tasks={:?}", sc.tasks_text());
     info!("autoplay end outcome={outcome:?} time={:.0} never_fired={:?}", sc.time, sc.never_fired());
-    crate::rules::write_report(&mission.id, sc, None);
+    crate::rules::write_report(&mission.map, sc, None);
     *reported = true;
     exit.write(crate::exit::app_exit(0));
 }

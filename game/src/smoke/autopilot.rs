@@ -1,9 +1,10 @@
 //! Dev autopilot for `--script mission` (tools/autoplay.py): steers the human's ship through a campaign mission from what its rules
 //! wait for. A test driver for unattended runs, not game behaviour; all its tuning is PROVISIONAL.
 use crate::EngineOrder;
-use crate::campaign::{Mission, MissionBase, MissionShip};
+use crate::campaign::{MissionBase, MissionShip};
 use crate::combat::{ArmedBase, Asteroid, Health, Library};
 use crate::docking::DockMsg;
+use crate::rules::BattleScript;
 use crate::rules::{RuleShip, RuleWorld, Script, Unit, Want, live_tasks, player_hits};
 use crate::{Config, Nearest, PlayerShip, Ship, game_to_bevy};
 use bevy::math::ops;
@@ -22,7 +23,7 @@ pub struct Extra<'w, 's> {
     /// Non-empty while the player's ship is sailing to pick up a tow.
     towing_player: Query<'w, 's, (), (With<PlayerShip>, With<crate::docking::Tower>)>,
     /// Spawned lifeboats (pre-placed ones carry a `MissionShip` and are rule units).
-    lifeboats: Query<'w, 's, (&'static Transform, &'static crate::lifeboats::Lifeboat), (With<Ship>, Without<MissionShip>)>,
+    lifeboats: Query<'w, 's, (&'static Transform, &'static Ship), (With<crate::lifeboats::Lifeboat>, Without<MissionShip>)>,
     /// The player's guns (the dev autopilot fires mission 9's Star Mortar).
     player_guns: Query<'w, 's, &'static crate::combat::GunStates, With<PlayerShip>>,
     /// Island and base collision: the dev autopilot's line-of-sight test for a firing position.
@@ -50,7 +51,7 @@ type Rocks<'w, 's> = Query<'w, 's, (Entity, &'static Transform, &'static Asteroi
 pub fn drive(
     cfg: Res<Config>,
     lib: Res<Library>,
-    mission: Option<ResMut<Mission>>,
+    mission: Option<ResMut<BattleScript>>,
     snapshot: Res<RuleWorld>,
     mut commands: Commands,
     mut ships: Query<RuleShip>,
@@ -79,7 +80,7 @@ pub fn drive(
 #[expect(clippy::too_many_arguments, reason = "a step of the autopilot system: takes the system's queries and resources")]
 fn drive_lent(
     lib: &Library,
-    mission: &mut Mission,
+    mission: &mut BattleScript,
     snapshot: &RuleWorld,
     commands: &mut Commands,
     ships: &mut Query<RuleShip>,
@@ -100,7 +101,8 @@ fn drive_lent(
     if std::env::var_os("PROCYON_AUTOINVULN").is_some()
         && let Some(owner) = world.iter().find(|u| u.primary).map(|u| u.owner.clone())
     {
-        for s in ships.iter().filter(|s| s.mission.owner == owner.as_str()) {
+        let side = mission.script.alliances.side_or_neutral(&owner);
+        for s in ships.iter().filter(|s| s.ship.side == side && !s.boat) {
             extra.board.write(crate::boarding::BoardMsg::Boardable(s.entity, false));
         }
     }
@@ -112,19 +114,20 @@ fn drive_lent(
     if flee != *extra.fleet_fleeing {
         *extra.fleet_fleeing = flee;
         commands.queue(move |w: &mut World| {
-            let owner = w.resource::<crate::ship::Fleets>().local.clone();
+            let owner = w.resource::<crate::ship::Fleets>().local;
             let Some(fleet) = w.resource::<crate::ship::Fleets>().groups.get(&owner).cloned() else { return };
             let kind = if fleet.formation == crate::ship::Formation::None { crate::ship::Formation::Column } else { fleet.formation };
-            crate::ship::set_formation(w, &owner, Some(kind), flee);
+            crate::ship::set_formation(w, owner, Some(kind), flee);
             if fleet.cease_fire != flee {
-                crate::ship::fleet_help(w, &owner, false); // toggles cease fire
+                crate::ship::fleet_help(w, owner, false); // toggles cease fire
             }
         });
     }
     // A ship that is docking or sailing to a tow steers itself (docking.rs); steering it as well would fight the approach.
     if extra.docking_player.is_empty() && extra.towing_player.is_empty() {
         let from = world.iter().find(|u| u.primary).map_or(Vec3::ZERO, |u| u.pos);
-        let boats: Vec<(Vec3, &str)> = extra.lifeboats.iter().map(|(tf, b)| (tf.translation, b.owner.as_str())).collect();
+        let owners: Vec<(Vec3, crate::names::Owner)> = extra.lifeboats.iter().map(|(tf, b)| (tf.translation, mission.script.alliances.owner(b.side))).collect();
+        let boats: Vec<(Vec3, &str)> = owners.iter().map(|(at, o)| (*at, o.as_str())).collect();
         // The player's mortar mounts (mission 9's StarHammer carries Star and Nova mortars on different arcs).
         let mortars: Vec<Mortar> = ships
             .iter()
@@ -171,7 +174,17 @@ fn drive_lent(
                 Some((e, p, tf.to_matrix().inverse().transform_point3(p)))
             })
             .collect();
+        let course = |ships: &Query<RuleShip>| ships.iter().find(|s| s.primary).map(|s| (s.entity, s.ship.waypoints.clone()));
+        let before = course(ships);
         autopilot(&mission.script, world, &mission.data, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
+        // A new course from the autopilot is a move order, as a player's click: it ends a hold (mission 1 holds the player's ship at
+        // its tender cutscene and never releases it; a player clicks on the water).
+        if let Some((e, now)) = course(ships)
+            && !now.is_empty()
+            && before.is_none_or(|b| b.1 != now)
+        {
+            crate::ship::release_hold(commands, e);
+        }
     }
     // A new target, the fleet bar's attack order, as a player would give it: the escorts join the fight instead of trailing in formation
     // (`ship::fleet_help` ignores a target their captains may not attack). Not while running (cease fire above).
@@ -190,8 +203,8 @@ fn drive_lent(
         extra.pilot.helped = aim;
         if aim.is_some() {
             commands.queue(|w: &mut World| {
-                let owner = w.resource::<crate::ship::Fleets>().local.clone();
-                crate::ship::fleet_help(w, &owner, true);
+                let owner = w.resource::<crate::ship::Fleets>().local;
+                crate::ship::fleet_help(w, owner, true);
             });
         }
     }
@@ -905,7 +918,7 @@ fn autopilot(
     // exercised. Re-applied every tick, overriding the rules' own vulnerability changes for those ships; a "lost" outcome then only
     // comes from rules that do not need a player ship to sink.
     if std::env::var_os("PROCYON_AUTOINVULN").is_some() {
-        for mut s in ships.iter_mut().filter(|s| s.mission.owner == p.owner.as_str()) {
+        for mut s in ships.iter_mut().filter(|s| !s.boat && s.ship.side == sc.alliances.side_or_neutral(&p.owner)) {
             s.mission.invuln = 1.0;
         }
     }

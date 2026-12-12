@@ -53,8 +53,7 @@ macro_rules! name_newtype {
 pub(crate) use name_newtype;
 
 name_newtype!(
-    /// The rules' player name of a ship's owner, and the key of its fleet (`MissionShip::owner`, `Fleets`). Changes with
-    /// 'Set Group/Unit Owner'.
+    /// A rules' player name: the name the alliance table gives a ship's or base's side (`alliance::Alliances::owner`).
     Owner
 );
 

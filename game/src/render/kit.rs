@@ -84,57 +84,6 @@ pub fn additive_base(texture: Option<Handle<Image>>) -> StandardMaterial {
     }
 }
 
-/// The retail mesh and the profile's mesh, so the compare key can put either on the entity without rebuilding it.
-#[derive(Component, Clone)]
-pub struct MeshPair {
-    pub retail: Handle<Mesh>,
-    pub styled: Handle<Mesh>,
-}
-
-/// Both materials of a mesh the profile restyled, so the compare key wears one or the other.
-#[derive(Component)]
-pub struct Swapped<R: Material, S: Material> {
-    pub retail: Handle<R>,
-    pub styled: Handle<S>,
-}
-
-/// Drawn only while the Remaster look is showing. `shown` is the visibility to put back.
-#[derive(Component)]
-pub struct ProfileOnly {
-    pub shown: Visibility,
-}
-
-/// Whether the compare key is showing the classic picture. The profile systems read this; it changes only when that key flips.
-#[derive(Resource, Default)]
-pub struct Showing {
-    pub classic: bool,
-}
-
-/// Wears the retail or the profile material, matching [`Showing`].
-pub fn present_swapped<R: Material, S: Material>(
-    showing: Option<Res<Showing>>,
-    mut commands: Commands,
-    meshes: Query<(Entity, &Swapped<R, S>, Has<MeshMaterial3d<S>>)>,
-    mut was: Local<Option<bool>>,
-) {
-    let Some(showing) = showing else { return };
-    if *was == Some(showing.classic) {
-        return;
-    }
-    let first = was.is_none();
-    *was = Some(showing.classic);
-    if first {
-        return;
-    }
-    for (e, swapped, styled) in &meshes {
-        if showing.classic && styled {
-            swap::<S, R>(&mut commands, e, swapped.retail.clone());
-        } else if !showing.classic && !styled {
-            swap::<R, S>(&mut commands, e, swapped.styled.clone());
-        }
-    }
-}
-
 /// Puts material `to` on a mesh in place of its `From` material, keeping the mesh; the entity may be gone by the time the
 /// commands apply (short effects), so nothing fails. Returns the entity's commands for whatever the block marks it with.
 pub fn swap<'a, From: Material, To: Material>(commands: &'a mut Commands, e: Entity, to: Handle<To>) -> EntityCommands<'a> {
@@ -148,7 +97,6 @@ pub fn spawn_batch_mesh<M: Material>(commands: &mut Commands, meshes: &mut Asset
     commands.spawn((
         crate::Scenario,
         marker,
-        ProfileOnly { shown: Visibility::Hidden },
         Mesh3d(meshes.add(crate::fx::placeholder_mesh())),
         MeshMaterial3d(material),
         Transform::default(),

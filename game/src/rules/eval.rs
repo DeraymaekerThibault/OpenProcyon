@@ -2,14 +2,15 @@ use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use super::BattleScript;
 use crate::Nearest;
-use crate::campaign::Mission;
 use crate::game_to_bevy;
 use crate::names::Owner;
 
 mod act;
 mod cond;
 mod diag;
+mod end;
 mod ext;
 pub mod schema;
 mod state;
@@ -67,6 +68,7 @@ impl Script {
             .flatten()
             .map(|t| Task { name: s(t, "Name").into(), text: s(t, "text").into(), active: t["Active"] == true, complete: false, failed: false })
             .collect();
+        let humans = vec![Owner::from(player.as_str())];
         Script {
             ext: Ext::new(data, &player),
             rules,
@@ -76,6 +78,7 @@ impl Script {
             start_rules: vec![],
             start_at: None,
             briefing_opening: false,
+            mission: false,
             time: 0.0,
             flags: HashMap::new(),
             timers: HashMap::new(),
@@ -88,23 +91,21 @@ impl Script {
             subtitle: String::new(),
             started: vec![],
             tasks,
-            point: None,
-            point_on_map: true,
+            // The objective system's start state (missions 2, 3, 5 and 7 start with a point set, before any rule runs).
+            point: data["objective_point"].as_u64().map(|i| i as usize).filter(|i| *i < data["points"].as_array().map_or(0, Vec::len)),
+            point_on_map: data["objective_on_map"].as_bool().unwrap_or(true),
             map_text: HashMap::new(),
             hold_fire: HashSet::new(),
             alliances,
             player,
             tows: default(),
             tow_specs: vec![],
-            docked: HashSet::new(),
-            dock_times: HashMap::new(),
             cam: Cam::default(),
             nis: false,
-            ended: None,
-            skirmish_decides: false,
             end: None,
             end_by: 0,
-            end_sealed: false,
+            ended: None,
+            humans,
             overlay: None,
             score: 0,
             music: vec![],
@@ -113,7 +114,6 @@ impl Script {
             points: data["points"].clone(),
             objects: data["objects"].clone(),
             volumes: data["volumes"].as_object().into_iter().flatten().map(|(name, v)| (name.clone(), Region::from_json(v))).collect(),
-            nebulae: crate::nebula::polygons(&data["environment"], &data["volumes"], &crate::nebula::StormShift::default()),
             in_nebula: HashSet::new(),
             hits: HashMap::new(),
             hits_by: HashMap::new(),
@@ -124,8 +124,8 @@ impl Script {
             groups,
             lifeboats_saved: vec![],
             lifeboat_owners: vec![],
-            base_captures: HashMap::new(),
             captured: vec![],
+            captured_from: HashMap::new(),
             destroyed: vec![],
             sunk: vec![],
             teams: HashMap::new(),
@@ -224,7 +224,7 @@ impl Script {
             self.run_from(i, r, 0, &mut w, &mut out);
         }
         self.update_objectives(&w);
-        self.end_sealed |= self.end.is_some();
+        self.seal_end(&w);
         if first_step {
             self.fire_start_rules(&rules, &mut w, &mut out);
         }
@@ -273,30 +273,20 @@ impl Script {
     }
 }
 
-/// A skirmish map's script without its end rules (those that name a winner or end the game): victory.rs decides how a
-/// skirmish ends, from the same rules (`map.json` `victory`).
-pub fn without_end_rules(data: &Value) -> Value {
-    let mut data = data.clone();
-    if let Some(rules) = data["rules"].as_array_mut() {
-        rules.retain(|r| {
-            !r["actions"].as_array().into_iter().flatten().any(|a| matches!(RuleType::of(schema::Role::Action, a), Some(T::EndGame | T::TeamXWins | T::RemainingTeamWins)))
-        });
-    }
-    data
-}
-
 fn opening_rule(name: &str) -> bool {
     name.starts_with("Opening NIS") || name.starts_with("START Opening NIS")
 }
 
-pub fn locked(m: Option<&Mission>) -> bool {
-    m.is_some_and(|m| m.script.nis || m.script.crew_screen || m.script.ended.is_some())
+/// The script holds the player's input: a cutscene or the Crew & Arms screen. A battle the rules ended plays on under its end line
+/// until the Game Summary opens, on every map.
+pub fn locked(m: Option<&BattleScript>) -> bool {
+    m.is_some_and(|m| m.script.nis || m.script.crew_screen)
 }
-pub fn nis(m: Option<&Mission>) -> bool {
+pub fn nis(m: Option<&BattleScript>) -> bool {
     m.is_some_and(|m| m.script.nis)
 }
 /// A script NIS whose script has not aimed the camera (no focus and no attached unit, as in mission 4's opening): the NIS camera has
 /// nothing to do, so the normal chase camera keeps running. PROVISIONAL: the original's default NIS camera is not decoded.
-pub fn nis_camera_idle(m: Option<&Mission>) -> bool {
+pub fn nis_camera_idle(m: Option<&BattleScript>) -> bool {
     m.is_some_and(|m| m.script.nis && m.script.cam.attach.is_none() && m.script.cam.focus_unit.is_none() && m.script.cam.focus_point.is_none())
 }

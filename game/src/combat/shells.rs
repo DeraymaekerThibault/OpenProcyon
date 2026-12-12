@@ -1,9 +1,10 @@
 //! Shells in flight: motion, torpedo guidance, point defence, hits on ships, bases, scenery and asteroids, and their damage.
 use super::*;
-use crate::Nearest;
+use crate::stats::{Kind, Tally};
 use bevy::math::ops;
 
 #[derive(Component)]
+#[require(crate::field::FieldVelocity)]
 pub struct Shell {
     pub(super) vel: Vec3,
     pub(super) age: f32,
@@ -18,7 +19,7 @@ pub struct Shell {
     pub(super) target: Option<Entity>,
     pub(super) angular_velocity: f32,
     pub(super) payload: Payload,
-    /// Lob and mine shells: the point they were fired at (a lob bursts descending through its height; a mine settles there).
+    /// Lob and mine shells: the point they were fired at (a lob bursts descending through its height).
     pub(super) aim: Option<Vec3>,
     /// Fired by a point-defence gun at a torpedo or mine.
     pub(super) pd: bool,
@@ -26,25 +27,27 @@ pub struct Shell {
     pub(super) hp: f32,
     /// A warning shot ('Set Group/Unit Warning Shot Mode'): no damage.
     pub(super) harmless: bool,
-    /// Fired by a base's guns: its hits on ships take no outgoing difficulty factor (`combat::difficulty`).
-    pub(super) base: bool,
     /// The firing gun's ricochet factor for the range band it was fired in (`ricochet_chance`).
     pub(super) ricochet: f32,
-    /// A mine's last target pick (`MINE_RESCAN`).
+    /// A mine's think clock and target (`minefield::think`).
     pub(super) mine_scan: MineScan,
 }
-/// When a mine last picked a target (its age then) and whom.
+/// A mine's AI: its think clock (set when the mine is counted in, `minefield::enlist`), when it last picked a target (its age then)
+/// and whom.
 #[derive(Clone, Copy, Default)]
 pub(super) struct MineScan {
-    at: f32,
-    prey: Option<Entity>,
+    pub(super) clock: Option<crate::ship::ThinkClock>,
+    pub(super) at: f32,
+    pub(super) prey: Option<Entity>,
 }
-/// Seconds between a mine's target picks.
-const MINE_RESCAN: f32 = 5.0;
 impl Shell {
     /// The bullet type it is (`BulletDef` key, e.g. `Bullet_CannonBall_Heavy`).
     pub fn bullet(&self) -> &str {
         &self.bullet
+    }
+    /// The bullet is a torpedo (the only shell the fields act on).
+    pub fn is_torpedo(&self) -> bool {
+        self.torpedo
     }
     /// Its bullet type and velocity (Bevy axes), for the battle trace.
     pub fn class_and_velocity(&self) -> (&str, Vec3) {
@@ -119,12 +122,26 @@ pub(super) fn guide_torpedo(
     position
 }
 
-/// What one shell hit on a ship section did beyond the lost hit points.
-pub(super) struct ShipHit {
+/// What one hit on a section did beyond the lost hit points.
+pub(super) struct HitOutcome {
     /// Initial strength of a fire that started.
     pub(super) fire: Option<f32>,
-    /// The section went from alive to destroyed with this hit.
-    pub(super) lost: bool,
+    /// The sections the hit (with its spill) brought from standing to 0 hit points, in index order.
+    pub(super) fallen: Vec<usize>,
+    /// The whole core hit points the hit took (the battle statistics' damage, `stats::Tally::Core`).
+    pub(super) core: f32,
+    /// Mounted guns whose section the hit brought down (with its spill), each a gun kill (`stats::Kind::Gun`).
+    pub(super) guns: u32,
+}
+
+/// The whole core hit points lost from `before` to `after`. PROVISIONAL: the fraction is dropped and a core below 0 counts as 0.
+pub(super) fn core_lost(before: f32, after: f32) -> f32 {
+    (before.max(0.0) - after.max(0.0)).max(0.0).trunc()
+}
+
+/// The mounted guns of `class` on the sections `fallen` (a hit's sections brought down).
+pub(super) fn guns_on(class: &Class, fallen: &[usize]) -> u32 {
+    class.mounts.iter().filter(|m| m.parent.is_some_and(|p| fallen.contains(&p))).count() as u32
 }
 
 /// The `Damage_` sound pool of a section material (`material_key`), None where the original has none.
@@ -162,7 +179,13 @@ pub(super) fn damage_roll(lo: f32, hi: f32, rng: &mut Rng) -> f32 {
     rng.range(lo, hi).round()
 }
 
-pub(super) fn apply_ship_hit(class: &Class, hp: &mut Health, k: usize, damage: [f32; 5], invuln: f32, fire_free: bool, rng: &mut Rng) -> ShipHit {
+/// The one hit routine (#950) of every object that holds damage sections (ships, islands: bases, volcanoes, armed asteroids, and dragons): a
+/// hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength], the difficulty factor already applied,
+/// `combat::difficulty`). The roll comes off the section, a section left at 0 spills to its neighbours and bleeds the core through dead
+/// vital sections, and the script floor (`invuln`) holds. Nothing here depends on the kind but `burns`: only ships catch fire (islands
+/// never do; nor does mission 9's one lifeboat). An island has no vital section, or one (the large and small armed asteroids), so its
+/// core falls only through that one; the destroyed check after the hit is `combat::deaths`.
+pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: [f32; 5], invuln: f32, burns: bool, rng: &mut Rng) -> HitOutcome {
     let [lo, hi, _crit, fire_p, fire_str] = damage;
     let protected = invuln >= 1.0;
     let scale = if protected { 0.0 } else { 1.0 };
@@ -172,28 +195,18 @@ pub(super) fn apply_ship_hit(class: &Class, hp: &mut Health, k: usize, damage: [
     let roll = damage_roll(lo, hi, rng);
     hp.sections[k] = (was - scale * roll).max(0.0);
     // Retail ignition roll per hit: chance > 0 and roll <= chance starts a fire of the bullet's initial strength.
-    let fire = (!protected && fire_p > 0.0 && rng.f() <= fire_p && hp.sections[k] > 0.0 && fire_free).then_some(fire_str);
+    let fire = (!protected && fire_p > 0.0 && rng.f() <= fire_p && hp.sections[k] > 0.0 && burns).then_some(fire_str);
     // Retail: every hit that leaves a vital section at 0 HP (the killing hit and later ones) takes
-    // a fresh damage roll x the summed core% of all destroyed vital sections / 100 off the core (rounding provisional).
+    // a fresh damage roll x the summed core% of all destroyed vital sections / 100 off the core (rounding provisional), clamped at 0.
     if !protected && class.sections[k].vital && hp.sections[k] == 0.0 {
-        hp.core -= core_bleed(class, hp, rng.range(lo, hi));
+        hp.core = (hp.core - core_bleed(class, hp, rng.range(lo, hi))).max(0.0);
     }
     if hp.sections[k] == 0.0 {
         spill(class, hp, k, 0.4 * roll * scale, &mut vec![k]);
     }
     floor_hull(class, hp, (core, &secs), invuln);
-    ShipHit { fire, lost: was > 0.0 && hp.sections[k] == 0.0 }
-}
-
-/// A shell's `roll` on base part `k`: base parts take the same hit routine as hulls, so a part left at 0 spills to its neighbours.
-/// The parts this hit brought down. PROVISIONAL: no difficulty factor (not measured for bases).
-pub(super) fn apply_base_hit(class: &Class, hp: &mut Health, k: usize, roll: f32) -> Vec<usize> {
-    let was_up: Vec<bool> = hp.sections.iter().map(|h| *h > 0.0).collect();
-    hp.sections[k] = (hp.sections[k] - roll).max(0.0);
-    if hp.sections[k] == 0.0 {
-        spill(class, hp, k, 0.4 * roll, &mut vec![k]);
-    }
-    (0..was_up.len()).filter(|j| was_up[*j] && hp.sections[*j] == 0.0).collect()
+    let fallen: Vec<usize> = (0..secs.len()).filter(|j| secs[*j] > 0.0 && hp.sections[*j] <= 0.0).collect();
+    HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen }
 }
 
 /// The material effect a struck section throws (decoded): wood and reinforced wood splinter, stone throws chunks, iron and cloth
@@ -221,6 +234,10 @@ pub(super) fn base_parts_burst(commands: &mut Commands, fxl: &FxLib, class: &Cla
     }
 }
 
+/// The ricochet material of a belt rock: its term is -100, so only a gun factor above 100 minus the impact angle can glance off one.
+/// PROVISIONAL: the original plays no known ricochet sound or effect off a rock; none is in the bullet data under this key.
+pub(super) const ROCK: &str = "Rock";
+
 /// The chance a shell striking a section glances off it unharmed, from the gun's range-band factor,
 /// the section's material and the angle in degrees between the shell's flight (relative to the target) reversed and the face's normal
 /// (0 head-on, 90 grazing).
@@ -228,7 +245,7 @@ pub(super) fn ricochet_chance(factor: f32, material: &str, angle: f32) -> f32 {
     let m = match material {
         "Reinforced" => 25.0,
         "Iron" | "Stone" => 50.0,
-        "Cloth" => -100.0,
+        "Cloth" | ROCK => -100.0,
         _ => 0.0,
     };
     ((factor + m + angle) / 100.0).clamp(0.0, 1.0)
@@ -267,7 +284,7 @@ fn spill(class: &Class, hp: &mut Health, k: usize, damage: f32, seen: &mut Vec<u
         seen.push(n);
         hp.sections[n] = (hp.sections[n] - damage).max(0.0);
         if damage > 0.0 && class.sections[n].vital && hp.sections[n] == 0.0 {
-            hp.core -= core_bleed(class, hp, damage);
+            hp.core = (hp.core - core_bleed(class, hp, damage)).max(0.0);
         }
         if hp.sections[n] == 0.0 {
             spill(class, hp, n, 0.4 * damage, seen);
@@ -351,23 +368,25 @@ pub(super) fn shells(
     time: Res<Time>,
     lib: Res<Library>,
     fxl: Res<FxLib>,
-    (mut rng, spawn_order, difficulty): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, super::DamageScale),
+    (mut rng, spawn_order, difficulty, mut tally): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>, super::DamageScale, crate::stats::Tallies),
     mut sfx: MessageWriter<Sfx>,
     mut hits: MessageWriter<Hit>,
     mut destroyed: MessageWriter<Destroyed>,
     mut rocks: Query<(Entity, &Transform, &mut Asteroid, &crate::collision::Drift), Without<Shell>>,
     animals: Query<(Entity, &Transform, &crate::environment::SpaceAnimal), Without<Shell>>,
-    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health, &crate::campaign::MissionBase, Option<&BaseSide>), (Without<Shell>, Without<Ship>)>,
+    mut bases: Query<(Entity, &Transform, &ArmedBase, &mut Health, &crate::campaign::MissionBase, Option<&Visibility>), (Without<Shell>, Without<Ship>)>,
     table: crate::alliance::Hostility,
     mut q: Query<(Entity, &mut Shell, &mut Transform), (Without<Ship>, Without<crate::Joining>)>,
     // Shells pass through lifeboats (no weapon-vs-lifeboat response is registered in the original; PROVISIONAL, docs/re/lifeboats.md §2.4).
     mut ships: ShipTargets,
     mut detonate: MessageWriter<Detonate>,
-    (mut dragons, mut scars, mut shoot, land): (
-        Query<&mut crate::dragons::Dragon>,
+    (mut dragons, mut scars, mut shoot, land, tethers, mut tethered): (
+        Query<(&crate::dragons::Dragon, &mut Health), (Without<Ship>, Without<ArmedBase>)>,
         MessageWriter<crate::decals::Scar>,
         MessageWriter<Shoot>,
         Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>), (Without<Shell>, Without<Ship>, Without<Asteroid>)>,
+        Query<&Tether>,
+        MessageWriter<Tethered>,
     ),
 ) {
     let dt = time.delta_secs();
@@ -391,35 +410,15 @@ pub(super) fn shells(
             sfx.write(Sfx { name: "Weapon_Novamortar_Detonate".into(), at: Some(p0), vol: 1.0, max: 900.0 });
             for vel in lob::nova_split(s.vel) {
                 let (bullet, side, shooter, target, gravity, aim, ricochet) = (lob::NOVA_SECONDARY.into(), s.side, s.shooter, s.target, s.gravity, s.aim, s.ricochet);
-                shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet });
+                shoot.write(Shoot { bullet, from: p0, vel, side, shooter, target, gravity, aim, ricochet, tether: None });
             }
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        // Mines (MineAI sight, MinePhysics max speed): home on the nearest hostile ship in sight, else coast to rest at the drop point.
-        // PROVISIONAL: the original's mine steering/drag is unknown.
-        if let Payload::Mine { sight, speed } = s.payload {
-            // A mine picks its target only every MINE_RESCAN seconds, the first time that long after it was
-            // laid, and between picks keeps chasing the stored one while it is alive and not cloaked.
-            if s.age - s.mine_scan.at > MINE_RESCAN {
-                s.mine_scan.at = s.age;
-                s.mine_scan.prey = ships
-                    .iter()
-                    .filter(|(_, t, sh, h, _, m, _)| {
-                        !h.destroyed && table.hostile(sh.side, s.side) && m.is_none_or(|m| m.visible) && t.translation.distance(p0) < sight + lib.classes[sh.class].radius
-                    })
-                    .map(|(se, t, ..)| (se, t.translation))
-                    .nearest_to(p0, |a| a.1)
-                    .map(|a| a.0);
-            }
-            let prey = s.mine_scan.prey.and_then(|c| ships.get(c).ok()).filter(|(_, _, _, h, _, m, _)| !h.destroyed && m.is_none_or(|m| m.visible)).map(|(_, t, ..)| t.translation);
-            s.vel = match prey {
-                Some(p) => s.vel.lerp((p - p0).normalize_or_zero() * speed, (3.0 * dt).min(1.0)),
-                None if s.aim.is_none_or(|a| a.distance(p0) < 2.0) || s.age > 3.0 => s.vel * ops::exp(-1.5 * dt),
-                None => s.vel,
-            };
-        }
-        let p1 = if let Some(physics) = &bd.physics {
+        let p1 = if matches!(s.payload, Payload::Mine { .. }) {
+            // A mine drifts along its facing at its own speed, which only its think sets (`minefield::think`, after this step).
+            minefield::drift(p0, &mut s.vel, dt)
+        } else if let Some(physics) = &bd.physics {
             let target = s
                 .target
                 .and_then(|target| ships.get(target).ok())
@@ -459,6 +458,7 @@ pub(super) fn shells(
             let at = Transform::from_translation(tp);
             if wear_down(threat_hp.entry(te).or_insert(1.0), s.hp) {
                 downed.push(te);
+                tally.write(Tally::Kill { by: Some(s.side), kind: Kind::Shot, n: 1 });
                 crate::queue_removal(&mut commands, te);
                 fx::spawn(&mut commands, &fxl, "Explosion_Light", None, at, at, true);
                 sfx.write(Sfx { name: "Explosion_Med01".to_string(), at: Some(tp), vol: 0.8, max: 600.0 });
@@ -476,7 +476,7 @@ pub(super) fn shells(
         // Lob shells burst where they come down through the height they were aimed at.
         if let Some(a) = s.aim.filter(|a| !matches!(s.payload, Payload::Mine { .. }) && s.vel.y < 0.0 && p1.y <= a.y) {
             let t = if (p0.y - p1.y).abs() > 1e-4 { ((p0.y - a.y) / (p0.y - p1.y)).clamp(0.0, 1.0) } else { 1.0 };
-            detonate.write(Detonate { bullet: s.bullet.clone(), at: p0.lerp(p1, t), shooter: Some(s.shooter), owner: Some((s.side, s.base)) });
+            detonate.write(Detonate { bullet: s.bullet.clone(), at: p0.lerp(p1, t), shooter: Some(s.shooter), owner: Some(s.side) });
             crate::queue_removal(&mut commands, e);
             continue;
         }
@@ -492,43 +492,62 @@ pub(super) fn shells(
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let animal = animals
             .iter()
-            .filter(|(ae, _, a)| a.visible && !a.dead && exempt != Some(*ae))
+            .filter(|(ae, _, a)| a.visible && exempt != Some(*ae))
             .filter_map(|(ae, atf, a)| seg_sphere(p0, p1, atf.translation, a.radius).map(|t| (t, ae)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((t, ae)) = animal.filter(|a| best.as_ref().is_none_or(|b| a.0 < b.0) && rock.is_none_or(|r| a.0 < r.0)) {
-            hits.write(Hit { shooter: s.shooter, victim: ae });
-            // Dragons have one 'Dragon Scale' section (500 HP). PROVISIONAL: whales have no exported strength/damage model; impacts
-            // consume shells but do not invent ship-style HP.
-            if let Ok(mut d) = dragons.get_mut(ae)
+            hits.write(Hit { shooter: s.shooter, victim: ae, side: Some(s.side) });
+            // A dragon takes the hit through the one hit routine on its one section (#950): the factor by owners (no dragon is a human
+            // player's), no ignition (only ships burn). It is never destroyed. PROVISIONAL: the hit is found on the dragon's sphere, not
+            // its section mesh. Whales have no damage sections: a shell only stops on one.
+            if let Ok((d, mut hp)) = dragons.get_mut(ae)
                 && !s.harmless
+                && let Some(section) = d.class(&lib).sections.first()
             {
-                let [lo, hi, ..] = bd.damage["Dragon"];
-                // Retail rolls the same difficulty factor against a dragon as against a computer ship (decoded; not measured on a dragon).
-                d.hurt(rng.range(lo, hi).round() * difficulty.of(Some((s.shooter, s.side)), None, s.base));
+                let class = d.class(&lib);
+                let key = material_key(&section.material);
+                let scale = difficulty.of(Some((s.shooter, s.side)), None);
+                let [lo, hi, crit, ..] = bd.damage[key];
+                let outcome = apply_hit(class, &mut hp, 0, [lo * scale, hi * scale, crit, 0.0, 0.0], 0.0, false, &mut rng);
+                tally.hit(Some(s.side), ae, outcome.core, outcome.guns);
             }
             hit_fx(&mut commands, &fxl, bd, p0 + (p1 - p0) * t, s.vel, None, Surface::default());
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        if let Some((t, re)) = rock.filter(|r| best.as_ref().is_none_or(|b| r.0 < b.0)) {
+        // A rock (docs/re/asteroids.md "Gunfire"): the ricochet roll first, (gun factor - 100 + impact angle) / 100 (never with the
+        // retail guns), then one Stone roll off its whole hit points, the shell's impact sound and the stone damage sound set,
+        // killing or not.
+        if let Some((t, re)) = rock.filter(|r| best.as_ref().is_none_or(|b| r.0 < b.0))
+            && let Ok((_, rtf, mut rk, drift)) = rocks.get_mut(re)
+        {
             let at = p0 + (p1 - p0) * t;
-            let [lo, hi, ..] = bd.damage["Stone"];
-            hits.write(Hit { shooter: s.shooter, victim: re });
-            if let Ok((_, _, mut rk, _)) = rocks.get_mut(re) {
-                if let Some(d) = rk.strike(rng.range(lo, hi), s.shooter, re) {
-                    destroyed.write(d);
-                } else {
-                    sfx.write(Sfx { name: format!("Damage_Stone0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 600.0 });
-                }
+            let n = (at - rtf.translation).try_normalize().unwrap_or(-s.vel.normalize_or_zero());
+            if ricochet(&mut s, &mut tf, bd, ROCK, at, n, rk.velocity + drift.0, false, &mut rng, &mut sfx) {
+                continue;
             }
+            let [lo, hi, ..] = bd.damage["Stone"];
+            hits.write(Hit { shooter: s.shooter, victim: re, side: Some(s.side) });
+            // Whole hit points: the roll is rounded (PROVISIONAL rounding mode, as for ship sections). A warning shot does no damage.
+            if !s.harmless
+                && let Some(d) = rk.strike(rng.range(lo, hi).round(), s.shooter, Some(s.side), re)
+            {
+                destroyed.write(d);
+            }
+            // PROVISIONAL: the shell's impact sound for the Stone material stands for its sound on a rock.
+            sfx.write_batch(bd.impact_sound("Stone", at, &mut rng));
+            sfx.write(damage_sfx("Stone", at, &mut rng));
             hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
             crate::queue_removal(&mut commands, e);
             continue;
         }
-        // Island gun towers: hit only by the side the base's owner is hostile to (neutral islands let shells pass).
+        // Island sections (gun towers, rings, rock): any shot that meets one damages it, whoever owns the island (#950, no side test;
+        // only a mine glances off allied objects; PROVISIONAL: read, not measured in play). An island's own shots leave it freely for
+        // the first second (the rejection list); an island a rule has hidden is not there (as its land is not). A dead island's sections
+        // still stop shells but take no damage.
         let base_hit = bases
             .iter()
-            .filter(|(.., hp, mb, side)| !hp.destroyed && table.base_side(Some(mb), *side).is_some_and(|b| table.hostile(b, s.side)))
+            .filter(|(be, .., v)| exempt != Some(*be) && *v != Some(&Visibility::Hidden))
             .filter_map(|(be, btf, ab, bhp, ..)| {
                 let class = &lib.classes[ab.class];
                 let inv = btf.to_matrix().inverse();
@@ -544,34 +563,54 @@ pub(super) fn shells(
             })
             .min_by(|x, y| x.0.total_cmp(&y.0));
         if let Some((t, k, be)) = base_hit.filter(|b| best.as_ref().is_none_or(|x| b.0 < x.0))
-            && let Ok((_, btf, ab, mut hp, ..)) = bases.get_mut(be)
+            && let Ok((_, btf, ab, mut hp, mb, _)) = bases.get_mut(be)
         {
-            let sec = &lib.classes[ab.class].sections[k];
+            let class = &lib.classes[ab.class];
+            let sec = &class.sections[k];
             let key = material_key(&sec.material);
-            let [lo, hi, ..] = bd.damage[key];
             let at = p0 + (p1 - p0) * t;
             let inv = btf.to_matrix().inverse();
             let normal = seg_mesh_hit(inv.transform_point3(p0), inv.transform_point3(p1), sec).map(|(_, n)| (btf.rotation * n).normalize());
+            // A mine glances off an island allied with the mine's side, as off an allied hull.
+            let allied = matches!(s.payload, Payload::Mine { .. }) && table.allied(s.side, mb.side);
             if let Some(n) = normal
-                && ricochet(&mut s, &mut tf, bd, key, at, n, Vec3::ZERO, false, &mut rng, &mut sfx)
+                && ricochet(&mut s, &mut tf, bd, key, at, n, Vec3::ZERO, allied, &mut rng, &mut sfx)
             {
                 continue;
             }
-            hits.write(Hit { shooter: s.shooter, victim: be });
-            let class = &lib.classes[ab.class];
-            let fallen = apply_base_hit(class, &mut hp, k, rng.range(lo, hi));
+            if s.harmless || hp.destroyed {
+                // A warning shot glances off (the bullet's ricochet sound for the struck material); a dead island's part only stops
+                // the shot (its impact sound and effect).
+                if s.harmless {
+                    ricochet_sound(&mut sfx, bd, key, at);
+                } else {
+                    sfx.write_batch(bd.impact_sound(key, at, &mut rng));
+                }
+                hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
+                crate::queue_removal(&mut commands, e);
+                continue;
+            }
+            hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side) });
+            let scale = difficulty.of(Some((s.shooter, s.side)), Some((be, mb.side)));
+            let mut damage = bd.damage[key];
+            damage[0] *= scale;
+            damage[1] *= scale;
+            // Ignition follows the routine and only ships burn: an island takes no ignition roll.
+            damage[3] = 0.0;
+            let outcome = apply_hit(class, &mut hp, k, damage, 0.0, false, &mut rng);
+            tally.hit(Some(s.side), be, outcome.core, outcome.guns);
             sfx.write_batch(bd.impact_sound(key, at, &mut rng));
-            base_parts_burst(&mut commands, &fxl, class, btf, fallen);
+            base_parts_burst(&mut commands, &fxl, class, btf, outcome.fallen);
             hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface { body: Some(be), normal, material: Some(key) });
             // Decoded: a struck wood section splinters and a stone one throws chunks, half the time (the original also needs the
             // hit within 300 of the camera; not gated here, far hits are unseen anyway).
-            if let Some(name) = splinter_fx(key, hi).filter(|_| rng.f() < 0.5) {
+            if let Some(name) = splinter_fx(key, bd.damage[key][1]).filter(|_| rng.f() < 0.5) {
                 let t = Transform::from_translation(at);
                 fx::spawn(&mut commands, &fxl, name, None, t, t, true);
             }
             // A star mortar bursts where it struck, after its direct hit.
             if matches!(s.payload, Payload::Blast { .. }) {
-                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some((s.side, s.base)) });
+                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);
             continue;
@@ -604,20 +643,23 @@ pub(super) fn shells(
                 ricochet_sound(&mut sfx, bd, key, at);
                 hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
             } else if !matches!(s.payload, Payload::Nova) {
-                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some((s.side, s.base)) });
+                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);
             continue;
         }
         if let (Some((_, k, at)), Some(si)) = (best, best_ship) {
             let (se, stf, ship, mut hp, mut fires, mission, _) = ships.get_mut(si).unwrap();
-            let scale = difficulty.of(Some((s.shooter, s.side)), Some((se, ship.side)), s.base);
+            let scale = difficulty.of(Some((s.shooter, s.side)), Some((se, ship.side)));
             let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
             let surface = Surface { body: Some(se), normal: hull_normal, material: Some(material_key(&target.class.sections[k].material)) };
-            hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars), bd, &s, target, &mut hp, &mut fires, k, at, 1.0, scale);
+            hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars, &mut tally), bd, &s, target, &mut hp, &mut fires, k, at, 1.0, scale);
+            if let Ok(t) = tethers.get(e) {
+                tethered.write(Tethered { tether: t.0, victim: se, at });
+            }
             hit_fx(&mut commands, &fxl, bd, at, s.vel, Some((se, stf)), surface);
             if matches!(s.payload, Payload::Blast { .. }) {
-                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some((s.side, s.base)) });
+                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             }
             crate::queue_removal(&mut commands, e);
         } else if let Some(t) = ground {
@@ -625,7 +667,7 @@ pub(super) fn shells(
             // island hit effect the original shows half the time near the player, and how a section hit ricochets.
             let at = p0.lerp(p1, t.min(1.0));
             if !s.harmless && (s.aim.is_some() || matches!(s.payload, Payload::Blast { .. } | Payload::Nova | Payload::Grav { .. } | Payload::Mine { .. })) {
-                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some((s.side, s.base)) });
+                detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
             } else {
                 sfx.write_batch(bd.impact_sound("Stone", at, &mut rng));
                 hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface::default());
@@ -641,7 +683,10 @@ pub(super) fn shells(
             crate::queue_removal(&mut commands, e);
         } else {
             tf.translation = p1;
-            tf.look_to(s.vel, Vec3::Y);
+            // A shell faces its flight; a mine at rest keeps the way it last faced.
+            if s.vel != Vec3::ZERO {
+                tf.look_to(s.vel, Vec3::Y);
+            }
             // The out-of-map test follows the step, so a shell that fell through the floor is queued with its new position.
             if crate::below_floor(p1) {
                 crate::queue_removal(&mut commands, e);
@@ -708,7 +753,7 @@ pub(super) fn hit_ship(
     commands: &mut Commands,
     fxl: &FxLib,
     rng: &mut Rng,
-    (sfx, hits, scars): (&mut MessageWriter<Sfx>, &mut MessageWriter<Hit>, &mut MessageWriter<crate::decals::Scar>),
+    (sfx, hits, scars, tally): (&mut MessageWriter<Sfx>, &mut MessageWriter<Hit>, &mut MessageWriter<crate::decals::Scar>, &mut crate::stats::Tallies),
     bd: &crate::data::BulletDef,
     s: &Shell,
     target: ShipTarget,
@@ -726,7 +771,7 @@ pub(super) fn hit_ship(
     let mut damage = bd.damage[key];
     damage[0] *= scale * power;
     damage[1] *= scale * power;
-    hits.write(Hit { shooter: s.shooter, victim: se });
+    hits.write(Hit { shooter: s.shooter, victim: se, side: Some(s.side) });
     if let Some((duration, dissipated)) = bd.net {
         // The net lies on the nearest cloth section and holds the ship only while that sail stands; a ship with no sail gets none (#781).
         let section = net_section(class, stf, at);
@@ -752,7 +797,8 @@ pub(super) fn hit_ship(
     }
     // Decoded: no check for an existing fire on the section, so one section can burn several fires.
     // This one ship, a lifeboat of mission 9, never catches fire.
-    let outcome = apply_ship_hit(class, hp, k, damage, invuln, class.name != "Ship_Navy_Lifeboat_Mission9", rng);
+    let outcome = apply_hit(class, hp, k, damage, invuln, class.name != "Ship_Navy_Lifeboat_Mission9", rng);
+    tally.hit(Some(s.side), se, outcome.core, outcome.guns);
     if let (Some(size), true) = (bd.decal, invuln < 1.0) {
         let inv = stf.to_matrix().inverse();
         let material = if sec.material.contains("Cloth") { "Cloth" } else { key };
@@ -779,7 +825,7 @@ pub(super) fn hit_ship(
         fires.list.push(Fire { sec: k, intensity: fire_str, state: FireState::Burning, fx });
     }
     sfx.write_batch(bd.impact_sound(key, at, rng));
-    if outcome.lost {
+    if outcome.fallen.contains(&k) {
         // Retail pool per section material (Damage_<Wood|Metal|Sail|Stone>01-05, 600 units). PROVISIONAL: played on section loss.
         if let Some(p) = damage_pool(key) {
             sfx.write(damage_sfx(p, at, rng));

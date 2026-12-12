@@ -55,7 +55,7 @@ pub enum Screen {
     /// Options > Sound Options (`Audio_Options.tst`) and Display Options (`Display Options Screen.tst`).
     Audio,
     Display,
-    /// Not retail: Options > Graphics. The Remaster look and the five cost groups. Comfort is the next page.
+    /// Not retail: Options > Graphics. The look and the five cost groups. Comfort is the next page.
     Graphics,
     /// Not retail: Options > Comfort. Camera shake, colour fringing, vignette, bloom and screen flashes.
     Comfort,
@@ -115,9 +115,13 @@ pub enum Action {
     /// Pick custom mission `n` (`MissionList`) for the Custom Missions panel; play it.
     PickMission(usize),
     PlayMission(usize),
+    /// Not retail: fold a campaign's missions away on the Custom Missions page, or show them again.
+    ToggleCampaign(String),
     OpenLoad,
     Ingame(Option<Page>),
     PickSave(usize),
+    /// Not retail: flip the Load Campaign list between newest and oldest save first.
+    SortSaves,
     DoLoad,
     DoSave,
     Remove,
@@ -129,8 +133,14 @@ pub enum Action {
     DoProfile,
     CloseProfile,
     QuitToMenu,
+    /// The Game Summary's next arrow after a won campaign mission: the campaign's next mission starts (`scenario::NextMission`).
+    NextMission,
     QuickSave,
     QuickLoad,
+    /// Not retail: load the player's newest save (the main menu's Continue).
+    Continue,
+    /// Not retail: the main menu's update line (#894) opens the newer release's page (`update::open_page`).
+    OpenUpdate,
     Rebind(usize),
     RestoreKeys,
     /// Step one Sound / Display option (`Settings`).
@@ -140,9 +150,10 @@ pub enum Action {
     SortMods(ModCol),
     /// Pick mod `n` for the Mods screen's right-hand panel.
     PickMod(usize),
-    /// Open / close the Mods category pull-down; pick its entry `n` (0 = All).
-    ModFilterOpen,
-    ModFilter(usize),
+    /// Not retail: move switched-on mod `n` one place later (`true`) or earlier in the load order.
+    MoveMod(usize, bool),
+    /// Not retail: fold a category's mods away on the Mods page, or show them again.
+    ToggleModGroup(String),
     /// Bake the HD skies from the imported ones (`SkyBake`), or stop the bake running.
     BakeSkies,
     /// The game list (`net_menu`): pick row `n`; Join it; Refresh; type in a text box (none: stop typing).
@@ -269,6 +280,8 @@ pub struct ButtonContext<'a> {
     pub net_lobby: bool,
     /// That lobby's rules as this machine sees it, once the host sent the lobby (`NetSeats`).
     pub seats: Option<&'a NetSeats>,
+    /// A won campaign run has a next mission (`scenario::next_mission`): the Game Summary's next arrow starts it.
+    pub next_mission: bool,
 }
 
 /// The action table of the retail buttons and when they are enabled. `None`: not a button of this table (a backdrop, a list, a label,
@@ -305,7 +318,11 @@ pub fn retail_button(screen: Screen, impl_: &str, cx: &ButtonContext) -> Option<
         (Screen::Battle, "Open Next Screen Button") => Run(Action::Ingame(Some(Page::Options))),
         (Screen::Battle, "In Game Menu Stats Screen Button") => Run(Action::Ingame(Some(Page::Summary))),
         // A decided battle continues to the main menu (measured on a won skirmish); opened from the in-game menu it goes back there.
-        (Screen::Battle, "Open Next Arrow Button") => Run(if cx.outcome == crate::scenario::Outcome::Playing { Action::Ingame(Some(Page::Menu)) } else { Action::QuitToMenu }),
+        (Screen::Battle, "Open Next Arrow Button") => Run(match cx.outcome {
+            crate::scenario::Outcome::Playing => Action::Ingame(Some(Page::Menu)),
+            _ if cx.next_mission => Action::NextMission,
+            _ => Action::QuitToMenu,
+        }),
         (Screen::Battle, "Open Saved Campaign Screen Button") => Run(Action::Ingame(Some(Page::Save))),
         (Screen::Battle, "Open Load Campaign Screen Button") => Run(Action::Ingame(Some(Page::Load))),
         (Screen::Battle, "InGameMenu QuitGame Button") => Run(Action::QuitToMenu),
@@ -373,6 +390,8 @@ pub struct CtrlUi {
     /// First row of the classic fixed-height list.
     pub scroll: usize,
     pub capture: Option<usize>,
+    /// Not retail: the row whose key the last rebinding took, which got that row's old key instead (the view says so).
+    pub swapped: Option<usize>,
 }
 
 /// A back/forward arrow button (views mark them; the `Action` alone does not say which way it points).
@@ -404,8 +423,8 @@ pub fn button_sound(action: &Action, arrow: Option<&ArrowButton>, select: bool) 
             | Action::ToggleMod(_)
             | Action::SortMods(_)
             | Action::PickMod(_)
-            | Action::ModFilterOpen
-            | Action::ModFilter(_),
+            | Action::MoveMod(..)
+            | Action::ToggleModGroup(_),
             _,
         ) => "SpinButton",
         (Action::Launch | Action::Campaign | Action::Tutorial(_), _) => "StartButton",
@@ -486,7 +505,7 @@ pub fn plugin(app: &mut App) {
         .insert_resource(MissionList::load())
         .init_resource::<BakeJob>()
         .init_resource::<KindCheck>()
-        .add_systems(Update, start_kind_check.run_if(in_state(Screen::Mods)))
+        .add_systems(Update, (start_kind_check, scan_mod_files).run_if(in_state(Screen::Mods)))
         .add_systems(Update, (apply_settings, poll_bake, poll_kind_check))
         .add_systems(Last, stop_bake_on_exit)
         .configure_sets(Update, BuildMenu.after(capture_key).before(RunButtons).run_if(menu_active))
@@ -501,12 +520,14 @@ pub fn plugin(app: &mut App) {
                 button_sounds.before(RunButtons).run_if(menu_active),
                 save_actions,
                 save_text.run_if(menu_active),
+                mods::search_text.run_if(menu_active),
+                forget_swap,
                 profile_keys.run_if(menu_active),
             ),
         )
         .add_systems(PostUpdate, (summary_on_end, esc_menu).chain().run_if(in_state(Screen::Battle)))
         .add_systems(Update, (lobby_scenario, autolaunch).chain().run_if(in_state(Screen::Lobby)))
-        .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions).before(BuildMenu).run_if(menu_active))
+        .add_systems(Update, (scroll_controls, scroll_saves, scroll_mods, scroll_missions, scroll_games).before(BuildMenu).run_if(menu_active))
         .add_systems(Update, scroll_skirmish.after(RunButtons).run_if(menu_active))
         .add_plugins((script_hooks::plugin, net_menu::plugin));
 }
@@ -547,7 +568,12 @@ pub fn text_of(strings: &Value, id: &str) -> String {
     strings[id].as_str().unwrap_or("").to_string()
 }
 
-/// The retail string table (`menu/strings.json`).
+/// An end message (`scenario::EndMessage`, `EndLine`) as shown: a game-string id's text, or the text a map's media gave in its place
+/// (`rules::Script::end_message`).
+pub fn end_text(strings: &Value, message: &str) -> String {
+    if message.starts_with("IDGS_") { text_of(strings, message) } else { message.to_string() }
+}
+
 /// The retail string table (`menu/strings.json`), read once.
 pub fn strings() -> &'static Value {
     static S: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
@@ -570,12 +596,18 @@ pub struct MenuModel<'w> {
     pub stats: Res<'w, crate::stats::GameStats>,
     pub outcome: Res<'w, crate::scenario::Outcome>,
     pub end_message: Res<'w, crate::scenario::EndMessage>,
+    /// The campaign chain being played, if any: the Game Summary's next arrow goes on to its next mission.
+    pub run: Option<Res<'w, crate::campaign::CampaignRun>>,
+    /// What the scripts show: the Game Summary's points on a campaign map.
+    pub mission_screen: Res<'w, crate::rules::MissionScreen>,
     pub net: Res<'w, NetMenu>,
     pub notice: Res<'w, crate::commands::net::Notice>,
     pub net_lobby: Option<Res<'w, crate::commands::net::lobby::NetLobby>>,
     /// A network lobby's rules and what its screens show beyond the rows.
     pub seats: Option<Res<'w, NetSeats>>,
     pub lobby: Option<Res<'w, LobbyView>>,
+    /// The update check (#894), when this run checks.
+    pub update: Option<Res<'w, crate::update::Notice>>,
 }
 /// An entry of an open pull-down list (see `classic::menu::dropdown`); `.0` is whether it also picks on release.
 #[derive(Component)]
@@ -614,6 +646,12 @@ pub enum ScrollKind {
     Mods,
     /// The crew / weapon list of the Crew and Arms screens (owned by `crew_arms`, which reads `ScrollTo`).
     Crew,
+    /// The multiplayer game list.
+    Games,
+    /// The campaign save lists (Load Campaign, in-game Load / Save).
+    Saves,
+    /// The Custom Missions list.
+    Missions,
 }
 /// A scrollbar's track (views attach it, with a `RelativeCursorPosition`): the list's row counts and the thumb's share of the track.
 #[derive(Component, Clone, Copy, Debug)]
@@ -647,6 +685,9 @@ fn scroll_drag(
     mut sk: ResMut<Skirmish>,
     mut to: ResMut<ScrollTo>,
     mut mods: ResMut<ModList>,
+    mut net: ResMut<NetMenu>,
+    mut saves: ResMut<SaveUi>,
+    mut missions: ResMut<MissionList>,
     mut dragging: Local<Option<ScrollKind>>,
 ) {
     let Some(kind) = held_track(&mouse, &mut dragging, tracks.iter().find(|(_, i, _)| crate::pointer::down(i)).map(|(t, ..)| t.kind)) else { return };
@@ -659,6 +700,9 @@ fn scroll_drag(
         ScrollKind::Ships => sk.scroll = row,
         ScrollKind::Mods => mods.scroll = row,
         ScrollKind::Crew => to.0 = Some((kind, row)),
+        ScrollKind::Games => net.scroll = row,
+        ScrollKind::Saves => saves.scroll = row,
+        ScrollKind::Missions => missions.scroll = row,
     }
 }
 
@@ -745,13 +789,15 @@ impl MenuModel<'_> {
                 ui.list.len(),
                 cui.scroll,
                 (cui.capture, &self.binds.rows),
-                (&self.settings, &self.mods, (self.missions.picked, self.missions.scroll)),
+                (&self.settings, &self.mods, (self.missions.picked, self.missions.scroll, &self.missions.collapsed)),
                 (sk.dropdown, sk.name_open, sk.map_info, sk.arms_open, sk.arms_tab),
                 sk.flag_picker,
                 sk.map_scroll,
                 sk.slot_scroll
             ) + &if self.ig.page() == Some(Page::Summary) { self.stats.table() } else { String::new() }
-                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref()),
+                + &format!("|{:?}|{:?}|{}|{:?}|{:?}", self.net, self.notice, self.net_lobby.is_some(), self.seats.as_deref(), self.lobby.as_deref())
+                // the update answer comes after the menu is drawn
+                + &format!("|{:?}", self.update.as_deref().and_then(crate::update::Notice::newer)),
         )
     }
 }
@@ -822,7 +868,7 @@ fn autolaunch(mut sk: ResMut<Skirmish>, lib: Res<Library>, cfg: Res<crate::Confi
 /// Esc: open the in-game menu (pausing the simulation), or step back / resume. Runs in PostUpdate so systems that used this Esc
 /// (star map, right-click menu) can swallow it first. `--script ingame|ingame-load|ingame-save|ingame-quit` opens a page at frame 60 for screenshots.
 fn esc_menu(
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     keys: Res<ButtonInput<KeyCode>>,
     cfg: Res<crate::Config>,
     (ig, mut paused, mut next): (InGame, ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
@@ -869,28 +915,38 @@ fn esc_menu(
     }
 }
 
-/// A decided skirmish plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary (a mission
-/// keeps its own end text).
+/// A decided battle plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary when its end
+/// rule asks for it ('End Game' `Show Stats Screen`, `scenario::EndSummary`), on every map. Without it the campaign's next mission
+/// starts after a won mission, and otherwise the game goes back to the main menu (mission 13's credits).
 fn summary_on_end(
-    script: crate::rules::active::ActiveScript,
-    out: Res<crate::scenario::Outcome>,
-    (mut paused, mut next): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>),
+    (run, out, summary): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::scenario::Outcome>, Res<crate::scenario::EndSummary>),
+    (mut paused, mut next, mut screen): (ResMut<PausedByMenu>, ResMut<NextState<Overlay>>, ResMut<NextState<Screen>>),
+    mut commands: Commands,
     mut vtime: ResMut<Time<Virtual>>,
     mut waited: Local<f32>,
     players: Option<Res<crate::commands::Players>>,
 ) {
-    if *out == crate::scenario::Outcome::Playing || script.is_mission() {
+    if *out == crate::scenario::Outcome::Playing {
         *waited = 0.0;
         return;
     }
     let before = *waited;
     *waited += vtime.delta_secs();
-    if before < crate::scenario::END_LINE_SECS && *waited >= crate::scenario::END_LINE_SECS {
-        *next = NextState::Pending(Overlay::Open(Page::Summary));
-        // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
-        if crate::gametime::pausable(players.as_deref()) {
-            paused.0.claim_afresh(&mut vtime);
+    if before >= crate::scenario::END_LINE_SECS || *waited < crate::scenario::END_LINE_SECS {
+        return;
+    }
+    if !summary.0 {
+        if crate::scenario::next_mission(run.as_deref(), *out).is_some() {
+            commands.insert_resource(crate::scenario::NextMission(true));
+        } else {
+            screen.set(Screen::Main);
         }
+        return;
+    }
+    *next = NextState::Pending(Overlay::Open(Page::Summary));
+    // PROVISIONAL: in a match the battle plays on under the summary, as under the in-game menu.
+    if crate::gametime::pausable(players.as_deref()) {
+        paused.0.claim_afresh(&mut vtime);
     }
 }
 
@@ -911,9 +967,17 @@ pub fn capture_key(mut keys: ResMut<ButtonInput<KeyCode>>, mut cui: ResMut<CtrlU
         cui.capture = None;
     } else if let Some(k) = pressed {
         keys.clear_just_pressed(k);
-        binds.rebind(row, k);
+        cui.swapped = binds.rebind(row, k);
         binds.save();
         cui.capture = None;
+    }
+}
+
+/// Not retail: the "moved to" note of a rebinding lasts while Control Options shows; leaving the page (front end or in game) forgets it.
+fn forget_swap(state: Res<State<Screen>>, ig: InGame, mut cui: ResMut<CtrlUi>) {
+    let showing = *state.get() == Screen::Controls || ig.page() == Some(Page::Controls);
+    if !showing && cui.swapped.is_some() {
+        cui.swapped = None;
     }
 }
 
@@ -973,9 +1037,8 @@ fn apply(sk: &mut Skirmish, lib: &Library, action: &Action) {
         Action::FlagPicker(open) => sk.flag_picker = *open,
         Action::PickFlag(n) => {
             let n = (*n).min(9);
-            if let Some(i) = sk.me()
-                && !sk.flag_taken(i, sk.slots[i].race, n)
-            {
+            // The original takes any of the ten, one another fleet of the type flies included.
+            if let Some(i) = sk.me() {
                 sk.slots[i].flag = n;
                 sk.flag_picker = false;
             }
@@ -1055,15 +1118,6 @@ impl ClickClock {
     }
 }
 
-/// The Graphics page and the Mods screen share the Remaster switch. Toggling that mod here records the same choice in
-/// `settings.json`, or the next launch would put the mod back (`settings::apply_saved_remaster`).
-fn remember_remaster(mods: &ModList, settings: &mut Settings, n: usize) {
-    if mods.mods.get(n).is_some_and(|m| m.id == mods::REMASTER) {
-        settings.remaster = Some(mods.mods[n].enabled);
-        settings.save();
-    }
-}
-
 /// Runs the `Action` of a pressed button (whichever view drew it).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn buttons(
@@ -1107,33 +1161,22 @@ fn buttons(
         }
         match action {
             Action::Goto(s) => next.set(*s),
-            Action::Rebind(n) => cui.capture = Some(*n),
-            Action::ToggleMod(n) => {
-                mods.toggle(*n);
-                remember_remaster(&mods, &mut settings, *n);
-            }
+            Action::Rebind(n) => (cui.capture, cui.swapped) = (Some(*n), None),
+            Action::ToggleMod(n) => mods.toggle(*n),
             Action::SortMods(c) => mods.sort_by(*c),
             Action::PickMod(n) => {
                 mods.picked = Some(*n);
                 if clicks.double(1, *n, time.elapsed_secs_f64()) {
                     mods.toggle(*n);
-                    remember_remaster(&mods, &mut settings, *n);
                 }
             }
-            Action::ModFilterOpen => mods.filter_open = !mods.filter_open,
-            Action::ModFilter(n) => mods.set_filter(*n),
+            Action::ToggleModGroup(name) => mods.toggle_group(name),
+            Action::MoveMod(n, later) => mods.move_mod(*n, *later),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
-            Action::Setting(Setting::Remaster) => {
-                let shown = settings.remaster_on();
-                settings.toggle_remaster(shown);
-                if let Some(on) = settings.remaster {
-                    mods.set_enabled(mods::REMASTER, on);
-                }
-                settings.save();
-            }
+            Action::Setting(Setting::Look) => mods.cycle_look(),
             Action::Setting(Setting::RestoreGraphics) => {
                 settings.step(Setting::RestoreGraphics);
-                mods.set_enabled(mods::REMASTER, false);
+                mods.set_look(None);
                 settings.save();
             }
             Action::Setting(s) => {
@@ -1143,7 +1186,7 @@ fn buttons(
             Action::RestoreKeys => {
                 *binds = Bindings::default();
                 binds.save();
-                cui.capture = None;
+                (cui.capture, cui.swapped) = (None, None);
             }
             Action::Quit => {
                 exit.write(AppExit::Success);
@@ -1151,13 +1194,13 @@ fn buttons(
             Action::Campaign => {
                 sk.map = None;
                 cfg.map = Some("mission01".into());
-                cfg.ended = None;
+                (cfg.ended, cfg.mission_ship) = (None, None);
                 next.set(Screen::Battle);
             }
             Action::Tutorial(id) => {
                 sk.map = None;
                 cfg.map = Some((*id).into());
-                cfg.ended = None;
+                (cfg.ended, cfg.mission_ship) = (None, None);
                 next.set(Screen::Battle);
             }
             Action::PickMission(n) | Action::PlayMission(n) => {
@@ -1166,10 +1209,11 @@ fn buttons(
                 if let Some(id) = missions.id(*n).filter(|_| play) {
                     sk.map = None;
                     cfg.map = Some(id.into());
-                    cfg.ended = None;
+                    (cfg.ended, cfg.mission_ship) = (None, None);
                     next.set(Screen::Battle);
                 }
             }
+            Action::ToggleCampaign(name) => missions.toggle(name),
             Action::Launch => launch(&mut sk, &mut next),
             Action::PickGame(id) => {
                 games.pick(*id);
@@ -1226,4 +1270,4 @@ fn buttons(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -159,6 +159,94 @@ class LocalCombatExportTests(unittest.TestCase):
         )
 
 
+class GunVisualTests(unittest.TestCase):
+    """The vertical pivot is usually a child of the root. When the pivot is the root, one mesh is the barrel."""
+
+    def visual(self, nodes):
+        from pathlib import Path
+        from unittest import mock
+
+        from tools.export_combat import gun_visual
+
+        wot = [{"kind": "property", "name": "Mesh Scene Name", "value": "Scene"}]
+
+        def ci_file(_folder, name):
+            return Path(name)
+
+        def ci_files(_folder, name):
+            return [Path(name)]
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch("tools.export_combat.load", return_value=wot),
+            mock.patch("tools.export_combat.parse_scene_file", return_value=nodes),
+            mock.patch("tools.export_combat.ci_file", side_effect=ci_file),
+            mock.patch("tools.export_combat.ci_files", side_effect=ci_files),
+            mock.patch("tools.export_combat.convert", return_value=b"glb") as convert,
+        ):
+            return gun_visual("/game", "Gun_X", tmp), convert
+
+    def test_a_root_pivot_is_the_barrel_only(self):
+        # NovaMortar.msb: the root is the pivot (Gun_NovaMortar). A layer hung under it stays on that one barrel.
+        from pathlib import Path
+
+        from tools.msb import Node
+
+        root = Node(
+            1,
+            -1,
+            "NovaMortar",
+            (0.0, 1.5, 0.2),
+            (0.0, 0.0, 0.0),
+            "GunVerticalPivotPlacement",
+            "",
+        )
+        muzzle = Node(
+            2, 1, "Muzzle", (0.0, 3.0, 0.2), (0.0, 0.0, 0.0), "GunMuzzlePlacement", ""
+        )
+        hose = Node(3, 1, "Hose", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), "", "")
+        visual, convert = self.visual([root, muzzle, hose])
+        self.assertNotIn("base", visual)
+        self.assertEqual(visual["barrel"], "gun_NovaMortar.glb")
+        self.assertEqual(visual["pivot"], [0.0, 1.5, 0.2])
+        self.assertEqual(visual["muzzles"], [[0.0, 3.0, 0.2]])
+        self.assertEqual(convert.call_count, 1)
+        self.assertEqual(
+            convert.call_args.kwargs["files"],
+            [Path("NovaMortar.mdb"), Path("Hose.mdb")],
+        )
+
+    def test_a_child_pivot_keeps_the_base_and_the_barrel(self):
+        # StarMortarHeavy.msb: pedestal root, pitching barrel as a child.
+        from tools.msb import Node
+
+        base = Node(1, -1, "StarMortar_Base", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), "", "")
+        barrel = Node(
+            2,
+            1,
+            "StarMortar_Barrel",
+            (0.0, 0.4, 0.0),
+            (0.0, 0.0, 0.0),
+            "GunVerticalPivotPlacement",
+            "",
+        )
+        visual, convert = self.visual([base, barrel])
+        self.assertEqual(visual["base"], "gun_StarMortar_Base.glb")
+        self.assertEqual(visual["barrel"], "gun_StarMortar_Barrel.glb")
+        self.assertEqual(visual["pivot"], [0.0, 0.4, 0.0])
+        self.assertEqual(convert.call_count, 2)
+
+    def test_a_scene_with_no_pivot_is_a_base_only(self):
+        from tools.msb import Node
+
+        base = Node(1, -1, "Fixed", (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), "", "")
+        visual, convert = self.visual([base])
+        self.assertEqual(visual["base"], "gun_Fixed.glb")
+        self.assertNotIn("barrel", visual)
+        self.assertEqual(visual["pivot"], [0.0, 0.0, 0.0])
+        self.assertEqual(convert.call_count, 1)
+
+
 @unittest.skipUnless(os.environ.get("PROCYON_GAME_ROOT"), "needs PROCYON_GAME_ROOT")
 class CaseInsensitiveAssetTests(unittest.TestCase):
     def test_fastfrigate_mixed_case_scene(self):

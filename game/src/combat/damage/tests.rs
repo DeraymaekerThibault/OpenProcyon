@@ -129,7 +129,7 @@ mod fire_tests {
 
     #[test]
     fn a_fire_on_the_humans_ship_takes_the_difficulty_factor_and_whole_hit_points() {
-        let inc = |d| crate::combat::difficulty::factor(d, false, false, true, false);
+        let inc = |d| crate::combat::difficulty::factor(d, false, false, true);
         assert_eq!(fire_damage(1.0, inc(1)), 0.0, "measured on the original: a 1.0 fire takes nothing on Normal");
         assert_eq!([0, 1, 2].map(|d| fire_damage(8.0, inc(d))), [2.0, 4.0, 8.0]);
         assert_eq!(fire_damage(5.0, inc(1)), 2.0, "half to even");
@@ -145,7 +145,7 @@ mod fire_tests {
         let class = &lib.classes[lib.index("Ship_Navy_Cutter")];
         let lost = |human: bool, p: f32| {
             let mut hp = Health::new(class);
-            let scale = crate::combat::difficulty::factor(crate::scenario::Difficulty::default().0, false, false, human, false);
+            let scale = crate::combat::difficulty::factor(crate::scenario::Difficulty::default().0, false, false, human);
             fraction_hit(class, &mut hp, p, 0.0, scale);
             (class.sections.iter().map(|s| s.hp).sum::<f32>() - hp.sections.iter().sum::<f32>(), hp.core)
         };

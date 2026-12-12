@@ -11,6 +11,7 @@ use crate::smoke::Script;
 pub(super) fn plugin(app: &mut App) {
     app.add_systems(Update, fleet_hook.run_if(in_state(Screen::Fleet)))
         .add_systems(Update, mods_bake_hook.run_if(in_state(Screen::Mods)))
+        .add_systems(Update, mods_pick_hook.run_if(in_state(Screen::Mods)))
         .add_systems(Update, missions_play_hook.after(BuildMenu).before(RunButtons).run_if(in_state(Screen::Missions)))
         .add_systems(Update, map_info_hook.before(super::autolaunch).run_if(in_state(Screen::Lobby)))
         .add_systems(Update, net_menu_hook.after(BuildMenu).before(RunButtons));
@@ -154,6 +155,16 @@ fn mods_bake_hook(mut mods: ResMut<ModList>, mut job: ResMut<BakeJob>, cfg: Res<
         mods.picked = mods.mods.iter().position(|m| m.id == "remaster");
         mods.bake_or_stop(&mut job);
     }
+}
+
+/// Smoke hook (`--menu mods --script mods-pick`): picks the first switched-on mod, so a screenshot shows its panel with its place in
+/// the load order (the Earlier / Later buttons) and any conflict with another switched-on mod.
+fn mods_pick_hook(mut mods: ResMut<ModList>, cfg: Res<crate::Config>, mut done: Local<bool>) {
+    if *done || cfg.script != Some(crate::smoke::Script::ModsPick) {
+        return;
+    }
+    *done = true;
+    mods.picked = mods.mods.iter().position(|m| m.enabled);
 }
 
 /// Smoke hook (`--menu missions --script missions-play`): presses the Custom Missions screen's Play button once it is drawn, so the

@@ -108,6 +108,40 @@ measured bank limit above.
 - Section damage roll = round(uniform(lo, hi)). Damage-smoke level from remaining HP fraction: >75% none,
   50-75 Light, 25-50 Medium, 0-25 Heavy, 0 Destroyed: identical to the remake's thresholds.
 
+## One hit routine for ships, islands and dragons (#950; unchecked against play)
+- Three kinds of object hold damage sections: ships, islands (every base, volcano and armed asteroid) and dragons. Plain rocks, whales,
+  mines and shells keep their own simple hit points. Islands take their sections and core from their class files (the retail `Base_*`,
+  `Island_Volcano_*` and `Asteroid_*_Armed` objects): the large armed asteroid has core 185 and its one section vital to survival, the
+  small one core 50 and a vital section, the medium ones core 75 and no vital section; no base or volcano section is vital, and several
+  of them have no authored core value at all (the exported number is meaningless and never matters, below).
+- Every hit on any of them runs the same steps; only the crew's speech depends on the kind. (1) The difficulty factor, by owners only
+  (below, "Player vs computer damage factor"): a shot carries its gun's owner, a base's guns their base's owner, with no exception for
+  bases. (2) The section roll and the spill (collision.md), each section at most once per hit; a section at 0 takes nothing more; the
+  script floor holds; criticals as below. A section that reaches 0 loses the guns mounted on it (gun kills) and, on an island, the dock
+  points on it. (3) Core bleed through dead vital sections, so a kind without a vital section never bleeds. (4) The destroyed check
+  when the core is 0: with a vital section the destruction sequence starts (the one ships use: every section to 0 after 0.14 s,
+  breakup, removal, a kill counted by object kind); without one the object is only marked dead (out of target scans, nothing shown).
+  Ignition follows, and only ships burn.
+- What reaches it: shells, torpedoes and mines (no side test; only mines glance off allied objects) and lob blasts reach all three
+  kinds; rams reach ships and dragons (land only pushes); nebula lightning, meteors, wind, fire and the black hole reach ships only; the
+  rules' `Damage Group/Unit by X percent` and `Destroy Group/Unit` (core to 0, then the destroyed check) reach all three. No retail
+  script aims the two rules at an island or a dragon.
+- So a large or small armed asteroid breaks up and leaves once its vital section and its core are gone; bases, volcanoes and the
+  medium asteroids never die as a whole, their parts fall one by one with their guns and docks.
+- Remake (#950 step 1; PROVISIONAL, read and not measured): islands take every hit through the ships' routine (`combat::shells::apply_hit`: the factor by owners in
+  `combat::difficulty`, spill, core bleed clamped at 0, no ignition roll) from shells (any side's, an island's own shots exempt for their
+  first second as a ship's), lob blasts (one walk over ships then islands, each in creation order) and the rules' Damage and Destroy;
+  `combat::deaths` runs the destroyed check on islands at a core of exactly 0 (a meaningless negative exported core never reaches it): a
+  vital section starts the ships' breakup (`Sinking`) and a kill counted as `stats::Kind::Island`; none marks it dead (its guns stop,
+  rules see it dead and remember it as a sunk ship, still drawn, its parts still stop shots). An island a rule has hidden takes no hit.
+  #950 step 2: a dragon carries the sections and core of its class `Animal_SpaceDragon` (one Dragon Scale section of 500, core 0) and
+  takes shells (found on its sphere, PROVISIONAL), lob blasts (walked with the islands, in creation order) and the rules' Damage
+  through the same routine; no dragon belongs to a human player in retail, so only the shot's owner gives a factor. The destroyed check
+  exempts it: at 0 it stays in the world, a target, and flees (docs/re/dragons.md); the rules' Destroy does nothing to it. Not yet: rams on dragons, a fresh roll per spill level, the floor
+  dropping a hit whole and the critical roll (later steps of #950); a ship with no vital section still sinks at core 0, and a rule's
+  Destroy still removes a ship at once (PROVISIONAL). Unchecked: the factor on base hits and the armed asteroid sinking are the two
+  checks planned in play.
+
 ## Player vs computer damage factor (measured, retail headless skirmishes 2026-10-16, Easy re-measured 2026-10-29)
 - 1-vs-1 skirmishes on The Diablo Strait (Navy Man-O-War vs one computer Pirate Barque or Carrack), one per difficulty
   level, section HP logged at 20 Hz on both ships. Drops match the bullet table scaled by side and the Single Player
@@ -124,7 +158,8 @@ measured bank limit above.
 - PROVISIONAL: computer-vs-computer and allied hits are not measured (the engine uses 1.0).
 - Our base's guns on a computer ship hit at x 1 on Normal, not x 2: a Minelayer sunk by our Navy base alone (Border Dispute) lost
   43-54 (heavy) and 38 (medium) per cannon or mortar round on wood, 36-38 / 23-29 on reinforced wood, each one round at the table's
-  value; x 2 would be 80-120. So the outgoing factor is the player's ships' only (the engine gives base shells x 1).
+  value; x 2 would be 80-120. That base belongs to the map's own base player, not to the human's player (#950), so by owners it takes
+  no factor: there is no exception for bases. The engine gives a base's shells its owner's factor (a human-owned base's x 2 on Normal).
   PROVISIONAL: a hostile base's guns on the player's ships keep the incoming factor (not measured).
   Whether the core bleed roll is scaled too is not measured (the engine scales it).
 - Volcano meteors (The Diablo Strait) hit every section of a ship at once for 10-20 each; they are not shells.
@@ -139,8 +174,8 @@ measured bank limit above.
   (scripted hits, fires) never counts as the local player's, so it is scaled only when the victim is the local player's ship. The factor
   multiplies the whole damage table (low, high, spill values) before any roll.
   Remake (#692, 2026-11-28): one rule for every damage path, `combat/difficulty.rs` (shells, beams, blasts, fires, rams, strikes, the
-  rules' Damage Group/Unit): by owner, not by alliance. The victim decides first (a human player's ship: incoming factor), else the
-  attacker (a human player's ship, not a base's gun: outgoing), else x 1; so an allied computer fleet hits and is hit at x 1, as in the
+  rules' Damage Group/Unit), on ships and islands alike (#950): by owner, not by alliance. The victim decides first (a human player's
+  ship or island: incoming factor), else the attacker (a human player's ship or base: outgoing), else x 1; so an allied computer fleet hits and is hit at x 1, as in the
   original. "The local player" reads as "a human player" (`commands::Players`); with one human they are the same ship. A match with
   more than one human player takes no factor at all, following the original's networked rule (PROVISIONAL: until networked play
   exists, more than one human is the only kind of networked match). The level is battle setup: the command log's header records it and
@@ -308,7 +343,7 @@ boost (below), not by the crew.
   command ship on an ordinary move order never gets it; its secondaries, computer-captained, do. So a circling computer ship turns
   faster than its crew factor says: the Carrack's 8.23°/s at a steady error of about 25° (× 1.25).
 - **Crew:** the navigator factor scales the rudder once, linearly, for every ship ([crew.md](crew.md)); computer ships use their
-  navigator factor as is (`ship::COMPUTER_CREW` for ships without named crew), not squared.
+  navigator factor as is (from their crew and arms record, [crew.md](crew.md)), not squared.
 - **Throttle:** the boost step also asks for a low throttle (0.2 down to 0.1 with the error), but the ship's minimum throttle
   (0.65-0.75) overrides it. Computer ships get no order multiplier: speed = throttle × engineer factor × MaxSpeed.
 - The yaw "bias" term of the turn physics is an accumulator for impacts (cleared every tick), not steering.
@@ -416,8 +451,8 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   ([docking-and-orders.md](docking-and-orders.md)); else choose a target and attack it; with no target, explore (Aggressive ships, which
   every skirmish computer ship is) or stop and hold. There is no fleeing or retreat.
 - **Target:** kept for 6 s, then chosen again (at once when it sinks or turns friendly); a held target is followed anywhere. An Aggressive
-  captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (at any range in skirmish, within
-  scan range in a campaign). Failing both it takes the target of a ship of its own fleet, else of an allied ship. Other stances only
+  captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (within scan range on a map
+  whose campaign flag `IsCampaign` is set, at any range otherwise). Failing both it takes the target of a ship of its own fleet, else of an allied ship. Other stances only
   answer ships that target them. The 6 s re-choice applies only while the ship's "AI can override" flag is set (nearly all ships in
   the retail saved games have it). Remake (PROVISIONAL, read, not observed): one captain (`ship::ai`) runs skirmish and mission ships. The
   flag belongs to the target: the captain's own pick can be overridden, a target an order names (Attack, help-attack, Board, Grapple,
@@ -431,7 +466,8 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   position when it ends. A player's Attack or "fire when possible" makes a ship Aggressive; a ship nothing gives a stance is
   Aggressive, and a stance name the parser does not know is a state of its own that picks nothing but obeys orders and paths. Every
   ship of the human's fleet but the one the human steers is captained, never explores and never docks on its own. Exploring draws its
-  quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally); a volcano is everyone's foe.
+  quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally), and a lifeboat is everyone's friend whoever owns it (#940); a volcano aims at
+  every ship with no relation test.
   Cutscenes redirect only the human's input.
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;

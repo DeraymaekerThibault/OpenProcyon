@@ -11,7 +11,8 @@ Boarding is a *relation* between players: a list with one entry per fight, each 
 
 Boardable-ness is two things: whether the object can take part in boarding at all (every ship; bases only when their setup gives
 them a combat strength) and the runtime **"Can Be Boarded"** flag (the TWT field `Boardable` of *Setup Ship*, the rule
-`Set Group/Unit Boardable`).
+`Set Group/Unit Boardable`). A base's flag starts on, on every map; *Setup Ship* sets a ship's on every map too
+([campaign.md](campaign.md) "Placement setups").
 Only the *target's* flag matters for starting a fight.
 
 ## 2. Strength numbers
@@ -66,6 +67,10 @@ Per entry and frame:
 5. Results, per side:
    - **target captured**, owners differ: ship → it stops what it was doing, ownership moves to the boarder's player, and the ship
      is crewed afresh (crew list rebuilt from the old per-post counts, one generic crewman per count, crew factors recomputed; only when the capturer is a ship; effects re-initialised); base → ownership moves and its defending strength is reset to the initial value.
+     The name banner is the owning map player's colour (`players[].color`, the same colour as that player's roster row). Confirmed on the original (owner, 2026-12): after a capture the ribbon changes to the capturing team's colour. A Procyon ship with a blue banner that takes a pirate replaces that pirate's teal banner with blue. The remake copies the colour from the roster row of the fleet the ship joins. It writes `PlayerColor` only, which the banner reads and the simulation does not.
+     On a campaign map (the map's campaign flag `IsCampaign`) the captured ship also leaves every named group but the human's starting
+     group "Player0 Group"; on other maps its groups stay as they were (read from the original's code, #939; `rules::Script::leave_groups`).
+     A capture by a ship puts the boarder's own flag on the captured ship: the cloth the boarding ship flies at that moment, a per-fleet lobby flag or one a mission set with `Set Ships Flag Texture` included. A capture not made by a ship leaves the cloth as it was. Confirmed on the original by the owner, 2026-12. PROVISIONAL: retail does not recolour the hull or the sails; the class stays the hull it was built as. `MissionShip.flag` is not written: rules read it for `Set Ships Flag Texture` and `Unit Flag Texture`, and a new string from a rule repaints the cloth as before.
    - first-mate speech depends on whether the *local* human's primary is the boarder, the target or another own ship (each machine speaks
      for its own command ship; the "grappled" line plays when a harpoon bites the local command ship and the shooter has another owner;
      the take is picked off the program generator, never the battle one; #699): own boarding starts,
@@ -107,15 +112,28 @@ the break test sees the stretch from the last tick's motion, before the pull. Ea
 - the ships' centres are more than **2** units further apart than when the hook bit (checked before the pull, so only a one-tick
   jump of that size does it: a relative speed of about 60 units/s);
 - the two players become allied;
-- the partner crosses to the other side of the hull: at the hit each end records whether the other ship lay mostly ahead/astern
-  or abeam, and on which side, and the link breaks when that side changes.
+- the partner crosses to the other side of the hull: at the hit each end records one axis of its own hull (bow-stern or beam)
+  and on which side of it the partner lies: "+" when the axis's dot product with the direction to the partner is strictly above 0,
+  else "−". Every frame, for both ends, the link breaks when the partner is now **strictly** on the other side of that axis; lying
+  exactly on the dividing plane never breaks it. The intent is the axis the partner lies most along. The original's measure for the
+  pick (the signed angle axis → partner minus the signed angle −axis → partner, about the hull's up axis) is 180° for both axes in
+  exact maths, so its pick comes down to float rounding and is effectively arbitrary per hit; the remake takes the nearer axis.
+The checks run every frame on every link, boarding mark or not, in this order: players allied both ways; end 1's side test; end 2's
+side test; the stretch test. The reel is a separate pass after them.
 Once a boarding fight is registered on the pair (the grapple's "boarding" mark, §3), the line is **reeled in**: each AI tick
-(0.033 s) its length becomes the current centre distance minus 0.1 (**about 3.03 units/s**), while it is longer than **12**. A computer
-captain's fight registered out of range is dropped by the range test but its mark keeps reeling **[?]**, which would explain how
-grapple passes end with the hulls together (retail run: a Barque closed to 12-18 units on its passes before capturing us).
-The line is drawn with the `Rope` effect: a 40-segment chain (each point mass 1, segment rest length = the gap at the hit / 40) whose
-two end points are pinned to the ships every frame and that carries a constant force; texture `rope.tga`, segment width 0.1,
-texture repeat every 2 units, alpha blended. Tow links use the same effect between the tow points.
+(0.033 s) its length becomes the current centre distance minus 0.1 (**about 3.03 units/s**), while it is longer than **12**. Dropping
+a fight does **not** clear the mark: a computer captain's fight registered out of range is dropped by the range test, but its link
+keeps reeling the hulls together until 12 or until it breaks. That is how grapple passes end with the hulls together (retail run: a
+Barque closed to 12-18 units on its passes before capturing us). Losing the grapple does not end a fight either: the fight update
+never looks at the grapple (§4). In a retail run, two reeled boardings ran about 30 s each without a side break.
+The line is drawn with the `Rope` effect: a 40-segment chain (each point mass 1) whose two end points are pinned to their objects every
+frame and that carries a constant force; texture `rope.tga`, segment width 0.1, texture repeat every 2 units, alpha blended. Tow links
+use the same effect between the tow points. The rope exists from the moment the grappling harpoon is **fired**: it runs from the firing
+gun's muzzle point (fixed in the firing ship's frame) to the flying harpoon, its points first laid from the gun toward the harpoon. On
+the hit the harpoon is removed and the rope's far end is **re-attached** to the struck ship at the hit point (fixed in that ship's
+frame); then the link is made with length = centre distance. If the link cannot be made, the rope is released. So the visible rope is
+one object, gun → harpoon, then gun → hit point, until the line breaks. **[?]** What removes the rope when the harpoon expires without
+a hit is not read (presumably it goes with the bullet), nor the segments' exact rest length at launch (the bitten rope uses gap / 40).
 
 Grapples are weapon hits: the harpoon guns (`Gun_Harpoon_Light`, bullet `Bullet_Harpoon`/GrapplingHarpoon, sound `Weapon_GrapHarpoon_*`) of the Navy
 cutter, frigate, man-o-war, sloop, tug and most pirate hulls; the link ("Grapple Type": front / right side) holds the two ships together.
@@ -129,8 +147,14 @@ grapple-and-board routine (every computer ship, target a hostile ship, a harpoon
 puts the harpoon banks back on the ordinary harpoon on 95 % of its updates and on 5 % switches them to the grappling harpoon and fires them at
 the target; with a target that is not a ship it always leaves them on the ordinary harpoon. A grappling harpoon carries a rope from the gun
 while it flies; the **grapple is made only when it hits** (its hit removes the bullet and links the two ships), so flight time and misses
-count. Remake: harpoon guns fire their first bullet with their bank (`combat::gunnery`). PROVISIONAL: the Grapple order and the computer's
-grapples still make the grapple without a projectile (below); the second bullet is not exported yet.
+count. Remake: harpoon guns fire their first bullet with their bank (`combat::gunnery`). The Grapple order and the computer's grapples fire
+the second bullet as a shell (`boarding::fire_hook`, through `combat::Shoot`) carrying the line (`combat::Tether`); a hull hit reports
+the struck ship and point (`combat::Tethered`) and the link is made there, on the ship struck (let go when that ship cannot be held:
+the shooter itself, a ship not hostile to it, or one it already holds). PROVISIONAL: the aim (led and arced as the gunners aim, no
+spread), the mount fired (the first live harpoon mount whose arc covers the target, else the first), the miss (the line goes with the
+harpoon), and the Grapple order's approach: it closes until the hull surfaces are within the harpoon's LongRange (surface to surface,
+so big hulls whose centres cannot come that close still reach), then, if no harpoon's arc covers the target (most face the beam or
+the stern), turns slowly to bring the nearest one to bear, and fires only from a mount that bears.
 
 ## 6. HUD
 `ShipStatus_Icon_Boarding_Start / Frame0..5 / Stop` animate in the primary ship's status slot like the docking icon. A world "boarding info" panel
@@ -145,26 +169,27 @@ a ship from PirateRunSloop,The Little Thief`, `PvP capture count PlayerStart vs 
 the Disabled Ironclad*; m11: 12 `Set Group/Unit Boardable`; m12: the Procyon ironclads sail to the palace's landing boundary, `Parliament` is set Boardable
 and `Procs capturing RoyalPalace` (Setup Island, Combat Strength 100) is the defeat rule. **Computer ships never start a fight against a base**: the computer's
 grapple-and-board routine gates both its harpoon hold/fire and its board start on the target being a ship, so a base is never admitted. The mission has no Board Ships or
-Grapple Ship action either, and the capture table that the defeat rule reads is only written by lifeboat pickup, so that ending cannot fire in the original. The palace is lost
-when its mission-vital section is destroyed (the `ParliamentDead` rule: that section's damage equals 1.0). Remake: `boarding.rs` still lets mission ships board a boardable hostile
-base and feeds that into the capture count; that is extra behaviour (PROVISIONAL), not the original's.
+Grapple Ship action either, and the capture table that the defeat rule reads is only written by lifeboat pickup, so that ending cannot fire in the original, nor here (#941: no boarding feeds the capture count). The palace is lost
+when its mission-vital section is destroyed (the `ParliamentDead` rule: that section's damage equals 1.0). Remake: as in the original, computer ships board ships only
+(`boarding/ai.rs`); the remake's extra path that let mission ships board a boardable hostile base was removed with #939, since bases are now boardable from
+the start.
 
 ## Implementation status (`boarding.rs`)
 Done: strengths from the exported crew counts and the skill's generic combat ability; casualty/interval/normalise/outcome exactly as above; start tests and
 the menu slots (Board / Grapple start and stop); range test; capture (new owner or skirmish side, stop, crewed afresh, base reset), `Captured` → rules'
-`Player Vs Player capture count` / `Team has captured a ship from Group/Unit` / `Set Group/Unit Boardable`; Setup Ship `Boardable` + `Crew Skill Level`, Setup
+`Team has captured a ship from Group/Unit` / `Set Group/Unit Boardable` (never `Player Vs Player capture count`, the lifeboat tally, #941); Setup Ship `Boardable` + `Crew Skill Level`, Setup
 Island `Combat Strength`; fight effect on the target's boarding nodes, fight sound, first-mate lines, the status bar and the status icon.
-PROVISIONAL: no leadership bonus for generic crews (ships with named crew get it) and no per-man crews (generic crew values); `Players` = Average; the harpoon is not a projectile (the order closes to
-100 units, stops and the hook bites after distance / 45 s) while the harpoon guns keep firing ordinary harpoons; a ship holds as many live grapples (flying or bitten) as its limit, counted as in the original (every gun bank whose first working gun fires the grappling harpoon adds all its guns), but at most one per target, which is our choice; the Grapple Stop item lets go of all of the ship's grapples; the grapple line as
+PROVISIONAL: no leadership bonus for generic crews (ships with named crew get it) and no per-man crews (generic crew values); `Players` = Average; the grappling harpoon's aim, mount, miss and the order's reach (above); the harpoon guns' bank fire keeps the ordinary harpoon; a ship holds as many live grapples (flying or bitten) as its limit, counted as in the original (every gun bank whose first working gun fires the grappling harpoon adds all its guns), but at most one per target, which is our choice; the Grapple Stop item lets go of all of the ship's grapples; the grapple line as
 above (no tow, snaps 2 units past its bite distance, reels in at 3 u/s to 12 while a fight is registered; the reel acts on the ships'
-velocities at a rate of our choosing, "allied" is read as "no longer hostile" and the side test takes the nearer of the bow-stern and beam axes); a Board order on a grappled ship waits for
-the hulls to close instead of failing at once, and the fight effect, crew lines and HUD status start only when the crews meet; the rope is a
+velocities at a rate of our choosing, "allied" is read as "no longer hostile" and the side test takes the nearer of the bow-stern and beam axes, see above); a Board order on a grappled ship waits for
+the hulls to close instead of failing at once (that wait is given up when no grapple holds the pair any more; a fight whose crews met
+is ended only by the range test or alliance, as in the original), and the fight effect, crew lines and HUD status start only when the crews meet; the rope is a
 sagging ribbon, not a simulated chain (`classic/ropes.rs`);
-computer ships grapple and board their target on their own (§5, `ai_boarding`; reach and attacked-first gate PROVISIONAL); bases are boarded only by AI ships (a hostile non-Dummy mission ship in reach of a base whose rules made it Boardable), not from the menu; status bar
+computer ships grapple and board their target on their own (§5, `ai_boarding`; reach and attacked-first gate PROVISIONAL), ships only; bases are boarded from the menu (a base without a combat strength takes no part); status bar
 placement and colours; effect placement (the original's extra main effect is not created); no grapple-break on tension.
 
 ## Skirmish bases (remake, 2026-10-27)
 Border Dispute's end rules award the game for 'capturing a ship from' the other side's base (a boarding party taking the base), so skirmish
 bases are boardable: a boarding point within 15 units and a speed under 2, like campaign bases (§4). On a won fight the base changes
-sides: its guns fight for the captor and the end rules count it as captured (the side the map gave it is remembered). A skirmish base's boarding strength is its map script's *Setup Island* `Combat Strength`, as in the campaign (Red Rover: navy base 60, pirate base 80; Border Dispute 100 / 150; Locusts 100; the remake uses 50 for a base whose script gives none, PROVISIONAL). PROVISIONAL: computer ships do not board
-skirmish bases (no AI path in the original, §5); whether the capturing team matters to the rule is not checked.
+sides: its guns fight for the captor and the end rules count it as captured (the side the map gave it is remembered). A skirmish base's boarding strength is its map script's *Setup Island* `Combat Strength`, as in the campaign (Red Rover: navy base 60, pirate base 80; Border Dispute 100 / 150; Locusts 100). A base no Setup Island gives a strength takes no part in boarding, on every map (#939 step 9; PROVISIONAL, every retail skirmish base has one). Computer ships do not board
+bases (no AI path in the original, §5). PROVISIONAL: whether the capturing team matters to the rule is not checked.

@@ -189,7 +189,7 @@ impl Script {
             Err(group_error(spec, w, &n))
         };
         match cmd {
-            Command::Repair(spec) => group(spec),
+            Command::Repair(spec) | Command::Despawn(Some(spec)) => group(spec),
             Command::Teleport(Dest::Set(name)) if !n.point_sets.contains(name) => {
                 Err(format!("no point set '{name}'{}; the mission has {}", mean(name, n.point_sets.iter().map(String::as_str)), n.point_sets.join(", ")))
             }

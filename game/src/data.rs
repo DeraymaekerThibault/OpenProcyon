@@ -16,10 +16,13 @@ mod weapons;
 pub use crew::{CrewMember, roster};
 pub use maps::{MapDoc, shape_problems};
 pub use mission_doc::{MediaDoc, MissionDoc};
-pub(crate) use ships::mount_rotation;
 pub use ships::{CREW_POSTS, Fill, SHIP_FILLS, SHIP_REQUIRED_NEW, derive, fill_of, load_class, resolved, try_load_class, try_load_class_without_weapons};
+pub(crate) use ships::{hit_layers, mount_rotation, ship_models};
 pub(crate) use weapons::lenient;
-pub use weapons::{bullet_from_value, gun_from_value, try_load_weapons};
+pub use weapons::{
+    BULLET_KEYS, BULLETS, ENTRY_EXTENDS, GUN_FILLS, GUNS, GunMount, bullet_from_value, extend_entries, gun_from_value, gun_mount, is_fixed_mount, mount_class, normal_mount_type,
+    resolve_entries, try_load_weapons,
+};
 
 /// The JSON schemas of the files a modder writes, by file name (`ship.schema.json`, ...): `ship.json`, `guns.json`, `bullets.json`,
 /// `data/crew_nodes.json`, `data/lights.json`. `authoring::schemas` adds `mod.json` and `map.json` (`map_schema`).
@@ -352,6 +355,8 @@ pub struct GunDef {
     pub deviation: [f32; 3], // per range band (effective, long, maximum): accuracy deviation (rad); PROVISIONAL: used as max cone half-angle
     pub gravity: bool,
     pub bullet: String,
+    /// The second bullet (`BulletTypeName_Secondary`): a harpoon gun's grappling harpoon.
+    pub secondary: Option<String>,
     /// Read once at load from the gun's name (`load_weapons`); `Cannon` for a def built without a name.
     pub family: GunFamily,
     /// Read once at load from `bullet`.
@@ -381,7 +386,7 @@ pub struct GunDef {
 /// Not retail: the `ship.json` keys the engine adds (no retail counterpart; `docs/data-format.md` "ship.json keys", Source
 /// `engine`). Every other key the ship loader reads carries a retail value. `tests/test_extensions.py` keeps this list, the loader
 /// and the docs in step.
-pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing"];
+pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", "crew_nodes", "lights", "tow", "homing", "boarding", "kind", "takes_owner", "armed"];
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam"];
 
@@ -540,7 +545,11 @@ pub struct Physics {
 #[derive(Clone)]
 pub struct Class {
     pub name: String,
-    pub race: String,   // "Navy", "Pirate", ...
+    /// What the class is as map scenery (`ship.json` `kind`, `takes_owner`, `armed`, else the name rule: `scenario::ClassKind`).
+    pub kind: crate::scenario::ClassKind,
+    pub race: String, // "Navy", "Pirate", ...
+    /// A "Dark Matter" engine (ship.json `engine`): the Procyon ironclads. A draining nebula never slows such a hull.
+    pub dark_matter: bool,
     pub skirmish: bool, // offered in the skirmish ship pickers
     pub glb: String,
     /// Retail mesh scene name (`scene` in ship.json): keys the scene's animation clips.
@@ -567,8 +576,6 @@ pub struct Class {
     pub repair_fx: Option<String>,
     /// WOT 'Is Cloakable' (only the Procyon submersible).
     pub cloakable: bool,
-    /// Not retail: ship.json `fuel`, the hull burns fuel, not wind, so a nebula's energy drain (`cloud.drain`) does not slow it (mods: the Procyon Hunter).
-    pub fuel: bool,
     /// The cloak effects' mount points (Cloaking / DeCloaking, FullyCloaked): translation and rotation in hull space.
     pub cloak_points: Option<[(Vec3, Quat); 2]>,
     /// Fleet-screen facts from the WOT: 'Victory Point Cost', total crew posts ('Max number of ...'), display-name string id and
@@ -597,7 +604,8 @@ pub struct Class {
     pub tow_points: [Vec3; 2], // TowerPoint (stern), ToweePoint (bow)
     pub homing_point: Vec3,
     /// Crew per post in boarding order (Gunners, Captains, First Mates, Navigators, Engineers, Riggers, Fighters, Lookouts) and the
-    /// BoardingEffectPoint nodes: `boarding::register` offers them for ships `data/boarding.json` does not list.
+    /// boarding points (`ship.json` `boarding`, else the model's BoardingEffectPoint nodes): `boarding::register` offers them for ships
+    /// `data/boarding.json` does not list.
     pub crew: [u32; 8],
     pub boarding_points: Vec<Vec3>,
     /// Not retail: the crew places the ship's `crew_nodes` key gives (`data/crew_nodes.rs`), combined with the model's by the deck crews.
@@ -606,6 +614,55 @@ pub struct Class {
     pub lamps: Vec<lamps::Lamp>,
 }
 impl Class {
+    /// A class with no sections, guns or model, small hand-picked physics and a core of 100: what tests build on, and what a class the
+    /// import lacks falls back to (`dragons::class`).
+    pub fn bare(name: &str) -> Class {
+        Class {
+            name: name.into(),
+            kind: crate::scenario::ClassKind::by_name(name),
+            race: String::new(),
+            dark_matter: false,
+            skirmish: false,
+            glb: String::new(),
+            scene: None,
+            mounts: vec![],
+            sections: vec![],
+            core_hp: 100.0,
+            phys: Physics { mass: 10.0, thrust: 30.0, max_speed: 10.0, rot_friction: 1.0, max_ang_acc: 0.2 },
+            centre: Vec3::ZERO,
+            radius: 1.0,
+            hull_bound: 1.0,
+            engage: 0.0,
+            flag: None,
+            engines: vec![],
+            wake: vec![],
+            explosion_fx: None,
+            engine_snd: [None, None, None],
+            ring: 1.0,
+            sight: 100.0,
+            repair_fx: None,
+            cloakable: false,
+            cloak_points: None,
+            points: 0,
+            crew_posts: 0,
+            display_name: None,
+            icon: None,
+            length: 2.0,
+            bow: 1.0,
+            collision_bounds: [Vec3::splat(-1.0), Vec3::splat(1.0)],
+            mass_centre: Vec3::ZERO,
+            lifeboats: 0,
+            is_lifeboat: false,
+            sphere: (Vec3::ZERO, 1.0),
+            pick_distance: 0.0,
+            tow_points: [Vec3::ZERO; 2],
+            homing_point: Vec3::ZERO,
+            crew: [0; 8],
+            boarding_points: vec![],
+            crew_nodes: vec![],
+            lamps: vec![],
+        }
+    }
     /// The class's HUD icon of a bar ("ShipBar", "WeaponBar"): the WOT icon name (several classes share art, and names differ from
     /// class names, e.g. Ship_Navy_ManOWar -> Navy_Man_O_War), falling back to the class name.
     pub fn icon(&self, bar: &str) -> String {
@@ -628,6 +685,11 @@ impl Library {
     /// The family of the gun fitted under `gun` (its def's field, read at load). A name with no def (a test's) is parsed on the spot.
     pub fn family(&self, gun: &str) -> GunFamily {
         self.guns.get(gun).map_or_else(|| GunFamily::of(gun), |g| g.family)
+    }
+    /// What the map object type `ty` is: its class's resolved kind, or for a type with no class (most scenery, the wrecks) the
+    /// name rule (`scenario::ClassKind`).
+    pub fn kind_of(&self, ty: &str) -> crate::scenario::ClassKind {
+        self.classes.iter().find(|c| c.name == ty).map_or_else(|| crate::scenario::ClassKind::by_name(ty), |c| c.kind)
     }
     pub fn index(&self, name: &str) -> usize {
         self.classes
@@ -812,7 +874,7 @@ mod legacy {
 
     pub fn gun_def(g: &Value) -> GunDef {
         GunDef {
-            mount_type: g["Mount Type"].as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")),
+            mount_type: g["Mount Type"].as_str().map(normal_mount_type),
             points: g["Victory Point Cost"].as_u64().and_then(|v| u32::try_from(v).ok()),
             exclusion: g["Exclusion Race"].as_str().filter(|s| *s != "None").map(String::from),
             point_defense: g["Is PointDefense Gun"].as_bool().unwrap_or(false),
@@ -827,6 +889,7 @@ mod legacy {
             deviation: [num(&g["EffectiveRange_AccuracyDeviation"]), num(&g["LongRange_AccuracyDeviation"]), num(&g["MaximumRange_AccuracyDeviation"])],
             gravity: g["BulletAffectedByGravity"].as_bool().unwrap(),
             bullet: g["BulletTypeName_Primary"].as_str().unwrap().into(),
+            secondary: g["BulletTypeName_Secondary"].as_str().filter(|b| *b != "NoBulletType").map(String::from),
             family: GunFamily::Cannon,
             bullet_family: GunFamily::of(g["BulletTypeName_Primary"].as_str().unwrap()),
             bullet_torpedo: is_torpedo_bullet(g["BulletTypeName_Primary"].as_str().unwrap()),

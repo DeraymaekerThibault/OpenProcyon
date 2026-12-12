@@ -1,226 +1,44 @@
-//! Not retail: the player's graphics choices, merged over a render profile when it loads.
+//! Not retail: the player's graphics choices, merged over a render profile when a battle starts.
 //! Drawing only. This edits the profile's JSON before [`Look::parse`](super::Look::parse); it does not read or write
 //! simulation state, positions, hitboxes or the battle clock.
 //!
-//! The Remaster look's blocks are sorted into five groups ([`BLOCKS`]). Each group is Low, Medium or High by render
+//! The loaded look's blocks are sorted into five groups ([`BLOCKS`]). Each group is Low, Medium or High by render
 //! cost. High writes nothing, so a profile stays as it was authored. Medium and Low only turn existing cost down:
 //! a block the profile does not have is never added, and a block that is off is never switched on.
 //!
-//! Comfort (camera shake, colour fringing, vignette, bloom, full-screen flashes) is not a group and not a key this
-//! module writes. That page is [`super::comfort`], applied when the next battle starts.
+//! Which look is loaded is the mod list (`mods.json`), not a key in `settings.json`. Comfort (camera shake, colour
+//! fringing, vignette, bloom, full-screen flashes) is not a group and not a key this module writes. It is a later
+//! page of its own. The options list in `classic/menu.rs` is where that page is added.
 
-use bevy::color::ColorToComponents;
-use bevy::prelude::Resource;
+use bevy::prelude::*;
 use serde_json::{Map, Value};
 
 use crate::menu::{GraphicsGroup, GraphicsLevel};
 
-/// Where a saved graphics choice takes effect. The Graphics page prints [`Apply::note`].
-/// PROPOSAL, pending confirmation. The profile is read once, in [`super::plugin`], so this is a restart.
-/// To apply from the next battle instead, add a `NextBattle` variant, set [`APPLY`] to it, and call [`merge_over`]
-/// again where a battle builds its look. The merge itself does not care when it runs.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Apply {
-    /// Merged when the profile is read, which is once at launch.
-    Restart,
+/// The line under the Graphics options. Quality is merged when a battle starts, including a restart of that battle.
+pub const APPLY_NOTE: &str = "Applies from the next battle.";
+
+/// Shown with the quality rows while the look is Classic. A classic picture has no profile to turn down.
+pub const CLASSIC_NOTE: &str = "Classic look: nothing to turn down.";
+
+/// The profile this launch loaded, before the player's quality groups. Each battle merges a copy
+/// ([`look_for_battle`], from [`super::on_battle`]).
+#[derive(Resource, Clone)]
+pub struct AuthoredProfile {
+    pub json: Value,
+    /// Where block shaders were checked at launch. None skips that check (tests).
+    pub shaders: Option<std::path::PathBuf>,
 }
 
-/// The apply point the game uses today.
-pub const APPLY: Apply = Apply::Restart;
-
-impl Apply {
-    /// The line under the Graphics options.
-    pub fn note(self) -> &'static str {
-        match self {
-            Apply::Restart => "Applies after restart.",
-        }
+/// The look a battle should start with: `profile` with `levels` merged over it.
+pub fn look_for_battle(profile: &AuthoredProfile, levels: &[GraphicsLevel; 5]) -> super::Look {
+    let mut json = profile.json.clone();
+    merge_over(&mut json, levels);
+    let look = super::Look::parse(&json);
+    match &profile.shaders {
+        Some(root) => look.with_shaders(root),
+        None => look,
     }
-}
-
-/// The Graphics page's note for [`APPLY`].
-pub fn apply_note() -> &'static str {
-    APPLY.note()
-}
-
-/// The Remaster picture this launch loaded, and whether the compare key is showing classic instead.
-/// The profile's systems are added at launch, so the key swaps the [`Look`](super::Look) they read and rebuilds the
-/// camera and the sun's shadow flags. It does not unload a shader already placed on a sail or a volume, or despawn crew.
-#[derive(Resource)]
-pub struct Compare {
-    authored: super::Look,
-    /// Classic picture while true. Starts false: the loaded profile.
-    pub classic: bool,
-}
-
-impl Compare {
-    pub fn new(authored: super::Look) -> Self {
-        Self { authored, classic: false }
-    }
-
-    /// The picture a new battle starts on: the loaded profile, with this battle's comfort choices.
-    pub(crate) fn show_battle(&mut self, look: super::Look) {
-        self.authored = look;
-        self.classic = false;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn battle_look(&self) -> &super::Look {
-        &self.authored
-    }
-}
-
-/// The look the compare key shows for classic: no profile blocks, no bloom, no sun shadows.
-pub fn classic_presentation() -> super::Look {
-    let mut look = super::Look::parse(&serde_json::json!({}));
-    look.bloom = 0.0;
-    look.vignette = 0.0;
-    look.aberration = 0.0;
-    look.aberration_pulse = 0.0;
-    look.contact_shadows = false;
-    look.ssao = false;
-    look.shadows = false;
-    look.sky_light = 0.0;
-    look.lit_smoke = false;
-    look.fx_gain = 1.0;
-    look.shell_gain = 1.0;
-    look.ambient = 1.0;
-    look.sun_color = bevy::prelude::Vec3::ONE;
-    look.sun_intensity = 1.0;
-    look.tonemapping = bevy::core_pipeline::tonemapping::Tonemapping::None;
-    look.flags = crate::flag::Cloth::default();
-    look
-}
-
-/// L (Control Options: "Remaster / Classic"), while Graphics has Remaster on. Inert when Remaster is off, and when this
-/// launch loaded no profile (the system is not added). Swaps the look the running systems read. Quality still needs a restart.
-pub fn compare_key(
-    keys: bevy::prelude::Res<bevy::prelude::ButtonInput<bevy::prelude::KeyCode>>,
-    binds: bevy::prelude::Res<crate::bindings::Bindings>,
-    settings: Option<bevy::prelude::Res<crate::menu::Settings>>,
-    mut look: bevy::prelude::ResMut<super::Look>,
-    mut compare: bevy::prelude::ResMut<Compare>,
-    mut showing: bevy::prelude::ResMut<super::kit::Showing>,
-    mut cloth: Option<bevy::prelude::ResMut<crate::flag::Cloth>>,
-    mut commands: bevy::prelude::Commands,
-    cams: bevy::prelude::Query<(bevy::prelude::Entity, &bevy::camera::RenderTarget), bevy::prelude::With<bevy::prelude::Camera3d>>,
-) {
-    let enabled = settings.is_some_and(|s| s.remaster_on());
-    if !enabled || !binds.just_pressed(&keys, crate::bindings::Act::CompareLook) {
-        return;
-    }
-    compare.classic = !compare.classic;
-    showing.classic = compare.classic;
-    *look = if compare.classic { classic_presentation() } else { compare.authored.clone() };
-    if let Some(cloth) = cloth.as_mut() {
-        **cloth = look.flags;
-    }
-    // Drop the post stack and the "already styled" mark so `camera` builds it again from the look now in force.
-    // Image cameras (the ship preview) are not the battle view.
-    for (cam, target) in &cams {
-        if matches!(target, bevy::camera::RenderTarget::Image(_)) {
-            continue;
-        }
-        commands.entity(cam).remove::<(
-            bevy::post_process::bloom::Bloom,
-            bevy::post_process::effect_stack::Vignette,
-            bevy::pbr::ScreenSpaceAmbientOcclusion,
-            bevy::pbr::ContactShadows,
-            bevy::core_pipeline::prepass::DepthPrepass,
-            bevy::camera::Hdr,
-            super::Styled,
-        )>();
-    }
-}
-
-/// Sun shadow flags and colour follow the swapped look. Illuminance was scaled once, when the sun was first styled,
-/// and is not scaled again.
-pub fn compare_sun(
-    compare: bevy::prelude::Res<Compare>,
-    look: bevy::prelude::Res<super::Look>,
-    map: Option<bevy::prelude::Res<crate::scenario::MapLighting>>,
-    mut suns: bevy::prelude::Query<&mut bevy::prelude::DirectionalLight, bevy::prelude::With<super::StyledSun>>,
-    mut was_classic: bevy::prelude::Local<bool>,
-) {
-    if *was_classic == compare.classic {
-        return;
-    }
-    *was_classic = compare.classic;
-    for mut sun in &mut suns {
-        sun.shadow_maps_enabled = look.shadows;
-        sun.contact_shadows_enabled = look.contact_shadows;
-        let authored = map.as_ref().and_then(|m| m.0).map_or(bevy::prelude::Color::WHITE, |l| l.sun);
-        let c = authored.to_linear().to_vec3() * look.sun_color;
-        sun.color = bevy::prelude::Color::linear_rgb(c.x, c.y, c.z);
-    }
-}
-
-/// Puts the retail mesh or the profile's mesh on each restyled sail and current.
-pub fn present_meshes(
-    showing: Option<bevy::prelude::Res<super::kit::Showing>>,
-    mut commands: bevy::prelude::Commands,
-    meshes: bevy::prelude::Query<(bevy::prelude::Entity, &super::kit::MeshPair, &bevy::prelude::Mesh3d)>,
-    mut was: bevy::prelude::Local<Option<bool>>,
-) {
-    let Some(showing) = showing else { return };
-    if *was == Some(showing.classic) {
-        return;
-    }
-    let first = was.is_none();
-    *was = Some(showing.classic);
-    if first {
-        return;
-    }
-    for (e, pair, mesh) in &meshes {
-        let want = if showing.classic { &pair.retail } else { &pair.styled };
-        if mesh.0 != *want {
-            commands.entity(e).insert(bevy::prelude::Mesh3d(want.clone()));
-        }
-    }
-}
-
-/// Hides profile-only entities while classic is showing, and puts their visibility back on the way back.
-pub fn hide_profile_only(
-    showing: Option<bevy::prelude::Res<super::kit::Showing>>,
-    mut extras: bevy::prelude::Query<(&mut bevy::prelude::Visibility, &mut super::kit::ProfileOnly)>,
-    mut was: bevy::prelude::Local<bool>,
-) {
-    let Some(showing) = showing else { return };
-    if showing.classic && !*was {
-        for (mut vis, mut mark) in &mut extras {
-            if *vis != bevy::prelude::Visibility::Hidden {
-                mark.shown = *vis;
-            }
-            *vis = bevy::prelude::Visibility::Hidden;
-        }
-    } else if !showing.classic && *was {
-        for (mut vis, mark) in &mut extras {
-            *vis = mark.shown;
-        }
-    } else if showing.classic {
-        for (mut vis, _) in &mut extras {
-            *vis = bevy::prelude::Visibility::Hidden;
-        }
-    }
-    *was = showing.classic;
-}
-
-/// Retail engine sprites while classic is showing; the profile's share again with Remaster. Drawing only.
-pub fn present_exhaust(
-    showing: Option<bevy::prelude::Res<super::kit::Showing>>,
-    compare: bevy::prelude::Res<Compare>,
-    mut exhaust: Option<bevy::prelude::ResMut<crate::combat::ExhaustParticles>>,
-    mut was: bevy::prelude::Local<Option<bool>>,
-) {
-    let (Some(showing), Some(exhaust)) = (showing, exhaust.as_mut()) else { return };
-    if *was == Some(showing.classic) {
-        return;
-    }
-    let first = was.is_none();
-    *was = Some(showing.classic);
-    if first {
-        return;
-    }
-    exhaust.scale = if showing.classic { 1.0 } else { compare.authored.engines.as_ref().map(|e| e.particles).unwrap_or(1.0) };
 }
 
 /// Every top-level block of the Remaster look, and the group it belongs to. A new block in that profile has to be
@@ -694,10 +512,6 @@ mod tests {
             assert!(keys.contains(name), "BLOCKS names `{name}`, which the look profile does not have");
         }
         for key in &keys {
-            // The comfort list names player toggles. It is not a drawing block and not a quality group.
-            if *key == "comfort" {
-                continue;
-            }
             assert!(BLOCKS.iter().any(|(name, _)| name == key), "look profile block `{key}` has no graphics group; add it to BLOCKS");
         }
         for group in GraphicsGroup::ALL {
@@ -767,7 +581,7 @@ mod tests {
         assert_eq!(low.black_holes.as_ref().unwrap().volume.map(|(_, steps)| steps), Some(8.0));
         assert_eq!(low_json["sky"]["near"].as_array().map(Vec::len), Some(1));
         assert_eq!(low.smoke.as_ref().map(|s| s.soft), Some(0.0));
-        assert_eq!(low.bursts.as_ref().and_then(|b| b.motes.as_ref()).map(|p| p.count), Some(122));
+        assert!(low.bursts.as_ref().and_then(|b| b.motes.as_ref()).is_none(), "the remaster look has no ether-dust motes");
         assert_eq!(low_json["bursts"]["effects"][1]["sparks"]["count"], serde_json::json!(25));
         assert_eq!(low_json["bursts"]["impact_materials"][0]["splinters"]["count"], serde_json::json!(3));
         assert!((low.tracers.as_ref().unwrap().particles - 0.1375).abs() < 1e-4);
@@ -787,121 +601,41 @@ mod tests {
         assert!(medium.nebulae.as_ref().unwrap().rules.iter().all(|r| r.steps == 12.0 && r.light_steps == 1.0));
         assert_eq!(medium.black_holes.as_ref().unwrap().volume.map(|(_, steps)| steps), Some(20.0));
         assert_eq!(medium.smoke.as_ref().map(|s| s.soft), Some(1.0));
-        assert_eq!(medium.bursts.as_ref().and_then(|b| b.motes.as_ref()).map(|p| p.count), Some(210));
+        assert!(medium.bursts.as_ref().and_then(|b| b.motes.as_ref()).is_none(), "the remaster look has no ether-dust motes");
         assert_eq!(medium.wakes.as_ref().map(|w| w.planes.len()), Some(2));
         assert_eq!(medium.deckhands.as_ref().map(|d| d.per_ship), Some(30));
         assert!((medium.deckhands.as_ref().unwrap().range - 127.5).abs() < 1e-3);
     }
 
     #[test]
-    fn the_note_follows_the_apply_point() {
-        assert_eq!(Apply::Restart.note(), "Applies after restart.");
-        assert_eq!(apply_note(), APPLY.note());
+    fn the_page_says_changes_apply_from_the_next_battle() {
+        assert_eq!(APPLY_NOTE, "Applies from the next battle.");
     }
 
-    /// The compare key swaps the look and nothing the simulation owns: the same ship, twice, one copy flipped to classic
-    /// and back, matches the copy that never flipped.
+    /// Quality is merged when a battle starts. The ship's hit points are not a graphics setting.
     #[test]
-    fn the_compare_key_does_not_change_simulation_state() {
+    fn quality_is_merged_when_a_battle_starts_and_the_ship_is_not() {
         use crate::combat::Health;
-        use crate::render::Look;
-        use crate::{Ship, Side};
-        use bevy::ecs::system::RunSystemOnce;
-        use bevy::prelude::*;
-
-        fn world(remaster: bool) -> App {
-            let mut app = App::new();
-            app.add_plugins(MinimalPlugins).init_resource::<ButtonInput<KeyCode>>();
-            let authored = Look::parse(&serde_json::json!({"camera": {"bloom": 0.4}, "sails": {}, "sun": {"shadows": true}}));
-            app.insert_resource(authored.clone())
-                .insert_resource(Compare::new(authored))
-                .insert_resource(super::super::kit::Showing::default())
-                .insert_resource(crate::menu::Settings { remaster: remaster.then_some(true), ..crate::menu::Settings::default() })
-                .insert_resource(crate::bindings::Bindings::default())
-                .insert_resource(crate::flag::Cloth { flutter: 1.0, lit: true, wind: true });
-            let ship = Ship::new(0, Side::Player);
-            app.world_mut().spawn((
-                ship,
-                crate::ship::TargetSlot::default(),
-                Transform::from_xyz(3.0, 4.0, 5.0),
-                Health { sections: vec![40.0, 12.0], core: 90.0, destroyed: false },
-            ));
-            app
-        }
-        fn snapshot(app: &mut App) -> (Vec3, f32, f32, usize, Vec<f32>, f32, bool) {
-            let world = app.world_mut();
-            let (tf, ship, health) = world.query::<(&Transform, &Ship, &Health)>().single(world).unwrap();
-            (tf.translation, ship.heading, ship.speed, ship.waypoints.len(), health.sections.clone(), health.core, health.destroyed)
-        }
-        let mut held = world(true);
-        let mut plain = world(true);
-        let before = snapshot(&mut held);
-        held.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyL);
-        held.world_mut().run_system_once(compare_key).unwrap();
-        assert!(held.world().resource::<Compare>().classic);
-        assert!(held.world().resource::<Look>().sails.is_none() && held.world().resource::<Look>().bloom == 0.0 && !held.world().resource::<Look>().shadows);
-        assert_eq!(*held.world().resource::<crate::flag::Cloth>(), crate::flag::Cloth::default(), "flag cloth follows the classic picture");
-        assert_eq!(snapshot(&mut held), before, "classic compare does not move or damage the ship");
-        held.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::KeyL);
-        held.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyL);
-        held.world_mut().run_system_once(compare_key).unwrap();
-        assert!(!held.world().resource::<Compare>().classic);
-        assert!(held.world().resource::<Look>().sails.is_some() && held.world().resource::<Look>().bloom == 0.4);
-        assert_eq!(snapshot(&mut held), snapshot(&mut plain), "back on Remaster, the ship still matches a battle that never flipped");
-
-        let mut off = world(false);
-        let off_before = off.world().resource::<Look>().clone();
-        off.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyL);
-        off.world_mut().run_system_once(compare_key).unwrap();
-        assert!(!off.world().resource::<Compare>().classic && *off.world().resource::<Look>() == off_before, "Remaster off: the key is inert");
-    }
-
-    /// Flip to classic and back: the sail material, the sail mesh and a profile-only entity match the picture from before the first flip.
-    #[test]
-    fn a_flip_back_restores_the_render_state() {
-        use super::super::kit::{MeshPair, ProfileOnly, Showing};
-        use super::super::sails::SailMaterial;
-        use super::super::surfaces::Restyled;
+        use crate::menu::Settings;
         use crate::render::Look;
         use bevy::prelude::*;
 
+        let profile = remaster();
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins).init_resource::<ButtonInput<KeyCode>>();
-        let retail_mat = Handle::<StandardMaterial>::default();
-        let styled_mat = Handle::<SailMaterial>::default();
-        let retail_mesh = Handle::<Mesh>::default();
-        let styled_mesh = Handle::<Mesh>::Uuid(bevy::asset::uuid::Uuid::from_u128(1), std::marker::PhantomData);
-        let sail = app
-            .world_mut()
-            .spawn((
-                MeshMaterial3d(styled_mat.clone()),
-                Restyled { original: retail_mat.clone(), styled: styled_mat.clone(), ship: None },
-                Mesh3d(styled_mesh.clone()),
-                MeshPair { retail: retail_mesh.clone(), styled: styled_mesh.clone() },
-            ))
-            .id();
-        let extra = app.world_mut().spawn((Visibility::Visible, ProfileOnly { shown: Visibility::Visible })).id();
-        app.insert_resource(Showing::default()).insert_resource(Compare::new(Look::parse(&serde_json::json!({"sails": {}}))));
-        app.add_systems(Update, (super::super::surfaces::present_restyled::<SailMaterial>, present_meshes, hide_profile_only));
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(super::AuthoredProfile { json: profile.clone(), shaders: None })
+            .insert_resource(Look::parse(&profile))
+            .insert_resource(Settings { graphics: all(GraphicsLevel::Low), ..Settings::default() });
+        let ship = app.world_mut().spawn(Health { sections: vec![3.0], core: 9.0, destroyed: false }).id();
+        super::super::on_battle(app.world_mut());
+        let look = app.world().resource::<Look>();
+        assert!(!look.shadows && look.sky_light == 0.0, "Low is the look the battle reads");
+        assert_eq!(look.bloom, Look::parse(&profile).bloom, "bloom is not a quality key");
+        let health = app.world().get::<Health>(ship).unwrap();
+        assert_eq!((health.sections.clone(), health.core, health.destroyed), (vec![3.0], 9.0, false));
 
-        let picture = |app: &mut App, sail: Entity, extra: Entity| {
-            let sail_mat = app.world().entity(sail).get::<MeshMaterial3d<SailMaterial>>().map(|m| m.0.clone());
-            let retail = app.world().entity(sail).get::<MeshMaterial3d<StandardMaterial>>().map(|m| m.0.clone());
-            let mesh = app.world().entity(sail).get::<Mesh3d>().map(|m| m.0.clone());
-            let vis = app.world().entity(extra).get::<Visibility>().copied();
-            (sail_mat.is_some(), retail.is_some(), mesh, vis)
-        };
-        // The first pass records "already Remaster" and changes nothing.
-        app.update();
-        let before = picture(&mut app, sail, extra);
-
-        app.world_mut().resource_mut::<Showing>().classic = true;
-        app.update();
-        let classic = picture(&mut app, sail, extra);
-        assert_eq!(classic, (false, true, Some(retail_mesh.clone()), Some(Visibility::Hidden)), "classic wears the retail sail and hides the extra");
-
-        app.world_mut().resource_mut::<Showing>().classic = false;
-        app.update();
-        assert_eq!(picture(&mut app, sail, extra), before, "flipping back restores the Remaster picture");
+        app.world_mut().resource_mut::<Settings>().graphics = all(GraphicsLevel::High);
+        super::super::on_battle(app.world_mut());
+        assert_eq!(app.world().resource::<Look>(), &Look::parse(&profile), "High is the authored look");
     }
 }

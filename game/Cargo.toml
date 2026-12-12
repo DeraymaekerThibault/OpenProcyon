@@ -1,6 +1,6 @@
 [package]
 name = "openprocyon"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 rust-version = "1.97.1" # Bevy 0.20
@@ -11,6 +11,11 @@ bevy = { version = "0.20", default-features = false, features = ["default_app", 
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 schemars = "1"
+# The update check (update.rs, #894): one blocking HTTPS request on its own thread. rustls with ring (pre-built assembly, no CMake or
+# NASM; ureq's own `rustls` feature now brings aws-lc-sys) and the platform verifier (the system's trust store, so networks that
+# re-sign HTTPS still work). No gzip, cookies or JSON features: serde_json reads the reply.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(unix)'.dependencies]
 wayland-sys = { version = "0.31", features = ["dlopen"] }

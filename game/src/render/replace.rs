@@ -20,32 +20,9 @@ pub fn replaced(look: &Look, effect: &str) -> bool {
         || (effect == "Lightning" && look.bolts.is_some() && look.nebulae.as_ref().is_some_and(|n| n.replaces_storms()))
 }
 
-/// Remembered so the compare key can show the retail drawing again and hide it once more.
-#[derive(Component)]
-struct HidRetail;
-
 pub fn plugin(app: &mut App, look: &Look) {
     if !look.hide_effects.is_empty() || ["BlackHoleRibbons_Small", "Lightning"].iter().any(|n| replaced(look, n)) {
-        app.add_systems(Update, (hide_replaced, present_hidden));
-    }
-}
-
-fn present_hidden(showing: Option<Res<super::kit::Showing>>, mut commands: Commands, hidden: Query<Entity, With<HidRetail>>, mut was: Local<Option<bool>>) {
-    let Some(showing) = showing else { return };
-    if *was == Some(showing.classic) {
-        return;
-    }
-    let first = was.is_none();
-    *was = Some(showing.classic);
-    if first {
-        return;
-    }
-    for e in &hidden {
-        if showing.classic {
-            commands.entity(e).remove::<HiddenFx>();
-        } else {
-            commands.entity(e).insert(HiddenFx);
-        }
+        app.add_systems(Update, hide_replaced);
     }
 }
 
@@ -62,7 +39,7 @@ fn hide_replaced(
         if table.contains(&m.effect) {
             // short effects can be gone by the time commands apply
             commands.entity(m.entity).queue_silenced(|mut e: EntityWorldMut| {
-                e.insert((HiddenFx, HidRetail));
+                e.insert(HiddenFx);
             });
         }
     }

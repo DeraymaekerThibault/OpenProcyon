@@ -7,6 +7,9 @@ use bevy::prelude::*;
 pub struct Config {
     pub(crate) groups: Vec<Group>, // from the lobby; empty = derive from --ship/--allies/--enemies
     pub(crate) player: String,
+    /// `--ship` as given on the command line (a play-test): on a mission map it replaces the class of the human's own ship
+    /// (`campaign::human_ship`). Starting a battle from the menus or the lobby clears it, so normal play never sees it.
+    pub(crate) mission_ship: Option<String>,
     pub(crate) allies: Vec<String>,
     pub(crate) enemies: Vec<String>,
     pub(crate) map: Option<String>,

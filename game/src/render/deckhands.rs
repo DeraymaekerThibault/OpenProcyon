@@ -489,6 +489,17 @@ fn load_kit(mut commands: Commands, look: Res<Look>, mut meshes: ResMut<Assets<M
     });
 }
 
+/// Copies the crew caps a battle's look asks for onto the figures loaded at startup. Quality changes those numbers;
+/// the bake itself does not change.
+pub(crate) fn apply_budget(world: &mut World) {
+    let Some(d) = world.get_resource::<super::Look>().and_then(|l| l.deckhands.clone()) else { return };
+    let Some(mut kit) = world.get_resource_mut::<Kit>() else { return };
+    kit.per_ship = d.per_ship;
+    kit.per_scenery = d.per_scenery;
+    kit.range = d.range;
+    kit.lod_distance = d.lod_distance;
+}
+
 /// A ship's crew places, read from its model's `Crew_*` nodes (ship frame).
 #[derive(Default, Clone)]
 struct Places {
@@ -937,7 +948,6 @@ fn staff(
                         NoAutoAabb,
                         NotShadowCaster,
                         Visibility::Inherited,
-                        super::kit::ProfileOnly { shown: Visibility::Inherited },
                         VisibilityRange { start_margin: 0.0..0.0, end_margin: kit.range..kit.range + FADE_OUT_RANGE, use_aabb: false },
                         ChildOf(nodes.frame),
                     ))

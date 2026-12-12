@@ -132,6 +132,8 @@ pub struct NetMenu {
     pub show_all: bool,
     /// How many games of other versions the list hides now.
     pub hidden: usize,
+    /// First visible row of the game list (`GAME_ROWS` show).
+    pub scroll: usize,
 }
 
 impl NetMenu {

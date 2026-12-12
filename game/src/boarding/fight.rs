@@ -6,8 +6,7 @@ use bevy::math::ops;
 #[derive(SystemParam)]
 pub struct Boarders<'w, 's> {
     bodies: Query<'w, 's, (Body<'static>, &'static Boardable)>,
-    owners: Query<'w, 's, (Option<&'static MissionShip>, Option<&'static MissionBase>)>,
-    base_sides: Query<'w, 's, &'static crate::combat::BaseSide>,
+    bases: Query<'w, 's, &'static MissionBase>,
     fighters: Query<'w, 's, (Entity, &'static Boarding)>,
     grapples: Query<'w, 's, (Entity, &'static Grapple)>,
     ships: Query<'w, 's, (&'static Ship, &'static Health, Option<&'static crate::combat::GunStates>)>,
@@ -16,8 +15,8 @@ pub struct Boarders<'w, 's> {
     table: crate::alliance::Hostility<'w>,
 }
 impl Boarders<'_, '_> {
-    fn who(&self, e: Entity) -> Option<Side> {
-        thing_side(&self.table, self.ships.get(e).ok().map(|s| s.0), self.owners.get(e).ok().and_then(|o| o.1), self.base_sides.get(e).ok())
+    fn who(&self, e: Entity) -> Option<crate::alliance::Party> {
+        thing_party(&self.lib, self.ships.get(e).ok().map(|s| s.0), self.bases.get(e).ok())
     }
     pub fn hostile(&self, a: Entity, b: Entity) -> bool {
         hostile_pair(&self.table, self.who(a), self.who(b))
@@ -38,8 +37,7 @@ impl Boarders<'_, '_> {
         let class = &self.lib.classes[ship.class];
         let friends = ships.iter().filter(|o| o.0 != a).filter_map(|(e, otf, os)| {
             let oc = &self.lib.classes[os.class];
-            let friendly = class.is_lifeboat || oc.is_lifeboat || !hostile_pair(&self.table, self.who(a), self.who(e));
-            friendly.then(|| (otf.transform_point(oc.sphere.0), oc.sphere.1))
+            (!hostile_pair(&self.table, self.who(a), self.who(e))).then(|| (otf.transform_point(oc.sphere.0), oc.sphere.1))
         });
         crate::line_of_fire::friend_in_line(tf.translation, end, friends)
             || crate::line_of_fire::scenery_in_line(
@@ -54,20 +52,22 @@ impl Boarders<'_, '_> {
             )
     }
     pub fn grappled(&self, a: Entity, b: Entity) -> bool {
-        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
+        self.grapples.iter().any(|(_, g)| g.holds() && ((g.grappler == a && g.target == b) || (g.grappler == b && g.target == a)))
     }
     /// `e` is held in a link with another ship: a grapple whose hook has bitten, or a boarding fight, either end (the menu greys Tow).
     pub fn held(&self, e: Entity) -> bool {
-        self.grapples.iter().any(|(_, g)| g.flight <= 0.0 && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
+        self.grapples.iter().any(|(_, g)| g.holds() && (g.grappler == e || g.target == e)) || self.fighters.iter().any(|(b, f)| b == e || f.target == e)
     }
     pub fn boarding(&self, boarder: Entity, target: Entity) -> bool {
         self.fighters.iter().any(|(e, f)| e == boarder && f.target == target)
     }
-    /// Hostile, not already fighting, the target's Boardable flag on, and a grapple (ship) / in range (base).
+    /// Hostile, not already fighting, the target's Boardable flag on, and a grapple (ship) / in range (base). A base takes part only
+    /// with a combat strength (its Setup Island's; docs/re/boarding.md §1).
     pub fn can_board(&self, boarder: Entity, target: Entity) -> bool {
         let (Ok((bb, _)), Ok((tb, t))) = (self.bodies.get(boarder), self.bodies.get(target)) else { return false };
         let alive = |e: Entity| self.ships.get(e).is_ok_and(|s| !s.1.destroyed);
-        t.on && boarder != target
+        t.on && !(t.strength.base && t.strength.full <= 0)
+            && boarder != target
             && alive(boarder)
             && (tb.1.is_none() || alive(target))
             && !self.boarding(boarder, target)
@@ -201,12 +201,12 @@ pub(super) fn fights(
     assets: Option<Res<AssetServer>>,
     fxl: Option<Res<FxLib>>,
     mut sfx: MessageWriter<Sfx>,
-    (players, members, table): (Option<Res<crate::commands::Players>>, Query<&crate::ship::FleetMember>, crate::alliance::Hostility),
+    (players, table): (Option<Res<crate::commands::Players>>, crate::alliance::Hostility),
     mut settled: MessageWriter<Settled>,
     mut fighters: Query<(Entity, &mut Boarding)>,
     grapples: Query<(Entity, &Grapple)>,
     local: Query<Entity, With<PlayerShip>>,
-    mut things: Query<(&Transform, Option<&Ship>, Option<&Drift>, &mut Boardable, Option<&Health>, Option<&MissionShip>, Option<&MissionBase>, Option<&crate::combat::BaseSide>)>,
+    mut things: Query<(&Transform, Option<&Ship>, Option<&Drift>, &mut Boardable, Option<&Health>, Option<&MissionBase>)>,
     spawn_order: Query<&crate::scenario::SpawnIndex>,
 ) {
     // `me` is the local player's ship, for the crew's lines only (cosmetic, `voice`).
@@ -223,13 +223,16 @@ pub(super) fn fights(
             continue;
         };
         let alive = |h: Option<&Health>| h.is_none_or(|h| !h.destroyed);
-        let hostile = hostile_pair(&table, thing_side(&table, bi.1, bi.6, bi.7), thing_side(&table, ti.1, ti.6, ti.7));
-        let joined = ti.1.is_none() || grapples.iter().any(|(_, g)| g.flight <= 0.0 && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
+        let hostile = hostile_pair(&table, thing_party(&lib, bi.1, bi.5), thing_party(&lib, ti.1, ti.5));
         let near = in_range(&lib, &(bi.0, bi.1, bi.2), &(ti.0, ti.1, ti.2), &ti.3.points);
-        if !alive(bi.4) || !alive(ti.4) || !hostile || !joined || (f.live && !near) {
+        // The original drops a fight only on alliance or the range test, and never looks at the grapple: a fight whose crews have met
+        // goes on after the line is lost. PROVISIONAL (the remake's wait below): a fight still waiting for the hulls to close is given
+        // up when no grapple holds the pair any more, since nothing would bring them together.
+        let held = ti.1.is_none() || grapples.iter().any(|(_, g)| g.holds() && ((g.grappler == b && g.target == t) || (g.grappler == t && g.target == b)));
+        if !alive(bi.4) || !alive(ti.4) || !hostile || (f.live && !near) || (!f.live && !held) {
             let (surface, rel) =
                 (bi.0.translation.distance(ti.0.translation) - radius(&lib, bi.1) - radius(&lib, ti.1), (velocity(&(bi.0, bi.1, bi.2)) - velocity(&(ti.0, ti.1, ti.2))).length());
-            info!("boarding: {b} breaks off {t} (hostile {hostile}, joined {joined}, surface {surface:.1}, relative speed {rel:.1})");
+            info!("boarding: {b} breaks off {t} (hostile {hostile}, met {}, grappled {held}, surface {surface:.1}, relative speed {rel:.1})", f.live);
             end_fight(&mut commands, b, &f.fx);
             if Some(b) == me {
                 say(&mut commands, assets.as_deref(), "retreat", voice.f());
@@ -257,7 +260,7 @@ pub(super) fn fights(
                 Some(if ti.1.is_some() { "boarding_party" } else { "landing_party" })
             } else if Some(t) == me {
                 Some("repell_boarders")
-            } else if ti.1.is_some() && local_owns(players.as_deref(), ti.5, members.get(t).ok()) {
+            } else if ti.1.is_some_and(|s| local_owns(players.as_deref(), s.side)) {
                 Some("own_ship_boarded")
             } else {
                 None
@@ -289,54 +292,50 @@ pub(super) fn settled(
     mut voice: Local<crate::combat::Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut captured: MessageWriter<Captured>,
-    mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable, Option<&mut crate::combat::BaseFlag>)>,
-    (members, spawn_order, players): (Query<&crate::ship::FleetMember>, Query<&crate::scenario::SpawnIndex>, Option<Res<crate::commands::Players>>),
+    mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable)>,
+    (members, spawn_order, players, table): (
+        Query<&crate::ship::FleetMember>,
+        Query<&crate::scenario::SpawnIndex>,
+        Option<Res<crate::commands::Players>>,
+        crate::alliance::Hostility,
+    ),
     grapples: Query<(Entity, &Grapple)>,
     mut tows: Option<ResMut<crate::docking::Tows>>,
 ) {
     for s in msgs.read() {
-        let Ok([(bship, bms, _, bflag, _), (tship, tms, tbase, mut tflag, tbanner)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
-        let side_of = |ship: &Option<Mut<Ship>>| ship.as_ref().map(|x| x.side);
+        let Ok([(bship, _, bbase, bflag), (tship, tms, tbase, mut tflag)]) = things.get_many_mut([s.boarder, s.target]) else { continue };
+        // The one owner of each: a ship's side, else a base's.
+        let (by_side, victim_side) = (thing_side(bship.as_deref(), bbase.as_deref()), thing_side(tship.as_deref(), tbase.as_deref()));
         // The crew speaks only for the local player's ships (#719): its boarder won or lost, or its ship (or, PROVISIONAL, a base it was
         // not boarding) was the target.
-        let mine = |ms: &Option<Mut<MissionShip>>, e: Entity| local_owns(players.as_deref(), ms.as_deref(), members.get(e).ok());
-        let ours = bship.is_some() && mine(&bms, s.boarder);
-        let (theirs, is_ship) = (if tship.is_some() { mine(&tms, s.target) } else { !ours && bship.is_some() }, tship.is_some());
+        let mine = |side: Option<Side>| side.is_some_and(|side| local_owns(players.as_deref(), side));
+        let ours = bship.is_some() && mine(by_side);
+        let (theirs, is_ship) = (if tship.is_some() { mine(victim_side) } else { !ours && bship.is_some() }, tship.is_some());
         let r = voice.f();
         match s.outcome {
             Outcome::Won => {
-                let owner = |ms: &Option<Mut<MissionShip>>, mb: &Option<Mut<MissionBase>>, ship: &Option<Mut<Ship>>| -> crate::names::Owner {
-                    ms.as_ref()
-                        .map(|m| m.owner.clone())
-                        .or_else(|| mb.as_ref().map(|m| m.owner.as_str().into()))
-                        .unwrap_or_else(|| if side_of(ship) == Some(Side::Player) { "Player".into() } else { "Enemy".into() })
-                };
-                // A captor or a captured ship without a rules name (a skirmish fleet without a map script) goes by its fleet's owner.
-                let by = members.get(s.boarder).ok().filter(|_| bms.is_none()).map_or_else(|| owner(&bms, &None, &bship), |m| m.0.clone());
-                let victim = members.get(s.target).ok().filter(|_| tms.is_none() && tbase.is_none()).map_or_else(|| owner(&tms, &tbase, &tship), |m| m.0.clone());
+                // The rules' player names of the two owners.
+                let name = |side: Option<Side>| -> crate::names::Owner { side.map(|s| table.owner(s)).unwrap_or_default() };
+                let (by, victim) = (name(by_side), name(victim_side));
                 info!("boarding: {} captured {}", by, victim);
-                captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target });
+                captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target, boarder: s.boarder });
                 if let Some(mut m) = tms {
-                    m.owner = by.clone();
                     m.ordered = None;
                     m.attack.clear();
                 }
-                // A base changes owner, and so sides, guns included; a capture also repaints its flag.
-                if let Some(mut b) = tbase {
-                    b.owner = by.to_string();
+                // The captor's owner becomes the target's, in its one place: a base fights for it at once, guns included, and shows its
+                // flag; a ship joins its fleet (below) and flies its flag (`flag::recloth`, the banner `panels::sync_banner_colour`).
+                if let (Some(mut b), Some(side)) = (tbase, by_side) {
+                    b.side = side;
                 }
-                if let Some(mut banner) = tbanner {
-                    banner.shows = by.to_string();
-                }
-                if let (Ok(member), true) = (members.get(s.boarder), is_ship) {
-                    let mut member = member.clone();
+                if members.contains(s.boarder) && is_ship {
                     // Behind the fleet's own ships in roster order, captured ships among themselves in creation order.
-                    member.1 = (1 << 32) + crate::scenario::SpawnIndex::of(&spawn_order, s.target).0 as usize;
+                    let member = crate::ship::FleetMember((1 << 32) + crate::scenario::SpawnIndex::of(&spawn_order, s.target).0 as usize);
                     commands.entity(s.target).insert((member, crate::ship::FleetPilot::default()));
                 }
                 if let Some(mut sh) = tship {
                     sh.halt();
-                    if let Some(side) = side_of(&bship) {
+                    if let Some(side) = by_side.filter(|_| bship.is_some()) {
                         sh.side = side;
                     }
                 }
@@ -362,12 +361,10 @@ pub(super) fn settled(
     }
 }
 
-/// Whether a ship belongs to the player this machine plays: its mission owner, else its fleet's, is `Players.local`'s. The boarding
-/// crew lines are spoken only for the local player's ships (#719); cosmetic, nothing in the simulation reads it. Without a players table
-/// (unit tests) nobody's.
-fn local_owns(players: Option<&crate::commands::Players>, ms: Option<&MissionShip>, member: Option<&crate::ship::FleetMember>) -> bool {
-    let Some(local) = players.and_then(|p| p.list.get(&p.local)) else { return false };
-    ms.map(|m| &m.owner).or(member.map(|m| &m.0)) == Some(&local.owner)
+/// Whether a thing of owner `side` belongs to the player this machine plays (`Players.local`'s side). The boarding crew lines are spoken
+/// only for the local player's ships (#719); cosmetic, nothing in the simulation reads it. Without a players table (unit tests) nobody's.
+fn local_owns(players: Option<&crate::commands::Players>, side: Side) -> bool {
+    players.and_then(|p| p.list.get(&p.local)).is_some_and(|local| local.side == side)
 }
 
 #[cfg(test)]
@@ -379,13 +376,12 @@ mod local_owner_tests {
     #[test]
     fn the_crew_speaks_only_for_the_local_players_ships() {
         use crate::commands::{Player, PlayerId, Players};
-        let human = |owner: &str, side| Player { owner: owner.into(), side, human: true };
-        let mut players = Players { list: [(PlayerId(0), human("A", Side::Player)), (PlayerId(1), human("B", Side(1)))].into(), local: PlayerId(1), ..Default::default() };
-        let member = |o: &str| crate::ship::FleetMember(o.into(), 0);
-        assert!(local_owns(Some(&players), None, Some(&member("B"))) && !local_owns(Some(&players), None, Some(&member("A"))));
+        let human = |side| Player { side, human: true };
+        let mut players = Players { list: [(PlayerId(0), human(Side::Player)), (PlayerId(1), human(Side(1)))].into(), local: PlayerId(1), ..Default::default() };
+        assert!(local_owns(Some(&players), Side(1)) && !local_owns(Some(&players), Side::Player));
         players.local = PlayerId(0);
-        assert!(local_owns(Some(&players), None, Some(&member("A"))));
-        assert!(!local_owns(None, None, Some(&member("A"))), "no table: nobody's");
-        assert!(!local_owns(Some(&players), None, None), "a ship of no player");
+        assert!(local_owns(Some(&players), Side::Player));
+        assert!(!local_owns(None, Side::Player), "no table: nobody's");
+        assert!(!local_owns(Some(&players), Side(7)), "a ship of no player");
     }
 }

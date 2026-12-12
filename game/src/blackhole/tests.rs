@@ -1,5 +1,5 @@
 use super::*;
-use bevy::math::ops;
+use crate::field::FieldVelocity;
 
 fn small() -> Pull {
     Pull::for_terrain("Terrain_BlackHole_Small").unwrap()
@@ -14,16 +14,24 @@ const CUTTER_RATE: f32 = 1.862;
 // bow over 3.2 units puts a Mass 2000 hull at the cap, and the asset test checks the real one.
 const TENDER_FEATHER: (f32, f32) = (11.0, 4000.0);
 const GALLEON_FEATHER: (f32, f32) = (8.0, 2000.0);
+/// One tick of pull a hull needs to keep a field velocity past the snap: 0.1 / 0.033 units/s².
+const BREAK_FREE: f32 = crate::field::SNAP / TICK;
 
-/// Runs a ship standing still at `distance` from a Small hole for `secs`: (inward distance covered, whether it broke free).
-fn rest(hull: (f32, f32), distance: f32, secs: f32) -> (f32, Caught) {
+/// One tick of a hole at the origin on a hull at `pos`: the displacement (zero in the core, where the hull is destroyed).
+fn tick(pull: &Pull, field: &mut FieldVelocity, hull: (f32, f32), rate: f32, pos: Vec3) -> Vec3 {
+    if let Some(force) = pull.at(Vec3::ZERO, pos) {
+        field.push(force, hull_factor(hull.0, hull.1));
+    }
+    field.step(rate, TICK)
+}
+
+/// Runs a ship standing still at `distance` from a Small hole for `secs`: (inward distance covered, its field velocity).
+fn rest(hull: (f32, f32), distance: f32, secs: f32) -> (f32, FieldVelocity) {
     let pull = small();
-    let mut c = Caught::default();
+    let mut c = FieldVelocity::default();
     let mut pos = Vec3::new(distance, 0.0, 0.0);
     for _ in 0..(secs * 30.0).round() as usize {
-        let d = pos.length();
-        let a = pull_dir(Vec3::ZERO, pos) * pull.accel(d, hull.0, hull.1);
-        pos += c.step(a, d <= pull.core(), CUTTER_RATE, TICK).0;
+        pos += tick(&pull, &mut c, hull, CUTTER_RATE, pos);
     }
     (distance - pos.length(), c)
 }
@@ -81,14 +89,12 @@ fn mission_4_tender_creeps_for_minutes_before_it_breaks_free() {
     // pull near 26 units deep and only then falls; the original gives the player close to five minutes (ours gave ~80 s).
     let pull = Pull::for_terrain("Terrain_BlackHole_Med").unwrap();
     let rate = 1000.0 / (4.72 * TENDER_FEATHER.1); // MaxThrust / (MaxSpeed x Mass)
-    let mut c = Caught::default();
+    let mut c = FieldVelocity::default();
     let mut pos = Vec3::new(pull.radius - 8.9, 0.0, 0.0);
     let mut first = None;
     let mut ticks = 0;
-    while !c.free && ticks < 600 * 30 {
-        let d = pos.length();
-        let a = pull_dir(Vec3::ZERO, pos) * pull.accel(d, TENDER_FEATHER.0, TENDER_FEATHER.1);
-        let step = c.step(a, d <= pull.core(), rate, TICK).0;
+    while c.velocity == Vec3::ZERO && ticks < 600 * 30 {
+        let step = tick(&pull, &mut c, TENDER_FEATHER, rate, pos);
         first.get_or_insert(step.length() / TICK);
         pos += step;
         ticks += 1;
@@ -97,7 +103,7 @@ fn mission_4_tender_creeps_for_minutes_before_it_breaks_free() {
     assert!((creep - 0.034).abs() < 0.003, "first creep {creep} units/s");
     let secs = ticks as f32 * TICK;
     let depth = pull.radius - pos.length();
-    assert!(c.free && (250.0..320.0).contains(&secs), "broke free after {secs} s");
+    assert!(c.velocity != Vec3::ZERO && (250.0..320.0).contains(&secs), "broke free after {secs} s");
     assert!((depth - 26.0).abs() < 1.5, "broke free {depth} units deep");
 }
 
@@ -106,20 +112,22 @@ fn a_resting_ship_creeps_one_tick_of_pull_per_second() {
     // retail: Cutter 0.0908 units/s at depth 22.9 inside the edge, Frigate 0.0398 and Man-O-War 0.0328 at full depth
     for (hull, distance, measured) in [(CUTTER, 145.0 - 22.9, 0.0908), (FRIGATE, 54.0, 0.0398), (MAN_O_WAR, 105.0, 0.0328)] {
         let (moved, c) = rest(hull, distance, 1.0);
-        assert!(!c.free, "{hull:?} stays snapped");
+        assert_eq!(c.velocity, Vec3::ZERO, "{hull:?} stays snapped");
         assert!((moved / measured - 1.0).abs() < 0.06, "{hull:?}: {moved} vs {measured} units/s");
     }
     // a Man-O-War resting 200 s never broke free and stays alive
     let (_, c) = rest(MAN_O_WAR, 105.0, 200.0);
-    assert!(!c.free && c.inside == 0.0);
+    assert_eq!(c.velocity, Vec3::ZERO);
 }
 
 #[test]
 fn a_resting_ship_moves_one_tick_of_pull_per_tick_of_0_033_s() {
     // the snap leaves a x 0.033 per tick as a velocity, moved for 0.033 s: a x 0.033 x 0.033 units per tick
-    let mut c = Caught::default();
-    let (step, _) = c.step(Vec3::new(1.0, 0.0, 0.0), false, CUTTER_RATE, crate::TICK_SECS);
+    let mut c = FieldVelocity::default();
+    c.push(Vec3::new(1.0, 0.0, 0.0), 1.0);
+    let step = c.step(CUTTER_RATE, crate::TICK_SECS);
     assert!((step.x - 0.033 * 0.033).abs() < 1e-9, "{}", step.x);
+    assert_eq!(c, FieldVelocity::default(), "snapped to rest, the acceleration used up");
 }
 
 #[test]
@@ -127,59 +135,45 @@ fn a_ship_under_way_is_carried_off_like_a_resting_one() {
     // retail: a Cutter at Ahead Full was pushed toward the centre at 2.1-2.4 units/s once inside ~117 units (terminal A / k
     // = 2.42), and crept at one tick of pull (0.05 units/s at 132 units) before that; it was destroyed at R/4.
     let pull = small();
-    let at = |d: f32| pull_dir(Vec3::ZERO, Vec3::new(d, 0.0, 0.0)) * pull.accel(d, CUTTER.0, CUTTER.1);
-    let mut c = Caught::default();
-    let (creep, _) = c.step(at(132.0), false, CUTTER_RATE, TICK);
-    assert!(!c.free && (creep.length() / TICK - 0.05).abs() < 0.01, "creep {} units/s", creep.length() / TICK);
+    let mut c = FieldVelocity::default();
+    let creep = tick(&pull, &mut c, CUTTER, CUTTER_RATE, Vec3::new(132.0, 0.0, 0.0));
+    assert!(c.velocity == Vec3::ZERO && (creep.length() / TICK - 0.05).abs() < 0.01, "creep {} units/s", creep.length() / TICK);
     for _ in 0..90 {
-        c.step(at(90.0), false, CUTTER_RATE, TICK);
+        tick(&pull, &mut c, CUTTER, CUTTER_RATE, Vec3::new(90.0, 0.0, 0.0));
     }
-    assert!(c.free && (c.velocity.length() - 2.42).abs() < 0.05, "drift {}", c.velocity.length());
+    assert!((c.velocity.length() - 2.42).abs() < 0.05, "drift {}", c.velocity.length());
 }
 
 #[test]
 fn a_deep_cutter_breaks_free_and_falls_at_the_hull_rate() {
-    // PROVISIONAL trigger: 2.9 units/s². Below it the Cutter stays snapped; past it, it falls to A / k = 2.42 units/s.
-    assert!(!rest(CUTTER, 123.0, 5.0).1.free);
+    // One tick of pull must reach the 0.1 snap: 3.0 units/s². Below it the Cutter stays snapped; past it, it falls to A / k = 2.42.
+    assert!((BREAK_FREE - 3.03).abs() < 0.01);
+    assert_eq!(rest(CUTTER, 123.0, 5.0).1.velocity, Vec3::ZERO);
     let pull = small();
-    let a = pull_dir(Vec3::ZERO, Vec3::new(90.0, 0.0, 0.0)) * pull.accel(90.0, CUTTER.0, CUTTER.1);
-    let mut c = Caught::default();
+    let mut c = FieldVelocity::default();
     for _ in 0..300 {
-        c.step(a, false, CUTTER_RATE, TICK);
+        tick(&pull, &mut c, CUTTER, CUTTER_RATE, Vec3::new(90.0, 0.0, 0.0));
     }
-    assert!(c.free);
     assert!((c.velocity.length() - 2.42).abs() < 0.03, "terminal speed {}", c.velocity.length());
     // inside the core the pull stops and the speed decays at the hull rate
     let v0 = c.velocity.length();
-    c.step(Vec3::ZERO, true, CUTTER_RATE, 0.5);
-    assert!((c.velocity.length() - v0 * ops::exp(-CUTTER_RATE * 0.5)).abs() < 1e-4);
-}
-
-#[test]
-fn the_core_destroys_a_ship_after_1_1_s() {
-    let mut c = Caught::default();
-    let mut killed_at = None;
-    for i in 1..=60 {
-        if c.step(Vec3::ZERO, true, CUTTER_RATE, TICK).1 {
-            killed_at = Some(i as f32 * TICK);
-            break;
-        }
-    }
-    assert!(killed_at.is_some_and(|t| (t - KILL_DELAY).abs() < 0.05), "{killed_at:?}");
-    // leaving the core resets the clock
-    let mut c = Caught { inside: 1.0, ..default() };
-    c.step(Vec3::ZERO, false, CUTTER_RATE, TICK);
-    assert_eq!(c.inside, 0.0);
+    tick(&pull, &mut c, CUTTER, CUTTER_RATE, Vec3::new(20.0, 0.0, 0.0));
+    assert!((c.velocity.length() - v0 * (1.0 - CUTTER_RATE * TICK)).abs() < 1e-4);
 }
 
 #[test]
 fn pull_spirals_clockwise_toward_the_centre_and_is_horizontal() {
     // ship 100 units east of the hole (game +x = bevy +x); the centre is west
-    let v = pull_dir(Vec3::ZERO, Vec3::new(100.0, 40.0, 0.0));
-    assert!(v.x < 0.0 && v.y == 0.0 && (v.length() - 1.0).abs() < 1e-6, "toward the centre and horizontal, got {v}");
+    let pull = small();
+    let f = pull.at(Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0)).unwrap();
+    assert!(f.x < 0.0 && f.y == 0.0 && (f.length() - pull.magnitude).abs() < 1e-2, "toward the centre at full depth, got {f}");
     // clockwise from above while heading west turns north (game +y = bevy -z): 15° off, sideways / inward 0.27
-    assert!(v.z < 0.0 && (v.z / v.x - DRIFT_SWIRL).abs() < 1e-3, "sideways part, got {v}");
-    assert_eq!(pull_dir(Vec3::ZERO, Vec3::ZERO), Vec3::ZERO, "no direction at the centre");
+    assert!(f.z < 0.0 && (f.z / f.x - 0.27).abs() < 3e-3, "sideways part, got {f}");
+    // the 3-D line to the centre: a hull above it is pulled along that line, and the field routine keeps the horizontal part
+    let mut field = FieldVelocity::default();
+    field.push(pull.at(Vec3::ZERO, Vec3::new(60.0, 80.0, 0.0)).unwrap(), 1.0);
+    assert!(field.accel.y == 0.0 && (field.accel.length() - pull.force(100.0) * 0.6).abs() < 1e-2, "{}", field.accel);
+    assert_eq!(pull.at(Vec3::ZERO, Vec3::ZERO), None, "the centre is in the core");
 }
 
 #[test]
@@ -201,61 +195,6 @@ fn class_data_gives_the_measured_pulls() {
     assert!((med.strength(t.bow, t.phys.mass) - 7.5).abs() < 1e-3, "tender bow {} mass {}", t.bow, t.phys.mass);
     let c = &lib.classes[lib.index("Ship_Navy_Cutter")];
     assert!((c.phys.thrust / (c.phys.max_speed * c.phys.mass) - CUTTER_RATE).abs() < 0.01);
-}
-
-#[test]
-#[ignore = "needs imported assets"]
-fn the_centre_destroys_a_ship_and_credits_nobody() {
-    use crate::combat::{Hit, Library};
-    use crate::{Side, collision::Drift};
-    let mut app = App::new();
-    app.add_message::<Hit>()
-        .init_resource::<Time>()
-        .insert_resource(crate::testutil::lib())
-        .init_resource::<crate::stats::GameStats>()
-        .add_systems(Update, (pull, crate::stats::collect).chain());
-    app.world_mut().spawn((Transform::default(), small()));
-    let ship = |app: &mut App, class: &str, side: Side, at: Vec3| {
-        let lib = app.world().resource::<Library>();
-        let ci = lib.index(class);
-        let c = &lib.classes[ci];
-        let health = Health::new(c);
-        let ship = Ship { heading: 0.0, ..Ship::new(ci, side) };
-        app.world_mut().spawn((Transform::from_translation(at), ship, health, Drift::default())).id()
-    };
-    let gunner = ship(&mut app, "Ship_Pirate_Carrack", Side::Enemy, Vec3::new(300.0, 0.0, 0.0));
-    let victim = ship(&mut app, "Ship_Navy_ManOWar", Side::Player, Vec3::new(100.0, 0.0, 0.0));
-    // A ship the rules pinned (mission 4's stranded St. Christopher) waits in the core to be towed out.
-    let stranded = ship(&mut app, "Ship_Navy_Tender", Side::Enemy, Vec3::new(0.0, 0.0, 20.0));
-    app.world_mut().entity_mut(stranded).insert(crate::collision::Pinned);
-    app.update(); // stats registers both hulls; the victim is caught
-    app.world_mut().write_message(Hit { shooter: gunner, victim });
-    app.world_mut().get_mut::<Health>(victim).unwrap().sections[0] -= 50.0; // the Carrack's last hit
-    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
-    app.update();
-    let before = app.world().get::<Transform>(victim).unwrap().translation;
-    assert!(before.x < 100.0 && app.world().get::<Health>(victim).unwrap().core > 0.0, "creeping in, still alive: {before}");
-    app.world_mut().get_mut::<Transform>(victim).unwrap().translation = Vec3::new(30.0, 0.0, 0.0);
-    for _ in 0..20 {
-        app.update(); // 1.0 s in the core
-    }
-    assert!(app.world().get::<Health>(victim).unwrap().core > 0.0, "the core takes ~1.1 s");
-    for _ in 0..3 {
-        app.update();
-    }
-    assert_eq!(app.world().get::<Health>(victim).unwrap().core, 0.0, "after 1.1 s in the core the hull goes");
-    assert!(app.world().get::<Swallowed>(victim).is_some());
-    assert!(app.world().get::<Health>(stranded).unwrap().core > 0.0, "a pinned ship is not swallowed");
-    assert_eq!(app.world().get::<Transform>(stranded).unwrap().translation, Vec3::new(0.0, 0.0, 20.0), "nor pulled");
-    let far = app.world().get::<Transform>(gunner).unwrap().translation;
-    assert_eq!(far, Vec3::new(300.0, 0.0, 0.0), "outside the radius nothing moves");
-    // combat::deaths would set `destroyed`; the summary then shows the loss but no kill and no extra damage
-    app.world_mut().get_mut::<Health>(victim).unwrap().destroyed = true;
-    app.update();
-    let stats = app.world().resource::<crate::stats::GameStats>();
-    let (enemy, player) = (&stats.players["Enemy fleet"], &stats.players["Your fleet"]);
-    assert_eq!((player.end, enemy.sunk), (0, 0));
-    assert_eq!((enemy.inflicted, player.taken), (50.0, 50.0), "only the gunfire counts");
 }
 
 fn hole() -> BlackHole {

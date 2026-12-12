@@ -61,7 +61,7 @@ pub struct UiFocus<'w, 's> {
     menu: Option<Res<'w, crate::options_menu::OptionsMenu>>,
     crew: Option<Res<'w, crate::crew_arms::ScreenModel>>,
     maps: Query<'w, 's, (), With<crate::starmap::Starmap>>,
-    mission: Option<Res<'w, crate::campaign::Mission>>,
+    mission: Option<Res<'w, crate::rules::BattleScript>>,
 }
 
 impl UiFocus<'_, '_> {
@@ -95,7 +95,7 @@ impl UiFocus<'_, '_> {
 }
 
 /// Opening briefing or an in-game cutscene: the HUD hides and its controls do nothing.
-pub fn cinematic(mission: Option<&crate::campaign::Mission>) -> bool {
+pub fn cinematic(mission: Option<&crate::rules::BattleScript>) -> bool {
     crate::briefing::active(mission) || crate::rules::nis(mission)
 }
 
@@ -130,7 +130,7 @@ fn decide_world_marks(
     ships: Query<(Entity, &Health, Option<&crate::campaign::MissionShip>), With<Ship>>,
     animals: Query<&crate::environment::SpaceAnimal>,
     sensors: Res<crate::environment::Sensors>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
 ) {
     let hud_off = cinematic(mission.as_deref()) || crate::rules::console::hud_hidden();
     let mut next = WorldMarks::default();
@@ -320,8 +320,8 @@ pub fn chat_follow(log: Res<ChatLog>, mut list: Query<&mut ScrollPosition, With<
     }
 }
 /// Moves the lines of mission and skirmish speech that just started into the log.
-fn chat_feed(mut script: crate::rules::active::ActiveScriptMut, mut log: ResMut<ChatLog>) {
-    if let Some(script) = script.script_mut().filter(|s| !s.started.is_empty()) {
+fn chat_feed(script: Option<ResMut<crate::rules::BattleScript>>, mut log: ResMut<ChatLog>) {
+    if let Some(script) = script.map(|s| &mut s.into_inner().script).filter(|s| !s.started.is_empty()) {
         for (text, colour) in std::mem::take(&mut script.started) {
             log.push(text, colour);
         }
@@ -356,7 +356,7 @@ fn fleet_model(
     fleets: Res<crate::ship::Fleets>,
     mut model: ResMut<FleetHud>,
     lib: Res<Library>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     ships: Query<(&Ship, &combat::Health, Option<&crate::ShipName>, Option<&crate::campaign::MissionShip>, Option<&crate::docking::Docker>, Option<&crate::boarding::Boarding>)>,
     pilots: Query<&crate::ship::FleetPilot>,
     maps: Query<(), With<crate::starmap::Starmap>>,
@@ -368,7 +368,7 @@ fn fleet_model(
         FleetRow {
             entity: Some(e),
             icon: c.icon("ShipBar"),
-            name: name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone())).unwrap_or_else(|| c.name.clone()),
+            name: name.map(|n| n.0.clone()).or_else(|| ms.map(|m| m.name.clone()).filter(|n| !n.is_empty())).unwrap_or_else(|| c.name.clone()),
             health: hull_share(c, h),
             status: if dock.is_some() {
                 "Docking"
@@ -517,8 +517,9 @@ pub fn banner_alpha(alpha: f32, distance: f32, dt: f32) -> f32 {
     (alpha + if distance <= BANNER_NEAR { BANNER_FADE * dt } else { -BANNER_FADE * dt }).clamp(0.0, 1.0)
 }
 
-/// Name-banner colour: the mission's banner type if set, else the colour of the map player that owns the ship (retail: the roster
-/// colour, e.g. slot 1 green), else red for our side and blue for the others.
+/// Name-banner colour: the mission's banner type if set, else the colour of the map player that owns the ship now (retail: the roster
+/// colour, e.g. slot 1 green; a capture moves it to the capturing team's colour, `sync_banner_colour`), else red for our side and blue
+/// for the others.
 pub fn banner_tint(ours: bool, ms: Option<&crate::campaign::MissionShip>, owner: Option<&crate::scenario::PlayerColor>) -> Color {
     match ms.map_or("", |m| m.banner.as_str()) {
         b if b.contains("Black") => Color::srgb(0.12, 0.12, 0.12),
@@ -576,8 +577,33 @@ pub fn plugin(app: &mut App) {
                 .run_if(crate::menu::overlay_closed),
         )
         .add_systems(PreUpdate, name_toggle)
-        .add_systems(Update, (fleet_model, update_visibility, find_contacts, talking_head, pause_button, speed_button).chain().in_set(HudSet))
+        .add_systems(Update, (sync_banner_colour, fleet_model, update_visibility, find_contacts, talking_head, pause_button, speed_button).chain().in_set(HudSet))
         .add_systems(Update, decide_world_marks.in_set(HudSet).run_if(resource_exists::<combat::ArmedBank>));
+}
+
+/// A captured ship's name ribbon takes the capturing team's colour: a capture (or a rule's owner change) gives the ship a new owner
+/// (`Ship::side`), and the roster row of that owner has the colour. An owner with no roster row (a scripted map's convoy) leaves the
+/// colour as it is, and so does a ship whose owner never changes (it keeps the colour it spawned with). `PlayerColor` is written at
+/// spawn from the map player and read only by the banner (`banner_tint`); this is the one place it changes, and it writes nothing the
+/// simulation reads.
+fn sync_banner_colour(
+    roster: Option<Res<crate::alliance::Roster>>,
+    mut ships: Query<(Entity, &Ship, &mut crate::scenario::PlayerColor)>,
+    mut owners: Local<bevy::platform::collections::HashMap<Entity, crate::Side>>,
+) {
+    let Some(roster) = roster else { return };
+    for (e, ship, mut colour) in &mut ships {
+        let was = owners.insert(e, ship.side);
+        if was.is_none_or(|w| w == ship.side) {
+            continue;
+        }
+        if let Some(row) = roster.rows.iter().find(|r| r.side == ship.side)
+            && colour.0 != row.colour
+        {
+            colour.0 = row.colour;
+        }
+    }
+    owners.retain(|e, _| ships.contains(*e));
 }
 
 /// `N` toggles the ship-name banners.
@@ -608,7 +634,7 @@ pub fn volley_pulse(real_secs: f32) -> f32 {
     0.5 + 0.5 * ops::sin(real_secs * std::f32::consts::TAU * 2.0)
 }
 
-fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: Option<Res<crate::campaign::Mission>>, fleet: Option<Res<FleetHud>>) {
+fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: Option<Res<crate::rules::BattleScript>>, fleet: Option<Res<FleetHud>>) {
     for mut v in &mut root {
         v.set_if_neq(if cinematic(mission.as_deref()) || crate::rules::console::hud_hidden() || fleet.as_ref().is_some_and(|f| !f.shown) {
             Visibility::Hidden
@@ -618,17 +644,9 @@ fn update_visibility(mut root: Query<&mut Visibility, With<HudRoot>>, mission: O
     }
 }
 
-/// Opens the talking head on a campaign voice line (outside cutscenes) or a crew line and closes it when the speech ends.
-fn talking_head(
-    time: Res<Time>,
-    talk: Res<Talk>,
-    crew: Query<&CrewSpeech>,
-    script: crate::rules::active::ActiveScript,
-    cfg: Res<crate::Config>,
-    mut sfx: MessageWriter<crate::audio::Sfx>,
-    mut head: ResMut<HeadState>,
-) {
-    let line = talk.0.clone().filter(|_| script.is_mission());
+/// Opens the talking head on a rules voice line (outside cutscenes, on every map) or a crew line and closes it when the speech ends.
+fn talking_head(time: Res<Time>, talk: Res<Talk>, crew: Query<&CrewSpeech>, cfg: Res<crate::Config>, mut sfx: MessageWriter<crate::audio::Sfx>, mut head: ResMut<HeadState>) {
+    let line = talk.0.clone();
     let talk_smoke = (cfg.script == Some(crate::smoke::Script::Talk)).then(|| "TalkingHead_Character_1stMate".to_string());
     let speaker = line.or_else(|| crew.iter().next().map(|c| c.0.clone())).or(talk_smoke);
     let speaking = speaker.is_some();
@@ -653,10 +671,10 @@ pub struct Contacts {
 }
 
 fn find_contacts(
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     player: Single<&Transform, With<PlayerShip>>,
     others: Query<(Entity, &Ship, &Health, &Transform, Option<&crate::campaign::MissionShip>), Without<PlayerShip>>,
-    (sensors, table): (Res<crate::environment::Sensors>, crate::alliance::Viewer),
+    (sensors, table, lib): (Res<crate::environment::Sensors>, crate::alliance::Viewer, Res<crate::combat::Library>),
     mut out: ResMut<Contacts>,
 ) {
     let on = mission.as_deref().is_none_or(|m| m.script.radar);
@@ -666,7 +684,9 @@ fn find_contacts(
         others
             .iter()
             .filter(|_| on)
-            .filter(|(e, sh, h, _, ms)| table.friendly(sh.side) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref()))
+            .filter(|(e, sh, h, _, ms)| {
+                table.friendly(crate::alliance::Party::ship(sh, &lib)) == friendly && !h.destroyed && ms.is_none_or(|m| m.visible) && sensors.player_sees(*e, mission.as_deref())
+            })
             .map(|(_, _, _, tf, _)| {
                 let l = inv * (tf.translation - player.translation);
                 Vec2::new(l.x, -l.z) / RADAR_RANGE
@@ -680,16 +700,14 @@ fn find_contacts(
     }
 }
 
-/// The point the indicator under the player's ship points at: the campaign's current objective point, or in a skirmish the local
+/// The point the indicator under the player's ship points at: the script's current objective point (a mission's), else the local
 /// team's (the one `Setup Team Objective` last set, the same the star map rings); none without one.
-pub fn objective_goal(mission: Option<&crate::campaign::Mission>, skirmish: Option<&crate::rules::skirmish::SkirmishScript>, fleets: &crate::ship::Fleets) -> Option<Vec3> {
-    match mission {
-        Some(m) => crate::campaign::objective_point(m),
-        None => skirmish.and_then(|sk| {
-            let (point, _) = sk.script.team_objective(sk.script.team_of(&fleets.local)?)?;
-            Some(crate::game_to_bevy(&point?))
-        }),
-    }
+pub fn objective_goal(script: Option<&crate::rules::BattleScript>, fleets: &crate::ship::Fleets, table: &crate::alliance::Alliances) -> Option<Vec3> {
+    let script = script?;
+    script.objective_point().or_else(|| {
+        let (point, _) = script.script.team_objective(script.script.team_of(&table.owner(fleets.local))?)?;
+        Some(crate::game_to_bevy(&point?))
+    })
 }
 
 /// Fill fraction 0..=1 of a status gauge, whatever draws it.
@@ -882,7 +900,7 @@ fn pause_button(
     mouse: Res<ButtonInput<MouseButton>>,
     mut vtime: ResMut<Time<Virtual>>,
     q: Query<&Interaction, With<PauseButton>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     players: Option<Res<crate::commands::Players>>,
 ) {
     let allowed = !cinematic(mission.as_deref()) && crate::gametime::pausable(players.as_deref());
@@ -904,7 +922,7 @@ fn speed_button(
     mut window: Single<&mut Window, With<bevy::window::PrimaryWindow>>,
     buttons: Query<(&SpeedButton, &Interaction)>,
     mut labels: Query<&mut Text, With<SpeedLabel>>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     control: Option<Res<SpeedControl>>,
     players: Option<Res<crate::commands::Players>>,
 ) {
@@ -1164,8 +1182,8 @@ pub mod tests {
             .add_systems(Update, fleet_input);
         let primary = app.world_mut().spawn(PlayerShip).id();
         let secondary = app.world_mut().spawn_empty().id();
-        let mut fleets = crate::ship::Fleets { local: "Player".into(), selected: Some(primary), ..default() };
-        fleets.groups.insert("Player".into(), crate::ship::Fleet { members: vec![primary, secondary], ..default() });
+        let mut fleets = crate::ship::Fleets { local: crate::Side::Player, selected: Some(primary), ..default() };
+        fleets.groups.insert(crate::Side::Player, crate::ship::Fleet { members: vec![primary, secondary], ..default() });
         app.insert_resource(fleets);
         app.world_mut().resource_mut::<FleetHud>().shown = true;
         app.world_mut().resource_mut::<FleetHud>().ships = true;
@@ -1208,7 +1226,7 @@ pub mod tests {
         let ship = w.get::<Ship>(ids[0]).unwrap().clone();
         for i in 4..14 {
             let health = Health::new(&w.resource::<Library>().classes[ship.class]);
-            w.spawn((ship.clone(), health, Transform::default(), crate::ship::FleetMember("Player".into(), i)));
+            w.spawn((ship.clone(), health, Transform::default(), crate::ship::FleetMember(i)));
         }
         crate::ship::reconcile_fleets(&mut w);
         w.insert_resource(FleetHud::default());
@@ -1254,17 +1272,17 @@ pub mod tests {
         let root = app.world_mut().spawn((HudRoot, Visibility::Inherited)).id();
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited);
-        app.insert_resource(crate::campaign::load());
+        app.insert_resource(crate::rules::BattleScript::load_id("mission01"));
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Hidden, "opening briefing");
         {
-            let mut mission = app.world_mut().resource_mut::<crate::campaign::Mission>();
+            let mut mission = app.world_mut().resource_mut::<crate::rules::BattleScript>();
             mission.opening = None;
             mission.script.nis = true;
         }
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Hidden, "in-game cutscene");
-        app.world_mut().resource_mut::<crate::campaign::Mission>().script.nis = false;
+        app.world_mut().resource_mut::<crate::rules::BattleScript>().script.nis = false;
         app.update();
         assert_eq!(*app.world().get::<Visibility>(root).unwrap(), Visibility::Inherited, "gameplay restored");
         assert!(!app.world().resource::<Toggles>().weapons, "player toggle preserved");
@@ -1280,8 +1298,8 @@ pub mod tests {
         let w = app.world_mut();
         let primary = w.query_filtered::<Entity, With<PlayerShip>>().single(w).unwrap();
         let secondary = w.spawn_empty().id();
-        let mut f = crate::ship::Fleets { local: "Player".into(), selected: Some(secondary), ..default() };
-        f.groups.insert("Player".into(), crate::ship::Fleet { members: vec![primary, secondary], ..default() });
+        let mut f = crate::ship::Fleets { local: crate::Side::Player, selected: Some(secondary), ..default() };
+        f.groups.insert(crate::Side::Player, crate::ship::Fleet { members: vec![primary, secondary], ..default() });
         w.insert_resource(f);
         w.spawn((Solid, EngineTab(crate::EngineOrder::Full), Interaction::Pressed));
         w.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
@@ -1385,9 +1403,9 @@ pub mod tests {
     #[test]
     #[allow(deprecated)] // Interaction, see pointer.rs
     fn in_a_match_the_pause_and_speed_buttons_do_nothing() {
-        let human = |owner: &str, side| crate::commands::Player { owner: owner.into(), side, human: true };
+        let human = |side| crate::commands::Player { side, human: true };
         let players = crate::commands::Players {
-            list: [(crate::commands::PlayerId(0), human("Reds", crate::Side::Player)), (crate::commands::PlayerId(1), human("Blues", crate::Side::Enemy))].into(),
+            list: [(crate::commands::PlayerId(0), human(crate::Side::Player)), (crate::commands::PlayerId(1), human(crate::Side::Enemy))].into(),
             local: crate::commands::PlayerId(0),
             ..Default::default()
         };
@@ -1433,7 +1451,7 @@ pub mod tests {
                 Update,
                 (
                     crate::environment::refresh_sensors,
-                    |mut s: ResMut<crate::environment::Sensors>, m: Option<Res<crate::campaign::Mission>>| s.advance_sightings(m.as_deref(), 0.0, 0.0),
+                    |mut s: ResMut<crate::environment::Sensors>, m: Option<Res<crate::rules::BattleScript>>| s.advance_sightings(m.as_deref(), 0.0, 0.0),
                     decide_world_marks,
                 )
                     .chain(),
@@ -1441,16 +1459,16 @@ pub mod tests {
         let alive = || Health { sections: vec![], core: 100.0, destroyed: false };
         let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
         let enemy_side = crate::Side::Enemy;
-        let mission_ship = |visible: bool| crate::campaign::MissionShip { owner: "Enemy".into(), visible, ..default() };
+        let mission_ship = |visible: bool| crate::campaign::MissionShip { visible, ..default() };
         let world = app.world_mut();
-        let player = world.spawn((Ship::new(0, crate::Side::Player), alive(), at(0.0), PlayerShip, crate::ship::FleetMember("Player".into(), 0))).id();
+        let player = world.spawn((Ship::new(0, crate::Side::Player), alive(), at(0.0), PlayerShip, crate::ship::FleetMember(0))).id();
         let enemy = world.spawn((Ship::new(0, enemy_side), alive(), at(20.0), mission_ship(true))).id();
         let fleet = world
             .spawn((
                 Ship::new(0, crate::Side::Player),
                 alive(),
                 at(10.0),
-                crate::ship::FleetMember("Player".into(), 1),
+                crate::ship::FleetMember(1),
                 crate::ship::FleetPilot::default(),
                 crate::ship::TargetSlot::order(Some(enemy), None),
             ))
@@ -1460,8 +1478,8 @@ pub mod tests {
         let far = world.spawn((Ship::new(0, enemy_side), alive(), at(5000.0), mission_ship(true))).id();
         let animal = world.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, Vec3::ZERO, 1, true), at(35.0))).id();
         let mut fleets = world.resource_mut::<crate::ship::Fleets>();
-        fleets.local = "Player".into();
-        fleets.groups.insert("Player".into(), crate::ship::Fleet { members: vec![player, fleet], formation: default(), cease_fire: false });
+        fleets.local = crate::Side::Player;
+        fleets.groups.insert(crate::Side::Player, crate::ship::Fleet { members: vec![player, fleet], formation: default(), cease_fire: false });
         fleets.selected = Some(player);
         MarkWorld { app, player, fleet, enemy, hidden, destroyed, far, animal }
     }
@@ -1517,7 +1535,7 @@ pub mod tests {
         assert!(marks(&mut w, Some(enemy)).0.is_some(), "marks show before the cutscene");
         let mut script = crate::rules::Script::new(&serde_json::json!({"rules": []}), serde_json::json!({}));
         script.nis = true;
-        w.app.insert_resource(crate::campaign::Mission { id: "t".into(), data: serde_json::json!({}), opening: None, script });
+        w.app.insert_resource(crate::rules::BattleScript { map: "t".into(), data: serde_json::json!({}), opening: None, script });
         assert_eq!(marks(&mut w, Some(enemy)), (None, vec![]), "an in-game cutscene hides banners and the reticle");
     }
     /// Pins what each input-blocking predicate looks at, one definition per call site (`UiFocus`): they differ on purpose or by
@@ -1552,12 +1570,12 @@ pub mod tests {
             script.nis = i.nis;
             script.crew_screen = i.locked;
             if i.nis || i.locked {
-                w.insert_resource(crate::campaign::Mission { id: "t".into(), data: serde_json::json!({}), opening: None, script });
+                w.insert_resource(crate::rules::BattleScript { map: "t".into(), data: serde_json::json!({}), opening: None, script });
             }
             let mut fleets = crate::ship::Fleets::default();
             if !i.not_direct {
                 let e = w.spawn_empty().id();
-                fleets.groups.entry(fleets.local.clone()).or_default().members.push(e);
+                fleets.groups.entry(fleets.local).or_default().members.push(e);
                 fleets.selected = Some(e);
             }
             w.run_system_once(move |f: UiFocus| [f.blocks_world_click(), f.blocks_fleet_keys(), f.blocks_fleet_bar(), f.blocks_engine_dial(Some(&fleets)), f.blocks_hover()])
@@ -1607,5 +1625,45 @@ pub mod tests {
         t.pause();
         fresh.release(&mut t);
         assert!(t.is_paused(), "the afresh claim saw it paused already and let it stay paused");
+    }
+
+    /// A pirate's teal ribbon becomes the capturing Procyon fleet's blue. The hull, the speed and the mission flag string stay.
+    #[test]
+    fn capture_retints_the_name_banner_to_the_captors_team() {
+        use crate::Side;
+        use crate::alliance::{Roster, Row};
+        use crate::scenario::PlayerColor;
+        use crate::ship::FleetMember;
+
+        let mut app = App::new();
+        app.add_systems(Update, sync_banner_colour);
+        let (blue, teal) = (Color::srgb(0.15, 0.35, 0.95), Color::srgb(0.0, 0.55, 0.6));
+        let mut roster = Roster::default();
+        roster.rows.push(Row::new(Some("PSR Flare Panther".into()), 20, blue, Side::Player));
+        roster.rows.push(Row::new(Some("The Callico Jack".into()), 12, teal, Side::Enemy));
+        app.insert_resource(roster);
+        let mission = crate::campaign::MissionShip { flag: "Flag_Pirate00.tga".into(), ..default() };
+        let ship = app.world_mut().spawn((Ship { speed: 3.0, ..Ship::new(1, Side::Enemy) }, FleetMember(0), PlayerColor(teal), mission)).id();
+        // A scripted map's convoy (a player of its own, allied with the Procyon side): no roster row, so its own map colour stays.
+        let gold = Color::srgb(0.9, 0.7, 0.1);
+        let convoy = app.world_mut().spawn((Ship::new(0, Side(5)), FleetMember(0), PlayerColor(gold))).id();
+        // A ship whose spawn colour is not its row's keeps it while its owner stays.
+        let odd = app.world_mut().spawn((Ship::new(0, Side::Player), PlayerColor(gold))).id();
+        app.update();
+        assert_eq!(app.world().get::<PlayerColor>(ship).unwrap().0, teal, "its own team keeps the colour it spawned with");
+        assert_eq!(app.world().get::<PlayerColor>(convoy).unwrap().0, gold, "a fleet with no roster row keeps its map colour");
+        assert_eq!(app.world().get::<PlayerColor>(odd).unwrap().0, gold, "no change of owner, no new colour");
+
+        app.world_mut().get_mut::<Ship>(ship).unwrap().side = Side::Player;
+        app.world_mut().entity_mut(ship).insert(FleetMember(1 << 32));
+        app.update();
+        assert_eq!(app.world().get::<PlayerColor>(ship).unwrap().0, blue, "the ribbon wears the capturing team's colour");
+        let kept = app.world().get::<Ship>(ship).unwrap();
+        assert_eq!((kept.class, kept.speed, kept.heading), (1, 3.0, 0.0));
+        assert_eq!(app.world().get::<crate::campaign::MissionShip>(ship).unwrap().flag, "Flag_Pirate00.tga");
+        assert_eq!(app.world().get::<PlayerColor>(convoy).unwrap().0, gold);
+        app.world_mut().get_mut::<Ship>(convoy).unwrap().side = Side::Enemy;
+        app.update();
+        assert_eq!(app.world().get::<PlayerColor>(convoy).unwrap().0, teal, "a convoy taken by a roster player wears its colour");
     }
 }

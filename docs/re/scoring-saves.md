@@ -31,9 +31,9 @@ Anything not marked otherwise is read directly from those files. Uncertain parts
   | Mission 12 | 27 | 0 | 0 |
 
   Totals go down between some missions, i.e. points were spent. The "crew list" / "arms list" are lists of unlocked crew
-  (`Crew_Arc_Navy_JEmdall`, ...) and unlocked guns (`Gun_CannonBall_Heavy`, `Gun_Carronade_Light`, `Gun_Gattling_Light`, ...). The alternating
-  0/non-0 pattern is probably an artefact of how those test saves were made (only some were saved after visiting the Arms/Crew screens);
-  PROVISIONAL.
+  (`Crew_Arc_Navy_JEmdall`, ...) and unlocked guns (`Gun_CannonBall_Heavy`, `Gun_Carronade_Light`, `Gun_Gattling_Light`, ...). They are
+  authored per mission (the mission file's `World Crew List` / `World Arms List`, exported as `crew_pool` / `arms_pool`): missions 3, 5, 7,
+  9 and 11 have them, the others none, which is the alternating pattern above; they are what that mission's Crew and Arms screens offer.
 - The retail rules also contain `Open Crew and Arms Screens` (a mission action, now handled by `crew_arms.rs`; see §7). Skirmish
   victory points (fleet budget, `Victory Limit`, `Ship Victory Points` buttons) are a separate feature of the lobby screens.
 - Difficulty: the player profile stores `Difficulty Level Int` (retail strings Easy / Normal / Hard; the campaign menu has a
@@ -79,11 +79,14 @@ x 767 with a 30 px heading band (column titles centred at y 175); one player per
 four 128x24 gold-rimmed boxes at x 197 + 140 * column); columns in order Ships Sunk, Ships Left (`left/start`), Damage Inflicted, Damage
 Taken; the panel ends 20 px below the last box centre. Each column's best value (most sunk / left / inflicted, least taken; ties all
 count) is a green box, the others plain. Seen screens are 2-player only. On a won skirmish the next arrow goes straight to the main menu.
-Which object types the kill-count-by-object-type table lists and the campaign points panel are not recovered. PROVISIONAL.
+The kinds the kill-count-by-object-type table counts are in 3.1; the order of its rows and the campaign points panel are not recovered. PROVISIONAL.
 
-Implemented: `GameStats` (`stats.rs`) and the Game Summary page of the classic in-game overlay (`Page::Summary`, opened when a
-skirmish is decided and by the in-game menu's Summary button), drawn from `Multiplayer Stats Screen.tst` with the measurements above;
-no kill-by-object-type table or points panel; missions still end through their rules' text. A row is one owner (the rules' owner of the ship, else its fleet). A skirmish row shows the fleet's lobby name, as the two retail summaries do ("Computer 0", "player 0"): the human's typed name, or the computer label with a number; a fleet with no lobby slot shows its map player's `name` (`map.json` `players`). PROVISIONAL: the number after "Computer" (the map player index here) and the fallback. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
+Implemented: `GameStats` (`stats.rs`) and the Game Summary page of the classic in-game overlay (`Page::Summary`, opened by the in-game
+menu's Summary button and ten seconds after the rules end a battle, mission or skirmish alike, when the firing `End Game` leaves
+`Show Stats Screen` TRUE; FALSE goes on to the next mission, or the main menu), drawn from `Multiplayer Stats Screen.tst` with the
+measurements above; no kill-by-object-type table (how the numbers are counted: 3.1). On a campaign map (#939 step 8) "Victory Points Earned: N" and "Total Victory Points:
+T" replace the VICTORY!/DEFEAT! label (PROVISIONAL: the retail points panel is not recovered; the two lines sit at the label's place),
+and the next arrow goes to the next mission after a win (`scenario::next_mission`, from `campaign::CampaignRun`). A row is one owner (the rules' owner of the ship, else its fleet). A skirmish row shows the fleet's lobby name, as the two retail summaries do ("Computer 0", "player 0"): the human's typed name, or the computer label with a number; a fleet with no lobby slot shows its map player's `name` (`map.json` `players`). PROVISIONAL: the number after "Computer" (the map player index here) and the fallback. Earlier notes: only the lifeboat table (`rules::Script::lifeboats_saved`, `PlayerLifeBoatSavedInfo`: collector, lifeboat owner, count) and the live
 `score` that lifeboat pickups add to; no `GameStats` resource, stats screen or save serialisation yet (mission-start saves restart the mission, so a
 mission's table is not persisted).
 
@@ -92,12 +95,49 @@ Data the screen reads, serialized as `GameStats` (see saves): `PlayerKillInfo`, 
 `SinglePlayer Points` (points earned in *this* mission; the campaign total is the separate `SinglePlayerVictoryPoints`).
 Ships Left = Ending Size; Ships Sunk = kills from `PlayerKillInfo` (a won 1-vs-1 skirmish showed Ships Sunk 1 after one kill).
 
-Remake: the kill table the rules read (`Player Killed A Object`, `Team has destroyed a ship from Group/Unit`) and the summary's Ships
-Sunk use one credit rule. A ship that starts sinking is a kill by the owner of the ship that last damaged it (a shell, blast, mine or
-beam hit, or a ram), counted once (`combat::deaths` sends `Destroyed`, `combat::LastDamager`); a black-hole kill, a hull nobody
-damaged and a hull of the killer's own player credit nobody; a boarding capture is a capture, not a kill. PROVISIONAL: the original's
-rule for the killing blow when several ships hit the hull, fire as the last damage, and the kill of a lifeboat (credited to nobody here)
-are not measured.
+### 3.1 How the statistics are counted
+
+- **Statistics off.** While the match's statistics-off setting is on, nothing below is counted except the ending fleet size.
+- **Ships left.** Each player has a fleet list: one entry per ship it owns (lifeboats are not on it). Its length at battle launch is
+  the starting size; the ending size is its length when the summary opens. A ship leaves the list when its destruction begins (not
+  when it is gone) and when it changes owner (it joins the new owner's list at that moment); a ship that appears later joins its
+  owner's list. So sunk ships are not counted at the end, captured ships count for the captor, ships launched or arriving mid-battle
+  can push the ending size above the starting one, and nothing reduces the starting size.
+- **Damage.** Written only when a hit takes the core-damage branch of the shared hit routine (#950): the amount is the whole number
+  of core hit points the ship lost in that one hit (before minus after); section hit points are not counted. Damage dealt goes to the
+  attacking player unless attacker and victim's owner are allied both ways (a player with itself, and the no-player owner, which is
+  allied with everyone, included); damage taken always goes to the victim's owner. Both are keyed by player.
+- **Kills.** When the destruction of any object begins, one is added to (credited player, object kind), the table behind the
+  screen's "Player Kill Count by World Object Type". Kinds: one per world object class (ships, bases, rocks, dragons and so on), a
+  mounted gun lost with its section as a kind of its own, and a shot-down bullet under its own kind. The credited player is the attacker of the hit that began the
+  destruction, with no exclusions (own and allied kills count). By cause: a shell, the shell's owner; a ship ramming a rock, the
+  ship's owner; a rock hit by another rock and a rock removed by the end-of-step cleanup, no player; a black hole's swallow, the
+  player who owns the hole; weather, the nebula's owner. Each object is counted once.
+- **Docks.** Each time the docking routine reserves a dock point for a ship, one is added to that ship's owner; a re-pick of a nearer
+  point reserves again, so one docking can count more than once, whether or not the ship finishes docking. The summary shows no dock
+  column.
+
+Remake (`stats.rs`): the fleet lists are the owners' ships that are not lifeboats, bases or scenery hulls (no top speed) and whose
+destruction has not begun, counted every step; the first count of the battle is the starting size. The simulation reports the rest
+as `stats::Tally` messages: `Core` from every call of the hit routine (`combat::shells::apply_ship_hit`: shells and beams credit the
+shell's owner, blasts the blast's owner, rams the rammer's owner; fire, lightning strikes and the rules' damage action have no
+attacker and count only as damage taken), `Kill` for guns lost with their section (ships and bases), dragons and shots shot down
+(point defence, blasts), `Dock` from `docking::routine` on every reservation. Ships and rocks come from `combat::Destroyed`, credited
+to the player it carries: the side of the shell, blast or rammer that last damaged a ship (`combat::LastDamager`), or whose shell,
+blast or touch broke the rock, so a mine's or a sunk ship's late shell still credits its owner. A player is credited only once it
+has a row (a fleet ship): a credit to no player goes nowhere. The summary's details line lists the kills by kind, captures and
+lifeboats (not retail), not the docks. On main today the core is taken only by the bleed through destroyed vital sections; #950
+replaces that branch, and it must keep reporting the core points it takes as `Tally::Core`. The black hole and nebulae have no owner
+here (#961, #957), so their kills credit nobody; bases are never destroyed whole, so they have no kind yet.
+PROVISIONAL: a ship's kill goes to its last damager, also when fire or another hit with no attacker took the last of the core (the
+original credits the attacker of the hit that began the destruction, so nobody then); the fraction of a core loss is dropped and a core below 0 counts as 0; the fires of one fire tick count as one
+hit; no match setting sets statistics off yet; the order of the per-kind rows of the original's screen is not read.
+
+The rules' kill table (`Player Killed A Object`, `Team has destroyed a ship from Group/Unit`) keeps its own credit rule: a ship that
+starts sinking is a kill by the owner of the ship that last damaged it (a shell, blast, mine or beam hit, or a ram), counted once
+(`combat::deaths` sends `Destroyed`, `combat::LastDamager`); a black-hole kill, a hull nobody damaged and a hull of the killer's own
+player credit nobody there; a boarding capture is a capture, not a kill. PROVISIONAL: the original's rule for the killing blow when
+several ships hit the hull, fire as the last damage, and the kill of a lifeboat (credited to nobody here) are not measured.
 
 ## 4. Save games
 
@@ -141,6 +181,11 @@ are not measured.
 - Esc opens the in-game menu (overlay on the paused battle; same retail layouts). Save writes `CampaignSave` = mission id + the campaign total **at the
   start of this mission** + crew/arms; Load/F4 restarts the saved mission with those counters. Main menu > Single Player > Load Campaign lists the 13
   shipped mission-start saves (retail counters) plus the player's saves. No delete/overwrite confirmation, no Options/Summary pages yet.
+- The mission-start save (read from the original's code, #939): launching a campaign map makes player 0 the human player and, when
+  the saved-games list has no save named after the mission yet, writes one under the mission's title, with the counters the mission
+  starts with. The remake writes a `CampaignSave` named after the map's `name` ("Mission 01"; PROVISIONAL: the original's title is the
+  text of the map's `name_id`, which is not exported), never in a network match. It is the same mission-start checkpoint as every save
+  here; #669 moves it to the mid-battle save format.
 - Mid-mission snapshots (ship state, rule timers) are not implemented; retail saves them (section 4).
 
 ## 5b. What the remake did before saves (`game/src/rules/`, `campaign.rs`)
@@ -191,8 +236,8 @@ Implemented behaviour:
   rolls back the transaction and appears on screen.
 - Gunners affect only their assigned ship's accuracy, with `1 - 0.8 * skill`; engineers affect that ship's crew-repair odds using the
   existing provisional repair mapping. Assigned named members replace generic hands' combat contribution in boarding strength.
-  Unfilled posts retain generic sailors. Re-applying an unchanged outfit does not heal boarding casualties. Older saves without
-  assignments retain the former roster-best gunnery/engineering fallback until an outfit is created for that ship.
+  Unfilled posts retain generic sailors. Re-applying an unchanged outfit does not heal boarding casualties. A ship without
+  assignments (older saves included) fights with empty posts: there is no roster-wide fallback (#939, crew.md).
 - A whole-bank purchase checks compatibility/race, prices all mounts, refuses insufficient funds/already equipped, replaces each
   turret hierarchy, and switches firing/reload data to the equipped definition. Both HUDs rebuild icons and use the equipped gun's
   recharge timing; refit re-arms the same equipment. Authored class mounts and other ships are never mutated.
@@ -202,8 +247,9 @@ Implemented behaviour:
   rule: retail snapshots do not need it.
 
 Explicit fallbacks / remaining probes:
-- An empty availability list offers the hull race's catalogue / compatible loaded guns; non-empty lists restrict it. The actual
-  campaign unlock flow is unresolved. One hire per named ID is provisional; no sale/refund mechanism was invented.
+- While the screens are open they offer the mission's own lists (`crew_pool` / `arms_pool`) if it authors them
+  (`CampaignPoints::offer`, not saved). What is offered is not the roster: only hired crew and the legacy lists crew a gun. An empty
+  availability list offers the hull race's catalogue / compatible loaded guns; non-empty lists restrict it. One hire per named ID is provisional; no sale/refund mechanism was invented.
 - Assigned post skill is the mean of named members with that active skill; generic members are not included in this skill mean.
   Captain/first-mate bonuses and navigation/rigging/spotting effects are not invented; their assignment currently affects combat only.
 - Bank changes initially used name-derived weapon families; the shared skirmish batch replaced that fallback with exported `Mount Type`.

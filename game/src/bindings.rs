@@ -117,9 +117,6 @@ pub enum Act {
     AttackOnly,
     /// Not retail: the command ship's auto fire on and off (#703; `combat::ManualFire::auto`, off by default).
     AutoFire,
-    /// Not retail: in a battle, while Graphics has Remaster on, swaps the Remaster look and the classic picture.
-    /// Does nothing while Remaster is off. Visual only (`render::graphics`).
-    CompareLook,
     /// Not retail: opens the developer console (`rules/console.rs`). F12 always opens it too.
     Console,
 }
@@ -153,7 +150,6 @@ fn table() -> Vec<(Act, String, KeyCode)> {
         (Act::ChangePrimary, "Change Primary Ship".into(), KeyP),
         (Act::AttackOnly, "Attack Only Mode".into(), AltLeft),
         (Act::AutoFire, "Auto Fire On / Off".into(), KeyA),
-        (Act::CompareLook, "Remaster / Classic".into(), KeyL),
         (Act::Console, "Open Developer Console".into(), Backquote),
     ]);
     t
@@ -180,13 +176,16 @@ impl Bindings {
     pub fn just_pressed(&self, keys: &ButtonInput<KeyCode>, a: Act) -> bool {
         keys.just_pressed(self.key(a))
     }
-    /// Bind row `i` to `k`; a key already used by another row is swapped onto this row's old key so no key is ever doubled.
-    pub fn rebind(&mut self, i: usize, k: KeyCode) {
+    /// Bind row `i` to `k`; a key already used by another row is swapped onto this row's old key so no key is ever doubled. Returns
+    /// the row that was given the old key, if any.
+    pub fn rebind(&mut self, i: usize, k: KeyCode) -> Option<usize> {
         let old = self.rows[i].2;
-        if let Some(o) = self.rows.iter_mut().enumerate().find(|(j, r)| *j != i && r.2 == k) {
-            o.1.2 = old;
+        let swapped = self.rows.iter().enumerate().position(|(j, r)| j != i && r.2 == k);
+        if let Some(j) = swapped {
+            self.rows[j].2 = old;
         }
         self.rows[i].2 = k;
+        swapped
     }
     pub fn load() -> Self {
         let mut b = Self::default();
@@ -233,7 +232,7 @@ mod tests {
     #[test]
     fn defaults_are_unique_and_named() {
         let b = Bindings::default();
-        assert_eq!(b.rows.len(), 32);
+        assert_eq!(b.rows.len(), 31);
         for r in &b.rows {
             assert!(bindable(r.2), "{}", r.1);
             assert_eq!(b.rows.iter().filter(|o| o.2 == r.2).count(), 1, "{}", r.1);
@@ -242,7 +241,9 @@ mod tests {
     #[test]
     fn rebinding_to_a_used_key_swaps() {
         let mut b = Bindings::default();
-        b.rebind(1, KeyW); // Increase Speed (=) takes W from Open Weapon Bar
+        let weapon_bar = b.rows.iter().position(|r| r.0 == Act::WeaponBar);
+        assert_eq!(b.rebind(1, KeyW), weapon_bar); // Increase Speed (=) takes W from Open Weapon Bar
         assert_eq!((b.key(Act::SpeedUp), b.key(Act::WeaponBar)), (KeyW, Equal));
+        assert_eq!(b.rebind(1, KeyW), None, "a key the row already has moves nothing");
     }
 }

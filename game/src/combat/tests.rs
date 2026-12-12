@@ -79,48 +79,36 @@ fn gunners_shorten_reload() {
 #[test]
 fn damage_scales_by_owner_and_difficulty() {
     use super::difficulty::factor;
-    // factor(level, networked, attacker human, victim human, base)
-    assert_eq!(factor(1, false, true, false, false), 2.0);
-    assert_eq!(factor(1, false, false, true, false), 0.5);
-    assert_eq!(factor(0, false, false, true, false), 0.25);
-    assert_eq!(factor(0, false, true, false, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
-    assert_eq!(factor(2, false, true, false, false), 1.0);
-    assert_eq!(factor(0, false, false, false, false), 1.0, "computer on computer");
-    assert_eq!(factor(0, false, true, true, false), 0.25, "the victim decides first: a human's hit on a human's ship is incoming");
-    assert_eq!(factor(1, false, true, false, true), 1.0, "our base hits computer ships at x1 on Normal");
+    // factor(level, networked, attacker human, victim human)
+    assert_eq!(factor(1, false, true, false), 2.0);
+    assert_eq!(factor(1, false, false, true), 0.5);
+    assert_eq!(factor(0, false, false, true), 0.25);
+    assert_eq!(factor(0, false, true, false), 3.0, "Easy is x3 out, not the inverse of x0.25 in");
+    assert_eq!(factor(2, false, true, false), 1.0);
+    assert_eq!(factor(0, false, false, false), 1.0, "computer on computer");
+    assert_eq!(factor(0, false, true, true), 0.25, "the victim decides first: a human's hit on a human's ship is incoming");
     for (a, v) in [(true, false), (false, true), (true, true)] {
-        assert_eq!(factor(0, true, a, v, false), 1.0, "a networked match takes no factor");
+        assert_eq!(factor(0, true, a, v), 1.0, "a networked match takes no factor");
     }
 }
 
-/// Who counts as a human player's ship goes by owner (`commands::Players`), whatever the side: an allied computer fleet's ships are
-/// not, a second human's are, and a match with two humans is networked, so it takes no factor (#692).
+/// Who counts as a human player's ship goes by its owner, the side (`commands::Players`): an allied computer fleet's ships (a side of
+/// their own) are not, a second human's are, and a match with two humans is networked, so it takes no factor (#692).
 #[test]
 fn the_difficulty_factor_keys_on_the_owner_and_skips_a_networked_match() {
     use crate::commands::{Player, PlayerId, Players};
-    use crate::ship::FleetMember;
-    let player = |owner: &str, side, human| Player { owner: owner.into(), side, human };
-    let one = Players {
-        list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side::Player, false))].into(),
-        local: PlayerId(0),
-        ..Default::default()
-    };
+    let player = |side, human| Player { side, human };
+    let one = Players { list: [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side(1), false))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(1, Some(&one), None);
-    let (mine, ally) = (FleetMember("Player0".into(), 0), FleetMember("Player1".into(), 0));
-    assert!(f.human(None, Some(&mine), Side::Player) && !f.human(None, Some(&ally), Side::Player), "an allied computer fleet is not human");
-    assert_eq!(f.scale(None, f.human(None, Some(&ally), Side::Player), false), 1.0, "an ally's fire is not scaled");
-    assert_eq!(f.scale(Some(f.human(None, Some(&ally), Side::Player)), false, false), 1.0, "an ally's shells hit at x1");
-    assert_eq!(f.scale(Some(true), false, false), 2.0);
+    assert!(f.human(None, Side::Player) && !f.human(None, Side(1)), "an allied computer fleet is not human");
+    assert_eq!(f.scale(None, f.human(None, Side(1))), 1.0, "an ally's fire is not scaled");
+    assert_eq!(f.scale(Some(f.human(None, Side(1))), false), 1.0, "an ally's shells hit at x1");
+    assert_eq!(f.scale(Some(true), false), 2.0);
     assert!(!f.networked());
-    let two =
-        Players { list: [(PlayerId(0), player("Player0", Side::Player, true)), (PlayerId(1), player("Player1", Side(1), true))].into(), local: PlayerId(0), ..Default::default() };
+    let two = Players { list: [(PlayerId(0), player(Side::Player, true)), (PlayerId(1), player(Side(1), true))].into(), local: PlayerId(0), ..Default::default() };
     let f = super::difficulty::Factors::new(0, Some(&two), None);
-    assert!(f.networked() && f.human(None, Some(&ally), Side(1)), "the second human's ships are human on any team");
-    assert_eq!(f.scale(Some(true), true, false), 1.0, "networked: no factor");
-    // A mission ship goes by its mission owner (mission 2's allied SS Coventry is the script's computer).
-    let campaign = Players { list: [(PlayerId(0), player("Player", Side::Player, true))].into(), local: PlayerId(0), ..Default::default() };
-    let f = super::difficulty::Factors::new(1, Some(&campaign), None);
-    assert!(f.human(Some(&"Player".into()), None, Side::Player) && !f.human(Some(&"Coventry".into()), None, Side::Player));
+    assert!(f.networked() && f.human(None, Side(1)), "the second human's ships are human on any team");
+    assert_eq!(f.scale(Some(true), true), 1.0, "networked: no factor");
 }
 
 #[test]
@@ -248,6 +236,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -258,7 +247,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
         .add_systems(Update, base_fire);
-    let mut mission = crate::campaign::load_id("mission02");
+    let mut mission = crate::rules::BattleScript::load_id("mission02");
     let player = mission.script.player().to_string();
     assert!(mission.script.hostile(&player, "SmugglerCampEnemy"), "the camp's enemy owner is hostile to the player");
     assert!(!mission.script.hostile(&player, "NO PLAYER"));
@@ -269,7 +258,8 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
     let lib = crate::testutil::lib();
     let class = lib.index("Base_SmugglersCamp");
     let spawn_base = |app: &mut App, owner: &str, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: owner.into() })).id();
+        let side = app.world().resource::<crate::alliance::Alliances>().side_or_neutral(owner);
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
@@ -279,8 +269,10 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
     spawn_base(&mut app, "NO PLAYER", 40.0);
     let c = lib.index("Ship_Navy_Torpedo");
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
-    let ms = crate::campaign::MissionShip { id: 1, name: "p".into(), owner: player.into(), invuln: 1.0, visible: true, ..Default::default() };
-    let player_ship = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), ms, PlayerShip)).id();
+    let ms = crate::campaign::MissionShip { id: 1, name: "p".into(), invuln: 1.0, visible: true, ..Default::default() };
+    // Its gunners: an Average generic crew (gunnery 6), close to the 0.5 accuracy the old campaign roster fallback gave it.
+    let posts = crate::crew_arms::CrewArms::generic(crate::boarding::Skill::Average).posts(&lib.classes[c]);
+    let player_ship = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), ms, PlayerShip, posts)).id();
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
@@ -327,7 +319,7 @@ fn skirmish_bases_shoot_ships_of_other_sides_only() {
     let lib = crate::testutil::lib();
     let class = lib.index("Base_SmugglersCamp");
     let spawn_base = |app: &mut App, side: Side, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: format!("base{x}") }, BaseSide(side))).id();
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
@@ -354,7 +346,7 @@ fn a_volcano_lobs_one_aimed_shell_at_a_time() {
     let lib = crate::testutil::lib();
     let class = lib.index("Island_Volcano_01");
     let spawn_base = |app: &mut App, side: Side, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: format!("base{x}") }, BaseSide(side))).id();
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
@@ -379,27 +371,53 @@ fn a_volcano_lobs_one_aimed_shell_at_a_time() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_silent_island_never_fires() {
+    let lib = crate::testutil::lib();
+    let class = lib.index("Base_SmugglersCamp");
+    // One hostile base in range of the ship, with the given stance; how many shells it fires in 10 s.
+    let shells = |gunnery: IslandGunnery| {
+        let mut app = base_fire_app();
+        let assets = app.world().resource::<AssetServer>().clone();
+        let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
+        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
+        app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, gunnery));
+        let c = lib.index("Ship_Navy_Torpedo");
+        let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+        app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+        app.world_mut().flush();
+        for _ in 0..200 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+            app.update();
+        }
+        app.world_mut().query::<&Shell>().iter(app.world()).count()
+    };
+    assert!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: false }) > 0, "control: an Aggressive base fires");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: true, neutral: false }), 0, "a silent base (Dummy, or a stance the table does not know) holds fire");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: true }), 0, "a Neutral base nobody targets holds fire");
+}
+
+/// #940: a volcano aims by its own rule, with no relation test: one of NO PLAYER (allied with everyone), whose stance is the
+/// "no scanning" one, still fires at a ship of NO PLAYER, and its shells fight for NO PLAYER.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_volcano_fires_at_any_ship_whatever_the_owners_and_its_stance() {
     let mut app = base_fire_app();
     let assets = app.world().resource::<AssetServer>().clone();
     let lib = crate::testutil::lib();
     let class = lib.index("Island_Volcano_01");
-    let spawn_base = |app: &mut App, side: Side, x: f32, neutral: bool| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: format!("base{x}") }, BaseSide(side))).id();
-        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
-        app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 1.0, silent: !neutral, neutral }));
-        app.world_mut().flush();
-        id
-    };
-    spawn_base(&mut app, Side::Enemy, 0.0, false);
-    spawn_base(&mut app, Side::Player, 40.0, true);
+    let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, crate::alliance::NEUTRAL))).id();
+    let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
+    app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 0.0, silent: true, neutral: false }));
     let c = lib.index("Ship_Navy_Torpedo");
-    let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+    let ship = Ship { heading: 0.0, ..Ship::new(c, crate::alliance::NEUTRAL) };
     app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+    app.world_mut().flush();
+    assert!(!crate::alliance::empty().hostile(crate::alliance::NEUTRAL, crate::alliance::NEUTRAL), "the relation test would say friendly");
     for _ in 0..200 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
     }
-    assert_eq!(app.world_mut().query::<&Shell>().iter(app.world()).count(), 0, "a Dummy island, and a Neutral one nobody targets, hold fire");
+    let shells: Vec<Side> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| s.side).collect();
+    assert!(!shells.is_empty() && shells.iter().all(|s| *s == crate::alliance::NEUTRAL), "it fired, for its owner: {shells:?}");
 }
 
 #[test]
@@ -418,6 +436,7 @@ fn the_command_ship_holds_fire_until_an_enemy_is_clicked() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -466,6 +485,7 @@ fn a_humans_secondary_fires_at_its_captains_target_not_the_nearest_enemy() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -531,6 +551,7 @@ fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -556,10 +577,10 @@ fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
     app.world_mut().entity_mut(me).insert(PlayerShip);
     // A skirmish map script tags every ship with MissionShip; there is no campaign Mission, so no rules AI sets its target.
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
-    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible, ..default() });
+    app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { visible, ..default() });
     // A visible mate of the same owner: a hidden ship sees nothing itself, but shares its owner's sight (`Sensors::in_sight`).
     let mate = spawn(&mut app, Side::Enemy, -80.0);
-    app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { owner: "pirates".into(), visible: true, ..default() });
+    app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { visible: true, ..default() });
     app.world_mut().get_mut::<crate::ship::TargetSlot>(enemy).unwrap().0 = Some(crate::ship::Held { target: me, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
     let mut bullets = std::collections::HashSet::new();
     for _ in 0..200 {
@@ -580,6 +601,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -604,7 +626,7 @@ fn the_command_ship_damages_a_clicked_hostile_skirmish_base() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let class = lib.index("Base_PirateMP");
-    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: "base1".into() }, BaseSide(Side::Enemy))).id();
+    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
     app.world_mut().flush();
@@ -634,6 +656,7 @@ fn a_destroyed_base_part_blasts() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -659,7 +682,7 @@ fn a_destroyed_base_part_blasts() {
     let me = spawn(&mut app, Side::Player, 0.0);
     app.world_mut().entity_mut(me).insert(PlayerShip);
     let class = lib.index("Base_PirateMP");
-    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase { id: 1, owner: "base1".into() }, BaseSide(Side::Enemy))).id();
+    let base = app.world_mut().spawn((Transform::from_xyz(120.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, Side::Enemy))).id();
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, base, class);
     app.world_mut().entity_mut(base).insert((ArmedBase { class }, Health::new(&lib.classes[class]), DamageFx::new(&lib.classes[class]), states));
     app.world_mut().flush();
@@ -686,36 +709,36 @@ fn ship_hit_rules() {
     let mut rng = Rng::new(7);
     // Invulnerable: no damage, no fire, no core loss.
     let mut hp = Health::new(class);
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 1.0, true, &mut rng);
-    assert!(out.fire.is_none() && !out.lost && hp.sections[stern] == class.sections[stern].hp && hp.core == class.core_hp);
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 1.0, true, &mut rng);
+    assert!(out.fire.is_none() && !out.fallen.contains(&stern) && hp.sections[stern] == class.sections[stern].hp && hp.core == class.core_hp);
     // A live section takes damage and starts one fire, but not a second while one burns there.
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
-    assert_eq!((out.fire, out.lost, hp.sections[stern]), (Some(3.0), false, class.sections[stern].hp - 10.0));
-    assert!(apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, false, &mut rng).fire.is_none());
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    assert_eq!((out.fire, out.fallen.contains(&stern), hp.sections[stern]), (Some(3.0), false, class.sections[stern].hp - 10.0));
+    assert!(apply_hit(class, &mut hp, stern, sure_fire, 0.0, false, &mut rng).fire.is_none());
     // The killing hit reports the loss, and a hit on the destroyed vital section bleeds the core (10 x 45% = 4.5, rounded).
     hp.sections[stern] = 5.0;
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
-    assert!(out.lost && out.fire.is_none() && hp.sections[stern] == 0.0);
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    assert!(out.fallen.contains(&stern) && out.fire.is_none() && hp.sections[stern] == 0.0);
     let core = hp.core;
-    let out = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
-    assert!(!out.lost && hp.core < core);
+    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    assert!(!out.fallen.contains(&stern) && hp.core < core);
     // Partial invulnerability is a hull floor (mission 4's towed tender at 0.1): full damage until the core reaches that share.
     let mut hp = Health::new(class);
     hp.sections[stern] = 0.0;
-    let fresh = apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+    let fresh = apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     assert!(fresh.fire.is_none() && hp.core < class.core_hp, "a partial value does not shield the core");
     hp.core = 0.12 * class.core_hp;
     for _ in 0..50 {
-        apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+        apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     }
     assert_eq!(hp.core, 0.1 * class.core_hp, "the core stops at the floor");
     hp.core = 0.05 * class.core_hp;
-    apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+    apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     assert_eq!(hp.core, 0.05 * class.core_hp, "a core already under the floor is not healed and loses no more");
     // The floor holds every section too: a protected ship keeps its sails, helm and guns.
     let mut hp = Health::new(class);
     for _ in 0..200 {
-        apply_ship_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+        apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
     }
     for (h, sec) in hp.sections.iter().zip(&class.sections) {
         assert!(*h >= 0.1 * sec.hp - 1e-3, "{} fell below the floor: {h} of {}", sec.label, sec.hp);
@@ -946,21 +969,21 @@ fn crew_damage_control_follows_riggers_and_engineers() {
     assert_eq!(nearly, full);
 }
 
-/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. Its systems run on every
-/// pass of the fixed loop, menus and a network lobby included, so a clock kept across that time puts the repair rolls (battle
-/// stream draws) on other ticks on each machine of a match, by however long each sat in the lobby: a desync once a ship is damaged.
-/// Two battles alike but for the passes before their start must draw alike: the clock restarts at a battle start.
+/// #792: crew damage control runs every `CREW_REPAIR_TICK` of battle time, counted from the battle's start. A clock kept across the
+/// time before a battle (the lobby before #840 gated the tick, or the last battle before a restart) puts the repair rolls (battle
+/// stream draws) on other ticks on each machine of a match or in a replay: a desync once a ship is damaged. Two battles alike but
+/// for the passes before their start must draw alike: the clock restarts at a battle start.
 #[test]
 #[ignore = "needs imported assets"]
-fn crew_repair_rolls_on_the_same_ticks_however_long_the_lobby_ran() {
-    let rolls = |lobby_passes: u32| {
+fn crew_repair_rolls_restart_at_each_battle_start() {
+    let rolls = |passes_before_start: u32| {
         let mut app = App::new();
         app.insert_resource(crate::testutil::lib()).insert_resource(Time::<()>::default()).init_resource::<SimRng>().add_systems(Update, crew_repair);
         let tick = |app: &mut App| {
             app.world_mut().resource_mut::<Time>().advance_by(crate::BATTLE_TICK);
             app.update();
         };
-        for _ in 0..lobby_passes {
+        for _ in 0..passes_before_start {
             tick(&mut app);
         }
         crate::scenario::reset_sim(app.world_mut());
@@ -1013,23 +1036,23 @@ fn computer_engineers_reproduce_the_measured_hull_repair() {
 #[test]
 #[ignore = "needs imported assets"]
 fn computer_ships_use_their_own_crew_for_repair() {
-    use crate::boarding::{Boardable, Skill};
+    use crate::boarding::Skill;
     let lib = crate::testutil::lib();
     let c = lib.index("Ship_Pirate_Barque");
     let class = &lib.classes[c];
+    use crate::crew_arms::CrewArms;
     let slots = |skill: Skill, role: usize| {
-        let boardable = Boardable::ship(&class.name, skill, true);
-        let generic = crate::crew_arms::fallback_posts(false, Some(&boardable), class);
-        damage::crew_slots(crate::scenario::SpawnIndex(0), class, generic.as_ref(), role, "engineering")
+        let generic = CrewArms::generic(skill).posts(class);
+        damage::crew_slots(crate::scenario::SpawnIndex(0), class, Some(&generic), role, "engineering")
     };
     let (green, elite) = (slots(Skill::Green, 4), slots(Skill::Elite, 5));
     assert!(!green.is_empty() && green.iter().all(|v| (0.3..=0.45).contains(v)), "green engineers {green:?}");
     assert!(!elite.is_empty() && elite.iter().all(|v| (0.8..=1.0).contains(v)), "elite riggers {elite:?}");
-    // A human player's ship keeps its own rule: no crew record, no generic crew.
-    let boardable = Boardable::ship(&class.name, Skill::Elite, true);
-    assert!(crate::crew_arms::fallback_posts(true, Some(&boardable), class).is_none());
+    // A record without a generic crew seats only its named crew: empty posts hold rating-1 hands.
+    let empty = CrewArms::default().posts(class);
+    assert!(empty.0.iter().all(Vec::is_empty));
     // The generic crewman is the hull's faction's (#719): a Pirate hull carries the Pirate crew, a Procyon hull the Procyon one.
-    let crewman = |name: &str| crate::crew_arms::fallback_posts(false, Some(&boardable), &lib.classes[lib.index(name)]).map(|p| p.0[1][0].clone());
+    let crewman = |name: &str| CrewArms::generic(Skill::Elite).posts(&lib.classes[lib.index(name)]).0[1].first().cloned();
     assert_eq!(crewman("Ship_Pirate_Barque").as_deref(), Some("Crew_General_Pirate_Elite"));
     assert_eq!(crewman("Ship_Procyon_Submersible").as_deref(), Some("Crew_General_Procyon_Elite"));
     assert_eq!(crewman("Ship_Navy_Cutter").as_deref(), Some("Crew_General_Navy_Elite"));
@@ -1191,7 +1214,8 @@ fn side_point_defence_faces_outward() {
     }
 }
 
-/// A cannonball flying into an enemy hull goes through `shells` -> `hit_ship`: a Hit message, section damage and the shell gone.
+/// A cannonball flying into an enemy hull goes through `shells` -> `hit_ship`: a Hit message, section damage and the shell gone. It
+/// carries a line (`Tether`, as a grappling harpoon does), so the hit is also reported with the struck ship and point (`Tethered`).
 #[test]
 #[ignore = "needs imported assets"]
 fn shell_into_a_hull_damages_it_and_reports_the_hit() {
@@ -1208,6 +1232,7 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
@@ -1223,16 +1248,19 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
     let farther = app.world_mut().spawn((Transform::from_translation(-normal * 100.0), farther_ship, Health::new(&lib.classes[c]), Fires::default())).id();
     let at = (ta + tb + tc) / 3.0 + normal * 40.0;
     let shell = Shell { vel: -normal * 200.0, lifetime: 5.0, hp: 1.0, ..test_shell(&lib, &bullet, shooter) };
-    let id = app.world_mut().spawn((shell, Transform::from_translation(at))).id();
+    let line = app.world_mut().spawn_empty().id();
+    let id = app.world_mut().spawn((shell, Transform::from_translation(at), Tether(line))).id();
     app.insert_resource(lib);
     let full: f32 = app.world().get::<Health>(target).unwrap().sections.iter().sum();
     let mut hit = false;
+    let mut tethered = vec![];
     let mut impacted_material = None;
     for _ in 0..20 {
         // One segment crosses both hulls, so the nearest collision must win.
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
         app.update();
         hit |= app.world().resource::<Messages<Hit>>().iter_current_update_messages().any(|h| h.victim == target);
+        tethered.extend(app.world().resource::<Messages<Tethered>>().iter_current_update_messages().map(|t| (t.tether, t.victim, t.at)));
         impacted_material = impacted_material
             .or_else(|| app.world().resource::<Messages<crate::fx::EffectStarted>>().iter_current_update_messages().find_map(|fx| fx.material.filter(|_| fx.host == Some(target))));
     }
@@ -1241,7 +1269,85 @@ fn shell_into_a_hull_damages_it_and_reports_the_hit() {
     assert_eq!(app.world().get::<Health>(farther).unwrap().sections.iter().sum::<f32>(), full, "the farther ship must not be hit");
     assert!(app.world().get_entity(id).is_err(), "the shell is spent");
     assert!(hit, "a Hit names the ship");
+    assert_eq!(tethered.len(), 1, "one line-carrying hit");
+    assert_eq!((tethered[0].0, tethered[0].1), (line, target), "it names the line and the struck ship");
+    assert!(tethered[0].2.distance((ta + tb + tc) / 3.0) < 1.0, "at the point struck, not {}", tethered[0].2);
     assert!(impacted_material.is_some_and(|key| MATERIALS.contains(&key)), "the hit effect carries a material from the real collision");
+}
+
+/// #956 Tests: shells hit a 10 hit point rock through `shells` (docs/re/asteroids.md "Gunfire"). Each hit draws the ricochet roll
+/// first, then one Stone roll, rounded to whole hit points (rolls 3.6 and 5.6 take 4 and 6), then the `Damage_Stone` variant; the
+/// rock is destroyed on the second hit only. A shell whose gun factor makes the ricochet chance 0.5 glances off when that first
+/// draw is under 0.5, and the rock keeps its hit points.
+#[test]
+fn shells_on_a_10_hit_point_rock_roll_the_ricochet_first_then_one_rounded_stone_roll_per_hit() {
+    let bullet = |stone: f32| {
+        bullet_def(&serde_json::json!({"lifetime": 5.0, "impact_vol": 1.0, "impact_max": 600.0, "impact_snd": {}, "damage": {"Stone": [stone, stone, 0.0, 0.0, 0.0]}}))
+    };
+    let lib = || Library {
+        classes: vec![],
+        guns: default(),
+        bullets: [("Bullet_Four".to_string(), bullet(3.6)), ("Bullet_Six".to_string(), bullet(5.6))].into(),
+        names: default(),
+        clips: default(),
+    };
+    // A seed whose first battle draw is under 0.5, so the 0.5 ricochet below glances off.
+    let seed = (1..).find(|&s| SimRng::new(s).f() < 0.5).unwrap();
+    let mut app = App::new();
+    app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default()))
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .insert_resource(SimRng::new(seed))
+        .init_resource::<crate::scenario::Difficulty>()
+        .add_message::<Sfx>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<Detonate>()
+        .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
+        .add_message::<crate::decals::Scar>()
+        .add_message::<crate::fx::EffectStarted>()
+        .add_systems(Update, (crate::tick_start, shells).chain());
+    let rock = app.world_mut().spawn((Asteroid { hp: 10.0, ..Asteroid::new_for_test() }, Transform::default())).id();
+    let shooter = app.world_mut().spawn_empty().id();
+    let library = lib();
+    let mut want = SimRng::new(seed);
+    // One shell from 10 units out, flying head-on at the rock; the frames run until it is spent or has glanced off.
+    let fire = |app: &mut App, bullet: &str, ricochet: f32| {
+        let shell = Shell { vel: Vec3::X * 100.0, ricochet, ..test_shell(&library, bullet, shooter) };
+        let id = app.world_mut().spawn((shell, Transform::from_translation(Vec3::X * -10.0))).id();
+        let mut destroyed = 0;
+        for _ in 0..3 {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.1));
+            app.update();
+            destroyed += app.world().resource::<Messages<Destroyed>>().iter_current_update_messages().filter(|d| d.victim == rock).count();
+            if app.world().get::<Shell>(id).is_none_or(|s| s.vel.x < 0.0) {
+                break;
+            }
+        }
+        let glanced = app.world().get::<Shell>(id).is_some_and(|s| s.vel.x < 0.0);
+        if glanced {
+            app.world_mut().despawn(id);
+        }
+        (glanced, destroyed)
+    };
+    app.insert_resource(lib());
+    let hp = |app: &App| app.world().get::<Asteroid>(rock).unwrap().hp;
+    // Gun factor 150 head-on: chance (150 - 100 + 0) / 100 = 0.5; the first draw decides, nothing else is drawn.
+    let u = want.f();
+    assert!(u < 0.5);
+    assert_eq!(fire(&mut app, "Bullet_Four", 150.0), (true, 0), "glanced off on the first draw ({u})");
+    assert_eq!(hp(&app), 10.0);
+    assert_eq!(app.world().resource::<SimRng>().clone_state(), want.clone_state(), "a ricochet draws once");
+    // Retail guns (factor + angle <= 100): the ricochet draw, the Stone roll, the damage sound variant.
+    for (bullet, left, killed) in [("Bullet_Four", 6.0, 0), ("Bullet_Six", 0.0, 1)] {
+        assert_eq!(fire(&mut app, bullet, 0.0), (false, killed), "{bullet}");
+        assert_eq!(hp(&app), left, "{bullet}: the roll is rounded to a whole number");
+        want.f();
+        want.range(0.0, 1.0);
+        want.variant(5);
+        assert_eq!(app.world().resource::<SimRng>().clone_state(), want.clone_state(), "{bullet}: three draws, the ricochet roll first");
+    }
 }
 
 /// A mine glances off a hull of an allied owner (own side included) and keeps flying at 0.6 of its
@@ -1267,6 +1373,7 @@ fn a_mine_glances_off_allied_hulls_and_strikes_others() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let shooter = app.world_mut().spawn_empty().id();
@@ -1314,6 +1421,7 @@ fn land_in_the_way_stops_a_shell_before_the_hull() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .add_systems(Update, (crate::tick_start, shells).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
@@ -1356,7 +1464,7 @@ fn a_hit_on_a_downed_base_ring_spills_to_its_neighbours() {
     let mut hp = Health::new(class);
     hp.sections[ring(1)] = 0.0;
     hp.sections[ring(2)] = 1.0;
-    let fallen = apply_base_hit(class, &mut hp, ring(1), 10.0);
+    let fallen = apply_hit(class, &mut hp, ring(1), [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng::default()).fallen;
     // Ring 1 neighbours rings 2 and 4: each takes 4; ring 2 falls and spills 1.6 on to ring 3.
     assert_eq!(fallen, vec![ring(2)]);
     assert_eq!(hp.sections[ring(4)], 396.0);
@@ -1420,8 +1528,9 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
-        .add_systems(Update, (crate::tick_start, shells).chain());
+        .add_systems(Update, (crate::tick_start, minefield::enlist, shells, minefield::think).chain());
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Enemy) };
     app.world_mut().spawn((Transform::from_translation(Vec3::new(30.0, 0.0, 0.0)), ship, Health::new(&lib.classes[c]), Fires::default()));
     let shooter = app.world_mut().spawn_empty().id();
@@ -1429,17 +1538,18 @@ fn a_mine_picks_its_target_five_seconds_after_it_is_laid() {
     let shell = Shell { vel: Vec3::ZERO, lifetime: 1000.0, hp: 20.0, ..test_shell(&lib, &bullet, shooter) };
     let id = app.world_mut().spawn((shell, Transform::default())).id();
     app.insert_resource(lib);
-    for _ in 0..4 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
-        app.update();
-    }
-    assert_eq!(app.world().get::<Shell>(id).unwrap().vel, Vec3::ZERO, "a ship in sight at 4 s is not yet noticed");
-    for _ in 0..3 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(1.0));
-        app.update();
-    }
-    let vel = app.world().get::<Shell>(id).map(|s| s.vel);
-    assert!(vel.is_none_or(|v| v.x > 0.0), "after the first pick at 5 s it heads for the ship");
+    let tick = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(crate::TICK_SECS));
+            app.update();
+        }
+    };
+    // Thinks every 16 ticks; the first after 5 s is the tenth (tick 160, 5.28 s).
+    tick(&mut app, 159);
+    assert_eq!(app.world().get::<Shell>(id).unwrap().vel, Vec3::ZERO, "a ship in sight before 5 s is not yet noticed");
+    tick(&mut app, 1);
+    let vel = app.world().get::<Shell>(id).unwrap().vel;
+    assert!(vel.x > 0.0 && (vel.length() - 20.0).abs() < 1e-3, "after the first pick it heads for the ship at 20 u/s: {vel}");
 }
 
 #[test]
@@ -1578,6 +1688,7 @@ fn a_new_shell_first_moves_in_the_tick_after_it_was_created() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .insert_resource(Spawn(None))
         .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
@@ -1612,6 +1723,7 @@ fn an_expiring_torpedo_plays_its_impact_and_a_shell_does_not() {
             .add_message::<Destroyed>()
             .add_message::<Detonate>()
             .add_message::<Shoot>()
+            .add_message::<crate::combat::Tethered>()
             .add_message::<crate::decals::Scar>()
             .insert_resource(Spawn(None))
             .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
@@ -1646,6 +1758,7 @@ fn a_torpedo_whose_target_is_despawned_flies_on_and_goes_off_at_its_lifetime() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .insert_resource(Spawn(None))
         .add_systems(Update, (crate::tick_start, spawn_once, shells).chain());
@@ -1767,6 +1880,7 @@ fn a_dual_mount_launches_a_shell_from_every_muzzle_on_each_shot() {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -1854,6 +1968,7 @@ fn comet_and_sloop() -> (App, Entity, Entity, usize) {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<crate::combat::Tethered>()
         .add_message::<crate::decals::Scar>()
         .init_resource::<Time>()
         .init_resource::<FxLib>()
@@ -1959,7 +2074,7 @@ fn beam_gun(beam: bool) -> crate::data::GunDef {
     crate::data::gun_def(&data)
 }
 
-/// Not retail: a beam obeys the cloak hold and the line-of-fire hold of the shell guns (`beam_held`, `beam_step`). Asset-free.
+/// A beam obeys the cloak hold and (not retail) the line-of-fire hold of the shell guns (`beam_held`, `beam_step`). Asset-free.
 #[test]
 fn a_beam_holds_while_its_ship_is_cloaked_or_a_friend_is_on_the_line_and_fires_on_a_clear_line() {
     let gun = beam_gun(true);
@@ -1969,7 +2084,7 @@ fn a_beam_holds_while_its_ship_is_cloaked_or_a_friend_is_on_the_line_and_fires_o
     let friend = |x: f32| [(Vec3::new(x, 0.0, -100.0), 10.0)];
     let step = |phase: &mut beam::Phase, cloaked: bool, friends: &[(Vec3, f32)]| {
         let blocked = crate::line_of_fire::friend_in_line(line.0, line.1, friends.iter().copied());
-        gunnery::beam_step(phase, &def, 0.1, true, gunnery::beam_held(cloaked, blocked, &gun), 300.0)
+        gunnery::beam_step(phase, &def, 0.1, true, gunnery::beam_held(cloaked && !gun.cloak_fire, blocked, &gun), 300.0)
     };
     let mut clear = beam::Phase::Idle;
     assert!(matches!(step(&mut clear, false, &friend(80.0)), beam::Step::Charge), "a friend well off the line: the beam charges");
@@ -1985,7 +2100,7 @@ fn a_beam_holds_while_its_ship_is_cloaked_or_a_friend_is_on_the_line_and_fires_o
     // A gun that may fire cloaked is not held by the cloak (the line still holds it).
     let mut cloak_gun = beam_gun(true);
     cloak_gun.cloak_fire = true;
-    assert!(!gunnery::beam_held(true, false, &cloak_gun) && gunnery::beam_held(true, true, &cloak_gun));
+    assert!(!gunnery::beam_held(!cloak_gun.cloak_fire, false, &cloak_gun) && gunnery::beam_held(!cloak_gun.cloak_fire, true, &cloak_gun));
 }
 
 /// Not retail: a beam that is charging or firing when its ship is abandoned (`OP Abandon Ship`) stops, as on a sunk ship; `fire` no
@@ -2067,7 +2182,7 @@ fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
     let (first, last, victim, unhit, swallowed) = (ship(&mut app, 100.0), ship(&mut app, 100.0), ship(&mut app, 0.0), ship(&mut app, 0.0), ship(&mut app, 0.0));
     app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
     for (shooter, victim) in [(first, victim), (last, victim), (first, swallowed)] {
-        app.world_mut().write_message(Hit { shooter, victim });
+        app.world_mut().write_message(Hit { shooter, victim, side: None });
     }
     app.update();
     let sent: Vec<_> = app.world_mut().resource_mut::<Messages<Destroyed>>().drain().map(|d| (d.by, d.victim)).collect();
@@ -2078,7 +2193,7 @@ fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
 }
 
 /// A shell of `bullet` fired by `shooter` for the player's side: at rest, no target, no ricochet; a test sets what it needs.
-fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
+pub(crate) fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
     Shell {
         vel: Vec3::ZERO,
         age: 0.0,
@@ -2095,7 +2210,6 @@ fn test_shell(lib: &Library, bullet: &str, shooter: Entity) -> Shell {
         pd: false,
         hp: 1.0,
         harmless: false,
-        base: false,
         ricochet: -1000.0,
         mine_scan: Default::default(),
     }
@@ -2111,7 +2225,7 @@ fn a_computer_ship_shoots_animals_hostile_to_its_own_side_not_the_humans() {
     table.set(Side::Player, dragons, true);
     let at = |i| AimTarget { entity: Entity::from_raw_u32(i).unwrap(), position: Vec3::ZERO, velocity: Vec3::ZERO };
     let space = [(at(1), Some(dragons)), (at(2), None)];
-    let hit = |t: u32, shooter, table: &crate::alliance::Alliances| object_target(&space, table, at(t).entity, shooter, false).is_some();
+    let hit = |t: u32, shooter: Side, table: &crate::alliance::Alliances| object_target(&space, table, at(t).entity, shooter.into(), false).is_some();
     assert!(hit(1, reds, &table), "hostile to the computer's side: its target, though the human's ally");
     assert!(!hit(1, Side::Player, &table), "not the human's foe");
     table.set(reds, dragons, true);
@@ -2134,6 +2248,142 @@ fn a_network_match_seed_is_new_each_time_unless_the_run_has_one() {
         None => {
             let seeds: std::collections::BTreeSet<u64> = (0..8).map(|_| SimRng::new_match_seed()).collect();
             assert!(seeds.len() > 1, "{seeds:?}");
+        }
+    }
+}
+
+/// #959 Tests: a hit that takes 17 core hit points counts 17 for the statistics (`HitOutcome::core`, sent as `stats::Tally::Core`), and
+/// the gun on the section it brought down is a gun kill; a hit on a section only counts nothing.
+#[test]
+fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    let section = |hp, vital, core_pct| crate::data::Section { hp, vital, core_pct, material: "Wood".into(), ..default() };
+    class.sections = vec![section(10.0, true, 100.0), section(50.0, false, 0.0)];
+    let mount = |parent| crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: 1.0, gun: String::new(), bank: 0, parent };
+    class.mounts = vec![mount(Some(0)), mount(Some(1)), mount(None)];
+    let mut hp = Health::new(&class);
+    let mut rng = Rng::default();
+    let side = super::shells::apply_hit(&class, &mut hp, 1, [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((side.core, side.guns, hp.sections[1]), (0.0, 0, 45.0), "a section-only hit");
+    let vital = super::shells::apply_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((hp.core, vital.core, vital.guns), (83.0, 17.0, 1), "17 core points (17 x 100 %), one gun lost with its section");
+    let again = super::shells::apply_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    assert_eq!((again.core, again.guns), (17.0, 0), "a dead vital section bleeds again; its gun is not lost twice");
+    assert_eq!(super::shells::core_lost(10.0, -4.0), 10.0, "below 0 counts as 0");
+}
+
+/// Fired messages a test world saw, with their targets.
+#[derive(Resource, Default)]
+struct FiredAt(Vec<(Entity, Option<Entity>)>);
+fn note_fired(mut fired: MessageReader<Fired>, mut seen: ResMut<FiredAt>) {
+    seen.0.extend(fired.read().map(|f| (f.shooter, f.target)));
+}
+
+/// An asset-free world for `fire`: a computer ship of `Side::Enemy` with one `gun` (all-round arc), holding as its captain's target a
+/// `Side::Player` ship 50 units ahead; `shooter` and `target` cloaks as given. Returns the app, the shooter and the target.
+fn cloak_fire_world(gun: crate::data::GunDef, shooter: Option<crate::cloak::Cloak>, target: Option<crate::cloak::Cloak>) -> (App, Entity, Entity) {
+    let bullet = serde_json::json!({"lifetime": 1.0, "hitpoints": 1.0, "impact_vol": 1.0, "impact_max": 100.0, "impact_snd": {}, "damage": {}});
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.mounts = vec![crate::data::Mount { pos: Vec3::ZERO, rot: Quat::IDENTITY, arc: std::f32::consts::TAU, gun: "Gun_X".into(), bank: 0, parent: None }];
+    let make = || Library {
+        classes: vec![class.clone()],
+        guns: [("Gun_X".to_string(), gun.clone())].into(),
+        bullets: [("Bullet_X".to_string(), bullet_def(&bullet))].into(),
+        names: default(),
+        clips: default(),
+    };
+    let lib = make();
+    let mut app = asset_app();
+    app.add_message::<Sfx>()
+        .add_message::<Fired>()
+        .init_resource::<Time>()
+        .init_resource::<FxLib>()
+        .init_resource::<FiredAt>()
+        .insert_resource(make())
+        .insert_resource(SimRng::new(7))
+        .insert_resource(Look { mesh: default(), shell: default(), enemy_shell: default() })
+        .init_resource::<crate::environment::Sensors>()
+        .add_systems(PreUpdate, crate::environment::refresh_sensors)
+        .add_systems(Update, (fire, note_fired.after(fire)));
+    let assets = app.world().resource::<AssetServer>().clone();
+    let spawn = |app: &mut App, side, z: f32, cloak: Option<crate::cloak::Cloak>| {
+        let e = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, z), Ship { heading: 0.0, ..Ship::new(0, side) }, Health::new(&lib.classes[0]), Fires::default())).id();
+        let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, e, 0);
+        app.world_mut().entity_mut(e).insert(states);
+        if let Some(c) = cloak {
+            app.world_mut().entity_mut(e).insert(c);
+        }
+        app.world_mut().flush();
+        e
+    };
+    let me = spawn(&mut app, Side::Enemy, 0.0, shooter);
+    let foe = spawn(&mut app, Side::Player, -50.0, target);
+    app.world_mut().get_mut::<crate::ship::TargetSlot>(me).unwrap().0 = Some(crate::ship::Held { target: foe, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });
+    (app, me, foe)
+}
+
+fn run_for(app: &mut App, secs: f32) {
+    for _ in 0..(secs / 0.05).round() as usize {
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
+        app.update();
+    }
+}
+
+/// #953: a fully cloaked ship is a gun target only for a side in its list: a known viewer's gun picks it, an unknown viewer's does
+/// not. (A mine never homes on one whatever is known: that rule is the mines'.) Asset-free.
+#[test]
+fn a_known_viewers_gun_picks_a_fully_cloaked_ship_and_an_unknown_viewers_does_not() {
+    let fired_at = |knows: Vec<Side>| {
+        let mut target = crate::cloak::Cloak::new(true);
+        target.knows = knows;
+        let (mut app, me, foe) = cloak_fire_world(beam_gun(true), None, Some(target));
+        run_for(&mut app, 0.5);
+        app.world().resource::<FiredAt>().0.contains(&(me, Some(foe)))
+    };
+    assert!(fired_at(vec![Side::Enemy]), "the shooter's side is in the list: its gun picks the cloaked ship");
+    assert!(!fired_at(vec![]), "unknown: it does not");
+    assert!(!fired_at(vec![Side(5)]), "known to another side only: it does not");
+}
+
+/// #953: firing the light Gattling while fully cloaked adds nobody to the list; a torpedo launcher's shot adds the shooter's own side
+/// (a mutual ally) at once. The Player ship in reach has no crew posts, so its draw never succeeds. Asset-free.
+#[test]
+fn a_torpedo_launcher_shot_while_fully_cloaked_fills_the_list_and_the_light_gattling_does_not() {
+    let knows_after = |launcher: bool| {
+        let mut gun = beam_gun(false);
+        gun.bullet = "Bullet_X".into();
+        gun.cloak_fire = true;
+        gun.torpedo_launcher = launcher;
+        let (mut app, me, _) = cloak_fire_world(gun, Some(crate::cloak::Cloak::new(true)), None);
+        run_for(&mut app, 0.5);
+        assert!(app.world().resource::<FiredAt>().0.iter().any(|f| f.0 == me), "the gun fired cloaked");
+        app.world().get::<crate::cloak::Cloak>(me).unwrap().knows.clone()
+    };
+    assert_eq!(knows_after(false), Vec::<Side>::new(), "the light Gattling");
+    assert_eq!(knows_after(true), vec![Side::Enemy], "a torpedo launcher: its own side at once");
+}
+
+/// #953: a gun that cannot fire while cloaked is held from the first moment of cloaking: it neither fires nor turns its turret toward
+/// the target (here a target off the beam, so a free turret would turn). Asset-free.
+#[test]
+fn a_held_gun_neither_fires_nor_tracks_while_cloaked() {
+    let mut gun = beam_gun(false);
+    gun.bullet = "Bullet_X".into();
+    for cloaked in [false, true] {
+        let (mut app, me, foe) = cloak_fire_world(gun.clone(), None, None);
+        app.world_mut().get_mut::<Transform>(foe).unwrap().translation = Vec3::new(50.0, 0.0, 0.0);
+        if cloaked {
+            let mut cloak = crate::cloak::Cloak::new(false);
+            cloak.state = crate::cloak::State::Cloaking;
+            app.world_mut().entity_mut(me).insert(cloak);
+        }
+        run_for(&mut app, 2.0);
+        let yaw = app.world().get::<GunStates>(me).unwrap().0[0].yaw;
+        let shots = app.world().resource::<FiredAt>().0.iter().filter(|f| f.0 == me).count();
+        if cloaked {
+            assert_eq!((yaw, shots), (0.0, 0), "held: the turret angle is unchanged over 2 s and nothing fires");
+        } else {
+            assert!(yaw.abs() > 1.0 && shots > 0, "free: the turret turns ({yaw}) and fires ({shots})");
         }
     }
 }

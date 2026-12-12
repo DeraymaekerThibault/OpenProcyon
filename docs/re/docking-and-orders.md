@@ -103,8 +103,8 @@ None → waiting to dock → approach → pre-docked → docked → moving away 
 - **3 docked (entry)**: stamps the start time, plays `HUD_Options_Dock`; for repairing dockees runs the repair setup (below);
   registers the dock relation (docker, dockee, point index; **not for base dockees**) so rules see "is docked"; the dock
   duration is `max(dock time (5.0 s default, 'Set Dock Time'), repair time)`; the result is stored back as the ship's dock time, so later
-  dockings of that ship keep the longer time (the remake keeps it on the ship in a skirmish and in the mission's rule state in a mission, where a later
-  'Set Dock Time' replaces it).
+  dockings of that ship keep the longer time (the remake keeps it on the ship, `docking::DockTime`, on every map; a later 'Set Dock Time'
+  replaces it).
 - **4 docked**: wait for the duration, then release: free the dock slot, remove the relation and clear dock state. AI ships
   go to 5 and then 6/7; the **human ship just stays where it is** (no return trip).
 - **5 moving away**: ship dockees only (bases → 6 at once): target = dock point + node axis × ⅔·(dockee length + docker length), axis
@@ -139,8 +139,8 @@ is **[? not confirmed]**; the rule action `Toggle Island Repair When Docked` fli
 ### Computer ships docking for repair
 Computer players' ships (not the human's, not ones under explicit orders, never a Persistent-stance captain) decide on their own to dock for repair: once **at
 least two of their damage sections are at or below half their hit points** (destroyed sections do not count), they pick the
-nearest (by surface gap) friendly dockable ship or island that repairs, at any distance in skirmish but only within the ship's sight range in a
-campaign, and run the dock routine above on it
+nearest (by surface gap) friendly dockable ship or island that repairs, only within the ship's scan range on a map whose campaign flag `IsCampaign`
+is set and at any distance otherwise, and run the dock routine above on it
 (unchecked against play). The choice is re-made every think, so a ship can switch docks on the way; once started the routine runs to its end
 even if repairs are no longer needed, and there is no give-up timer. Overall hull share is not the test, which is why a skirmish computer ship at 80 % hull with its damage
 spread thin never docked ([movement.md](movement.md#computer-captains-measured-2026-10)). Remake: `docking::ai_repair_dock` picks the nearest by surface gap (centre distance minus both
@@ -174,8 +174,13 @@ Unchecked against play (not yet checked against a staged run, so PROVISIONAL in 
   the ship neither steers nor follows a path. Move, dock, tow and board orders clear it; attack orders, Stop, panic and bank attacks
   do not (a held ship ordered to attack stays put and fires). Remake: the Hold item halts the ship (course, heading goal, order,
   a captain's destination) and a held ship is halted every frame, the player's too, so nothing steers it; the marker is cleared by a
-  move click (single or plotted path), and by the menu's Dock, Tow start and Board start. Whether a grapple-attack order clears it
-  is not stated; the remake leaves it. Mission-script moves do not clear it here (not read).
+  move click (single or plotted path), by a dock order (a left click on a dock, or the menu's Dock), and by the menu's Tow start and Board start. Whether a grapple-attack order clears it
+  is not stated; the remake leaves it. Mission-script moves do not clear it here (not read). The rules' `Set Group/Unit Hold Position`
+  is this same hold, on every map (#939): TRUE stops rudder and throttle, ends the order and sets the hold; FALSE clears it, whoever set
+  it. Ships only: the action does not reach dragons. The remake's rule and menu share one routine (`ship::hold_stop`). Mission 1 holds the
+  player's ship at its tender cutscene and never releases it: here its engine keys then do nothing until a move click or a dock order
+  (the left click on the tender docks and ends the hold). PROVISIONAL: whether the original's engine keys act on a held command ship is
+  not observed.
 - **Hold fire** is ended by an attack order on that ship (whether it came from the order itself or from fleet help). Remake: attacking
   clears the ship's hold-fire flag.
 - **Stop** (cancel actions): ends the current order and activity, so path, throttle and rudder go to zero and a dock or tow approach

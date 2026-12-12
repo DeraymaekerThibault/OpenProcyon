@@ -345,6 +345,7 @@ rule_types! {
     OPBoardShip = Action "OP Board Ship",
     OPAbandonShip = Action "OP Abandon Ship",
     OPTeleport = Action "OP Teleport",
+    OPSpawnShip = Action "OP Spawn Ship",
     OPEtheriumCurrent = Action "OP Etherium Current",
     OPFade = Action "OP Fade",
     OPPlaceMines = Action "OP Place Mines",
@@ -363,13 +364,6 @@ impl RuleType {
     pub fn of(role: Role, entry: &Value) -> Option<RuleType> {
         RuleType::parse(role, crate::rules::s(entry, "Type"))
     }
-}
-
-/// Who evaluates the Type. Skirmish end conditions are read by `victory.rs`, not by the interpreter's match arms.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Handler {
-    Interpreter,
-    Victory,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -422,29 +416,16 @@ pub struct TypeDef {
     pub name: &'static str,
     pub role: Role,
     pub origin: Origin,
-    pub handler: Handler,
-    /// Only a campaign mission shows or reads its effect: a skirmish map script that uses it is an error for `--check-mission`, and
-    /// a warning when the map loads (the cutscene camera, the mission HUD and tutorial hooks, level changes, the human's ship handoffs).
-    pub campaign_only: bool,
     pub fields: &'static [Field],
 }
 
 impl TypeDef {
     const fn new(ty: RuleType, fields: &'static [Field]) -> TypeDef {
-        TypeDef { ty, name: ty.name(), role: ty.role(), origin: Origin::Retail, handler: Handler::Interpreter, campaign_only: false, fields }
+        TypeDef { ty, name: ty.name(), role: ty.role(), origin: Origin::Retail, fields }
     }
     /// Added by OpenProcyon, not in the original's rule editor.
     pub const fn engine(mut self) -> TypeDef {
         self.origin = Origin::Engine;
-        self
-    }
-    /// Only campaign missions can use it (see `campaign_only`).
-    const fn campaign(mut self) -> TypeDef {
-        self.campaign_only = true;
-        self
-    }
-    const fn victory(mut self) -> TypeDef {
-        self.handler = Handler::Victory;
         self
     }
     pub fn field(&self, name: &str) -> Option<&Field> {
@@ -591,14 +572,14 @@ pub static RULE_TYPES: &[TypeDef] = &[
     cond(T::TeamHasXPoints, &[team("Team Name"), num("Points")]),
     cond(T::PlayerHasNoLifeboats, &[plr("Player Name")]),
     cond(T::IsStarmapOpen, &[]),
-    cond(T::Mission9IfMortarExplodesWithinArea, &[vol("Volume Name")]).campaign(),
+    cond(T::Mission9IfMortarExplodesWithinArea, &[vol("Volume Name")]),
     cond(T::PlayerKilledAObject, &[plr("Player Name"), choice("World Object Type", &["Asteroid", "Ship"])]),
-    // Skirmish end conditions: read by victory.rs from the map's `victory` rules.
-    cond(T::NoHumanControlledShipsRemain, &[]).victory(),
-    cond(T::NoTeamHasShips, &[]).victory(),
-    cond(T::SkirmishGameComplete, &[]).victory(),
-    cond(T::TeamGameComplete, &[]).victory(),
-    cond(T::TeamXHasNoShips, &[team("Team Name")]).victory(),
+    // End conditions (`end.rs`), the same on every map.
+    cond(T::NoHumanControlledShipsRemain, &[]),
+    cond(T::NoTeamHasShips, &[]),
+    cond(T::SkirmishGameComplete, &[]),
+    cond(T::TeamGameComplete, &[]),
+    cond(T::TeamXHasNoShips, &[team("Team Name")]),
     // Engine-added (not retail): combinators and counters, interpreted in `ext.rs`.
     cond(T::OPAnyOf, &[conditions("Conditions")]).engine(),
     cond(T::OPNot, &[condition("Condition")]).engine(),
@@ -619,9 +600,9 @@ pub static RULE_TYPES: &[TypeDef] = &[
     act(T::SetObjectiveTaskActiveState, &[task("Objective Task"), boolean("Active State")]),
     act(T::SetObjectiveTaskFailedState, &[task("Objective Task"), boolean("Failed State")]),
     act(T::SetObjectiveTaskCompleteState, &[task("Objective Task"), boolean("Complete State")]),
-    act(T::SetCurrentObjectivePoint, &[point("Objective Point")]).campaign(),
-    act(T::SetCurrentObjectivePointOnShip, &[grp("Group Name")]).campaign(),
-    act(T::SetCurrentObjectivePointVisibleOnStarmap, &[boolean("Visible On Starmap")]).campaign(),
+    act(T::SetCurrentObjectivePoint, &[point("Objective Point")]),
+    act(T::SetCurrentObjectivePointOnShip, &[grp("Group Name")]),
+    act(T::SetCurrentObjectivePointVisibleOnStarmap, &[boolean("Visible On Starmap")]),
     act(T::SetMapTextVisibility, &[maptext("Map Text Name"), boolean("Visible On Starmap")]),
     act(T::GroupToFollowPath, &[grp("Group Name"), path("Path Name"), boolean("Find Closest Point"), choice("Follow Mode", FOLLOW)]),
     act(T::SetupSpaceAnimalFlock, &[grp("Group Name"), path("Path Name"), boolean("Find Closest Point"), choice("Follow Mode", FOLLOW), num("Velocity")]),
@@ -665,38 +646,38 @@ pub static RULE_TYPES: &[TypeDef] = &[
     act(T::ResetHitCount, &[grp("Group/Unit Name")]),
     act(T::SetFleetFormationType, &[plr("Player Name"), choice("Formation Type", FORMATION), boolean("Hold Formation")]),
     act(T::SetFleetHoldFormation, &[plr("Player Name"), boolean("Hold Formation")]),
-    act(T::SetFleetPrimaryShip, &[grp("Group/Unit Name")]).campaign(),
+    act(T::SetFleetPrimaryShip, &[grp("Group/Unit Name")]),
     act(T::SetFleetHoldFire, &[plr("PLAYER FLEET"), boolean("HOLD FIRE")]),
     act(T::SetAllianceBetweenPlayerAAndPlayerBToTRUEFALSE, &[plr("PLAYER A"), plr("PLAYER B"), boolean("SET ALLIANCE TO")]),
     act(T::TowShip, &[grp("Docking Group"), grp("Target to Tow")]),
     act(T::BreakTow, &[grp("TowerGroupA"), grp("TowerGroupB")]),
-    act(T::NISStart, &[boolean("All Objects Visible").ignored(), boolean("Open NIS bars instantly").ignored()]).campaign(),
-    act(T::NISEnd, &[]).campaign(),
-    act(T::NISSetCameraPath, &[path("Path Name"), boolean("Jump to start").ignored()]).campaign(),
-    act(T::NISSetCameraSpeed, &[num("Max Velocity"), num("Acceleration").ignored()]).campaign(),
-    act(T::NISSetTransitionCameraSpeed, &[num("Max Velocity"), num("Acceleration").ignored()]).campaign(),
-    act(T::NISFocusCameraOnGroupUnit, &[grp("GroupUnit Name")]).campaign(),
-    act(T::NISFocusCameraOnPoint, &[pset("Point Set Name")]).campaign(),
-    act(T::NISAttachCamera, &[grp("Group/Unit Name"), num("Distance"), num("Angle YZ"), num("Angle XY")]).campaign(),
-    act(T::NISPositionCameraRelativeToObject, &[grp("Unit Name"), num("Distance"), num("Angle YZ"), num("Angle XY"), boolean("Jump to point").ignored()]).campaign(),
-    act(T::NISFocusOnMainShip, &[]).campaign(),
+    act(T::NISStart, &[boolean("All Objects Visible").ignored(), boolean("Open NIS bars instantly").ignored()]),
+    act(T::NISEnd, &[]),
+    act(T::NISSetCameraPath, &[path("Path Name"), boolean("Jump to start").ignored()]),
+    act(T::NISSetCameraSpeed, &[num("Max Velocity"), num("Acceleration").ignored()]),
+    act(T::NISSetTransitionCameraSpeed, &[num("Max Velocity"), num("Acceleration").ignored()]),
+    act(T::NISFocusCameraOnGroupUnit, &[grp("GroupUnit Name")]),
+    act(T::NISFocusCameraOnPoint, &[pset("Point Set Name")]),
+    act(T::NISAttachCamera, &[grp("Group/Unit Name"), num("Distance"), num("Angle YZ"), num("Angle XY")]),
+    act(T::NISPositionCameraRelativeToObject, &[grp("Unit Name"), num("Distance"), num("Angle YZ"), num("Angle XY"), boolean("Jump to point").ignored()]),
+    act(T::NISFocusOnMainShip, &[]),
     act(T::SetGroupUnitCloakState, &[grp("Group Name"), boolean("Cloak State"), boolean("AI Can Override")]),
-    act(T::FocusCameraOnGroup, &[grp("GroupUnit Name"), num("Distance"), num("Relative Angle"), boolean("Use Transition").ignored()]).campaign(),
-    act(T::AddVictoryPointsForSinglePlayer, &[num("Victory points to be added")]).campaign(),
-    act(T::GotoNextLevel, &[text("World"), boolean("Display Loading String").ignored()]).campaign(),
+    act(T::FocusCameraOnGroup, &[grp("GroupUnit Name"), num("Distance"), num("Relative Angle"), boolean("Use Transition").ignored()]),
+    act(T::AddVictoryPointsForSinglePlayer, &[num("Victory points to be added")]),
+    act(T::GotoNextLevel, &[text("World"), boolean("Display Loading String").ignored()]),
     act(
         T::EndGame,
         &[
             message("Loser - Custom Message String ID"),
-            message("Winner - Custom Message String ID").ignored(),
+            message("Winner - Custom Message String ID"),
             boolean("Use Custom Message").ignored(),
-            boolean("Show Stats Screen").ignored(),
+            boolean("Show Stats Screen").dflt("TRUE"),
         ],
     ),
     act(T::CreateReleaseEventEffect, &[pset("Point Set"), text("Effect Name"), boolean("Boolean State")]),
-    act(T::OpenHUDTextureOverlay, &[text("Texture Base Name")]).campaign(),
-    act(T::CloseHUDTextureOverlay, &[]).campaign(),
-    act(T::OpenWeaponBar, &[boolean("OpenState")]).campaign(),
+    act(T::OpenHUDTextureOverlay, &[text("Texture Base Name")]),
+    act(T::CloseHUDTextureOverlay, &[]),
+    act(T::OpenWeaponBar, &[boolean("OpenState")]),
     act(T::PlaySpecialEffect, &[text("File Name"), boolean("Play As Dialog").ignored()]),
     act(T::SetLifeboatCreationState, &[grp("Group Name"), boolean("Boolean")]),
     act(
@@ -719,28 +700,28 @@ pub static RULE_TYPES: &[TypeDef] = &[
         &[num("World Object ID"), num("Combat Strength").opt(), plr("Player/Owner").opt(), choice("Gunnery Level", GUNNERY).opt(), choice("AI Stance", STANCE).opt()],
     ),
     act(T::SetGroupUnitMissionEssential, &[grp("Group Name"), boolean("Boolean")]),
-    act(T::SetRadarActiveState, &[boolean("Radar Active")]).campaign(),
+    act(T::SetRadarActiveState, &[boolean("Radar Active")]),
     act(T::SetGroupUnitTowable, &[grp("Group Name"), boolean("Boolean")]),
     act(T::SetGroupUnitMovable, &[grp("Group Name"), boolean("Boolean")]),
     act(T::SetCollidable, &[grp("Group/Unit Name"), boolean("Boolean")]),
     act(T::SetGroupUnitBorderZone, &[grp("Group/Unit Name"), vol("Polygon Name")]),
     act(T::ClearGroupUnitBorderZone, &[grp("Group/Unit Name")]),
     act(T::SetGroupUnitBorderZoneReturnPoint, &[grp("Group/Unit Name"), pset("Pointset Name")]),
-    act(T::CrewSpeechToggleOnOff, &[boolean("Crew Speech State State")]).campaign(),
-    act(T::CrewSpeechHelmOffCourse, &[]).campaign(),
-    act(T::OpenCrewAndArmsScreens, &[]).campaign(),
-    act(T::SetIsInCalyanAbyss, &[boolean("Boolean Value")]).campaign(),
-    act(T::SetGroupUnitAICaptain, &[grp("Group/Unit Name"), choice("AI Stance", &["Captain_Human"])]).campaign(),
-    act(T::NISZoom, &[num("FOV"), num("Speed")]).campaign(),
-    act(T::NISToggleNISModeGunAccuracy, &[boolean("Use NIS Gun Accuracy")]).campaign(),
-    act(T::NISToggleAllObjectsVisibility, &[boolean("All Objects Visible")]).campaign(),
-    act(T::SetNebulaFadeoutDistance, &[num("Fadeout Distance")]).campaign(),
-    act(T::SetNebulaToLockObjects, &[boolean("Trap")]).campaign(),
+    act(T::CrewSpeechToggleOnOff, &[boolean("Crew Speech State State")]),
+    act(T::CrewSpeechHelmOffCourse, &[]),
+    act(T::OpenCrewAndArmsScreens, &[]),
+    act(T::SetIsInCalyanAbyss, &[boolean("Boolean Value")]),
+    act(T::SetGroupUnitAICaptain, &[grp("Group/Unit Name"), choice("AI Stance", &["Captain_Human"])]),
+    act(T::NISZoom, &[num("FOV"), num("Speed")]),
+    act(T::NISToggleNISModeGunAccuracy, &[boolean("Use NIS Gun Accuracy")]),
+    act(T::NISToggleAllObjectsVisibility, &[boolean("All Objects Visible")]),
+    act(T::SetNebulaFadeoutDistance, &[num("Fadeout Distance")]),
+    act(T::SetNebulaToLockObjects, &[boolean("Trap")]),
     act(T::SetGroupUnitWarningShotMode, &[grp("GroupUnit Name"), boolean("Boolean")]),
-    act(T::TUTORIALPauseWhenStarmapOpens, &[boolean("Pause when starmap opens")]).campaign(),
+    act(T::TUTORIALPauseWhenStarmapOpens, &[boolean("Pause when starmap opens")]),
     act(T::StateInitSetupEtheriumCurrent, &[num("World Object ID").ignored(), text("Etherium Name").ignored(), path("Etherium Path").soft()]),
     act(T::Mission9DoDarkMatterExplosion, &[vol("Affected Area")]),
-    act(T::Mission9TeleportLongboat, &[grp("Longboat Group Name")]).campaign(),
+    act(T::Mission9TeleportLongboat, &[grp("Longboat Group Name")]),
     act(T::DragonSetAIStance, &[grp("Group/Unit Name"), choice("AI Stance", STANCE)]),
     act(T::DragonSetDamageThreshold, &[grp("Group Name"), frac("Damage Threshold")]),
     act(T::GrantTeamXPoints, &[team("Team Name"), num("Points")]),
@@ -767,7 +748,13 @@ pub static RULE_TYPES: &[TypeDef] = &[
         &[path("Etherium Path"), num("Strength").opt().dflt("").range(0.0, 1000.0), num("Width").opt().dflt("").range(0.0, 100000.0), boolean("Boolean").opt().dflt("")],
     )
     .engine(),
-    act(T::OPFade, &[num("Seconds").range(0.0, 600.0)]).engine().campaign(),
+    // A new ship of a library class (`Ship Type`) at the point `Point Index` of the set, for the player `Player/Owner`. Not retail.
+    act(
+        T::OPSpawnShip,
+        &[text("Ship Type"), plr("Player/Owner"), pset("Point Set Name"), num("Point Index").opt(), num("Heading").opt().dflt(""), text("Unit Name").opt().dflt("")],
+    )
+    .engine(),
+    act(T::OPFade, &[num("Seconds").range(0.0, 600.0)]).engine(),
     act(T::OPPlaceMines, &[pset("Point Set Name"), text("Bullet").opt().dflt("Bullet_StarMine_Med"), plr("Player/Owner").opt()]).engine(),
     act(T::OPFollowGroup, &[grp("Group Name"), grp("Target Group"), choice("Station", STATION), num("Distance").range(0.0, 100000.0)]).engine(),
     act(
@@ -976,8 +963,8 @@ pub fn to_json() -> Value {
             "name": t.name,
             "role": if t.role == Role::Condition { "condition" } else { "action" },
             "origin": if t.origin == Origin::Retail { "retail" } else { "engine" },
-            "handler": if t.handler == Handler::Interpreter { "interpreter" } else { "victory" },
-            "campaign_only": t.campaign_only,
+            // Every Type is the interpreter's since #939 step 8; the key stays for tools that read it.
+            "handler": "interpreter",
             "fields": t.fields.iter().map(field).collect::<Vec<_>>(),
         })
     };
@@ -1019,26 +1006,6 @@ pub fn to_json() -> Value {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-
-    /// The strings of the match arms of `src` (`"A" | "B" => ...`, `"C" if guard => ...`): the Types the interpreter handles.
-    fn arms(src: &str) -> BTreeSet<String> {
-        let mut out = BTreeSet::new();
-        for line in src.lines().map(str::trim).filter(|l| l.starts_with('"')) {
-            let Some((pattern, _)) = line.split_once("=>") else { continue };
-            let pattern = pattern.split(" if ").next().unwrap_or(pattern);
-            for alt in pattern.split(" | ") {
-                let alt = alt.trim();
-                if alt.len() >= 2 && alt.starts_with('"') && alt.ends_with('"') {
-                    out.insert(alt[1..alt.len() - 1].to_string());
-                }
-            }
-        }
-        out
-    }
-
-    fn names(role: Role, handler: Handler) -> BTreeSet<String> {
-        RULE_TYPES.iter().filter(|t| t.role == role && t.handler == handler).map(|t| t.name.to_string()).collect()
-    }
 
     #[test]
     fn the_dump_lists_the_keys_of_a_rule_and_of_a_task_with_their_json_types() {
@@ -1082,7 +1049,7 @@ mod tests {
         let w = vec![];
         let mut bad = vec![];
         let mut seen = BTreeSet::new();
-        for t in RULE_TYPES.iter().filter(|t| t.handler == Handler::Interpreter) {
+        for t in RULE_TYPES.iter() {
             let mut entry = serde_json::Map::new();
             entry.insert("Type".into(), json!(t.name));
             for fld in t.fields {
@@ -1147,7 +1114,7 @@ mod tests {
         let data = json!({"rules": [], "paths": [], "volumes": []});
         let mut s = crate::rules::Script::new(&data, Value::Null);
         let w = vec![];
-        for t in RULE_TYPES.iter().filter(|t| t.handler == Handler::Interpreter) {
+        for t in RULE_TYPES.iter() {
             let entry = json!({"Type": t.name});
             match t.role {
                 Role::Condition => {
@@ -1160,32 +1127,13 @@ mod tests {
         let no_arm: Vec<_> = s.warned.iter().filter(|w| w.starts_with("condition '") || w.starts_with("action '")).collect();
         assert!(no_arm.is_empty(), "the interpreter has no arm for: {no_arm:?}");
         s.warned.clear();
-        // The skirmish end conditions are victory.rs's: here they are unsupported, as before.
-        s.cond(&json!({"Type": "Skirmish Game Complete"}), &w, false);
         s.cond(&json!({"Type": "OP Bogus"}), &w, false);
         s.act(&json!({"Type": "OP Bogus"}), &w, &mut vec![], "r");
         s.act(&json!({"Type": "Flag Condition"}), &w, &mut vec![], "r");
         s.cond(&json!({"Type": "Set Flag Action"}), &w, false);
         let mut warned: Vec<_> = s.warned.iter().cloned().collect();
         warned.sort();
-        assert_eq!(
-            warned,
-            ["action 'Flag Condition' in rule 'r'", "action 'OP Bogus' in rule 'r'", "condition 'OP Bogus'", "condition 'Set Flag Action'", "condition 'Skirmish Game Complete'"]
-        );
-    }
-
-    #[test]
-    fn victory_rs_and_the_victory_entries_agree() {
-        // The arms of victory.rs's `match c["Type"]`; its other `"..." =>` lines are not Types.
-        let read: BTreeSet<String> =
-            arms(include_str!("../../victory.rs")).into_iter().filter(|n| RULE_TYPES.iter().any(|t| t.name == n.as_str()) || !Equivalence::NAMES.contains(&n.as_str())).collect();
-        let declared = names(Role::Condition, Handler::Victory);
-        // It also reads some Types the interpreter shares (Group Destroyed, Enter Volume, ...): those need an entry, of either handler.
-        let all = names(Role::Condition, Handler::Interpreter).into_iter().chain(declared.iter().cloned()).collect::<BTreeSet<_>>();
-        let missing: Vec<_> = read.difference(&all).collect();
-        let stale: Vec<_> = declared.difference(&read).collect();
-        assert!(missing.is_empty(), "victory.rs reads Types with no entry in RULE_TYPES: {missing:?}");
-        assert!(stale.is_empty(), "RULE_TYPES has Handler::Victory Types victory.rs does not read: {stale:?}");
+        assert_eq!(warned, ["action 'Flag Condition' in rule 'r'", "action 'OP Bogus' in rule 'r'", "condition 'OP Bogus'", "condition 'Set Flag Action'"]);
     }
 
     #[test]
@@ -1207,7 +1155,7 @@ mod tests {
     }
 
     /// Decided (#537): JSON booleans in a rule's boolean field are rejected. `--check-mission` reports them as errors, and every
-    /// reader (this one and victory.rs's `Exists?`) reads only the string "TRUE" (any case) as true, so a JSON `true` reads FALSE.
+    /// reader reads only the string "TRUE" (any case) as true, so a JSON `true` reads FALSE.
     #[test]
     fn a_json_true_in_a_rule_reads_false() {
         use serde_json::json;

@@ -15,12 +15,14 @@ mod damage;
 pub mod difficulty;
 pub mod gunnery;
 mod hit_test;
+#[cfg(test)]
+mod island_tests;
 pub mod lob;
 mod minefield;
 mod shells;
 mod status;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use asteroid::*;
 pub use damage::*;
@@ -42,8 +44,9 @@ pub struct Health {
     pub destroyed: bool,
 }
 /// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
-/// 0 = perfect aim), a `silent` island (Dummy stance) never opens fire, a `neutral` one only fires at ships that target it.
-#[derive(Component, Clone, Copy)]
+/// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
+/// opens fire, a `neutral` one only fires at ships that target it. A volcano's aim reads only `accuracy` (`gunnery::base_fire`).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct IslandGunnery {
     pub accuracy: f32,
     pub silent: bool,
@@ -54,23 +57,6 @@ pub struct IslandGunnery {
 #[derive(Component)]
 pub struct ArmedBase {
     pub class: usize,
-}
-/// A fixed side for a base that has no owner to follow: a volcano, nobody's (and test worlds). Every other base fights for its owner's
-/// side in the alliance table, so a capture or a rule's owner change moves it at once, guns included.
-#[derive(Component, Clone, Copy)]
-pub struct BaseSide(pub crate::ship::Side);
-/// The owner whose flag a base shows (`shows`) and the one it started with (`start`). A capture repaints the flag; a rule's owner
-/// change does not, so after one the base still shows its old owner's flag (PROVISIONAL, the least certain part). A base whose flag
-/// changed was captured (the skirmish end rules read it).
-#[derive(Component, Clone, Debug, PartialEq)]
-pub struct BaseFlag {
-    pub shows: String,
-    pub start: String,
-}
-impl BaseFlag {
-    pub fn new(owner: &str) -> Self {
-        BaseFlag { shows: owner.into(), start: owner.into() }
-    }
 }
 /// docs/re/campaign.md: per section kind (survival, max velocity, manoeuvrability, mission), 1 - the current over the maximum hit
 /// points summed over the sections of that kind; the core is left out. None for a kind the class has no section of.
@@ -108,21 +94,36 @@ pub fn live_tower_point(class: &Class, hp: &Health, tf: &Transform, visible: imp
     let step = points.len().div_ceil(TESTS).max(1);
     points.iter().step_by(step).map(|(_, p)| tf.transform_point(*p)).find(|p| visible(*p)).or_else(|| hit_test::base_aim_point(class, hp, None).map(|p| tf.transform_point(p)))
 }
+/// A line a shell carries from its gun while it flies (a grappling harpoon's rope): the entity that owns the line.
+#[derive(Component, Clone, Copy)]
+pub struct Tether(pub Entity);
+/// A shell carrying a `Tether` struck `victim`'s hull at `at` (world point, this tick's hull pose); the shell is spent.
+#[derive(Message)]
+pub struct Tethered {
+    pub tether: Entity,
+    pub victim: Entity,
+    pub at: Vec3,
+}
 /// A shell struck `victim` (counted even when the victim is invulnerable); fed to the mission rules.
 #[derive(Message)]
 pub struct Hit {
     pub shooter: Entity,
     pub victim: Entity,
+    /// The attacking player's side: the shell's or blast's owner (None: a blast with no owner).
+    pub side: Option<Side>,
 }
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]
 pub struct Splashed(pub Entity);
-/// An object crossed the death threshold: an asteroid (breakup and rules consume independent readers) or a ship (`deaths`, once, when
-/// it starts sinking; `by` is the ship that last damaged it). The rules count it as a kill by `by`'s owner.
+/// An object crossed the death threshold: an asteroid (breakup and rules consume independent readers), a ship or an island with a vital
+/// section (`deaths`, once, when it starts breaking up; `by` is the ship that last damaged it). The rules count it as a kill by `by`'s
+/// owner.
 #[derive(Message)]
 pub struct Destroyed {
     pub by: Entity,
     pub victim: Entity,
+    /// The player credited (the battle statistics): the side of the shell, blast or ship whose hit or touch began the destruction.
+    pub side: Option<Side>,
 }
 /// A gun burst started at `target` (None never happens for ships; kept for asteroids/scenery later).
 #[derive(Message)]
@@ -211,17 +212,13 @@ impl Default for Rng {
 
 /// The battle's random numbers, reseeded at every battle start (`scenario::reset_sim`), so one seed and the same input give the same
 /// battle, a restart included. Seed: `--seed N` / `PROCYON_SEED`, else `DEFAULT_SEED`. It derefs to the battle stream, which every roll
-/// that changes the battle takes (gun scatter, damage, fire, ricochet, boarding, lifeboats, asteroids; docs/re/tick.md "Random
+/// that changes the battle takes (gun scatter, damage, fire, ricochet, boarding, lifeboats, asteroids, nebula weather; docs/re/tick.md "Random
 /// numbers"); systems that kept a private generator before draw from their own named stream so they do not shift the battle rolls.
 /// PROVISIONAL: the original seeds its battle generator from the map; this one is the same for every map unless given.
 #[derive(Resource)]
 pub struct SimRng {
     pub seed: u64,
     battle: Rng,
-    /// Nebula storm lightning and meteor rolls (`nebula::storms`).
-    pub nebula: Rng,
-    /// A cloaked ship being spotted when it fires a torpedo (`cloak::spotted`).
-    pub cloak: Rng,
     /// A computer captain's choice of the quarter of the map it explores (`ship::Explore`).
     pub explore: Rng,
 }
@@ -239,16 +236,16 @@ impl SimRng {
         };
         let battle = if seed == 0 { stream(0) } else { seed };
         rng_trace::reset(battle);
-        Self { seed, battle: Rng(battle), nebula: Rng(stream(1)), cloak: Rng(stream(2)), explore: Rng(stream(3)) }
+        Self { seed, battle: Rng(battle), explore: Rng(stream(3)) }
     }
-    /// The four streams' states, for the desync check's hash (`commands::desync`).
-    pub fn states(&self) -> [u64; 4] {
-        [self.battle.0, self.nebula.0, self.cloak.0, self.explore.0]
+    /// The two streams' states, for the desync check's hash (`commands::desync`).
+    pub fn states(&self) -> [u64; 2] {
+        [self.battle.0, self.explore.0]
     }
     /// The generator states, to compare two `SimRng`s.
     #[cfg(test)]
-    pub fn clone_state(&self) -> (u64, u64, u64, u64) {
-        (self.seed, self.battle.0, self.nebula.0, self.cloak.0)
+    pub fn clone_state(&self) -> (u64, u64, u64) {
+        (self.seed, self.battle.0, self.explore.0)
     }
     /// The seed of the next battle: a network match's (`set_match_seed`), else `--seed N`, else `PROCYON_SEED`, else `DEFAULT_SEED`.
     pub fn configured_seed() -> u64 {
@@ -367,6 +364,14 @@ impl Rng {
         rng_trace::draw(before, self.0, std::panic::Location::caller());
         v
     }
+    /// The draw's raw 32 bits, for a roll the original makes on the generator's integer value (a bit test, a value modulo a count).
+    #[track_caller]
+    pub fn bits(&mut self) -> u32 {
+        let before = self.0;
+        xorshift_unit(&mut self.0);
+        rng_trace::draw(before, self.0, std::panic::Location::caller());
+        (self.0 >> 32) as u32
+    }
     /// Uniform in `lo..hi` (a damage or speed range).
     #[track_caller]
     pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
@@ -427,6 +432,7 @@ pub fn plugin(app: &mut App) {
         .add_message::<Destroyed>()
         .add_message::<Detonate>()
         .add_message::<Shoot>()
+        .add_message::<Tethered>()
         .add_message::<Strike>()
         .add_message::<AsteroidSetup>()
         .init_resource::<crate::data::AsteroidDefs>()
@@ -436,7 +442,21 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             FixedUpdate,
             (
-                (minefield::arm, fire, beam::burn, base_fire, lob::shoot, shells, lob::detonate, lob::blasts, lob::grav_wells, lob::ram_damage, lob::strikes)
+                (
+                    minefield::arm,
+                    fire,
+                    beam::burn,
+                    base_fire,
+                    lob::shoot,
+                    minefield::enlist,
+                    shells,
+                    minefield::think,
+                    lob::detonate,
+                    lob::blasts,
+                    lob::grav_wells,
+                    lob::ram_damage,
+                    lob::strikes,
+                )
                     .chain()
                     .in_set(crate::battle::Step::Guns),
                 (asteroid_deaths, fires, status::tick_nets, crew_repair, sink_clock, note_damagers, deaths).chain().in_set(crate::battle::Step::Upkeep),
@@ -489,7 +509,8 @@ fn engine_rate(
         // The flames fade with the hull as a ship cloaks (1 - level), gone at full cloak.
         let open = 1.0 - cloak.map_or(0.0, |c| c.level());
         f.emitting = !h.destroyed && !section_lost && engine.mult > 0.0 && open > 0.0;
-        f.size_scale = 2.6; // PROVISIONAL: data size 1.6 gives a thread; the reference jet is about hull-wide
+        // PROVISIONAL: fitted against the reference jet as 2.6 when quads were half their size; halved with the quads fixed (#752).
+        f.size_scale = 1.3;
         let thin = particles.as_ref().filter(|p| engine.effect.contains(&p.matching)).map_or(1.0, |p| p.scale);
         (f.rate_scale, f.vel_scale) = (engine.mult * open * thin, engine.mult);
     }
@@ -539,6 +560,11 @@ impl Sinking {
     }
 }
 
+/// The class of an object that holds damage sections: a ship's, an island's or a dragon's (#950).
+pub fn body_class<'a>(lib: &'a Library, ship: Option<&Ship>, base: Option<&ArmedBase>, dragon: Option<&crate::dragons::Dragon>) -> Option<&'a Class> {
+    ship.map(|s| s.class).or(base.map(|b| b.class)).and_then(|c| lib.classes.get(c)).or_else(|| dragon.map(|d| d.class(lib)))
+}
+
 /// Clip time at which a section's chunk is gone: when the clip passes `start` for sections with an effect (always just before the
 /// clip's end), else at `end` (retail's mid hulls carry no effect and have start 0). PROVISIONAL for effect-less sections.
 fn hide_time(d: &crate::data::Destruct) -> f32 {
@@ -549,28 +575,37 @@ fn hide_time(d: &crate::data::Destruct) -> f32 {
 /// when the hull sinks. Fire and the collision with a rock add nothing, so they keep the earlier credit. PROVISIONAL: the original's
 /// rule for the killing blow is not measured; the Game Summary's "Ships Sunk" (`stats.rs`) uses the same last-shooter rule.
 #[derive(Resource, Default)]
-pub struct LastDamager(pub std::collections::HashMap<Entity, Entity>);
+pub struct LastDamager(pub std::collections::HashMap<Entity, (Entity, Option<Side>)>);
 
 fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
     for h in hits.read() {
         if h.shooter != h.victim {
-            last.0.insert(h.victim, h.shooter);
+            last.0.insert(h.victim, (h.shooter, h.side));
         }
     }
 }
 
-/// Gameplay death is immediate (`destroyed`: not a target, no collision, not alive for the rules); the hull keeps its speed and
-/// heading and is steered on by the computer (`collision::tick` drives it while `Sinking`), while the presentation breaks it up for a
-/// few seconds, then removes it. A hull that starts sinking sends one `Destroyed` credited to the ship that last damaged it, which the
-/// rules count as that player's kill ('Player Killed A Object', 'Team has destroyed a ship'). No credit, as in the retail summary, for
-/// a hull the black hole swallowed, for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
-fn deaths(
+/// The destroyed check after the hits (#950), for ships and islands. Gameplay death is immediate (`destroyed`: not a target, no
+/// collision, not alive for the rules); the hull keeps its speed and heading and is steered on by the computer (`collision::tick` drives
+/// it while `Sinking`), while the presentation breaks it up for a few seconds, then removes it. A hull that starts sinking sends one
+/// `Destroyed` credited to the ship that last damaged it, which the rules count as that player's kill ('Player Killed A Object', 'Team
+/// has destroyed a ship') and the statistics as a kill by object kind. No credit for a hull the black hole swallowed (the original
+/// credits the hole's owner; holes have no owner here), for a lifeboat, or when nothing ever damaged it (PROVISIONAL: lifeboats).
+///
+/// An island (base, volcano, armed asteroid) is checked when its core is exactly 0 (the hit routine clamps it there; several bases'
+/// exported cores are meaningless negative values that nothing ever brings to 0): with a section vital to its survival (the large and
+/// small armed asteroids) it starts the same destruction sequence and is credited and counted as a ship is; without one (bases,
+/// volcanoes, the medium armed asteroids) it is only marked dead: out of the target scans and its guns silent, still drawn, nothing
+/// shown. PROVISIONAL: a ship with no vital section still sinks (the original only marks it dead too; no shipped ship reaches it but a
+/// lifeboat a black hole swallows).
+pub(crate) fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
     mut lost: MessageWriter<crate::lifeboats::ShipLost>,
     mut killed: MessageWriter<Destroyed>,
     mut last: ResMut<LastDamager>,
     mut ships: Query<(Entity, &Ship, &mut Health, Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>)>,
+    mut islands: Query<(Entity, &ArmedBase, &mut Health), Without<Ship>>,
 ) {
     for (e, ship, mut hp, swallowed, boat) in &mut ships {
         if hp.destroyed || hp.core > 0.0 {
@@ -578,11 +613,28 @@ fn deaths(
         }
         hp.destroyed = true;
         lost.write(crate::lifeboats::ShipLost(e));
-        if let Some(by) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
-            killed.write(Destroyed { by, victim: e });
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
+            killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", lib.classes[ship.class].name);
+    }
+    for (e, base, mut hp) in &mut islands {
+        if hp.destroyed || hp.core != 0.0 {
+            continue;
+        }
+        hp.destroyed = true;
+        let class = &lib.classes[base.class];
+        // PROVISIONAL (#950: read, not measured in play): the marking and the breakup of an island.
+        if !class.sections.iter().any(|s| s.vital) {
+            info!("{} marked dead", class.name);
+            continue;
+        }
+        if let Some((by, side)) = last.0.remove(&e) {
+            killed.write(Destroyed { by, victim: e, side });
+        }
+        commands.entity(e).insert(Sinking::new());
+        info!("{} destroyed", class.name);
     }
 }
 
@@ -595,17 +647,17 @@ fn breakup(
     mut sfx: MessageWriter<Sfx>,
     children: Query<&Children>,
     assets: Res<AssetServer>,
-    mut ships: Query<(Entity, &Transform, &Ship, &mut Sinking, Option<&damage::DamageFx>)>,
-    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), Without<Ship>>,
+    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, Option<&damage::DamageFx>)>,
+    mut nodes: Query<(&Name, &mut Transform, &mut Visibility), Without<Sinking>>,
 ) {
-    for (e, tf, ship, mut sinking, dfx) in &mut ships {
-        let class = &lib.classes[ship.class];
+    for (e, tf, ship, base, mut sinking, dfx) in &mut ships {
+        let Some(class) = body_class(&lib, ship, base, None) else { continue };
         let clip = breakup_clip(&lib, class);
         let t = (sinking.elapsed - CLIP_DELAY).max(0.0);
         if !sinking.wiped && sinking.elapsed >= CLIP_DELAY {
             sinking.wiped = true;
             if let Some(dfx) = dfx {
-                let vel = tf.rotation * Vec3::NEG_Z * ship.speed;
+                let vel = tf.rotation * Vec3::NEG_Z * ship.map_or(0.0, |s| s.speed);
                 damage::death_wipe(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (tf, class, vel), dfx);
             }
         }
@@ -653,10 +705,18 @@ fn breakup(
 
 /// The break-up clock runs on the tick (the death drive reads it, `Sinking::drive_health`), and so does the end of the break-up:
 /// the hull's presentation goes and the ship is queued for removal at the start of the next tick. `breakup` only draws from it.
-fn sink_clock(mut commands: Commands, lib: Res<Library>, time: Res<Time>, children: Query<&Children>, mut ships: Query<(Entity, &Ship, &mut Sinking, &mut Visibility)>) {
-    for (e, ship, mut sinking, mut vis) in &mut ships {
+#[expect(clippy::type_complexity, reason = "a Bevy query: ships and islands both sink")]
+fn sink_clock(
+    mut commands: Commands,
+    lib: Res<Library>,
+    time: Res<Time>,
+    children: Query<&Children>,
+    mut ships: Query<(Entity, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, &mut Visibility)>,
+) {
+    for (e, ship, base, mut sinking, mut vis) in &mut ships {
         sinking.elapsed += time.delta_secs();
-        let clip = breakup_clip(&lib, &lib.classes[ship.class]);
+        let Some(class) = body_class(&lib, ship, base, None) else { continue };
+        let clip = breakup_clip(&lib, class);
         if sinking.elapsed - CLIP_DELAY < clip.map_or(BREAKUP_FALLBACK, |c| c.duration) {
             continue;
         }
@@ -686,7 +746,7 @@ fn draw(
     lib: Res<Library>,
     command: Query<&crate::ship::TargetSlot, With<crate::PlayerShip>>,
     ships: Query<(Entity, &Transform, &Ship, &Health)>,
-    mission: Option<Res<crate::campaign::Mission>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
 ) {
     if crate::briefing::active(mission.as_deref()) {
         return;
