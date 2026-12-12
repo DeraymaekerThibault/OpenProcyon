@@ -1,5 +1,6 @@
 //! Mesh scene animation clips (`data/animations.json`, docs/re/effects.md "Break-apart animation clips"): keyframed offsets of a
 //! node's position and yaw/pitch/roll from its rest pose. Ships play theirs once on death, base windmills loop theirs.
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -11,15 +12,20 @@ type Key = [f32; 8];
 #[derive(Clone, Debug, Default)]
 pub struct Clip {
     pub duration: f32,
-    /// Per animated element name.
-    motions: HashMap<String, Motion>,
+    /// The elements the clip poses: those it animates, every element above them and every element below them.
+    motions: Vec<Motion>,
+    /// Index into `motions` by element name (the last element of a name: the remake draws one mesh per name).
+    by_name: HashMap<String, usize>,
 }
 
-/// Six channels (x, y, z in game axes, then yaw, pitch, roll in radians). A mesh layer also has its pivot (Bevy axes, where the
-/// layer's mesh holds its turning point) and rest yaw, pitch, roll; other elements have neither.
+/// Six channels (x, y, z in game axes, then yaw, pitch, roll in radians; empty for an element the clip does not animate) and the
+/// element's rest values: its parent (an index into the clip's motions), position and pivot (Bevy axes; a layer's mesh is modelled
+/// about its pivot) and yaw, pitch, roll.
 #[derive(Clone, Debug, Default)]
 struct Motion {
     channels: [Vec<Key>; 6],
+    parent: Option<usize>,
+    pos: Vec3,
     pivot: Vec3,
     rot: [f32; 3],
 }
@@ -35,15 +41,32 @@ pub fn load(root: &std::path::Path) -> Clips {
     scenes
         .map(|(scene, clips)| {
             let clips = clips.as_array().into_iter().flatten().map(|c| {
-                let motions = c["motions"].as_array().into_iter().flatten().filter_map(|m| {
-                    let ch = m["channels"].as_array()?;
-                    let keys = |i: usize| ch.get(i)?.as_array().map(|k| k.iter().map(|k| std::array::from_fn(|j| num(&k[j]))).collect::<Vec<Key>>());
-                    let three = |v: &Value| -> [f32; 3] { std::array::from_fn(|i| num(&v[i])) };
-                    let [px, py, pz] = three(&m["pivot"]);
-                    let motion = Motion { channels: [keys(0)?, keys(1)?, keys(2)?, keys(3)?, keys(4)?, keys(5)?], pivot: crate::data::conv(px, py, pz), rot: three(&m["rot"]) };
-                    Some((m["target"].as_str()?.to_string(), motion))
-                });
-                (c["name"].as_str().unwrap_or("").to_string(), Clip { duration: num(&c["duration"]), motions: motions.collect() })
+                let motions: Vec<_> = c["motions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| {
+                        let ch = m["channels"].as_array()?;
+                        let keys = |i: usize| ch.get(i)?.as_array().map(|k| k.iter().map(|k| std::array::from_fn(|j| num(&k[j]))).collect::<Vec<Key>>());
+                        let three = |v: &Value| -> [f32; 3] { std::array::from_fn(|i| num(&v[i])) };
+                        let at = |v: &Value| {
+                            let [x, y, z] = three(v);
+                            crate::data::conv(x, y, z)
+                        };
+                        let motion = Motion {
+                            channels: [keys(0)?, keys(1)?, keys(2)?, keys(3)?, keys(4)?, keys(5)?],
+                            parent: None,
+                            pos: at(&m["pos"]),
+                            pivot: at(&m["pivot"]),
+                            rot: three(&m["rot"]),
+                        };
+                        Some((m["target"].as_str()?.to_string(), m["node"].as_i64(), m["parent"].as_i64(), motion))
+                    })
+                    .collect();
+                let index: HashMap<i64, usize> = motions.iter().enumerate().filter_map(|(i, (_, node, ..))| Some((node.as_ref().copied()?, i))).collect();
+                let by_name = motions.iter().enumerate().map(|(i, (name, ..))| (name.clone(), i)).collect();
+                let motions = motions.into_iter().map(|(_, _, parent, m)| Motion { parent: parent.and_then(|p| index.get(&p).copied()), ..m }).collect();
+                (c["name"].as_str().unwrap_or("").to_string(), Clip { duration: num(&c["duration"]), motions, by_name })
             });
             (scene.clone(), clips.collect())
         })
@@ -88,24 +111,46 @@ impl Clip {
     pub fn slide(target: &str, duration: f32, x: f32) -> Clip {
         let line = |v: f32| vec![[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [duration, v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
         let channels = [line(x), line(0.0), line(0.0), line(0.0), line(0.0), line(0.0)];
-        Clip { duration, motions: HashMap::from([(target.to_string(), Motion { channels, ..default() })]) }
+        Clip { duration, motions: vec![Motion { channels, ..default() }], by_name: HashMap::from([(target.to_string(), 0)]) }
     }
-    /// The pose of element `name` at clip time `t`, in Bevy axes: the clip's offsets added to the rest position and to the rest
-    /// yaw, pitch, roll, the rotation rebuilt from those angles (yaw about up, then pitch about starboard, then roll about forward)
-    /// and applied about the element's pivot. `rest` is the node as placed without its rest angles (a mesh layer sits at its
-    /// position minus its pivot); its own rotation is kept underneath. None if the clip does not animate it.
-    pub fn pose(&self, name: &str, t: f32, rest: Transform) -> Option<Transform> {
-        let m = self.motions.get(name)?;
-        let v: [f32; 6] = std::array::from_fn(|i| sample(&m.channels[i], t));
+    /// Element `i` in its parent's frame at clip time `t` (None: at rest), Bevy axes: the clip's offsets added to the rest position
+    /// and to the rest yaw, pitch, roll, the rotation rebuilt from those angles (yaw about up, then pitch about starboard, then roll
+    /// about forward), and the element placed at that position minus its pivot turned by that rotation.
+    fn local(&self, i: usize, t: Option<f32>) -> Transform {
+        let m = &self.motions[i];
+        let v: [f32; 6] = std::array::from_fn(|k| t.map_or(0.0, |t| sample(&m.channels[k], t)));
         let [yaw, pitch, roll] = [m.rot[0] + v[3], m.rot[1] + v[4], m.rot[2] + v[5]];
-        let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(-roll);
-        let rotation = rest.rotation * turn;
-        let about_pivot = rest.rotation * m.pivot - rotation * m.pivot;
-        Some(Transform { translation: rest.translation + crate::data::conv(v[0], v[1], v[2]) + about_pivot, rotation, scale: rest.scale })
+        let rotation = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch) * Quat::from_rotation_z(-roll);
+        Transform { translation: m.pos + crate::data::conv(v[0], v[1], v[2]) - rotation * m.pivot, rotation, scale: Vec3::ONE }
     }
-    /// Whether the clip animates `name`.
+    /// Element `i` in the scene's frame: its parents' poses times its own (the scene build's rule, docs/re/effects.md).
+    fn world(&self, i: usize, t: Option<f32>) -> Affine3A {
+        let mut at = self.local(i, t).compute_affine();
+        let mut up = self.motions[i].parent;
+        for _ in 0..32 {
+            let Some(p) = up else { break };
+            at = self.local(p, t).compute_affine() * at;
+            up = self.motions[p].parent;
+        }
+        at
+    }
+    /// The pose of element `name` at clip time `t`: `rest` (the node as the model places it, its rest pose) moved as the clip moves
+    /// the element along its parent chain, its parents' motion included. None if the clip does not pose it.
+    pub fn pose(&self, name: &str, t: f32, rest: Transform) -> Option<Transform> {
+        let &i = self.by_name.get(name)?;
+        let delta = Transform::from_matrix(Mat4::from(self.world(i, None).inverse() * self.world(i, Some(t))));
+        Some(rest * delta)
+    }
+    /// Something hung on element `name` (on the scene's root when None or not in the clip) at `rest` in the model frame, at clip
+    /// time `t`: moved as the clip moves that element. The guns and flags of a breaking-up ship ride on their section or the root
+    /// this way, as the nodes they hang under in the original. None when the clip has no such element.
+    pub fn carry(&self, name: Option<&str>, t: f32, rest: Transform) -> Option<Transform> {
+        let i = name.and_then(|n| self.by_name.get(n).copied()).or_else(|| self.motions.iter().position(|m| m.parent.is_none()))?;
+        Some(Transform::from_matrix(Mat4::from(self.world(i, Some(t)) * self.world(i, None).inverse())) * rest)
+    }
+    /// Whether the clip poses `name`: it animates it, or something above it.
     pub fn animates(&self, name: &str) -> bool {
-        self.motions.contains_key(name)
+        self.by_name.contains_key(name)
     }
 }
 
@@ -158,42 +203,84 @@ fn play_loops(mut commands: Commands, time: Res<Time>, lib: Option<Res<crate::da
 mod tests {
     use super::*;
 
-    fn clip(keys: [Vec<Key>; 6]) -> Clip {
-        Clip { duration: 2.0, motions: HashMap::from([("n".to_string(), Motion { channels: keys, ..default() })]) }
+    fn clip(motions: Vec<(&str, Motion)>) -> Clip {
+        let by_name = motions.iter().enumerate().map(|(i, (n, _))| (n.to_string(), i)).collect();
+        Clip { duration: 2.0, motions: motions.into_iter().map(|(_, m)| m).collect(), by_name }
+    }
+
+    fn line(end: f32, v: f32) -> Vec<Key> {
+        vec![[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [end, v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]]
+    }
+
+    /// The node as the model places it: the element's rest pose along its parent chain.
+    fn rest(c: &Clip, name: &str) -> Transform {
+        Transform::from_matrix(Mat4::from(c.world(c.by_name[name], None)))
     }
 
     #[test]
     fn linear_offsets_move_and_turn_from_the_rest_pose() {
-        let line = |v: f32| vec![[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [2.0, v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
-        let c = clip([line(4.0), line(2.0), line(0.0), line(1.0), vec![], line(0.0)]);
+        let channels = [line(2.0, 4.0), line(2.0, 2.0), line(2.0, 0.0), line(2.0, 1.0), vec![], line(2.0, 0.0)];
+        let c = clip(vec![("n", Motion { channels, ..default() })]);
         let rest = Transform::from_xyz(10.0, 0.0, 0.0);
         let p = c.pose("n", 1.0, rest).unwrap();
         // game +y (forward) is Bevy -z; yaw turns about up
         assert!((p.translation - Vec3::new(12.0, 0.0, -1.0)).length() < 1e-5, "{:?}", p.translation);
         assert!((p.rotation.angle_between(Quat::from_rotation_y(0.5))) < 1e-5);
         assert!(c.pose("other", 1.0, rest).is_none());
-        assert_eq!(c.pose("n", 9.0, rest).unwrap().translation, Vec3::new(14.0, 0.0, -2.0), "held after the last key");
+        assert!((c.pose("n", 9.0, rest).unwrap().translation - Vec3::new(14.0, 0.0, -2.0)).length() < 1e-5, "held after the last key");
     }
 
     #[test]
     fn a_layer_turns_about_its_pivot_at_its_rest_angles_plus_the_clip() {
         // Norville's windmill (BaseSafetytown): blades modelled about a hub 13.19 up (pivot), rest yaw -0.569, the clip one full
         // pitch turn over 16.67 s. The hub stays put and the blade axis is the rest-yawed starboard axis.
-        let pivot = crate::data::conv(0.0, 0.0, 13.19);
-        let turn = vec![[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [16.67, -std::f32::consts::TAU, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]];
+        let (pos, pivot) = (crate::data::conv(-76.7, 26.8, 25.0), crate::data::conv(0.0, 0.0, 13.19));
+        let turn = line(16.67, -std::f32::consts::TAU);
         let channels = [vec![], vec![], vec![], vec![], turn, vec![]];
-        let c = Clip { duration: 16.67, motions: HashMap::from([("w".to_string(), Motion { channels, pivot, rot: [-0.569, 0.0, 0.0] })]) };
-        let rest = Transform::from_translation(crate::data::conv(-76.7, 26.8, 25.0));
-        let hub = rest.translation + pivot;
+        let c = clip(vec![("w", Motion { channels, pos, pivot, rot: [-0.569, 0.0, 0.0], parent: None })]);
+        let rest = rest(&c, "w");
+        assert!((rest.transform_point(pivot) - pos).length() < 1e-4, "at rest the pivot sits on the position");
         for t in [0.0, 2.0, 5.0, 8.335, 12.0] {
             let p = c.pose("w", t, rest).unwrap();
-            assert!((p.transform_point(pivot) - hub).length() < 1e-4, "hub moved at t {t}");
+            assert!((p.transform_point(pivot) - pos).length() < 1e-3, "hub moved at t {t}");
             let axis = p.rotation * Vec3::X;
             let want = crate::data::conv(ops::cos(-0.569f32), ops::sin(-0.569f32), 0.0);
             assert!((axis - want).length() < 1e-4, "spin axis {axis:?} at t {t}");
         }
         let half = c.pose("w", 8.335, rest).unwrap();
-        assert!((half.transform_point(pivot + Vec3::Y) - (hub - Vec3::Y)).length() < 1e-3, "half a turn puts the top blade at the bottom");
+        assert!((half.transform_point(pivot + Vec3::Y) - (pos - Vec3::Y)).length() < 1e-3, "half a turn puts the top blade at the bottom");
+    }
+
+    #[test]
+    fn a_child_follows_its_parents_shift_and_turn_about_the_parents_pivot() {
+        // #964's case: a layer with pivot (2, 0, 0) and rest yaw 90 degrees sits at its position minus the turned pivot; a child
+        // under it (no clip of its own) follows when the clip turns and shifts the parent.
+        let q = std::f32::consts::FRAC_PI_2;
+        let parent = Motion {
+            channels: [line(1.0, 0.0), line(1.0, 3.0), vec![], line(1.0, q), vec![], vec![]],
+            pos: Vec3::new(5.0, 0.0, 0.0),
+            pivot: Vec3::X * 2.0,
+            rot: [q, 0.0, 0.0],
+            parent: None,
+        };
+        let child = Motion { pos: crate::data::conv(1.0, 0.0, 0.0), parent: Some(0), ..default() };
+        let c = clip(vec![("layer", parent), ("child", child)]);
+        let layer = rest(&c, "layer");
+        // yaw 90 degrees turns starboard (Bevy +x) to forward (Bevy -z): the pivot (2, 0, 0) lands at (0, 0, -2)
+        assert!((layer.translation - Vec3::new(5.0, 0.0, 2.0)).length() < 1e-5, "{:?}", layer.translation);
+        assert!((layer.transform_point(Vec3::X * 2.0) - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-5, "the pivot sits on the position");
+        let child_rest = rest(&c, "child");
+        assert!((child_rest.translation - layer.transform_point(Vec3::X)).length() < 1e-5, "the child hangs in the layer's frame");
+        // At t 1 the layer has moved 3 forward and turned another 90 degrees about its pivot; the child keeps its place on the layer.
+        let (lp, cp) = (c.pose("layer", 1.0, layer).unwrap(), c.pose("child", 1.0, child_rest).unwrap());
+        let hub = Vec3::new(5.0, 0.0, -3.0);
+        assert!((lp.transform_point(Vec3::X * 2.0) - hub).length() < 1e-4, "turned about the pivot: {:?}", lp.transform_point(Vec3::X * 2.0));
+        assert!((cp.translation - lp.transform_point(Vec3::X)).length() < 1e-4, "child {:?} left its parent", cp.translation);
+        assert!((cp.rotation * Vec3::X - lp.rotation * Vec3::X).length() < 1e-4 && (cp.rotation * Vec3::Y - lp.rotation * Vec3::Y).length() < 1e-4);
+        // A rest pose placed elsewhere (a model frame offset by the scene root) moves the same way.
+        let shifted = Transform::from_xyz(0.0, -1.0, 4.0) * child_rest;
+        let moved = c.pose("child", 1.0, shifted).unwrap();
+        assert!((moved.translation - (cp.translation + Vec3::new(0.0, -1.0, 4.0))).length() < 1e-4);
     }
 
     #[test]
@@ -202,14 +289,35 @@ mod tests {
         let clips = load(crate::assets_dir());
         let c = find(&clips, "BaseSafetytown", "ENVIRONMENT").expect("Norville's windmill clip");
         assert!((c.duration - 16.667).abs() < 1e-3);
-        let m = &c.motions["WindMill_Layer2"];
+        let m = &c.motions[c.by_name["WindMill_Layer2"]];
         assert!((m.pivot - crate::data::conv(0.0, -0.038, 13.192)).length() < 1e-3, "pivot {:?}; re-import for the pivot", m.pivot);
         assert!((m.rot[0] + 0.569).abs() < 1e-3);
-        let rest = Transform::from_xyz(1.0, 2.0, 3.0);
+        let rest = rest(c, "WindMill_Layer2");
+        let hub = rest.transform_point(m.pivot);
         let quarter = c.pose("WindMill_Layer2", c.duration / 4.0, rest).unwrap();
-        assert!((quarter.transform_point(m.pivot) - (rest.translation + m.pivot)).length() < 1e-3, "hub fixed");
+        assert!((quarter.transform_point(m.pivot) - hub).length() < 1e-3, "hub fixed");
         let axis = crate::data::conv(ops::cos(-0.569f32), ops::sin(-0.569f32), 0.0);
-        let (spin, angle) = (quarter.rotation * Quat::from_rotation_y(0.569)).to_axis_angle();
+        let (spin, angle) = (quarter.rotation * rest.rotation.inverse()).to_axis_angle();
+        let angle = angle.min(std::f32::consts::TAU - angle);
         assert!((spin.dot(axis).abs() - 1.0).abs() < 1e-3 && (angle - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "a quarter turn about the yawed axis");
+    }
+
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn a_sinking_frigates_layers_and_guns_go_down_with_its_root() {
+        // The Navy Frigate's break-apart clip sinks its root node 20.8 units and tilts it: every layer and what hangs on the root
+        // go with it, a layer with channels of its own on top of that.
+        let clips = load(crate::assets_dir());
+        let c = find(&clips, "NavyFrigateShip", "ANIMATION00").expect("the Frigate's clip");
+        let root = c.motions.iter().position(|m| m.parent.is_none()).expect("the root is in the clip");
+        let end = c.duration;
+        let sunk = c.carry(None, end, Transform::IDENTITY).unwrap();
+        assert!((sunk.translation.y + 20.845).abs() < 0.05, "the root sinks: {:?}", sunk.translation);
+        assert_eq!(c.carry(Some("not a node"), end, Transform::IDENTITY).unwrap(), sunk, "unknown carrier: the root");
+        let still = c.motions.iter().position(|m| m.parent == Some(root) && m.channels.iter().all(Vec::is_empty)).expect("a node with no channels under the root");
+        let rest = Transform::from_matrix(Mat4::from(c.world(still, None)));
+        let name = c.by_name.iter().find(|&(_, &i)| i == still).map(|(n, _)| n.clone()).unwrap();
+        let moved = c.pose(&name, end, rest).unwrap();
+        assert!((moved.translation - (sunk * rest).translation).length() < 1e-3, "{name} rides on the root");
     }
 }

@@ -31,7 +31,7 @@ const REDRAW: f32 = 1.0 / 60.0;
 /// How far (units) from its retail points a flag looks for the staff it hangs on.
 const SNAP: f32 = 3.0;
 #[derive(Component)]
-struct Flag {
+pub(crate) struct Flag {
     top: Vec3,
     bottom: Vec3,
     phase: f32,

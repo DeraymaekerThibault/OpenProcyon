@@ -14,7 +14,14 @@ from tools.gamefs import ci_file, ci_files
 from tools.jsonio import write
 from tools.mdb import MdbError
 from tools.mdb import parse as parse_mdb
-from tools.mdb_to_glb import convert, hardpoints, layer_offsets, with_layer_offset
+from tools.mdb_to_glb import (
+    IDENTITY,
+    convert,
+    hardpoints,
+    layer_offsets,
+    parent_yaw,
+    scene_poses,
+)
 from tools.models import model_path
 from tools.msb import parse_scene, parse_scene_file
 from tools.wot import parse_lines, properties, read_wot
@@ -65,10 +72,12 @@ SURFACES = {
 }
 
 
-def debris_record(root, scene, outdir):
+def debris_record(root, scene, outdir, hull=IDENTITY):
     """A section's `debrisMeshScene`: the piece that breaks off when the section is destroyed. Its mesh scene holds one
-    `...Damage_LayerN` node in the hull's model frame; that node's position is the piece's pivot. Writes
-    models/debris/<scene>.glb and returns {model, pivot}, or None when the scene or its mesh is missing."""
+    `...Damage_LayerN` node in the hull's model frame; that node's position is the piece's pivot. `hull` is the hull's root pose
+    (`scene_poses`), which moves the hull's model and so the piece too. PROVISIONAL: the piece's own scene root is not applied
+    (where the original places a piece's scene against its hull is not read; this keeps the piece where its hull layer was drawn).
+    Writes models/debris/<scene>.glb and returns {model, pivot}, or None when the scene or its mesh is missing."""
     if not scene:
         return None
     try:
@@ -85,10 +94,11 @@ def debris_record(root, scene, outdir):
     glb = f"{scene}.glb"
     if not model_path(outdir, glb).exists():
         model_path(outdir, glb, mkdir=True).write_bytes(
-            convert(root, scene, files=[mdb], offsets=True)
+            convert(root, scene, files=[mdb], offsets=True, base=hull)
         )
     # The piece's mesh pivot lands on the layer's position (position minus pivot, plus the pivot): it turns about that point.
-    return dict(model=glb, pivot=list(layer.pos))
+    pivot = scene_poses(nodes, base=hull)[layer.id].apply(layer.pivot)
+    return dict(model=glb, pivot=list(pivot))
 
 
 def destruct_record(text):
@@ -331,8 +341,13 @@ def gun_visual(root, gun, outdir):
 def export(root, ship, outdir):
     nodes = load(root, ship)
     scene = scene_name(nodes)
-    hp = {n.label: (n, pos) for n, pos in hardpoints(root, scene)}
+    # A ship's model frame is its scene root's frame (the root's offset moves the whole drawn ship, its guns and hit meshes with it);
+    # bases and islands are placed by their `scene_origin` (docs/re/scenery-placement.md).
+    with_root = ship.startswith("Ship_")
+    hp = {n.label: (n, pos) for n, pos in hardpoints(root, scene, with_root)}
     msb = {n.id: n for n in parse_scene_file(root, scene)}
+    poses = scene_poses(list(msb.values()), with_root)
+    hull = next((poses[n.id] for n in msb.values() if n.parent not in msb), IDENTITY)
     guns, gun_defs, bullets, skipped = [], {}, {}, []
     for _, label, assoc in associations(nodes, "GunPlacement"):
         gun, arc, bank = assoc.split(",")[:3]
@@ -366,10 +381,6 @@ def export(root, ship, outdir):
                 close = difflib.get_close_matches(label, list(hp), n=1, cutoff=0.85)
                 label = close[0] if close else label
             node, pos = hp[label]
-            # Base gun nodes use their tower mesh's coordinates; the tower's own origin must not be added again, only the
-            # offset that places that mesh layer in scenery.
-            if ship.startswith(("Base_", "Island_")):
-                pos = with_layer_offset(layer_offsets(root, scene), msb, node)
         except (KeyError, FileNotFoundError, ValueError) as e:
             skipped.append(f"{label}:{gun}:{e}")
             continue
@@ -382,7 +393,7 @@ def export(root, ship, outdir):
                 bank=bank,
                 pos=list(pos),
                 rot=list(node.rot),
-                yaw=node.rot[0],
+                yaw=parent_yaw(poses, node),
                 parent_layer=(
                     parent.name if parent and parent.kind == "DamageSection" else None
                 ),
@@ -411,12 +422,12 @@ def export(root, ship, outdir):
         return out
 
     sections = []
-    # A ship's hit meshes in its model frame, like its model and hardpoints: each layer at its position minus its pivot. Bases and
+    # A ship's hit meshes in its model frame, like its model and hardpoints: each layer at its pose (`scene_poses`). Bases and
     # islands keep their meshes' own frame (their placement: docs/re/scenery-placement.md).
     shifts = (
         {}
         if ship.startswith(("Base_", "Island_", "Asteroid_"))
-        else layer_offsets(root, scene)
+        else layer_offsets(root, scene, with_root)
     )
     for mesh, label, assoc in associations(nodes, "DamageSection"):
         a = kv(assoc)
@@ -433,9 +444,10 @@ def export(root, ship, outdir):
         # The triangles are the detail level retail collides with; the box also covers the full-detail model (it feeds aim points,
         # ring and radius, which were measured on the visible hull).
         m = models[min(collision_lods(root)(mesh), len(models) - 1)]
-        d = shifts.get(mesh.lower(), (0.0, 0.0, 0.0))
-        xs = list(zip(*[v.pos for v in models[0].vertices + m.vertices], strict=True))
-        xs = [[c + d[i] for c in axis] for i, axis in enumerate(xs)]
+        d = shifts.get(mesh.lower(), IDENTITY)
+        xs = list(
+            zip(*[d.apply(v.pos) for v in models[0].vertices + m.vertices], strict=True)
+        )
         sections.append(
             dict(
                 layer=mesh,
@@ -458,13 +470,13 @@ def export(root, ship, outdir):
                     a.get("destructFx", "").replace("{", "").split() or [None]
                 )[0],
                 destruct=destruct_record(a.get("destructFx")),
-                debris=debris_record(root, a.get("debrisMeshScene"), outdir),
+                debris=debris_record(root, a.get("debrisMeshScene"), outdir, hull),
                 aabb=[[min(c) for c in xs], [max(c) for c in xs]],
                 tris=[
-                    round(c + o, 3)
+                    round(c, 3)
                     for a, b, c3, _ in m.faces
                     for i in (a, b, c3)
-                    for c, o in zip(m.vertices[i].pos, d, strict=True)
+                    for c in d.apply(m.vertices[i].pos)
                 ],
             )
         )

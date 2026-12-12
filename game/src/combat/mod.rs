@@ -687,8 +687,11 @@ pub struct HeldAtZero;
 #[derive(Component)]
 pub struct RuleDestroyed;
 
-/// The break-up's drawing between ticks: the class explosion and the death sound at the kill, and the clip's pose of the section nodes.
-/// What happens on the ticks (the 0.14 s step, the hidden sections and their bursts, the removal) is `sink_clock`'s.
+/// The break-up's drawing between ticks: the class explosion and the death sound at the kill, and the clip's pose of the section nodes
+/// and of what hangs on them (`Clip::carry`: a gun on its section's layer, a flag on the scene's root, as their nodes hang in the
+/// original). What happens on the ticks (the 0.14 s step, the hidden sections and their bursts, the removal) is `sink_clock`'s.
+#[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
+#[expect(clippy::type_complexity, reason = "a Bevy query: the guns and flags hung on the hull")]
 fn breakup(
     mut commands: Commands,
     lib: Res<Library>,
@@ -696,10 +699,11 @@ fn breakup(
     mut rng: Local<Rng>,
     mut sfx: MessageWriter<Sfx>,
     children: Query<&Children>,
-    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking)>,
+    mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, Option<&GunStates>)>,
     mut nodes: Query<(&Name, &mut Transform), Without<Sinking>>,
+    mut hung: Query<(&mut Transform, Has<crate::flag::Flag>), (Without<Name>, Without<Sinking>, Or<(With<GunPart>, With<crate::flag::Flag>)>)>,
 ) {
-    for (e, tf, ship, base, mut sinking) in &mut ships {
+    for (e, tf, ship, base, mut sinking, guns) in &mut ships {
         let Some(class) = body_class(&lib, ship, base, None) else { continue };
         if !sinking.banged {
             sinking.banged = true;
@@ -721,6 +725,22 @@ fn breakup(
                 && let Some(pose) = clip.pose(&class.sections[i].layer, t, rest)
             {
                 *ntf = pose;
+            }
+        }
+        for (k, g) in guns.iter().flat_map(|g| g.0.iter().enumerate()) {
+            let Some(m) = class.mounts.get(k) else { continue };
+            let layer = m.parent.and_then(|i| class.sections.get(i)).map(|s| s.layer.as_str());
+            if let Ok((mut gtf, _)) = hung.get_mut(g.root)
+                && let Some(pose) = clip.carry(layer, t, Transform { translation: m.pos, rotation: m.rot, ..default() })
+            {
+                *gtf = pose;
+            }
+        }
+        for c in children.get(e).ok().into_iter().flat_map(|c| c.to_vec()) {
+            if let Ok((mut ftf, true)) = hung.get_mut(c)
+                && let Some(pose) = clip.carry(None, t, Transform::IDENTITY)
+            {
+                *ftf = pose;
             }
         }
     }
