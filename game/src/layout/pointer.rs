@@ -30,13 +30,15 @@ pub(super) fn cursor(
     ig: crate::menu::InGame,
     loading: Option<Res<crate::loading::Loading>>,
     dialog: Option<Res<crate::commands::net::NetDialog>>,
+    crew: Option<Res<crate::crew_arms::ScreenModel>>,
     mut shown: Query<(&mut Node, &mut ImageNode, &mut Visibility), With<LayoutCursor>>,
     mut current: Local<String>,
 ) {
     let cursors = &loaded.0.pointer.cursors;
-    // No pointer over a loading battle's cover (input is dropped until it lifts); none under a network dialog either, which is drawn
-    // above it: the system pointer shows there (#849).
-    let in_battle = crate::menu::battle_owns_pointer(*state.get(), ig.page(), dialog.is_some_and(|d| d.0.is_some())) && loading.is_none();
+    // No pointer over a loading battle's cover (input is dropped until it lifts); none under a network dialog (#849) or the Crew &
+    // Arms screen (#984) either, which are drawn above it: the system pointer shows there.
+    let covered = crate::menu::covered(dialog.as_deref(), crew.as_deref());
+    let in_battle = crate::menu::battle_owns_pointer(*state.get(), ig.page(), covered) && loading.is_none();
     let pick = match hover.0 {
         Some((sprite, at)) => hl::cursor_key(sprite).and_then(|k| cursors.get(k).map(|c| (k, c, at))),
         None if in_battle => window.cursor_position().and_then(|at| cursors.get(hl::DEFAULT_CURSOR).map(|c| (hl::DEFAULT_CURSOR, c, at))),
@@ -208,6 +210,24 @@ pub(crate) fn seen(app: &mut App) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #984: the campaign's Crew & Arms screen covers the battle (and the drawn pointer): the system pointer shows over it, also
+    /// when the frame before had a context cursor over a ship.
+    #[test]
+    fn the_system_pointer_shows_over_the_crew_screen() {
+        let (mut app, win) = test_app();
+        app.world_mut().resource_mut::<NextState<crate::menu::Screen>>().set(crate::menu::Screen::Battle);
+        app.world_mut().get_mut::<Window>(win).unwrap().set_cursor_position(Some(Vec2::new(640.0, 360.0)));
+        app.update();
+        assert_eq!(seen(&mut app), Some("drawn"), "the battle's own pointer");
+        app.insert_resource(crate::options_menu::HoverCursor(Some((hl::cursor_sprite("attack").unwrap(), Vec2::new(640.0, 360.0)))));
+        app.insert_resource(crate::crew_arms::ScreenModel { open: true, ..default() });
+        app.update();
+        assert_eq!(seen(&mut app), Some("system"), "over the Crew & Arms screen");
+        app.insert_resource(crate::crew_arms::ScreenModel::default());
+        app.update();
+        assert_eq!(seen(&mut app), Some("drawn"), "the battle's pointer is back when the screen closes");
+    }
 
     #[test]
     fn a_cursor_puts_its_hot_point_on_the_mouse() {
