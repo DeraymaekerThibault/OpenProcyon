@@ -135,6 +135,22 @@ without any. PROVISIONAL: the captain before the first mate as a gunner's stand-
 sight (`boarding::Skill::handling`, `scan`) rather than the per-crewman values; a ship the human captures keeps its generic crew (the
 original gives it a fresh generic crew of unread level).
 
+## The campaign command ship's fixed captain and first mate (read from the original, unchecked against play, 2026-12)
+Nothing in the crew data marks Jim Hawkins or Mister Onyx as fixed: the rule lives in the in-battle Crew & Arms screen (the one a
+campaign mission opens with 'Open Crew and Arms Screens'; mission 3 is the first). Every time that screen opens, before it is shown:
+1. Each slot of every post of every own ship that holds one of the two is given the Navy default hand (rating 1 in every skill,
+   costing nothing), and the man goes back to the hiring pool. A ship they leave therefore has a rating-1 captain or first mate, not an
+   empty post.
+2. Jim is seated as captain and Onyx as first mate of the first ship of the screen's list, the command ship. This costs no points. The
+   man they replace goes back to the pool; his cost is not given back.
+3. Everyone seated on any ship is taken out of the pool, so neither of the two can be picked for another post or ship.
+Inside a battle the screen refuses, without any message, to dismiss Jim from a captain post or Onyx from a first-mate post, and to hire
+someone onto those posts while they hold them. Dismissing anyone else gives his cost back and puts a default hand in his slot.
+Every Navy hull has one captain slot and at most one first-mate slot, so "seated" means alone at the post.
+Remake: `crew_arms::Outfit::pinned` while the screen is open, the refusals in `crew_arms::screen`. Differences: a slot the two leave is
+emptied (so the missing-post stand-in applies) instead of getting the default hand; a refusal shows a message; a displaced captain stays
+hired rather than losing his cost.
+
 ## Engineers lower the critical-hit chance of their own ship (unchecked against play, 2026-11, not yet measured in play)
 For every section a hit reaches, including the neighbours that take the 0.4 spill, the chance of a critical on that section is
 (1 - E) x the bullet's per-material `Chance of Critical Damage`, held between 0 and 1, where E = the mean over the ship's engineer slots
