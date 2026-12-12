@@ -474,7 +474,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat:
     let animals = env["animals"].as_array().cloned().unwrap_or_default();
     // An import from before skirmish maps exported their whale has none: no whales rather than a panic.
     let animals = if whale["scene"].is_string() { animals } else { vec![] };
-    // The hull (an import from before #962 has none: the shipped whale's) and the collision box, in Bevy axes.
+    // The hull (an import from before #962 has none: the spec's rounded values) and the collision box, in Bevy axes.
     let hull = swim::Hull::from_json(&whale["physics"]);
     let (a, b) = (game_to_bevy(&whale["min"]), game_to_bevy(&whale["max"]));
     let bounds = [a.min(b), a.max(b)];

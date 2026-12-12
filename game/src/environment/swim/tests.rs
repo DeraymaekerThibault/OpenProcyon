@@ -8,7 +8,7 @@ const DT: f32 = crate::TICK_SECS;
 const BOUNDS: [Vec3; 2] = [Vec3::new(-2.5, -3.0, -6.0), Vec3::new(2.5, 3.0, 1.0)];
 
 fn whale(heading: f32) -> Swim {
-    Swim::new(Hull::RETAIL, BOUNDS, heading)
+    Swim::new(Hull::FALLBACK, BOUNDS, heading)
 }
 
 /// Runs the whale for `secs` as the tick does: the physics step, then the think when its clock is due. Returns every position.
@@ -25,14 +25,15 @@ fn run(s: &mut Swim, pos: &mut Vec3, from: f32, secs: f32) -> Vec<Vec3> {
         .collect()
 }
 
-/// The rules' Velocity over the hull's top speed (11.111), held to 0..1: 12 is full throttle, 8 is 0.72; at 0 the whale never moves.
+/// The rules' Velocity over the hull's top speed (the fallback's 11.1), held to 0..1: 12 is full throttle, 8 about 0.72; at 0 the whale
+/// never moves.
 #[test]
 fn the_rules_velocity_is_a_throttle_fraction_of_the_top_speed() {
     let mut s = whale(0.0);
     s.set_speed(12.0);
     assert_eq!(s.throttle, 1.0);
     s.set_speed(8.0);
-    assert!((s.throttle - 0.72).abs() < 1e-5, "{}", s.throttle);
+    assert!((s.throttle - 8.0 / 11.1).abs() < 1e-6, "{}", s.throttle);
     s.set_speed(0.0);
     s.follow = PathFollower::new(vec![Vec3::ZERO, Vec3::NEG_Z * 10_000.0], 1, PathMode::ToEnd);
     let mut pos = Vec3::ZERO;
@@ -41,7 +42,19 @@ fn the_rules_velocity_is_a_throttle_fraction_of_the_top_speed() {
     s.set_speed(8.0);
     run(&mut s, &mut pos, 5.0, 20.0);
     let speed = s.velocity().length();
-    assert!((speed - 8.0).abs() < 0.3, "it settles near 0.72 x 11.111: {speed}");
+    assert!((speed - 8.0).abs() < 0.3, "it settles near its Velocity: {speed}");
+}
+
+/// The imported hull (missions 1, 2 and Shadow Dance): Velocity 12 is full throttle and 8 is 0.72 of its top speed, as the missions use them.
+#[test]
+#[ignore = "needs imported assets"]
+fn the_imported_hull_takes_the_missions_velocities() {
+    let data: Value = serde_json::from_slice(&std::fs::read(crate::assets_dir().join("maps/mission01/mission.json")).unwrap()).unwrap();
+    let mut s = Swim::new(Hull::from_json(&data["environment"]["whale"]["physics"]), BOUNDS, 0.0);
+    s.set_speed(12.0);
+    assert_eq!(s.throttle, 1.0);
+    s.set_speed(8.0);
+    assert!((s.throttle - 0.72).abs() < 1e-5, "{}", s.throttle);
 }
 
 /// A corner: the rudder is set only on thinks (0.5 s apart), as heading error / 20 degrees held to 1, and the heading turns at the
@@ -134,7 +147,7 @@ fn teleport_loop_jumps_on_the_next_think_and_loop_turns_straight_back() {
 fn the_bob_dives_for_a_half_cycle_and_the_trim_climbs_to_its_limit() {
     let mut s = whale(0.0);
     s.set_speed(12.0);
-    assert_eq!(Hull::RETAIL.bob_steps(), 75);
+    assert_eq!(Hull::FALLBACK.bob_steps(), 75);
     let mut pos = Vec3::ZERO;
     for _ in 0..75 {
         s.step(&mut pos, DT);

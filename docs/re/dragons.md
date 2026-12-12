@@ -43,9 +43,9 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
 
 
 ## Space animals: whales (unchecked against play, 2026-11; not measured; #962)
-- **Hull** (`Animal_SpaceWhale.wot`, exported as `environment.whale.physics`): mass 2000, max thrust 30000, max speed 11.111, rotational friction
-  20, max angular acceleration 30.46, Max Dive Pitch 0.5, Max Climb Pitch 0.7, Dive Time 2.5; box -2.5..2.5 across, -1..6 along, -3..3 high. The
-  manta ray (mission 2) has the same rules with max speed 10.111, angular acceleration 30.463 and Max Dive Pitch 0.2, no collision response and no
+- **Hull** (`Animal_SpaceWhale.wot`, exported as `environment.whale.physics`): mass 2000, max thrust 30000, max speed 11.1, rotational friction
+  20, max angular acceleration 30.5, Max Dive Pitch 0.5, Max Climb Pitch 0.7, Dive Time 2.5; box -2.5..2.5 across, -1..6 along, -3..3 high. The
+  manta ray (mission 2) has the same rules with max speed 10.1, the same angular acceleration and Max Dive Pitch 0.2, no collision response and no
   shot contact. Both are free in height. A whale moves by the ship physics (movement.md) with these numbers: the rudder law turns it (yaw only),
   its thrust runs along its body's forward axis against the linear drag, so its steady speed is throttle x top speed.
 - **Think**: every 0.5 s of game time, the first 0.5 s + 0.05 s x (n mod 10) after creation (n: its number among the battle's animals). If its path
@@ -67,7 +67,7 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
 - **Rules**: 'Setup Space Animal Flock' builds each member's waypoint list from the named path, every point moved by the member's offset from its
   group's centroid (all three axes, read when the rule runs), sets the follow mode and, with Find Closest Point, starts every member at the point
   nearest the centroid (3-D, first on ties). Its Velocity (a whole number) becomes the throttle: Velocity / top speed, held to 0..1;
-  'Set Group Space Objects velocity' sets the same throttle. Missions: 12 on the 11.111 hull is full throttle, 8 is 0.72.
+  'Set Group Space Objects velocity' sets the same throttle. Missions: 12 on the 11.1 hull is full throttle, 8 is 0.72.
 - **Contact and shots**: docs/re/collision.md "Dragons and whales in contact". A whale is never in a ship's or a dragon's avoid list.
 - Remake: `environment::swim` (`Swim::step`, `think`, `flock`, `contact`), `environment::update`. PROVISIONAL: the two creation draws are made at
   the whale's first tick in creation order (phase, then k); a hidden whale neither moves nor thinks and its think clock starts at its first shown

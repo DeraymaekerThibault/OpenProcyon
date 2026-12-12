@@ -19,16 +19,17 @@ pub struct Hull {
     pub dive_time: f32,
 }
 impl Hull {
-    /// The shipped whale's numbers, for an import made before the hull was exported (#962).
-    pub const RETAIL: Hull = Hull {
-        phys: crate::data::Physics { mass: 2000.0, thrust: 30000.0, max_speed: 11.111111, rot_friction: 20.0, max_ang_acc: 30.461155 },
+    /// The hull of an import made before it was exported (#962): the spec's rounded values (docs/re/dragons.md "Space animals"), not
+    /// the retail record; an import has the exact ones.
+    pub const FALLBACK: Hull = Hull {
+        phys: crate::data::Physics { mass: 2000.0, thrust: 30000.0, max_speed: 11.1, rot_friction: 20.0, max_ang_acc: 30.5 },
         dive_pitch: 0.5,
         climb_pitch: 0.7,
         dive_time: 2.5,
     };
-    /// From `environment.whale.physics`; a missing field keeps the shipped whale's.
+    /// From `environment.whale.physics`; a missing field keeps the fallback's.
     pub fn from_json(v: &Value) -> Hull {
-        let r = Hull::RETAIL;
+        let r = Hull::FALLBACK;
         let num = |k: &str, d: f32| v[k].as_f64().map_or(d, |x| x as f32);
         Hull {
             phys: crate::data::Physics {
