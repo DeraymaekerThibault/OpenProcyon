@@ -488,7 +488,29 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             Fx::Towable(u, on) => marker(commands, u, !on, crate::docking::NoTow),
             Fx::Movable(u, on) => marker(commands, u, !on, crate::collision::Pinned),
             Fx::Collidable(u, on) => marker(commands, u, !on, crate::collision::Ghost),
-            Fx::Captain(u, human) => each_ship(ships, u, |s| s.mission.human = human),
+            Fx::Captain(u, human) => {
+                let handed: Vec<Entity> = u.iter().copied().filter(|e| human && ships.contains(*e)).collect();
+                each_ship(ships, u, |s| s.mission.human = human);
+                // The original sets the owning player's control to human; here one human plays one fleet, so the ship's owner is
+                // handed over by moving the ship into the human's fleet.
+                // Each ship in turn becomes the primary, so the last one ends up commanding: it is promoted first, then the others join
+                // the fleet under it (a promotion retires the command ship before it, which would remove a rule-placed one).
+                if let Some(&last) = handed.last() {
+                    commands.queue(move |w: &mut World| {
+                        let player = rules_human(w, last);
+                        crate::ship::promote(w, player, last, true);
+                        let Some(side) = crate::commands::fleet_of(w, player) else { return };
+                        for &e in &handed[..handed.len() - 1] {
+                            if w.get::<Health>(e).is_some_and(|h| !h.destroyed)
+                                && let Some(mut s) = w.get_mut::<Ship>(e)
+                            {
+                                s.side = side;
+                            }
+                        }
+                        crate::ship::reconcile_fleets(w);
+                    });
+                }
+            }
             Fx::Cloak(u, on, ai_override) => {
                 // Through the cloak's own gates only (`cloak::rule_order`): a TRUE inside the 5 s idle gate does nothing.
                 for e in u {

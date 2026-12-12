@@ -268,7 +268,8 @@ pub enum Fx {
     Towable(Vec<Entity>, bool),
     Movable(Vec<Entity>, bool),
     Collidable(Vec<Entity>, bool),
-    /// 'Set Group/Unit AI Captain': human control flag; Captain_Human also emits a primary-ship handoff.
+    /// 'Set Group/Unit AI Captain': the captain flag of each ship; with Captain_Human (true) each ship in turn is also handed to the
+    /// human: it joins the human's fleet as its primary and is selected (`ship::promote`).
     Captain(Vec<Entity>, bool),
     WarningShots(Vec<Entity>, bool),
     /// 'Set Group/Unit Cloak State': (units, cloaked, AI may drop it to fire) (cloak.rs).

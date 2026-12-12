@@ -79,9 +79,9 @@ pub struct Script {
     /// Star map switches set by rules: the current objective point's visibility (PROVISIONAL default shown) and per-name map text visibility.
     pub point_on_map: bool,
     pub map_text: HashMap<String, bool>,
-    /// Skirmish `Setup Team Objective`: team name id -> (current objective point name, active task names). A setup activates its task
-    /// (older ones stay active), sets the point when the name exists in the map and clears it for "NO OBJECTIVE POINT"; any other
-    /// unknown name leaves the point as it was (decoded).
+    /// `Setup Team Objective`: team name id -> (current objective point name, active task names), kept only for the teams of the
+    /// battle's humans (each machine shows its own human's team). A setup activates its task (older ones stay active), sets the point
+    /// when the name exists in the map and clears it for "NO OBJECTIVE POINT"; any other unknown name leaves the point as it was.
     pub(in crate::rules) team_objectives: HashMap<String, (String, Vec<String>)>,
     pub(in crate::rules) hold_fire: HashSet<Owner>,
     /// The battle's alliance table while the script steps (the ECS lends it the `alliances::Alliances` resource: `lend`); a script
@@ -156,8 +156,9 @@ pub struct Script {
     /// The map's teams: team name id -> its players (`set_teams`), on every map. A team condition naming a team not in this list holds
     /// for nobody.
     pub(in crate::rules) teams: HashMap<String, Vec<Owner>>,
-    /// 'Grant Team X Points' totals per team name id ('Team has X points').
-    pub team_points: HashMap<String, i32>,
+    /// Each player's score: 'Grant Team X Points' adds the points shared over the team's players ('Team has X points' sums them,
+    /// 'Team With Most Points Wins' compares them).
+    pub(in crate::rules) scores: HashMap<Owner, f64>,
     /// Event conditions (kills, captures, per-unit volume entries): events seen and events already reported, per condition key.
     /// PROVISIONAL: a rule that fires reports one pending event, so a repeating rule fires once per event.
     pub(in crate::rules) events: HashMap<EventKey, (u32, u32)>,
@@ -165,9 +166,6 @@ pub struct Script {
     pub(in crate::rules) consume: Vec<EventKey>,
     /// The TWT's players (the capture conditions credit a captor's allies too).
     pub(in crate::rules) players: Vec<String>,
-    /// 'Set Current Objective Point On Ship': the objective marker follows this unit (`point_pos`).
-    pub(in crate::rules) point_on: Option<String>,
-    pub point_pos: Option<Vec3>,
     pub(in crate::rules) kills: HashMap<(String, bool), u32>,
     pub hint: String,
     pub(in crate::rules) warned: HashSet<String>,
@@ -326,6 +324,16 @@ impl Script {
         let texts: Vec<&str> = tasks.iter().filter_map(|n| self.tasks.iter().find(|t| &t.name == n)).map(|t| t.text.as_str()).filter(|t| !t.is_empty()).collect();
         let text = (!texts.is_empty()).then(|| texts.join("\n"));
         Some((position, text))
+    }
+    /// A team's points: the sum of its players' scores ('Team has X points').
+    pub fn team_score(&self, team: &str) -> f64 {
+        self.teams.get(team).into_iter().flatten().map(|p| self.scores.get(p).copied().unwrap_or(0.0)).sum()
+    }
+    /// The current objective point (an index into the mission's points, which 'Set Current Objective Point On Ship' appends to): its
+    /// name and its world position.
+    pub fn objective(&self) -> Option<(&str, Vec3)> {
+        let p = &self.points[self.point?];
+        Some((p["Name"].as_str().unwrap_or(""), crate::game_to_bevy(&p["Position"])))
     }
     /// The team (name id) `player` plays for.
     pub fn team_of(&self, player: &str) -> Option<&str> {

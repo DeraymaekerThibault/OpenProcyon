@@ -391,7 +391,7 @@ pub fn autoplay_end(
         _ => return,
     };
     // Where the run stood, for triage: the objective point and the active tasks.
-    let point = sc.point.and_then(|i| mission.data["points"][i]["Name"].as_str()).unwrap_or("none");
+    let point = sc.objective().map_or("none", |(name, _)| name);
     info!("autoplay state point={point:?} tasks={:?}", sc.tasks_text());
     info!("autoplay end outcome={outcome:?} time={:.0} never_fired={:?}", sc.time, sc.never_fired());
     crate::rules::write_report(&mission.map, sc, None);

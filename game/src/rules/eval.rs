@@ -24,6 +24,9 @@ use state::Runs;
 pub use state::Script;
 pub use types::*;
 
+/// The name 'Set Current Objective Point On Ship' gives the points it adds (one fixed name; a mission's own points never use it).
+pub(in crate::rules) const SHIP_POINT: &str = "OBJECTIVE POINT ON SHIP";
+
 impl Script {
     pub fn new(data: &Value, media: Value) -> Script {
         let player = data["player_start"]["name"].as_str().unwrap_or(PLAYER).to_string();
@@ -131,7 +134,7 @@ impl Script {
             destroyed: vec![],
             sunk: vec![],
             teams: HashMap::new(),
-            team_points: HashMap::new(),
+            scores: HashMap::new(),
             team_objectives: HashMap::new(),
             events: HashMap::new(),
             consume: vec![],
@@ -144,8 +147,6 @@ impl Script {
                 .map(|(name, ids)| (name.clone(), ids.as_array().into_iter().flatten().filter_map(Value::as_i64).collect()))
                 .collect(),
             gun_pending: vec![],
-            point_on: None,
-            point_pos: None,
             kills: HashMap::new(),
             hint: String::new(),
             warned: HashSet::new(),
@@ -243,7 +244,6 @@ impl Script {
         let first = |spec: Option<&str>| members(&w, spec?).into_iter().find(|u| u.alive).map(|u| u.e);
         self.cam.attach_e = first(self.cam.attach.as_ref().map(|a| a.0.as_str()));
         self.cam.focus_e = first(self.cam.focus_unit.as_deref());
-        self.point_pos = self.point_on.as_deref().and_then(|sp| members(&w, sp).into_iter().find(|u| u.alive)).map(|u| u.pos);
         for (tower, towed) in std::mem::take(&mut self.tow_specs) {
             if let (Some(a), Some(bb)) = (ids(&w, &tower).first(), ids(&w, &towed).first()) {
                 out.push(Fx::Tow(*a, *bb));

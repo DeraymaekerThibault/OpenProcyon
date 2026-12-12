@@ -166,8 +166,8 @@ fn human_captain_actions_hand_over_the_primary_ship() {
         candidate.e = Entity::from_raw_u32(30).unwrap();
         let mut out = vec![];
         s.act(action, &[candidate.clone()], &mut out, rule);
-        assert!(matches!(&out[0], Fx::Captain(ids, true) if ids == &[candidate.e]), "{rule}");
-        assert!(matches!(&out[1], Fx::Primary(ids) if ids == &[candidate.e]), "{rule}");
+        // Captain_Human alone hands the ship over (the apply step promotes it, `Fx::Captain`).
+        assert!(matches!(&out[..], [Fx::Captain(ids, true)] if ids == &[candidate.e]), "{rule}");
         let mut ai_action = action.clone();
         ai_action["AI Stance"] = serde_json::json!("Captain_AI");
         out.clear();
@@ -315,9 +315,9 @@ fn convoy_raid_scores_team_points_once_per_event() {
     // convoy 1: SS Labrador 127 .. SS Nova Scotia 130
     let mut w: Vec<Unit> = (127..=130).map(|id| ship(&mut world, id, "convoy ship")).collect();
     s.tag(&mut w);
-    let pts = |s: &Script, t: &str| s.team_points.get(t).copied().unwrap_or(0);
+    let pts = |s: &Script, t: &str| s.team_score(t);
     s.step(&w, 0.1, false);
-    assert_eq!((pts(&s, navy), pts(&s, pirates)), (0, 0));
+    assert_eq!((pts(&s, navy), pts(&s, pirates)), (0.0, 0.0));
     // two convoy ships reach safety: +100 each, one per rule firing, never again for the same ship
     for u in &mut w[..2] {
         u.pos = Vec3::new(safety.x, 0.0, -safety.y);
@@ -325,7 +325,7 @@ fn convoy_raid_scores_team_points_once_per_event() {
     for _ in 0..4 {
         s.step(&w, 0.1, false);
     }
-    assert_eq!(pts(&s, navy), 200);
+    assert_eq!(pts(&s, navy), 200.0);
     // a pirate sinks one (+50 to the pirates); the Navy sinking another is a screw-up (+70 to the pirates)
     w[2].alive = false;
     s.record_destroyed("pirate1", w[2].e);
@@ -334,7 +334,7 @@ fn convoy_raid_scores_team_points_once_per_event() {
     for _ in 0..3 {
         s.step(&w, 0.1, false);
     }
-    assert_eq!((pts(&s, navy), pts(&s, pirates)), (200, 120));
+    assert_eq!((pts(&s, navy), pts(&s, pirates)), (200.0, 120.0));
     assert!(s.cond(&serde_json::json!({"Type": "Team has X points", "Team Name": pirates, "Points": 120}), &w, false));
     assert!(!s.cond(&serde_json::json!({"Type": "Team has X points", "Team Name": pirates, "Points": 400}), &w, false));
 }
@@ -1126,6 +1126,7 @@ fn team_objectives_resolve_to_a_point_and_a_task_text() {
     });
     let mut sc = Script::new(&data, Value::Null);
     sc.set_teams(vec![("NAVY".into(), vec!["navy".into()]), ("PIRATES".into(), vec!["pirate".into()])]);
+    sc.set_humans(vec!["navy".into(), "pirate".into()]);
     let mut out = vec![];
     let w: Vec<Unit> = vec![];
     for (team, point, task) in [("NAVY", "navy target", "navy obj"), ("PIRATES", "NO OBJECTIVE POINT", "pirate obj")] {

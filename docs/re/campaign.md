@@ -117,6 +117,31 @@ down to a floor of 0 otherwise) is never compared, and the loader appends rules 
   true once every ship tested so far passed (ships in group order, non-ships skipped), so it is the first ship's result; an empty group is
   false. The remake's group order is the map's listed ids of a named group, then world object id (PROVISIONAL for an owner's fleet).
 
+### Rule actions (#960)
+
+- **Set Current Objective Point On Ship**: if the group has a ship, a new objective point is appended at the group's first ship's
+  x, y, z at that moment, under one fixed name, and the current objective becomes the FIRST point of that name. It is a snapshot: the
+  marker does not follow the ship, and a second run keeps pointing at the first run's position (the new points pile up unused). It does
+  not touch the star-map visibility. Mission 9's "Dark Matter Ignited" is the only shipped use. The remake's fixed name is its own
+  (`SHIP_POINT`); the first ship is the group's first listed id (as the damage test).
+- **Team points**: each player has a score, read only by the rules (no end screen or display shows it). Grant Team X Points adds
+  points / (number of players of the team) to each of the team's players (not rounded); Team has X points is true when the sum of its
+  players' scores is at least X. Team With Most Points Wins walks all players with the best score so far starting at 0: a higher score
+  restarts the entry list with that player's team, an equal one adds that player's team again, a lower or negative one is ignored. With
+  exactly one entry that team wins; otherwise the winner is left unchanged (two players of one team on top give two entries; with
+  everyone at 0 every player ties). Only Convoy Raid uses team points; no shipped map uses the most-points action. The remake's team
+  players are the map's players of that team index (`map_teams`).
+- **Set Ships Slowdown Factor** looks the group up and does nothing; **Set Group Formation** does nothing (the editor lists it as
+  "Obsolete Action"). No shipped map uses either; the remake accepts both without a warning. Their Type spellings and the field names of
+  these two and the most-points action are this engine's (PROVISIONAL: not seen in any shipped file).
+- **Set Group/Unit AI Captain**, per ship member: with `Captain_Human` the owning player's control becomes human, the fleet's captains
+  are re-assigned and the ship becomes the fleet's primary and is selected in the HUD and camera; any other stance only stores the captain
+  type on the ship. In the remake a human plays one fleet, so the hand-over moves each ship into the human's fleet as its primary
+  (`ship::promote`); in every shipped use a rule has given the ship to the human's player just before, or it is already in the human's group.
+- **Setup Team Objective** acts only for the human players of the named team (the remake keeps it per team for the battle's humans, so
+  each machine shows its own human's): the named point becomes the team's current objective point, `NO OBJECTIVE POINT` clears it, any
+  other missing name leaves it; the named task becomes active. Other teams' players are not touched (docs/re/hud.md).
+
 PROVISIONAL in the interpreter: 'attacking' = attack order or fired at the group in the last 6 s,
 camera smoothing/path speeds, music volume scale (0.5 x script volume), speech without audio shows its text for max(2 s, chars/14), and `Set Max Throttle Percent` multiplies the ordered speed.
 
@@ -350,9 +375,8 @@ attacking Group B" from "Player0 Group") is fired by that command ship. PROVISIO
 read from mission 5's rules, which only complete this way. A mission with no primary ship (9, 13)
 gets the player group's first ship, else a stand-in cutter. Hulls without a class (`*_Wrecked`) are skipped.
 
-Primary-ship handoffs use both `Set Fleet Primary Ship` and `Set Group/Unit AI Captain` with `Captain_Human`.
-The latter previously only set the human-control flag, leaving mission 3 on the torpedo boat instead of RLS Endurance.
-Both now use the shared fleet promotion path (selection, HUD/control identity, camera and fleet leader).
+Primary-ship handoffs use both `Set Fleet Primary Ship` and `Set Group/Unit AI Captain` with `Captain_Human` ("Rule actions" above).
+Both use the shared fleet promotion path (selection, HUD/control identity, camera and fleet leader).
 Regression coverage uses the actual captain actions from missions 3, 5 and 9 (longboat and return to RLS St Roch);
 `--mission 3 --script fleet-primary` isolates mission 3's real setup rule and asserts exactly one primary, RLS Endurance.
 This scripted ECS smoke passes; later normal-timeline handoffs still need playtesting.
