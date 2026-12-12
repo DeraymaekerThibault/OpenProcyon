@@ -34,6 +34,10 @@ fn the_objective_point_on_a_ship_is_a_snapshot_of_its_first_run() {
     act(&mut s, json!({"Type": "Set Current Objective Point", "Objective Point": "harbour"}), &w);
     act(&mut s, json!({"Type": "Set Current Objective Point On Ship", "Group Name": "nobody"}), &w);
     assert_eq!(at(&s).unwrap().0, "harbour");
+    // A map without points still gets the point.
+    let mut s = script_with(json!({"players": ["Player0 Group"], "rules": []}));
+    act(&mut s, json!({"Type": "Set Current Objective Point On Ship", "Group Name": "g"}), &w);
+    assert_eq!(at(&s).map(|(name, _)| name), Some(eval::SHIP_POINT.into()));
 }
 
 /// Grant Team X Points shares the points over the team's players; Team has X points sums their scores.
@@ -47,6 +51,13 @@ fn team_points_are_shared_over_the_teams_players_and_summed() {
     assert_eq!((s.team_score("A"), s.team_score("B")), (10.0, 0.0));
     let has = |s: &mut Script, team: &str, x: f32| s.cond(&json!({"Type": "Team has X points", "Team Name": team, "Points": x}), &[], false);
     assert!(has(&mut s, "A", 10.0) && !has(&mut s, "A", 10.5) && !has(&mut s, "B", 1.0));
+    // Shares that do not divide evenly still add up to the points granted (Convoy Raid's 350 with three players).
+    s.set_teams(vec![("C".into(), vec!["a1".into(), "a2".into(), "b1".into()])]);
+    s.scores.clear();
+    for points in [100, 100, 50, 100] {
+        act(&mut s, json!({"Type": "Grant Team X Points", "Team Name": "C", "Points": points}), &[]);
+    }
+    assert!(has(&mut s, "C", 350.0) && !has(&mut s, "C", 350.01), "{}", s.team_score("C"));
 }
 
 /// Team With Most Points Wins: two players of one team tied on top leave the winner as it was; one clear top player's team wins.

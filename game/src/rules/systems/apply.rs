@@ -493,10 +493,21 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 each_ship(ships, u, |s| s.mission.human = human);
                 // The original sets the owning player's control to human; here one human plays one fleet, so the ship's owner is
                 // handed over by moving the ship into the human's fleet.
-                for e in handed {
+                // Each ship in turn becomes the primary, so the last one ends up commanding: it is promoted first, then the others join
+                // the fleet under it (a promotion retires the command ship before it, which would remove a rule-placed one).
+                if let Some(&last) = handed.last() {
                     commands.queue(move |w: &mut World| {
-                        let player = rules_human(w, e);
-                        crate::ship::promote(w, player, e, true);
+                        let player = rules_human(w, last);
+                        crate::ship::promote(w, player, last, true);
+                        let Some(side) = crate::commands::fleet_of(w, player) else { return };
+                        for &e in &handed[..handed.len() - 1] {
+                            if w.get::<Health>(e).is_some_and(|h| !h.destroyed)
+                                && let Some(mut s) = w.get_mut::<Ship>(e)
+                            {
+                                s.side = side;
+                            }
+                        }
+                        crate::ship::reconcile_fleets(w);
                     });
                 }
             }

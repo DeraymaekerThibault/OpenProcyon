@@ -142,7 +142,8 @@ impl Script {
                 let n = seen.len() as u32;
                 self.event(EventKey::Once { group, volume }, n, 0.0)
             }
-            T::TeamHasXPoints => self.team_score(s(c, "Team Name")) >= f(c, "Points"),
+            // The shares (points / team size) add back up to the points granted, up to rounding: a total a rounding error short counts.
+            T::TeamHasXPoints => self.team_score(s(c, "Team Name")) >= f64::from(f(c, "Points")) - 1e-6,
             // True for an unknown player; otherwise no lifeboat is owned by the player (a boat counts until it is removed).
             T::PlayerHasNoLifeboats => {
                 let p = base(s(c, "Player Name"));

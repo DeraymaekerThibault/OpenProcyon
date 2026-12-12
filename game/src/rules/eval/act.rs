@@ -79,9 +79,11 @@ impl Script {
             // A snapshot: a new point at the group's first ship as it is now, under one fixed name; the current objective becomes the
             // first point of that name, so a second run keeps pointing at the first run's position (docs/re/campaign.md "Rule actions").
             T::SetCurrentObjectivePointOnShip => {
-                if let Some(u) = self.ships_in_order(w, s(a, "Group Name")).first()
-                    && let Some(points) = self.points.as_array_mut()
-                {
+                if let Some(u) = self.ships_in_order(w, s(a, "Group Name")).first() {
+                    if !self.points.is_array() {
+                        self.points = Value::Array(vec![]);
+                    }
+                    let points = self.points.as_array_mut().expect("an array");
                     points.push(serde_json::json!({"Name": SHIP_POINT, "Position": crate::authoring::bevy_to_game(u.pos)}));
                     self.point = points.iter().position(|x| x["Name"] == SHIP_POINT);
                 }
@@ -293,7 +295,7 @@ impl Script {
             // Each player of the team gets an equal share (not rounded); an unknown or empty team gets nothing.
             T::GrantTeamXPoints => {
                 let players = self.teams.get(s(a, "Team Name")).cloned().unwrap_or_default();
-                let share = f(a, "Points") / players.len().max(1) as f32;
+                let share = f64::from(f(a, "Points")) / players.len().max(1) as f64;
                 for p in players {
                     *self.scores.entry(p).or_default() += share;
                 }

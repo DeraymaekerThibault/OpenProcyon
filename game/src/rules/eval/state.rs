@@ -158,7 +158,7 @@ pub struct Script {
     pub(in crate::rules) teams: HashMap<String, Vec<Owner>>,
     /// Each player's score: 'Grant Team X Points' adds the points shared over the team's players ('Team has X points' sums them,
     /// 'Team With Most Points Wins' compares them).
-    pub(in crate::rules) scores: HashMap<Owner, f32>,
+    pub(in crate::rules) scores: HashMap<Owner, f64>,
     /// Event conditions (kills, captures, per-unit volume entries): events seen and events already reported, per condition key.
     /// PROVISIONAL: a rule that fires reports one pending event, so a repeating rule fires once per event.
     pub(in crate::rules) events: HashMap<EventKey, (u32, u32)>,
@@ -326,7 +326,7 @@ impl Script {
         Some((position, text))
     }
     /// A team's points: the sum of its players' scores ('Team has X points').
-    pub fn team_score(&self, team: &str) -> f32 {
+    pub fn team_score(&self, team: &str) -> f64 {
         self.teams.get(team).into_iter().flatten().map(|p| self.scores.get(p).copied().unwrap_or(0.0)).sum()
     }
     /// The current objective point (an index into the mission's points, which 'Set Current Objective Point On Ship' appends to): its
