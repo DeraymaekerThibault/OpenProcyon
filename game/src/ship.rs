@@ -342,8 +342,8 @@ impl ThinkClock {
 /// Seconds a computer captain keeps its target before choosing again (the original's target-selection timer).
 pub const RESELECT_SECS: f32 = 6.0;
 /// A ship's one target slot (#369 phase 2 step C; the original keeps one per ship: procyon-re `evidence/ai-captain/`, stage 2
-/// Read). The captain picks the nearest hostile ship in sight, again every `RESELECT_SECS` or as soon as the old one is gone or
-/// out of sight (docs/re/movement.md). Steering, fire (`combat::gunnery`) and boarding (`boarding::ai_boarding`) all follow it.
+/// Read). The captain picks the nearest hostile ship in its own scan range, again every `RESELECT_SECS` or as soon as the old one
+/// is gone (docs/re/movement.md). Steering, fire (`combat::gunnery`) and boarding (`boarding::ai_boarding`) all follow it.
 /// Every ship has one (`Ship` requires it); empty while it holds no target.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct TargetSlot(pub Option<Held>);
@@ -450,9 +450,9 @@ pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
 }
 
 /// The computer captain, one for skirmish and missions (docs/re/movement.md "Computer captains"): every think (16 ticks,
-/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in sight and the nearest hostile base (within scan range on a
+/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in its own scan range and the nearest hostile base (within scan range on a
 /// campaign map, at any range otherwise: `in_reach`), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
-/// failing both, a fleet mate's or an ally's target. An explicit order names a target that cannot be overridden (`choose_target`;
+/// failing both, a fleet mate's or an allied player's target (`adopt`). An explicit order names a target that cannot be overridden (`choose_target`;
 /// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The attack itself is `attack`. With no target a skirmish computer ship explores (`Explore`); a mission
 /// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows,
 /// follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
@@ -591,8 +591,8 @@ pub fn ai(
             .map(|f| seen(f.1, f.0, false, f.8 && !hidden(f.0) && (targets.of(f.0) == Some(e) || f.7 == Some(e))))
             .collect();
         options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
-        // A base a rule hid is no candidate, at any range (`Sensors::shown`).
-        options.extend(bases.iter().filter(|b| hostile_base(b) && sensors.shown(b.0)).map(|b| seen(b.1.translation, b.0, true, false)));
+        // A base a rule hid is no candidate, at any range (`Sensors::hidden`).
+        options.extend(bases.iter().filter(|b| hostile_base(b) && !sensors.hidden(b.0)).map(|b| seen(b.1.translation, b.0, true, false)));
         let valid =
             |t: Entity| snap.iter().any(|f| f.0 == t && table.hostile(f.2, us) && f.3) || bases.get(t).is_ok_and(|b| hostile_base(&b)) || dragon(t).is_some() || rock(t).is_some();
         let stance = scripted.get(e).map_or(crate::rules::Stance::Aggressive, |m| m.stance);

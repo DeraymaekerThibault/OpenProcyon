@@ -76,9 +76,9 @@ impl Sensors {
     pub fn sphere(&self, e: Entity) -> Option<(Vec3, f32)> {
         self.objects.get(&e).map(|o| o.sphere)
     }
-    /// Alive and not hidden by a rule, as the snapshot has it (what every scan asks first).
-    pub fn shown(&self, e: Entity) -> bool {
-        self.objects.get(&e).is_some_and(|o| o.shown)
+    /// Dead or hidden by a rule, as the snapshot has it (an object the snapshot does not hold is not).
+    pub fn hidden(&self, e: Entity) -> bool {
+        self.objects.get(&e).is_some_and(|o| !o.shown)
     }
     /// A computer scan (a captain's target and repair-dock scans, a ship's guns): the target is alive, not hidden by a rule, not fully
     /// cloaked from the observer's side, and within the observer's OWN scan range by surface distance (`geom::in_range`, at most the
