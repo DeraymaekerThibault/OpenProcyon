@@ -88,8 +88,8 @@ down to a floor of 0 otherwise) is never compared, and the loader appends rules 
 - **Group membership**: a destroyed ship stays in its groups through its break-up; it leaves every group when the world removes it (the
   break-up starts 0.14 s after the kill, lasts the ship's explosion animation, then the removal is carried out at the start of the next
   tick). Ships removed other ways (leaving the map, a scripted removal) and ships taken out of a group (capture, transfer) leave it too.
-  The remake removes a sunk ship the same way; its explosion length is its own break-apart clip (PROVISIONAL: the original's per-class
-  explosion animation length is not measured).
+  The remake removes a sunk ship the same way; its explosion length is its own break-apart clip, and a ship or island without one
+  goes on the first tick after the 0.14 s step (#964; docs/re/effects.md "Ship sinking and final destruction").
 - **Volume conditions**: Enter Volume, Exit Volume and Team Member Enters Volume each keep a latch per condition instance. The first
   evaluation only copies the current inside/outside answer into it (no result, so a group already inside never fires Enter). After that
   Enter is true on the pass the answer turns from outside to inside, Exit on the pass it turns from inside to outside, and the latch follows

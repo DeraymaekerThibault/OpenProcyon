@@ -525,8 +525,8 @@ pub struct Section {
     pub criticals: Vec<String>,
 }
 /// A section's part of a ship's final breakup (docs/re/effects.md "Ship destruction"): its mesh moves with the break-apart clip,
-/// and with effect `fx` (if any) it bursts at `point` (in the section's own frame, bevy axes) once the clip passes `start`
-/// seconds. A section without an effect is gone at `end`.
+/// and once the clip passes `start` seconds it is hidden, with effect `fx` (if any) bursting at `point` (in the section's own frame,
+/// bevy axes). `end` is not used (#964).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Destruct {
     pub fx: Option<String>,

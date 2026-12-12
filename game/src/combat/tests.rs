@@ -147,13 +147,85 @@ fn destroyed_torpedo_boat_sail_redirects_aim_to_hull() {
     assert_eq!(ship_aim_point(class, &hp, Some(hull_point)), hull_point);
 }
 
+/// A dying hull of a class whose sections L1 (no effect, start 0) and L2 (no effect, start 0.5) each have a node with a mesh and an
+/// effect hanging under it, run by `sink_clock` at 30 ticks a second; with a 1 s break-apart clip when `clip`.
+/// Returns the app, the hull and per section (mesh, hanging).
+fn breakup_app(clip: bool) -> (App, Entity, [(Entity, Entity); 2]) {
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.scene = Some("S".into());
+    let section = |layer: &str, start| {
+        let destruct = crate::data::Destruct { fx: None, start, end: 2.0, point: Vec3::ZERO };
+        crate::data::Section { layer: layer.into(), hp: 100.0, destruct: Some(destruct), ..Default::default() }
+    };
+    class.sections = vec![section("L1", 0.0), section("L2", 0.5)];
+    let mut clips = std::collections::HashMap::new();
+    if clip {
+        clips.insert("S".to_string(), vec![("ANIMATION00".to_string(), crate::clips::Clip::slide("L1", 1.0, 1.0))]);
+    }
+    let lib = Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips };
+    let mut app = asset_app();
+    app.add_message::<Sfx>().init_resource::<Time>().init_resource::<FxLib>().insert_resource(lib).add_systems(Update, (crate::tick_start, sink_clock.after(crate::tick_start)));
+    let health = Health { sections: vec![100.0, 100.0], core: 0.0, destroyed: true, struck: false };
+    let e = app.world_mut().spawn((Transform::default(), Ship::new(0, Side::Enemy), health, Visibility::default(), Sinking::new())).id();
+    let parts = ["L1", "L2"].map(|layer| {
+        let node = app.world_mut().spawn((Name::new(layer), Transform::default(), Visibility::default(), ChildOf(e))).id();
+        let mesh = app.world_mut().spawn((Mesh3d(default()), Transform::default(), Visibility::default(), ChildOf(node))).id();
+        let hanging = app.world_mut().spawn((Transform::default(), Visibility::default(), ChildOf(node))).id();
+        (mesh, hanging)
+    });
+    (app, e, parts)
+}
+
+fn tick(app: &mut App) {
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f64(1.0 / 30.0));
+    app.update();
+}
+
+/// A class without a break-apart clip (bases, sloops, gunboats; #964): nothing happens before the 0.14 s step and the step tick
+/// hides nothing; the next tick queues the object for removal (its presentation goes); it is gone at the start of the tick after.
 #[test]
-fn chunks_vanish_at_their_effect_start_or_window_end() {
-    let burst = crate::data::Destruct { fx: Some("Final_Ship_Chunk".into()), start: 2.9, end: 3.0, point: Vec3::ZERO };
-    assert_eq!(hide_time(&burst), 2.9);
-    // a section without an effect (retail mid hulls, start 0) stays until its window closes
-    let drift = crate::data::Destruct { fx: None, start: 0.0, end: 2.0, point: Vec3::ZERO };
-    assert_eq!(hide_time(&drift), 2.0);
+fn a_clipless_breakup_ends_on_the_tick_after_the_step() {
+    let (mut app, e, [(mesh, _), _]) = breakup_app(false);
+    for _ in 0..5 {
+        tick(&mut app);
+    }
+    assert!(app.world().get::<Sinking>(e).expect("still breaking up").stepped, "the fifth tick (0.167 s) is the first past 0.14 s");
+    assert_eq!(app.world().get::<Visibility>(mesh), Some(&Visibility::Inherited), "the step tick hides nothing");
+    assert!(app.world().get::<crate::Removed>(e).is_none());
+    tick(&mut app);
+    assert!(app.world().get::<crate::Removed>(e).is_some(), "no clip: queued for removal on the first tick after the step");
+    assert!(app.world().get_entity(mesh).is_err(), "its presentation goes with it");
+    tick(&mut app);
+    assert!(app.world().get_entity(e).is_err(), "gone at the start of the next tick");
+}
+
+/// With a clip, a section's mesh is hidden on the first tick after the step once its start has passed (an effect-less one at once,
+/// not at its window's end), what hangs under its node still draws, and the object goes after the clip's length.
+#[test]
+fn a_breakup_hides_each_section_on_the_tick_after_its_start() {
+    let (mut app, e, [(m1, h1), (m2, h2)]) = breakup_app(true);
+    for _ in 0..6 {
+        tick(&mut app);
+    }
+    assert_eq!(app.world().get::<Visibility>(m1), Some(&Visibility::Hidden), "start 0: hidden on the first tick after the step");
+    assert_eq!(app.world().get::<Visibility>(h1), Some(&Visibility::Inherited), "what hangs under the node still draws");
+    assert_eq!(app.world().get::<Visibility>(m2), Some(&Visibility::Inherited), "start 0.5 has not passed");
+    // Tick 19 is 0.633 s, 0.493 s into the clip; tick 20 passes 0.5.
+    for _ in 6..19 {
+        tick(&mut app);
+    }
+    assert_eq!(app.world().get::<Visibility>(m2), Some(&Visibility::Inherited));
+    tick(&mut app);
+    assert_eq!(app.world().get::<Visibility>(m2), Some(&Visibility::Hidden));
+    assert_eq!(app.world().get::<Visibility>(h2), Some(&Visibility::Inherited));
+    assert!(app.world().get::<crate::Removed>(e).is_none());
+    // The clip's 1 s ends at 1.14 s: tick 35 (1.167 s).
+    for _ in 20..34 {
+        tick(&mut app);
+    }
+    assert!(app.world().get::<crate::Removed>(e).is_none());
+    tick(&mut app);
+    assert!(app.world().get::<crate::Removed>(e).is_some());
 }
 
 #[test]
@@ -1902,6 +1974,7 @@ fn a_torpedo_steps_its_height_by_a_fixed_amount_per_tick() {
 fn dying_for(secs: f32) -> Sinking {
     let mut s = Sinking::new();
     s.elapsed = secs;
+    s.stepped = secs >= CLIP_DELAY;
     s
 }
 

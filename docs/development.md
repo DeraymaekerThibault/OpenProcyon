@@ -240,7 +240,8 @@ other orders still store a command in their resource/component or registered mes
 next tick. Bevy 0.20's `TimePlugin` gates message maintenance on fixed-schedule execution, retaining commands through zero-tick
 frames and fixed output for frame readers. `fixed_tests.rs` verifies both directions, including multi-tick catch-up and no replay.
 
-Presentation remains frame-driven: cameras, HUD, ropes/markers, damage meshes, breakup/debris, particles and audio playback.
+Presentation remains frame-driven: cameras, HUD, ropes/markers, damage meshes, the breakup clip's pose, debris, particles and audio
+playback. The breakup's steps (the death wipe, the hidden sections and their bursts, the removal) run on the tick (`sink_clock`).
 Visual RNG is local, separate from combat RNG, so rendering extra frames cannot change damage rolls. Opening briefing speech
 keeps its explicit real-time clock, independent of pause/speed; its arrival halt runs per simulation tick. The existing FX
 particle interpolation (`tick_acc`) is unchanged.
