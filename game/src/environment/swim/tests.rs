@@ -8,7 +8,7 @@ const DT: f32 = crate::TICK_SECS;
 const BOUNDS: [Vec3; 2] = [Vec3::new(-2.5, -3.0, -6.0), Vec3::new(2.5, 3.0, 1.0)];
 
 fn whale(heading: f32) -> Swim {
-    Swim::new(Hull::RETAIL, BOUNDS, 0, heading)
+    Swim::new(Hull::RETAIL, BOUNDS, heading)
 }
 
 /// Runs the whale for `secs` as the tick does: the physics step, then the think when its clock is due. Returns every position.
@@ -17,7 +17,7 @@ fn run(s: &mut Swim, pos: &mut Vec3, from: f32, secs: f32) -> Vec<Vec3> {
     (0..steps)
         .map(|i| {
             s.step(pos, DT);
-            if s.follow.due(from + i as f32 * DT, s.number()) {
+            if s.follow.due(from + i as f32 * DT, 0) {
                 s.think(pos);
             }
             *pos
@@ -110,6 +110,15 @@ fn teleport_loop_jumps_on_the_next_think_and_loop_turns_straight_back() {
     s.think(&mut pos);
     assert_eq!(pos, Vec3::ZERO, "the next think puts it on point 0");
     assert_eq!(s.follow.next, 0);
+
+    // A new path from a rule before that next think drops the pending jump.
+    let mut s = whale(0.0);
+    s.follow = PathFollower::new(path.clone(), 2, PathMode::Teleport);
+    let mut pos = Vec3::NEG_Z * 201.0;
+    s.think(&mut pos);
+    s.set_path(vec![Vec3::X * 500.0, Vec3::X * 600.0], 0, PathMode::ToEnd);
+    s.think(&mut pos);
+    assert_eq!(pos, Vec3::NEG_Z * 201.0, "no jump to the old path's start");
 
     let mut s = whale(0.0);
     s.follow = PathFollower::new(path, 2, PathMode::Loop);

@@ -58,8 +58,6 @@ pub struct Swim {
     /// What a rule last set (`set_speed`): 0..1 of the top speed. 0 at creation, so a whale no rule sets never moves.
     pub throttle: f32,
     pub follow: PathFollower,
-    /// Its number in the battle's animal creation count (`SpawnIndex`): the think's stagger.
-    number: usize,
     velocity: Vec3,
     heading: f32,
     ang_vel: f32,
@@ -80,13 +78,12 @@ pub struct Swim {
 }
 
 impl Swim {
-    pub fn new(hull: Hull, bounds: [Vec3; 2], number: usize, heading: f32) -> Self {
+    pub fn new(hull: Hull, bounds: [Vec3; 2], heading: f32) -> Self {
         Swim {
             hull,
             bounds,
             throttle: 0.0,
             follow: PathFollower::default(),
-            number,
             velocity: Vec3::ZERO,
             heading,
             ang_vel: 0.0,
@@ -204,9 +201,14 @@ impl Swim {
             }
         }
     }
-    /// Its number in the battle's animal creation count.
-    pub fn number(&self) -> usize {
-        self.number
+    /// A new path from a rule (`flock`): the path, start index and mode; a finished `teleport loop` and the old aim are dropped.
+    pub fn set_path(&mut self, path: Vec<Vec3>, next: usize, mode: crate::waypoints::PathMode) {
+        self.follow.set(path, next, mode);
+        (self.teleport, self.aim) = (None, None);
+    }
+    /// Teleported (`Teleport Group/Unit`): a pending `teleport loop` jump is dropped, so the rule's position stands.
+    pub fn placed(&mut self) {
+        self.teleport = None;
     }
 }
 
@@ -232,6 +234,8 @@ fn touch(a: &crate::collision::tree::Box3, b: &crate::collision::tree::Box3) -> 
 /// by push x mb / (ma + mb), the second by -push x ma / (ma + mb).
 fn share(push: Vec3, ma: f32, mb: Option<f32>) -> (Vec3, Vec3) {
     match mb {
+        // Two massless bodies (a mod's hull): half each.
+        Some(mb) if ma + mb <= 0.0 => (push * 0.5, -push * 0.5),
         Some(mb) => (push * (mb / (ma + mb)), -push * (ma / (ma + mb))),
         None => (push, Vec3::ZERO),
     }
@@ -240,13 +244,15 @@ fn share(push: Vec3, ma: f32, mb: Option<f32>) -> (Vec3, Vec3) {
 /// A whale's contact this tick (docs/re/collision.md "Dragons and whales in contact"), after the ships' collision pass: against a ship, a
 /// rock or another whale both bodies are pushed apart along the horizontal contact normal by depth x |cos| (the share of the boxes'
 /// 3-D least-penetration normal that is horizontal), each by the other's share of the two masses; against land or a base only the whale
-/// is pushed out. No speed change, no damage, no sound; once per tick. Hidden or destroyed bodies do not touch. A pinned or docked ship
-/// does not move (the whale takes the whole push). PROVISIONAL: the order of the pairs (each whale in creation order: land, ships, rocks;
-/// then whale against whale) is not read.
+/// is pushed out. No speed change, no damage, no sound; once per tick. Hidden (by the rules), destroyed or non-collidable (`Ghost`) bodies
+/// do not touch. A ship that does not move in the ships' pass (pinned, docked, held in a cinematic) does not move here either: the whale
+/// takes the whole push. PROVISIONAL: the order of the pairs (each whale in creation order: land, ships, rocks; then whale against whale)
+/// is not read; a wreck counts as land (only the whale moves), where the original pushes a wreck and a whale apart by mass.
 #[expect(clippy::type_complexity, reason = "Bevy queries spelled out where they are used")]
 pub(crate) fn contact(
     lib: Res<crate::combat::Library>,
     shapes: Option<Res<crate::collision::Shapes>>,
+    mission: Option<Res<crate::rules::BattleScript>>,
     mut whales: Query<(Entity, &crate::environment::SpaceAnimal, &Swim, &mut Transform), (Without<crate::Ship>, Without<crate::combat::Asteroid>)>,
     mut ships: Query<
         (
@@ -257,15 +263,18 @@ pub(crate) fn contact(
             Option<&crate::docking::Docker>,
             Has<crate::collision::Pinned>,
             Has<crate::collision::Ghost>,
-            Option<&Visibility>,
+            Option<&crate::campaign::MissionShip>,
         ),
         Without<crate::environment::SpaceAnimal>,
     >,
     mut rocks: Query<
-        (Entity, &crate::combat::Asteroid, &mut Transform, &mut crate::collision::Obstacle, Option<&Visibility>),
+        (Entity, &crate::combat::Asteroid, &mut Transform, &mut crate::collision::Obstacle, Option<&Visibility>, Has<crate::collision::Ghost>),
         (Without<crate::Ship>, Without<crate::environment::SpaceAnimal>),
     >,
-    land: Query<(Entity, &crate::collision::Obstacle, Option<&Visibility>), (Without<crate::Ship>, Without<crate::combat::Asteroid>, Without<crate::environment::SpaceAnimal>)>,
+    land: Query<
+        (Entity, &crate::collision::Obstacle, Option<&Visibility>, Has<crate::collision::Ghost>),
+        (Without<crate::Ship>, Without<crate::combat::Asteroid>, Without<crate::environment::SpaceAnimal>),
+    >,
     (spawn_order, scenery_order): (Query<&crate::scenario::SpawnIndex>, Query<&crate::scenario::SceneryIndex>),
 ) {
     use crate::collision::tree::Box3;
@@ -274,6 +283,8 @@ pub(crate) fn contact(
         return;
     }
     let shown = |v: Option<&Visibility>| v != Some(&Visibility::Hidden);
+    // As the ships' pass: in a cinematic every ship stops except one on an authored route.
+    let cinematic = mission.as_deref().is_some_and(|m| m.script.nis && m.opening.is_none());
     let ship_order = crate::scenario::in_spawn_order(&spawn_order, ships.iter().map(|s| s.0), |e| *e);
     let rock_order = crate::scenario::in_spawn_order(&spawn_order, rocks.iter().map(|r| r.0), |e| *e);
     let land_order: Vec<Entity> = {
@@ -284,29 +295,32 @@ pub(crate) fn contact(
     for &w in &order {
         let Ok((_, _, swim, mut tf)) = whales.get_mut(w) else { continue };
         let (bounds, mass) = (swim.bounds, swim.hull.phys.mass);
-        for (_, obstacle, v) in land.iter_many(&land_order).flatten() {
+        for (_, obstacle, v, ghost) in land.iter_many(&land_order).flatten() {
             if shown(v)
+                && !ghost
                 && let Some(push) = crate::collision::push_out(bounds, &tf, obstacle)
             {
                 tf.translation += push;
             }
         }
         for &s in &ship_order {
-            let Ok((_, ship, mut stf, hp, docker, pinned, ghost, v)) = ships.get_mut(s) else { continue };
-            if hp.destroyed || ghost || !shown(v) {
+            let Ok((_, ship, mut stf, hp, docker, pinned, ghost, ms)) = ships.get_mut(s) else { continue };
+            // The rules' visibility, not the drawn one (a cloak hides a ship from one viewer only).
+            if hp.destroyed || ghost || ms.is_some_and(|m| !m.visible) {
                 continue;
             }
             let class = &lib.classes[ship.class];
             let Some(full) = touch(&Box3::placed(bounds, &tf), &Box3::placed(class.collision_bounds, &stf)) else { continue };
-            let fixed = pinned || docker.is_some_and(|d| d.gliding() || d.is_docked());
+            let held = cinematic && !ms.is_some_and(|m| (m.stop_at_end || m.looping.is_some()) && !ship.waypoints.is_empty());
+            let fixed = pinned || held || docker.is_some_and(|d| d.gliding() || d.is_docked());
             let (mine, theirs) = share(full, mass, (!fixed).then_some(class.phys.mass));
             tf.translation += mine;
             stf.translation += theirs;
         }
         for &r in &rock_order {
-            let Ok((_, rock, mut rtf, mut obstacle, v)) = rocks.get_mut(r) else { continue };
+            let Ok((_, rock, mut rtf, mut obstacle, v, ghost)) = rocks.get_mut(r) else { continue };
             let Some(rock_bounds) = shapes.as_deref().and_then(|s| s.bounds(&rock.kind)) else { continue };
-            if rock.hp <= 0.0 || !shown(v) {
+            if rock.hp <= 0.0 || ghost || !shown(v) {
                 continue;
             }
             let Some(full) = touch(&Box3::placed(bounds, &tf), &Box3::placed(rock_bounds, &rtf)) else { continue };

@@ -202,7 +202,7 @@ pub(super) fn follow_path(
     let (paths, start) = crate::environment::swim::flock(&at, points, closest);
     for (e, path) in whales.iter().zip(paths) {
         if let Ok((.., Some(mut swim))) = animals.get_mut(*e) {
-            swim.follow.set(path, start, mode);
+            swim.set_path(path, start, mode);
         }
     }
     for e in members {

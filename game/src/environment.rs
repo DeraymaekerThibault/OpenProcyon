@@ -478,18 +478,16 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat:
     let hull = swim::Hull::from_json(&whale["physics"]);
     let (a, b) = (game_to_bevy(&whale["min"]), game_to_bevy(&whale["max"]));
     let bounds = [a.min(b), a.max(b)];
-    for (number, a) in animals.iter().enumerate() {
+    for a in &animals {
         let home = a["group"].as_str().expect("animal group");
         let pos = game_to_bevy(&a["pos"]);
         let id = a["id"].as_u64().unwrap_or(0);
         let forward = crate::scenario::game_rotation(&a["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
-        // Its number among the battle's animals: the dragons are created first (`dragons::spawn`).
-        let number = number + env["dragons"].as_array().map_or(0, Vec::len);
         commands.spawn((
             Scenario,
             SpaceAnimal::new(home, (bounds[1] - bounds[0]).length() / 2.0, id, true),
-            swim::Swim::new(hull, bounds, number, heading),
+            swim::Swim::new(hull, bounds, heading),
             crate::data::scene(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Clip::load(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
@@ -666,7 +664,7 @@ fn update(
     let now = time.elapsed_secs();
     // The mission's or the skirmish map's whale (#707: a skirmish map's whales used to wait for a mission and never swam).
     let def = active.as_ref().map_or(&Value::Null, |a| &a.environment()["whale"]);
-    for (_, mut animal, mut swim, mut tf) in crate::scenario::in_spawn_order(&spawn_order, animals.iter_mut(), |a| a.0) {
+    for (e, mut animal, mut swim, mut tf) in crate::scenario::in_spawn_order(&spawn_order, animals.iter_mut(), |a| a.0) {
         if swim.phase.is_none() {
             match rng.as_deref_mut() {
                 Some(rng) => swim.draw(rng),
@@ -681,8 +679,8 @@ fn update(
             tf.translation = pos;
             tf.rotation = swim.rotation();
         }
-        let number = swim.number();
-        if swim.follow.due(now, number) {
+        // Its number in the battle's animal creation count (`SpawnIndex`): the think's stagger.
+        if swim.follow.due(now, crate::scenario::SpawnIndex::of(&spawn_order, e).0 as usize) {
             swim.think(&mut pos);
             tf.translation = pos;
         }

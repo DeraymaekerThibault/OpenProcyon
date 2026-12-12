@@ -83,7 +83,8 @@ counts ticks from the one after the shot.
   contact normal and a its angle to the horizontal unit normal the push runs along; the first body moves w x m2 / (m1 + m2), the second
   w x m1 / (m1 + m2), once per 0.033 s step while they overlap (whale mass 2000, #962). Manta rays have no collision response. Remake:
   `environment::swim::contact`, after the ships' collision pass; shells match. PROVISIONAL: the order of the pairs (each whale in creation order
-  against land, ships, rocks; then whale against whale); a pinned or docked ship does not move (the whale takes the whole push).
+  against land, ships, rocks; then whale against whale); a pinned, docked or cinematic-held ship does not move (the whale takes the whole push);
+  a wreck counts as land, so only the whale moves (Different from the push apart above).
 
 ## Teleport and overlap (engine-added; not the original's behaviour)
 'Teleport Group/Unit' sets the position (the first point of the set) and nothing else in the original, so a group lands stacked and ships

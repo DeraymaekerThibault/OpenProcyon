@@ -62,6 +62,8 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
   sin(k / N) x Max Dive Pitch, the body tilted by rate x step about its side axis. The trim takes the whale to the height of the point it last
   steered for: error = tan(dz / horizontal distance) - (tan(fz / horizontal part of f) - bob angle), tan of the plain ratios, f the body's forward
   unit vector; past 0.05 the body tilts 0.005 rad further toward it each step, unless that takes the trim past Max Climb Pitch.
+  As read, the bob's pitch does not swing about zero (from k = 0 it runs between -0.57 and 0 rad) and the trim's error leaves the bob out, so a
+  whale swims a little below or above its points' height; not checked against play.
 - **Rules**: 'Setup Space Animal Flock' builds each member's waypoint list from the named path, every point moved by the member's offset from its
   group's centroid (all three axes, read when the rule runs), sets the follow mode and, with Find Closest Point, starts every member at the point
   nearest the centroid (3-D, first on ties). Its Velocity (a whole number) becomes the throttle: Velocity / top speed, held to 0..1;

@@ -607,9 +607,13 @@ fn place(
             sh.heading = h;
             tf.rotation = Quat::from_rotation_y(h);
         }
-    } else if let Ok((_, _, mut tf, ..)) = animals.get_mut(e) {
-        // Nothing else: a whale keeps its velocity and path (the original sets the position only).
+    } else if let Ok((_, _, mut tf, _, swim)) = animals.get_mut(e) {
+        // Nothing else: a whale keeps its velocity and path (the original sets the position only), but a pending teleport-loop jump
+        // would undo the rule's position.
         tf.translation = p;
+        if let Some(mut swim) = swim {
+            swim.placed();
+        }
     } else if env.bases.contains(e) {
         // Scenery (wrecks): move the model and its collision body together.
         commands.queue(move |w: &mut World| {
