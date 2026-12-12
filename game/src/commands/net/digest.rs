@@ -400,7 +400,8 @@ fn section(h: &mut H, s: &Section) {
     [*vital, *speed, *turn, *mission, *swappable].into_iter().for_each(|b| h.b(b));
     h.list(tris, |h, t| t.iter().for_each(|v| h.v3(*v)));
     h.opt(destruct, |h, d| {
-        // Looks: the burst's effect and where it plays. PROVISIONAL: the timings count, as they pace the breakup.
+        // Looks: the burst's effect and where it plays. The timings only pace the hidden sections and their bursts since #964 (the
+        // removal follows the clip); they stay in the digest as before. PROVISIONAL.
         let Destruct { start, end, fx: _, point: _ } = d;
         h.f(*start);
         h.f(*end);

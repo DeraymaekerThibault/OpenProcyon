@@ -348,12 +348,12 @@ have no captain loop (`ai` returns early there), so a dead mission ship holds it
 
 Implementation (`combat/mod.rs`, `clips.rs`): death marks Health destroyed and reports ShipLost at once, plays the class explosion
 and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants) between ticks (`breakup`). The tick
-(`sink_clock`) does the step (wipe, `Falling_Debris` on each section's undamaged layer node), hides the section meshes and bursts
+(`sink_clock`) does the step (wipe, `Falling_Debris` on each section's drawn layer node), hides the section meshes and bursts
 their effects as above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the
 next tick; the rules count it as a member of its group until then, #994). The exporter writes
 `sections[].destruct` = {fx, start, end, point} (point in game axes, already reordered). Dev kills (K/J, `--script victory|defeat`)
 zero the core and go through the same path. PROVISIONAL: the original attaches `Falling_Debris` to every layer of the scene; the
-remake to the layers that are a section's mesh; the step does not swap the meshes of swappable sections (the original does, by the
+remake to the drawn mesh node of each section (the damaged one of a section lost earlier); the step does not swap the meshes of swappable sections (the original does, by the
 wipe); the clip and the removal are timed from 0.14 s after the kill, not from the step's tick (at most one tick apart).
 
 ### Break-apart animation clips (mesh scene animations)

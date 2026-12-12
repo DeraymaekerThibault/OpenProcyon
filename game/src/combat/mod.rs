@@ -541,7 +541,7 @@ pub struct Sinking {
 
 /// Seconds between the kill and the start of the break-apart clip.
 const CLIP_DELAY: f32 = 0.14;
-/// The effect attached to every layer of a hull at the 0.14 s step (#964).
+/// The effect attached at the 0.14 s step to each section layer of the hull that is drawn (#964).
 const LAYER_DEBRIS_FX: &str = "Falling_Debris";
 /// The ship's break-apart clip.
 fn breakup_clip<'a>(lib: &'a Library, class: &crate::data::Class) -> Option<&'a crate::clips::Clip> {
@@ -711,7 +711,7 @@ fn breakup(
                 fx::spawn(&mut commands, &fxl, n, None, t, t, true);
             }
         }
-        if sinking.nodes.is_none() {
+        if sinking.nodes.as_ref().is_none_or(Vec::is_empty) {
             sinking.nodes = Some(section_nodes(class, children.iter_descendants(e).filter_map(|d| nodes.get(d).ok().map(|(n, t)| (d, n, t)))));
         }
         let Some(clip) = breakup_clip(&lib, class) else { continue };
@@ -729,7 +729,7 @@ fn breakup(
 /// The break-up on the tick (docs/re/effects.md "Ship sinking and final destruction"); its clock is the death drive's too
 /// (`Sinking::drive_health`).
 /// - The 0.14 s step, on the first tick past it: the death wipe (`damage::death_wipe`: sounds and debris pieces, no bursts) and a
-///   `Falling_Debris` effect on every section layer of the hull.
+///   `Falling_Debris` effect on each drawn section layer of the hull.
 /// - Each later tick: a section whose `destructFx` start has passed (strictly) bursts its effect and its mesh is hidden; what hangs
 ///   under the node (the falling debris, a child layer) still draws. Sections without an effect (start 0) go on the first such tick.
 /// - When more than the clip's length has passed (none without a clip: the first tick after the step) the hull's presentation goes
@@ -744,14 +744,15 @@ fn sink_clock(
     mut sfx: MessageWriter<Sfx>,
     children: Query<&Children>,
     mut ships: Query<(Entity, &Transform, Option<&Ship>, Option<&ArmedBase>, &mut Sinking, &mut Visibility, Option<&damage::DamageFx>)>,
-    nodes: Query<(&Name, &Transform), Without<Sinking>>,
+    nodes: Query<(&Name, &Transform, &GlobalTransform, &Visibility), (Without<Sinking>, Without<Mesh3d>)>,
     mut meshes: Query<&mut Visibility, (With<Mesh3d>, Without<Sinking>)>,
 ) {
     for (e, tf, ship, base, mut sinking, mut vis, dfx) in &mut ships {
         sinking.elapsed += time.delta_secs();
         let Some(class) = body_class(&lib, ship, base, None) else { continue };
-        if sinking.nodes.is_none() {
-            sinking.nodes = Some(section_nodes(class, children.iter_descendants(e).filter_map(|d| nodes.get(d).ok().map(|(n, t)| (d, n, t)))));
+        // Looked for again while none is found: a hull killed before its scene has spawned.
+        if sinking.nodes.as_ref().is_none_or(Vec::is_empty) {
+            sinking.nodes = Some(section_nodes(class, children.iter_descendants(e).filter_map(|d| nodes.get(d).ok().map(|(n, t, ..)| (d, n, t)))));
         }
         let t = sinking.elapsed - CLIP_DELAY;
         if !sinking.stepped {
@@ -763,12 +764,13 @@ fn sink_clock(
                 let vel = tf.rotation * Vec3::NEG_Z * ship.map_or(0.0, |s| s.speed);
                 damage::death_wipe(&mut commands, (&assets, &fxl), &mut rng, &mut sfx, (tf, class, vel), dfx);
             }
-            // PROVISIONAL: the layers that are no section's mesh get none (the original attaches it to every layer of the scene).
+            // PROVISIONAL: the layers that are no section's mesh, and a section's mesh that is not drawn (the intact one of a section
+            // already lost, the damaged one of a standing section), get none (the original attaches it to every layer of the scene).
             for &(node, _, _, _) in sinking.nodes.iter().flatten() {
-                if let Ok((name, ntf)) = nodes.get(node)
-                    && !crate::data::derive::is_damage_layer(name.as_str())
+                if let Ok((_, _, gtf, nvis)) = nodes.get(node)
+                    && *nvis != Visibility::Hidden
                 {
-                    fx::spawn(&mut commands, &fxl, LAYER_DEBRIS_FX, Some(node), Transform::IDENTITY, *tf * *ntf, false);
+                    fx::spawn(&mut commands, &fxl, LAYER_DEBRIS_FX, Some(node), Transform::IDENTITY, gtf.compute_transform(), false);
                 }
             }
             continue;
@@ -785,15 +787,15 @@ fn sink_clock(
                 }
             }
             // One burst per section, from its undamaged mesh.
-            if let Ok((name, ntf)) = nodes.get(*node)
+            if let Ok((name, _, gtf, _)) = nodes.get(*node)
                 && !crate::data::derive::is_damage_layer(name.as_str())
                 && let Some(fx_name) = &d.fx
             {
-                let at = Transform::from_translation(tf.transform_point(ntf.transform_point(d.point)));
+                let at = Transform::from_translation(gtf.transform_point(d.point));
                 fx::spawn(&mut commands, &fxl, fx_name, None, at, at, true);
             }
         }
-        if t < breakup_clip(&lib, class).map_or(0.0, |c| c.duration) {
+        if t <= breakup_clip(&lib, class).map_or(0.0, |c| c.duration) {
             continue;
         }
         *vis = Visibility::Hidden;
