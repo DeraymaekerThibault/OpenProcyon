@@ -28,6 +28,8 @@ struct Motion {
     pos: Vec3,
     pivot: Vec3,
     rot: [f32; 3],
+    /// The scene's root element (exported parent -1), which `Clip::carry` falls back to.
+    root: bool,
 }
 
 /// Every scene's clips by scene name, as in `data/animations.json`.
@@ -59,14 +61,15 @@ pub fn load(root: &std::path::Path) -> Clips {
                             pos: at(&m["pos"]),
                             pivot: at(&m["pivot"]),
                             rot: three(&m["rot"]),
+                            root: m["parent"].as_i64() == Some(-1),
                         };
                         Some((m["target"].as_str()?.to_string(), m["node"].as_i64(), m["parent"].as_i64(), motion))
                     })
                     .collect();
                 let index: HashMap<i64, usize> = motions.iter().enumerate().filter_map(|(i, (_, node, ..))| Some((node.as_ref().copied()?, i))).collect();
-                let by_name = motions.iter().enumerate().map(|(i, (name, ..))| (name.clone(), i)).collect();
+                let names: Vec<String> = motions.iter().map(|(name, ..)| name.clone()).collect();
                 let motions = motions.into_iter().map(|(_, _, parent, m)| Motion { parent: parent.and_then(|p| index.get(&p).copied()), ..m }).collect();
-                (c["name"].as_str().unwrap_or("").to_string(), Clip { duration: num(&c["duration"]), motions, by_name })
+                (c["name"].as_str().unwrap_or("").to_string(), Clip::named(num(&c["duration"]), motions, names))
             });
             (scene.clone(), clips.collect())
         })
@@ -106,6 +109,17 @@ fn sample(keys: &[Key], t: f32) -> f32 {
 }
 
 impl Clip {
+    /// A clip of `motions` named `names` (one each). A name used twice (PROVISIONAL: drawn once) keeps an element that moves over
+    /// one the clip only lists, else the last.
+    fn named(duration: f32, motions: Vec<Motion>, names: Vec<String>) -> Clip {
+        let mut clip = Clip { duration, motions, by_name: default() };
+        for (i, name) in names.into_iter().enumerate() {
+            if clip.by_name.get(&name).is_none_or(|&j| clip.moves(i) || !clip.moves(j)) {
+                clip.by_name.insert(name, i);
+            }
+        }
+        clip
+    }
     /// A hand-made clip for tests: `target` slides `x` units along starboard over `duration` seconds.
     #[cfg(test)]
     pub fn slide(target: &str, duration: f32, x: f32) -> Clip {
@@ -142,15 +156,29 @@ impl Clip {
         Some(rest * delta)
     }
     /// Something hung on element `name` (on the scene's root when None or not in the clip) at `rest` in the model frame, at clip
-    /// time `t`: moved as the clip moves that element. The guns and flags of a breaking-up ship ride on their section or the root
+    /// time `t`: moved as the clip moves that element. Ships only: their model frame is the scene root's own (`mdb_to_glb
+    /// --with-root`), the frame the clip's elements are placed in. The guns and flags of a breaking-up ship ride on their section or the root
     /// this way, as the nodes they hang under in the original. None when the clip has no such element.
     pub fn carry(&self, name: Option<&str>, t: f32, rest: Transform) -> Option<Transform> {
-        let i = name.and_then(|n| self.by_name.get(n).copied()).or_else(|| self.motions.iter().position(|m| m.parent.is_none()))?;
+        let i = name.and_then(|n| self.by_name.get(n).copied()).or_else(|| self.motions.iter().position(|m| m.root))?;
         Some(Transform::from_matrix(Mat4::from(self.world(i, Some(t)) * self.world(i, None).inverse())) * rest)
     }
-    /// Whether the clip poses `name`: it animates it, or something above it.
+    /// Whether the clip poses `name`: it animates it, or something above it. An element the clip lists only because something
+    /// below it moves is left alone, so another clip of the scene (a base's cranes and its ENVIRONMENT) may move it.
     pub fn animates(&self, name: &str) -> bool {
-        self.by_name.contains_key(name)
+        self.by_name.get(name).is_some_and(|&i| self.moves(i))
+    }
+    /// Whether element `i` or one of its parents has keys.
+    fn moves(&self, i: usize) -> bool {
+        let mut at = Some(i);
+        for _ in 0..32 {
+            let Some(j) = at else { break };
+            if self.motions[j].channels.iter().any(|c| !c.is_empty()) {
+                return true;
+            }
+            at = self.motions[j].parent;
+        }
+        false
     }
 }
 
@@ -204,8 +232,24 @@ mod tests {
     use super::*;
 
     fn clip(motions: Vec<(&str, Motion)>) -> Clip {
-        let by_name = motions.iter().enumerate().map(|(i, (n, _))| (n.to_string(), i)).collect();
-        Clip { duration: 2.0, motions: motions.into_iter().map(|(_, m)| m).collect(), by_name }
+        let names = motions.iter().map(|(n, _)| n.to_string()).collect();
+        Clip::named(2.0, motions.into_iter().map(|(_, m)| m).collect(), names)
+    }
+
+    #[test]
+    fn a_clip_poses_only_what_moves_and_carries_on_its_root() {
+        // arm (root) - wheel (keys) - hub; arm is listed only as the wheel's parent: another clip of the scene may move it.
+        let keys = || [line(2.0, 0.0), vec![], vec![], line(2.0, 1.0), vec![], vec![]];
+        let c = clip(vec![
+            ("wheel", Motion { channels: keys(), parent: Some(1), ..default() }),
+            ("arm", Motion { root: false, ..default() }),
+            ("hub", Motion { parent: Some(0), ..default() }),
+            ("base", Motion { root: true, ..default() }),
+            ("wheel", Motion { parent: Some(3), ..default() }),
+        ]);
+        assert!(c.animates("wheel") && c.animates("hub") && !c.animates("arm") && !c.animates("base"));
+        assert_eq!(c.by_name["wheel"], 0, "the moving element of a repeated name");
+        assert_eq!(c.carry(None, 1.0, Transform::IDENTITY), Some(Transform::IDENTITY), "the root, not the first parentless element");
     }
 
     fn line(end: f32, v: f32) -> Vec<Key> {
@@ -237,7 +281,7 @@ mod tests {
         let (pos, pivot) = (crate::data::conv(-76.7, 26.8, 25.0), crate::data::conv(0.0, 0.0, 13.19));
         let turn = line(16.67, -std::f32::consts::TAU);
         let channels = [vec![], vec![], vec![], vec![], turn, vec![]];
-        let c = clip(vec![("w", Motion { channels, pos, pivot, rot: [-0.569, 0.0, 0.0], parent: None })]);
+        let c = clip(vec![("w", Motion { channels, pos, pivot, rot: [-0.569, 0.0, 0.0], ..default() })]);
         let rest = rest(&c, "w");
         assert!((rest.transform_point(pivot) - pos).length() < 1e-4, "at rest the pivot sits on the position");
         for t in [0.0, 2.0, 5.0, 8.335, 12.0] {
@@ -261,7 +305,7 @@ mod tests {
             pos: Vec3::new(5.0, 0.0, 0.0),
             pivot: Vec3::X * 2.0,
             rot: [q, 0.0, 0.0],
-            parent: None,
+            ..default()
         };
         let child = Motion { pos: crate::data::conv(1.0, 0.0, 0.0), parent: Some(0), ..default() };
         let c = clip(vec![("layer", parent), ("child", child)]);
@@ -309,7 +353,7 @@ mod tests {
         // go with it, a layer with channels of its own on top of that.
         let clips = load(crate::assets_dir());
         let c = find(&clips, "NavyFrigateShip", "ANIMATION00").expect("the Frigate's clip");
-        let root = c.motions.iter().position(|m| m.parent.is_none()).expect("the root is in the clip");
+        let root = c.motions.iter().position(|m| m.root).expect("the root is in the clip");
         let end = c.duration;
         let sunk = c.carry(None, end, Transform::IDENTITY).unwrap();
         assert!((sunk.translation.y + 20.845).abs() < 0.05, "the root sinks: {:?}", sunk.translation);

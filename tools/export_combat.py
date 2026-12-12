@@ -72,11 +72,13 @@ SURFACES = {
 }
 
 
-def debris_record(root, scene, outdir, hull=IDENTITY):
+def debris_record(root, scene, outdir, hull=IDENTITY, owner=""):
     """A section's `debrisMeshScene`: the piece that breaks off when the section is destroyed. Its mesh scene holds one
     `...Damage_LayerN` node in the hull's model frame; that node's position is the piece's pivot. `hull` is the hull's root pose
     (`scene_poses`), which moves the hull's model and so the piece too. PROVISIONAL: the piece's own scene root is not applied
     (where the original places a piece's scene against its hull is not read; this keeps the piece where its hull layer was drawn).
+    A piece is shared by hulls with different root offsets (the Navy and Pirate Assault Cutters' masts), so under a moved hull root
+    its model is written per hull, `<scene>_<owner>.glb` (`owner`: the hull's scene).
     Writes models/debris/<scene>.glb and returns {model, pivot}, or None when the scene or its mesh is missing."""
     if not scene:
         return None
@@ -91,7 +93,7 @@ def debris_record(root, scene, outdir, hull=IDENTITY):
         mdb = ci_file(Path(root) / "BD_Meshes", f"{layer.name}.mdb")
     except FileNotFoundError:
         return None
-    glb = f"{scene}.glb"
+    glb = f"{scene}_{owner}.glb" if owner and hull != IDENTITY else f"{scene}.glb"
     if not model_path(outdir, glb).exists():
         model_path(outdir, glb, mkdir=True).write_bytes(
             convert(root, scene, files=[mdb], offsets=True, base=hull)
@@ -470,7 +472,9 @@ def export(root, ship, outdir):
                     a.get("destructFx", "").replace("{", "").split() or [None]
                 )[0],
                 destruct=destruct_record(a.get("destructFx")),
-                debris=debris_record(root, a.get("debrisMeshScene"), outdir, hull),
+                debris=debris_record(
+                    root, a.get("debrisMeshScene"), outdir, hull, scene
+                ),
                 aabb=[[min(c) for c in xs], [max(c) for c in xs]],
                 tris=[
                     round(c, 3)

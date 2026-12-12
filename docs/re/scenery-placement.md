@@ -155,7 +155,8 @@ bounding sphere), which stays (#964; `mdb_to_glb --with-root`, `export_combat`).
 
 A debris piece is drawn in its hull's model frame, the hull's root offset included. PROVISIONAL: the piece's own scene root (most have
 one, e.g. the Navy Frigate's pieces z -1.36) is not applied: where the original places a piece's scene against its hull is not read,
-and this keeps the piece where its layer was drawn.
+and this keeps the piece where its layer was drawn. A piece shared by hulls with different root offsets (the Navy and Pirate
+Assault Cutters' mast) is written once per hull under a moved root (`models/debris/<piece>_<hull scene>.glb`).
 
 ## Mesh colours and translucency
 (Static reading of the original, not yet checked on a running game; #124.) All world meshes share one render setup:

@@ -107,7 +107,7 @@ def scene_poses(nodes, root=False, base=IDENTITY):
 
     def pose_of(n, depth=0):
         if n.id not in poses:
-            if n.parent not in by_id or depth > 16:
+            if n.parent not in by_id or depth > 32:  # 32: `clips::Clip::world`'s limit (a cycle or a deep mod scene)
                 poses[n.id] = base * rest_pose(n) if root else base
             else:
                 poses[n.id] = pose_of(by_id[n.parent], depth + 1) * rest_pose(n)
@@ -143,7 +143,8 @@ def hardpoints(root, scene, with_root=False):
 
 
 def parent_yaw(poses, n):
-    """`n`'s yaw plus the heading its parents turn it by (0 under unrotated parents)."""
+    """`n`'s yaw plus the heading its parents turn it by (0 under unrotated parents). PROVISIONAL: a parent's pitch and roll are
+    left out (a dock or gun keeps a heading in the flight plane); no retail dock or gun hangs under a pitched or rolled node."""
     parent = poses.get(n.parent)
     return n.rot[0] + (parent.yaw() if parent and parent.q != IDENTITY.q else 0.0)
 
