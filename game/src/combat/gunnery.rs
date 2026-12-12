@@ -1122,6 +1122,27 @@ fn aim_turret(
     dt: f32,
     parts: &mut Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
 ) -> Option<(Vec3, f32)> {
+    let aim = turn_turret(&mut state.yaw, &mut state.pitch, gun, mount, mount_rot, origin, aim_at, dt);
+    (state.was_aligned, state.aligned, state.in_range) = (aim.was_aligned, aim.aligned, aim.engaged.is_some());
+    if let Ok(mut part) = parts.get_mut(state.base) {
+        part.rotation = Quat::from_rotation_y(state.yaw);
+    }
+    if let Ok(mut part) = parts.get_mut(state.barrel) {
+        part.rotation = Quat::from_rotation_x(state.pitch);
+    }
+    aim.engaged
+}
+
+/// One step of a turret's turning (`aim_turret` without the drawing): the firing direction and distance while the target is in range
+/// and arc, and whether the gun is on target after the step and was before it.
+struct TurretAim {
+    engaged: Option<(Vec3, f32)>,
+    aligned: bool,
+    was_aligned: bool,
+}
+
+#[expect(clippy::too_many_arguments, reason = "aim_turret's arguments, the angles in place of the gun's state")]
+fn turn_turret(yaw: &mut f32, pitch: &mut f32, gun: &GunDef, mount: &crate::data::Mount, mount_rot: Quat, origin: Vec3, aim_at: Option<AimTarget>, dt: f32) -> TurretAim {
     const TOLERANCE: f32 = std::f32::consts::PI / 180.0;
     let half_arc = mount.arc / 2.0; // already converted to radians when loading the mount
     let (mut want_yaw, mut want_pitch, mut engaged) = (0.0f32, Some(0.0f32), None);
@@ -1132,39 +1153,97 @@ fn aim_turret(
             None => aim(to_target, gun.muzzle, gun.shell_gravity()),
         };
         let local = mount_rot.inverse() * dir;
-        let yaw = crate::geom::heading_of(local);
-        want_yaw = yaw.clamp(-half_arc, half_arc);
+        let target_yaw = crate::geom::heading_of(local);
+        want_yaw = target_yaw.clamp(-half_arc, half_arc);
         let in_range = Vec2::new(to_target.x, to_target.z).length() <= gun.range[2];
         want_pitch = None; // hold elevation until the base is on target
-        if (state.yaw - want_yaw).abs() < TOLERANCE && in_range {
+        if (*yaw - want_yaw).abs() < TOLERANCE && in_range {
             want_pitch = Some(ops::asin(local.y.clamp(-1.0, 1.0)).clamp(gun.pitch_limits[0], gun.pitch_limits[1]));
         }
-        if in_range && yaw.abs() <= half_arc {
+        if in_range && target_yaw.abs() <= half_arc {
             engaged = Some((dir, to_target.length()));
         }
     }
     // A direct-fire gun with no target never runs its tracking, so it stays where it was (also under hold
     // fire); a lob gun keeps tracking its stored ground point and returns to rest here.
     if aim_at.is_none() && gun.lob.is_none() {
-        want_yaw = state.yaw;
+        want_yaw = *yaw;
         want_pitch = None;
     }
     // The test that decides "already aimed" for a lob order: the same alignment test, taken before this step's turning.
-    state.was_aligned = engaged.is_some() && (state.yaw - want_yaw).abs() < TOLERANCE && want_pitch.is_some_and(|p| (state.pitch - p).abs() < TOLERANCE);
-    let yaw_step = (want_yaw - state.yaw).clamp(-gun.yaw_speed * dt, gun.yaw_speed * dt);
-    state.yaw = (state.yaw + yaw_step).clamp(-half_arc.max(0.0), half_arc);
-    if let Some(pitch) = want_pitch {
-        state.pitch += (pitch - state.pitch).clamp(-gun.pitch_speed * dt, gun.pitch_speed * dt);
+    let was_aligned = engaged.is_some() && (*yaw - want_yaw).abs() < TOLERANCE && want_pitch.is_some_and(|p| (*pitch - p).abs() < TOLERANCE);
+    let yaw_step = (want_yaw - *yaw).clamp(-gun.yaw_speed * dt, gun.yaw_speed * dt);
+    *yaw = (*yaw + yaw_step).clamp(-half_arc.max(0.0), half_arc);
+    if let Some(p) = want_pitch {
+        *pitch += (p - *pitch).clamp(-gun.pitch_speed * dt, gun.pitch_speed * dt);
     }
-    state.in_range = engaged.is_some();
-    state.aligned = engaged.is_some() && (state.yaw - want_yaw).abs() < TOLERANCE && want_pitch.is_some_and(|p| (state.pitch - p).abs() < TOLERANCE);
-    if let Ok(mut part) = parts.get_mut(state.base) {
-        part.rotation = Quat::from_rotation_y(state.yaw);
+    let aligned = engaged.is_some() && (*yaw - want_yaw).abs() < TOLERANCE && want_pitch.is_some_and(|p| (*pitch - p).abs() < TOLERANCE);
+    TurretAim { engaged, aligned, was_aligned }
+}
+
+/// A gun with no drawn parts on a body that is no ship or base: a dragon's breath (#963, docs/re/dragons.md "Breath"). It keeps the
+/// rules of `fire`'s guns: the turret turns at the gun's rates within its arc and elevation limits, fires once aligned with the target
+/// in range and reloaded, with the burst's deviation band and the shell gravity of the gun's data, and only while a "fire as soon as you
+/// can" request stands (it lapses after `REQUEST_LAPSE`, or with the shot). One shell per burst (the only such gun, the breath, has one).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BareGun {
+    yaw: f32,
+    pitch: f32,
+    cooldown: f32,
+    /// Seconds the standing fire request has waited; none once it fired or lapsed.
+    request: Option<f32>,
+}
+
+/// A shell a `BareGun` fires: the mount's world position, the launch velocity and the ricochet factor of the range band.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BareShot {
+    pub from: Vec3,
+    pub vel: Vec3,
+    pub ricochet: f32,
+}
+
+impl BareGun {
+    /// "Fire as soon as you can": a new request (each asks afresh).
+    pub fn ask(&mut self) {
+        self.request = Some(0.0);
     }
-    if let Ok(mut part) = parts.get_mut(state.barrel) {
-        part.rotation = Quat::from_rotation_x(state.pitch);
+    /// Time passes `dt` without the gun running: the reload counts down and the fire request ages (it lapses after `REQUEST_LAPSE`).
+    pub fn wait(&mut self, dt: f32) {
+        self.cooldown -= dt;
+        if let Some(age) = self.request.as_mut() {
+            *age += dt;
+            if *age > REQUEST_LAPSE {
+                self.request = None;
+            }
+        }
     }
-    engaged
+    /// The turret's (yaw, pitch) in the mount's frame.
+    pub fn angles(&self) -> (f32, f32) {
+        (self.yaw, self.pitch)
+    }
+    /// One tick of the gun on `body`: turns toward `target` (entity, aim point, velocity) and fires when it can. `accuracy` is the
+    /// factor on the deviation band (docs/re/gunnery.md "Deviation").
+    #[expect(clippy::too_many_arguments, reason = "one gun's tick: its data, mount, body, target, accuracy, step and the battle's stream")]
+    pub fn step(
+        &mut self,
+        gun: &GunDef,
+        mount: &crate::data::Mount,
+        body: &Transform,
+        target: Option<(Entity, Vec3, Vec3)>,
+        accuracy: f32,
+        dt: f32,
+        rng: &mut Rng,
+    ) -> Option<BareShot> {
+        self.wait(dt);
+        let (mount_rot, origin) = (body.rotation * mount.rot, body.transform_point(mount.pos));
+        let aim_at = target.map(|(entity, position, velocity)| AimTarget { entity, position, velocity });
+        let aim = turn_turret(&mut self.yaw, &mut self.pitch, gun, mount, mount_rot, origin, aim_at, dt);
+        let (Some((dir, distance)), true, true, true) = (aim.engaged, aim.aligned, self.cooldown <= 0.0, self.request.is_some()) else { return None };
+        (self.cooldown, self.request) = (gun.burst_cycle(), None);
+        let deviation = burst_deviation(gun, distance, accuracy, rng);
+        let turn = burst_turn(dir, deviation, rng);
+        Some(BareShot { from: origin, vel: launch_velocity(turn * dir, gun.muzzle, false), ricochet: band(gun, distance, gun.ricochet) })
+    }
 }
 
 /// One tick of a turret: `aim_turret`, unless the gun is held by the cloak (`held`), when it neither tracks nor fires: the turret keeps

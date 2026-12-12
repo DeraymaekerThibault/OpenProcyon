@@ -62,29 +62,71 @@ own rules. `Destroy Group/Unit` does nothing to it. Ramming hurts it like any sh
 (missions toggle the alliance: mission 7 after docking, mission 8 "Dragons Go Friendly"). A dragon with no owner (NO PLAYER, allied with everyone) finds
 no target in its scan, and a lifeboat is never one (#940); every shipped dragon gets an owner from a `Set Group/Unit Owner` rule at world start.
 
+**Think.** A dragon decides every 0.5 s of game time (the captains' clock, docs/re/tick.md), the first time 0.5 s + 0.05 s x (n mod 10)
+after it is created (n: its number among the battle's dragons); its gun runs every tick. Dragons are in neither scan group, so they ignore
+each other. Hull data: mass 1000, max thrust 15000, max speed 12, sight range 500, free in height. Remake: `dragons.rs` `think`.
+
+**Stances.** The default is Aggressive; `Dragon - Set AI Stance` and the generic stance rule parse the same names. Dummy clears the target and
+the gun's target and does nothing else (the remake also drops its attack or flee waypoint, so it keeps to its scripted path; PROVISIONAL). Aggressive scans for the nearest hostile ship. Persistent and Neutral scan only retaliation: the
+candidates are ships whose own current target is this dragon (a computer ship's target, a human ship's attack order; cleared when it
+cloaks fully), then the same filters. Any other name (Defensive included) never scans: such a dragon attacks only a target a rule's attack
+order gives it. Island-class objects (bases, island scenery, volcanoes) that target the dragon count too in the original; here no base
+holds a dragon as its target (`gunnery::base_fire` aims at ships only), so none answers.
+
+**Scan** (#963), its filters in order: drop the dragon itself; (Persistent/Neutral: keep only ships targeting it); keep the hostile ones
+(neither a lifeboat, and not allied with the dragon's owner: `Alliances::alliance`; unallied and neutral count as hostile, so an unowned
+dragon, NO PLAYER, allied with everyone, finds none); drop ones hidden from the dragon's player (a rule has hidden it, or a fully cloaked
+ship the player does not know, `Cloak::hidden_from`); keep only live ones (not destroyed); take the nearest by surface distance = centre
+distance minus both collision-sphere radii (a ship's class sphere; the dragon's 25.3, half its model's box diagonal, since its collision
+data sets no sphere of its own), and only within the sight range (500). The scan overwrites the target every think; with no candidate the
+old target stays. Nothing reacts to being hit. PROVISIONAL: a held target that is gone, destroyed, hidden or no longer hostile (an
+alliance rule) is dropped (the original's check of a held target is not read).
+
+**Routine**, picked every think: past its damage threshold the dragon flees whatever its stance (Dummy aside); otherwise it scans, and with a
+target a Persistent dragon follows its scripted path (it never attacks) and any other stance runs the attack pass; with no target it keeps
+its scripted path, else wanders (a new point 100..200 across in a random direction, four draws; not built: the remake holds still).
+
 **Damage threshold.** `Set Damage Threshold` is the fraction of HP *lost*, over all its sections plus the core (#950): the dragon
-breaks off while `1 - (sections + core) / (their class maxima) >= threshold` (default 1.0). The test is redone every tick: no latch, no healing, no memory, so a rule that raises the threshold puts a fleeing dragon back in combat
-at once (mission 7: 0.25, later 0.85). While past it the dragon never attacks (Dummy aside). It flies at full speed (12) to the border-zone
-return point plus a random planar offset under 10 units, re-drawn every tick, so it loiters there and never arrives; the border-zone clamp does not apply.
-Nothing despawns it: mission 6's drive-off works because rules hide dragons that enter a removal volume.
+breaks off while `threshold <= 1 - (sections + core) / (their class maxima)` (default 1.0; whole-number hit points, a float ratio; the
+core is 0, so lost / 500). The test is redone every think: no latch, no healing, no memory, so a rule that raises the threshold puts a
+fleeing dragon back in combat at once (mission 7: 0.25, later 0.85).
 
-**Stances.** The default is Aggressive. Dummy idles and drops its target. Defensive (and any unknown name) never scans: it wanders and attacks only a
-target a rule gave it. Aggressive, Persistent and Neutral scan every tick for the nearest hostile live ship by surface distance within the sight range
-(500), replacing the current target; with nothing in range the old target stays. Persistent keeps following its scripted path and never uses the attack
-routine. Nothing reacts to being hit: a dragon does not turn on whoever shot it. With no target it follows a scripted path, else wanders (new waypoint
-100-200 units away in a random direction).
+**Flee** (#963). With a return point (`Set Group/Unit Border Zone Return Point`) its waypoint is the return point plus an offset across
+(the x, y of a random unit vector, three draws, times a length uniform in [0, 10), one draw; the vector's height is dropped without
+renormalising) at height = its own height + the return point's, set again every think, so it loiters there and never arrives; no scan.
+Without a return point it still scans, and the waypoint is 500 x the target's forward unit vector from the world origin (not from the
+target), or the world origin with no target. No attack and no healing; the gun keeps whatever target and fire request it last had. The
+first flee stops the follower clamping to the border zone, and nothing turns the clamp back on. Nothing despawns it: mission 6's drive-off
+works because rules hide dragons that enter a removal volume.
 
-**Movement (#951).** A dragon moves on the waypoint follower ships use, with its own flight (full speed 12 toward its goal, stopping within 2):
-its scripted path (`Group to follow path`), the attack pass and the flee point are its waypoints, with the follower's arrival test. Its border
-zone is a ship's (docs/re/movement.md "Border zone"): `Set/Clear Group/Unit Border Zone` and the return point act on it, the path and the
-attack goal are clamped to it when given, and nothing steers a dragon outside its zone back except that every goal it is then given becomes the
-return point (the fixed one, else its last inside point). The flee point alone is not clamped. Remake: `dragons.rs` (`Dragon::set_course`,
-`think`). PROVISIONAL: the remake gives the attack and flee goals each tick and resumes the scripted path once they end (the original's
-list after an attack is not read); wander is not built.
+**Movement (#951).** A dragon moves on the waypoint follower ships use, with its own flight (full speed 12 toward its goal, stopping within
+the arrival radius 2): its scripted path (`Group to follow path`), the attack pass and the flee point are its waypoints. Its border zone is a
+ship's (docs/re/movement.md "Border zone"): `Set/Clear Group/Unit Border Zone` and the return point act on it, and the path and the attack
+waypoints are clamped to it when given, until its first flee. Nothing steers a dragon outside its zone back except that every waypoint it is
+then given becomes the return point (the fixed one, else its last inside point). Remake: `dragons.rs` (`Dragon::set_course`, `think`).
+PROVISIONAL: the attack and flee waypoints are kept apart from the scripted path, which resumes once they end (the original's list after an
+attack is not read). Not built (its own row): the original's follower holds throttle 0.75..1, steers by yaw only and goes through the ships'
+collision avoidance; the remake's flight is direct at full speed, level.
 
-**Attack routine.** No stand-off: it flies to the target's current position (through it), then to a point 150 units beyond, and starts again after 20 s or
-once the surface distance is 150 or more.
+**Attack pass** (#963), run once per think while a target exists: the first think only starts it. Then it sets one waypoint at the target's
+x, y with height = the dragon's own height + the target's; when the follower has arrived (within 2 across) it notes the time and sets one
+waypoint 150 beyond the target's position along the target's forward axis (a 3D unit vector). It starts again from the first leg once 20 s
+have passed since that or the surface distance to the target is 150 or more. Every think of this routine gives the gun the target and asks it
+to fire as soon as it can (not Persistent, which never runs it). No stand-off: the dragon flies through the target. PROVISIONAL: the pass
+starts afresh after a think that did not run it, and until its first leg the dragon keeps to its scripted path. PROVISIONAL: the breath
+aims at the target's hull centre.
 
-**PROVISIONAL / unknown.** Breath firing conditions (we fire when in range and facing); what the extra Persistent/Neutral target
-filter and object categories 9-10 are; the flee goal when no return point is set; player click/auto-target rules; the direction of the point 150 beyond
-(we use the target's heading); the ship radius in the surface distance (we assume 8).
+**Breath** (#963). The gun is the dragon's only gun, in bank 0, mounted 7.9 ahead of and 1 below the centre, pointing straight ahead (its
+node pitched about 0.22 rad), firing arc 45 degrees. Its data (`Gun_DragonBreath`): muzzle speed 50, one shot per burst, 6 s between bursts,
+turret 1.134 rad/s both ways, elevation +-60 degrees, ranges 150 / 270 / 350, deviation 0.052 / 0.070 / 0.087 rad, gravity-affected: shell
+gravity is the gun rule of docs/re/gunnery.md, 50^2 / (sqrt 2 x 350) = 5.05 units/s^2. It acts only through the bank gate: each tick the
+bank's guns run only if the first gun has no target, or its target lies in one of the bank's quadrants (those of the mount direction and of
+the arc's two edges, in the dragon's frame; an arc over 180 degrees flags all four; from the bow 0 = [0, 90), 3 = [90, 180), 2 = [180, 270),
+1 = [270, 360) degrees), so the breath gate passes a target in the front half-plane; otherwise the gun does not even turn (PROVISIONAL
+in the remake: its reload and fire request still run out meanwhile). Within the gate
+the usual gun rules apply (`combat::BareGun`): traverse limit, elevation limit, range, reload, the deviation band x the dragon's accuracy
+factor 0.8, and the fire request lapses after 2 s or with the shot. A Persistent dragon never gives its gun a target, so it never breathes;
+a Dummy clears the gun's target. The gun is the class mount's (`guns.json`), with what `environment.dragon.gun` gives in place of its values.
+Cosmetic: the flight clip runs at clamp(0.2 x speed, 0.8, 1.3).
+
+**PROVISIONAL / unknown.** Player click/auto-target rules on dragons; what objects of categories 9-10 are.

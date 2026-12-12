@@ -1258,7 +1258,7 @@ fn a_dragons_path_is_clamped_to_its_zone_but_its_flee_to_the_return_point_is_not
     assert_eq!(d.waypoints[0], Vec3::new(50.0, 0.0, -50.0), "inside: kept");
     assert!((d.waypoints[1] - Vec3::new(100.0, 0.0, -50.0)).length() < 1e-3, "outside: where the line leaves the zone: {}", d.waypoints[1]);
     assert_eq!(d.zone.return_point, Some(Vec3::new(50.0, 0.0, -200.0)));
-    app.add_message::<crate::audio::Sfx>().add_message::<crate::combat::Shoot>();
+    app.add_message::<crate::audio::Sfx>().add_message::<crate::combat::Shoot>().init_resource::<crate::combat::SimRng>();
     app.add_systems(Update, (crate::dragons::think, crate::dragons::fly).chain().after(update));
     let tick = |app: &mut App, n: usize| {
         for _ in 0..n {
