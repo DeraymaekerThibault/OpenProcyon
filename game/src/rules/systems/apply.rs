@@ -474,7 +474,7 @@ pub(in crate::rules) fn apply(
                 each_dragon(env.dragons, &u, |d| d.border.clone_from(&zone));
                 // A ship's zone: the named polygon, or the world box when cleared (or the volume is unknown).
                 let polygon = zone.as_deref().map(|z| env.script.volume(z)).filter(|r| r.len() >= 3);
-                each_ship(ships, u, |s| s.ship.zone.polygon = polygon.cloned());
+                each_ship(ships, u, |s| s.ship.zone.set_polygon(polygon.cloned()));
             }
             Fx::ReturnPoint(u, p) => {
                 each_dragon(env.dragons, &u, |d| d.home = Some(p));

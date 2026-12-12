@@ -1325,15 +1325,11 @@ pub(crate) struct FollowHelm {
 }
 
 /// Puts a follower on its station: the course (`aim` while farther than 3 from the slot), the heading to hold, and the speed order and
-/// throttle for `wanted`. Shared by the fleet's followers (`fleet_follow`) and `OP Follow Group` (rules/systems/mission_ai.rs).
-/// `clamp_from`: the ship's position when the point is a destination clamped to its border zone (`Ship::set_course`); None for a
-/// formation slot, which the original follows unclamped.
-pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Option<f32>, wanted: f32, helm: FollowHelm, clamp_from: Option<Vec3>) {
-    match (distance > 3.0, clamp_from) {
-        (true, Some(pos)) => ship.set_course(pos, [aim]),
-        (true, None) => ship.waypoints = vec![aim],
-        (false, _) => ship.waypoints.clear(),
-    }
+/// throttle for `wanted`. Shared by the fleet's followers (`fleet_follow`) and `OP Follow Group` (rules/systems/mission_ai.rs). The
+/// point skips the border zone's clamp: a formation slot is followed as it is, and a captain's destination was clamped once when the
+/// order was given (`commands.rs`).
+pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Option<f32>, wanted: f32, helm: FollowHelm) {
+    ship.waypoints = if distance > 3.0 { vec![aim] } else { vec![] };
     ship.goal = goal;
     ship.order = if wanted < 0.01 {
         EngineOrder::Stop
@@ -1416,7 +1412,7 @@ pub fn fleet_follow(world: &mut World) {
                 if let Some(mut s) = world.get_mut::<Ship>(e) {
                     let goal = if pilot.hold { Some(crate::geom::heading_of(tf.rotation * Vec3::NEG_Z)) } else { None };
                     let helm = FollowHelm { top: full, max_share: EngineOrder::Emergency.fraction(), emergency_over_top: true };
-                    follow_station(&mut s, aim, distance, goal, wanted, helm, (!pilot.hold).then_some(here));
+                    follow_station(&mut s, aim, distance, goal, wanted, helm);
                 }
             }
         }

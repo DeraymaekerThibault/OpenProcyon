@@ -131,7 +131,7 @@ pub(super) fn mission_ai(
                 let aim = crate::ship::steer_round(here, slot, lpos, class.radius + lib.classes[lclass].radius);
                 let wanted = crate::ship::follow_speed(true, to.length(), lspeed, top, error);
                 let helm = crate::ship::FollowHelm { top, max_share: 1.0, emergency_over_top: false };
-                crate::ship::follow_station(&mut ship, aim, to.length(), Some(lheading), wanted, helm, None);
+                crate::ship::follow_station(&mut ship, aim, to.length(), Some(lheading), wanted, helm);
                 ms.stop_at_end = false;
             } else {
                 // Nothing to follow (the group is gone): stand still until a ship of it shows up.

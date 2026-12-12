@@ -183,10 +183,11 @@ impl MapDoc {
     pub fn half(&self) -> f64 {
         self.world_half.unwrap_or(1000.0)
     }
-    /// A ship's default border zone (#951), game axes (x, y): `world_min`..`world_max` when both are given, else the square of `half`.
+    /// A ship's default border zone (#951), game axes (x, y): `world_min`..`world_max` when both are given and each low corner lies
+    /// below the high one, else the square of `half`.
     pub fn world_box(&self) -> ([f64; 2], [f64; 2]) {
         match (self.world_min, self.world_max) {
-            (Some(lo), Some(hi)) => ([lo[0], lo[1]], [hi[0], hi[1]]),
+            (Some(lo), Some(hi)) if lo[0] < hi[0] && lo[1] < hi[1] => ([lo[0], lo[1]], [hi[0], hi[1]]),
             _ => ([-self.half(), -self.half()], [self.half(), self.half()]),
         }
     }
@@ -673,6 +674,8 @@ mod tests {
         let boxed = MapDoc::from_value(&json!({"world_half": 1600, "world_min": [-2100, -1750, -750], "world_max": [2100, 1750, 750]}));
         assert_eq!(boxed.world_box(), ([-2100.0, -1750.0], [2100.0, 1750.0]), "the world box, buffer band included");
         assert_eq!(MapDoc::from_value(&json!({"world_min": "x", "world_max": [1, 2, 3]})).world_box(), ([-1000.0, -1000.0], [1000.0, 1000.0]));
+        let swapped = MapDoc::from_value(&json!({"world_half": 500, "world_min": [2000, 2000, 0], "world_max": [-2000, -2000, 0]}));
+        assert_eq!(swapped.world_box(), ([-500.0, -500.0], [500.0, 500.0]), "a box with its corners swapped is no box");
         let l = d.lighting.as_ref().unwrap();
         assert_eq!(
             (l.roof.as_ref().unwrap().at(2), l.roof_direction.as_ref().unwrap().at(2), l.floor.as_ref().unwrap().numbers().count(), l.ambient.as_ref().unwrap().at(3)),

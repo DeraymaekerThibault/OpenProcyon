@@ -32,6 +32,8 @@ fn a_waypoint_beyond_the_world_box_is_moved_to_its_edge_on_the_line_from_the_shi
 #[test]
 fn a_waypoint_outside_a_scripted_zone_given_from_inside_is_clamped_to_its_edge() {
     let mut zone = Zone { polygon: Some(square_zone()), ..default() };
+    // On a vertex of the polygon: no crossing is found, and the ship's own place stands in for the outside point.
+    assert_eq!(zone.clone().clamp(Vec3::ZERO, Vec3::new(-50.0, 0.0, 50.0)).with_y(0.0), Vec3::ZERO);
     let p = zone.clamp(Vec3::new(50.0, 3.0, -50.0), Vec3::new(250.0, 0.0, -50.0));
     assert!((p - Vec3::new(100.0, 0.0, -50.0)).length() < 1e-3, "{p}");
     assert_eq!(zone.last_inside, Some(Vec3::new(50.0, 3.0, -50.0)), "the ship's place inside is remembered");
@@ -52,19 +54,23 @@ fn a_waypoint_given_outside_the_zone_becomes_the_return_point_else_the_last_insi
     // With a fixed return point the last inside point is no longer kept.
     ship.zone.note(Vec3::new(70.0, 0.0, -70.0));
     assert_eq!(ship.zone.last_inside, Some(Vec3::new(20.0, 0.0, -30.0)));
+    // A new zone forgets the old one's last inside point; setting the same one again keeps it.
+    ship.zone.set_polygon(Some(square_zone()));
+    assert!(ship.zone.last_inside.is_some());
+    ship.zone.set_polygon(None);
+    assert_eq!(ship.zone.last_inside, None);
 }
 
-/// A formation follower's slot point beyond the zone is not clamped; a captain's destination is.
+/// A formation follower's slot point beyond the zone is not clamped (a captain's destination is clamped once, when the order is given:
+/// `commands::tests`).
 #[test]
-fn a_formation_slot_beyond_the_zone_is_not_clamped_and_a_destination_is() {
+fn a_formation_slot_beyond_the_zone_is_not_clamped() {
     let mut ship = Ship::new(0, Side::Player);
     ship.zone.world = WorldBox::square(100.0);
     let helm = crate::ship::FollowHelm { top: 10.0, max_share: 1.0, emergency_over_top: false };
     let slot = Vec3::new(300.0, 0.0, 0.0);
-    crate::ship::follow_station(&mut ship, slot, 300.0, None, 5.0, helm, None);
+    crate::ship::follow_station(&mut ship, slot, 300.0, None, 5.0, helm);
     assert_eq!(ship.waypoints, [slot], "the slot is followed as it is");
-    crate::ship::follow_station(&mut ship, slot, 300.0, None, 5.0, helm, Some(Vec3::ZERO));
-    assert_eq!(ship.waypoints, [Vec3::new(100.0, 0.0, 0.0)], "a destination is clamped");
 }
 
 fn zone_app() -> App {

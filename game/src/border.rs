@@ -66,6 +66,14 @@ impl Zone {
         }
     }
 
+    /// A new shape (`Set/Clear Group/Unit Border Zone`): the last inside point of the old one does not carry over.
+    pub fn set_polygon(&mut self, polygon: Option<Region>) {
+        if self.polygon != polygon {
+            self.polygon = polygon;
+            self.last_inside = None;
+        }
+    }
+
     /// Remembers `pos` as the last inside point while it is inside and no fixed return point is set.
     pub fn note(&mut self, pos: Vec3) {
         if self.return_point.is_none() && self.contains(pos) && self.last_inside != Some(pos) {
@@ -106,7 +114,9 @@ impl Zone {
                     let u = (p - a).perp_dot(d) / den;
                     ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
                 })
-                .fold(1.0_f32, f32::min),
+                // No crossing found (the ship on a vertex, a degenerate volume): the ship's own position, never the outside point.
+                .reduce(f32::min)
+                .unwrap_or(0.0),
         };
         let at = a + d * t.clamp(0.0, 1.0);
         Vec3::new(at.x, to.y, -at.y)
