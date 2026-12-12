@@ -8,14 +8,17 @@ use crate::{Scenario, Ship, game_to_bevy, rules::BattleScript, rules::Unit};
 struct SensorObject {
     at: Vec3,
     sphere: (Vec3, f32),
+    /// Its own scan range (a ship's sight x lookout factor, an armed base's class sight; none: it scans nothing).
     sight: Option<f32>,
-    /// The owner whose things share their sight (none: shares with nobody).
-    group: Option<crate::Side>,
+    /// The owner whose fleet the ship belongs to (none: a lifeboat or no ship). The human's fleet supplies the interface's sight.
+    fleet: Option<crate::Side>,
+    /// Alive and not hidden by a rule (the render flag).
     shown: bool,
     /// The teams in this ship's cloak list while it is fully cloaked, the only ones that still see it (None: not fully cloaked).
     cloak: Option<Vec<crate::Side>>,
-    /// The ship's team (bases and scenery: none that any cloak knows).
+    /// Its owner's side: whose cloak knowledge its scan asks (scenery: none that any cloak knows).
     side: crate::Side,
+    /// An island, base, asteroid or dock: the interface lists it by distance from the camera's focus, not by ship sight.
     scenery: bool,
 }
 
@@ -32,10 +35,14 @@ struct Sighting {
 }
 
 /// Frame-boundary snapshot shared by UI and target acquisition; never use camera position as an observer.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Sensors {
     objects: std::collections::HashMap<Entity, SensorObject>,
     primary: Option<Entity>,
+    /// The object the camera follows (the selected ship, else the primary): scenery is listed by its distance from it.
+    focus: Option<Entity>,
+    /// The draw-distance option, 0..1 (`scenery_range`). The remake has no such option yet: the retail default, 1.
+    pub draw_distance: f32,
     /// The player's view, kept across snapshots: re-tested once a second, faded every frame.
     sightings: std::collections::HashMap<Entity, Sighting>,
     /// Real time of the last re-test (none yet: the next frame re-tests).
@@ -52,37 +59,33 @@ struct SensorNebula {
     occludes: bool,
     hazard: Option<&'static str>,
 }
+impl Default for Sensors {
+    fn default() -> Self {
+        Sensors { objects: default(), primary: None, focus: None, draw_distance: 1.0, sightings: default(), retested: None, retest_now: false, nebulae: vec![] }
+    }
+}
+
+/// How far from the camera's focus object the interface lists islands, bases and asteroids (surface distance, strictly less): 500
+/// plus 500 x the draw-distance option (0..1; the retail default 1 gives 1000).
+pub fn scenery_range(draw_distance: f32) -> f32 {
+    500.0 + 500.0 * draw_distance
+}
+
 impl Sensors {
     /// The collision sphere (centre, radius) of a ship or base, as the sight test sees it.
     pub fn sphere(&self, e: Entity) -> Option<(Vec3, f32)> {
         self.objects.get(&e).map(|o| o.sphere)
     }
-    /// Any live member of the observer's group can supply sight, using collision surface distance.
-    pub fn in_sight(&self, observer: Entity, target: Entity, mission: Option<&BattleScript>) -> bool {
-        self.sight(observer, target, crate::briefing::active(mission) || crate::rules::nis(mission), true)
+    /// Dead or hidden by a rule, as the snapshot has it (an object the snapshot does not hold is not).
+    pub fn hidden(&self, e: Entity) -> bool {
+        self.objects.get(&e).is_some_and(|o| !o.shown)
     }
-    /// The computer captain's scan: `in_sight` without nebulae (the original's target and repair-dock scans have no line test).
+    /// A computer scan (a captain's target and repair-dock scans, a ship's guns): the target is alive, not hidden by a rule, not fully
+    /// cloaked from the observer's side, and within the observer's OWN scan range by surface distance (`geom::in_range`, at most the
+    /// range). No nebula or other line test, and no sharing with fleet mates (#954).
     pub fn in_scan(&self, observer: Entity, target: Entity) -> bool {
-        self.sight(observer, target, false, false)
-    }
-    fn sight(&self, observer: Entity, target: Entity, cinematic: bool, nebulae: bool) -> bool {
         let (Some(from), Some(to)) = (self.objects.get(&observer), self.objects.get(&target)) else { return false };
-        if !to.shown {
-            return false;
-        }
-        // shortcut: cinematics reveal scripted-visible targets; decode native NIS visibility flags before narrowing this exception.
-        if cinematic {
-            return true;
-        }
-        self.objects.iter().any(|(e, member)| {
-            (*e == observer || (from.group.is_some() && member.group == from.group))
-                && member.shown
-                && member.sight.is_some_and(|range| {
-                    crate::geom::surface_distance(member.sphere, to.sphere) < range
-                        && to.cloak.as_ref().is_none_or(|knows| knows.contains(&member.side))
-                        && (!nebulae || self.can_see(member.at, to.at))
-                })
-        })
+        to.shown && to.cloak.as_ref().is_none_or(|knows| knows.contains(&from.side)) && from.sight.is_some_and(|range| crate::geom::in_range(from.sphere, to.sphere, range))
     }
     /// Whether the player's view shows the object: seen at the last once-a-second re-test, or still fading out after it was lost
     /// (and not script-hidden or dead). Interface, labels, radar, picking and the ship's own effects follow this.
@@ -93,35 +96,47 @@ impl Sensors {
     pub fn player_sees_both(&self, a: Entity, b: Entity, mission: Option<&BattleScript>) -> bool {
         self.player_sees(a, mission) && self.player_sees(b, mission)
     }
-    /// The player's sight test as it stands this frame (what the once-a-second re-test asks).
-    pub fn sees_now(&self, target: Entity, mission: Option<&BattleScript>) -> bool {
+    /// The interface's sight test as it stands this frame (what the once-a-second re-test asks; Dock and Focus ask it directly). Only
+    /// the interface asks it: it depends on this machine's primary ship and camera, so the simulation never does (lock-step).
+    /// - Islands, bases and asteroids: surface distance from the camera's focus object below `scenery_range` and a clear line
+    ///   (nebulae); with no focus object always.
+    /// - Anything else: with no primary ship always. A ship of another owner fully cloaked from the human's side is not. Otherwise the primary, then
+    ///   each other ship of its fleet, supplies its own scan range: seen when the surface distance is strictly below it and no
+    ///   nebula blocks the line.
+    pub fn sees_now(&self, target: Entity) -> bool {
         let Some(to) = self.objects.get(&target).filter(|o| o.shown) else { return false };
-        let Some(primary) = self.primary else { return true }; // Native no-current-ship case.
-        if crate::briefing::active(mission) || crate::rules::nis(mission) {
-            return true;
-        }
-        let from = &self.objects[&primary];
-        if target == primary || (from.group.is_some() && from.group == to.group) {
-            return true;
-        }
-        // Native islands have a separate UI distance policy; do not range-hide scenery on an unverified ship rule.
         if to.scenery {
-            return self.can_see(from.at, to.at);
+            return self
+                .focus
+                .and_then(|f| self.objects.get(&f))
+                .is_none_or(|f| crate::geom::surface_distance(f.sphere, to.sphere) < scenery_range(self.draw_distance) && self.can_see(f.at, to.at));
         }
-        self.in_sight(primary, target, mission)
+        let Some(from) = self.primary.and_then(|p| self.objects.get(&p)) else { return true };
+        let fleet = from.fleet;
+        // PROVISIONAL: the human's own fleet is exempt from the cloak drop. A cloak's list loses its owner's side at the start (until
+        // its first torpedo), so the original's rule would drop the human's own cloaked ship from its menus, picking and camera.
+        let own = Some(target) == self.primary || (fleet.is_some() && to.fleet == fleet);
+        if !own && to.cloak.as_ref().is_some_and(|knows| !knows.contains(&from.side)) {
+            return false;
+        }
+        self.objects.iter().any(|(e, member)| {
+            (Some(*e) == self.primary || (fleet.is_some() && member.fleet == fleet))
+                && member.shown
+                && member.sight.is_some_and(|range| crate::geom::surface_distance(member.sphere, to.sphere) < range && self.can_see(member.at, to.at))
+        })
     }
     /// One frame of the player's view, `now` and `dt` in real seconds. An object new to the snapshot that is in sight is shown at
     /// once at full fade. Otherwise every object is re-tested when more than `SIGHT_RETEST` has passed since the last re-test, and
     /// the fade moves toward 1 while seen and toward 0 while not by `SIGHT_FADE_RATE` x dt. On a re-test frame an object that was
     /// shown or is seen again takes no fade step (the original restarts its fade clock then).
-    pub fn advance_sightings(&mut self, mission: Option<&BattleScript>, now: f64, dt: f32) {
+    pub fn advance_sightings(&mut self, now: f64, dt: f32) {
         let retest = self.retest_now || self.retested.is_none_or(|t| now - t > SIGHT_RETEST);
         if retest {
             self.retested = Some(now);
             self.retest_now = false;
         }
         self.sightings.retain(|e, _| self.objects.contains_key(e));
-        let tested: Vec<(Entity, bool)> = self.objects.keys().filter(|e| retest || !self.sightings.contains_key(e)).map(|&e| (e, self.sees_now(e, mission))).collect();
+        let tested: Vec<(Entity, bool)> = self.objects.keys().filter(|e| retest || !self.sightings.contains_key(e)).map(|&e| (e, self.sees_now(e))).collect();
         let mut fresh = std::collections::HashSet::new();
         for (e, seen) in tested {
             match self.sightings.entry(e) {
@@ -139,6 +154,11 @@ impl Sensors {
             }
         }
         for (e, s) in &mut self.sightings {
+            // A rule's hide drops the object at once; shown again, it fades in from 0.
+            if !self.objects[e].shown {
+                (s.seen, s.fade) = (false, 0.0);
+                continue;
+            }
             if fresh.contains(e) {
                 continue;
             }
@@ -151,8 +171,8 @@ impl Sensors {
 /// docs/re/visibility.md §5). It is a frame system, not a tick one, and nothing in the simulation reads it. Under `--fixed-step`
 /// Bevy advances real time by one `BATTLE_TICK` per frame too, so a fixed-step run gets the same view whatever the machine's frame
 /// rate (`under_fixed_step_the_view_advances_one_tick_per_frame_whatever_the_frame_rate`).
-fn advance_sightings(mut sensors: ResMut<Sensors>, mission: Option<Res<BattleScript>>, time: Res<Time<Real>>) {
-    sensors.advance_sightings(mission.as_deref(), time.elapsed_secs_f64(), time.delta_secs());
+fn advance_sightings(mut sensors: ResMut<Sensors>, time: Res<Time<Real>>) {
+    sensors.advance_sightings(time.elapsed_secs_f64(), time.delta_secs());
 }
 
 /// A ship's crew factor on its sight range. Retail saves store each computer ship's scan range as its WOT sight times its crew
@@ -184,15 +204,18 @@ pub fn refresh_sensors(
             Option<&SpaceAnimal>,
             Option<&crate::combat::Asteroid>,
             Option<&crate::docking::Dockable>,
+            Option<&Visibility>,
         ),
         (Without<Ship>, Or<(With<crate::combat::ArmedBase>, With<crate::collision::Obstacle>, With<SpaceAnimal>, With<crate::combat::Asteroid>, With<crate::docking::Dockable>)>),
     >,
     active: Option<Res<crate::rules::BattleScript>>,
+    orbit: Option<Res<crate::view::Orbit>>,
 ) {
     // ponytail: the few nebula outlines are copied every snapshot; keep them across snapshots if this shows in a profile.
     sensors.set_nebulae(active.as_ref().map_or(&Value::Null, |a| a.environment()), active.as_ref().map_or(&Value::Null, |a| a.volumes()));
     sensors.objects.clear();
     sensors.primary = None;
+    let focus = orbit.and_then(|o| o.focus);
     for (e, tf, ship, health, ms, cloak, primary, scan) in &ships {
         let class = &lib.classes[ship.class];
         let (centre, radius) = class.sphere;
@@ -202,8 +225,8 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere: (tf.transform_point(centre), radius * tf.scale.abs().max_element()),
                 sight: (!class.is_lifeboat).then_some(class.sight * scan.map_or(1.0, |f| f.0)),
-                // Every ship shares its sight with its owner's other things; a lifeboat with nobody (#940).
-                group: (!class.is_lifeboat).then_some(ship.side),
+                // A lifeboat keeps its owner (#940) but is in no fleet and scans nothing.
+                fleet: (!class.is_lifeboat).then_some(ship.side),
                 shown: !health.destroyed && ms.is_none_or(|m| m.visible),
                 // A fully cloaked ship is seen only by the sides in its list (`cloak::Cloak::known`).
                 cloak: cloak.filter(|c| c.state == crate::cloak::State::Full).map(|c| c.knows.clone()),
@@ -215,7 +238,7 @@ pub fn refresh_sensors(
             sensors.primary = Some(e);
         }
     }
-    for (e, tf, armed, health, base, obstacle, animal, rock, dock) in &objects {
+    for (e, tf, armed, health, base, obstacle, animal, rock, dock, vis) in &objects {
         let sphere = if let Some(base) = armed {
             let (centre, radius) = lib.classes[base.class].sphere;
             (tf.transform_point(centre), radius * tf.scale.abs().max_element())
@@ -235,15 +258,21 @@ pub fn refresh_sensors(
                 at: tf.translation,
                 sphere,
                 sight: armed.map(|b| lib.classes[b.class].sight),
-                // An armed island (a volcano) aims on its own sight only: it belongs to no sight group, whatever its owner.
-                group: base.filter(|_| !armed.is_some_and(|a| lib.classes[a.class].kind.kind == crate::scenario::SceneryKind::Island)).map(|b| b.side),
-                shown: health.is_none_or(|h| !h.destroyed) && animal.is_none_or(|a| a.visible) && rock.is_none_or(|r| r.hp > 0.0),
+                fleet: None,
+                // A rule hides a base or island by its render flag (`Visibility`), an animal by its own.
+                shown: health.is_none_or(|h| !h.destroyed)
+                    && animal.is_none_or(|a| a.visible)
+                    && rock.is_none_or(|r| r.hp > 0.0)
+                    && (animal.is_some() || vis != Some(&Visibility::Hidden)),
                 cloak: None,
-                side: crate::Side(u8::MAX),
+                side: base.map_or(crate::Side(u8::MAX), |b| b.side),
                 scenery: animal.is_none(),
             },
         );
     }
+    // The camera follows its focus, else the primary ship; a ship or animal focus only while the view shows it (`view::camera`).
+    let followed = |f: &Entity| sensors.objects.get(f).is_some_and(|o| o.scenery || sensors.player_sees(*f, None));
+    sensors.focus = focus.filter(followed).or(sensors.primary);
 }
 
 /// --script sight: exercise the shared contacts (what every view's radar draws) and sight.
@@ -254,14 +283,14 @@ fn sensor_smoke(world: &mut World) {
     }
     let frame = cfg.frame;
     let primary = world.query_filtered::<Entity, With<crate::PlayerShip>>().single(world).expect("sight smoke primary");
-    let ally =
-        world.query::<(Entity, &Ship)>().iter(world).find(|(e, s)| *e != primary && s.side == crate::Side::Player).expect("sight smoke requires --allies Ship_Navy_Cutter").0;
+    // The fleet mate: the other ship not on the enemy side (frame 65 moves it to another owner, frame 85 back).
+    let ally = world.query::<(Entity, &Ship)>().iter(world).find(|(e, s)| *e != primary && s.side != crate::Side::Enemy).expect("sight smoke requires --allies Ship_Navy_Cutter").0;
     // Sorted: query order changes when the smoke adds components (the cloak), and `enemy` must stay the same ship.
     let mut enemies: Vec<Entity> = world.query::<(Entity, &Ship)>().iter(world).filter(|(_, s)| s.side == crate::Side::Enemy).map(|(e, _)| e).collect();
     enemies.sort();
     let enemy = *enemies.first().expect("sight smoke requires an enemy");
     if frame != 30 {
-        let seen = world.resource::<Sensors>().sees_now(enemy, None);
+        let seen = world.resource::<Sensors>().sees_now(enemy);
         let radar = !world.resource::<crate::panels::Contacts>().hostile.is_empty();
         let expected = matches!(frame, 65 | 125);
         assert_eq!(seen, expected, "sight smoke contact frame {frame}");
@@ -298,7 +327,7 @@ fn sensor_smoke(world: &mut World) {
             world.entity_mut(enemy).remove::<crate::cloak::Cloak>();
             world.get_mut::<Transform>(enemy).unwrap().translation = Vec3::X * 120.0;
         }
-        125 => info!("sight ECS/UI smoke passed: range loss/reveal, group sharing, unrelated ally, cloak and radar"),
+        125 => info!("sight ECS/UI smoke passed: range loss/reveal, fleet sharing, unrelated ally, cloak and radar"),
         _ => unreachable!(),
     }
     // The steps are a few frames apart, not the once-a-second re-test: show each step's result on the next frame.

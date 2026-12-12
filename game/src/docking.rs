@@ -1069,12 +1069,12 @@ impl<'w> Dockees<'w, '_> {
     fn base_hostile(&self, base: Option<&MissionBase>) -> bool {
         hostile_base(&self.table, base)
     }
-    pub fn can_dock(&self, actor: Entity, dockee: Entity) -> bool {
+    pub fn can_dock(&self, dockee: Entity) -> bool {
         let Ok((_, _, d, ship, base)) = self.q.get(dockee) else { return false };
-        d.open() && !self.base_hostile(base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.in_sight(actor, dockee, self.mission.as_deref())
+        d.open() && !self.base_hostile(base) && ship.is_none_or(|s| self.table.friendly(s.side)) && self.sensors.sees_now(dockee)
     }
-    /// Dockable ally under the ray, with whether the selected ship's group has sight (no separate dock range).
-    pub fn under(&self, ray: Ray3d, actor: Entity) -> Option<(Entity, bool)> {
+    /// Dockable ally under the ray, with whether the interface's sight test passes (no separate dock range).
+    pub fn under(&self, ray: Ray3d) -> Option<(Entity, bool)> {
         self.q
             .iter()
             .filter(|(e, _, _, ship, base)| ship.is_none_or(|s| self.table.friendly(s.side)) && !self.base_hostile(*base) && self.sensors.player_sees(*e, self.mission.as_deref()))
@@ -1088,7 +1088,7 @@ impl<'w> Dockees<'w, '_> {
                         ray_sphere(ray, tf.translation, r)?
                     }
                 };
-                Some((e, t, self.can_dock(actor, e)))
+                Some((e, t, self.can_dock(e)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(e, _, ok)| (e, ok))

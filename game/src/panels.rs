@@ -1447,15 +1447,7 @@ pub mod tests {
             .init_resource::<combat::ArmedBank>()
             .init_resource::<crate::ship::Fleets>()
             .init_resource::<WorldMarks>()
-            .add_systems(
-                Update,
-                (
-                    crate::environment::refresh_sensors,
-                    |mut s: ResMut<crate::environment::Sensors>, m: Option<Res<crate::rules::BattleScript>>| s.advance_sightings(m.as_deref(), 0.0, 0.0),
-                    decide_world_marks,
-                )
-                    .chain(),
-            );
+            .add_systems(Update, (crate::environment::refresh_sensors, |mut s: ResMut<crate::environment::Sensors>| s.advance_sightings(0.0, 0.0), decide_world_marks).chain());
         let alive = || Health { sections: vec![], core: 100.0, destroyed: false, struck: false };
         let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
         let enemy_side = crate::Side::Enemy;

@@ -552,8 +552,7 @@ fn a_skirmish_computer_ship_with_a_map_script_fires_at_its_captains_target() {
 #[test]
 #[ignore = "needs imported assets"]
 fn a_ship_a_rule_has_hidden_keeps_firing() {
-    // The original tests "hidden" only on a target: a hidden shooter keeps its AI and guns (#808). Here it fires on its mate's sight; a
-    // lone hidden ship sees nothing itself, unlike the original's own-range pick (a known difference, not covered here).
+    // The original tests "hidden" only on a target: a hidden shooter keeps its AI and guns (#808), scanning with its own range (#954).
     assert!(!computer_ship_bullets(false).is_empty(), "a hidden ship with a hostile in range still fires");
 }
 
@@ -594,7 +593,7 @@ fn computer_ship_bullets(visible: bool) -> std::collections::HashSet<String> {
     // A skirmish map script tags every ship with MissionShip; there is no campaign Mission, so no rules AI sets its target.
     let enemy = spawn(&mut app, Side::Enemy, 60.0);
     app.world_mut().entity_mut(enemy).insert(crate::campaign::MissionShip { visible, ..default() });
-    // A visible mate of the same owner: a hidden ship sees nothing itself, but shares its owner's sight (`Sensors::in_sight`).
+    // A visible mate of the same owner (it shares no scan range since #954: the shooter's own reaches).
     let mate = spawn(&mut app, Side::Enemy, -80.0);
     app.world_mut().entity_mut(mate).insert(crate::campaign::MissionShip { visible: true, ..default() });
     app.world_mut().get_mut::<crate::ship::TargetSlot>(enemy).unwrap().0 = Some(crate::ship::Held { target: me, age: 0.0, aim: Some(Vec3::ZERO), can_override: true });

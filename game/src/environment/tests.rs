@@ -1,74 +1,98 @@
 use super::*;
 
-/// `group`: the owner whose things share sight (a test's own numbering).
-fn sensor_object(position: Vec3, radius: f32, group: u8, sight: f32) -> SensorObject {
+/// `owner`: the ship's owner, whose fleet it is in (a test's own numbering).
+fn sensor_object(position: Vec3, radius: f32, owner: u8, sight: f32) -> SensorObject {
     SensorObject {
         at: position,
         sphere: (position, radius),
         sight: Some(sight),
-        group: Some(crate::Side(group)),
+        fleet: Some(crate::Side(owner)),
         shown: true,
         cloak: None,
-        side: crate::Side(u8::MAX),
+        side: crate::Side(owner),
         scenery: false,
     }
 }
 
+/// #954: the interface needs a surface distance strictly below the range; a computer scan takes at most the range.
 #[test]
-fn sight_uses_strict_surface_distance_and_three_dimensions() {
+fn the_interface_sight_is_strict_a_scan_takes_the_range_itself_both_by_surface_distance_in_three_dimensions() {
     let (a, b) = (Entity::from_bits(1), Entity::from_bits(2));
     let mut sensors = Sensors { primary: Some(a), ..default() };
     sensors.objects.insert(a, sensor_object(Vec3::ZERO, 10.0, 0, 100.0));
     sensors.objects.insert(b, sensor_object(Vec3::X * 130.0, 20.0, 1, 100.0));
-    assert!(!sensors.in_sight(a, b, None), "equal to the range is outside");
-    sensors.objects.get_mut(&b).unwrap().sphere.0.x -= 0.01;
-    assert!(sensors.sees_now(b, None), "surface, not centre distance");
-    sensors.objects.get_mut(&b).unwrap().sphere.0 = Vec3::Y * 140.0;
-    assert!(!sensors.sees_now(b, None), "altitude counts");
+    assert!(!sensors.sees_now(b), "the interface: equal to the range is outside");
+    assert!(sensors.in_scan(a, b), "a scan: equal to the range is inside");
+    sensors.objects.get_mut(&b).unwrap().sphere.0.x += 1.0;
+    assert!(!sensors.in_scan(a, b), "one unit more is out of the scan");
+    sensors.objects.get_mut(&b).unwrap().sphere.0.x -= 2.0;
+    assert!(sensors.sees_now(b), "one unit less is seen");
+    sensors.objects.get_mut(&b).unwrap().sphere = (Vec3::X * 150.0, 40.0);
+    assert!(sensors.in_scan(a, b), "a larger body is reached from farther (surface, not centre distance)");
+    sensors.objects.get_mut(&b).unwrap().sphere.0 = Vec3::Y * 160.0;
+    assert!(!sensors.sees_now(b) && !sensors.in_scan(a, b), "altitude counts");
 }
 
+/// #954: a fleet mate's sight extends the human's interface, never a computer scan; another owner's ship shares nothing.
 #[test]
-fn group_sharing_excludes_unrelated_hidden_or_dead_observers() {
+fn the_humans_fleet_shares_the_interface_sight_a_scan_uses_its_own_range_only() {
     let (a, b, c) = (Entity::from_bits(1), Entity::from_bits(2), Entity::from_bits(3));
     let mut sensors = Sensors { primary: Some(a), ..default() };
     sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, 0, 100.0));
-    sensors.objects.insert(b, sensor_object(Vec3::X * 200.0, 0.0, 1, 100.0));
-    sensors.objects.insert(c, sensor_object(Vec3::X * 150.0, 0.0, 2, 100.0));
-    assert!(!sensors.sees_now(b, None));
-    sensors.objects.get_mut(&c).unwrap().group = Some(crate::Side(0));
-    assert!(sensors.sees_now(b, None));
+    sensors.objects.insert(b, sensor_object(Vec3::X * 150.0, 0.0, 1, 100.0));
+    sensors.objects.insert(c, sensor_object(Vec3::X * 100.0, 0.0, 2, 100.0));
+    assert!(!sensors.sees_now(b), "another owner's ship shares no sight");
+    sensors.objects.get_mut(&c).unwrap().fleet = Some(crate::Side(0));
+    assert!(sensors.sees_now(b), "a fleet mate 50 units nearer shows it");
+    assert!(!sensors.in_scan(a, b), "but the captain's own range does not reach it");
     sensors.objects.get_mut(&c).unwrap().shown = false;
-    assert!(!sensors.sees_now(b, None));
+    assert!(!sensors.sees_now(b), "a hidden or dead mate shares nothing");
     sensors.objects.get_mut(&c).unwrap().shown = true;
     sensors.objects.get_mut(&b).unwrap().shown = false;
-    assert!(!sensors.sees_now(b, None));
+    assert!(!sensors.sees_now(b) && !sensors.in_scan(c, b), "a hidden or dead target is neither seen nor scanned");
 }
 
 #[test]
-fn cloak_script_visibility_no_primary_and_scenery_are_separate() {
+fn a_cloaked_ship_is_seen_and_scanned_only_by_a_side_that_knows_it() {
     let (a, b) = (Entity::from_bits(1), Entity::from_bits(2));
     let mut sensors = Sensors { primary: Some(a), ..default() };
     sensors.objects.insert(a, sensor_object(Vec3::ZERO, 0.0, 0, 100.0));
-    sensors.objects.insert(b, sensor_object(Vec3::X * 80.0, 0.0, 1, 100.0));
+    sensors.objects.insert(b, sensor_object(Vec3::X * 10.0, 0.0, 1, 100.0));
     sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![]);
-    assert!(!sensors.sees_now(b, None));
-    sensors.objects.get_mut(&b).unwrap().sphere.0.x = 10.0;
-    sensors.objects.get_mut(&b).unwrap().at.x = 10.0;
-    assert!(!sensors.sees_now(b, None), "no distance reveals a cloaked ship");
-    sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![crate::Side(u8::MAX)]);
-    assert!(sensors.sees_now(b, None), "a team that knows it sees it");
+    assert!(!sensors.sees_now(b) && !sensors.in_scan(a, b), "no distance reveals an unknown cloaked ship");
+    sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![crate::Side(0)]);
+    assert!(sensors.sees_now(b) && sensors.in_scan(a, b), "a side that knows it sees it and its captains can pick it");
+    sensors.objects.get_mut(&a).unwrap().cloak = Some(vec![]);
+    sensors.objects.get_mut(&b).unwrap().fleet = Some(crate::Side(0));
+    sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![]);
+    assert!(sensors.sees_now(a) && sensors.sees_now(b), "the human's own cloaked ships stay in its view");
+    sensors.objects.get_mut(&a).unwrap().cloak = None;
+    sensors.objects.get_mut(&b).unwrap().fleet = Some(crate::Side(1));
     sensors.objects.get_mut(&b).unwrap().cloak = None;
     sensors.objects.get_mut(&b).unwrap().shown = false;
     sensors.primary = None;
-    assert!(!sensors.sees_now(b, None), "no primary never reveals a script-hidden object");
+    assert!(!sensors.sees_now(b), "no primary never reveals a script-hidden object");
     sensors.objects.get_mut(&b).unwrap().shown = true;
-    sensors.objects.get_mut(&b).unwrap().cloak = None;
-    assert!(sensors.sees_now(b, None), "native no-primary exception");
-    sensors.primary = Some(a);
-    sensors.objects.get_mut(&b).unwrap().sphere.0.x = 1000.0;
-    sensors.objects.get_mut(&b).unwrap().scenery = true;
-    assert!(sensors.sees_now(b, None), "do not apply ship contact policy to islands");
-    assert!(!sensors.in_sight(a, b, None), "docking still needs group sight");
+    sensors.objects.get_mut(&b).unwrap().sphere.0.x = 5000.0;
+    assert!(sensors.sees_now(b), "with no primary ship every object passes");
+}
+
+/// #954: islands, bases and asteroids are listed by their surface distance from the camera's focus object, below 500 + 500 x the
+/// draw-distance option; with no focus object always.
+#[test]
+fn an_island_is_listed_by_its_distance_from_the_cameras_focus_and_the_draw_distance() {
+    let (a, island) = (Entity::from_bits(1), Entity::from_bits(2));
+    let mut sensors = Sensors { primary: Some(a), focus: Some(a), ..default() };
+    sensors.objects.insert(a, sensor_object(Vec3::ZERO, 10.0, 0, 100.0));
+    sensors.objects.insert(island, SensorObject { sight: None, fleet: None, scenery: true, ..sensor_object(Vec3::X * 960.0, 50.0, 9, 0.0) });
+    assert!(sensors.sees_now(island), "900 from the focus ship at the default option 1 (range 1000)");
+    sensors.draw_distance = 0.0;
+    assert!(!sensors.sees_now(island), "not at option 0 (range 500)");
+    sensors.focus = None;
+    assert!(sensors.sees_now(island), "with no focus object it is listed");
+    sensors.objects.get_mut(&island).unwrap().shown = false;
+    assert!(!sensors.sees_now(island), "a rule's hide still removes it");
+    assert_eq!((scenery_range(0.0), scenery_range(1.0)), (500.0, 1000.0));
 }
 
 #[test]
@@ -99,7 +123,7 @@ fn sensor_snapshot_tracks_ship_spheres_script_changes_and_cleanup() {
         .id();
     app.update();
     assert_eq!(app.world().resource::<Sensors>().objects[&dock].sphere, (Vec3::X * 100.0, 33.0));
-    assert!(app.world().resource::<Sensors>().in_sight(e, dock, None), "collider-free mod docks remain reachable");
+    assert!(app.world().resource::<Sensors>().sees_now(dock), "collider-free mod docks remain reachable");
     app.world_mut().get_mut::<crate::campaign::MissionShip>(e).unwrap().visible = false;
     app.update();
     assert!(!app.world().resource::<Sensors>().player_sees(e, None));
@@ -162,7 +186,7 @@ fn cloud_blocks_crossing_and_interior_not_exterior_segments() {
 }
 /// The nebulae come from the battle's script, a campaign mission's or a skirmish map's alike (skirmish maps used to have none).
 #[test]
-fn enabled_nebula_gates_short_sight_and_group_members_can_see_around_it() {
+fn enabled_nebula_gates_short_sight_and_fleet_members_can_see_around_it() {
     let volumes = serde_json::json!({ "Sensor test": [[0, 0], [10, 0], [10, 10], [0, 10]] });
     let mut env = serde_json::json!({ "nebulae": [{ "Polygon Name": "Sensor test", "Nebula Occlusion On/Off": "TRUE", "Nebula Cloud Effect Name": "Nebula" }] });
     let (a, b, c) = (Entity::from_bits(1), Entity::from_bits(2), Entity::from_bits(3));
@@ -174,14 +198,14 @@ fn enabled_nebula_gates_short_sight_and_group_members_can_see_around_it() {
     assert_eq!(sensors.hazards_at(Vec3::new(15.0, 0.0, -5.0)).count(), 0);
     sensors.objects.insert(a, sensor_object(Vec3::new(-5.0, 0.0, -5.0), 0.0, 0, 100.0));
     sensors.objects.insert(b, sensor_object(Vec3::new(15.0, 0.0, -5.0), 0.0, 1, 100.0));
-    assert!(!sensors.sees_now(b, None));
-    assert!(sensors.in_scan(a, b), "the computer captain's scan is not blocked (not read)");
+    assert!(!sensors.sees_now(b));
+    assert!(sensors.in_scan(a, b), "a computer scan has no line test");
     sensors.objects.insert(c, sensor_object(Vec3::new(15.0, 0.0, -15.0), 0.0, 0, 100.0));
-    assert!(sensors.sees_now(b, None));
+    assert!(sensors.sees_now(b));
     sensors.objects.remove(&c);
     env["nebulae"][0]["Nebula Occlusion On/Off"] = Value::from("FALSE");
     sensors.set_nebulae(&env, &volumes);
-    assert!(sensors.sees_now(b, None));
+    assert!(sensors.sees_now(b));
 }
 
 #[test]
@@ -205,7 +229,7 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
     let mut sensors = Sensors { primary: Some(own), ..default() };
     sensors.objects.insert(own, sensor_object(Vec3::ZERO, 0.0, 0, 500.0));
     sensors.objects.insert(other, sensor_object(Vec3::X * 520.0, 0.0, 1, 500.0));
-    sensors.advance_sightings(None, 0.0, 0.0);
+    sensors.advance_sightings(0.0, 0.0);
     world.insert_resource(sensors);
     world.run_system_once(mark_unseen_ship_effects).unwrap();
     world.flush();
@@ -213,7 +237,7 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
     assert!(world.get::<Unseen>(hit).is_none(), "one-shot effects are not touched");
     assert_eq!(world.get::<Visibility>(other), Some(&Visibility::Inherited), "the hull is still drawn");
     world.resource_mut::<Sensors>().objects.get_mut(&other).unwrap().sphere.0.x = 480.0;
-    world.resource_mut::<Sensors>().advance_sightings(None, 0.5, 0.5);
+    world.resource_mut::<Sensors>().advance_sightings(0.5, 0.5);
     world.run_system_once(mark_unseen_ship_effects).unwrap();
     world.flush();
     assert!(world.get::<Unseen>(engine).is_some(), "in sight, but the re-test is once a second");
@@ -225,7 +249,7 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
     world.run_system_once(mark_unseen_ship_effects).unwrap();
     world.flush();
     assert!(world.get::<Unseen>(engine).is_some(), "back on the player's camera: hidden again");
-    world.resource_mut::<Sensors>().advance_sightings(None, 1.1, 0.6);
+    world.resource_mut::<Sensors>().advance_sightings(1.1, 0.6);
     world.run_system_once(mark_unseen_ship_effects).unwrap();
     world.flush();
     assert!(world.get::<Unseen>(engine).is_none() && world.get::<Visibility>(engine) == Some(&Visibility::Inherited), "in sight again: drawn");
@@ -252,7 +276,7 @@ fn frames(sensors: &mut Sensors, from: f64, to: f64, dt: f64) -> f64 {
     let mut t = from;
     while t + dt <= to + 1e-9 {
         t += dt;
-        sensors.advance_sightings(None, t, dt as f32);
+        sensors.advance_sightings(t, dt as f32);
     }
     t
 }
@@ -260,11 +284,11 @@ fn frames(sensors: &mut Sensors, from: f64, to: f64, dt: f64) -> f64 {
 #[test]
 fn an_object_in_sight_when_it_appears_is_shown_at_once_at_full_fade() {
     let (mut sensors, a, b) = view(480.0);
-    sensors.advance_sightings(None, 0.0, 0.0);
+    sensors.advance_sightings(0.0, 0.0);
     assert!(sensors.player_sees(b, None) && sensors.player_sees(a, None));
     assert_eq!(fade(&sensors, b), 1.0);
     let (mut far, _, b) = view(520.0);
-    far.advance_sightings(None, 0.0, 0.0);
+    far.advance_sightings(0.0, 0.0);
     assert!(!far.player_sees(b, None));
     assert_eq!(fade(&far, b), 0.0);
 }
@@ -272,16 +296,16 @@ fn an_object_in_sight_when_it_appears_is_shown_at_once_at_full_fade() {
 #[test]
 fn sight_is_re_tested_only_after_more_than_one_real_second() {
     let (mut sensors, _, b) = view(520.0);
-    sensors.advance_sightings(None, 0.0, 0.0);
+    sensors.advance_sightings(0.0, 0.0);
     sensors.objects.get_mut(&b).unwrap().sphere.0.x = 480.0;
     frames(&mut sensors, 0.0, 1.0, 0.0625);
     assert!(!sensors.player_sees(b, None), "exactly 1 s later is not yet a re-test");
-    sensors.advance_sightings(None, 1.0625, 0.0625);
+    sensors.advance_sightings(1.0625, 0.0625);
     assert!(sensors.player_sees(b, None), "seen from the re-test on");
     assert_eq!(fade(&sensors, b), 0.0, "the fade starts from 0 and takes no step on the re-test frame");
     sensors.retest_now = true;
     sensors.objects.get_mut(&b).unwrap().sphere.0.x = 520.0;
-    sensors.advance_sightings(None, 1.125, 0.0625);
+    sensors.advance_sightings(1.125, 0.0625);
     assert!(!sensors.sightings[&b].seen, "a forced re-test does not wait");
 }
 
@@ -289,7 +313,7 @@ fn sight_is_re_tested_only_after_more_than_one_real_second() {
 fn the_fade_rises_at_0_8_per_second_after_a_sighting_and_falls_as_fast_after_a_loss() {
     // Frames of 1/16 s; re-tests on the first frame more than 1 s after the last one.
     let (mut sensors, _, b) = view(520.0);
-    sensors.advance_sightings(None, 0.0, 0.0);
+    sensors.advance_sightings(0.0, 0.0);
     sensors.objects.get_mut(&b).unwrap().sphere.0.x = 480.0;
     frames(&mut sensors, 0.0, 1.0625, 0.0625); // re-test at 1.0625: seen, fade 0
     assert!(sensors.sightings[&b].seen && fade(&sensors, b) == 0.0);
@@ -314,14 +338,29 @@ fn the_fade_rises_at_0_8_per_second_after_a_sighting_and_falls_as_fast_after_a_l
 #[test]
 fn a_line_between_two_objects_is_shown_only_while_both_ends_are() {
     let (mut sensors, a, b) = view(480.0);
-    sensors.advance_sightings(None, 0.0, 0.0);
+    sensors.advance_sightings(0.0, 0.0);
     assert!(sensors.player_sees_both(a, b, None));
     sensors.objects.get_mut(&b).unwrap().sphere.0.x = 520.0;
     sensors.retest_now = true;
-    sensors.advance_sightings(None, 0.1, 0.1);
+    sensors.advance_sightings(0.1, 0.1);
     assert!(sensors.player_sees_both(a, b, None), "the far end is fading out");
     frames(&mut sensors, 0.1, 1.5, 0.05);
     assert!(!sensors.player_sees_both(a, b, None) && sensors.player_sees(a, None), "one end unseen: no line");
+}
+
+/// #954: a rule's hide drops the object from the view at once; shown again, it is seen at the next re-test and fades in from 0.
+#[test]
+fn a_rule_hide_drops_the_object_at_once_and_showing_it_again_fades_it_in_from_zero() {
+    let (mut sensors, _, b) = view(480.0);
+    sensors.advance_sightings(0.0, 0.0);
+    assert_eq!(fade(&sensors, b), 1.0);
+    sensors.objects.get_mut(&b).unwrap().shown = false;
+    sensors.advance_sightings(0.1, 0.1);
+    assert!(!sensors.player_sees(b, None));
+    assert_eq!(fade(&sensors, b), 0.0);
+    sensors.objects.get_mut(&b).unwrap().shown = true;
+    frames(&mut sensors, 0.1, 1.2, 0.1);
+    assert!(sensors.sightings[&b].seen && (fade(&sensors, b) - 0.08).abs() < 1e-4, "re-tested at 1.1 s, one step since: {}", fade(&sensors, b));
 }
 
 /// The `advance_sightings` system's view of `b` after each of 120 updates, with `sleep` of wall time between updates and the

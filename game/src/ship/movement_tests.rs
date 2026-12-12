@@ -466,6 +466,98 @@ fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
     assert_eq!(mission, Some(base), "a mission on a map without the campaign flag: any range");
 }
 
+/// The captain's slot after `think`.
+fn held(w: &World, e: Entity) -> Option<Entity> {
+    w.get::<crate::ship::TargetSlot>(e).and_then(crate::ship::TargetSlot::target)
+}
+
+/// #954: a captain scans with its own range only (sight 100, radius 1: a target is reached at 102 units centre distance, not 103),
+/// whatever a fleet mate nearer to the target could see. The captains are the human's other ships (no gunless ram).
+#[test]
+fn a_captain_scans_its_own_range_only_by_surface_distance_at_most_the_range() {
+    let pick = |apart: f32| {
+        let mut w = captain_world(false);
+        let me = captain_ship(&mut w, Side::Player, Vec3::ZERO);
+        let mate = captain_ship(&mut w, Side::Player, Vec3::X * 50.0);
+        w.entity_mut(mate).insert(HoldPosition);
+        let foe = captain_ship(&mut w, Side::Enemy, Vec3::X * apart);
+        w.entity_mut(foe).insert(HoldPosition);
+        think(&mut w);
+        (held(&w, me), foe)
+    };
+    let (got, foe) = pick(102.0);
+    assert_eq!(got, Some(foe), "surface distance equal to the range: picked");
+    assert_eq!(pick(103.0).0, None, "one unit more: not, though the mate 50 units nearer is in range of it");
+}
+
+/// #954: an Aggressive captain with nothing in range adopts its fleet mate's hostile target; with none, the target of the last
+/// mutually allied player (in index order) that has a ship holding one.
+#[test]
+fn a_captain_with_nothing_in_range_adopts_a_fleet_mates_target_else_the_last_allied_players() {
+    let world = |mate: bool| {
+        let mut w = captain_world(false);
+        let mut table = crate::alliance::Alliances::default();
+        for i in 0..4 {
+            table.add_player(&format!("P{i}"), Side(i));
+        }
+        table.set(Side(1), Side(2), true);
+        table.set(Side(1), Side(3), true);
+        w.insert_resource(table);
+        // The captain (side 1) is far from everything and thinks last; each other ship sits next to a side-0 foe, the expected one
+        // never the nearest to the captain (the gunless ram's pick).
+        let me = captain_ship(&mut w, Side(1), Vec3::Z * 5000.0);
+        w.entity_mut(me).insert(crate::scenario::SpawnIndex(1));
+        let mut foes = vec![];
+        for (i, side) in [(0, Side(1)), (1, Side(2)), (2, Side(3))] {
+            if side == Side(1) && !mate {
+                continue;
+            }
+            let at = Vec3::X * [3000.0, 1000.0, 2000.0][i];
+            captain_ship(&mut w, side, at);
+            let foe = captain_ship(&mut w, Side(0), at + Vec3::Z * 20.0);
+            w.entity_mut(foe).insert(HoldPosition);
+            foes.push(foe);
+        }
+        (w, me, foes)
+    };
+    let (mut w, me, foes) = world(true);
+    think(&mut w);
+    assert_eq!(held(&w, me), Some(foes[0]), "the fleet mate's target");
+    let (mut w, me, foes) = world(false);
+    think(&mut w);
+    assert_eq!(held(&w, me), Some(foes[1]), "no mate: the last allied player's target (side 3)");
+    let walk = |table: &[(Side, Option<Entity>)], valid: &dyn Fn(Entity) -> bool| adopt(Side(1), table.iter().copied(), |_, _| true, valid);
+    let (a, b) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
+    assert_eq!(walk(&[(Side(2), Some(a)), (Side(3), Some(b))], &|_| true), Some(b), "the walk does not stop at the first ally");
+    assert_eq!(walk(&[(Side(2), Some(a)), (Side(3), Some(b))], &|t| t != b), None, "the last one's target, dropped when friendly or sinking");
+    assert_eq!(walk(&[(Side(1), Some(a)), (Side(1), Some(b)), (Side(2), Some(b))], &|_| true), Some(a), "the first mate holding one");
+}
+
+/// #954: a base a rule hid is no candidate for a captain's scan, even at any range in a skirmish.
+#[test]
+fn a_captain_does_not_pick_a_base_a_rule_hid() {
+    let pick = |hidden: bool| {
+        let mut w = captain_world(false);
+        let ship = captain_ship(&mut w, Side::Enemy, Vec3::ZERO);
+        let base = w
+            .spawn((
+                Transform::from_xyz(0.0, 0.0, -500.0),
+                crate::campaign::MissionBase::new(-1, Side::Player),
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
+                combat::ArmedBase { class: 0 },
+            ))
+            .id();
+        if hidden {
+            w.entity_mut(base).insert(Visibility::Hidden);
+        }
+        think(&mut w);
+        (held(&w, ship), base)
+    };
+    let (shown, base) = pick(false);
+    assert_eq!(shown, Some(base));
+    assert_eq!(pick(true).0, None);
+}
+
 /// Every order source sets "cannot override"; the captain's own pick sets "can" (here a repair dock the captain chose, and a hostile in
 /// sight).
 #[test]

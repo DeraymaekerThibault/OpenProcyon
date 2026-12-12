@@ -342,8 +342,8 @@ impl ThinkClock {
 /// Seconds a computer captain keeps its target before choosing again (the original's target-selection timer).
 pub const RESELECT_SECS: f32 = 6.0;
 /// A ship's one target slot (#369 phase 2 step C; the original keeps one per ship: procyon-re `evidence/ai-captain/`, stage 2
-/// Read). The captain picks the nearest hostile ship in sight, again every `RESELECT_SECS` or as soon as the old one is gone or
-/// out of sight (docs/re/movement.md). Steering, fire (`combat::gunnery`) and boarding (`boarding::ai_boarding`) all follow it.
+/// Read). The captain picks the nearest hostile ship in its own scan range, again every `RESELECT_SECS` or as soon as the old one
+/// is gone (docs/re/movement.md). Steering, fire (`combat::gunnery`) and boarding (`boarding::ai_boarding`) all follow it.
 /// Every ship has one (`Ship` requires it); empty while it holds no target.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct TargetSlot(pub Option<Held>);
@@ -426,6 +426,23 @@ pub(crate) fn stance_pick(stance: crate::rules::Stance, campaign: bool, seen: &[
     }
 }
 
+/// A captain of player `me` whose scan found nothing adopts a target (#954): the held target of the first ship of its own fleet whose
+/// held target is hostile to that ship, dropped when not `valid` for the captain (friendly or sinking). Holding nothing still, it walks
+/// the other players in index order (PROVISIONAL: the side number, as `cloak::observers`), and for each one `mutual`ly allied with
+/// `me` that has such a ship adopts that target the same way; the walk does not stop, so the last such player's target is kept.
+/// `ships`: (owner, the held target if hostile to that ship) for every other ship afloat, in spawn order.
+pub(crate) fn adopt(me: Side, ships: impl Iterator<Item = (Side, Option<Entity>)>, mutual: impl Fn(Side, Side) -> bool, valid: impl Fn(Entity) -> bool) -> Option<Entity> {
+    // The first qualifying ship of each player.
+    let mut firsts: std::collections::BTreeMap<Side, Entity> = default();
+    for (owner, held) in ships {
+        if let Some(t) = held {
+            firsts.entry(owner).or_insert(t);
+        }
+    }
+    let own = firsts.get(&me).copied().filter(|t| valid(*t));
+    own.or_else(|| firsts.iter().filter(|(p, _)| **p != me && mutual(me, **p)).last().and_then(|(_, t)| Some(*t).filter(|t| valid(*t))))
+}
+
 /// Whether a target or dock is in reach: on a campaign map (`scenario::Battle`) only within the ship's scan range (`in_scan`),
 /// otherwise at any range.
 pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
@@ -433,9 +450,9 @@ pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
 }
 
 /// The computer captain, one for skirmish and missions (docs/re/movement.md "Computer captains"): every think (16 ticks,
-/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in sight and the nearest hostile base (within scan range on a
+/// docs/re/tick.md) the target is the nearer of the nearest hostile ship in its own scan range and the nearest hostile base (within scan range on a
 /// campaign map, at any range otherwise: `in_reach`), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
-/// failing both, a fleet mate's or an ally's target. An explicit order names a target that cannot be overridden (`choose_target`;
+/// failing both, a fleet mate's or an allied player's target (`adopt`). An explicit order names a target that cannot be overridden (`choose_target`;
 /// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The attack itself is `attack`. With no target a skirmish computer ship explores (`Explore`); a mission
 /// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows,
 /// follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
@@ -562,14 +579,20 @@ pub fn ai(
         let rock = |t: Entity| rocks.get(t).ok().filter(|r| r.1.hp > 0.0); // a rock the script ordered attacked ('attack Asteroid Belt')
         // A fully cloaked ship is seen (and so attacks visibly) only by a side in its list (`cloak::Cloak::known`).
         let hidden = |t: Entity| cloaks.get(t).is_ok_and(|c| c.hidden_from(s.side));
-        let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: at.distance(tf.translation), base, in_scan: sensors.in_scan(e, t), targets_me };
+        // Nearest by surface distance (bounding spheres, `geom::surface_distance`); in reach by its own scan range only (`Sensors::in_scan`).
+        let dist = |t: Entity, at: Vec3| match (sensors.sphere(e), sensors.sphere(t)) {
+            (Some(a), Some(b)) => crate::geom::surface_distance(a, b),
+            _ => at.distance(tf.translation),
+        };
+        let seen = |at: Vec3, t, base, targets_me| Seen { e: t, dist: dist(t, at), base, in_scan: sensors.in_scan(e, t), targets_me };
         let mut options: Vec<Seen> = snap
             .iter()
             .filter(|f| f.0 != e && table.hostile(f.2, us) && f.3)
             .map(|f| seen(f.1, f.0, false, f.8 && !hidden(f.0) && (targets.of(f.0) == Some(e) || f.7 == Some(e))))
             .collect();
         options.extend(dragons.iter().filter(|d| dragon(d.0).is_some()).map(|d| seen(d.1.translation, d.0, false, d.3.target() == Some(e))));
-        options.extend(bases.iter().filter(|b| hostile_base(b)).map(|b| seen(b.1.translation, b.0, true, false)));
+        // A base a rule hid is no candidate, at any range (`Sensors::hidden`).
+        options.extend(bases.iter().filter(|b| hostile_base(b) && !sensors.hidden(b.0)).map(|b| seen(b.1.translation, b.0, true, false)));
         let valid =
             |t: Entity| snap.iter().any(|f| f.0 == t && table.hostile(f.2, us) && f.3) || bases.get(t).is_ok_and(|b| hostile_base(&b)) || dragon(t).is_some() || rock(t).is_some();
         let stance = scripted.get(e).map_or(crate::rules::Stance::Aggressive, |m| m.stance);
@@ -578,13 +601,19 @@ pub fn ai(
         let mut chosen = choose_target(targets.0.get(&e).map(|t| (t.0, t.1, t.3)), explicit, pick, valid);
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.
         let explicit = explicit.filter(|t| valid(*t));
-        // Nothing found: an Aggressive ship takes a fleet mate's target, else an allied ship's (same side, another fleet).
+        // Nothing in range: an Aggressive ship adopts a fleet mate's target, else an allied player's (`adopt`).
         if chosen.is_none() && aggressive && explicit.is_none() && !us.lifeboat {
-            let fleet = member.map(|_| s.side);
-            let adopt = |same_fleet: bool| {
-                snap.iter().filter(|f| f.0 != e && f.3 && table.allied(f.2, us) && (f.5 == fleet) == same_fleet).find_map(|f| targets.of(f.0).filter(|t| valid(*t)))
+            let party = |t: Entity| {
+                snap.iter()
+                    .find(|f| f.0 == t)
+                    .map(|f| f.2)
+                    .or_else(|| bases.get(t).ok().and_then(|b| b.4).map(|b| b.side.into()))
+                    .or_else(|| dragons.get(t).ok().map(|d| table.side_or_neutral(&d.2.owner).into()))
             };
-            chosen = adopt(true).or_else(|| adopt(false)).map(|t| (t, false, true));
+            // A rock the script ordered attacked has no owner: it counts as hostile to whoever holds it.
+            let held_hostile = |f: &Snap, t: Entity| party(t).map_or(rock(t).is_some(), |p| table.hostile(f.2, p));
+            let fleets = snap.iter().filter(|f| f.0 != e && f.3).map(|f| (f.2.side, targets.of(f.0).filter(|t| held_hostile(f, *t))));
+            chosen = adopt(s.side, fleets, |a, b| table.offered(a, b) && table.offered(b, a), valid).map(|t| (t, false, true));
         }
         // An Aggressive ship with no working gun and nothing else to attack rams the nearest hostile ship at any range (PROVISIONAL).
         let gunless = attack::plan(&lib, &lib.classes[s.class], h, guns).is_none_or(|p| p.0 == attack::Routine::Ram);

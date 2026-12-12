@@ -462,7 +462,12 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   every skirmish computer ship is) or stop and hold. There is no fleeing or retreat.
 - **Target:** kept for 6 s, then chosen again (at once when it sinks or turns friendly); a held target is followed anywhere. An Aggressive
   captain takes the nearer of the nearest hostile ship in its scan range and the nearest hostile base (within scan range on a map
-  whose campaign flag `IsCampaign` is set, at any range otherwise). Failing both it takes the target of a ship of its own fleet, else of an allied ship. Other stances only
+  whose campaign flag `IsCampaign` is set, at any range otherwise). The scan is the ship's own (#954): its scan range only, no fleet
+  mate's, by surface distance (centre distance less both bounding radii) at most the range, no nebula or other line test, skipping
+  what a rule hid and a ship fully cloaked from its side ([visibility.md](visibility.md) §4). Failing both it adopts the held target of
+  the first ship of its own player's fleet whose held target is hostile to that ship (any distance), dropped when it is friendly or
+  sinking; holding nothing still, it walks the other players in index order and, for each one mutually allied with its player that
+  has such a ship, adopts that target the same way: the walk does not stop, so the last such player's target is kept. Other stances only
   answer ships that target them. The 6 s re-choice applies only while the ship's "AI can override" flag is set (nearly all ships in
   the retail saved games have it). Remake (PROVISIONAL, read, not observed): one captain (`ship::ai`) runs skirmish and mission ships. The
   flag belongs to the target: the captain's own pick can be overridden, a target an order names (Attack, help-attack, Board, Grapple,

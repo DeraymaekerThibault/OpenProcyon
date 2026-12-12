@@ -521,6 +521,22 @@ mod tests {
         assert!(shots.contains(&(neutral, Some(other))) && shots.contains(&(other, Some(neutral))));
     }
 
+    /// #954: a base a rule hid still thinks and fires; another island's scan skips it while it is hidden.
+    #[test]
+    fn a_hidden_base_still_fires_and_is_not_scanned() {
+        let mut app = app();
+        let hidden = base(&mut app, ISLE, Side(1), Vec3::ZERO, IslandStance::Aggressive);
+        app.world_mut().entity_mut(hidden).insert(Visibility::Hidden);
+        let foe = ship(&mut app, SHIP, Side(0), Vec3::new(0.0, 0.0, -100.0));
+        let other = base(&mut app, ISLE, Side(0), Vec3::new(500.0, 0.0, 0.0), IslandStance::Aggressive);
+        let shots = run(&mut app, 3.0);
+        assert!(target(&app, hidden) == Some(foe) && shots.contains(&(hidden, Some(foe))), "the hidden base takes the ship and fires");
+        assert_eq!(target(&app, other), None, "the other island does not take the hidden one");
+        app.world_mut().entity_mut(hidden).insert(Visibility::Inherited);
+        run(&mut app, 2.0);
+        assert_eq!(target(&app, other), Some(hidden), "shown again, it is taken");
+    }
+
     /// #955 Tests: a friendly ship on the line holds fire (the target stays held); a target that turns friendly is cleared.
     #[test]
     fn a_friend_in_line_holds_fire_and_a_target_turned_friendly_is_dropped() {
