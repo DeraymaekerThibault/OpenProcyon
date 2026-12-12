@@ -1207,6 +1207,16 @@ impl BareGun {
     pub fn ask(&mut self) {
         self.request = Some(0.0);
     }
+    /// Time passes `dt` without the gun running: the reload counts down and the fire request ages (it lapses after `REQUEST_LAPSE`).
+    pub fn wait(&mut self, dt: f32) {
+        self.cooldown -= dt;
+        if let Some(age) = self.request.as_mut() {
+            *age += dt;
+            if *age > REQUEST_LAPSE {
+                self.request = None;
+            }
+        }
+    }
     /// The turret's (yaw, pitch) in the mount's frame.
     pub fn angles(&self) -> (f32, f32) {
         (self.yaw, self.pitch)
@@ -1224,13 +1234,7 @@ impl BareGun {
         dt: f32,
         rng: &mut Rng,
     ) -> Option<BareShot> {
-        self.cooldown -= dt;
-        if let Some(age) = self.request.as_mut() {
-            *age += dt;
-            if *age > REQUEST_LAPSE {
-                self.request = None;
-            }
-        }
+        self.wait(dt);
         let (mount_rot, origin) = (body.rotation * mount.rot, body.transform_point(mount.pos));
         let aim_at = target.map(|(entity, position, velocity)| AimTarget { entity, position, velocity });
         let aim = turn_turret(&mut self.yaw, &mut self.pitch, gun, mount, mount_rot, origin, aim_at, dt);

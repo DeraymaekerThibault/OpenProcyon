@@ -74,7 +74,7 @@ pub struct Dragon {
 pub struct DragonDef {
     pub max_speed: f32,
     pub sight: f32,
-    /// The breath gun: the class mount's gun from `guns.json` (else the retail `Gun_DragonBreath`), with what `environment.dragon.gun`
+    /// The breath gun: the class mount's gun from `guns.json` (else the spec's breath gun, `spec_breath`), with what `environment.dragon.gun`
     /// gives (`bullet`, `muzzle`, `reload`, `range`, `dev`, `gravity`, `sound`) in place of its values.
     pub gun: GunDef,
     /// Roars, played in turn.
@@ -88,7 +88,7 @@ impl DragonDef {
     pub fn new(def: &Value, base: Option<&GunDef>) -> Self {
         let num = |v: &Value, d: f32| v.as_f64().map_or(d, |x| x as f32);
         let g = &def["gun"];
-        let mut gun = base.cloned().unwrap_or_else(retail_breath);
+        let mut gun = base.cloned().unwrap_or_else(spec_breath);
         (gun.muzzle, gun.reload) = (num(&g["muzzle"], gun.muzzle), num(&g["reload"], gun.reload));
         for i in 0..3 {
             gun.range[i] = num(&g["range"][i], gun.range[i]);
@@ -118,34 +118,33 @@ impl Default for DragonDef {
     }
 }
 
-/// The retail breath gun (`Gun_DragonBreath`, docs/re/dragons.md), for an import whose `guns.json` has none.
-fn retail_breath() -> GunDef {
+/// The breath gun of an import whose `guns.json` has none (made before #950): the spec's rounded values (docs/re/dragons.md "Breath"),
+/// which `environment.dragon.gun` then overrides with the import's own.
+fn spec_breath() -> GunDef {
     let g = serde_json::json!({
         "MuzzleSpeed": 50.0, "TimeBetweenBursts": 6.0, "BulletsPerBurst": 1, "DuringBurstReloadTime": 0.0,
         "EffectiveRange_Range": 150.0, "LongRange_Range": 270.0, "MaximumRange_Range": 350.0,
-        "EffectiveRange_AccuracyDeviation": 0.05236, "LongRange_AccuracyDeviation": 0.069813, "MaximumRange_AccuracyDeviation": 0.087266,
-        "EffectiveRange_RicochetFactor": -200.0, "LongRange_RicochetFactor": -200.0, "MaximumRange_RicochetFactor": -200.0,
-        "BulletAffectedByGravity": true, "BulletTypeName_Primary": BREATH, "HorizontalRotationSpeed": 1.134464, "VerticalRotationSpeed": 1.134464,
-        "VerticalMinAngle": -std::f64::consts::FRAC_PI_3, "VerticalMaxAngle": std::f64::consts::FRAC_PI_3, "SoundName": "Animal_SpaceDragon_Fireball", "SoundVolume": 0.7,
-        "SoundMaxDistance": 500.0, "visual": {"pivot": [0.0, 0.0, 0.0], "muzzles": [[0.0, 0.07, 0.0]]},
+        "EffectiveRange_AccuracyDeviation": 0.05, "LongRange_AccuracyDeviation": 0.07, "MaximumRange_AccuracyDeviation": 0.09,
+        "BulletAffectedByGravity": true, "BulletTypeName_Primary": BREATH, "HorizontalRotationSpeed": 1.13, "VerticalRotationSpeed": 1.13,
+        "VerticalMinAngle": -std::f64::consts::FRAC_PI_3, "VerticalMaxAngle": std::f64::consts::FRAC_PI_3, "visual": {"pivot": [0.0, 0.0, 0.0], "muzzles": []},
     });
-    crate::data::gun_from_value("Gun_DragonBreath", g).expect("the retail breath gun parses")
+    crate::data::gun_from_value("breath", g).expect("the breath gun's spec parses")
 }
 
 /// The dragon's class: one 'Dragon Scale' section, no core (docs/re/dragons.md).
 pub const CLASS: &str = "Animal_SpaceDragon";
 
 /// The class an import made before the dragon was exported as a class falls back to: the retail class's one section (Dragon Scale,
-/// 500 hit points, vital to nothing), no core, its collision sphere (radius 25.3: half its model's box diagonal) and its breath gun's
-/// mount (docs/re/dragons.md).
+/// 500 hit points, vital to nothing), no core, and the spec's rounded collision sphere (radius 25.3: half its model's box diagonal)
+/// and breath gun mount (7.9 ahead, 1 below, pitched 0.22; docs/re/dragons.md).
 fn fallback() -> &'static Class {
     static FALLBACK: std::sync::LazyLock<Class> = std::sync::LazyLock::new(|| Class {
         sections: vec![crate::data::Section { label: "default".into(), material: "Dragon Scale".into(), hp: 500.0, ..default() }],
         core_hp: 0.0,
-        sphere: (Vec3::ZERO, 25.303724),
+        sphere: (Vec3::ZERO, 25.3),
         mounts: vec![crate::data::Mount {
-            pos: Vec3::new(0.0, -0.993821, -7.876328),
-            rot: crate::data::mount_rotation([0.0, -0.219911, 0.0]),
+            pos: Vec3::new(0.0, -1.0, -7.9),
+            rot: crate::data::mount_rotation([0.0, -0.22, 0.0]),
             arc: 45f32.to_radians(),
             gun: "Gun_DragonBreath".into(),
             bank: 0,
@@ -321,12 +320,12 @@ pub(crate) fn think(
     // In creation order: dragons draw from the battle's stream.
     for (e, mut d, hp, mut animal, tf) in crate::scenario::in_spawn_order(&spawn_order, dragons.iter_mut(), |x| x.0) {
         let def = d.def.clone();
-        let number = d.number;
-        let clock = d.clock.get_or_insert_with(|| crate::ship::ThinkClock::new(now, number));
         if !animal.visible {
             continue;
         }
-        let thinks = clock.due(now).is_some();
+        // The clock starts at its first shown tick, so dragons a rule reveals later are staggered too.
+        let number = d.number;
+        let thinks = d.clock.get_or_insert_with(|| crate::ship::ThinkClock::new(now, number)).due(now).is_some();
         let pos = tf.translation;
         d.zone.note(pos);
         // Roars (WOT: every 7..13 s, heard within 700).
@@ -347,8 +346,9 @@ pub(crate) fn think(
         let seen = |s: &Seen| !s.3.destroyed && s.4.is_none_or(|m| m.visible) && !s.7.is_some_and(|c| c.hidden_from(owner));
         let foe = |t: Entity| ships.get(t).ok().filter(|s| seen(s));
         if thinks {
-            // PROVISIONAL: a held target that is gone, destroyed or hidden is dropped (the original's check of a held target is not read).
-            if d.target.is_some_and(|t| foe(t).is_none()) {
+            // PROVISIONAL: a held target that is gone, destroyed, hidden or no longer hostile (an alliance rule) is dropped (the original's
+            // check of a held target is not read).
+            if d.target.is_some_and(|t| foe(t).is_none_or(|s| !table.hostile(owner, crate::alliance::Party::ship(s.2, &lib)))) {
                 d.target = None;
             }
             // The scan (Aggressive; Persistent and Neutral only among ships whose own target is this dragon; any other stance none): the
@@ -373,6 +373,9 @@ pub(crate) fn think(
             };
             if d.stance == Stance::Dummy {
                 (d.target, d.gun_target) = (None, None);
+                // It drops any attack or flee waypoint and keeps to its scripted path. PROVISIONAL: the original's follower after a Dummy
+                // stance is not read.
+                (d.pass, d.leg) = (Pass::Off, None);
             } else if d.flees(class, hp) {
                 // The flee: loiter at the return point (a fresh offset under 10 every think, no scan), else 500 along the target's forward
                 // axis from the world origin (the origin with no target). No attack; the gun keeps its last target and request.
@@ -442,11 +445,15 @@ pub(crate) fn think(
             }
         }
         animal.velocity = d.drive;
-        // The breath: the bank gate, then the gun's own rules (`BareGun`). The gun aims at the target's hull centre.
+        // The breath: the bank gate, then the gun's own rules (`BareGun`). PROVISIONAL: the gun aims at the target's hull centre (the
+        // original's aim point on a ship is not read for the dragon).
         let Some(mount) = class.mounts.first() else { continue };
         let aim = d.gun_target.and_then(foe).map(|s| (s.0, s.1.transform_point(lib.classes[s.2.class].centre), s.1.rotation * Vec3::NEG_Z * s.2.speed));
         let bearing = |p: Vec3| crate::geom::heading_of(tf.rotation.inverse() * (p - pos));
+        // Shut by the gate, the gun neither turns nor fires; its reload and fire request still run out (PROVISIONAL: the original's
+        // timers of a gated gun are not read).
         if aim.is_some_and(|a| !gate(crate::geom::heading_of(mount.rot * Vec3::NEG_Z), mount.arc, bearing(a.1))) {
+            d.gun.wait(dt);
             continue;
         }
         if let Some(shot) = d.gun.step(&def.gun, mount, tf, aim, BREATH_ACCURACY, dt, &mut rng) {
@@ -480,7 +487,8 @@ const ARRIVAL: f32 = 2.0;
 fn attack_pass(d: &mut Dragon, pos: Vec3, now: f32, t: &Transform, surface: f32) {
     let at = Vec3::new(t.translation.x, pos.y + t.translation.y, t.translation.z);
     match d.pass {
-        Pass::Off => d.pass = Pass::Started,
+        // PROVISIONAL: until the pass sets its first leg the dragon keeps to its scripted path (an old attack or flee waypoint is dropped).
+        Pass::Off => (d.pass, d.leg) = (Pass::Started, None),
         Pass::Started => (d.leg, d.pass) = (Some(d.clamp(pos, at)), Pass::Through),
         Pass::Through => {
             if d.leg.is_none_or(|l| (l - pos).with_y(0.0).length() < ARRIVAL) {
@@ -498,17 +506,16 @@ fn attack_pass(d: &mut Dragon, pos: Vec3, now: f32, t: &Transform, surface: f32)
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// `environment.dragon` is read once at spawn; the breath gun is the class's (else the retail gun's), with what `environment.dragon.gun`
+    /// `environment.dragon` is read once at spawn; the breath gun is the class's (else the spec's), with what `environment.dragon.gun`
     /// gives in place of its values.
     #[test]
     fn a_dragon_definition_reads_its_fields_and_the_guns_data() {
         let d = DragonDef::default();
         assert_eq!((d.max_speed, d.sight, d.sound_distance, d.sound_interval), (12.0, 500.0, 700.0, (7.0, 13.0)));
         let g = &d.gun;
-        assert_eq!((g.muzzle, g.reload, g.burst, g.range, g.gravity, g.bullet.as_str()), (50.0, 6.0, 1, [150.0, 270.0, 350.0], true, BREATH));
-        assert_eq!((g.yaw_speed, g.pitch_limits), (1.134464, [-std::f32::consts::FRAC_PI_3, std::f32::consts::FRAC_PI_3]));
+        assert_eq!((g.muzzle, g.reload, g.burst, g.range, g.gravity, g.bullet.as_str(), &g.sound), (50.0, 6.0, 1, [150.0, 270.0, 350.0], true, BREATH, &None));
+        assert_eq!((g.yaw_speed, g.pitch_limits), (1.13, [-std::f32::consts::FRAC_PI_3, std::f32::consts::FRAC_PI_3]));
         assert!((g.shell_gravity() - 5.05).abs() < 0.01, "50^2 / (sqrt 2 x 350): {}", g.shell_gravity());
-        assert_eq!(g.sound.as_ref().map(|s| (s.0.as_str(), s.1, s.2)), Some(("Animal_SpaceDragon_Fireball", 0.7, 500.0)));
         let d = DragonDef::new(
             &serde_json::json!({"physics": {"MaxSpeed": 20}, "sight": 300, "sounds": ["Roar"], "sound_interval": [1, 2],
                 "gun": {"bullet": "Fire", "sound": "Whoosh", "muzzle": 60, "reload": 3, "range": [10, 20, 90], "dev": [0.1, 0.2, 0.3], "gravity": false}}),
@@ -766,5 +773,27 @@ mod brain_tests {
         run(&mut app, 8.0);
         let d = get(&app, e);
         assert_eq!((d.target(), d.gun_target, d.leg, shots(&app)), (Some(s), None, None, 0));
+    }
+
+    /// A Dummy stance drops the targets and the attack waypoint (it keeps to its scripted path); an alliance rule that makes the held
+    /// target a friend drops it at the next think.
+    #[test]
+    fn a_dummy_drops_its_attack_and_an_allied_target_is_dropped() {
+        let mut app = world();
+        let e = dragon(&mut app, Dragon::test(), Vec3::Y * 20.0);
+        ship(&mut app, Vec3::NEG_Z * 100.0, 0.0);
+        run(&mut app, 1.2);
+        assert!(get(&app, e).leg.is_some(), "on its first leg");
+        app.world_mut().get_mut::<Dragon>(e).unwrap().stance = Stance::Dummy;
+        run(&mut app, 0.6);
+        let d = get(&app, e);
+        assert_eq!((d.target(), d.gun_target, d.pass, d.leg), (None, None, Pass::Off, None));
+
+        app.world_mut().get_mut::<Dragon>(e).unwrap().stance = Stance::Aggressive;
+        run(&mut app, 0.6);
+        assert!(get(&app, e).target().is_some());
+        app.world_mut().resource_mut::<crate::alliance::Alliances>().set(Side(1), Side(2), true);
+        run(&mut app, 0.6);
+        assert_eq!(get(&app, e).target(), None, "allied now");
     }
 }

@@ -67,7 +67,7 @@ after it is created (n: its number among the battle's dragons); its gun runs eve
 each other. Hull data: mass 1000, max thrust 15000, max speed 12, sight range 500, free in height. Remake: `dragons.rs` `think`.
 
 **Stances.** The default is Aggressive; `Dragon - Set AI Stance` and the generic stance rule parse the same names. Dummy clears the target and
-the gun's target and does nothing else. Aggressive scans for the nearest hostile ship. Persistent and Neutral scan only retaliation: the
+the gun's target and does nothing else (the remake also drops its attack or flee waypoint, so it keeps to its scripted path; PROVISIONAL). Aggressive scans for the nearest hostile ship. Persistent and Neutral scan only retaliation: the
 candidates are ships whose own current target is this dragon (a computer ship's target, a human ship's attack order; cleared when it
 cloaks fully), then the same filters. Any other name (Defensive included) never scans: such a dragon attacks only a target a rule's attack
 order gives it. Island-class objects (bases, island scenery, volcanoes) that target the dragon count too in the original; here no base
@@ -79,8 +79,8 @@ dragon, NO PLAYER, allied with everyone, finds none); drop ones hidden from the 
 ship the player does not know, `Cloak::hidden_from`); keep only live ones (not destroyed); take the nearest by surface distance = centre
 distance minus both collision-sphere radii (a ship's class sphere; the dragon's 25.3, half its model's box diagonal, since its collision
 data sets no sphere of its own), and only within the sight range (500). The scan overwrites the target every think; with no candidate the
-old target stays. Nothing reacts to being hit. PROVISIONAL: a held target that is gone, destroyed or hidden is dropped (the original's
-check of a held target is not read).
+old target stays. Nothing reacts to being hit. PROVISIONAL: a held target that is gone, destroyed, hidden or no longer hostile (an
+alliance rule) is dropped (the original's check of a held target is not read).
 
 **Routine**, picked every think: past its damage threshold the dragon flees whatever its stance (Dummy aside); otherwise it scans, and with a
 target a Persistent dragon follows its scripted path (it never attacks) and any other stance runs the attack pass; with no target it keeps
@@ -113,7 +113,8 @@ x, y with height = the dragon's own height + the target's; when the follower has
 waypoint 150 beyond the target's position along the target's forward axis (a 3D unit vector). It starts again from the first leg once 20 s
 have passed since that or the surface distance to the target is 150 or more. Every think of this routine gives the gun the target and asks it
 to fire as soon as it can (not Persistent, which never runs it). No stand-off: the dragon flies through the target. PROVISIONAL: the pass
-starts afresh after a think that did not run it.
+starts afresh after a think that did not run it, and until its first leg the dragon keeps to its scripted path. PROVISIONAL: the breath
+aims at the target's hull centre.
 
 **Breath** (#963). The gun is the dragon's only gun, in bank 0, mounted 7.9 ahead of and 1 below the centre, pointing straight ahead (its
 node pitched about 0.22 rad), firing arc 45 degrees. Its data (`Gun_DragonBreath`): muzzle speed 50, one shot per burst, 6 s between bursts,
@@ -121,7 +122,8 @@ turret 1.134 rad/s both ways, elevation +-60 degrees, ranges 150 / 270 / 350, de
 gravity is the gun rule of docs/re/gunnery.md, 50^2 / (sqrt 2 x 350) = 5.05 units/s^2. It acts only through the bank gate: each tick the
 bank's guns run only if the first gun has no target, or its target lies in one of the bank's quadrants (those of the mount direction and of
 the arc's two edges, in the dragon's frame; an arc over 180 degrees flags all four; from the bow 0 = [0, 90), 3 = [90, 180), 2 = [180, 270),
-1 = [270, 360) degrees), so the breath gate passes a target in the front half-plane; otherwise the gun does not even turn. Within the gate
+1 = [270, 360) degrees), so the breath gate passes a target in the front half-plane; otherwise the gun does not even turn (PROVISIONAL
+in the remake: its reload and fire request still run out meanwhile). Within the gate
 the usual gun rules apply (`combat::BareGun`): traverse limit, elevation limit, range, reload, the deviation band x the dragon's accuracy
 factor 0.8, and the fire request lapses after 2 s or with the shot. A Persistent dragon never gives its gun a target, so it never breathes;
 a Dummy clears the gun's target. The gun is the class mount's (`guns.json`), with what `environment.dragon.gun` gives in place of its values.
