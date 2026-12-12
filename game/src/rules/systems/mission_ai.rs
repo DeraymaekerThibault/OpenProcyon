@@ -174,7 +174,7 @@ pub(super) fn mission_ai(
 /// their leader, the fleet's leader alone takes the path and the fleet follows it in formation; otherwise each member takes it in its own
 /// mover: a ship or a dragon on the waypoint follower (its border zone clamps every point; a loop restarts with the clamped points), a
 /// space animal on its own follower. Each chooses its closest start itself. Rocks take it on their path controller (`apply`, through
-/// `AsteroidSetup`). Returns whether the path went to a fleet's leader. PROVISIONAL: "a fleet with members" is read as a fleet holding
+/// `AsteroidSetup`). `fleet`: the rule `Group to follow path` (a ship's own setup path never goes to its leader). PROVISIONAL: "a fleet with members" is read as a fleet holding
 /// formation (`FleetPilot::hold` on a member other than the leader): this engine puts every ship of an owner in one fleet roster.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn follow_path(
@@ -182,15 +182,16 @@ pub(super) fn follow_path(
     animals: &mut apply::Animals,
     dragons: &mut apply::Dragons,
     fleets: Option<&crate::ship::Fleets>,
+    fleet: bool,
     units: &[Entity],
     points: &[Vec3],
     closest: bool,
     looping: bool,
-) -> bool {
-    let leader = units.first().and_then(|first| {
+) {
+    let leader = units.first().filter(|_| fleet).and_then(|first| {
         let fleet = fleets?.groups.get(&ships.get(*first).ok()?.ship.side).filter(|f| f.members.contains(first))?;
         let formation = fleet.members.iter().skip(1).any(|m| ships.get(*m).ok().and_then(|s| s.pilot).is_some_and(|p| p.hold));
-        formation.then(|| fleet.members[0])
+        formation.then(|| fleet.members[0]).filter(|l| ships.contains(*l))
     });
     for e in leader.as_slice().iter().chain(if leader.is_some() { &[][..] } else { units }) {
         if let Ok((_, mut animal, tf, _)) = animals.get_mut(*e) {
@@ -214,7 +215,6 @@ pub(super) fn follow_path(
         ms.stop_at_end = !looping;
         ms.looping = looping.then_some(full);
     }
-    leader.is_some()
 }
 
 /// The points of a mission path (`paths.<name>`), empty when the mission has no such path.

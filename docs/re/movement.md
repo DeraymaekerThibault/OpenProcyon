@@ -549,7 +549,7 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
 - **`Follow Path` by mover** (#951). If the group's first member belongs to a fleet with members, only the fleet's first member takes the
   path and the fleet follows its leader in formation. Otherwise each member takes it in its own mover: ships and dragons on the follower above
   (clamped), space animals on their own follower, rocks on their path controller (with every follow mode); the closest start is chosen per
-  mover. Remake: `rules/systems/mission_ai.rs` `follow_path`. PROVISIONAL: this engine puts every ship of an owner in one fleet roster, so
+  mover (rocks from the group's centroid first, docs/re/asteroids.md). A ship's own setup path (`State Init Setup Ship`) never goes to its leader. Remake: `rules/systems/mission_ai.rs` `follow_path`. PROVISIONAL: this engine puts every ship of an owner in one fleet roster, so
   "a fleet with members" is read as a fleet whose members other than the leader hold formation (`Set FleetFormation Type` with hold, as
   mission 1's Big Ships do).
 - **The human captain is held at a border.** At every captain think (0.5 s), for the fleet's human-captain ship that is outside its border zone, the throttle is set to zero;

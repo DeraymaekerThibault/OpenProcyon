@@ -327,8 +327,10 @@ pub(crate) fn think(
             {
                 d.waypoints = p.clone();
             }
+            // The dragon flies level (`fly`), so a point counts as reached by its distance across, at whatever height the path has.
+            let level = d.waypoints.first().map_or(pos, |p| pos.with_y(p.y));
             let speed = d.drive.length();
-            crate::ship::reached(&mut d.waypoints, pos, speed);
+            crate::ship::reached(&mut d.waypoints, level, speed);
             d.waypoints.first().copied()
         };
         (d.drive, d.face) = (Vec3::ZERO, None);

@@ -137,12 +137,11 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 let path = path_points(env.paths, &path);
                 env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: Some(crate::combat::BeltDraw { speed, tumble }) });
             }
-            Fx::Path { units, path, closest, mode } => {
+            Fx::Path { units, path, closest, mode, fleet } => {
                 let path = path_points(env.paths, &path);
-                if !follow_path(ships, animals, env.dragons, env.fleets, &units, &path, closest, mode == crate::combat::PathMode::Loop) {
-                    // The group's rocks on their own path controller, with the follow mode as it is (#951).
-                    env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: None });
-                }
+                follow_path(ships, animals, env.dragons, env.fleets, fleet, &units, &path, closest, mode == crate::combat::PathMode::Loop);
+                // The group's rocks on their own path controller, with the follow mode as it is (#951).
+                env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: None });
             }
             Fx::MeteorPath { group, path, closest, mode } => {
                 let path = path_points(env.paths, &path);

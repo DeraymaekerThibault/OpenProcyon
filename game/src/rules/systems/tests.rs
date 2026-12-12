@@ -307,7 +307,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let expected = path.clone();
     app.world_mut()
         .run_system_once(move |mut ships: Query<RuleShip>, mut animals: apply::Animals, mut dragons: apply::Dragons| {
-            follow_path(&mut ships, &mut animals, &mut dragons, None, &[persistent], &path, true, true);
+            follow_path(&mut ships, &mut animals, &mut dragons, None, true, &[persistent], &path, true, true);
         })
         .unwrap();
     let ship = app.world().get::<Ship>(persistent).unwrap();
@@ -1251,22 +1251,29 @@ fn a_dragons_path_is_clamped_to_its_zone_but_its_flee_to_the_return_point_is_not
     let d = crate::dragons::Dragon::test();
     let hp = Health::new(d.class(app.world().resource::<Library>()));
     let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, Vec3::ZERO, 0, true);
-    let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(20.0, 0.0, -50.0), Visibility::Inherited)).id();
+    // It flies 30 above the path's points.
+    let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(20.0, 30.0, -50.0), Visibility::Inherited)).id();
     app.update();
     let d = app.world().get::<crate::dragons::Dragon>(dragon).unwrap();
     assert_eq!(d.waypoints[0], Vec3::new(50.0, 0.0, -50.0), "inside: kept");
     assert!((d.waypoints[1] - Vec3::new(100.0, 0.0, -50.0)).length() < 1e-3, "outside: where the line leaves the zone: {}", d.waypoints[1]);
     assert_eq!(d.zone.return_point, Some(Vec3::new(50.0, 0.0, -200.0)));
-    // Past its threshold (all its strength lost) it flies for the return point, out of the zone.
-    app.world_mut().get_mut::<Health>(dragon).unwrap().sections[0] = 0.0;
     app.add_message::<crate::audio::Sfx>().add_message::<crate::combat::Shoot>();
     app.add_systems(Update, (crate::dragons::think, crate::dragons::fly).chain().after(update));
-    for _ in 0..600 {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(33));
-        app.update();
-    }
+    let tick = |app: &mut App, n: usize| {
+        for _ in 0..n {
+            app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(33));
+            app.update();
+        }
+    };
+    // It flies level: the first point (30 across, 30 below) is reached by its distance across and dropped.
+    tick(&mut app, 150);
+    assert_eq!(app.world().get::<crate::dragons::Dragon>(dragon).unwrap().waypoints.len(), 1, "the first point reached");
+    // Past its threshold (all its strength lost) it flies for the return point, out of the zone.
+    app.world_mut().get_mut::<Health>(dragon).unwrap().sections[0] = 0.0;
+    tick(&mut app, 600);
     let at = app.world().get::<Transform>(dragon).unwrap().translation;
-    assert!(at.z < -150.0 && at.distance(Vec3::new(50.0, 0.0, -200.0)) < 15.0, "at the return point, well outside the zone: {at}");
+    assert!(at.z < -150.0 && at.with_y(0.0).distance(Vec3::new(50.0, 0.0, -200.0)) < 15.0, "at the return point, well outside the zone: {at}");
 }
 
 /// #951: `Follow Path` on a group whose first member leads a fleet that keeps formation sets the path on the leader only; the
