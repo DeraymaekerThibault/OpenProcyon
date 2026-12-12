@@ -365,15 +365,19 @@ pub fn menu_active(state: Res<State<Screen>>, ig: InGame) -> bool {
     *state.get() != Screen::Battle || ig.page().is_some()
 }
 /// Run condition: the battle's own pointer is in charge (the layout's drawn pointer and the context cursors over ships, with the
-/// system pointer hidden): a battle with no in-game menu page and no network dialog over it. Otherwise the system pointer shows. A
-/// network dialog over a battle (Connection Lost, with a match's report offer above it) is drawn above the battle's pointer, so the
-/// battle's pointer would be hidden under it (#849).
-pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>) -> bool {
-    battle_owns_pointer(*state.get(), ig.page(), dialog.is_some_and(|d| d.0.is_some()))
+/// system pointer hidden): a battle with no in-game menu page and nothing covering it. Otherwise the system pointer shows. A
+/// network dialog over a battle (Connection Lost, with a match's report offer above it, #849) and the campaign's Crew & Arms screen
+/// (#984) are drawn above the battle's pointer, so the battle's pointer would be hidden under them.
+pub fn battle_pointer(state: Res<State<Screen>>, ig: InGame, dialog: Option<Res<crate::commands::net::NetDialog>>, crew: Option<Res<crate::crew_arms::ScreenModel>>) -> bool {
+    battle_owns_pointer(*state.get(), ig.page(), covered(dialog.as_deref(), crew.as_deref()))
+}
+/// A network dialog or the Crew & Arms screen is over the battle.
+pub fn covered(dialog: Option<&crate::commands::net::NetDialog>, crew: Option<&crate::crew_arms::ScreenModel>) -> bool {
+    dialog.is_some_and(|d| d.0.is_some()) || crew.is_some_and(|m| m.open)
 }
 /// [`battle_pointer`] from its inputs.
-pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, dialog: bool) -> bool {
-    screen == Screen::Battle && page.is_none() && !dialog
+pub fn battle_owns_pointer(screen: Screen, page: Option<Page>, covered: bool) -> bool {
+    screen == Screen::Battle && page.is_none() && !covered
 }
 
 /// Control Options screen: first visible row and the row waiting for a key press.
