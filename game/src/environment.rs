@@ -100,7 +100,7 @@ impl Sensors {
     /// the interface asks it: it depends on this machine's primary ship and camera, so the simulation never does (lock-step).
     /// - Islands, bases and asteroids: surface distance from the camera's focus object below `scenery_range` and a clear line
     ///   (nebulae); with no focus object always.
-    /// - Anything else: with no primary ship always. A ship fully cloaked from the human's side is not. Otherwise the primary, then
+    /// - Anything else: with no primary ship always. A ship of another owner fully cloaked from the human's side is not. Otherwise the primary, then
     ///   each other ship of its fleet, supplies its own scan range: seen when the surface distance is strictly below it and no
     ///   nebula blocks the line.
     pub fn sees_now(&self, target: Entity) -> bool {
@@ -112,10 +112,13 @@ impl Sensors {
                 .is_none_or(|f| crate::geom::surface_distance(f.sphere, to.sphere) < scenery_range(self.draw_distance) && self.can_see(f.at, to.at));
         }
         let Some(from) = self.primary.and_then(|p| self.objects.get(&p)) else { return true };
-        if to.cloak.as_ref().is_some_and(|knows| !knows.contains(&from.side)) {
+        let fleet = from.fleet;
+        // PROVISIONAL: the human's own fleet is exempt from the cloak drop. A cloak's list loses its owner's side at the start (until
+        // its first torpedo), so the original's rule would drop the human's own cloaked ship from its menus, picking and camera.
+        let own = Some(target) == self.primary || (fleet.is_some() && to.fleet == fleet);
+        if !own && to.cloak.as_ref().is_some_and(|knows| !knows.contains(&from.side)) {
             return false;
         }
-        let fleet = from.fleet;
         self.objects.iter().any(|(e, member)| {
             (Some(*e) == self.primary || (fleet.is_some() && member.fleet == fleet))
                 && member.shown
@@ -267,8 +270,9 @@ pub fn refresh_sensors(
             },
         );
     }
-    // The camera follows its focus, else the primary ship (`view::camera`).
-    sensors.focus = focus.filter(|f| sensors.objects.contains_key(f)).or(sensors.primary);
+    // The camera follows its focus, else the primary ship; a ship or animal focus only while the view shows it (`view::camera`).
+    let followed = |f: &Entity| sensors.objects.get(f).is_some_and(|o| o.scenery || sensors.player_sees(*f, None));
+    sensors.focus = focus.filter(followed).or(sensors.primary);
 }
 
 /// --script sight: exercise the shared contacts (what every view's radar draws) and sight.

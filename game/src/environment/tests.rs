@@ -62,6 +62,12 @@ fn a_cloaked_ship_is_seen_and_scanned_only_by_a_side_that_knows_it() {
     assert!(!sensors.sees_now(b) && !sensors.in_scan(a, b), "no distance reveals an unknown cloaked ship");
     sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![crate::Side(0)]);
     assert!(sensors.sees_now(b) && sensors.in_scan(a, b), "a side that knows it sees it and its captains can pick it");
+    sensors.objects.get_mut(&a).unwrap().cloak = Some(vec![]);
+    sensors.objects.get_mut(&b).unwrap().fleet = Some(crate::Side(0));
+    sensors.objects.get_mut(&b).unwrap().cloak = Some(vec![]);
+    assert!(sensors.sees_now(a) && sensors.sees_now(b), "the human's own cloaked ships stay in its view");
+    sensors.objects.get_mut(&a).unwrap().cloak = None;
+    sensors.objects.get_mut(&b).unwrap().fleet = Some(crate::Side(1));
     sensors.objects.get_mut(&b).unwrap().cloak = None;
     sensors.objects.get_mut(&b).unwrap().shown = false;
     sensors.primary = None;

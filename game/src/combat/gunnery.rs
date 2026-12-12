@@ -489,6 +489,8 @@ pub(super) fn fire(
         // A fully cloaked ship is a gun target only for a side in its list (`cloak::Cloak::known`).
         let hidden = |c: &Contact| cloaks.get(c.entity).is_ok_and(|k| k.hidden_from(ship.side));
         seen.clear();
+        // PROVISIONAL (#954): guns take only what the ship's own scan reaches (no fleet mate's sight, no nebula test); the original's
+        // gun-side test is not read.
         seen.extend(contacts.iter().map(|c| Contact { visible: c.visible && !hidden(c) && sensors.in_scan(me, c.entity), ..*c }));
         let cloaked_now = cloaks.get(me).is_ok_and(|c| c.holds_fire());
         let class = &lib.classes[ship.class];
@@ -530,7 +532,7 @@ pub(super) fn fire(
             Some((e, Some(p))) if e == t.entity => AimTarget { position: spot_aim(e, p).unwrap_or(t.position), ..t },
             _ => t,
         });
-        let ship_target = ship_target.filter(|t| sensors.in_scan(me, t.entity));
+        let ship_target = ship_target.filter(|t| sensors.in_scan(me, t.entity)); // PROVISIONAL, as `seen`
         // A computer captain holds fire while a friendly ship or scenery is on the line to the aim point (docs/re/gunnery.md).
         let blocked = |t: &AimTarget| {
             let (start, end) = (tf.translation, t.position);

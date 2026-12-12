@@ -41,7 +41,9 @@ playback turns it on) and a camera-based mode nothing in the game raises (off).
 distance from that centre + its scan range), or with no primary a sphere of radius 300 at the camera, plus a separate always-tested list.
 The sphere always contains every member's own sight, so it never changes the result: it only bounds the work.
 
-Remake: `environment::Sensors::sees_now`, re-tested once a second (§5). The remake has no draw-distance option yet: `Sensors::
+Remake: `environment::Sensors::sees_now`, re-tested once a second (§5). PROVISIONAL: the human's own fleet is exempt from the
+cloak drop (a cloak's list loses its owner's side when it starts, [cloaking.md](cloaking.md), so the rule as read would take the
+human's own cloaked ship out of its menus, picking and camera). The remake has no draw-distance option yet: `Sensors::
 draw_distance` holds the retail default 1 (`scenery_range`). The "show ship sight range" key and replay's use of it are not built.
 
 Retail ranges vary: the inspected ship catalogue includes 300, 400, 450, 500, 600, 800, 1000, 2000, 5000 and 10000 (including special/variant objects). AbandonedCamp and SmugglersCamp each specify 3000. Do not substitute one global range.
