@@ -83,7 +83,7 @@ pub use scenario::{
 pub use ship::{EngineOrder, PlayerShip, Ship, ShipName, Side, ai, angdiff, approach_speed, step};
 // battle.rs: the tick's sets and the removal and joining of objects.
 pub use battle::{BattleSet, FrameRules, Joining, MAP_FLOOR, Removed, below_floor, queue_removal};
-pub(crate) use battle::{battle_schedule, out_of_map, tick_start};
+pub(crate) use battle::{battle_schedule, tick_start};
 // gametime.rs: the battle tick, speed, pause and fixed-step mode.
 #[cfg(test)]
 pub(crate) use gametime::set_time_scale;
