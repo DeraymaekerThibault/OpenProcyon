@@ -135,6 +135,8 @@ pub(super) struct HitOutcome {
     /// The criticals the hit picked, (section, index in its `criticals` list). Nothing in play reads them yet: in the original they
     /// feed a per-section counter for the debug overlay and the HUD's critical text (docs/re/hud.md, not built).
     pub(super) criticals: Vec<(usize, usize)>,
+    /// The script floor dropped the struck section's share whole (it would have crossed the floor).
+    pub(super) dropped: bool,
 }
 
 /// The whole core hit points lost from `before` to `after`. PROVISIONAL: the fraction is dropped and a core below 0 counts as 0.
@@ -287,6 +289,7 @@ pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: Potent
     // The roll is rounded to a whole number (nearest; the rounding mode is not confirmed), after the
     // difficulty factor has scaled `lo` and `hi`.
     let roll = damage_roll(lo, hi, rng);
+    let dropped = before[k] > 0.0 && roll > 0.0 && !above_floor((before[k] - roll).max(0.0), class.sections[k].hp, invuln);
     let dead = walk.strike(hp, k, roll, crit, rng);
     // Retail ignition roll per hit: chance > 0 and roll <= chance starts a fire of the bullet's initial strength; a fully protected
     // ship (floor 1.0) takes none.
@@ -300,7 +303,7 @@ pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: Potent
         walk.spill(hp, k, 0.4, rng);
     }
     let fallen: Vec<usize> = (0..before.len()).filter(|j| before[*j] > 0.0 && hp.sections[*j] <= 0.0).collect();
-    HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen, criticals: walk.criticals }
+    HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen, criticals: walk.criticals, dropped }
 }
 
 /// The material effect a struck section throws (decoded): wood and reinforced wood splinter, stone throws chunks, iron and cloth

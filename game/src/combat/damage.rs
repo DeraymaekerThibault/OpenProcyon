@@ -331,14 +331,16 @@ pub fn fires(
             }
             // Each burning fire hits its section through the one hit routine (#950): a damage potential of its intensity, no
             // criticals but the one a section reaching 0 always yields, the spill of a section left at 0, the core bleed and the
-            // script floor ('Invulnerable Percent', which drops a burn whole when it would cross it).
+            // script floor ('Invulnerable Percent', which drops a burn whole when it would cross it). A fire whose burn the floor drops
+            // goes out, as a fire that burns its section out does: no fire builds up under a floor to land all at once when it lifts.
+            // PROVISIONAL: the original's rule for a fire under a floor is not read; this keeps what the engine did before #950.
             // The burn is fixed and a fire's critical chance 0, so its rolls only fill the spill (of the same value) and the pick of a
             // critical: a generator of its own keeps the battle stream and the order the ships are walked in out of it. PROVISIONAL:
             // so that pick is the same every time (nothing in play reads it yet). A fire on a section already at 0 does nothing: it
             // goes out below.
             let (kind, mut rng) = (super::shells::Profile::ship(ship), Rng::default());
-            let (before, mut guns) = (hp.core, 0);
-            for f in fires.list.iter().filter(|f| f.state == FireState::Burning) {
+            let (before, mut guns, mut smothered) = (hp.core, 0, vec![false; fires.list.len()]);
+            for (i, f) in fires.list.iter().enumerate().filter(|(_, f)| f.state == FireState::Burning) {
                 if hp.sections[f.sec] <= 0.0 {
                     continue;
                 }
@@ -348,13 +350,14 @@ pub fn fires(
                     info!("{} of {} burnt out", class.sections[f.sec].label, class.name);
                 }
                 guns += hit.guns;
+                smothered[i] = hit.dropped;
             }
             let burnt: Vec<bool> = hp.sections.iter().map(|&s| s <= 0.0).collect();
             // A fire has no attacker: the core it takes counts only as the owner's damage taken.
             tally.hit(None, me, super::shells::core_lost(before, hp.core), guns);
             // Decoded: a fire changes state only on these ticks. One that is out (no strength, or its section gone) stops emitting
             // on the tick that finds it, is cut loose from the ship on the next and deleted on the one after; a burning fire doubles.
-            for f in &mut fires.list {
+            for (f, smothered) in fires.list.iter_mut().zip(smothered) {
                 match f.state {
                     FireState::Loose => f.state = FireState::Done,
                     FireState::Out => {
@@ -369,7 +372,7 @@ pub fn fires(
                             });
                         }
                     }
-                    _ if f.intensity <= 0.0 || burnt[f.sec] => {
+                    _ if f.intensity <= 0.0 || burnt[f.sec] || smothered => {
                         f.state = FireState::Out;
                         if let Some(Ok(mut x)) = f.fx.map(|e| fxq.get_mut(e)) {
                             x.emitting = false;

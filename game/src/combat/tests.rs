@@ -1682,9 +1682,9 @@ fn lob_cursor_sprites_follow_weapon_and_solution() {
 
 #[test]
 #[ignore = "needs imported assets"]
-fn a_burn_that_would_cross_the_floor_is_dropped_whole() {
-    // #950: a fire hits its section through the one hit routine, so under a script floor (mission 4's stranded tender) a burn that
-    // would take the section below it does nothing; the fire burns on until the crew puts it out.
+fn a_fire_under_a_floor_goes_out_and_leaves_nothing_for_after() {
+    // Mission 4's stranded tender: a burn the script floor drops puts its fire out (PROVISIONAL, as before #950), so no fire builds up
+    // under the floor, and lifting the floor afterwards brings no burst of damage.
     let lib = crate::testutil::lib();
     let c = lib.index("Ship_Navy_Cutter");
     let mut hp = Health::new(&lib.classes[c]);
@@ -1697,13 +1697,21 @@ fn a_burn_that_would_cross_the_floor_is_dropped_whole() {
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side(1)) };
     let e = app.world_mut().spawn((Transform::default(), ship, hp, super::damage::Fires { list: vec![fire], tick: 0.0 }, ms)).id();
     app.insert_resource(lib);
-    for _ in 0..2 {
+    let tick = |app: &mut App| {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(super::damage::FIRE_TICK));
         app.update();
-    }
-    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "the section keeps its hit points");
+    };
+    tick(&mut app);
     let fires = &app.world().get::<super::damage::Fires>(e).unwrap().list;
-    assert!(fires.len() == 1 && fires[0].state == super::damage::FireState::Burning, "and the fire burns on");
+    assert!(fires.iter().all(|f| f.state != super::damage::FireState::Burning), "the dropped burn put the fire out");
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "and took nothing");
+    for _ in 0..3 {
+        tick(&mut app);
+    }
+    assert!(app.world().get::<super::damage::Fires>(e).unwrap().list.is_empty(), "then it is removed");
+    app.world_mut().get_mut::<crate::campaign::MissionShip>(e).unwrap().invuln = 0.0;
+    tick(&mut app);
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "lifting the floor brings no burst");
 }
 
 #[derive(Resource)]

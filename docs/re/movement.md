@@ -141,8 +141,8 @@ measured bank limit above.
   #950 step 3, the ship-side rows: each spill level rolls afresh on the neighbour's own material, 0.4 of the roll per level, rounded to
   whole hit points (PROVISIONAL: the rounding, and the core bleed of a spilled vital section taking that share rather than another
   roll); the script floor drops a section's share, or a core bleed, whole when it would cross the floor (it no longer clamps), and
-  fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing, a section burnt to 0
-  spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
+  fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing and puts its fire out,
+  PROVISIONAL; a section burnt to 0 spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
   (crew.md; islands and dragons 0), or takes a critical when it reaches 0, one system picked uniformly from the list
   (`HitOutcome::criticals`, which nothing in play reads yet); the destroyed check (`combat::deaths`) skips a ship under a floor (left at core 0, it dies at its first hit after the floor goes, `HeldAtZero`) and only
   marks dead a ship class with no vital section; the rules' Destroy on a ship sets its core to 0 and leaves the rest to that check (the
