@@ -2211,6 +2211,37 @@ fn vital_damage_sums_hit_points_per_section_kind() {
     assert_eq!((d[1], d[2]), (None, None));
 }
 
+/// #950: the destroyed check holds off a ship under a script floor, but not one the black hole swallowed (no hit), and a lifeboat (no
+/// vital section) still sinks rather than being only marked dead; a hull a rule destroyed credits nobody. Asset-free.
+#[test]
+fn the_destroyed_check_spares_the_floor_but_not_the_hole_or_a_boat() {
+    let mut app = App::new();
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.sections = vec![crate::data::Section { hp: 10.0, vital: true, ..default() }];
+    let boat_class = crate::fixed_tests::synthetic_class();
+    app.insert_resource(Library { classes: vec![class, boat_class], guns: default(), bullets: default(), names: default(), clips: default() })
+        .init_resource::<LastDamager>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<crate::lifeboats::ShipLost>()
+        .add_systems(Update, (note_damagers, deaths).chain());
+    let floored = |invuln| crate::campaign::MissionShip { invuln, ..default() };
+    let ship = |app: &mut App, class: usize, invuln: f32| {
+        app.world_mut().spawn((Ship::new(class, Side(1)), Health { sections: vec![0.0], core: 0.0, destroyed: false }, floored(invuln))).id()
+    };
+    let (held, swallowed, boat, ruled) = (ship(&mut app, 0, 0.1), ship(&mut app, 0, 0.1), ship(&mut app, 1, 0.0), ship(&mut app, 0, 0.0));
+    app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
+    app.world_mut().entity_mut(boat).insert(crate::lifeboats::Lifeboat);
+    app.world_mut().entity_mut(ruled).insert(RuleDestroyed);
+    let shooter = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(Hit { shooter, victim: ruled, side: Some(Side::Player) });
+    app.update();
+    let sinking = |e| app.world().get::<Sinking>(e).is_some();
+    assert!(!sinking(held) && !app.world().get::<Health>(held).unwrap().destroyed, "under a floor: afloat at 0");
+    assert!(sinking(swallowed) && sinking(boat) && sinking(ruled), "the hole's, the boat and the rule's go down");
+    assert!(app.world_mut().resource_mut::<Messages<Destroyed>>().drain().next().is_none(), "a shell between the rule and the check credits nobody");
+}
+
 /// A ship that starts sinking sends one `Destroyed`, credited to the ship that last damaged it; the black hole's victims, hulls nobody
 /// damaged and a second pass credit nothing. Asset-free.
 #[test]

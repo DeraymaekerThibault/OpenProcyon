@@ -596,39 +596,42 @@ fn note_damagers(mut hits: MessageReader<Hit>, mut last: ResMut<LastDamager>) {
 /// exported cores are meaningless negative values that nothing ever brings to 0): with a section vital to its survival (the large and
 /// small armed asteroids) it starts the same destruction sequence and is credited and counted as a ship is; without one (bases,
 /// volcanoes, the medium armed asteroids) it is only marked dead: out of the target scans and its guns silent, still drawn, nothing
-/// shown. PROVISIONAL: a ship with no vital section still sinks (the original only marks it dead too; no shipped ship reaches it but a
-/// lifeboat a black hole swallows).
+/// shown. A ship is checked the same way, at a core of 0 with no script floor set (#950): a class with no vital section is only marked
+/// dead. A rule's `Destroy Group/Unit` (`RuleDestroyed`) is nobody's kill.
 pub(crate) fn deaths(
     mut commands: Commands,
     lib: Res<Library>,
     mut lost: MessageWriter<crate::lifeboats::ShipLost>,
     mut killed: MessageWriter<Destroyed>,
     mut last: ResMut<LastDamager>,
-    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::campaign::MissionShip>, Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>)>,
-    mut islands: Query<(Entity, &ArmedBase, &mut Health), Without<Ship>>,
+    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::campaign::MissionShip>, (Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>, Has<RuleDestroyed>))>,
+    mut islands: Query<(Entity, &ArmedBase, &mut Health, Has<RuleDestroyed>), Without<Ship>>,
 ) {
-    for (e, ship, mut hp, mission, swallowed, boat) in &mut ships {
+    for (e, ship, mut hp, mission, (swallowed, boat, ruled)) in &mut ships {
         // The destroyed check (#950): core 0 and no script floor set. PROVISIONAL (read, not measured): the original runs it after each
-        // hit, so a ship left at 0 under a floor dies at its next hit once the floor goes; here at the next tick.
-        if hp.destroyed || hp.core > 0.0 || mission.is_some_and(|m| m.invuln > 0.0) {
+        // hit, so a ship left at 0 under a floor dies at its next hit once the floor goes; here at the next tick. The black hole's
+        // core is no hit: a swallowed ship dies under a floor too, as it did before #950 (PROVISIONAL, its path is not read).
+        if hp.destroyed || hp.core > 0.0 || (!swallowed && mission.is_some_and(|m| m.invuln > 0.0)) {
             continue;
         }
         hp.destroyed = true;
         let class = &lib.classes[ship.class];
         // A hull with no vital section is only marked dead (out of the target scans, nothing shown): no shipped ship class reaches
         // it, since its core only falls through vital sections, but a rule's Destroy can (#950; PROVISIONAL, read, not measured).
-        if !class.sections.iter().any(|s| s.vital) {
+        // A lifeboat (none vital either) still sinks and leaves, so a boat the black hole swallows or a rule destroys is gone for the
+        // rules' lifeboat counts (PROVISIONAL: the original's handling of a dead boat is not read).
+        if !boat && !class.sections.iter().any(|s| s.vital) {
             info!("{} marked dead", class.name);
             continue;
         }
         lost.write(crate::lifeboats::ShipLost(e));
-        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat && !ruled) {
             killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", class.name);
     }
-    for (e, base, mut hp) in &mut islands {
+    for (e, base, mut hp, ruled) in &mut islands {
         if hp.destroyed || hp.core != 0.0 {
             continue;
         }
@@ -639,13 +642,18 @@ pub(crate) fn deaths(
             info!("{} marked dead", class.name);
             continue;
         }
-        if let Some((by, side)) = last.0.remove(&e) {
+        if let Some((by, side)) = last.0.remove(&e).filter(|_| !ruled) {
             killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
         info!("{} destroyed", class.name);
     }
 }
+
+/// Set on a ship or island a rule's `Destroy Group/Unit` struck: its destruction is nobody's kill, even when a shell hits it between the
+/// rule and the destroyed check (`deaths`).
+#[derive(Component)]
+pub struct RuleDestroyed;
 
 #[expect(clippy::too_many_arguments, reason = "a Bevy system: one parameter per query or resource it uses")]
 fn breakup(

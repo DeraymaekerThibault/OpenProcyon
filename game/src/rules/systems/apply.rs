@@ -180,26 +180,21 @@ pub(in crate::rules) fn apply(
             }),
             // An island's core goes to 0 and the destroyed check follows (`combat::deaths`, #950): an armed asteroid with a vital section
             // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). A dragon is never destroyed:
-            // its core is 0 already, and the check exempts it, so the action does nothing to it. PROVISIONAL: a ship is still
-            // removed at once here (the original takes it through the same check, which would start its breakup and lifeboats).
+            // its core is 0 already, and the check exempts it, so the action does nothing to it.
             Fx::Destroy(u) => {
                 // The core to 0, then the destroyed check (`combat::deaths`, #950; PROVISIONAL: read, not measured): a ship or island with
                 // a vital section starts the destruction sequence (breakup, lifeboats when its flag is set), one without is only
                 // marked dead, a ship under a script floor is left at 0 until the floor goes, a dragon is untouched. A rule's
-                // destruction is nobody's kill: the last shooter loses the credit.
+                // destruction is nobody's kill (`combat::RuleDestroyed`).
                 each_island(env.bases, &u, |_, h| h.core = 0.0);
                 let mut struck: Vec<Entity> = u.iter().copied().filter(|e| env.bases.get(*e).is_ok_and(|b| b.3.is_some())).collect();
                 each_ship(ships, u, |s| {
                     s.health.core = 0.0;
                     struck.push(s.entity);
                 });
-                commands.queue(move |w: &mut World| {
-                    if let Some(mut last) = w.get_resource_mut::<crate::combat::LastDamager>() {
-                        for e in &struck {
-                            last.0.remove(e);
-                        }
-                    }
-                });
+                for e in struck {
+                    commands.entity(e).insert(crate::combat::RuleDestroyed);
+                }
             }
             // Retail `Teleport Group/Unit`: every member goes to the first point. This engine keeps the group's layout round it, moves a hull
             // that would land in another to the nearest free spot and leaves the ships at rest (docs/re/collision.md "Teleport and overlap").

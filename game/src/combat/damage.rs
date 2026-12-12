@@ -259,6 +259,7 @@ pub fn damage_fx(
 /// `ship`: the struck ship, for its crew's critical factor (None for an island or a dragon).
 /// Returns the whole core hit points the hits took (the battle statistics' damage taken).
 pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32, ship: Option<&Ship>) -> f32 {
+    // PROVISIONAL: a generator of its own, so a critical's pick here is the same every time (nothing in play reads it yet).
     let mut rng = Rng::default();
     let kind = ship.map_or(super::shells::Profile::UNCREWED, super::shells::Profile::ship);
     let mut core = 0.0;
@@ -332,20 +333,25 @@ pub fn fires(
             // criticals but the one a section reaching 0 always yields, the spill of a section left at 0, the core bleed and the
             // script floor ('Invulnerable Percent', which drops a burn whole when it would cross it).
             // The burn is fixed and a fire's critical chance 0, so its rolls only fill the spill (of the same value) and the pick of a
-            // critical: a generator of its own keeps the battle stream and the order the ships are walked in out of it.
+            // critical: a generator of its own keeps the battle stream and the order the ships are walked in out of it. PROVISIONAL:
+            // so that pick is the same every time (nothing in play reads it yet). A fire on a section already at 0 does nothing: it
+            // goes out below.
             let (kind, mut rng) = (super::shells::Profile::ship(ship), Rng::default());
-            let (mut core, mut guns) = (0.0, 0);
+            let (before, mut guns) = (hp.core, 0);
             for f in fires.list.iter().filter(|f| f.state == FireState::Burning) {
+                if hp.sections[f.sec] <= 0.0 {
+                    continue;
+                }
                 let burn = fire_damage(f.intensity, scale);
                 let hit = super::shells::apply_hit(class, &mut hp, f.sec, &|_| [burn, burn, 0.0, 0.0, 0.0], mission.map_or(0.0, |m| m.invuln), kind, &mut rng);
                 if hit.fallen.contains(&f.sec) {
                     info!("{} of {} burnt out", class.sections[f.sec].label, class.name);
                 }
-                (core, guns) = (core + hit.core, guns + hit.guns);
+                guns += hit.guns;
             }
             let burnt: Vec<bool> = hp.sections.iter().map(|&s| s <= 0.0).collect();
             // A fire has no attacker: the core it takes counts only as the owner's damage taken.
-            tally.hit(None, me, core, guns);
+            tally.hit(None, me, super::shells::core_lost(before, hp.core), guns);
             // Decoded: a fire changes state only on these ticks. One that is out (no strength, or its section gone) stops emitting
             // on the tick that finds it, is cut loose from the ship on the next and deleted on the one after; a burning fire doubles.
             for f in &mut fires.list {

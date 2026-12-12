@@ -193,8 +193,9 @@ measured bank limit above.
   they are). The core only falls through dead vital sections, so this needs a class with core 0 and no vital section. In the shipped
   classes none exists (22 have no vital section: bases, volcano islands, lifeboats; none has core 0), so it is unreachable in
   vanilla; a lifeboat hull can never be sunk by damage. Remake `combat/mod.rs` (`deaths`, #950): a ship class with no vital section
-  is only marked dead at core 0 (out of the target scans, still drawn); a rule's Destroy or the black hole's core are the only ways
-  to reach it in vanilla. PROVISIONAL: whether the black hole's kill passes through this check is not read.
+  is only marked dead at core 0 (out of the target scans, still drawn); in vanilla only a rule's Destroy can bring one there. A
+  lifeboat still sinks and leaves (a boat the black hole swallows), and the black hole's core kills under a script floor too, as
+  before (PROVISIONAL: neither path is read).
 - **Last-hit clocks.** The damage keeper of each ship keeps ten clocks, one per hit kind, set to the game time at the ship's creation and
   again on every hit of that kind: 0 ram, 2 scripted percentage hit, 3 fire, 4 mortar blast, 5 shell, 6 lightning, 7 rock, 8 wind,
   9 meteor (1 is never passed). Only the ram clock is read anywhere found: ram damage is routed only when more than 3.5 s have passed
