@@ -334,7 +334,10 @@ fn a_mover_below_the_floor_is_queued_after_its_step_and_removed_next_tick() {
     let e = app.world_mut().spawn((rock, Transform::from_xyz(0.0, MAP_FLOOR + 0.1, 0.0))).id();
     app.add_systems(
         FixedUpdate,
-        ((move |mut q: Query<&mut Transform>| q.get_mut(e).iter_mut().for_each(|t| t.translation.y -= 0.2)).in_set(BattleSet::Forces), out_of_map.in_set(BattleSet::Simulate)),
+        (
+            (move |mut q: Query<&mut Transform>| q.get_mut(e).iter_mut().for_each(|t| t.translation.y -= 0.2)).in_set(BattleSet::Forces),
+            crate::battle::out_of_map.in_set(BattleSet::Simulate),
+        ),
     );
     frame(&mut app, 33);
     assert!(app.world().get::<Removed>(e).is_some(), "past the floor after its step: queued");

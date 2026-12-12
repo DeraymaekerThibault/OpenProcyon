@@ -62,6 +62,14 @@ class EnvironmentExportTests(unittest.TestCase):
                 "ShortestTimeBetweenSounds": 3,
                 "LongestTimeBetweenSounds": 10,
                 "Sound Distance": 400,
+                "Mass": 1500,
+                "MaxThrust": 40000,
+                "MaxSpeed": 12,
+                "RotationalFriction": 20,
+                "MaxAngularAcceleration": 25,
+                "Max Dive Pitch": 0.5,
+                "Max Climb Pitch": 0.7,
+                "Dive Time": 2.5,
                 **{
                     f"Sound_{i}": "Animal_WhaleCall01" if i == 0 else ""
                     for i in range(10)
@@ -80,6 +88,8 @@ class EnvironmentExportTests(unittest.TestCase):
                 (out / "sound/animal_whalecall01.ogg").read_bytes(), b"full call"
             )
             self.assertEqual(mission["environment"]["whale"]["sound_interval"], [3, 10])
+            physics = mission["environment"]["whale"]["physics"]
+            self.assertEqual((physics["Mass"], physics["Dive Time"]), (1500, 2.5))
 
     def test_animal_ids_groups_and_cloud_point_sets_are_preserved(self):
         mission = parse_mission("""00000000 World Rules

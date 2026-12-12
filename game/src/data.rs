@@ -534,7 +534,7 @@ pub struct Destruct {
     pub end: f32,
     pub point: Vec3,
 }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Physics {
     pub mass: f32,
     pub thrust: f32,

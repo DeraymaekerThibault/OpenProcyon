@@ -42,14 +42,37 @@ Numeric parameters used (damage threshold): m6 0.75 (SpaceDragons1/2/NIS), 0.65 
 Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_Neutral`, `Stance_Defensive`.
 
 
-## Space animals: flock speed and free motion (unchecked against play, 2026-11; not measured)
-- The rule 'Setup Space Animal Flock' takes a Velocity value that is turned into a throttle fraction: Velocity / (the animal's current top speed = hull max
-  speed x the shared speed factor), clamped to 0..1. So the Velocity is a requested speed in units per second, and the animal cannot exceed its top speed.
-  Remake: `Fx::Velocity` sets the speed literally (the whale's top speed is not exported, so a Velocity above it would not be limited: Different when it exceeds it).
-  Mission 1 uses 12.
-- A flock animal in the remake steers round ship hulls and rocks near its path (engine-added, docs/re/collision.md "Whales steer round hulls and rocks"); the original only pushes it apart on contact.
-- Whales, dragons and torpedoes are not held to the battle plane (see movement.md, plane modes); whales swim with a ship's physics step plus a pitch
-  undulation (a sine of amplitude and period from the hull data, alternating sign, random start) that only tilts the model.
+## Space animals: whales (unchecked against play, 2026-11; not measured; #962)
+- **Hull** (`Animal_SpaceWhale.wot`, exported as `environment.whale.physics`): mass 2000, max thrust 30000, max speed 11.1, rotational friction
+  20, max angular acceleration 30.5, Max Dive Pitch 0.5, Max Climb Pitch 0.7, Dive Time 2.5; box -2.5..2.5 across, -1..6 along, -3..3 high. The
+  manta ray (mission 2) has the same rules with max speed 10.1, the same angular acceleration and Max Dive Pitch 0.2, no collision response and no
+  shot contact. Both are free in height. A whale moves by the ship physics (movement.md) with these numbers: the rudder law turns it (yaw only),
+  its thrust runs along its body's forward axis against the linear drag, so its steady speed is throttle x top speed.
+- **Think**: every 0.5 s of game time, the first 0.5 s + 0.05 s x (n mod 10) after creation (n: its number among the battle's animals). If its path
+  has points, the belt rocks' path controller (asteroids.md: arrival by crossing the line through the point, radius 0) runs; while the path is not
+  finished it steers for the current point with the ship rudder law (rudder = heading error / 20 degrees, held to 1) and keeps that rudder until the
+  next think. `to end` never reaches its last point: the whale keeps its throttle and circles it. `end to end` turns back; `loop` heads straight
+  back to point 0; `teleport loop` marks the path finished and the next think puts the whale on point 0 and starts again. Waypoint heights are
+  not steered to by the rudder.
+- **Throttle and rest**: the throttle stays what a rule last set (0 at creation, so without a rule a whale never moves; every shipped map sets
+  one). While |throttle| < 0.01 the whole physics step is skipped: no movement, no bob, and the swim clip stops. The clip loops from a random phase
+  in [0, clip length), one draw from the battle's stream at creation.
+- **Bob and trim** (per 0.033 s step while moving; they turn the body, so its thrust climbs or dives): N = trunc(Dive Time / 0.033) = 75; a counter
+  k runs 0..N-1 from a random start (one draw at creation), the sign starts negative and flips each time k reaches N; pitch rate = sign x
+  sin(k / N) x Max Dive Pitch, the body tilted by rate x step about its side axis. The trim takes the whale to the height of the point it last
+  steered for: error = tan(dz / horizontal distance) - (tan(fz / horizontal part of f) - bob angle), tan of the plain ratios, f the body's forward
+  unit vector; past 0.05 the body tilts 0.005 rad further toward it each step, unless that takes the trim past Max Climb Pitch.
+  As read, the bob's pitch does not swing about zero (from k = 0 it runs between -0.57 and 0 rad) and the trim's error leaves the bob out, so a
+  whale swims a little below or above its points' height; not checked against play.
+- **Rules**: 'Setup Space Animal Flock' builds each member's waypoint list from the named path, every point moved by the member's offset from its
+  group's centroid (all three axes, read when the rule runs), sets the follow mode and, with Find Closest Point, starts every member at the point
+  nearest the centroid (3-D, first on ties). Its Velocity (a whole number) becomes the throttle: Velocity / top speed, held to 0..1;
+  'Set Group Space Objects velocity' sets the same throttle. Missions: 12 on the 11.1 hull is full throttle, 8 is 0.72.
+- **Contact and shots**: docs/re/collision.md "Dragons and whales in contact". A whale is never in a ship's or a dragon's avoid list.
+- Remake: `environment::swim` (`Swim::step`, `think`, `flock`, `contact`), `environment::update`. PROVISIONAL: the two creation draws are made at
+  the whale's first tick in creation order (phase, then k); a hidden whale neither moves nor thinks and its think clock starts at its first shown
+  tick, as a dragon's; no crew factor on the turn (1.0); `Group to follow path` on whales builds the list as the flock rule does. Manta rays are not
+  exported (not built).
 
 ## Behaviour (decoded from the original's AI; implemented in `game/src/dragons.rs`)
 **Damage.** Every bullet type has a `Dragon` material column, so any gun hurts it. Heavy/medium cannonballs and carronades do 20-60 per hit,

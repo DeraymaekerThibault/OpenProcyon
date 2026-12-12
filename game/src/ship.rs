@@ -752,15 +752,7 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         let (steer, boost) = (ship.helm.steer, ship.helm.boost);
         // Turning follows the original's ship physics (docs/re/movement.md). Assumed mapping (not verified):
         // rudder in [-1,1] is `steer`, and the torque scale is WOT MaxAngularAcceleration.
-        let v = ship.speed.abs();
-        let mut a = steer * TURN_SCALE * ship.crew_turn * boost * ph.max_ang_acc * (1.0 - 1.0 / (0.1 * v + 1.0)) * combat::turn_factor(class, health);
-        if v > 0.67 * ph.max_speed {
-            a /= 3.0
-        } else if v < 0.33 * ph.max_speed {
-            a *= 5.0 / 3.0
-        }
-        a -= ship.ang_vel.signum() * ship.ang_vel * ship.ang_vel * ph.rot_friction; // quadratic rotational drag
-        a = a.clamp(-60.0, 60.0);
+        let a = rudder_accel(steer * TURN_SCALE * ship.crew_turn * boost, combat::turn_factor(class, health), ship.speed.abs(), ship.ang_vel, ph);
         ship.ang_vel += a * dt;
         ship.heading += ship.ang_vel * dt;
         ship.speed = if drag.is_finite() { approach_speed(ship.speed, target, drag, dt) } else { 0.0 };
@@ -775,6 +767,20 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         let roll = roll + (lean - roll).clamp(-ROLL_RATE * dt, ROLL_RATE * dt);
         tf.rotation = Quat::from_rotation_y(ship.heading) * Quat::from_rotation_z(roll);
     }
+}
+
+/// The rudder's angular acceleration in the ship physics (docs/re/movement.md), for ships and whales alike: `gain` (the rudder times the
+/// hull's turn multipliers) x MaxAngularAcceleration x (1 - 1 / (0.1 v + 1)) x `factor` (the damage turn factor), a third of that above
+/// 0.67 of top speed and 5/3 of it below 0.33, less the quadratic rotational drag on `ang_vel`, held to +-60.
+pub fn rudder_accel(gain: f32, factor: f32, v: f32, ang_vel: f32, ph: &crate::data::Physics) -> f32 {
+    let mut a = gain * ph.max_ang_acc * (1.0 - 1.0 / (0.1 * v + 1.0)) * factor;
+    if v > 0.67 * ph.max_speed {
+        a /= 3.0
+    } else if v < 0.33 * ph.max_speed {
+        a *= 5.0 / 3.0
+    }
+    a -= ang_vel.signum() * ang_vel * ang_vel * ph.rot_friction; // quadratic rotational drag
+    a.clamp(-60.0, 60.0)
 }
 
 /// The waypoint follower's arrival test, for ships and dragons alike (#951): the first point of `waypoints` counts as reached, and is

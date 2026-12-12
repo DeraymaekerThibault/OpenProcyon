@@ -242,7 +242,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, data:
         let forward = crate::scenario::game_rotation(&d["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
         let id = d["id"].as_i64().unwrap_or(-1);
-        let animal = SpaceAnimal::new(group, 9.0, Vec3::ZERO, id.max(0) as u64, true);
+        let animal = SpaceAnimal::new(group, 9.0, id.max(0) as u64, true);
         let mut dragon = Dragon::new(class, number, parsed.clone());
         (dragon.roar_in, dragon.roars) = (4.0 + (id.rem_euclid(5)) as f32, id.max(0) as usize);
         commands.spawn((
@@ -578,7 +578,7 @@ mod fly_tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins).add_plugins(crate::battle_schedule).insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         let dragon = Dragon::test();
-        let e = app.world_mut().spawn((dragon, SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 0, true), Transform::default())).id();
+        let e = app.world_mut().spawn((dragon, SpaceAnimal::new("Dragons", 9.0, 0, true), Transform::default())).id();
         // Stand-in for `think`: the decision, in the decision step.
         app.add_systems(FixedUpdate, (|mut q: Query<&mut Dragon>| q.iter_mut().for_each(|mut d| d.drive = Vec3::new(6.0, 0.0, 0.0))).in_set(crate::BattleSet::Ai));
         app.add_systems(FixedUpdate, fly.in_set(crate::BattleSet::Simulate));
@@ -626,7 +626,7 @@ mod brain_tests {
     /// A dragon of the Wyrms at `at`, facing -Z.
     fn dragon(app: &mut App, d: Dragon, at: Vec3) -> Entity {
         let hp = Health::new(fallback());
-        app.world_mut().spawn((SpaceAnimal::new("Wyrms", 9.0, Vec3::ZERO, 0, true), d, hp, Transform::from_translation(at))).id()
+        app.world_mut().spawn((SpaceAnimal::new("Wyrms", 9.0, 0, true), d, hp, Transform::from_translation(at))).id()
     }
     /// A Reds ship at `at`, turned `heading` (radians about +Y).
     fn ship(app: &mut App, at: Vec3, heading: f32) -> Entity {

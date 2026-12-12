@@ -235,6 +235,10 @@ impl Obstacle {
     }
 }
 impl Shapes {
+    /// The local box (`[min, max]`) of an object type, if it has a shape.
+    pub fn bounds(&self, name: &str) -> Option<[Vec3; 2]> {
+        self.0.get(name).map(|s| [Vec3::from_array(s.min), Vec3::from_array(s.max)])
+    }
     pub fn obstacle(&self, name: &str, tf: &Transform) -> Option<Obstacle> {
         let s = self.0.get(name)?;
         // Tumbling box obstacles need their actual 3D faces, not a yaw-only footprint.
@@ -438,6 +442,15 @@ pub(crate) fn avoider_hits(bounds: [Vec3; 2], tf: &Transform, obstacle: &Obstacl
 /// Number of leading path poses that stay clear of scenery; the course preview stops drawing at this index.
 pub fn clear_prefix(bounds: [Vec3; 2], path: &[Transform], scenery: &[&Obstacle]) -> usize {
     path.iter().position(|tf| touches(bounds, tf, scenery)).unwrap_or(path.len())
+}
+
+/// One push of a box `bounds` placed by `tf` out of land or a base (`None` without contact): along the horizontal normal of the box tree
+/// (one step, docs/re/collision.md), or of the nearest triangle contact for scenery without a tree.
+pub(crate) fn push_out(bounds: [Vec3; 2], tf: &Transform, obstacle: &Obstacle) -> Option<Vec3> {
+    if !obstacle.tree.is_empty() {
+        return tree::land_push(&obstacle.tree, &tree::Box3::placed(bounds, tf));
+    }
+    closest_contact(static_contacts(&box_body(bounds, tf), obstacle)).map(|c| c.push.with_y(0.0))
 }
 
 /// How far ship box `a` moves away from ship box `b` in full (the other moves the opposite way, by mass): depth x |cos| along the
