@@ -510,7 +510,15 @@ pub(super) fn shells(
                 .or_else(|| {
                     s.target.and_then(|target| rocks.get(target).ok()).filter(|(_, _, rock, _)| rock.hp > 0.0).map(|(_, tf, rock, drift)| (tf.translation, rock.velocity + drift.0))
                 })
-                .or_else(|| s.target.and_then(|target| animals.get(target).ok()).filter(|(_, _, animal)| animal.visible).map(|(_, tf, animal)| (tf.translation, animal.velocity)));
+                .or_else(|| s.target.and_then(|target| animals.get(target).ok()).filter(|(_, _, animal)| animal.visible).map(|(_, tf, animal)| (tf.translation, animal.velocity)))
+                // An island or base (a captain's or player's target handed to a torpedo launcher, #955): its position. PROVISIONAL: which
+                // islands a torpedo gives up on is not read; a dead or hidden one is, as a ship.
+                .or_else(|| {
+                    s.target
+                        .and_then(|target| bases.get(target).ok())
+                        .filter(|(.., h, _, v)| !h.destroyed && *v != Some(&Visibility::Hidden))
+                        .map(|(_, tf, ..)| (tf.translation, Vec3::ZERO))
+                });
             // A torpedo whose target is gone (destroyed, despawned, released or cloaked) keeps its thrust and flies straight on until
             // its lifetime ends, then goes off with its impact (#712). PROVISIONAL: the reporter's play of the original; the decoded
             // reading had it cut thrust and come to rest, which in play reads as a torpedo hanging in space.

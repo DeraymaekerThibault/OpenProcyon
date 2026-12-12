@@ -287,7 +287,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         app.world_mut().despawn(e);
     }
     app.add_systems(Update, (crate::tick_start.before(fire), fire.after(base_fire), shells.after(fire)));
-    let mut lancer_fired = false;
+    let (mut lancer_fired, mut torpedo_at_base) = (false, false);
     for mount in &lib.classes[class].mounts {
         let tower = mount.parent.unwrap();
         let aim = mount.pos;
@@ -298,8 +298,14 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
             app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
             app.update();
             for shell in app.world_mut().query::<&Shell>().iter(app.world()).filter(|s| s.shooter == player_ship) {
-                assert_eq!(shell.bullet, "Bullet_Lancer_Light", "only the front Lancer should fire at base towers");
-                lancer_fired = true;
+                // #955: the torpedo launchers take the ordered base too (nothing in the original stops them) and fly to it.
+                if shell.torpedo {
+                    assert_eq!(shell.target, Some(hostile), "a torpedo fired at the base homes on it");
+                    torpedo_at_base = true;
+                } else {
+                    assert_eq!(shell.bullet, "Bullet_Lancer_Light", "the front Lancer is the boat's one gun in arc");
+                    lancer_fired = true;
+                }
             }
             if app.world().get::<Health>(hostile).unwrap().sections[tower] == 0.0 {
                 break;
@@ -308,6 +314,7 @@ fn hostile_island_towers_shoot_the_player_and_neutral_ones_do_not() {
         assert_eq!(app.world().get::<Health>(hostile).unwrap().sections[tower], 0.0, "Mission 2's torpedo boat must actually destroy {}", lib.classes[class].sections[tower].label);
     }
     assert!(lancer_fired, "the front Lancer must engage the selected towers");
+    assert!(torpedo_at_base, "a torpedo launcher ordered at a base fires at it");
     assert_eq!(base_mission_damage(&lib.classes[class], app.world().get::<Health>(hostile).unwrap()), 1.0);
 }
 
@@ -326,46 +333,54 @@ fn skirmish_bases_shoot_ships_of_other_sides_only() {
         id
     };
     let hostile = spawn_base(&mut app, Side::Enemy, 0.0);
-    spawn_base(&mut app, Side::Player, 40.0);
+    // The player's base far off: the ship is the nearest hostile of the other base (islands are candidates too, #955).
+    spawn_base(&mut app, Side::Player, 2000.0);
     let c = lib.index("Ship_Navy_Torpedo");
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
-    app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+    let ship = app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip)).id();
     for _ in 0..300 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
     }
-    let shooters: Vec<Entity> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| s.shooter).collect();
-    assert!(!shooters.is_empty() && shooters.iter().all(|s| *s == hostile), "only the base of the other side opened fire");
+    let shells: Vec<(Entity, Option<Entity>)> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| (s.shooter, s.target)).collect();
+    assert!(shells.contains(&(hostile, Some(ship))), "the base of the other side fires at the ship");
+    // #955: islands are an island's candidates too, so the two bases (of hostile sides) shoot each other; the player's base never
+    // shoots the player's ship.
+    assert!(shells.iter().all(|s| s.0 == hostile || s.1 == Some(hostile)), "the player's base fires only at the hostile base: {shells:?}");
 }
 
+/// #955 Tests: a volcano fires only the guns of its first bank: volcano 1 (six mounts, one per bank) lobs one shell per reload,
+/// volcano 4 (two mounts sharing bank 0) two. Each with a ship of another owner close by; one reload (28 s) apart from the first shot.
 #[test]
 #[ignore = "needs imported assets"]
-fn a_volcano_lobs_one_aimed_shell_at_a_time() {
+fn a_volcano_fires_only_its_first_bank() {
     let mut app = base_fire_app();
     let assets = app.world().resource::<AssetServer>().clone();
     let lib = crate::testutil::lib();
-    let class = lib.index("Island_Volcano_01");
-    let spawn_base = |app: &mut App, side: Side, x: f32| {
-        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, side))).id();
+    let spawn_volcano = |app: &mut App, name: &str, x: f32| {
+        let class = lib.index(name);
+        let id = app.world_mut().spawn((Transform::from_xyz(x, -27.0, 0.0), crate::campaign::MissionBase::new(1, crate::alliance::NEUTRAL))).id();
         let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
         app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states));
         app.world_mut().flush();
         id
     };
-    spawn_base(&mut app, Side::Enemy, 0.0);
-    spawn_base(&mut app, Side::Player, 40.0);
+    assert_eq!(lib.classes[lib.index("Island_Volcano_04")].mounts.len(), 2, "volcano 4 has both its mounts (re-import after #955)");
+    let one = spawn_volcano(&mut app, "Island_Volcano_01", 0.0);
+    let four = spawn_volcano(&mut app, "Island_Volcano_04", 5000.0);
     let c = lib.index("Ship_Navy_Torpedo");
-    let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
-    app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
-    for _ in 0..200 {
+    for x in [0.0, 5000.0] {
+        let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+        app.world_mut().spawn((Transform::from_xyz(x, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
+    }
+    for _ in 0..400 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
     }
-    let shells: Vec<Option<Vec3>> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| s.aim).collect();
-    // Each volcano fires at every ship near it, whatever its side (the old expectation of one shell let the Player-side volcano spare
-    // the player's ship); its six mounts take turns, one shell per cycle each.
-    assert_eq!(shells.len(), 2, "each of the two volcanoes: one shell per cycle");
-    assert!(shells.iter().all(Option::is_some), "a lob shell bursts at its aim height, not through the sea");
+    let shells: Vec<(Entity, Option<Vec3>)> = app.world_mut().query::<&Shell>().iter(app.world()).map(|s| (s.shooter, s.aim)).collect();
+    assert_eq!(shells.iter().filter(|s| s.0 == one).count(), 1, "volcano 1: its first mount only");
+    assert_eq!(shells.iter().filter(|s| s.0 == four).count(), 2, "volcano 4: both mounts of bank 0");
+    assert!(shells.iter().all(|s| s.1.is_some()), "a lob shell bursts at its aim height, not through the sea");
 }
 
 #[test]
@@ -390,9 +405,9 @@ fn a_silent_island_never_fires() {
         }
         app.world_mut().query::<&Shell>().iter(app.world()).count()
     };
-    assert!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: false }) > 0, "control: an Aggressive base fires");
-    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: true, neutral: false }), 0, "a silent base (Dummy, or a stance the table does not know) holds fire");
-    assert_eq!(shells(IslandGunnery { accuracy: 1.0, silent: false, neutral: true }), 0, "a Neutral base nobody targets holds fire");
+    assert!(shells(IslandGunnery { accuracy: 1.0, stance: IslandStance::Aggressive }) > 0, "control: an Aggressive base fires");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, stance: IslandStance::Unknown }), 0, "a silent base (Dummy, or a stance the table does not know) holds fire");
+    assert_eq!(shells(IslandGunnery { accuracy: 1.0, stance: IslandStance::Neutral }), 0, "a Neutral base nobody targets holds fire");
 }
 
 /// #940: a volcano aims by its own rule, with no relation test: one of NO PLAYER (allied with everyone), whose stance is the
@@ -406,13 +421,14 @@ fn a_volcano_fires_at_any_ship_whatever_the_owners_and_its_stance() {
     let class = lib.index("Island_Volcano_01");
     let id = app.world_mut().spawn((Transform::from_xyz(0.0, -27.0, 0.0), crate::campaign::MissionBase::new(1, crate::alliance::NEUTRAL))).id();
     let states = spawn_guns(&mut app.world_mut().commands(), &assets, &lib, id, class);
-    app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 0.0, silent: true, neutral: false }));
+    app.world_mut().entity_mut(id).insert((ArmedBase { class }, Health::new(&lib.classes[class]), states, IslandGunnery { accuracy: 0.0, stance: IslandStance::Unknown }));
     let c = lib.index("Ship_Navy_Torpedo");
     let ship = Ship { heading: 0.0, ..Ship::new(c, crate::alliance::NEUTRAL) };
     app.world_mut().spawn((Transform::from_xyz(0.0, 0.0, -120.0), ship, Health::new(&lib.classes[c]), Fires::default(), PlayerShip));
     app.world_mut().flush();
     assert!(!crate::alliance::empty().hostile(crate::alliance::NEUTRAL, crate::alliance::NEUTRAL), "the relation test would say friendly");
-    for _ in 0..200 {
+    // Its first shot waits for a think aimed at the ship (a quarter of them) with the turret already on it (#955).
+    for _ in 0..800 {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(0.05));
         app.update();
     }

@@ -279,7 +279,7 @@ mod rotation_tests {
     /// #939 step 9: one base rule on every map. Mission 5's Waystation Grant and pirate base have no Setup Island: each is a rules unit
     /// (the opening dock rule waits for Grant; the mission is won by destroying the pirate base's mission section, so it needs its guns
     /// and hit points), of the map object's player (none here: NO PLAYER until 'Set Player Owners & AI'), boardable but with no combat
-    /// strength, and firing with the unscaled spread, as a skirmish base without one.
+    /// strength, and firing with no gunnery error (F 0, #955), as a skirmish base without one.
     #[test]
     #[ignore = "needs imported assets"]
     fn a_base_without_a_setup_island_is_the_same_rules_unit_on_every_map() {
@@ -313,7 +313,7 @@ mod rotation_tests {
         assert!(pirate.4, "the pirate base has its hit points");
         assert_eq!(pirate.1.side, crate::alliance::NEUTRAL, "no owner until 'Set Player Owners & AI'");
         let unset = crate::scenario::setup::IslandSetup::UNSET.gunnery;
-        assert_eq!((pirate.2, pirate.3), (Some(0), Some(unset)), "no Setup Island: no part in boarding, the unscaled spread");
+        assert_eq!((pirate.2, pirate.3), (Some(0), Some(unset)), "no Setup Island: no part in boarding, no gunnery error (F 0)");
     }
 
     /// Mission 11's pirate asteroids are island objects with guns and hit points (read from the original's data), owned by their own player.

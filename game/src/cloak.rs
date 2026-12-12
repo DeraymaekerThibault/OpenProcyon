@@ -333,7 +333,7 @@ fn ai(
             .collect();
         let overlap = contacts.iter().any(|(_, s, otf, ..)| {
             let oc = &lib.classes[s.class];
-            crate::lifeboats::surface_distance(hull, (otf.transform_point(oc.sphere.0), oc.sphere.1 * otf.scale.abs().max_element())) < 0.0
+            crate::geom::surface_distance(hull, (otf.transform_point(oc.sphere.0), oc.sphere.1 * otf.scale.abs().max_element())) < 0.0
         });
         let candidates: Vec<Entity> = contacts
             .iter()

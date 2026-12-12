@@ -78,7 +78,7 @@ VIEW_STATE_OK = {
         "fire",
     ): "the shell's friendly/enemy look (presentation only)",
     (
-        "combat/gunnery.rs",
+        "combat/islands.rs",
         "base_fire",
     ): "the shell's friendly/enemy look (presentation only)",
     ("docking.rs", "markers"): "the dock points' marker effect (view)",
