@@ -294,12 +294,20 @@ clip only moves the section meshes.
 
 The timeline is data, in two parts. Each ship's mesh scene carries one clip `ANIMATION00` (2-20 s) that moves the section layers
 rigidly (translation up to 17 units, rotation up to 8.5 rad; values are offsets from the rest pose). It starts 0.14 s after the
-kill and plays once; the ship is removed 0.14 s + the clip length after the kill. Each damage section's WOT association also
+kill and plays once; the ship is removed 0.14 s + the clip length after the kill (Cutter 3.14 s). Each damage section's WOT association also
 carries `destructFx = { effect start end ( a b c ) }`, e.g. the Cutter's bow `Final_Ship_Chunk 2.9 3.0`, stern `1.9 2.0`, upper mast
-`0.9 1.0`, mid hulls `none 0 2`. When the clip time passes a section's `start` the section is hidden and its effect bursts
+`0.9 1.0`, mid hulls `none 0 2`. On each tick after the 0.14 s step, a section whose `start` has passed (strictly) is hidden and its effect bursts
 (`start` is the clip's end for that piece minus 0.1 s). The three numbers are **where the burst appears**, a point in the section's
-own frame read in the order first, third, second (game x, y, z), not a velocity. Sections with `none` and start 0 stay until `end`
-(PROVISIONAL; the earlier frames show the mid hulls drifting away, and a hide at start 0 would remove them at once). A mast that broke off earlier in the fight keeps
+own frame read in the order first, third, second (game x, y, z), not a velocity. The `end` is not used. A section is hidden by
+not drawing its own mesh: what hangs under its node (a child layer, the falling debris below) still draws. Sections with `none`
+and start 0 (the Cutter's mid hulls) are hidden on the first tick after the step; the pieces seen drifting away are the debris
+pieces of "Death wipe", not the hull's nodes (#964). At the step every layer of the hull also gets a `Falling_Debris` effect,
+attached to it. When more than the clip's length has passed since the step, the object is queued for removal; a scene without an
+`ANIMATION00` clip counts as length 0, so it is removed on the first tick after the step, 0.14 s plus one tick after the kill.
+No base scene has one (their `ENVIRONMENT` and crane clips play on until removal), nor do the sloops, gunboats, fishing boats, the
+weapon barge, the armed asteroids and some lifeboats; a killed base takes this path: its sections go down at once without bursts,
+the entries with a start of about zero burst on the next tick, then it goes. Dragons share the manager in the original, but are
+never destroyed here (#980). A mast that broke off earlier in the fight keeps
 tumbling away for 6+ s: see "Section debris" below.
 
 ### Death wipe (0.14 s after the kill)
@@ -311,7 +319,7 @@ Man-O-War (game time 104.5 s): the five sections with a debris piece are the bow
 rudder were lost earlier and had dropped theirs, the three masts were still standing and three new pieces appeared one tick after
 the wipe; a standing section without a piece (1100 HP, 197 left) gave none. The pieces ended 7.9 to 11.7 s later.
 When the dying ship is the player's own flagship the original also speaks the "section lost" lines for each section kind; not built.
-Remake: `combat::damage::death_wipe`, called once from `breakup` when the 0.14 s have passed; it works from each section's damage level
+Remake: `combat::damage::death_wipe`, called once from `sink_clock` on the first tick past the 0.14 s; it works from each section's damage level
 (not yet lost), not from the stored health, which stays as the hull died.
 
 ### Death drive (what a dead hull does until it is removed)
@@ -339,10 +347,14 @@ passed (`Sinking::drive_health`; the stored health, crew speech and damage looks
 have no captain loop (`ai` returns early there), so a dead mission ship holds its last throttle, rudder and course.
 
 Implementation (`combat/mod.rs`, `clips.rs`): death marks Health destroyed and reports ShipLost at once, plays the class explosion
-and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants), hides and bursts each section as
-above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the next tick; the rules keep a record of it as destroyed). The exporter writes
+and the death sound, then plays the clip on the section mesh nodes (normal and damaged variants) between ticks (`breakup`). The tick
+(`sink_clock`) does the step (wipe, `Falling_Debris` on each section's drawn layer node), hides the section meshes and bursts
+their effects as above, and at the end removes the presentation and queues the ship itself for removal (it goes at the start of the
+next tick; the rules count it as a member of its group until then, #994). The exporter writes
 `sections[].destruct` = {fx, start, end, point} (point in game axes, already reordered). Dev kills (K/J, `--script victory|defeat`)
-zero the core and go through the same path. Classes without a clip hold 1 s.
+zero the core and go through the same path. PROVISIONAL: the original attaches `Falling_Debris` to every layer of the scene; the
+remake to the drawn mesh node of each section (the damaged one of a section lost earlier); the step does not swap the meshes of swappable sections (the original does, by the
+wipe); the clip and the removal are timed from 0.14 s after the kill, not from the step's tick (at most one tick apart).
 
 ### Break-apart animation clips (mesh scene animations)
 `data/animations.json` holds every clip (`tools/export_animations.py`). Values are offsets added to the node's rest position and rest
