@@ -141,6 +141,7 @@ For every section a hit reaches, including the neighbours that take the 0.4 spil
 of the per-crewman skill factor (the factor in "Per crewman" above, 1.125 for an empty slot up to 1.5) minus 1.0. A default crew gives E
 of about 0.125 (chance x 0.875), a top engineer crew 0.5 (chance x 0.5). Criticals only feed a tally and crew speech (movement.md,
 "Critical hits"), so the effect is on speech frequency. The factor belongs to the struck ship's own engineers, for any attacker, and
-applies to scripted and nebula hits as well. Remake: criticals are not rolled (speech tags fire at section death, `crew.rs`), so there is
-nothing to scale. Build: small once a critical roll exists (`combat/shells.rs`, `combat/gunnery.rs` hit rules); not built before then.
-UNSURE: an engineer post with no slots (count 0) would give E = -1 (chance x 2, clamped); not read to the end.
+applies to scripted and nebula hits as well. Remake (#950): `combat::shells::crew_critical` reads E from the engineers' speed factor
+(`Ship::crew_speed` x 1.125 - 1) for every ship hit; speech tags still fire at section death (`crew.rs`).
+UNSURE: an engineer post with no slots (count 0) would give E = -1 (chance x 2, clamped); not read to the end. The remake takes the
+speed rule's captain stand-in there instead (PROVISIONAL).

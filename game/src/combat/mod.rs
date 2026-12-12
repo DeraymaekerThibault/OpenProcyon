@@ -604,20 +604,29 @@ pub(crate) fn deaths(
     mut lost: MessageWriter<crate::lifeboats::ShipLost>,
     mut killed: MessageWriter<Destroyed>,
     mut last: ResMut<LastDamager>,
-    mut ships: Query<(Entity, &Ship, &mut Health, Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>)>,
+    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::campaign::MissionShip>, Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>)>,
     mut islands: Query<(Entity, &ArmedBase, &mut Health), Without<Ship>>,
 ) {
-    for (e, ship, mut hp, swallowed, boat) in &mut ships {
-        if hp.destroyed || hp.core > 0.0 {
+    for (e, ship, mut hp, mission, swallowed, boat) in &mut ships {
+        // The destroyed check (#950): core 0 and no script floor set. PROVISIONAL (read, not measured): the original runs it after each
+        // hit, so a ship left at 0 under a floor dies at its next hit once the floor goes; here at the next tick.
+        if hp.destroyed || hp.core > 0.0 || mission.is_some_and(|m| m.invuln > 0.0) {
             continue;
         }
         hp.destroyed = true;
+        let class = &lib.classes[ship.class];
+        // A hull with no vital section is only marked dead (out of the target scans, nothing shown): no shipped ship class reaches
+        // it, since its core only falls through vital sections, but a rule's Destroy can (#950; PROVISIONAL, read, not measured).
+        if !class.sections.iter().any(|s| s.vital) {
+            info!("{} marked dead", class.name);
+            continue;
+        }
         lost.write(crate::lifeboats::ShipLost(e));
         if let Some((by, side)) = last.0.remove(&e).filter(|_| !swallowed && !boat) {
             killed.write(Destroyed { by, victim: e, side });
         }
         commands.entity(e).insert(Sinking::new());
-        info!("{} destroyed", lib.classes[ship.class].name);
+        info!("{} destroyed", class.name);
     }
     for (e, base, mut hp) in &mut islands {
         if hp.destroyed || hp.core != 0.0 {

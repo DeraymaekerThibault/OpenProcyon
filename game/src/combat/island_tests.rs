@@ -173,7 +173,7 @@ fn an_armed_asteroid_breaks_up_once_its_vital_section_and_core_are_gone() {
     let mut app = deaths_app(class.clone());
     let shooter = app.world_mut().spawn_empty().id();
     while hp.core > 0.0 {
-        apply_hit(&class, &mut hp, 0, [300.0, 300.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+        apply_hit(&class, &mut hp, 0, &|_| [300.0, 300.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut rng);
     }
     assert_eq!(hp.core, 0.0, "the bleed is clamped at 0");
     let rock = app.world_mut().spawn((ArmedBase { class: 0 }, hp)).id();
@@ -186,7 +186,7 @@ fn an_armed_asteroid_breaks_up_once_its_vital_section_and_core_are_gone() {
     let class = island(75.0, false);
     let mut hp = Health::new(&class);
     for _ in 0..10 {
-        apply_hit(&class, &mut hp, 0, [300.0, 300.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+        apply_hit(&class, &mut hp, 0, &|_| [300.0, 300.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut rng);
     }
     assert_eq!((hp.sections[0], hp.core), (0.0, 75.0), "no vital section: the core never bleeds");
     let mut app = deaths_app(class.clone());

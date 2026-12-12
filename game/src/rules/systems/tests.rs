@@ -906,8 +906,9 @@ fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
     crate::testutil::set_command_target(app.world_mut(), Some(raider));
     say(&mut app, &["kill"]);
     app.update();
-    assert!(app.world().get::<Health>(raider).unwrap().destroyed, "kill reaches the target");
-    assert!(!app.world().get::<Health>(hero).unwrap().destroyed);
+    // Destroy sets the core to 0; the destroyed check (`combat::deaths`, not in this world) then sinks it.
+    assert_eq!(app.world().get::<Health>(raider).unwrap().core, 0.0, "kill reaches the target");
+    assert_eq!(app.world().get::<Health>(hero).unwrap().core, 100.0);
     // View commands and restart.
     let log = say(&mut app, &["hud off", "restart"]);
     assert!(app.world().resource::<DevView>().hud_hidden, "{log}");
@@ -1144,6 +1145,41 @@ fn damage_and_destroy_rules_act_on_a_base() {
     app.update();
     let units = &app.world().resource::<RuleWorld>().0;
     assert!(!units.iter().find(|u| u.e == base).expect("still a unit").alive, "no longer alive for the rules");
+}
+
+/// #950 Tests: 'Destroy Group/Unit' on a ship sets its core to 0 and leaves the rest to the destroyed check: a hull with a vital section
+/// starts the ships' destruction sequence (breakup, the loss that launches lifeboats) and nobody is credited, not even its last
+/// shooter; a ship under a script floor stays afloat at 0; a hull with no vital section is only marked dead. Asset-free.
+#[test]
+fn destroy_on_a_ship_goes_through_the_destroyed_check() {
+    let destroy = |data: serde_json::Value, vital: bool, invuln: f32| {
+        let (mut app, ship, _) = skirmish_rules_app(data);
+        let mut class = crate::fixed_tests::synthetic_class();
+        class.sections = vec![crate::data::Section { hp: 100.0, vital, material: "Wood".into(), ..default() }];
+        class.core_hp = 100.0;
+        app.insert_resource(Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() });
+        app.world_mut().entity_mut(ship).insert(Health::new(&class));
+        app.world_mut().get_mut::<MissionShip>(ship).unwrap().invuln = invuln;
+        let shooter = app.world_mut().spawn_empty().id();
+        app.init_resource::<crate::combat::LastDamager>()
+            .add_message::<crate::lifeboats::ShipLost>()
+            .add_message::<crate::combat::Destroyed>()
+            .add_systems(Update, crate::combat::deaths.after(update));
+        app.world_mut().resource_mut::<crate::combat::LastDamager>().0.insert(ship, (shooter, Some(Side::Player)));
+        app.update();
+        let lost = app.world_mut().resource_mut::<Messages<crate::lifeboats::ShipLost>>().drain().count();
+        let credited = app.world_mut().resource_mut::<Messages<crate::combat::Destroyed>>().drain().count();
+        let w = app.world();
+        let hp = w.get::<Health>(ship).unwrap();
+        (hp.core, hp.destroyed, w.get::<crate::combat::Sinking>(ship).is_some(), lost, credited, w.get::<Visibility>(ship) == Some(&Visibility::Inherited))
+    };
+    let data = serde_json::json!({
+        "players": ["Reds", "Blues"], "groups": {"Fleet": [1]},
+        "rules": [{"name": "sink", "conditions": [], "actions": [{"Type": "Destroy Group/Unit", "Group Name": "Fleet"}]}],
+    });
+    assert_eq!(destroy(data.clone(), true, 0.0), (0.0, true, true, 1, 0, true), "the destruction sequence, the loss reported, no kill credited");
+    assert_eq!(destroy(data.clone(), true, 0.1), (0.0, false, false, 0, 0, true), "under a floor: left at 0, afloat");
+    assert_eq!(destroy(data, false, 0.0), (0.0, true, false, 0, 0, true), "no vital section: only marked dead, still drawn");
 }
 
 /// #950 Tests: 'Damage Group/Unit by X percent' takes a dragon's section through the hit routine; 'Destroy Group/Unit' does nothing to

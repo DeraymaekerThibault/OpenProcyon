@@ -146,7 +146,7 @@ mod fire_tests {
         let lost = |human: bool, p: f32| {
             let mut hp = Health::new(class);
             let scale = crate::combat::difficulty::factor(crate::scenario::Difficulty::default().0, false, false, human);
-            fraction_hit(class, &mut hp, p, 0.0, scale);
+            fraction_hit(class, &mut hp, p, 0.0, scale, None);
             (class.sections.iter().map(|s| s.hp).sum::<f32>() - hp.sections.iter().sum::<f32>(), hp.core)
         };
         let (enemy, core) = lost(false, 0.5);

@@ -183,11 +183,11 @@ fn a_ram_hits_only_the_section_nearest_the_contact() {
     assert!(sounds.is_empty(), "a ship's ram plays no Damage_ sound (the collision sound is the contact's): {sounds:?}");
     let hp = &app.world().get::<Health>(a).unwrap().sections;
     assert_eq!(hp[0], (full[0] - damage).max(0.0), "the nearest section takes it all");
-    // It kills the 120-point bow, which spills 0.4 of the hit to its neighbours only.
+    // It kills the 120-point bow, which spills 0.4 of the hit, rounded to whole hit points, to its neighbours only.
     let lib = app.world().resource::<Library>();
     let adjacent = &lib.classes[cutter].sections[0].adjacent;
     for n in 1..hp.len() {
-        let want = if adjacent.contains(&n) { (full[n] - 0.4 * damage).max(0.0) } else { full[n] };
+        let want = if adjacent.contains(&n) { (full[n] - (0.4 * damage).round()).max(0.0) } else { full[n] };
         assert!((hp[n] - want).abs() < 1e-3, "section {n}: {} vs {want}", hp[n]);
     }
 }
@@ -202,7 +202,7 @@ fn a_hit_on_a_dead_section_spills_four_tenths_to_its_neighbours() {
     let mut hp = Health::new(class);
     hp.sections[k] = 0.0;
     let full = hp.sections.clone();
-    apply_hit(class, &mut hp, k, [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng(7));
+    apply_hit(class, &mut hp, k, &|_| [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut Rng(7));
     for (n, (now, was)) in hp.sections.iter().zip(&full).enumerate() {
         let want = if class.sections[k].adjacent.contains(&n) { was - 4.0 } else { *was };
         assert!((now - want).abs() < 1e-4, "{}: {now} vs {want}", class.sections[n].label);

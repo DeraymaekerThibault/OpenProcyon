@@ -430,9 +430,8 @@ Source: unchecked against play unless noted; **[?]** = inferred, not seen in pla
 One shell hit on a section rolls uniformly between the bullet's low and high value for the section's material (after the
 difficulty factor has scaled both) and rounds the roll to a whole number of hit points; a light carronade takes about 17 at Normal.
 Remake: the section roll is rounded to the nearest whole number. PROVISIONAL: the original's rounding mode is not confirmed
-(nearest assumed; exact halves are measure-zero for a continuous roll). The spill to neighbours still reuses the rounded roll
-x 0.4 rather than a fresh rounded roll per level (#950 plans a fresh roll per level). Island parts and lob blasts take the same rounded
-roll (#950).
+(nearest assumed; exact halves are measure-zero for a continuous roll). The spill to each neighbour is a fresh roll on that
+neighbour's material x 0.4 per level, rounded (#950; the rounding PROVISIONAL). Island parts and lob blasts take the same routine (#950).
 
 ## Unchecked against play: shell fuses, crew, requests, torpedoes, mines, rocks and counter-fire (2026-11, not yet measured in play)
 
