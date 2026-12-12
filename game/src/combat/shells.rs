@@ -583,7 +583,7 @@ pub(super) fn shells(
             .filter_map(|(ae, atf, a)| seg_sphere(p0, p1, atf.translation, a.radius).map(|t| (t, ae)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((t, ae)) = animal.filter(|a| best.as_ref().is_none_or(|b| a.0 < b.0) && rock.is_none_or(|r| a.0 < r.0)) {
-            hits.write(Hit { shooter: s.shooter, victim: ae, side: Some(s.side) });
+            hits.write(Hit { shooter: s.shooter, victim: ae, side: Some(s.side), gun: true });
             // A dragon takes the hit through the one hit routine on its one section (#950): the factor by owners (no dragon is a human
             // player's), no ignition (only ships burn). It is never destroyed. PROVISIONAL: the hit is found on the dragon's sphere, not
             // its section mesh. Whales have no damage sections: a shell only stops on one.
@@ -612,7 +612,7 @@ pub(super) fn shells(
                 continue;
             }
             let [lo, hi, ..] = bd.damage["Stone"];
-            hits.write(Hit { shooter: s.shooter, victim: re, side: Some(s.side) });
+            hits.write(Hit { shooter: s.shooter, victim: re, side: Some(s.side), gun: true });
             // Whole hit points: the roll is rounded (PROVISIONAL rounding mode, as for ship sections). A warning shot does no damage.
             if !s.harmless
                 && let Some(d) = rk.strike(rng.range(lo, hi).round(), s.shooter, Some(s.side), re)
@@ -675,7 +675,7 @@ pub(super) fn shells(
                 crate::queue_removal(&mut commands, e);
                 continue;
             }
-            hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side) });
+            hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side), gun: true });
             let scale = difficulty.of(Some((s.shooter, s.side)), Some((be, mb.side)));
             // Ignition follows the routine and only ships burn: an island takes no ignition roll.
             let outcome = apply_hit(class, &mut hp, k, &|sec| scaled(bd.damage[material_key(&sec.material)], scale), 0.0, Profile::UNCREWED, &mut rng);
@@ -848,7 +848,7 @@ pub(super) fn hit_ship(
     let ShipTarget { entity: se, transform: stf, class, invuln, crew } = target;
     let sec = &class.sections[k];
     let key = material_key(&sec.material);
-    hits.write(Hit { shooter: s.shooter, victim: se, side: Some(s.side) });
+    hits.write(Hit { shooter: s.shooter, victim: se, side: Some(s.side), gun: true });
     if let Some((duration, dissipated)) = bd.net {
         // The net lies on the nearest cloth section and holds the ship only while that sail stands; a ship with no sail gets none (#781).
         let section = net_section(class, stf, at);

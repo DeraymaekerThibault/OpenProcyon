@@ -124,6 +124,9 @@ pub struct Unit {
     pub docked_at: Option<Entity>,
     /// A lifeboat: a ship for the rules' groups, but never one of a player's ships for the end conditions.
     pub lifeboat: bool,
+    /// A destroyed ship the world has removed (after its break-up): `Script::keep_sunk` puts it back for the kill counts, but it is in
+    /// no group any more (`present`).
+    pub removed: bool,
 }
 
 impl Unit {
@@ -149,11 +152,16 @@ impl Unit {
             vital: None,
             docked_at: None,
             lifeboat: false,
+            removed: false,
         }
     }
     /// One of a player's ships as the end conditions count them: a ship (it has a speed), not a lifeboat.
     pub fn is_fleet_ship(&self) -> bool {
         self.speed.is_some() && !self.lifeboat
+    }
+    /// A ship (it has a speed), lifeboats included: what the volume, hit, attack and damage tests count of a group.
+    pub fn is_ship(&self) -> bool {
+        self.speed.is_some()
     }
 }
 
@@ -386,6 +394,15 @@ pub(in crate::rules) fn alive_members<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a 
 /// The members of `spec` that are alive and not hidden: the ones rules can see.
 pub(in crate::rules) fn live_members<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
     w.iter().filter(|u| u.alive && u.visible && matches(u, spec)).collect()
+}
+/// The members of `spec` the world still has (docs/re/campaign.md "Group membership"): a destroyed ship stays in its groups through its
+/// break-up and leaves them all when the world removes it.
+pub(in crate::rules) fn present<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+    w.iter().filter(|u| !u.removed && matches(u, spec)).collect()
+}
+/// The ships among `present` (rocks, animals, bases and mines dropped).
+pub(in crate::rules) fn present_ships<'a>(w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+    w.iter().filter(|u| !u.removed && u.is_ship() && matches(u, spec)).collect()
 }
 pub(in crate::rules) fn ids(w: &[Unit], spec: &str) -> Vec<Entity> {
     members(w, spec).iter().map(|u| u.e).collect()

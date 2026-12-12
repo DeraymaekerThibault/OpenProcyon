@@ -32,19 +32,19 @@ impl Script {
                 let n = s(c, "Speech Event Name");
                 !self.played.contains(n) && !self.queue.iter().any(|q| q == n) && self.speaking.as_ref().is_none_or(|x| x.0 != n)
             }
-            T::IsGroupInVolume | T::EnterVolume => self.group_in_volume(c, w, t == T::EnterVolume, repeating),
-            T::ExitVolume => self.group_exited_volume(c, w),
-            // A live, visible ship of one of the team's players inside the volume.
+            T::IsGroupInVolume => self.group_in_volume(c, w),
+            T::EnterVolume | T::ExitVolume => self.group_volume_edge(c, w, t == T::EnterVolume),
+            // The edge of "a ship of one of the team's players is in the volume"; no alive or visibility test.
             T::TeamMemberEntersVolume => {
                 let (team, vol) = (s(c, "Team Name"), self.volume(s(c, "Volume Name")));
-                w.iter().any(|u| u.alive && u.visible && self.in_team(team, &u.owner) && in_volume(vol, u.pos))
+                let inside = w.iter().any(|u| !u.removed && u.is_ship() && self.in_team(team, &u.owner) && in_volume(vol, u.pos));
+                self.edge(c, inside, true)
             }
-            T::GroupDestroyed => {
-                let m = members(w, s(c, "Group Name"));
-                !m.is_empty() && m.iter().all(|u| !u.alive)
-            }
-            // PROVISIONAL: 'under attack' = any member has been hit since its hit count was last reset.
-            T::GroupUnderAttack => members(w, s(c, "Group Name")).iter().any(|u| self.hits.get(&u.e).is_some_and(|n| *n > 0)),
+            T::GroupDestroyed => self.group_destroyed(c, w),
+            // A ship of the group has a damaging hit recorded and its last gunfire hit (or its creation) is under 2.5 s old.
+            T::GroupUnderAttack => present_ships(w, s(c, "Group Name"))
+                .iter()
+                .any(|u| self.hits.get(&u.e).is_some_and(|n| *n > 0) && self.time - self.gun_hit.get(&u.e).copied().unwrap_or(self.time) < UNDER_ATTACK_SECS),
             T::GroupUnitFiredXShots => {
                 let n: u32 = members(w, s(c, "Group/Unit Name")).iter().map(|u| self.shots.get(&u.e).copied().unwrap_or(0)).sum();
                 cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Rounds Fired"))
@@ -66,12 +66,24 @@ impl Script {
                 let n = self.hit_total(w, c, Some(base(s(c, "Player Name"))));
                 cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Times Hit"))
             }
-            T::PlayerHasHitGroupUnitAtLeastXTimes => self.hit_total(w, c, Some(base(s(c, "Player Name")))) as f32 >= f(c, "Number Of Times Hit"),
-            T::GroupHasXMembers => cmp(s(c, "Equivalence"), members(w, s(c, "Group Name")).iter().filter(|u| u.alive).count() as f32, f(c, "number")),
-            T::GroupUnitHasXDamage => {
-                let m = members(w, s(c, "Group/Unit Name"));
-                !m.is_empty() && cmp(s(c, "Equivalence"), m.iter().map(|u| u.damage).fold(0.0, f32::max), f(c, "Damage Percent"))
+            // One ship of the group hit at least X times by the player (per ship, not summed); an unknown player is false.
+            T::PlayerHasHitGroupUnitAtLeastXTimes => {
+                let (p, x) = (base(s(c, "Player Name")), f(c, "Number Of Times Hit"));
+                self.known_player(p) && present_ships(w, s(c, "Group/Unit Name")).iter().any(|u| self.hits_by.get(&(p.into(), u.e)).copied().unwrap_or(0) as f32 >= x)
             }
+            // The player's kills of one object kind (the battle statistics); an unknown player, kind or comparison is false.
+            T::PlayerWorldObjectKillCount => {
+                let p = base(s(c, "Player Name"));
+                let Some(kind) = kill_kind(s(c, "World Object Type")) else { return false };
+                let n = self.kill_counts.get(&(p.to_string(), kind)).copied().unwrap_or(0);
+                self.known_player(p) && cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Kills"))
+            }
+            T::GroupHasXMembers => cmp(s(c, "Equivalence"), members(w, s(c, "Group Name")).iter().filter(|u| u.alive).count() as f32, f(c, "number")),
+            // The ships are tested in group order and the answer turns true once every ship tested so far passed: the first ship's
+            // result. An empty group is false.
+            T::GroupUnitHasXDamage => present_ships(w, s(c, "Group/Unit Name"))
+                .first()
+                .is_some_and(|u| schema::Equivalence::parse(s(c, "Equivalence")).is_some_and(|e| e.holds(u.damage, f(c, "Damage Percent"), f32::MIN_POSITIVE))),
             T::GroupUnitContainsNoMissionEssentialShips => !w.iter().any(|u| u.owner == base(s(c, "Group Name")) && u.primary && u.alive),
             T::UnitFlagTexture => {
                 // TWT group membership: ships that left the group (owner 'Dead Ships') still count.
@@ -158,12 +170,32 @@ impl Script {
         }
     }
 
+    /// A player of the battle: the human's or one the map lists.
+    fn known_player(&self, p: &str) -> bool {
+        p == self.player || self.players.iter().any(|x| x == p)
+    }
+
     pub(in crate::rules) fn attacking(&self, w: &[Unit], a: &str, bb: &str) -> bool {
         let target_group = base(bb);
         let targets = members(w, bb);
         // Rocks: a shot rock may already be gone from the unit list, so `belt` remembers which group names it answered to.
         let hit = |tg: &Entity| targets.iter().any(|x| x.e == *tg) || self.belt.get(tg).is_some_and(|g| g.iter().any(|g| g == target_group));
         members(w, a).iter().any(|u| u.attack.iter().any(|g| base(g) == target_group) || self.fired_at.get(&u.e).is_some_and(|(t, tg)| self.time - t < 6.0 && hit(tg))) // PROVISIONAL: the 6 s "attacking" window is a guess
+    }
+}
+
+/// 'Group Under Attack': how long after a ship's last gunfire hit (or its creation) it counts as attacked.
+const UNDER_ATTACK_SECS: f32 = 2.5;
+
+/// The statistics kind 'Player World Object Kill Count' names. PROVISIONAL: no shipped map uses the condition, so the retail spellings
+/// of its object types are not seen; these follow 'Player Killed A Object' ("Asteroid", "Ship").
+fn kill_kind(name: &str) -> Option<crate::stats::Kind> {
+    use crate::stats::Kind;
+    match name {
+        "Ship" => Some(Kind::Ship),
+        "Asteroid" => Some(Kind::Rock),
+        "Island" => Some(Kind::Island),
+        _ => None,
     }
 }
 

@@ -1208,9 +1208,9 @@ impl Script {
 
     /// A condition asked once from outside the rule loop: the edge state the rules' own evaluation depends on is put back after it.
     fn console_cond(&mut self, c: &Value, w: &[Unit]) -> bool {
-        let saved = (self.prev_inside.clone(), self.entered.clone(), self.events.clone(), self.mortar_seen.clone());
+        let saved = (self.latches.clone(), self.entered.clone(), self.events.clone(), self.mortar_seen.clone());
         let held = self.cond(c, w, false);
-        (self.prev_inside, self.entered, self.events, self.mortar_seen) = saved;
+        (self.latches, self.entered, self.events, self.mortar_seen) = saved;
         self.consume.clear();
         held
     }

@@ -496,7 +496,7 @@ fn the_documented_example_mission_passes_the_checker_and_plays() {
     let warnings: Vec<String> = problems.iter().map(ToString::to_string).collect();
     assert!(warnings.is_empty(), "the example is meant to be clean: {warnings:#?}");
     let mut sc = Script::new(&mission, Value::Null);
-    let hero = |pos: Vec3| Unit { name: "Dauntless".into(), owner: "Hero".into(), primary: true, ..Unit::new(e(10), 10, pos) };
+    let hero = |pos: Vec3| Unit { name: "Dauntless".into(), owner: "Hero".into(), primary: true, speed: Some(0.0), ..Unit::new(e(10), 10, pos) };
     let (fx, _) = sc.step(&[hero(Vec3::ZERO)], 0.1, false);
     assert!(fx.is_empty());
     assert!(sc.task_active("Reach the gate"), "the Start rule activates the first task");

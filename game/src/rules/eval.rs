@@ -118,7 +118,9 @@ impl Script {
             hits: HashMap::new(),
             hits_by: HashMap::new(),
             fired_at: HashMap::new(),
-            prev_inside: HashMap::new(),
+            latches: HashMap::new(),
+            gun_hit: HashMap::new(),
+            kill_counts: HashMap::new(),
             entered: HashMap::new(),
             belt: HashMap::new(),
             groups,
@@ -172,6 +174,10 @@ impl Script {
         let voice = if opening { None } else { self.speech_tick(dt) };
         let mut out = vec![];
         let mut w = w.to_vec();
+        // A ship's gunfire clock starts when it is created ('Group Under Attack').
+        for u in w.iter().filter(|u| u.is_ship()) {
+            self.gun_hit.entry(u.e).or_insert(self.time);
+        }
         let rules = std::mem::take(&mut self.rules);
         if first_step {
             self.audit(&rules, &w);
@@ -189,18 +195,11 @@ impl Script {
                 }
                 continue;
             }
-            let mut ok = true;
+            // The conditions in file order, up to the first false one: a condition after it is not evaluated this pass, so an edge
+            // condition's first evaluation is the first pass it is reached (docs/re/campaign.md "Rule order").
             self.consume.clear();
-            let mut failed = vec![];
-            for (ci, c) in r.conds.iter().enumerate() {
-                if !self.cond(c, &w, !r.once) {
-                    ok = false;
-                    if self.diag.active() {
-                        failed.push(ci);
-                    }
-                }
-            } // evaluate all: Enter Volume edge state must advance
-            if !ok {
+            let failed: Vec<usize> = r.conds.iter().position(|c| !self.cond(c, &w, !r.once)).into_iter().collect();
+            if !failed.is_empty() {
                 if self.diag.active() {
                     self.trace_waiting(i, r, &failed, &w);
                 }

@@ -1,8 +1,7 @@
 //! Data-driven interpreter for the rule list of World/SinglePlayer/Mission01.twt (docs/re/campaign.md).
-//! Conditions (all must hold; PROVISIONAL: the original's combination rule is unknown) and actions are evaluated every frame from the
-//! exported records; unsupported types are logged once and treated as false / no-op. `Script::step` is pure (no ECS) so it can be tested.
-//! PROVISIONAL: Enter Volume is level-triggered for run-once rules, formations/borders are approximated or ignored,
-//! docking is docking.rs and camera moves are smoothed guesses. Environment presentation lives in environment.rs.
+//! A rule's conditions are tested in file order up to the first false one, and its actions run when all hold; they are evaluated every
+//! frame from the exported records; unsupported types are logged once and treated as false / no-op. `Script::step` is pure (no ECS) so it
+//! can be tested. PROVISIONAL: formations/borders are approximated or ignored, docking is docking.rs and camera moves are smoothed guesses. Environment presentation lives in environment.rs.
 pub mod battle_script;
 pub mod check;
 pub mod cli;
@@ -14,6 +13,8 @@ pub mod refs;
 mod systems;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_conds;
 #[cfg(test)]
 mod tests_ext;
 

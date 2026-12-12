@@ -33,6 +33,7 @@ fn counter_is(name: &str, eq: &str, v: f64) -> Value {
 fn ship_at(owner: &str, x: f32, y: f32) -> Unit {
     let mut u = Unit::new(e(1), -1, Vec3::new(x, 0.0, -y));
     u.owner = owner.into();
+    u.speed = Some(0.0);
     u
 }
 const SQUARE: [[f32; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
@@ -441,8 +442,11 @@ fn a_sunk_ship_removed_from_the_world_still_counts_as_destroyed() {
     let mut w = vec![];
     s.keep_sunk(&mut w);
     assert_eq!(w.len(), 1);
-    assert!(!w[0].alive);
+    assert!(!w[0].alive && w[0].removed, "put back as removed");
+    // The first evaluation latches a group with a member; the removed ship is in no group, so the group is empty.
+    assert!(!s.cond(&cond, &[ship_at("Fleet", 0.0, 0.0)], false));
     assert!(s.cond(&cond, &w, false), "'Group Destroyed' holds for a group whose ships are all gone");
+    assert!(!s.cond(&cond, &w, false), "once");
     let mut again = w.clone();
     s.keep_sunk(&mut again);
     assert_eq!(again.len(), 1, "a unit present in the world is not added twice");
@@ -686,16 +690,19 @@ fn the_survive_template_wins_after_its_seconds_and_loses_with_the_players_group(
     }
     let run = |hero_alive: bool, steps: usize| {
         let mut s = script(data.clone(), Value::Null);
-        let mut w = [unit(1, "Hero", 0.0, 0.0), unit(2, "Raiders", 50.0, 0.0)];
-        w[0].alive = hero_alive;
-        for _ in 0..steps {
+        let mut w = vec![unit(1, "Hero", 0.0, 0.0), unit(2, "Raiders", 50.0, 0.0)];
+        for i in 0..steps {
+            // The hero sinks and is removed after the first step (`Group Destroyed` latches its group on its first evaluation).
+            if i == 1 && !hero_alive {
+                w.remove(0);
+            }
             s.step(&w, 0.1, false);
         }
         s.won()
     };
     assert_eq!(run(true, 15), None, "1.5 s of 2: still going");
     assert_eq!(run(true, 25), Some(true));
-    assert_eq!(run(false, 2), Some(false));
+    assert_eq!(run(false, 3), Some(false));
 }
 
 #[test]
@@ -710,11 +717,14 @@ fn abandon_ship_names_the_group_and_the_hull_stays_alive_for_the_rules() {
     let w = [unit(1, "Hulk", 0.0, 0.0), unit(2, "Other", 5.0, 0.0)];
     let (_, fx) = effects(json!({"Type": "OP Abandon Ship", "Group Name": "Hulk"}), json!({}), &w);
     assert!(matches!(fx.as_slice(), [Fx::Abandon(u)] if u == &[e(1)]));
-    // The unit the world reports stays alive, so `Group Destroyed` is false for the abandoned hull.
-    assert!(!holds(json!({"Type": "Group Destroyed", "Group Name": "Hulk"}), &w));
-    let mut sunk = unit(1, "Hulk", 0.0, 0.0);
-    sunk.alive = false;
-    assert!(holds(json!({"Type": "Group Destroyed", "Group Name": "Hulk"}), &[sunk]));
+    // The hull the world reports stays in its group, so `Group Destroyed` is false for the abandoned hull, and holds once it is removed.
+    let mut s = script(json!({"rules": [rule("r", true, json!([{"Type": "Group Destroyed", "Group Name": "Hulk"}]), json!([set_flag("yes")]))]}), Value::Null);
+    s.step(&w, 0.1, false);
+    s.step(&w, 0.1, false);
+    assert!(!s.flag("yes"));
+    let removed = Unit { alive: false, removed: true, ..unit(1, "Hulk", 0.0, 0.0) };
+    s.step(&[removed], 0.1, false);
+    assert!(s.flag("yes"));
 }
 
 #[test]

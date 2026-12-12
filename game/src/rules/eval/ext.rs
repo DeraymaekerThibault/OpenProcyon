@@ -149,8 +149,8 @@ impl Script {
                 }
                 any
             }
-            // Inverts what the inner condition answers this frame. An edge condition (Enter Volume in a repeating rule, an event quota)
-            // is true for one frame only, so `Not` of it is true on every other frame; use a level condition or `Exit Volume` instead.
+            // Inverts what the inner condition answers this frame. An edge condition (Enter / Exit Volume, an event quota in a
+            // repeating rule) is true for one frame only, so `Not` of it is true on every other frame; use a level condition or `Exit Volume` instead.
             // An event the inner condition would have reported is never consumed (the rule cannot fire while the inner is true).
             T::OPNot => {
                 if !c["Condition"].is_object() {

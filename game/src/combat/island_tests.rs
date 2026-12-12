@@ -177,7 +177,7 @@ fn an_armed_asteroid_breaks_up_once_its_vital_section_and_core_are_gone() {
     }
     assert_eq!(hp.core, 0.0, "the bleed is clamped at 0");
     let rock = app.world_mut().spawn((ArmedBase { class: 0 }, hp)).id();
-    app.world_mut().write_message(Hit { shooter, victim: rock, side: Some(Side::Player) });
+    app.world_mut().write_message(Hit { shooter, victim: rock, side: Some(Side::Player), gun: true });
     app.update();
     let sent: Vec<_> = app.world_mut().resource_mut::<Messages<Destroyed>>().drain().map(|d| (d.by, d.victim, d.side)).collect();
     assert_eq!(sent, vec![(shooter, rock, Some(Side::Player))], "a kill credited to its last shooter");

@@ -119,8 +119,15 @@ pub struct Script {
     pub(in crate::rules) in_nebula: HashSet<Entity>,
     pub(in crate::rules) hits: HashMap<Entity, u32>,
     pub(in crate::rules) hits_by: HashMap<(String, Entity), u32>,
+    /// Per ship, the script time of the last gunfire hit (a bullet or shell impact), starting at the time the ship was first seen
+    /// ('Group Under Attack').
+    pub(in crate::rules) gun_hit: HashMap<Entity, f32>,
+    /// Per player name and object kind, the kills the battle statistics counted (`stats::GameStats`): 'Player World Object Kill Count'.
+    pub(in crate::rules) kill_counts: HashMap<(String, crate::stats::Kind), u32>,
     pub(in crate::rules) fired_at: HashMap<Entity, (f32, Entity)>,
-    pub(in crate::rules) prev_inside: HashMap<(String, usize), bool>,
+    /// The latch of each edge condition (Enter / Exit Volume, Team Member Enters Volume, Group Destroyed), per condition instance
+    /// (`latch_key`); absent until the condition's first evaluation.
+    pub(in crate::rules) latches: HashMap<usize, bool>,
     /// 'All Units from Group have entered trigger volume Once': members seen inside, per group|volume.
     pub(in crate::rules) entered: HashMap<Entered, HashSet<Entity>>,
     /// Every asteroid seen, with the group names it answered to (a destroyed rock leaves the unit list but still counts as attacked).
@@ -202,7 +209,7 @@ impl Script {
                 None => self.sunk.push(u.clone()),
             }
         }
-        let gone: Vec<Unit> = self.sunk.iter().filter(|k| !w.iter().any(|u| u.e == k.e)).cloned().collect();
+        let gone: Vec<Unit> = self.sunk.iter().filter(|k| !w.iter().any(|u| u.e == k.e)).map(|k| Unit { removed: true, ..k.clone() }).collect();
         w.extend(gone);
     }
     /// Adds TWT groups and resolves owner/group name collisions for rule selectors.
@@ -391,8 +398,13 @@ impl Script {
         }
     }
 
-    pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity) {
+    /// A damaging hit on `victim` by a ship of `shooter_owner`; `gun`: a bullet or shell impact (not a blast), which restarts the
+    /// victim's 'Group Under Attack' clock.
+    pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity, gun: bool) {
         *self.hits.entry(victim).or_default() += 1;
+        if gun {
+            self.gun_hit.insert(victim, self.time);
+        }
         if let Some(o) = shooter_owner {
             *self.hits_by.entry((o.into(), victim)).or_default() += 1;
         }
@@ -616,29 +628,60 @@ impl Script {
         None
     }
 
-    pub(super) fn group_in_volume(&mut self, c: &Value, w: &[Unit], entering: bool, repeating: bool) -> bool {
-        let key = (s(c, "Group Name").to_string() + "|" + s(c, "Volume Name"), 0);
+    /// 'Is Group In Volume' (docs/re/campaign.md "Volume conditions"): level-true while a member of the group is inside, or with
+    /// 'Entire Group' TRUE while every member is (an empty group then counts as all inside).
+    pub(super) fn group_in_volume(&self, c: &Value, w: &[Unit]) -> bool {
         let vol = self.volume(s(c, "Volume Name"));
-        let m = live_members(w, s(c, "Group Name"));
-        let all = !entering && b(c, "Entire Group");
-        let now = !m.is_empty() && if all { m.iter().all(|u| in_volume(vol, u.pos)) } else { m.iter().any(|u| in_volume(vol, u.pos)) };
-        // Hidden placement/reveal is not entry: track physical membership before applying visibility.
-        let inside = members(w, s(c, "Group Name")).into_iter().any(|u| u.alive && in_volume(vol, u.pos));
-        let armed = self.prev_inside.entry((key.0.clone(), 2)).or_insert(now);
-        *armed |= !inside;
-        let entered = *armed;
-        let was = self.prev_inside.insert(key, inside).unwrap_or(false);
-        if entering { now && if repeating { !was } else { entered } } else { now }
+        let m = present(w, s(c, "Group Name"));
+        let inside = m.iter().filter(|u| in_volume(vol, u.pos)).count();
+        if b(c, "Entire Group") { inside == m.len() } else { inside > 0 }
     }
 
-    pub(super) fn group_exited_volume(&mut self, c: &Value, w: &[Unit]) -> bool {
-        let key = (s(c, "Group Name").to_string() + "|" + s(c, "Volume Name"), 1);
-        let vol = self.volume(s(c, "Volume Name"));
-        let m = live_members(w, s(c, "Group Name"));
-        let now = !m.is_empty() && m.iter().any(|u| in_volume(vol, u.pos));
-        let was = self.prev_inside.insert(key, now).unwrap_or(false);
-        was && !now
+    /// 'Enter Volume' / 'Exit Volume' (`entering` false): whether a ship of the group is in the volume, as an edge of `latch`.
+    pub(super) fn group_volume_edge(&mut self, c: &Value, w: &[Unit], entering: bool) -> bool {
+        let name = s(c, "Volume Name");
+        if entering && !self.volumes.contains_key(name) && self.warned.insert(format!("no volume {name}")) {
+            error!("mission rules: 'Enter Volume' names no volume '{name}'; it reads as outside");
+        }
+        let vol = self.volume(name);
+        let inside = present_ships(w, s(c, "Group Name")).iter().any(|u| in_volume(vol, u.pos));
+        self.edge(c, inside, entering)
     }
+
+    /// An edge condition's answer from this pass's `inside` (docs/re/campaign.md "Volume conditions"): its first evaluation only
+    /// latches `inside` and is false; after it, entering holds on the pass outside turns inside, leaving on the pass inside turns
+    /// outside. The latch follows `inside` every pass.
+    pub(super) fn edge(&mut self, c: &Value, inside: bool, entering: bool) -> bool {
+        match self.latches.insert(latch_key(c), inside) {
+            None => false,
+            Some(was) => was != inside && inside == entering,
+        }
+    }
+
+    /// 'Group Destroyed' (docs/re/campaign.md): the first evaluation latches whether the group has a member at all; while latched it
+    /// holds on the pass the group is empty and unlatches, so it holds once ever, and never for a group empty at its first evaluation.
+    pub(super) fn group_destroyed(&mut self, c: &Value, w: &[Unit]) -> bool {
+        let has = !present(w, s(c, "Group Name")).is_empty();
+        let key = latch_key(c);
+        match self.latches.get(&key) {
+            None => {
+                self.latches.insert(key, has);
+                false
+            }
+            Some(true) if !has => {
+                self.latches.insert(key, false);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
+/// One latch per condition instance: the address of the condition's JSON object. A mission's rules (and an engine-added task's
+/// conditions) are loaded once and their lists are never reallocated, so each condition keeps its address for the battle; two rules
+/// with the same condition keep separate latches, as in the original.
+fn latch_key(c: &Value) -> usize {
+    std::ptr::from_ref(c) as usize
 }
 
 /// A speech line as the Chat History shows it: `[ speaker ] text` when the event names a speaker, else the text alone (the subtitle
