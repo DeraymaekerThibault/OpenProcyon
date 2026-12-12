@@ -107,7 +107,9 @@ def scene_poses(nodes, root=False, base=IDENTITY):
 
     def pose_of(n, depth=0):
         if n.id not in poses:
-            if n.parent not in by_id or depth > 32:  # 32: `clips::Clip::world`'s limit (a cycle or a deep mod scene)
+            if (
+                n.parent not in by_id or depth > 32
+            ):  # 32: `clips::Clip::world`'s limit (a cycle or a deep mod scene)
                 poses[n.id] = base * rest_pose(n) if root else base
             else:
                 poses[n.id] = pose_of(by_id[n.parent], depth + 1) * rest_pose(n)
