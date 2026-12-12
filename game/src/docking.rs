@@ -228,7 +228,7 @@ fn dock_duration(time: Option<f32>, effect: f32) -> f32 {
 
 /// The dock a computer ship picks for repair: the nearest by surface gap (centre distance minus both radii) over (object, sphere) pairs.
 fn nearest_dock(own: (Vec3, f32), docks: impl IntoIterator<Item = (Entity, (Vec3, f32))>) -> Option<Entity> {
-    docks.into_iter().min_by(|a, b| crate::lifeboats::surface_distance(own, a.1).total_cmp(&crate::lifeboats::surface_distance(own, b.1))).map(|d| d.0)
+    docks.into_iter().min_by(|a, b| crate::geom::surface_distance(own, a.1).total_cmp(&crate::geom::surface_distance(own, b.1))).map(|d| d.0)
 }
 
 /// The retail dock phases: waiting to dock, approach (+ pre-docked), docked, moving away, turning to return, returning.

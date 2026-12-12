@@ -93,8 +93,9 @@ each other. Hull data: mass 1000, max thrust 15000, max speed 12, sight range 50
 the gun's target and does nothing else (the remake also drops its attack or flee waypoint, so it keeps to its scripted path; PROVISIONAL). Aggressive scans for the nearest hostile ship. Persistent and Neutral scan only retaliation: the
 candidates are ships whose own current target is this dragon (a computer ship's target, a human ship's attack order; cleared when it
 cloaks fully), then the same filters. Any other name (Defensive included) never scans: such a dragon attacks only a target a rule's attack
-order gives it. Island-class objects (bases, island scenery, volcanoes) that target the dragon count too in the original; here no base
-holds a dragon as its target (`gunnery::base_fire` aims at ships only), so none answers.
+order gives it. Island-class objects (bases, island scenery, volcanoes) that target the dragon count too in the original; an island takes
+a dragon only in its Neutral scan, when the dragon holds the island (docs/re/volcanoes.md), and a dragon only ever holds a ship, so none
+answers.
 
 **Scan** (#963), its filters in order: drop the dragon itself; (Persistent/Neutral: keep only ships targeting it); keep the hostile ones
 (neither a lifeboat, and not allied with the dragon's owner: `Alliances::alliance`; unallied and neutral count as hostile, so an unowned

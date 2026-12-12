@@ -17,6 +17,7 @@ pub mod gunnery;
 mod hit_test;
 #[cfg(test)]
 mod island_tests;
+mod islands;
 pub mod lob;
 mod minefield;
 mod shells;
@@ -29,6 +30,8 @@ pub use damage::*;
 pub use difficulty::DamageScale;
 pub use gunnery::*;
 pub use hit_test::*;
+use islands::base_fire;
+pub use islands::{IslandGunnery, IslandMind, IslandStance};
 pub use lob::{Detonate, Shoot, Strike};
 pub use minefield::MapMine;
 pub use shells::*;
@@ -46,18 +49,9 @@ pub struct Health {
     /// the next hit once the floor is gone (#950).
     pub struck: bool,
 }
-/// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
-/// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
-/// opens fire, a `neutral` one only fires at ships that target it. A volcano's aim reads only `accuracy` (`gunnery::base_fire`).
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct IslandGunnery {
-    pub accuracy: f32,
-    pub silent: bool,
-    pub neutral: bool,
-}
-
 /// A base with gun towers (island): `class` is its `Base_*` entry in the library (mounts and sections); `Health` holds the section HP.
 #[derive(Component)]
+#[require(IslandMind)]
 pub struct ArmedBase {
     pub class: usize,
 }

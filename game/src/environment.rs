@@ -78,7 +78,7 @@ impl Sensors {
             (*e == observer || (from.group.is_some() && member.group == from.group))
                 && member.shown
                 && member.sight.is_some_and(|range| {
-                    crate::lifeboats::surface_distance(member.sphere, to.sphere) < range
+                    crate::geom::surface_distance(member.sphere, to.sphere) < range
                         && to.cloak.as_ref().is_none_or(|knows| knows.contains(&member.side))
                         && (!nebulae || self.can_see(member.at, to.at))
                 })

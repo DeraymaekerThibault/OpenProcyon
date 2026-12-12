@@ -848,7 +848,7 @@ fn spawn_bases(
         if setup.is_none() && kind.kind == SceneryKind::Island {
             if let Some(class) = class.filter(|&c| !lib.classes[c].mounts.is_empty()) {
                 commands.entity(*e).insert(campaign::MissionBase::new(id, alliance::NEUTRAL));
-                arm(commands, *e, class, combat::IslandGunnery { accuracy: 0.0, silent: false, neutral: false });
+                arm(commands, *e, class, combat::IslandGunnery::default());
             }
             continue;
         }
@@ -978,7 +978,7 @@ mod relation_tests {
 
     /// #940 on maps with volcanoes and unowned islands (mission 8, Diablo Straight) and on mission 11's pirate base: every volcano and
     /// every island no player owns is NO PLAYER's, so the relation test never makes it hostile to anyone (a volcano aims by its own
-    /// rule, `combat::gunnery::base_fire`); an island stance the original's table does not know scans nothing; a known one still does.
+    /// rule, `combat::islands::base_fire`); an island stance the original's table does not know scans nothing; a known one still does.
     #[test]
     #[ignore = "needs imported assets"]
     fn volcanoes_and_unowned_islands_are_no_players_and_unknown_stances_never_scan() {
@@ -1004,7 +1004,7 @@ mod relation_tests {
                         ("mission11", 389) => true,
                         _ => false,
                     };
-                    assert_eq!(g.silent, expected, "{map}: base {id} ({})", class.name);
+                    assert_eq!(g.stance == combat::IslandStance::Unknown, expected, "{map}: base {id} ({})", class.name);
                 }
             }
         }

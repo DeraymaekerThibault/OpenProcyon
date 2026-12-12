@@ -198,7 +198,7 @@ pub fn rock_in_the_way<'a, K: Copy>(me: &Me, ship: (Vec3, f32), scan: f32, rocks
         .collect();
     rocks
         .into_iter()
-        .map(|(k, o)| (k, o, crate::lifeboats::surface_distance(ship, o.sphere())))
+        .map(|(k, o)| (k, o, crate::geom::surface_distance(ship, o.sphere())))
         .filter(|(_, o, d)| *d <= reach.min(scan) && bodies.iter().any(|b| hits(b, o)))
         .min_by(|a, b| a.2.total_cmp(&b.2))
         .map(|a| a.0)

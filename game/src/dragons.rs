@@ -353,8 +353,8 @@ pub(crate) fn think(
             }
             // The scan (Aggressive; Persistent and Neutral only among ships whose own target is this dragon; any other stance none): the
             // nearest ship hostile to the dragon's owner that it can see, by surface distance within sight, overwrites the target; with
-            // none the old target stays. Bases hold no target of a dragon here (`gunnery::base_fire` aims at ships only), so no island
-            // answers the retaliation test.
+            // none the old target stays. An island takes a dragon only when the dragon holds it (`combat::islands`), which never
+            // happens (a dragon holds ships only), so no island answers the retaliation test.
             let retaliate = matches!(d.stance, Stance::Persistent | Stance::Neutral);
             let scan = |d: &mut Dragon| {
                 if !matches!(d.stance, Stance::Aggressive | Stance::Persistent | Stance::Neutral) {

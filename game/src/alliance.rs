@@ -271,7 +271,7 @@ impl Alliances {
     /// relation `want`. They are friendly when either is a lifeboat (friendly to everyone, whoever owns it), when either has no owner
     /// (NO PLAYER, `NEUTRAL`, is allied with everyone), or when their owners are allied both ways (an owner with itself); hostile
     /// otherwise, so a one-way offer is still hostile. The rule is the same on every map. A volcano's aim asks nothing
-    /// (`combat::gunnery::base_fire`).
+    /// (`combat::islands::base_fire`).
     pub fn alliance(&self, a: impl Into<Party>, b: impl Into<Party>, want: Relation) -> bool {
         let (a, b) = (a.into(), b.into());
         let friendly = a.lifeboat || b.lifeboat || a.side == NEUTRAL || b.side == NEUTRAL || (self.offered(a.side, b.side) && self.offered(b.side, a.side));

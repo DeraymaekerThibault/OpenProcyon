@@ -40,3 +40,20 @@ pub fn nearest_on_segment_floored(p: Vec3, a: Vec3, b: Vec3, floor: f32) -> Vec3
     let along = ((p - a).dot(span) / span.length_squared().max(floor)).clamp(0.0, 1.0);
     a + span * along
 }
+
+/// A bounding sphere (centre in the body's frame, radius) placed by the body's transform: world centre, same radius.
+pub fn world_sphere(sphere: (Vec3, f32), tf: &Transform) -> (Vec3, f32) {
+    (tf.transform_point(sphere.0), sphere.1)
+}
+
+/// Surface distance between two bounding spheres (centre distance less both radii); <= 0 means contact.
+pub fn surface_distance(a: (Vec3, f32), b: (Vec3, f32)) -> f32 {
+    a.0.distance(b.0) - a.1 - b.1
+}
+
+/// The range test of the island scan (#955), meant for every scan and sight test (#954 moves the sight test, still strict, onto it):
+/// the surface distance between the two bodies' bounding spheres is at most `range`. A volcano's candidate test measures centre
+/// distance instead (`combat::islands`).
+pub fn in_range(a: (Vec3, f32), b: (Vec3, f32), range: f32) -> bool {
+    surface_distance(a, b) <= range
+}

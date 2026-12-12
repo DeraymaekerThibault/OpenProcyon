@@ -1,6 +1,5 @@
 //! Guns: mount hierarchy, turret aim and lead, burst/reload timing, ship and base fire, shell launch (docs/re/gunnery.md).
 use super::*;
-use crate::Nearest;
 use crate::alliance::Party;
 use bevy::math::ops;
 use bevy::math::ops::FloatPow;
@@ -668,8 +667,6 @@ pub(super) fn fire(
                 (true, Some((bank, point))) if bank == mount.bank => Some(AimTarget { entity: Entity::PLACEHOLDER, position: point, velocity: Vec3::ZERO }),
                 _ => None,
             };
-            // PROVISIONAL (owner retail recollection): torpedoes cannot target base towers.
-            let gun_target = gun_target.filter(|t| !gun.bullet_torpedo || !objects.get(t.entity).is_ok_and(|o| o.3.is_some()));
             state.cooldown -= dt;
             state.burst_timer -= dt;
             let mount_rot = tf.rotation * mount.rot;
@@ -893,7 +890,12 @@ pub(super) struct Launch {
 /// A muzzle's world pose from the simulation's own transforms: the gun parts' local poses up to the ship or base (`root`, its pose this
 /// tick). Not `GlobalTransform`: that is propagated once per frame from the drawn, interpolated pose, so a shell would start at a point
 /// that depends on the frame rate and the frames' grouping of ticks, and two machines of a match would part ways (#369 phase 4).
-fn muzzle_pose(muzzle: Entity, root: &Transform, parts: &Query<&mut Transform, (With<GunPart>, Without<Ship>)>, chain: &Query<&ChildOf, With<GunPart>>) -> Option<GlobalTransform> {
+pub(super) fn muzzle_pose(
+    muzzle: Entity,
+    root: &Transform,
+    parts: &Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
+    chain: &Query<&ChildOf, With<GunPart>>,
+) -> Option<GlobalTransform> {
     let mut locals = vec![];
     let mut e = muzzle;
     loop {
@@ -990,111 +992,6 @@ pub(super) fn launch_shell(
     }
 }
 
-/// Island gun towers: every mount of an armed base shoots the nearest visible ship its stance lets it pick (a volcano: any ship),
-/// within the gun's range (turret model as in `fire`). PROVISIONAL: the base's 'attack' orders are not consulted.
-pub(super) fn base_fire(
-    mut commands: Commands,
-    time: Res<Time>,
-    assets: Res<AssetServer>,
-    lib: Res<Library>,
-    fxl: Res<FxLib>,
-    look: Res<Look>,
-    (mut rng, spawn_order): (ResMut<SimRng>, Query<&crate::scenario::SpawnIndex>),
-    mut sfx: MessageWriter<Sfx>,
-    mut fired: MessageWriter<Fired>,
-    (campaign, table): (Option<Res<crate::rules::BattleScript>>, crate::alliance::Viewer),
-    mut bases: Query<(Entity, &Transform, &crate::campaign::MissionBase, &ArmedBase, &Health, &mut GunStates, Option<&IslandGunnery>, Option<&Visibility>), Without<GunPart>>,
-    ships: Query<(&Transform, &Ship, &Health, Option<&crate::campaign::MissionShip>, Entity, &crate::ship::TargetSlot)>,
-    mut parts: Query<&mut Transform, (With<GunPart>, Without<Ship>)>,
-    (globals, sensors): (Query<&ChildOf, With<GunPart>>, Res<crate::environment::Sensors>),
-) {
-    let dt = time.delta_secs();
-    let order = crate::scenario::in_spawn_order(&spawn_order, bases.iter().map(|b| b.0), |e| *e);
-    let mut walk = bases.iter_many_mut(&order);
-    while let Some(item) = walk.fetch_next() {
-        let Ok((me, tf, base, armed, health, mut states, island, visibility)) = item else { continue };
-        // A base a rule has hidden (mission 11's armed asteroids until a speech line) does not fire. PROVISIONAL: the original's rule for a hidden island's guns is not read.
-        // Nor does a dead one (#950: an island whose core is gone, `combat::deaths`).
-        if visibility.is_some_and(|v| *v == Visibility::Hidden) || health.destroyed {
-            continue;
-        }
-        let class = &lib.classes[armed.class];
-        // A volcano (an armed island: its class kind, so a mod class that extends one counts too) aims at every visible ship, its own
-        // rule: no relation test, so its owner, the alliances and its stance play no part (#940). Every other base scans by its
-        // stance (`IslandGunnery`) for the ships the relation test makes hostile to its owner.
-        let volcano = class.kind.kind == crate::scenario::SceneryKind::Island;
-        let target = ships
-            .iter()
-            .filter(|(_, ship, h, m, _, slot)| {
-                !h.destroyed
-                    && m.is_none_or(|m| m.visible)
-                    && (volcano
-                        || (!island.is_some_and(|i| i.silent)
-                            // PROVISIONAL: a Neutral island fires only at ships whose captain targets it.
-                            && !island.is_some_and(|i| i.neutral && slot.target() != Some(me))
-                            && table.hostile(base.side, Party::ship(ship, &lib))))
-            })
-            .map(|(transform, ship, _, _, entity, _)| {
-                let position = transform.transform_point(lib.classes[ship.class].centre);
-                AimTarget { entity, position, velocity: transform.rotation * Vec3::NEG_Z * ship.speed }
-            })
-            .filter(|t| sensors.in_sight(me, t.entity, campaign.as_deref()))
-            .nearest_to(tf.translation, |a| a.position);
-        // PROVISIONAL: a volcano fires one shell at a time, its mounts taking turns.
-        let mut volcano_cycle = None;
-        for (mount, state) in class.mounts.iter().zip(states.0.iter_mut()) {
-            state.cooldown -= dt;
-            state.burst_timer -= dt;
-            let gun = &lib.guns[&mount.gun];
-            let (mount_rot, origin) = (tf.rotation * mount.rot, tf.transform_point(mount.pos));
-            let dead = mount.parent.is_some_and(|p| health.sections[p] <= 0.0);
-            // Mortar towers lob at the ship (PROVISIONAL: mines/grav charges on bases are not seen in the data and stay idle).
-            let usable = !is_indirect(&lib, &mount.gun) || gun.lob.is_some();
-            let aim_at = target.filter(|_| !dead && !gun.point_defense && usable);
-            let engaged = aim_turret(state, gun, mount, mount_rot, origin, aim_at, dt, &mut parts);
-            let (Some((aim_dir, distance)), Some(aim_at)) = (engaged, target) else {
-                state.burst_left = 0;
-                continue;
-            };
-            if state.burst_left == 0 && state.cooldown <= 0.0 && state.aligned && volcano_cycle.is_none() {
-                state.burst_left = gun.burst;
-                fired.write(Fired { shooter: me, target: Some(aim_at.entity), bullet: gun.bullet.clone(), torpedo: gun.bullet_torpedo, mine: gun.bullet_family.is_mine() });
-                state.cooldown = gun.burst_cycle();
-                state.burst_timer = 0.0;
-                volcano_cycle = volcano.then_some(state.cooldown);
-                if !gun.dev_per_shot {
-                    state.dev = burst_deviation(gun, distance, island.map_or(0.5, |i| i.accuracy), &mut rng);
-                }
-            }
-            if state.burst_left > 0 && state.burst_timer <= 0.0 {
-                state.burst_left -= 1;
-                state.burst_timer = gun.burst_reload;
-                if gun.dev_per_shot {
-                    state.dev = burst_deviation(gun, distance, island.map_or(0.5, |i| i.accuracy), &mut rng);
-                }
-                for i in 0..state.muzzles.len() {
-                    let muzzle = state.muzzles[i];
-                    let turn = burst_turn(aim_dir, state.dev, &mut rng);
-                    // The shell fights for the base's owner (a volcano's shells are never the local player's, whoever owns it).
-                    let side = base.side;
-                    let shot = Launch {
-                        vel: gun.lob.and_then(|a| lob_velocity(aim_at.position - origin, a, gun.shell_gravity())).map(|v| turn * v),
-                        aim: (is_indirect(&lib, &mount.gun) || gun.lob.is_some()).then_some(aim_at.position),
-                        ricochet: band(gun, distance, gun.ricochet),
-                        ours: !volcano && table.friendly(side),
-                        ..default()
-                    };
-                    let muzzle_transform = muzzle_pose(muzzle, tf, &parts, &globals);
-                    launch_shell(&mut commands, &assets, &lib, &fxl, &look, &mut sfx, gun, muzzle, muzzle_transform, origin, turn * aim_dir, side, me, Some(aim_at.entity), shot);
-                }
-            }
-        }
-        if let Some(c) = volcano_cycle {
-            states.0.iter_mut().for_each(|st| st.cooldown = st.cooldown.max(c));
-        }
-    }
-}
-
 /// Delay of a clicked lob order when the mount already pointed at the point, and when it had to turn (seconds, fixed).
 const LOB_AIMED_DELAY: f32 = 0.08;
 const LOB_TURN_DELAY: f32 = 0.65;
@@ -1112,7 +1009,7 @@ fn lob_order_ready(wait: &mut Option<f32>, aimed: bool, dt: f32) -> bool {
 /// range. Lead as the original does: aim point += target velocity * (distance / muzzle speed), one step, no gravity term (torpedo
 /// lead is straight interception, not the original's homing). With no target a direct-fire gun stays where it was. Returns the firing direction and distance while the target is in range and arc.
 #[expect(clippy::too_many_arguments, reason = "one turret's aim: the gun, its mount and the target's motion, all per call")]
-fn aim_turret(
+pub(super) fn aim_turret(
     state: &mut GunState,
     gun: &GunDef,
     mount: &crate::data::Mount,
@@ -1286,12 +1183,12 @@ fn mode_factor(warning_shots: bool, nis: bool) -> Option<f32> {
 }
 
 /// A burst's deviation angle, drawn once per burst (once per shot for a gun with `dev_per_shot`): the range band's deviation * 0.5, uniform in +-that, times `accuracy`.
-fn burst_deviation(gun: &GunDef, distance: f32, accuracy: f32, rng: &mut Rng) -> f32 {
+pub(super) fn burst_deviation(gun: &GunDef, distance: f32, accuracy: f32, rng: &mut Rng) -> f32 {
     (rng.f() * 2.0 - 1.0) * band(gun, distance, gun.deviation) * 0.5 * accuracy
 }
 
 /// The value of a per-range-band gun field (effective, long, maximum) at `distance` from the gun's target.
-fn band(gun: &GunDef, distance: f32, v: [f32; 3]) -> f32 {
+pub(super) fn band(gun: &GunDef, distance: f32, v: [f32; 3]) -> f32 {
     if distance <= gun.range[0] {
         v[0]
     } else if distance <= gun.range[1] {
@@ -1302,7 +1199,7 @@ fn band(gun: &GunDef, distance: f32, v: [f32; 3]) -> f32 {
 }
 
 /// One shot's turn off the aim: the burst's angle about two muzzle axes, each with a random sign.
-fn burst_turn(aim_dir: Vec3, deviation: f32, rng: &mut Rng) -> Quat {
+pub(super) fn burst_turn(aim_dir: Vec3, deviation: f32, rng: &mut Rng) -> Quat {
     let sign = |r: f32| if r < 0.5 { -1.0 } else { 1.0 };
     let right = aim_dir.cross(Vec3::Y).normalize_or(Vec3::X);
     Quat::from_axis_angle(Vec3::Y, sign(rng.f()) * deviation) * Quat::from_axis_angle(right, sign(rng.f()) * deviation)
