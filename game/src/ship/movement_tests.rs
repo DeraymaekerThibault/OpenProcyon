@@ -353,7 +353,7 @@ fn ship_keeps_speed_and_heading_past_last_waypoint() {
     let class = &lib.classes[ci];
     let mut ship = Ship { heading: 0.0, order: EngineOrder::Emergency, waypoints: vec![Vec3::new(-30.0, 0.0, -80.0)], ..Ship::new(ci, Side::Player) };
     let mut tf = Transform::default();
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     for _ in 0..3000 {
         step(&mut ship, &mut tf, class, &h, 0.033);
     }
@@ -421,7 +421,7 @@ pub(crate) fn captain_world(campaign: bool) -> World {
 }
 /// A ship of `side` at `at`, afloat.
 pub(crate) fn captain_ship(w: &mut World, side: Side, at: Vec3) -> Entity {
-    w.spawn((Ship { heading: 0.0, ..Ship::new(0, side) }, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::from_translation(at))).id()
+    w.spawn((Ship { heading: 0.0, ..Ship::new(0, side) }, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::from_translation(at))).id()
 }
 #[derive(Resource)]
 struct Captains(bevy::ecs::system::SystemId, bevy::ecs::system::SystemId);
@@ -452,7 +452,7 @@ fn a_mission_captain_takes_a_base_only_in_scan_range_a_skirmish_one_at_any() {
             .spawn((
                 Transform::from_xyz(0.0, 0.0, -5000.0),
                 crate::campaign::MissionBase::new(-1, Side::Player),
-                Health { sections: vec![], core: 100.0, destroyed: false },
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
                 combat::ArmedBase { class: 0 },
             ))
             .id();
@@ -503,7 +503,7 @@ fn a_broadside_attacker_circles_an_idle_ship_on_its_turning_circle() {
     for (name, min_throttle, lo_ok, hi_ok) in [("Ship_Pirate_Carrack", 0.745, 41.0, 51.0), ("Ship_Pirate_Barque", 0.7, 50.0, 61.0)] {
         let ci = lib.index(name);
         let class = &lib.classes[ci];
-        let h = Health { sections: class.sections.iter().map(|s| s.hp).collect(), core: class.core_hp, destroyed: false };
+        let h = Health { sections: class.sections.iter().map(|s| s.hp).collect(), core: class.core_hp, destroyed: false, struck: false };
         let (routine, range) = attack::plan(&lib, class, &h, None).unwrap();
         let mut ship = Ship { heading: 0.0, crew_speed: COMPUTER_CREW, crew_turn: COMPUTER_CREW, ..Ship::new(ci, Side::Enemy) };
         let mut tf = Transform::from_xyz(30.0, 0.0, 400.0);
@@ -538,7 +538,7 @@ fn cutter_matches_measured_retail_movement() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     let dt = 0.0344; // retail update interval
     let run = |ship: &mut Ship, tf: &mut Transform, secs: f32| {
         for _ in 0..(secs / dt) as usize {
@@ -585,7 +585,7 @@ fn crewed_cutter_matches_measured_retail_speed_and_turn() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     assert_eq!(crate::crew_arms::skill_factor(0.1), 1.0, "default hands change nothing");
     for (skill, full, turn) in [(0.5, 5.336, 15.61), (0.9, 6.041, 9.99)] {
         let f = crate::crew_arms::skill_factor(skill);
@@ -615,7 +615,7 @@ fn uncrewed_turns_match_measured_retail() {
     ] {
         let ci = lib.index(name);
         let class = &lib.classes[ci];
-        let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+        let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
         let mut ship = Ship { heading: 0.0, order, ..Ship::new(ci, Side::Player) };
         let mut tf = Transform::default();
         for _ in 0..1500 {
@@ -652,7 +652,7 @@ fn stop_is_frame_rate_independent_and_reaches_rest() {
 fn a_hull_without_an_engine_holds_still_at_any_order() {
     let mut class = crate::fixed_tests::synthetic_class();
     class.phys = crate::data::Physics { mass: 1.0, thrust: 0.0, max_speed: 0.0, rot_friction: 0.0, max_ang_acc: 0.0 };
-    let h = Health { sections: vec![], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![], core: 1.0, destroyed: false, struck: false };
     for order in [EngineOrder::Stop, EngineOrder::Full, EngineOrder::Emergency] {
         let mut ship = Ship { heading: 0.0, order, waypoints: vec![Vec3::new(-200.0, 0.0, -10.0)], ..Ship::new(0, Side::Player) };
         let mut tf = Transform::from_xyz(5.0, 0.0, 5.0);
@@ -671,7 +671,7 @@ fn ships_lean_into_turns_except_at_emergency_speed() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 1.0, destroyed: false, struck: false };
     let roll = |order| {
         let mut ship = Ship { heading: 0.0, order, waypoints: vec![Vec3::new(-200.0, 0.0, -10.0)], ..Ship::new(ci, Side::Player) };
         let mut tf = Transform::default();
@@ -784,7 +784,7 @@ fn dying_cutter_drifts_at_a_tenth_of_max_speed_and_a_fast_one_decays_to_it() {
     let lib = crate::testutil::lib();
     let ci = lib.index("Ship_Navy_Cutter");
     let class = &lib.classes[ci];
-    let wreck = Health { sections: vec![0.0; class.sections.len()], core: 0.0, destroyed: true };
+    let wreck = Health { sections: vec![0.0; class.sections.len()], core: 0.0, destroyed: true, struck: false };
     let dt = 0.0344;
     let ship = |speed| Ship {
         speed,
@@ -1108,7 +1108,7 @@ fn a_base_of_an_owner_outside_the_battle_is_a_target_one_of_no_owner_is_not() {
             .spawn((
                 Transform::from_xyz(0.0, 0.0, -3000.0),
                 campaign::MissionBase::new(1, crate::alliance::Alliances::default().side_or_neutral(owner)),
-                Health { sections: vec![], core: 100.0, destroyed: false },
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
                 combat::ArmedBase { class: 0 },
             ))
             .id();

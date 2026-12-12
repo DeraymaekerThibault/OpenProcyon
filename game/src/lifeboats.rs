@@ -20,8 +20,8 @@ pub struct Lifeboat;
 #[derive(Component)]
 pub struct Abandoned;
 
-/// A ship was destroyed in combat (core hit points gone, or the dev kill keys). Scripted `Destroy Group/Unit` is not reported:
-/// whether it starts the original's lifeboat-spawning explosion state is unverified (docs/re/lifeboats.md §4.3).
+/// A ship's destruction sequence started (`combat::deaths`: its core hit points gone, from combat, the dev kill keys or a rule's
+/// `Destroy Group/Unit`, #950; docs/re/lifeboats.md §4.3).
 #[derive(Message)]
 pub struct ShipLost(pub Entity);
 /// Not retail: for the summary's counts, a lifeboat was picked up by this ship.

@@ -137,9 +137,16 @@ measured bank limit above.
   #950 step 2: a dragon carries the sections and core of its class `Animal_SpaceDragon` (one Dragon Scale section of 500, core 0) and
   takes shells (found on its sphere, PROVISIONAL), lob blasts (walked with the islands, in creation order) and the rules' Damage
   through the same routine; no dragon belongs to a human player in retail, so only the shot's owner gives a factor. The destroyed check
-  exempts it: at 0 it stays in the world, a target, and flees (docs/re/dragons.md); the rules' Destroy does nothing to it. Not yet: rams on dragons, a fresh roll per spill level, the floor
-  dropping a hit whole and the critical roll (later steps of #950); a ship with no vital section still sinks at core 0, and a rule's
-  Destroy still removes a ship at once (PROVISIONAL). Unchecked: the factor on base hits and the armed asteroid sinking are the two
+  exempts it: at 0 it stays in the world, a target, and flees (docs/re/dragons.md); the rules' Destroy does nothing to it.
+  #950 step 3, the ship-side rows: each spill level rolls afresh on the neighbour's own material, 0.4 of the roll per level, rounded to
+  whole hit points (PROVISIONAL: the rounding, and the core bleed of a spilled vital section taking that share rather than another
+  roll); the script floor drops a section's share, or a core bleed, whole when it would cross the floor (it no longer clamps), and
+  fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing and puts its fire out,
+  PROVISIONAL; a section burnt to 0 spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
+  (crew.md; islands and dragons 0), or takes a critical when it reaches 0, one system picked uniformly from the list
+  (`HitOutcome::criticals`, which nothing in play reads yet); the destroyed check (`combat::deaths`) skips a ship under a floor (left at core 0, it dies at its first hit after the floor goes, `HeldAtZero`) and only
+  marks dead a ship class with no vital section; the rules' Destroy on a ship sets its core to 0 and leaves the rest to that check (the
+  destruction sequence, lifeboats included; no kill credited). Not yet: rams on dragons. Unchecked: the factor on base hits and the armed asteroid sinking are the two
   checks planned in play.
 
 ## Player vs computer damage factor (measured, retail headless skirmishes 2026-10-16, Easy re-measured 2026-10-29)
@@ -185,8 +192,10 @@ measured bank limit above.
   None: the ship goes to an inert "disabled" state that nothing ever leaves (dragons are exempt even from that and just stay as
   they are). The core only falls through dead vital sections, so this needs a class with core 0 and no vital section. In the shipped
   classes none exists (22 have no vital section: bases, volcano islands, lifeboats; none has core 0), so it is unreachable in
-  vanilla; a lifeboat hull can never be sunk by damage. Remake `combat/mod.rs` (`deaths`: dies at core <= 0) is the same for shipped
-  data and differs only for a modded class with core 0 and no vital section (the remake destroys it at once). Build: small, if ever.
+  vanilla; a lifeboat hull can never be sunk by damage. Remake `combat/mod.rs` (`deaths`, #950): a ship class with no vital section
+  is only marked dead at core 0 (out of the target scans, still drawn); in vanilla only a rule's Destroy can bring one there. A
+  lifeboat still sinks and leaves (a boat the black hole swallows), and the black hole's core kills under a script floor too, as
+  before (PROVISIONAL: neither path is read).
 - **Last-hit clocks.** The damage keeper of each ship keeps ten clocks, one per hit kind, set to the game time at the ship's creation and
   again on every hit of that kind: 0 ram, 2 scripted percentage hit, 3 fire, 4 mortar blast, 5 shell, 6 lightning, 7 rock, 8 wind,
   9 meteor (1 is never passed). Only the ram clock is read anywhere found: ram damage is routed only when more than 3.5 s have passed
@@ -204,7 +213,8 @@ This is a provisional workaround, not recovered retail damaged-mesh collision: s
 - Each hit on a section with a non-empty `criticals` list rolls once against the bullet's per-material `Chance of Critical Damage`;
   destroying the section always yields one. The system is picked uniformly from that section's list and its hit count increments.
 - Hit counts are only read by the debug overlay; the gameplay effect is crew speech for the player's ship on section
-  loss (by system type). No physics/gun effect found, so the remake does not model criticals.
+  loss (by system type). No physics/gun effect found. Remake (#950): the roll and the pick are in the one hit routine
+  (`combat::shells::apply_hit`, with the engineers' factor, crew.md); the counters and the overlay are not built.
   Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines / Engines -> engine_hit (50 %), Power
   Transformer Guns -> weapons_destroyed (50 %), Rudder Linkage -> rudder_destroyed, Munnitions -> ammo_hit; the other tags are
   silent. Cloth sections: destroyed -> sails_destroyed, hit -> sails_damaged; crossing 50 % HP on another section -> firstmate07,

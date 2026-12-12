@@ -256,13 +256,16 @@ pub fn damage_fx(
 /// round(its current hit points x `fraction`) through the normal hit routine (spill into neighbours of a section left at 0, core bleed
 /// through dead vital sections). `scale` is the difficulty factor (`combat::difficulty`): the hit carries no attacker, so only a human
 /// player's ships take it. The core is never scaled directly: a fraction below 1 leaves it whole unless vital sections die.
+/// `ship`: the struck ship, for its crew's critical factor (None for an island or a dragon).
 /// Returns the whole core hit points the hits took (the battle statistics' damage taken).
-pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32) -> f32 {
+pub fn fraction_hit(class: &Class, hp: &mut Health, fraction: f32, invuln: f32, scale: f32, ship: Option<&Ship>) -> f32 {
+    // PROVISIONAL: a generator of its own, so a critical's pick here is the same every time (nothing in play reads it yet).
     let mut rng = Rng::default();
+    let kind = ship.map_or(super::shells::Profile::UNCREWED, super::shells::Profile::ship);
     let mut core = 0.0;
     for k in 0..hp.sections.len() {
         let d = (hp.sections[k].round_ties_even() * fraction * scale).round_ties_even();
-        core += super::shells::apply_hit(class, hp, k, [d, d, 0.0, 0.0, 0.0], invuln, false, &mut rng).core;
+        core += super::shells::apply_hit(class, hp, k, &|_| [d, d, 0.0, 0.0, 0.0], invuln, kind, &mut rng).core;
     }
     core
 }
@@ -326,27 +329,35 @@ pub fn fires(
                 f.intensity -= used;
                 crew -= used;
             }
-            let (core, secs) = (hp.core, hp.sections.clone());
-            for f in fires.list.iter().filter(|f| f.state == FireState::Burning) {
-                let burn = fire_damage(f.intensity, scale);
-                let was = hp.sections[f.sec];
-                hp.sections[f.sec] = (was - burn).max(0.0);
-                if was > 0.0 && hp.sections[f.sec] == 0.0 {
-                    let sec = &class.sections[f.sec];
-                    if sec.vital {
-                        hp.core -= core_bleed(class, &hp, burn); // fire goes through the same damage path
-                    }
-                    info!("{} of {} burnt out", sec.label, class.name);
+            // Each burning fire hits its section through the one hit routine (#950): a damage potential of its intensity, no
+            // criticals but the one a section reaching 0 always yields, the spill of a section left at 0, the core bleed and the
+            // script floor ('Invulnerable Percent', which drops a burn whole when it would cross it). A fire whose burn the floor drops
+            // goes out, as a fire that burns its section out does: no fire builds up under a floor to land all at once when it lifts.
+            // PROVISIONAL: the original's rule for a fire under a floor is not read; this keeps what the engine did before #950.
+            // The burn is fixed and a fire's critical chance 0, so its rolls only fill the spill (of the same value) and the pick of a
+            // critical: a generator of its own keeps the battle stream and the order the ships are walked in out of it. PROVISIONAL:
+            // so that pick is the same every time (nothing in play reads it yet). A fire on a section already at 0 does nothing: it
+            // goes out below.
+            let (kind, mut rng) = (super::shells::Profile::ship(ship), Rng::default());
+            let (before, mut guns, mut smothered) = (hp.core, 0, vec![false; fires.list.len()]);
+            for (i, f) in fires.list.iter().enumerate().filter(|(_, f)| f.state == FireState::Burning) {
+                if hp.sections[f.sec] <= 0.0 {
+                    continue;
                 }
+                let burn = fire_damage(f.intensity, scale);
+                let hit = super::shells::apply_hit(class, &mut hp, f.sec, &|_| [burn, burn, 0.0, 0.0, 0.0], mission.map_or(0.0, |m| m.invuln), kind, &mut rng);
+                if hit.fallen.contains(&f.sec) {
+                    info!("{} of {} burnt out", class.sections[f.sec].label, class.name);
+                }
+                guns += hit.guns;
+                smothered[i] = hit.dropped;
             }
-            // A section burnt to nothing puts its fire out even if the hull floor ('Invulnerable Percent') then props it back up.
             let burnt: Vec<bool> = hp.sections.iter().map(|&s| s <= 0.0).collect();
-            super::shells::floor_hull(class, &mut hp, (core, &secs), mission.map_or(0.0, |m| m.invuln));
             // A fire has no attacker: the core it takes counts only as the owner's damage taken.
-            tally.hit(None, me, super::shells::core_lost(core, hp.core), 0);
+            tally.hit(None, me, super::shells::core_lost(before, hp.core), guns);
             // Decoded: a fire changes state only on these ticks. One that is out (no strength, or its section gone) stops emitting
             // on the tick that finds it, is cut loose from the ship on the next and deleted on the one after; a burning fire doubles.
-            for f in &mut fires.list {
+            for (f, smothered) in fires.list.iter_mut().zip(smothered) {
                 match f.state {
                     FireState::Loose => f.state = FireState::Done,
                     FireState::Out => {
@@ -361,7 +372,7 @@ pub fn fires(
                             });
                         }
                     }
-                    _ if f.intensity <= 0.0 || burnt[f.sec] => {
+                    _ if f.intensity <= 0.0 || burnt[f.sec] || smothered => {
                         f.state = FireState::Out;
                         if let Some(Ok(mut x)) = f.fx.map(|e| fxq.get_mut(e)) {
                             x.emitting = false;

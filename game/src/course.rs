@@ -469,7 +469,7 @@ mod tests {
         kept.course(&new_order, far, &class, &health, 0.0);
         assert_ne!(kept.path, before, "another engine order, another prediction");
         assert_eq!(kept.age, 0.0, "a new order shows the line again");
-        let hurt = Health { sections: health.sections.iter().map(|h| h * 0.1).collect(), core: health.core * 0.1, destroyed: false };
+        let hurt = Health { sections: health.sections.iter().map(|h| h * 0.1).collect(), core: health.core * 0.1, destroyed: false, struck: false };
         let slower = crate::ship::max_speed(&new_order, &class, &hurt) != crate::ship::max_speed(&new_order, &class, &health);
         let before = kept.path.clone();
         kept.course(&new_order, far, &class, &hurt, 1.0);

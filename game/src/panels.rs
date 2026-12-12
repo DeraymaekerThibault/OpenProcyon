@@ -1456,7 +1456,7 @@ pub mod tests {
                 )
                     .chain(),
             );
-        let alive = || Health { sections: vec![], core: 100.0, destroyed: false };
+        let alive = || Health { sections: vec![], core: 100.0, destroyed: false, struck: false };
         let at = |x: f32| Transform::from_xyz(x, 0.0, 0.0);
         let enemy_side = crate::Side::Enemy;
         let mission_ship = |visible: bool| crate::campaign::MissionShip { visible, ..default() };

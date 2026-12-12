@@ -250,7 +250,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         .add_systems(Update, mission_ai);
     let ship = Ship { heading: 0.0, speed: 5.0, order: EngineOrder::Full, ..Ship::new(0, Side::Player) };
     let n = lib.classes[0].sections.len();
-    let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false };
+    let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false, struck: false };
     app.insert_resource(lib);
     let ms = |stop, looping: Option<Vec<Vec3>>| MissionShip {
         id: -1,
@@ -338,7 +338,7 @@ fn ai_world() -> App {
 fn ai_ship(app: &mut App, name: &str, owner: &str, at: Vec3, follow: Option<FollowOrder>, speed: f32) -> Entity {
     let ship = Ship { heading: 0.0, speed, order: EngineOrder::Full, ..Ship::new(0, side_for(app, owner)) };
     let ms = MissionShip { name: name.into(), visible: true, follow, ..default() };
-    app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::from_translation(at), ms)).id()
+    app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::from_translation(at), ms)).id()
 }
 
 #[test]
@@ -417,7 +417,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
     app.world_mut().spawn((
         Ship::new(0, Side::Player),
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
@@ -449,7 +449,7 @@ fn order_ship(app: &mut App, id: i64, owner: &str, at: Vec3) -> Entity {
     let side = side_for(app, owner);
     let ship = Ship { heading: 0.0, speed: 4.0, ang_vel: 0.3, order: EngineOrder::Full, waypoints: vec![Vec3::NEG_Z * 900.0], ..Ship::new(0, side) };
     let ms = MissionShip { id, name: format!("Ship {id}"), visible: true, ..default() };
-    let health = Health { sections: vec![], core: 100.0, destroyed: false };
+    let health = Health { sections: vec![], core: 100.0, destroyed: false, struck: false };
     app.world_mut().spawn((ship, health, Transform::from_translation(at), Visibility::Inherited, ms, crate::collision::Drift(Vec3::X * 3.0))).id()
 }
 fn once(name: &str, conds: serde_json::Value, acts: serde_json::Value) -> serde_json::Value {
@@ -855,7 +855,7 @@ fn lobby_ship(app: &mut App, side: Side, at: Vec3, primary: bool) -> Entity {
     let ship = Ship { heading: 0.0, ..Ship::new(0, side) };
     let mut e = app.world_mut().spawn((
         ship,
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::from_translation(at),
         Visibility::Inherited,
         crate::ship::FleetMember(0),
@@ -906,8 +906,9 @@ fn ship_commands_run_in_a_battle_with_no_mission_and_no_script() {
     crate::testutil::set_command_target(app.world_mut(), Some(raider));
     say(&mut app, &["kill"]);
     app.update();
-    assert!(app.world().get::<Health>(raider).unwrap().destroyed, "kill reaches the target");
-    assert!(!app.world().get::<Health>(hero).unwrap().destroyed);
+    // Destroy sets the core to 0; the destroyed check (`combat::deaths`, not in this world) then sinks it.
+    assert_eq!(app.world().get::<Health>(raider).unwrap().core, 0.0, "kill reaches the target");
+    assert_eq!(app.world().get::<Health>(hero).unwrap().core, 100.0);
     // View commands and restart.
     let log = say(&mut app, &["hud off", "restart"]);
     assert!(app.world().resource::<DevView>().hud_hidden, "{log}");
@@ -974,7 +975,7 @@ fn the_console_dispatch_is_the_same_in_a_campaign_mission() {
         .insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
     let hero = app.world_mut().spawn((
         Ship::new(0, Side::Player),
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
@@ -1144,6 +1145,41 @@ fn damage_and_destroy_rules_act_on_a_base() {
     app.update();
     let units = &app.world().resource::<RuleWorld>().0;
     assert!(!units.iter().find(|u| u.e == base).expect("still a unit").alive, "no longer alive for the rules");
+}
+
+/// #950 Tests: 'Destroy Group/Unit' on a ship sets its core to 0 and leaves the rest to the destroyed check: a hull with a vital section
+/// starts the ships' destruction sequence (breakup, the loss that launches lifeboats) and nobody is credited, not even its last
+/// shooter; a ship under a script floor stays afloat at 0; a hull with no vital section is only marked dead. Asset-free.
+#[test]
+fn destroy_on_a_ship_goes_through_the_destroyed_check() {
+    let destroy = |data: serde_json::Value, vital: bool, invuln: f32| {
+        let (mut app, ship, _) = skirmish_rules_app(data);
+        let mut class = crate::fixed_tests::synthetic_class();
+        class.sections = vec![crate::data::Section { hp: 100.0, vital, material: "Wood".into(), ..default() }];
+        class.core_hp = 100.0;
+        app.insert_resource(Library { classes: vec![class.clone()], guns: default(), bullets: default(), names: default(), clips: default() });
+        app.world_mut().entity_mut(ship).insert(Health::new(&class));
+        app.world_mut().get_mut::<MissionShip>(ship).unwrap().invuln = invuln;
+        let shooter = app.world_mut().spawn_empty().id();
+        app.init_resource::<crate::combat::LastDamager>()
+            .add_message::<crate::lifeboats::ShipLost>()
+            .add_message::<crate::combat::Destroyed>()
+            .add_systems(Update, crate::combat::deaths.after(update));
+        app.world_mut().resource_mut::<crate::combat::LastDamager>().0.insert(ship, (shooter, Some(Side::Player)));
+        app.update();
+        let lost = app.world_mut().resource_mut::<Messages<crate::lifeboats::ShipLost>>().drain().count();
+        let credited = app.world_mut().resource_mut::<Messages<crate::combat::Destroyed>>().drain().count();
+        let w = app.world();
+        let hp = w.get::<Health>(ship).unwrap();
+        (hp.core, hp.destroyed, w.get::<crate::combat::Sinking>(ship).is_some(), lost, credited, w.get::<Visibility>(ship) == Some(&Visibility::Inherited))
+    };
+    let data = serde_json::json!({
+        "players": ["Reds", "Blues"], "groups": {"Fleet": [1]},
+        "rules": [{"name": "sink", "conditions": [], "actions": [{"Type": "Destroy Group/Unit", "Group Name": "Fleet"}]}],
+    });
+    assert_eq!(destroy(data.clone(), true, 0.0), (0.0, true, true, 1, 0, true), "the destruction sequence, the loss reported, no kill credited");
+    assert_eq!(destroy(data.clone(), true, 0.1), (0.0, false, false, 0, 0, true), "under a floor: left at 0, afloat");
+    assert_eq!(destroy(data, false, 0.0), (0.0, true, false, 0, 0, true), "no vital section: only marked dead, still drawn");
 }
 
 /// #950 Tests: 'Damage Group/Unit by X percent' takes a dragon's section through the hit routine; 'Destroy Group/Unit' does nothing to

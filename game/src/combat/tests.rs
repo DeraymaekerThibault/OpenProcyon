@@ -705,58 +705,98 @@ fn ship_hit_rules() {
     let lib = crate::testutil::lib();
     let class = &lib.classes[lib.index("Ship_Navy_Cutter")];
     let stern = class.sections.iter().position(|s| s.vital && s.core_pct == 45.0).unwrap();
-    let sure_fire = [10.0, 10.0, 0.0, 1.0, 3.0];
+    let sure_fire: [f32; 5] = [10.0, 10.0, 0.0, 1.0, 3.0];
+    let ship = Profile { burns: true, crew: 0.125 };
     let mut rng = Rng::new(7);
+    let mut hit = |hp: &mut Health, invuln: f32, kind: Profile| apply_hit(class, hp, stern, &|_| sure_fire, invuln, kind, &mut rng);
     // Invulnerable: no damage, no fire, no core loss.
     let mut hp = Health::new(class);
-    let out = apply_hit(class, &mut hp, stern, sure_fire, 1.0, true, &mut rng);
+    let out = hit(&mut hp, 1.0, ship);
     assert!(out.fire.is_none() && !out.fallen.contains(&stern) && hp.sections[stern] == class.sections[stern].hp && hp.core == class.core_hp);
-    // A live section takes damage and starts one fire, but not a second while one burns there.
-    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    // A live section takes damage and starts a fire; nothing burns that cannot.
+    let out = hit(&mut hp, 0.0, ship);
     assert_eq!((out.fire, out.fallen.contains(&stern), hp.sections[stern]), (Some(3.0), false, class.sections[stern].hp - 10.0));
-    assert!(apply_hit(class, &mut hp, stern, sure_fire, 0.0, false, &mut rng).fire.is_none());
+    assert!(hit(&mut hp, 0.0, Profile::UNCREWED).fire.is_none());
     // The killing hit reports the loss, and a hit on the destroyed vital section bleeds the core (10 x 45% = 4.5, rounded).
     hp.sections[stern] = 5.0;
-    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    let out = hit(&mut hp, 0.0, ship);
     assert!(out.fallen.contains(&stern) && out.fire.is_none() && hp.sections[stern] == 0.0);
     let core = hp.core;
-    let out = apply_hit(class, &mut hp, stern, sure_fire, 0.0, true, &mut rng);
+    let out = hit(&mut hp, 0.0, ship);
     assert!(!out.fallen.contains(&stern) && hp.core < core);
-    // Partial invulnerability is a hull floor (mission 4's towed tender at 0.1): full damage until the core reaches that share.
+    // Partial invulnerability is a floor (mission 4's towed tender at 0.1): a hit that would cross it is dropped whole, so the
+    // section stays above it, not on it.
     let mut hp = Health::new(class);
+    let floor = 0.1 * class.sections[stern].hp;
+    hp.sections[stern] = floor + 15.0;
+    hit(&mut hp, 0.1, ship);
+    assert_eq!(hp.sections[stern], floor + 5.0, "a hit above the floor lands whole");
+    hit(&mut hp, 0.1, ship);
+    assert_eq!(hp.sections[stern], floor + 5.0, "a hit that would cross the floor is dropped whole");
+    // The core too: a dead vital section bleeds it while the bleed stays above the floor, and not past it.
     hp.sections[stern] = 0.0;
-    let fresh = apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
-    assert!(fresh.fire.is_none() && hp.core < class.core_hp, "a partial value does not shield the core");
-    hp.core = 0.12 * class.core_hp;
-    for _ in 0..50 {
-        apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
-    }
-    assert_eq!(hp.core, 0.1 * class.core_hp, "the core stops at the floor");
-    hp.core = 0.05 * class.core_hp;
-    apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
-    assert_eq!(hp.core, 0.05 * class.core_hp, "a core already under the floor is not healed and loses no more");
-    // The floor holds every section too: a protected ship keeps its sails, helm and guns.
+    hp.core = 0.1 * class.core_hp + 6.0;
+    hit(&mut hp, 0.1, ship);
+    assert_eq!(hp.core, 0.1 * class.core_hp + 1.0, "5 off the core");
+    hit(&mut hp, 0.1, ship);
+    assert_eq!(hp.core, 0.1 * class.core_hp + 1.0, "the next bleed would cross it: dropped");
+    // The floor holds every section, the spill's included: a protected ship keeps its sails, helm and guns.
     let mut hp = Health::new(class);
     for _ in 0..200 {
-        apply_hit(class, &mut hp, stern, sure_fire, 0.1, true, &mut rng);
+        hit(&mut hp, 0.1, ship);
     }
     for (h, sec) in hp.sections.iter().zip(&class.sections) {
         assert!(*h >= 0.1 * sec.hp - 1e-3, "{} fell below the floor: {h} of {}", sec.label, sec.hp);
     }
-    // Fires use the same floor: at 1.0 a burn takes nothing, at a partial value it stops at the share.
-    let fresh = Health::new(class);
-    let before = (fresh.core, fresh.sections.clone());
-    let wrecked = || {
-        let mut h = Health::new(class);
-        h.sections.iter_mut().for_each(|s| *s = 0.0);
-        h.core = 0.0;
-        h
+}
+
+/// #950 Tests: a spill rolls afresh on each neighbour's own material, 0.4 of the roll a level, rounded to whole hit points; a section
+/// at 0 takes nothing, and the hit walks on from it.
+#[test]
+fn a_spill_rolls_afresh_on_each_neighbours_material() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    let section = |material: &str, adjacent: Vec<usize>| crate::data::Section { hp: 100.0, material: material.into(), adjacent, ..default() };
+    // 0 - 1 - 2: wood, then iron, then cloth.
+    class.sections = vec![section("Wood", vec![1]), section("Iron", vec![0, 2]), section("Cloth", vec![1])];
+    let mut hp = Health::new(&class);
+    hp.sections[0] = 0.0;
+    hp.sections[1] = 0.0;
+    let table = |sec: &crate::data::Section| match material_key(&sec.material) {
+        "Wood" => [10.0, 10.0, 0.0, 0.0, 0.0],
+        "Iron" => [50.0, 50.0, 0.0, 0.0, 0.0],
+        _ => [30.0, 30.0, 0.0, 0.0, 0.0],
     };
-    let (mut burnt, mut full) = (wrecked(), wrecked());
-    super::shells::floor_hull(class, &mut full, (before.0, &before.1), 1.0);
-    assert_eq!((full.core, &full.sections), (fresh.core, &fresh.sections), "1.0 blocks fire damage");
-    super::shells::floor_hull(class, &mut burnt, (before.0, &before.1), 0.45);
-    assert!(burnt.sections.iter().zip(&class.sections).all(|(h, s)| (*h - 0.45 * s.hp).abs() < 1e-3) && burnt.core == 0.45 * class.core_hp);
+    apply_hit(&class, &mut hp, 0, &table, 0.0, Profile::UNCREWED, &mut Rng::default());
+    // The dead iron section takes nothing; the cloth one two levels on takes 0.16 x its own 30, rounded: 5.
+    assert_eq!(hp.sections, vec![0.0, 0.0, 95.0]);
+}
+
+/// #950 Tests: the critical roll is (1 - crew factor) x the bullet's chance for the material, on a section with a critical list; a
+/// section that reaches 0 always yields one, and a section with no list never does.
+#[test]
+fn a_critical_follows_the_roll_or_the_section_reaching_0() {
+    let mut class = crate::fixed_tests::synthetic_class();
+    let section = |criticals: Vec<String>| crate::data::Section { hp: 100.0, material: "Wood".into(), criticals, ..default() };
+    class.sections = vec![section(vec!["Rudder Linkage".into()]), section(vec![])];
+    let crits = |k: usize, chance: f32, crew: f32, left: f32| {
+        let mut hp = Health::new(&class);
+        hp.sections[k] = left;
+        let kind = Profile { burns: false, crew };
+        apply_hit(&class, &mut hp, k, &|_| [10.0, 10.0, chance, 0.0, 0.0], 0.0, kind, &mut Rng::default()).criticals
+    };
+    assert_eq!(crits(0, 1.0, 0.0, 100.0), vec![(0, 0)], "a sure roll");
+    assert!(crits(0, 0.0, 0.0, 100.0).is_empty(), "no chance, the section stands");
+    assert!(crits(0, 1.0, 1.0, 100.0).is_empty(), "a crew factor of 1 cancels the chance");
+    assert_eq!(crits(0, 0.0, 0.0, 10.0), vec![(0, 0)], "the section reaches 0: a critical whatever the roll");
+    assert!(crits(1, 1.0, 0.0, 10.0).is_empty(), "no critical list, no critical");
+    let mean = |crew: f32| {
+        (0..400)
+            .filter(|i| {
+                !apply_hit(&class, &mut Health::new(&class), 0, &|_| [1.0, 1.0, 0.5, 0.0, 0.0], 0.0, Profile { burns: false, crew }, &mut Rng::new(*i + 1)).criticals.is_empty()
+            })
+            .count()
+    };
+    assert!(mean(0.5) < mean(0.0), "the engineers lower the chance: {} vs {}", mean(0.5), mean(0.0));
 }
 
 #[test]
@@ -1464,11 +1504,11 @@ fn a_hit_on_a_downed_base_ring_spills_to_its_neighbours() {
     let mut hp = Health::new(class);
     hp.sections[ring(1)] = 0.0;
     hp.sections[ring(2)] = 1.0;
-    let fallen = apply_hit(class, &mut hp, ring(1), [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, false, &mut Rng::default()).fallen;
-    // Ring 1 neighbours rings 2 and 4: each takes 4; ring 2 falls and spills 1.6 on to ring 3.
+    let fallen = apply_hit(class, &mut hp, ring(1), &|_| [10.0, 10.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut Rng::default()).fallen;
+    // Ring 1 neighbours rings 2 and 4: each takes 4; ring 2 falls and spills 0.16 x 10, rounded to 2, on to ring 3.
     assert_eq!(fallen, vec![ring(2)]);
     assert_eq!(hp.sections[ring(4)], 396.0);
-    assert!((hp.sections[ring(3)] - 398.4).abs() < 1e-3, "{}", hp.sections[ring(3)]);
+    assert_eq!(hp.sections[ring(3)], 398.0);
     assert_eq!(hp.sections[class.sections.iter().position(|s| s.label == "default").unwrap()], 800.0);
 }
 
@@ -1642,24 +1682,36 @@ fn lob_cursor_sprites_follow_weapon_and_solution() {
 
 #[test]
 #[ignore = "needs imported assets"]
-fn a_fire_that_burns_a_floored_section_out_goes_out() {
-    // Mission 4's stranded tender: the hull floor props the burnt section back up, which must not keep the fire alive.
+fn a_fire_under_a_floor_goes_out_and_leaves_nothing_for_after() {
+    // Mission 4's stranded tender: a burn the script floor drops puts its fire out (PROVISIONAL, as before #950), so no fire builds up
+    // under the floor, and lifting the floor afterwards brings no burst of damage.
     let lib = crate::testutil::lib();
     let c = lib.index("Ship_Navy_Cutter");
     let mut hp = Health::new(&lib.classes[c]);
-    hp.sections[0] = 1.0;
+    let floor = 0.5 * lib.classes[c].sections[0].hp;
+    hp.sections[0] = floor + 1.0;
     let mut app = App::new();
     app.init_resource::<Time>().init_resource::<crate::scenario::Difficulty>().add_systems(Update, super::damage::fires);
     let fire = super::damage::Fire { sec: 0, intensity: 50.0, state: super::damage::FireState::Burning, fx: None };
     let ms = crate::campaign::MissionShip { invuln: 0.5, ..Default::default() };
-    let ship = Ship { heading: 0.0, ..Ship::new(c, Side::Player) };
+    let ship = Ship { heading: 0.0, ..Ship::new(c, Side(1)) };
     let e = app.world_mut().spawn((Transform::default(), ship, hp, super::damage::Fires { list: vec![fire], tick: 0.0 }, ms)).id();
     app.insert_resource(lib);
-    for _ in 0..4 {
+    let tick = |app: &mut App| {
         app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(super::damage::FIRE_TICK));
         app.update();
+    };
+    tick(&mut app);
+    let fires = &app.world().get::<super::damage::Fires>(e).unwrap().list;
+    assert!(fires.iter().all(|f| f.state != super::damage::FireState::Burning), "the dropped burn put the fire out");
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "and took nothing");
+    for _ in 0..3 {
+        tick(&mut app);
     }
-    assert!(app.world().get::<super::damage::Fires>(e).unwrap().list.is_empty(), "the fire burnt out and was removed");
+    assert!(app.world().get::<super::damage::Fires>(e).unwrap().list.is_empty(), "then it is removed");
+    app.world_mut().get_mut::<crate::campaign::MissionShip>(e).unwrap().invuln = 0.0;
+    tick(&mut app);
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "lifting the floor brings no burst");
 }
 
 #[derive(Resource)]
@@ -1840,7 +1892,7 @@ fn dying_for(secs: f32) -> Sinking {
 
 #[test]
 fn dying_drive_is_capped_at_a_tenth_from_the_clip_start() {
-    let h = Health { sections: vec![5.0, 0.0, 7.0], core: 0.0, destroyed: true };
+    let h = Health { sections: vec![5.0, 0.0, 7.0], core: 0.0, destroyed: true, struck: false };
     assert!(dying_for(CLIP_DELAY - 0.01).drive_health(&h).is_none(), "the sections die 0.14 s after the kill, not at once");
     let wreck = dying_for(CLIP_DELAY).drive_health(&h).unwrap();
     assert_eq!(wreck.sections, vec![0.0; 3]);
@@ -1852,7 +1904,7 @@ fn dying_drive_is_capped_at_a_tenth_from_the_clip_start() {
 fn wrecked_hull_keeps_a_tenth_of_speed_and_turning() {
     let lib = crate::testutil::lib();
     let class = &lib.classes[lib.index("Ship_Navy_Cutter")];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 0.0, destroyed: true };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 0.0, destroyed: true, struck: false };
     let wreck = dying_for(CLIP_DELAY).drive_health(&h).unwrap();
     assert!((speed_factor(class, &wreck) - 0.1).abs() < 1e-6, "speed {}", speed_factor(class, &wreck));
     assert!((turn_factor(class, &wreck) - 0.1).abs() < 1e-6, "turn {}", turn_factor(class, &wreck));
@@ -2145,7 +2197,13 @@ fn the_beams_of_an_abandoned_ship_stop() {
     let ship = |app: &mut App, x: f32| {
         let guns = GunStates(vec![state(firing), state(beam::Phase::Charging { t: 0.5 })]);
         app.world_mut()
-            .spawn((Ship::new(0, Side::Player), Health { sections: vec![], core: 100.0, destroyed: false }, Fires::default(), Transform::from_xyz(x, 0.0, 0.0), guns))
+            .spawn((
+                Ship::new(0, Side::Player),
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
+                Fires::default(),
+                Transform::from_xyz(x, 0.0, 0.0),
+                guns,
+            ))
             .id()
     };
     let (crewed, wreck) = (ship(&mut app, 0.0), ship(&mut app, 5000.0));
@@ -2167,18 +2225,63 @@ fn vital_damage_sums_hit_points_per_section_kind() {
     assert_eq!((d[1], d[2]), (None, None));
 }
 
-/// A ship that starts sinking sends one `Destroyed`, credited to the ship that last damaged it; the black hole's victims, hulls nobody
-/// damaged and a second pass credit nothing. Asset-free.
+/// #950: the destroyed check holds off a ship under a script floor, but not one the black hole swallowed (no hit), and a lifeboat (no
+/// vital section) still sinks rather than being only marked dead; a hull a rule destroyed credits nobody. Once the floor goes, the held
+/// ship dies at its next hit, not before. Asset-free.
 #[test]
-fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
+fn the_destroyed_check_spares_the_floor_but_not_the_hole_or_a_boat() {
     let mut app = App::new();
-    app.insert_resource(Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() })
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.sections = vec![crate::data::Section { hp: 10.0, vital: true, ..default() }];
+    let boat_class = crate::fixed_tests::synthetic_class();
+    app.insert_resource(Library { classes: vec![class, boat_class], guns: default(), bullets: default(), names: default(), clips: default() })
         .init_resource::<LastDamager>()
         .add_message::<Hit>()
         .add_message::<Destroyed>()
         .add_message::<crate::lifeboats::ShipLost>()
         .add_systems(Update, (note_damagers, deaths).chain());
-    let ship = |app: &mut App, core: f32| app.world_mut().spawn((Ship::new(0, Side::Player), Health { sections: vec![], core, destroyed: false })).id();
+    let floored = |invuln| crate::campaign::MissionShip { invuln, ..default() };
+    let ship = |app: &mut App, class: usize, invuln: f32| {
+        app.world_mut().spawn((Ship::new(class, Side(1)), Health { sections: vec![0.0], core: 0.0, destroyed: false, struck: false }, floored(invuln))).id()
+    };
+    let (held, swallowed, boat, ruled) = (ship(&mut app, 0, 0.1), ship(&mut app, 0, 0.1), ship(&mut app, 1, 0.0), ship(&mut app, 0, 0.0));
+    app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
+    app.world_mut().entity_mut(boat).insert(crate::lifeboats::Lifeboat);
+    app.world_mut().entity_mut(ruled).insert(RuleDestroyed);
+    let shooter = app.world_mut().spawn_empty().id();
+    app.world_mut().write_message(Hit { shooter, victim: ruled, side: Some(Side::Player) });
+    app.update();
+    let sinking = |e| app.world().get::<Sinking>(e).is_some();
+    assert!(!sinking(held) && !app.world().get::<Health>(held).unwrap().destroyed, "under a floor: afloat at 0");
+    assert!(sinking(swallowed) && sinking(boat) && sinking(ruled), "the hole's, the boat and the rule's go down");
+    assert!(app.world_mut().resource_mut::<Messages<Destroyed>>().drain().next().is_none(), "a shell between the rule and the check credits nobody");
+    // The floor goes: the held ship waits for its next hit, as the original checks only after a hit.
+    app.world_mut().get_mut::<crate::campaign::MissionShip>(held).unwrap().invuln = 0.0;
+    app.update();
+    app.update();
+    assert!(!app.world().get::<Health>(held).unwrap().destroyed, "no hit yet: still afloat at 0");
+    let class = app.world().resource::<Library>().classes[0].clone();
+    let mut hp = app.world_mut().get_mut::<Health>(held).unwrap();
+    apply_hit(&class, &mut hp, 0, &|_| [1.0, 1.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut Rng::default());
+    app.update();
+    let sinking = |e| app.world().get::<Sinking>(e).is_some();
+    assert!(sinking(held), "its next hit sinks it");
+}
+
+/// A ship that starts sinking sends one `Destroyed`, credited to the ship that last damaged it; the black hole's victims, hulls nobody
+/// damaged and a second pass credit nothing. Asset-free.
+#[test]
+fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
+    let mut app = App::new();
+    let mut class = crate::fixed_tests::synthetic_class();
+    class.sections = vec![crate::data::Section { hp: 10.0, vital: true, ..default() }];
+    app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() })
+        .init_resource::<LastDamager>()
+        .add_message::<Hit>()
+        .add_message::<Destroyed>()
+        .add_message::<crate::lifeboats::ShipLost>()
+        .add_systems(Update, (note_damagers, deaths).chain());
+    let ship = |app: &mut App, core: f32| app.world_mut().spawn((Ship::new(0, Side::Player), Health { sections: vec![10.0], core, destroyed: false, struck: false })).id();
     let (first, last, victim, unhit, swallowed) = (ship(&mut app, 100.0), ship(&mut app, 100.0), ship(&mut app, 0.0), ship(&mut app, 0.0), ship(&mut app, 0.0));
     app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
     for (shooter, victim) in [(first, victim), (last, victim), (first, swallowed)] {
@@ -2263,11 +2366,11 @@ fn a_hit_counts_the_core_points_it_takes_and_the_guns_it_brings_down() {
     class.mounts = vec![mount(Some(0)), mount(Some(1)), mount(None)];
     let mut hp = Health::new(&class);
     let mut rng = Rng::default();
-    let side = super::shells::apply_hit(&class, &mut hp, 1, [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    let side = super::shells::apply_hit(&class, &mut hp, 1, &|_| [5.0, 5.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut rng);
     assert_eq!((side.core, side.guns, hp.sections[1]), (0.0, 0, 45.0), "a section-only hit");
-    let vital = super::shells::apply_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    let vital = super::shells::apply_hit(&class, &mut hp, 0, &|_| [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut rng);
     assert_eq!((hp.core, vital.core, vital.guns), (83.0, 17.0, 1), "17 core points (17 x 100 %), one gun lost with its section");
-    let again = super::shells::apply_hit(&class, &mut hp, 0, [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, false, &mut rng);
+    let again = super::shells::apply_hit(&class, &mut hp, 0, &|_| [17.0, 17.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut rng);
     assert_eq!((again.core, again.guns), (17.0, 0), "a dead vital section bleeds again; its gun is not lost twice");
     assert_eq!(super::shells::core_lost(10.0, -4.0), 10.0, "below 0 counts as 0");
 }

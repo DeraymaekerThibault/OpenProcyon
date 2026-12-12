@@ -180,25 +180,21 @@ pub(in crate::rules) fn apply(
             }),
             // An island's core goes to 0 and the destroyed check follows (`combat::deaths`, #950): an armed asteroid with a vital section
             // breaks up and leaves; a base or volcano is only marked dead (no longer a target, still drawn). A dragon is never destroyed:
-            // its core is 0 already, and the check exempts it, so the action does nothing to it. PROVISIONAL: a ship is still
-            // removed at once here (the original takes it through the same check, which would start its breakup and lifeboats).
+            // its core is 0 already, and the check exempts it, so the action does nothing to it.
             Fx::Destroy(u) => {
-                // PROVISIONAL (#950: read, not measured): islands. A rule's destruction is nobody's kill, as for a ship: the last shooter
-                // loses the credit.
+                // The core to 0, then the destroyed check (`combat::deaths`, #950; PROVISIONAL: read, not measured): a ship or island with
+                // a vital section starts the destruction sequence (breakup, lifeboats when its flag is set), one without is only
+                // marked dead, a ship under a script floor is left at 0 until the floor goes, a dragon is untouched. A rule's
+                // destruction is nobody's kill (`combat::RuleDestroyed`).
                 each_island(env.bases, &u, |_, h| h.core = 0.0);
-                let islands: Vec<Entity> = u.iter().copied().filter(|e| env.bases.get(*e).is_ok_and(|b| b.3.is_some())).collect();
-                commands.queue(move |w: &mut World| {
-                    if let Some(mut last) = w.get_resource_mut::<crate::combat::LastDamager>() {
-                        for e in &islands {
-                            last.0.remove(e);
-                        }
-                    }
-                });
+                let mut struck: Vec<Entity> = u.iter().copied().filter(|e| env.bases.get(*e).is_ok_and(|b| b.3.is_some())).collect();
                 each_ship(ships, u, |s| {
                     s.health.core = 0.0;
-                    s.health.destroyed = true;
-                    *s.visibility = Visibility::Hidden;
-                })
+                    struck.push(s.entity);
+                });
+                for e in struck {
+                    commands.entity(e).insert(crate::combat::RuleDestroyed);
+                }
             }
             // Retail `Teleport Group/Unit`: every member goes to the first point. This engine keeps the group's layout round it, moves a hull
             // that would land in another to the nearest free spot and leaves the ships at rest (docs/re/collision.md "Teleport and overlap").
@@ -432,18 +428,18 @@ pub(in crate::rules) fn apply(
                 let (lib, difficulty) = (env.lib, env.difficulty);
                 each_island(env.bases, &u, |(base, owner), h| {
                     let scale = difficulty.scale(None, difficulty.human(None, owner));
-                    crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale);
+                    crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale, None);
                 });
                 for &e in &u {
                     if let Ok((d, Some(mut h))) = env.dragons.get_mut(e) {
-                        crate::combat::fraction_hit(d.class(lib), &mut h, p, 0.0, difficulty.scale(None, false));
+                        crate::combat::fraction_hit(d.class(lib), &mut h, p, 0.0, difficulty.scale(None, false), None);
                     }
                 }
                 each_ship(ships, u, |s| {
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
                     let human = env.difficulty.human(None, s.ship.side);
-                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human));
+                    let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human), Some(&s.ship));
                     // No attacker: the core it takes counts only as the owner's damage taken.
                     let victim = s.entity;
                     if core > 0.0 {

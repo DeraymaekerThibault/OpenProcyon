@@ -228,7 +228,7 @@ fn an_unseen_ships_running_effects_stop_drawing_and_its_hull_does_not() {
     use bevy::ecs::system::RunSystemOnce;
     let mut world = World::new();
     world.insert_resource(crate::fx::FxLib::with_names(&["Engine", "Hit"]));
-    let health = || crate::combat::Health { sections: vec![], core: 1.0, destroyed: false };
+    let health = || crate::combat::Health { sections: vec![], core: 1.0, destroyed: false, struck: false };
     let own = world.spawn((Ship::new(0, crate::Side::Player), health(), Visibility::default())).id();
     let other = world.spawn((Ship::new(0, crate::Side(1)), health(), Visibility::default())).id();
     let (engine, hit) = world

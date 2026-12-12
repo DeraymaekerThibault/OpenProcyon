@@ -132,6 +132,11 @@ pub(super) struct HitOutcome {
     pub(super) core: f32,
     /// Mounted guns whose section the hit brought down (with its spill), each a gun kill (`stats::Kind::Gun`).
     pub(super) guns: u32,
+    /// The criticals the hit picked, (section, index in its `criticals` list). Nothing in play reads them yet: in the original they
+    /// feed a per-section counter for the debug overlay and the HUD's critical text (docs/re/hud.md, not built).
+    pub(super) criticals: Vec<(usize, usize)>,
+    /// The script floor dropped the struck section's share whole (it would have crossed the floor).
+    pub(super) dropped: bool,
 }
 
 /// The whole core hit points lost from `before` to `after`. PROVISIONAL: the fraction is dropped and a core below 0 counts as 0.
@@ -159,54 +164,146 @@ pub(super) fn damage_sfx(pool: &str, at: Vec3, rng: &mut Rng) -> Sfx {
     Sfx { name: format!("Damage_{pool}0{}", rng.variant(5)), at: Some(at), vol: 1.0, max: 600.0 }
 }
 
-/// `Invulnerable Percent` (rules' Set Group/Unit Vulnerability) as a hull floor: hits and fires do their full damage, but neither the
-/// core nor any section drops below that share of its hit points through them (1.0: no damage, no fires), so a protected ship keeps
-/// its sails, masts, helm and guns. PROVISIONAL: inferred from the campaign's values (mission 4's towed tender at 0.1 after an 80%
-/// damage action, the player held at 10% through scripted chases, 45% through mission 3's storm); not verified against the original.
-/// A part already below the floor (`before`) stays where it is.
-pub(super) fn floor_hull(class: &Class, hp: &mut Health, before: (f32, &[f32]), invuln: f32) {
-    if invuln <= 0.0 {
-        return;
-    }
-    hp.core = hp.core.max(before.0.min(invuln * class.core_hp));
-    for ((now, was), sec) in hp.sections.iter_mut().zip(before.1).zip(&class.sections) {
-        *now = now.max(was.min(invuln * sec.hp));
-    }
-}
-
 /// One section roll: uniform in `lo..hi`, rounded to a whole number of hit points.
 pub(super) fn damage_roll(lo: f32, hi: f32, rng: &mut Rng) -> f32 {
     rng.range(lo, hi).round()
 }
 
+/// A bullet's damage values for one material with lower and upper times `f` (the difficulty factor, a beam's ramp).
+pub(super) fn scaled(d: [f32; 5], f: f32) -> [f32; 5] {
+    [d[0] * f, d[1] * f, d[2], d[3], d[4]]
+}
+
+/// What one hit brings to a section, by the section (its material): [lower, upper, crit chance, fire chance, fire strength], the
+/// difficulty factor (and a blast's distance or a beam's ramp) already applied to lower and upper. A spill rolls afresh on each
+/// neighbour's own material, so the routine asks again for every section it reaches.
+pub(super) type Potential<'a> = &'a dyn Fn(&crate::data::Section) -> [f32; 5];
+
+/// The per-kind part of the one hit routine (#950): whether the struck object can catch fire (ships only) and its crew's critical factor.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Profile {
+    pub(super) burns: bool,
+    /// E in a section's critical chance (1 - E) x the bullet's chance (`crew_critical`); islands and dragons have none.
+    pub(super) crew: f32,
+}
+
+impl Profile {
+    /// An island (base, volcano, armed asteroid) or a dragon: never burns, crew factor 0.
+    pub(super) const UNCREWED: Self = Self { burns: false, crew: 0.0 };
+    /// A ship hit by anything but a shell or a beam (no ignition roll on those paths): its engineers' critical factor.
+    pub(super) fn ship(ship: &Ship) -> Self {
+        Self { burns: false, crew: crew_critical(ship) }
+    }
+}
+
+/// A ship's engineers lower its critical chance (docs/re/crew.md): E = the mean over the engineer post's slots of the per-crewman
+/// factor (1.125 for an empty slot, up to 1.5) minus 1, so a default crew gives 0.125. `Ship::crew_speed` holds that mean relative to
+/// the 1.125 hand. PROVISIONAL: a class with no engineer post takes its captain stand-in's factor here (the speed rule); the original's
+/// value there is not read to the end (crew.md, UNSURE).
+pub(super) fn crew_critical(ship: &Ship) -> f32 {
+    ship.crew_speed * 1.125 - 1.0
+}
+
+/// A hull floor share `invuln` of `max` holds `left`? (`Invulnerable Percent`, the rules' Set Group/Unit Vulnerability: 0 is none.)
+/// Hit points are whole numbers; the small margin keeps a floor of 0.1 x 130 from turning away a hit that lands on 13 exactly.
+fn above_floor(left: f32, max: f32, invuln: f32) -> bool {
+    invuln <= 0.0 || left >= invuln * max - 1e-3
+}
+
+/// One hit as it walks a body's sections: what it is, the floor, and what it has done so far.
+struct Walk<'a> {
+    class: &'a Class,
+    damage: Potential<'a>,
+    invuln: f32,
+    crew: f32,
+    seen: Vec<usize>,
+    criticals: Vec<(usize, usize)>,
+}
+
+impl Walk<'_> {
+    /// Section `j`'s share of the hit, `dmg` whole hit points with critical chance `crit`: a section already at 0 takes nothing, the
+    /// script floor drops the share whole when it would cross it, and on a section with a critical list a critical is picked when the
+    /// roll (1 - crew factor) x `crit` succeeds or when the section reaches 0. True when the section is at 0 afterwards.
+    /// PROVISIONAL: the critical roll is drawn before the pick, also on the hit that brings the section to 0 (the order is not read).
+    fn strike(&mut self, hp: &mut Health, j: usize, dmg: f32, crit: f32, rng: &mut Rng) -> bool {
+        let sec = &self.class.sections[j];
+        let was = hp.sections[j];
+        let left = (was - dmg).max(0.0);
+        if was > 0.0 && above_floor(left, sec.hp, self.invuln) {
+            hp.sections[j] = left;
+            if !sec.criticals.is_empty() {
+                let rolled = rng.f() < ((1.0 - self.crew) * crit).clamp(0.0, 1.0);
+                if rolled || left == 0.0 {
+                    let n = sec.criticals.len();
+                    self.criticals.push((j, (rng.f() * n as f32) as usize % n));
+                }
+            }
+        }
+        hp.sections[j] == 0.0
+    }
+
+    /// The core bleed of a hit on a dead vital section: `roll` x the summed core% of the dead vital sections, clamped at 0; dropped
+    /// whole when it would cross the floor. PROVISIONAL: the floor's hold on the core is read from the section rule, not measured.
+    fn bleed(&self, hp: &mut Health, roll: f32) {
+        let core = (hp.core - core_bleed(self.class, hp, roll)).max(0.0);
+        if above_floor(core, self.class.core_hp, self.invuln) {
+            hp.core = core;
+        }
+    }
+
+    /// A section left at 0 (already dead or not) passes the hit on to each neighbour not yet reached: `share` (0.4 per level) of a fresh
+    /// roll on that neighbour's own material, and on again from any neighbour left at 0. A dead vital neighbour bleeds the core by its
+    /// share. PROVISIONAL: the share is rounded to whole hit points after scaling, and the bleed takes the share, not another roll.
+    fn spill(&mut self, hp: &mut Health, k: usize, share: f32, rng: &mut Rng) {
+        let class = self.class;
+        for &n in &class.sections[k].adjacent {
+            if self.seen.contains(&n) || n >= hp.sections.len() {
+                continue;
+            }
+            self.seen.push(n);
+            let [lo, hi, crit, ..] = (self.damage)(&class.sections[n]);
+            let dmg = (share * rng.range(lo, hi)).round();
+            let dead = self.strike(hp, n, dmg, crit, rng);
+            if dead && dmg > 0.0 && class.sections[n].vital {
+                self.bleed(hp, dmg);
+            }
+            if dead {
+                self.spill(hp, n, 0.4 * share, rng);
+            }
+        }
+    }
+}
+
 /// The one hit routine (#950) of every object that holds damage sections (ships, islands: bases, volcanoes, armed asteroids, and dragons): a
-/// hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength], the difficulty factor already applied,
-/// `combat::difficulty`). The roll comes off the section, a section left at 0 spills to its neighbours and bleeds the core through dead
-/// vital sections, and the script floor (`invuln`) holds. Nothing here depends on the kind but `burns`: only ships catch fire (islands
-/// never do; nor does mission 9's one lifeboat). An island has no vital section, or one (the large and small armed asteroids), so its
-/// core falls only through that one; the destroyed check after the hit is `combat::deaths`.
-pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: [f32; 5], invuln: f32, burns: bool, rng: &mut Rng) -> HitOutcome {
-    let [lo, hi, _crit, fire_p, fire_str] = damage;
-    let protected = invuln >= 1.0;
-    let scale = if protected { 0.0 } else { 1.0 };
-    let (was, core, secs) = (hp.sections[k], hp.core, hp.sections.clone());
+/// hit on section `k` (`damage`: the hit's values for a section, `Potential`). The roll comes off the section (a section at 0 takes nothing;
+/// the script floor `invuln` drops a share whole when it would cross it), a critical may be picked, a vital section at 0 bleeds the core,
+/// and a section left at 0 spills to its neighbours, each rolling afresh. Nothing here depends on the kind but `kind`: only ships catch
+/// fire (islands never do; nor does mission 9's one lifeboat), and only ships' crews lower the critical chance. An island has no vital
+/// section, or one (the large and small armed asteroids), so its core falls only through that one; the destroyed check after the hit is
+/// `combat::deaths`.
+pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: Potential, invuln: f32, kind: Profile, rng: &mut Rng) -> HitOutcome {
+    let [lo, hi, crit, fire_p, fire_str] = damage(&class.sections[k]);
+    let (core, before) = (hp.core, hp.sections.clone());
+    hp.struck = true;
+    let mut walk = Walk { class, damage, invuln, crew: kind.crew, seen: vec![k], criticals: vec![] };
     // The roll is rounded to a whole number (nearest; the rounding mode is not confirmed), after the
     // difficulty factor has scaled `lo` and `hi`.
     let roll = damage_roll(lo, hi, rng);
-    hp.sections[k] = (was - scale * roll).max(0.0);
-    // Retail ignition roll per hit: chance > 0 and roll <= chance starts a fire of the bullet's initial strength.
-    let fire = (!protected && fire_p > 0.0 && rng.f() <= fire_p && hp.sections[k] > 0.0 && burns).then_some(fire_str);
+    let dropped = before[k] > 0.0 && roll > 0.0 && !above_floor((before[k] - roll).max(0.0), class.sections[k].hp, invuln);
+    let dead = walk.strike(hp, k, roll, crit, rng);
+    // Retail ignition roll per hit: chance > 0 and roll <= chance starts a fire of the bullet's initial strength; a fully protected
+    // ship (floor 1.0) takes none.
+    let fire = (kind.burns && invuln < 1.0 && fire_p > 0.0 && rng.f() <= fire_p && hp.sections[k] > 0.0).then_some(fire_str);
     // Retail: every hit that leaves a vital section at 0 HP (the killing hit and later ones) takes
     // a fresh damage roll x the summed core% of all destroyed vital sections / 100 off the core (rounding provisional), clamped at 0.
-    if !protected && class.sections[k].vital && hp.sections[k] == 0.0 {
-        hp.core = (hp.core - core_bleed(class, hp, rng.range(lo, hi))).max(0.0);
+    if dead && class.sections[k].vital {
+        walk.bleed(hp, rng.range(lo, hi));
     }
-    if hp.sections[k] == 0.0 {
-        spill(class, hp, k, 0.4 * roll * scale, &mut vec![k]);
+    if dead {
+        walk.spill(hp, k, 0.4, rng);
     }
-    floor_hull(class, hp, (core, &secs), invuln);
-    let fallen: Vec<usize> = (0..secs.len()).filter(|j| secs[*j] > 0.0 && hp.sections[*j] <= 0.0).collect();
-    HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen }
+    let fallen: Vec<usize> = (0..before.len()).filter(|j| before[*j] > 0.0 && hp.sections[*j] <= 0.0).collect();
+    HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen, criticals: walk.criticals, dropped }
 }
 
 /// The material effect a struck section throws (decoded): wood and reinforced wood splinter, stone throws chunks, iron and cloth
@@ -272,24 +369,6 @@ fn ricochet(s: &mut Shell, tf: &mut Transform, bd: &BulletDef, key: &str, at: Ve
     tf.look_to(s.vel, Vec3::Y);
     ricochet_sound(sfx, bd, key, at);
     true
-}
-
-/// A hit that leaves its section at 0 hit points (already dead or not) passes 0.4 x its damage on
-/// to every neighbouring section, and on from any of those left at 0, each section once per hit.
-fn spill(class: &Class, hp: &mut Health, k: usize, damage: f32, seen: &mut Vec<usize>) {
-    for &n in &class.sections[k].adjacent {
-        if seen.contains(&n) || n >= hp.sections.len() {
-            continue;
-        }
-        seen.push(n);
-        hp.sections[n] = (hp.sections[n] - damage).max(0.0);
-        if damage > 0.0 && class.sections[n].vital && hp.sections[n] == 0.0 {
-            hp.core = (hp.core - core_bleed(class, hp, damage)).max(0.0);
-        }
-        if hp.sections[n] == 0.0 {
-            spill(class, hp, n, 0.4 * damage, seen);
-        }
-    }
 }
 
 /// What a shell struck, for the `EffectStarted` message of its impact effect: the ship or base and the outward surface normal where
@@ -502,13 +581,11 @@ pub(super) fn shells(
             // its section mesh. Whales have no damage sections: a shell only stops on one.
             if let Ok((d, mut hp)) = dragons.get_mut(ae)
                 && !s.harmless
-                && let Some(section) = d.class(&lib).sections.first()
+                && !d.class(&lib).sections.is_empty()
             {
                 let class = d.class(&lib);
-                let key = material_key(&section.material);
                 let scale = difficulty.of(Some((s.shooter, s.side)), None);
-                let [lo, hi, crit, ..] = bd.damage[key];
-                let outcome = apply_hit(class, &mut hp, 0, [lo * scale, hi * scale, crit, 0.0, 0.0], 0.0, false, &mut rng);
+                let outcome = apply_hit(class, &mut hp, 0, &|sec| scaled(bd.damage[material_key(&sec.material)], scale), 0.0, Profile::UNCREWED, &mut rng);
                 tally.hit(Some(s.side), ae, outcome.core, outcome.guns);
             }
             hit_fx(&mut commands, &fxl, bd, p0 + (p1 - p0) * t, s.vel, None, Surface::default());
@@ -592,12 +669,8 @@ pub(super) fn shells(
             }
             hits.write(Hit { shooter: s.shooter, victim: be, side: Some(s.side) });
             let scale = difficulty.of(Some((s.shooter, s.side)), Some((be, mb.side)));
-            let mut damage = bd.damage[key];
-            damage[0] *= scale;
-            damage[1] *= scale;
             // Ignition follows the routine and only ships burn: an island takes no ignition roll.
-            damage[3] = 0.0;
-            let outcome = apply_hit(class, &mut hp, k, damage, 0.0, false, &mut rng);
+            let outcome = apply_hit(class, &mut hp, k, &|sec| scaled(bd.damage[material_key(&sec.material)], scale), 0.0, Profile::UNCREWED, &mut rng);
             tally.hit(Some(s.side), be, outcome.core, outcome.guns);
             sfx.write_batch(bd.impact_sound(key, at, &mut rng));
             base_parts_burst(&mut commands, &fxl, class, btf, outcome.fallen);
@@ -651,7 +724,7 @@ pub(super) fn shells(
         if let (Some((_, k, at)), Some(si)) = (best, best_ship) {
             let (se, stf, ship, mut hp, mut fires, mission, _) = ships.get_mut(si).unwrap();
             let scale = difficulty.of(Some((s.shooter, s.side)), Some((se, ship.side)));
-            let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[ship.class], invuln: mission.map_or(0.0, |m| m.invuln) };
+            let target = ShipTarget { entity: se, transform: stf, class: &lib.classes[ship.class], invuln: mission.map_or(0.0, |m| m.invuln), crew: crew_critical(ship) };
             let surface = Surface { body: Some(se), normal: hull_normal, material: Some(material_key(&target.class.sections[k].material)) };
             hit_ship(&mut commands, &fxl, &mut rng, (&mut sfx, &mut hits, &mut scars, &mut tally), bd, &s, target, &mut hp, &mut fires, k, at, 1.0, scale);
             if let Ok(t) = tethers.get(e) {
@@ -740,15 +813,15 @@ pub(super) struct ShipTarget<'a> {
     pub(super) entity: Entity,
     pub(super) transform: &'a Transform,
     pub(super) class: &'a crate::data::Class,
-    /// Script vulnerability: 'Invulnerable Percent' 1.0 takes no damage and no fire; partial values are a hull floor (`floor_hull`).
+    /// Script vulnerability: 'Invulnerable Percent' 1.0 takes no damage and no fire; partial values are a floor a hit may not cross (`apply_hit`).
     pub(super) invuln: f32,
+    /// Its engineers' critical factor (`crew_critical`).
+    pub(super) crew: f32,
 }
 
 /// A shell striking section `k` of a ship at `at`: damage, fire, hull scar and sounds (the impact effect is the caller's). `power`
 /// multiplies the damage roll (1 for shells; a beam's ramp, `combat/beam.rs`), `scale` is the difficulty factor (`combat::difficulty`, `side_damage_scale`).
 #[expect(clippy::too_many_arguments, reason = "one hit: the world handles it needs plus the hit's own facts")]
-/// Damage rules of one shell hit on section `k` (`damage` = [lower, upper, crit, fire chance, fire strength]).
-/// Criticals are not modelled: in the original they only feed a tally and crew speech (docs/re/movement.md).
 pub(super) fn hit_ship(
     commands: &mut Commands,
     fxl: &FxLib,
@@ -764,13 +837,9 @@ pub(super) fn hit_ship(
     power: f32,
     scale: f32,
 ) {
-    let ShipTarget { entity: se, transform: stf, class, invuln } = target;
+    let ShipTarget { entity: se, transform: stf, class, invuln, crew } = target;
     let sec = &class.sections[k];
     let key = material_key(&sec.material);
-    // Criticals are not modelled: in the original they only feed a tally and crew speech (docs/re/movement.md).
-    let mut damage = bd.damage[key];
-    damage[0] *= scale * power;
-    damage[1] *= scale * power;
     hits.write(Hit { shooter: s.shooter, victim: se, side: Some(s.side) });
     if let Some((duration, dissipated)) = bd.net {
         // The net lies on the nearest cloth section and holds the ship only while that sail stands; a ship with no sail gets none (#781).
@@ -797,8 +866,12 @@ pub(super) fn hit_ship(
     }
     // Decoded: no check for an existing fire on the section, so one section can burn several fires.
     // This one ship, a lifeboat of mission 9, never catches fire.
-    let outcome = apply_hit(class, hp, k, damage, invuln, class.name != "Ship_Navy_Lifeboat_Mission9", rng);
+    let kind = Profile { burns: class.name != "Ship_Navy_Lifeboat_Mission9", crew };
+    let outcome = apply_hit(class, hp, k, &|sec| scaled(bd.damage[material_key(&sec.material)], scale * power), invuln, kind, rng);
     tally.hit(Some(s.side), se, outcome.core, outcome.guns);
+    for &(j, c) in &outcome.criticals {
+        debug!("critical on {} of {}: {}", class.sections[j].label, class.name, class.sections[j].criticals[c]);
+    }
     if let (Some(size), true) = (bd.decal, invuln < 1.0) {
         let inv = stf.to_matrix().inverse();
         let material = if sec.material.contains("Cloth") { "Cloth" } else { key };

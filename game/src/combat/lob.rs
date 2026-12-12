@@ -255,13 +255,18 @@ pub fn blasts(
             // No dragon belongs to a human player: it takes the outgoing factor only.
             let victim = ship.map(|s| s.side).or(mb.map(|m| m.side)).map(|side| (se, side));
             let scale = difficulty.of(b.shooter.zip(owner), victim);
+            let kind = ship.map_or(Profile::UNCREWED, Profile::ship);
             let mut struck = false;
             for k in 0..class.sections.len() {
                 let sec = &class.sections[k];
                 let Some(f) = passed(stf.transform_point((sec.min + sec.max) / 2.0)) else { continue };
-                let [lo, hi, ..] = bd.damage[material_key(&sec.material)];
                 let f = f * scale;
-                let hit = apply_hit(class, &mut hp, k, [lo * f, hi * f, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+                // No fires or criticals start from a blast: only the lower and upper values are carried.
+                let damage = |s: &crate::data::Section| {
+                    let [lo, hi, ..] = bd.damage[material_key(&s.material)];
+                    [lo * f, hi * f, 0.0, 0.0, 0.0]
+                };
+                let hit = apply_hit(class, &mut hp, k, &damage, ms.map_or(0.0, |m| m.invuln), kind, &mut rng);
                 tally.hit(owner, se, hit.core, hit.guns);
                 if base.is_some() {
                     base_parts_burst(&mut commands, &fxl, class, stf, hit.fallen);
@@ -338,12 +343,14 @@ pub fn strikes(
         let class = &lib.classes[ship.class];
         let k = m.section;
         let Some(section) = class.sections.get(k).filter(|_| k < hp.sections.len()) else { continue };
-        let key = material_key(&section.material);
-        let Some(damage) = m.damage.get(key) else { continue };
+        if !m.damage.contains_key(material_key(&section.material)) {
+            continue;
+        }
         // The hit carries no attacker, so only the human's own ships take the difficulty factor (as fires do).
         let f = difficulty.of(None, Some((m.victim, ship.side)));
-        let damage = [damage[0] * f, damage[1] * f, damage[2], damage[3], damage[4]];
-        let hit = apply_hit(class, &mut hp, k, damage, ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        // A spill rolls on each neighbour's own material's weather potential.
+        let damage = |s: &crate::data::Section| m.damage.get(material_key(&s.material)).map_or([0.0; 5], |d| scaled(*d, f));
+        let hit = apply_hit(class, &mut hp, k, &damage, ms.map_or(0.0, |m| m.invuln), Profile::ship(ship), &mut rng);
         tally.hit(None, m.victim, hit.core, hit.guns);
     }
 }
@@ -379,7 +386,7 @@ pub fn ram_damage(
         let scale = factors.scale(Some(rammer.unwrap_or(false)), human(ship, member));
         let Some(k) = crate::collision::nearest_section(class, tf, r.at).filter(|k| *k < hp.sections.len()) else { continue };
         let d = r.damage * scale;
-        let hit = apply_hit(class, &mut hp, k, [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), false, &mut rng);
+        let hit = apply_hit(class, &mut hp, k, &|_| [d, d, 0.0, 0.0, 0.0], ms.map_or(0.0, |m| m.invuln), Profile::ship(ship), &mut rng);
         tally.hit(by, r.a, hit.core, hit.guns);
         if rammer.is_some() {
             last.0.insert(r.a, (r.b, by)); // a rock's touch has no owner to credit
