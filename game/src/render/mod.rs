@@ -26,7 +26,8 @@
 //! - `rules.rs`: the generic `materials` block, any shader of the mod on any matched retail material, one uniform for all;
 //! - `bursts.rs`: sparks, embers, fireballs, shockwaves and smoke thrown by retail effects, glowing hull scars, ether dust
 //!   and the camera jolt with its colour fringing (`shaders/burst.wesl`, `shaders/smoke.wesl`);
-//! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`).
+//! - `smoke.rs`: the retail smoke (any effect's alpha-blended smoke texture) shaded as soft, lit, curling puffs (`shaders/puff.wesl`);
+//! - `graphics.rs`: the player's quality groups, merged over the profile when a battle starts (`on_battle`).
 //!
 //! Flags are drawn by flag.rs; the profile only sets its `flag::Cloth`.
 
@@ -50,6 +51,7 @@ mod holes;
 mod kit;
 mod lights;
 pub(crate) use lights::flicker_noise;
+mod graphics;
 mod materials;
 mod nebulae;
 mod replace;
@@ -61,6 +63,7 @@ mod surfaces;
 mod tracers;
 mod trails;
 mod volnoise;
+pub use graphics::{APPLY_NOTE, CLASSIC_NOTE};
 
 /// The render profile's asset path.
 pub const PROFILE: &str = "data/render/look.json";
@@ -335,7 +338,10 @@ fn profile_json(root: &std::path::Path, base: &std::path::Path) -> Option<serde_
 pub fn plugin(app: &mut App) {
     let root = crate::assets_dir();
     let Some(v) = profile_json(root, &crate::base_assets()) else { return };
-    let look = Look::parse(&v).with_shaders(root);
+    // The profile as the mods shipped it. Each battle merges the player's quality groups over a copy (`on_battle`).
+    let mut merged = v.clone();
+    graphics::merge_over(&mut merged, &crate::menu::Settings::load().graphics_levels());
+    let look = Look::parse(&merged).with_shaders(root);
     frame::plugin(app);
     lights::plugin(app);
     if let Some(budget) = look.placed_lights {
@@ -364,7 +370,79 @@ pub fn plugin(app: &mut App) {
     if look.shadows {
         app.insert_resource(bevy::light::DirectionalLightShadowMap { size: look.shadow_map });
     }
-    app.insert_resource(look.flags).insert_resource(look).add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
+    app.insert_resource(graphics::AuthoredProfile { json: v, shaders: Some(root.to_path_buf()) })
+        .insert_resource(look.flags)
+        .insert_resource(look)
+        .add_systems(OnEnter(crate::menu::Screen::Battle), on_battle)
+        .add_systems(Update, (camera, anti_alias.after(camera), (sun, sky_light).after(crate::scenario::apply_lighting)));
+}
+
+/// A battle is starting, or the one on screen is restarting. Quality groups are merged over the loaded profile and the
+/// resulting [`Look`] is what the camera and the blocks read. Comfort zeroes named fields of that look here, after it is
+/// parsed, before it is installed.
+pub fn on_battle(world: &mut World) {
+    let Some(profile) = world.get_resource::<graphics::AuthoredProfile>().cloned() else { return };
+    let levels = world.get_resource::<crate::menu::Settings>().map(|s| s.graphics_levels()).unwrap_or([crate::menu::GraphicsLevel::High; 5]);
+    let look = graphics::look_for_battle(&profile, &levels);
+    install_battle_look(world, look);
+}
+
+/// Puts `look` where a battle reads it, and drops the camera's post stack so [`camera`] builds it again.
+fn install_battle_look(world: &mut World, look: Look) {
+    if look.shadows {
+        world.insert_resource(bevy::light::DirectionalLightShadowMap { size: look.shadow_map });
+    }
+    if let Some(budget) = look.placed_lights
+        && let Some(mut placed) = world.get_resource_mut::<crate::lamps::PlacedLights>()
+    {
+        placed.budget = budget.budget;
+        placed.clusters = budget.clusters;
+    }
+    if let Some(engines) = &look.engines
+        && let Some(mut exhaust) = world.get_resource_mut::<crate::combat::ExhaustParticles>()
+    {
+        exhaust.scale = engines.particles;
+    }
+    let cascades = shadow_cascades(&look);
+    {
+        let mut suns = world.query_filtered::<Entity, With<StyledSun>>();
+        let ids: Vec<Entity> = suns.iter(world).collect();
+        for id in ids {
+            if let Some(mut sun) = world.get_mut::<DirectionalLight>(id) {
+                sun.shadow_maps_enabled = look.shadows;
+                sun.contact_shadows_enabled = look.contact_shadows;
+            }
+            if let Some(mut cfg) = world.get_mut::<bevy::light::CascadeShadowConfig>(id) {
+                *cfg = cascades.clone();
+            }
+        }
+    }
+    world.insert_resource(look);
+    deckhands::apply_budget(world);
+    let mut cams = world.query_filtered::<(Entity, &bevy::camera::RenderTarget), With<Camera3d>>();
+    let ids: Vec<Entity> = cams.iter(world).filter(|(_, target)| !matches!(target, bevy::camera::RenderTarget::Image(_))).map(|(e, _)| e).collect();
+    for id in ids {
+        world.entity_mut(id).remove::<(
+            Bloom,
+            bevy::post_process::effect_stack::Vignette,
+            ScreenSpaceAmbientOcclusion,
+            bevy::pbr::ContactShadows,
+            bevy::core_pipeline::prepass::DepthPrepass,
+            bevy::camera::Hdr,
+            Styled,
+        )>();
+    }
+}
+
+/// The sun's shadow cascades for `look`.
+fn shadow_cascades(look: &Look) -> bevy::light::CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: look.shadow_cascades,
+        first_cascade_far_bound: look.shadow_distance / FIRST_CASCADE_DIVISOR,
+        maximum_distance: look.shadow_distance,
+        ..default()
+    }
+    .build()
 }
 
 /// The player's anti-aliasing option (off / SMAA / MSAA 4x) on every styled game camera, again whenever it changes. SSAO does
@@ -395,7 +473,13 @@ pub struct Styled;
 fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Camera3d>, Without<Styled>)>) {
     for cam in &cams {
         let mut e = commands.entity(cam);
-        e.insert((Styled, bevy::camera::Hdr, look.tonemapping, DebandDither::Enabled));
+        // A look with no bloom and no tonemap (classic) drops HDR. A loaded profile keeps it.
+        if look.bloom == 0.0 && look.tonemapping == Tonemapping::None {
+            e.remove::<bevy::camera::Hdr>();
+        } else {
+            e.insert(bevy::camera::Hdr);
+        }
+        e.insert((Styled, look.tonemapping, DebandDither::Enabled));
         if look.bloom > 0.0 {
             let mut bloom = Bloom { intensity: look.bloom, ..Bloom::NATURAL };
             if look.bloom_threshold > 0.0 {
@@ -425,7 +509,7 @@ fn camera(mut commands: Commands, look: Res<Look>, cams: Query<Entity, (With<Cam
 
 /// Distinguishes a sun we styled from a preview rig that opted out via `Styled`.
 #[derive(Component)]
-struct StyledSun;
+pub(crate) struct StyledSun;
 
 fn sun(
     mut commands: Commands,
@@ -444,13 +528,7 @@ fn sun(
             sun.shadow_maps_enabled = look.shadows;
             sun.contact_shadows_enabled = look.contact_shadows;
             sun.illuminance *= look.sun_intensity;
-            let cascades = CascadeShadowConfigBuilder {
-                num_cascades: look.shadow_cascades,
-                first_cascade_far_bound: look.shadow_distance / FIRST_CASCADE_DIVISOR,
-                maximum_distance: look.shadow_distance,
-                ..default()
-            };
-            commands.entity(e).insert((Styled, StyledSun, cascades.build()));
+            commands.entity(e).insert((Styled, StyledSun, shadow_cascades(&look)));
         }
     }
 }

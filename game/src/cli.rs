@@ -131,7 +131,7 @@ Usage: openprocyon [FLAGS]
 Play:
   --map <id>                  start a skirmish battle on the map <id>
   --mission <n>               start campaign mission <n>
-  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, ...)
+  --menu <name>               open the front end at the screen <name> (skirmish, games, create-network, graphics, ...)
   --mod <folder>              load a mod folder over the assets (repeatable, later ones win)
   --only-mod                  with --mod: load only the --mod folders, not the installed mods
   --lobby <spec>              set the skirmish lobby up from <spec> (map=<id>;points=N;limit=N;seed=N;slots=human,2*computer)
