@@ -367,7 +367,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<crate::commands::Outbox>()
         .add_systems(FixedUpdate, handle_messages.in_set(crate::battle::Step::Orders).in_set(crate::battle::BattleActive))
         .add_systems(FixedUpdate, docked_hold.in_set(crate::battle::Step::Links).in_set(crate::battle::BattleActive))
-        .add_systems(FixedUpdate, dock_glide.in_set(crate::battle::Step::Ships).after(crate::collision::sail).before(crate::out_of_map).in_set(crate::battle::BattleActive))
+        .add_systems(FixedUpdate, dock_glide.in_set(crate::battle::Step::Ships).after(crate::collision::sail).before(crate::environment::swim::contact).in_set(crate::battle::BattleActive))
         .add_systems(FixedUpdate, (ai_repair_dock, routine, tow_routine).chain().in_set(crate::battle::Step::Routines).in_set(crate::battle::BattleActive))
         .add_systems(FixedUpdate, docks_lost.in_set(crate::battle::Step::Repair).before(docked_repair).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(FixedUpdate, docked_repair.in_set(crate::battle::Step::Repair).in_set(crate::battle::BattleActive))
