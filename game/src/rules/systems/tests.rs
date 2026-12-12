@@ -250,7 +250,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         .add_systems(Update, mission_ai);
     let ship = Ship { heading: 0.0, speed: 5.0, order: EngineOrder::Full, ..Ship::new(0, Side::Player) };
     let n = lib.classes[0].sections.len();
-    let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false };
+    let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false, struck: false };
     app.insert_resource(lib);
     let ms = |stop, looping: Option<Vec<Vec3>>| MissionShip {
         id: -1,
@@ -338,7 +338,7 @@ fn ai_world() -> App {
 fn ai_ship(app: &mut App, name: &str, owner: &str, at: Vec3, follow: Option<FollowOrder>, speed: f32) -> Entity {
     let ship = Ship { heading: 0.0, speed, order: EngineOrder::Full, ..Ship::new(0, side_for(app, owner)) };
     let ms = MissionShip { name: name.into(), visible: true, follow, ..default() };
-    app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false }, Transform::from_translation(at), ms)).id()
+    app.world_mut().spawn((ship, Health { sections: vec![], core: 100.0, destroyed: false, struck: false }, Transform::from_translation(at), ms)).id()
 }
 
 #[test]
@@ -417,7 +417,7 @@ fn a_custom_missions_mines_are_units_the_rules_can_count_and_hand_over() {
     app.insert_resource(Library { classes: vec![class], guns: default(), bullets: default(), names: default(), clips: default() });
     app.world_mut().spawn((
         Ship::new(0, Side::Player),
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,
@@ -449,7 +449,7 @@ fn order_ship(app: &mut App, id: i64, owner: &str, at: Vec3) -> Entity {
     let side = side_for(app, owner);
     let ship = Ship { heading: 0.0, speed: 4.0, ang_vel: 0.3, order: EngineOrder::Full, waypoints: vec![Vec3::NEG_Z * 900.0], ..Ship::new(0, side) };
     let ms = MissionShip { id, name: format!("Ship {id}"), visible: true, ..default() };
-    let health = Health { sections: vec![], core: 100.0, destroyed: false };
+    let health = Health { sections: vec![], core: 100.0, destroyed: false, struck: false };
     app.world_mut().spawn((ship, health, Transform::from_translation(at), Visibility::Inherited, ms, crate::collision::Drift(Vec3::X * 3.0))).id()
 }
 fn once(name: &str, conds: serde_json::Value, acts: serde_json::Value) -> serde_json::Value {
@@ -855,7 +855,7 @@ fn lobby_ship(app: &mut App, side: Side, at: Vec3, primary: bool) -> Entity {
     let ship = Ship { heading: 0.0, ..Ship::new(0, side) };
     let mut e = app.world_mut().spawn((
         ship,
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::from_translation(at),
         Visibility::Inherited,
         crate::ship::FleetMember(0),
@@ -975,7 +975,7 @@ fn the_console_dispatch_is_the_same_in_a_campaign_mission() {
         .insert_resource(crate::campaign::CampaignRun { mission: "synthetic".into(), ship: None });
     let hero = app.world_mut().spawn((
         Ship::new(0, Side::Player),
-        Health { sections: vec![], core: 100.0, destroyed: false },
+        Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
         Transform::default(),
         Visibility::Inherited,
         PlayerShip,

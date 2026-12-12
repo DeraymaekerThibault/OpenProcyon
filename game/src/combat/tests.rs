@@ -1884,7 +1884,7 @@ fn dying_for(secs: f32) -> Sinking {
 
 #[test]
 fn dying_drive_is_capped_at_a_tenth_from_the_clip_start() {
-    let h = Health { sections: vec![5.0, 0.0, 7.0], core: 0.0, destroyed: true };
+    let h = Health { sections: vec![5.0, 0.0, 7.0], core: 0.0, destroyed: true, struck: false };
     assert!(dying_for(CLIP_DELAY - 0.01).drive_health(&h).is_none(), "the sections die 0.14 s after the kill, not at once");
     let wreck = dying_for(CLIP_DELAY).drive_health(&h).unwrap();
     assert_eq!(wreck.sections, vec![0.0; 3]);
@@ -1896,7 +1896,7 @@ fn dying_drive_is_capped_at_a_tenth_from_the_clip_start() {
 fn wrecked_hull_keeps_a_tenth_of_speed_and_turning() {
     let lib = crate::testutil::lib();
     let class = &lib.classes[lib.index("Ship_Navy_Cutter")];
-    let h = Health { sections: vec![1.0; class.sections.len()], core: 0.0, destroyed: true };
+    let h = Health { sections: vec![1.0; class.sections.len()], core: 0.0, destroyed: true, struck: false };
     let wreck = dying_for(CLIP_DELAY).drive_health(&h).unwrap();
     assert!((speed_factor(class, &wreck) - 0.1).abs() < 1e-6, "speed {}", speed_factor(class, &wreck));
     assert!((turn_factor(class, &wreck) - 0.1).abs() < 1e-6, "turn {}", turn_factor(class, &wreck));
@@ -2189,7 +2189,13 @@ fn the_beams_of_an_abandoned_ship_stop() {
     let ship = |app: &mut App, x: f32| {
         let guns = GunStates(vec![state(firing), state(beam::Phase::Charging { t: 0.5 })]);
         app.world_mut()
-            .spawn((Ship::new(0, Side::Player), Health { sections: vec![], core: 100.0, destroyed: false }, Fires::default(), Transform::from_xyz(x, 0.0, 0.0), guns))
+            .spawn((
+                Ship::new(0, Side::Player),
+                Health { sections: vec![], core: 100.0, destroyed: false, struck: false },
+                Fires::default(),
+                Transform::from_xyz(x, 0.0, 0.0),
+                guns,
+            ))
             .id()
     };
     let (crewed, wreck) = (ship(&mut app, 0.0), ship(&mut app, 5000.0));
@@ -2212,7 +2218,8 @@ fn vital_damage_sums_hit_points_per_section_kind() {
 }
 
 /// #950: the destroyed check holds off a ship under a script floor, but not one the black hole swallowed (no hit), and a lifeboat (no
-/// vital section) still sinks rather than being only marked dead; a hull a rule destroyed credits nobody. Asset-free.
+/// vital section) still sinks rather than being only marked dead; a hull a rule destroyed credits nobody. Once the floor goes, the held
+/// ship dies at its next hit, not before. Asset-free.
 #[test]
 fn the_destroyed_check_spares_the_floor_but_not_the_hole_or_a_boat() {
     let mut app = App::new();
@@ -2227,7 +2234,7 @@ fn the_destroyed_check_spares_the_floor_but_not_the_hole_or_a_boat() {
         .add_systems(Update, (note_damagers, deaths).chain());
     let floored = |invuln| crate::campaign::MissionShip { invuln, ..default() };
     let ship = |app: &mut App, class: usize, invuln: f32| {
-        app.world_mut().spawn((Ship::new(class, Side(1)), Health { sections: vec![0.0], core: 0.0, destroyed: false }, floored(invuln))).id()
+        app.world_mut().spawn((Ship::new(class, Side(1)), Health { sections: vec![0.0], core: 0.0, destroyed: false, struck: false }, floored(invuln))).id()
     };
     let (held, swallowed, boat, ruled) = (ship(&mut app, 0, 0.1), ship(&mut app, 0, 0.1), ship(&mut app, 1, 0.0), ship(&mut app, 0, 0.0));
     app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
@@ -2240,6 +2247,17 @@ fn the_destroyed_check_spares_the_floor_but_not_the_hole_or_a_boat() {
     assert!(!sinking(held) && !app.world().get::<Health>(held).unwrap().destroyed, "under a floor: afloat at 0");
     assert!(sinking(swallowed) && sinking(boat) && sinking(ruled), "the hole's, the boat and the rule's go down");
     assert!(app.world_mut().resource_mut::<Messages<Destroyed>>().drain().next().is_none(), "a shell between the rule and the check credits nobody");
+    // The floor goes: the held ship waits for its next hit, as the original checks only after a hit.
+    app.world_mut().get_mut::<crate::campaign::MissionShip>(held).unwrap().invuln = 0.0;
+    app.update();
+    app.update();
+    assert!(!app.world().get::<Health>(held).unwrap().destroyed, "no hit yet: still afloat at 0");
+    let class = app.world().resource::<Library>().classes[0].clone();
+    let mut hp = app.world_mut().get_mut::<Health>(held).unwrap();
+    apply_hit(&class, &mut hp, 0, &|_| [1.0, 1.0, 0.0, 0.0, 0.0], 0.0, Profile::UNCREWED, &mut Rng::default());
+    app.update();
+    let sinking = |e| app.world().get::<Sinking>(e).is_some();
+    assert!(sinking(held), "its next hit sinks it");
 }
 
 /// A ship that starts sinking sends one `Destroyed`, credited to the ship that last damaged it; the black hole's victims, hulls nobody
@@ -2255,7 +2273,7 @@ fn a_sinking_ship_sends_one_destroyed_credited_to_its_last_damager() {
         .add_message::<Destroyed>()
         .add_message::<crate::lifeboats::ShipLost>()
         .add_systems(Update, (note_damagers, deaths).chain());
-    let ship = |app: &mut App, core: f32| app.world_mut().spawn((Ship::new(0, Side::Player), Health { sections: vec![10.0], core, destroyed: false })).id();
+    let ship = |app: &mut App, core: f32| app.world_mut().spawn((Ship::new(0, Side::Player), Health { sections: vec![10.0], core, destroyed: false, struck: false })).id();
     let (first, last, victim, unhit, swallowed) = (ship(&mut app, 100.0), ship(&mut app, 100.0), ship(&mut app, 0.0), ship(&mut app, 0.0), ship(&mut app, 0.0));
     app.world_mut().entity_mut(swallowed).insert(crate::blackhole::Swallowed);
     for (shooter, victim) in [(first, victim), (last, victim), (first, swallowed)] {

@@ -383,7 +383,7 @@ mod tests {
     fn a_light_goes_out_with_its_section_or_its_ship() {
         let on_mast = PlacedLight { lumens: 1.0, flicker: 0.0, view: 100.0, section: Some(1), shown: None };
         let anywhere = PlacedLight { section: None, ..on_mast.clone() };
-        let h = |sections: Vec<f32>, destroyed: bool| Health { sections, core: 1.0, destroyed };
+        let h = |sections: Vec<f32>, destroyed: bool| Health { sections, core: 1.0, destroyed, struck: false };
         assert!(!is_out(&on_mast, None), "scenery has no health");
         assert!(!is_out(&on_mast, Some(&h(vec![0.0, 5.0], false))), "another section lost");
         assert!(is_out(&on_mast, Some(&h(vec![5.0, 0.0], false))));
@@ -397,7 +397,7 @@ mod tests {
         world.insert_resource(Time::<()>::default());
         world.insert_resource(PlacedLights { budget: DEFAULT_BUDGET, ..default() });
         world.spawn((MainCamera, GlobalTransform::default()));
-        let ship = world.spawn((Health { sections: vec![5.0, 5.0], core: 1.0, destroyed: false }, GlobalTransform::default())).id();
+        let ship = world.spawn((Health { sections: vec![5.0, 5.0], core: 1.0, destroyed: false, struck: false }, GlobalTransform::default())).id();
         let lamp = |x: f32, section| Lamp { pos: Vec3::X * x, color: Color::WHITE, lumens: 100.0, range: 10.0, radius: 0.0, flicker: 0.0, view: 100.0, section };
         world.run_system_once(move |mut c: Commands| spawn(&mut c, ship, &[lamp(5.0, None), lamp(20.0, Some(1))])).unwrap();
         let ids: Vec<Entity> = world.query_filtered::<Entity, With<PlacedLight>>().iter(&world).collect();

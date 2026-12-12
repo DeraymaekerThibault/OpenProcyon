@@ -282,6 +282,7 @@ impl Walk<'_> {
 pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: Potential, invuln: f32, kind: Profile, rng: &mut Rng) -> HitOutcome {
     let [lo, hi, crit, fire_p, fire_str] = damage(&class.sections[k]);
     let (core, before) = (hp.core, hp.sections.clone());
+    hp.struck = true;
     let mut walk = Walk { class, damage, invuln, crew: kind.crew, seen: vec![k], criticals: vec![] };
     // The roll is rounded to a whole number (nearest; the rounding mode is not confirmed), after the
     // difficulty factor has scaled `lo` and `hi`.

@@ -144,7 +144,7 @@ measured bank limit above.
   fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing, a section burnt to 0
   spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
   (crew.md; islands and dragons 0), or takes a critical when it reaches 0, one system picked uniformly from the list
-  (`HitOutcome::criticals`, which nothing in play reads yet); the destroyed check (`combat::deaths`) skips a ship under a floor and only
+  (`HitOutcome::criticals`, which nothing in play reads yet); the destroyed check (`combat::deaths`) skips a ship under a floor (left at core 0, it dies at its first hit after the floor goes, `HeldAtZero`) and only
   marks dead a ship class with no vital section; the rules' Destroy on a ship sets its core to 0 and leaves the rest to that check (the
   destruction sequence, lifeboats included; no kill credited). Not yet: rams on dragons. Unchecked: the factor on base hits and the armed asteroid sinking are the two
   checks planned in play.

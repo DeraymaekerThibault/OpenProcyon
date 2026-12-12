@@ -299,7 +299,7 @@ fn player_docks_repairs_and_leaves_its_slot_free() {
     app.world_mut().spawn((crate::course::Course, Mesh3d(line.clone())));
     app.world_mut().spawn((crate::course::Marks::test(), Mesh3d(marks.clone())));
     let (s, full) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
-    let mut hurt = Health { sections: full.sections.iter().map(|h| h * 0.2).collect(), core: full.core * 0.2, destroyed: false };
+    let mut hurt = Health { sections: full.sections.iter().map(|h| h * 0.2).collect(), core: full.core * 0.2, destroyed: false, struck: false };
     hurt.sections[0] = 0.0;
     let dockee = app.world_mut().spawn((Transform::from_xyz(100.0, 0.0, 0.0), Dockable::new(vec![point(-20.0)], true))).id();
     let me = app.world_mut().spawn((Transform::from_xyz(60.0, 0.0, 90.0), s, hurt, PlayerShip)).id();

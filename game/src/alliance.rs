@@ -452,7 +452,7 @@ mod tests {
         for (i, (owner, human)) in [("A", true), ("B", true), ("C", false)].into_iter().enumerate() {
             table.add_player(owner, Side(i as u8));
             list.insert(PlayerId(i as u8), Player { side: Side(i as u8), human });
-            w.spawn((crate::Ship::new(0, Side(i as u8)), FleetMember(0), Health { sections: vec![1.0], core: 1.0, destroyed: false }));
+            w.spawn((crate::Ship::new(0, Side(i as u8)), FleetMember(0), Health { sections: vec![1.0], core: 1.0, destroyed: false, struck: false }));
         }
         w.insert_resource(table);
         w.insert_resource(Players { list, local: PlayerId(0), ..Default::default() });

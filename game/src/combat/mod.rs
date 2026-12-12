@@ -42,6 +42,9 @@ pub struct Health {
     pub sections: Vec<f32>,
     pub core: f32,
     pub destroyed: bool,
+    /// A hit reached it since the last destroyed check (`deaths`): the check of a ship held at core 0 by a script floor waits for
+    /// the next hit once the floor is gone (#950).
+    pub struck: bool,
 }
 /// How a mission's 'Setup Island' makes the island's guns shoot: `accuracy` is the factor on the gun's burst spread (docs/re/volcanoes.md;
 /// 0 = perfect aim), a `silent` island (the Dummy stance, or a stance the original's table does not know: no scanning, #940) never
@@ -469,7 +472,7 @@ pub fn plugin(app: &mut App) {
 
 impl Health {
     pub fn new(c: &Class) -> Self {
-        Health { sections: c.sections.iter().map(|s| s.hp).collect(), core: c.core_hp, destroyed: false }
+        Health { sections: c.sections.iter().map(|s| s.hp).collect(), core: c.core_hp, destroyed: false, struck: false }
     }
     /// Multiplies every section and the core by `f` (1 keeps them, 0.5 halves them).
     pub fn scale(&mut self, f: f32) {
@@ -556,7 +559,7 @@ impl Sinking {
     /// ship still has the sections it died with. The stored `Health` is left alone: crew speech, damage looks and statistics keep
     /// reading what the hull really lost.
     pub fn drive_health(&self, h: &Health) -> Option<Health> {
-        (self.elapsed >= CLIP_DELAY).then(|| Health { sections: vec![0.0; h.sections.len()], core: h.core, destroyed: true })
+        (self.elapsed >= CLIP_DELAY).then(|| Health { sections: vec![0.0; h.sections.len()], core: h.core, destroyed: true, struck: false })
     }
 }
 
@@ -604,14 +607,36 @@ pub(crate) fn deaths(
     mut lost: MessageWriter<crate::lifeboats::ShipLost>,
     mut killed: MessageWriter<Destroyed>,
     mut last: ResMut<LastDamager>,
-    mut ships: Query<(Entity, &Ship, &mut Health, Option<&crate::campaign::MissionShip>, (Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>, Has<RuleDestroyed>))>,
+    mut ships: Query<(
+        Entity,
+        &Ship,
+        &mut Health,
+        Option<&crate::campaign::MissionShip>,
+        (Has<crate::blackhole::Swallowed>, Has<crate::lifeboats::Lifeboat>, Has<RuleDestroyed>, Has<HeldAtZero>),
+    )>,
     mut islands: Query<(Entity, &ArmedBase, &mut Health, Has<RuleDestroyed>), Without<Ship>>,
 ) {
-    for (e, ship, mut hp, mission, (swallowed, boat, ruled)) in &mut ships {
-        // The destroyed check (#950): core 0 and no script floor set. PROVISIONAL (read, not measured): the original runs it after each
-        // hit, so a ship left at 0 under a floor dies at its next hit once the floor goes; here at the next tick. The black hole's
+    for (e, ship, mut hp, mission, (swallowed, boat, ruled, held)) in &mut ships {
+        // The destroyed check (#950): core 0 and no script floor set. The original runs it after each hit, so a ship left at 0 under a
+        // floor (`HeldAtZero`) dies at its next hit once the floor is gone (`Health::struck`), or at a rule's Destroy. The black hole's
         // core is no hit: a swallowed ship dies under a floor too, as it did before #950 (PROVISIONAL, its path is not read).
-        if hp.destroyed || hp.core > 0.0 || (!swallowed && mission.is_some_and(|m| m.invuln > 0.0)) {
+        let struck = hp.struck;
+        if struck {
+            hp.struck = false;
+        }
+        if hp.destroyed || hp.core > 0.0 {
+            if held {
+                commands.entity(e).remove::<HeldAtZero>();
+            }
+            continue;
+        }
+        if !swallowed && mission.is_some_and(|m| m.invuln > 0.0) {
+            if !held {
+                commands.entity(e).insert(HeldAtZero);
+            }
+            continue;
+        }
+        if held && !struck && !swallowed && !ruled {
             continue;
         }
         hp.destroyed = true;
@@ -649,6 +674,10 @@ pub(crate) fn deaths(
         info!("{} destroyed", class.name);
     }
 }
+
+/// A ship the destroyed check found at core 0 under a script floor: once the floor is gone it dies at its next hit, not before (#950).
+#[derive(Component)]
+pub struct HeldAtZero;
 
 /// Set on a ship or island a rule's `Destroy Group/Unit` struck: its destruction is nobody's kill, even when a shell hits it between the
 /// rule and the destroyed check (`deaths`).
