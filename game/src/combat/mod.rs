@@ -108,6 +108,8 @@ pub struct Hit {
     pub victim: Entity,
     /// The attacking player's side: the shell's or blast's owner (None: a blast with no owner).
     pub side: Option<Side>,
+    /// A bullet or shell impact, not a blast: the rules' 'Group Under Attack' clock restarts on it.
+    pub gun: bool,
 }
 /// A blast (mortar, mine, star burst) struck a section of `.0`: cloaked ships drop their cloak (cloak.rs).
 #[derive(Message)]

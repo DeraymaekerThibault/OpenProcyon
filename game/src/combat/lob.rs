@@ -274,7 +274,7 @@ pub fn blasts(
                 struck = true;
             }
             if struck {
-                hits.write(Hit { shooter: by, victim: se, side: owner });
+                hits.write(Hit { shooter: by, victim: se, side: owner, gun: false });
                 splashes.write(super::Splashed(se));
             }
         }

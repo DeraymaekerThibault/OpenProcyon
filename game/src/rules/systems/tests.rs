@@ -123,7 +123,7 @@ fn a_skirmish_script_sees_damage_vital_sections_and_bases_as_a_mission_does() {
 #[test]
 fn hit_and_fire_events_reach_a_skirmish_script() {
     let (mut app, ship, base) = skirmish_rules_app(serde_json::json!({"rules": []}));
-    app.world_mut().write_message(Hit { shooter: ship, victim: base, side: None });
+    app.world_mut().write_message(Hit { shooter: ship, victim: base, side: None, gun: true });
     app.world_mut().write_message(Fired { shooter: ship, target: Some(base), bullet: "Bullet_CannonBall_Light".into(), torpedo: false, mine: false });
     app.update();
     let sc = &app.world().resource::<BattleScript>().script;
@@ -217,7 +217,7 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
         .spawn((
             ship,
             Health::new(&lib.classes[class]),
-            Transform::from_xyz(-970.0, 0.0, 450.0),
+            Transform::from_xyz(-9000.0, 0.0, 9000.0),
             Visibility::Inherited,
             PlayerShip,
             MissionShip { id: 249, name: "RLS Comet".into(), visible: true, ..default() },
@@ -225,6 +225,9 @@ fn mission_two_attack_volume_changes_base_owner_and_gunfire_advances_the_story()
         .id();
     let base = app.world_mut().spawn((MissionBase::new(24, crate::alliance::NEUTRAL), Transform::default())).id();
     app.insert_resource(lib);
+    // 'Enter Volume' latches outside on its first evaluation, then the ship sails in.
+    app.update();
+    *app.world_mut().get_mut::<Transform>(player).unwrap() = Transform::from_xyz(-970.0, 0.0, 450.0);
     app.update();
     let owner = owner_of(&app, base);
     assert_eq!(owner, "SmugglerCampEnemy");
@@ -747,6 +750,9 @@ fn placed_mines_do_not_answer_to_their_owners_name_only_to_their_group_on_every_
     app.update();
     app.world_mut().get_mut::<Health>(pirate).unwrap().destroyed = true;
     app.update();
+    assert!(!flag(&app, "pirates destroyed"), "a sinking ship is still in its groups");
+    // The world removes it after its break-up: it leaves every group.
+    app.world_mut().despawn(pirate);
     app.update();
     assert!(flag(&app, "pirates destroyed"));
 }

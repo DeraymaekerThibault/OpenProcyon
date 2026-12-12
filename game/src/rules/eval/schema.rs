@@ -223,6 +223,7 @@ rule_types! {
     IsStarmapOpen = Condition "Is Starmap Open",
     Mission9IfMortarExplodesWithinArea = Condition "Mission 9 - If Mortar explodes within Area",
     PlayerKilledAObject = Condition "Player Killed A Object",
+    PlayerWorldObjectKillCount = Condition "Player World Object Kill Count",
     NoHumanControlledShipsRemain = Condition "No Human Controlled Ships Remain",
     NoTeamHasShips = Condition "No Team Has Ships",
     SkirmishGameComplete = Condition "Skirmish Game Complete",
@@ -574,6 +575,12 @@ pub static RULE_TYPES: &[TypeDef] = &[
     cond(T::IsStarmapOpen, &[]),
     cond(T::Mission9IfMortarExplodesWithinArea, &[vol("Volume Name")]),
     cond(T::PlayerKilledAObject, &[plr("Player Name"), choice("World Object Type", &["Asteroid", "Ship"])]),
+    // PROVISIONAL: no shipped map uses it, so the field names and object type spellings are this engine's (the fields are the player,
+    // the object type, the comparison and the count).
+    cond(
+        T::PlayerWorldObjectKillCount,
+        &[plr("Player Name"), choice("World Object Type", &["Ship", "Asteroid", "Island"]), choice("Equivalence", COMPARE), num("Number Of Kills")],
+    ),
     // End conditions (`end.rs`), the same on every map.
     cond(T::NoHumanControlledShipsRemain, &[]),
     cond(T::NoTeamHasShips, &[]),

@@ -52,9 +52,10 @@ explicitly listed below; unsupported ones are logged once (`unsupported ...`) an
   that kind; the core is left out). Greater/Less Than are strict, Equal To is exact. The condition turns true as soon as every ship or
   base counted so far passes, so in practice it follows the first one; other members (rocks, animals) are not counted, and a ship or
   base with no section of the kind never passes. Every shipped use is `vitalToMission` Equal To 1 on a base: all its mission sections destroyed.
-- **Conditions** (all of a rule's conditions must hold): flags, named timers (`Start Timer` resets to 0 and runs, also when already running; timers count game time, so they hold while paused; a stopped or never-started timer makes every comparison false; Greater/Less Than are strict and Equal To holds once the elapsed time has reached the number; `Reset Timer` changes nothing in the original),
-  speech played / not yet played, Is Group In Volume / Enter Volume (polygon test), Is Group A attacking Group B, hit counts (by anyone or by a
-  player), group member counts, damage fraction, mission-essential ships, unit flag texture (original group membership), group distance, docked.
+- **Conditions** (all of a rule's conditions must hold, tested in order up to the first false one): flags, named timers (`Start Timer` resets to 0 and runs, also when already running; timers count game time, so they hold while paused; a stopped or never-started timer makes every comparison false; Greater/Less Than are strict and Equal To holds once the elapsed time has reached the number; `Reset Timer` changes nothing in the original),
+  speech played / not yet played, Is Group In Volume / Enter / Exit Volume (polygon test, "Rule conditions" below), Is Group A attacking Group B,
+  hit counts (by anyone or by a player), group member counts, damage fraction, mission-essential ships, unit flag texture (original group
+  membership), group distance, docked.
 - **Actions**: paths (with Find Closest Point, per-ship 35-unit lateral offsets as a stand-in for formations), max throttle (`Ship.cap`), AI stance,
   owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: full damage, but hits and fires leave the core and every section at least that share of their hit points, so sails, helm and guns survive;
   1.0 blocks all damage and fires. PROVISIONAL, inferred from the values the campaign uses, e.g. mission 4's towed RLS Bachanalia at 0.1
@@ -77,8 +78,46 @@ Rule list (unchecked against play): conditions run in file order and the first f
 need not be unique**: the executable carries the texts "Rule Run 10 Times in a Row" and "Duplicate Rule Name not Allowed", but nothing reads them; a rule's run counter (up on a firing pass,
 down to a floor of 0 otherwise) is never compared, and the loader appends rules without looking at names. The remake does the same (test `repeating_rules_have_no_run_limit_and_rule_names_need_not_be_unique`).
 
-PROVISIONAL in the interpreter: condition combination (AND only; no OR seen in this mission), Enter Volume is level-triggered for run-once rules
-(edge only for repeating ones), 'attacking' = attack order or fired at the group in the last 6 s, damage fraction = max(core loss, mean section loss),
+### Rule conditions (#960)
+
+- **Rule order**: a rule's conditions are tested in file order and stop at the first false one; a condition after it is not evaluated that
+  pass. A condition's first evaluation is the first pass the rule actually reaches it, not the start of the mission. PROVISIONAL: the
+  conditions that collect state as they are evaluated ('All Units from Group have entered trigger volume Once', 'Unit from Group enters
+  trigger volume ( Once per Unit )', the mission 9 mortar test) therefore collect only on the passes they are reached; whether the
+  original collects them elsewhere is not read.
+- **Group membership**: a destroyed ship stays in its groups through its break-up; it leaves every group when the world removes it (the
+  break-up starts 0.14 s after the kill, lasts the ship's explosion animation, then the removal is carried out at the start of the next
+  tick). Ships removed other ways (leaving the map, a scripted removal) and ships taken out of a group (capture, transfer) leave it too.
+  The remake removes a sunk ship the same way; its explosion length is its own break-apart clip (PROVISIONAL: the original's per-class
+  explosion animation length is not measured).
+- **Volume conditions**: Enter Volume, Exit Volume and Team Member Enters Volume each keep a latch per condition instance. The first
+  evaluation only copies the current inside/outside answer into it (no result, so a group already inside never fires Enter). After that
+  Enter is true on the pass the answer turns from outside to inside, Exit on the pass it turns from inside to outside, and the latch follows
+  the answer every pass. Inside = a ship of the group has its x, y position in the volume polygon (z ignored); non-ship members are dropped;
+  hidden and sinking ships count. Team Member Enters Volume uses the same edge over every ship of every player of the team, with no
+  visibility or alive test. An unknown volume reads as outside (Enter logs an error). Is Group In Volume is level-true: at least one member
+  inside, or with Entire Group TRUE every member inside (an emptied group counts as all inside); it counts every member, ships or not
+  (PROVISIONAL: the issue does not say that non-ships are dropped here).
+- **Player has hit Group/Unit at least X times**: true when one ship member alone has at least X hits by the player (not summed; X of 0
+  or less holds for any ship member); an unknown player or an empty group is false. PROVISIONAL: a hit is counted once per damaging hit
+  event (a shell or a blast; the remake's rams, fires and lightning record none), not confirmed against the original's unit. The remake
+  also keeps non-ship members (dragons, which are animals here) for this test and for Group Under Attack (PROVISIONAL), since mission 7
+  scores hits on dragons.
+- **Player World Object Kill Count**: the player's kill total for one object type (the battle statistics' kills by kind) compared with X
+  (Greater Than / Less Than / Equal To; any other operator, an unknown player or object type is false). No shipped mission uses it, so
+  its field names and type spellings are this engine's (PROVISIONAL).
+- **Group Destroyed**: the first evaluation latches whether the group has any member; while latched it is true on the pass the group
+  becomes empty and unlatches, so it fires once ever, and never for a group empty at its first evaluation. It reads only the member list,
+  never ship health, so it fires about 0.14 s + the explosion + one tick after the last member's kill.
+- **Group Under Attack**: true when a ship member has at least one damaging hit recorded (any attacker, any kind) and its last gunfire hit
+  (a bullet or shell impact; not a ram, fire, mortar blast or lightning) is under 2.5 s old on the game clock. That clock starts at the
+  ship's creation, so a ship hit only by other kinds counts as attacked during its first 2.5 s.
+- **Group/Unit has X damage**: per ship, damage = 1 - current/maximum, both the sum of its damage sections' hit points plus its core hit
+  points, each total truncated to a whole number. Greater Than / Less Than strict, Equal To exact, any other operator fails. The answer turns
+  true once every ship tested so far passed (ships in group order, non-ships skipped), so it is the first ship's result; an empty group is
+  false. The remake's group order is the map's listed ids of a named group, then world object id (PROVISIONAL for an owner's fleet).
+
+PROVISIONAL in the interpreter: 'attacking' = attack order or fired at the group in the last 6 s,
 camera smoothing/path speeds, music volume scale (0.5 x script volume), speech without audio shows its text for max(2 s, chars/14), and `Set Max Throttle Percent` multiplies the ordered speed.
 
 ## Clarke and space whales
@@ -320,7 +359,7 @@ This scripted ECS smoke passes; later normal-timeline handoffs still need playte
 
 Mission 3 storm/hunt sequencing: the invisible Exile is placed inside `Sloop Trigger Hunt`.
 Counting hidden ships in spatial conditions fired that rule at world initialization and sent the hunters out before the storm ride.
-Volume and distance conditions now ignore hidden/destroyed units, and visibility actions update the interpreter's snapshot immediately
+Volume and distance conditions now ignore hidden/destroyed units (the volume conditions no longer do since #960: their first evaluation latches), and visibility actions update the interpreter's snapshot immediately
 so later rules in the same tick see the world-init hiding. Nebula-entry conditions now use the moving storm's polygon offset,
 matching the existing storm hazard/carry code rather than testing the original stationary polygon.
 A second bug remained: revealing Exile still counted its initial placement inside the hunt volume as entry. `Enter Volume` now

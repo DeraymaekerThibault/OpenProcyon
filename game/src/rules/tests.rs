@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use serde_json::Value;
 use std::collections::HashMap;
 fn unit(name: &str, owner: &str, pos: Vec3) -> Unit {
-    Unit { name: name.into(), owner: owner.into(), primary: name == "RLS Comet", ..Unit::new(Entity::PLACEHOLDER, -1, pos) }
+    Unit { name: name.into(), owner: owner.into(), primary: name == "RLS Comet", speed: Some(0.0), ..Unit::new(Entity::PLACEHOLDER, -1, pos) }
 }
 fn script() -> Script {
     let m = crate::rules::BattleScript::load_id("mission01");
@@ -718,8 +718,11 @@ fn destroyed_exit_and_stopped_timer_rules() {
     let mut dead = unit("Ravage", "Pirates", Vec3::ZERO);
     dead.alive = false;
     let c = serde_json::json!({"Type": "Group Destroyed", "Group Name": "Pirates"});
-    assert!(s.cond(&c, &[dead], false));
-    assert!(!s.cond(&c, &[unit("Ravage", "Pirates", Vec3::ZERO)], false));
+    assert!(!s.cond(&c, &[unit("Ravage", "Pirates", Vec3::ZERO)], false), "the first evaluation latches");
+    assert!(!s.cond(&c, &[dead.clone()], false), "a sinking ship is still in its group");
+    dead.removed = true;
+    assert!(s.cond(&c, &[dead.clone()], false), "removed: the group is empty");
+    assert!(!s.cond(&c, &[dead], false), "once");
     let mut out = vec![];
     s.act(&serde_json::json!({"Type": "Start Timer", "Timer Name": "T"}), &[], &mut out, "t");
     s.act(&serde_json::json!({"Type": "Stop Timer", "Timer Name": "T"}), &[], &mut out, "t");
@@ -741,8 +744,9 @@ fn volumes_timers_and_speech_conditions() {
         .expect("a point inside the volume");
     let w = vec![unit("RLS Comet", PLAYER, inner)];
     let c = serde_json::json!({"Type": "Enter Volume", "Group Name": "Player0 Group,HUMAN CONTROLLED COMMAND SHIP", "Volume Name": "Meet @ Clarke"});
-    assert!(s.cond(&c, &w, false));
+    assert!(!s.cond(&c, &w, false), "inside at the first evaluation is no entry");
     assert!(!s.cond(&c, &[unit("RLS Comet", PLAYER, Vec3::splat(9999.0))], false));
+    assert!(s.cond(&c, &w, false), "back inside");
     let t = serde_json::json!({"Type": "Timer Condition", "Timer Name": "T", "Equivalence": "Greater Than", "Time in seconds": 2});
     assert!(!s.cond(&t, &w, false));
     s.timers.insert("T".into(), 3.0);
@@ -1104,10 +1108,12 @@ fn a_team_member_in_the_volume_fires_for_that_team_only() {
     let outside = [unit("a", "pirate", Vec3::new(500.0, 0.0, 500.0)), unit("b", "procyon", Vec3::ZERO)];
     assert!(!sc.cond(&cond, &outside, false), "only a Procyon ship is inside");
     let inside = [unit("a", "pirate", Vec3::ZERO)];
-    assert!(sc.cond(&cond, &inside, false));
+    assert!(sc.cond(&cond, &inside, false), "the pass a pirate ship comes in");
     let mut dead = unit("a", "pirate", Vec3::ZERO);
     dead.alive = false;
-    assert!(!sc.cond(&cond, &[dead], false), "a sunk ship does not count");
+    assert!(!sc.cond(&cond, &[dead.clone()], false), "an edge: still inside (a sinking ship is still in the world) is no entry");
+    assert!(!sc.cond(&cond, &[], false));
+    assert!(sc.cond(&cond, &[dead], false), "no alive or visibility test");
 }
 
 /// Skirmish star map: a team's objective is its point's position and its task's text; 'NO OBJECTIVE POINT' has no position.

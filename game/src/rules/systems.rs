@@ -64,6 +64,8 @@ struct Extra<'w, 's> {
     fleets: Option<Res<'w, crate::ship::Fleets>>,
     /// The map's kind: on a campaign map a ship taken by boarding leaves its named groups (`Script::leave_groups`).
     battle: Option<Res<'w, crate::scenario::Battle>>,
+    /// The battle statistics: 'Player World Object Kill Count' reads their kill counts.
+    stats: Option<Res<'w, crate::stats::GameStats>>,
     /// `--script dock` skipped the briefing already.
     dock_smoke_skipped: Local<'s, bool>,
 }
@@ -219,8 +221,6 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
         .iter()
         .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, .. }| {
             let class = &lib.classes[ship.class];
-            let secs =
-                if h.sections.is_empty() { 0.0 } else { h.sections.iter().zip(&class.sections).map(|(x, c)| 1.0 - x / c.hp.max(1.0)).sum::<f32>() / h.sections.len() as f32 };
             Unit {
                 name: m.name.as_str().into(),
                 owner: table.owner(ship.side).as_str().into(),
@@ -232,7 +232,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 heading: ship.heading,
                 speed: Some(ship.speed.abs()),
                 cloaked: cloak.is_some_and(|c| c.state == crate::cloak::State::Full),
-                damage: (1.0 - h.core / class.core_hp).max(secs).clamp(0.0, 1.0),
+                damage: ship_damage(class, h),
                 vital: Some(crate::combat::vital_damage(&class.sections, &h.sections)),
                 docked_at: docker.and_then(crate::docking::Docker::docked_with),
                 lifeboat: boat,
@@ -240,6 +240,14 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
             }
         })
         .collect()
+}
+
+/// A ship's damage as the rules read it ('Group/Unit has X damage', docs/re/campaign.md): 1 - current over maximum hit points, each the
+/// sum over its sections plus its core, truncated to a whole number.
+pub(crate) fn ship_damage(class: &crate::data::Class, h: &Health) -> f32 {
+    let max = (class.sections.iter().map(|c| c.hp).sum::<f32>() + class.core_hp).trunc();
+    let now = (h.sections.iter().sum::<f32>() + h.core).trunc();
+    if max > 0.0 { 1.0 - now / max } else { 0.0 }
 }
 
 /// One frame of the battle's script, a mission's or a skirmish map's: the same unit list, events and effects for both.
@@ -298,7 +306,7 @@ fn update(
     let world = build_world(script, WorldKind::Battle, &ships, &animals, &rocks, &extra.fx, &lib);
     let owner_of = |e: Entity| world.iter().find(|u| u.e == e).map(|u| u.owner.to_string());
     for h in hits.read() {
-        script.record_hit(owner_of(h.shooter).as_deref(), h.victim);
+        script.record_hit(owner_of(h.shooter).as_deref(), h.victim, h.gun);
     }
     for fr in fired.read() {
         script.record_fire(fr.shooter, fr.target);
@@ -324,6 +332,9 @@ fn update(
         for e in &extra.voices {
             commands.entity(e).despawn();
         }
+    }
+    if let Some(stats) = extra.stats.as_deref() {
+        script.kill_counts = stats.players.iter().flat_map(|(p, l)| l.kills.iter().map(move |(k, n)| ((p.clone(), *k), *n))).collect();
     }
     script.in_nebula = extra.in_nebula.as_ref().map(|n| n.0.clone()).unwrap_or_default();
     let (fxs, voice) = script.step(&world, dt, opening);
