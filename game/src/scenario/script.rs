@@ -14,7 +14,7 @@ pub fn scripted_steps(
     cfg: Res<Config>,
     mut command: Query<&mut TargetSlot, With<crate::PlayerShip>>,
     mut orbit: ResMut<Orbit>,
-    mut ships: Query<(Entity, &mut Ship)>,
+    mut ships: Query<(Entity, &mut Ship, &Transform)>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     time: Res<Time<Virtual>>,
     loading: Option<Res<crate::loading::Loading>>,
@@ -48,16 +48,16 @@ pub fn scripted_steps(
         }
     }
     if cfg.script == Some(Script::Speedtest) {
-        for (_, mut s) in &mut ships {
+        for (_, mut s, _) in &mut ships {
             if s.side == Side::Player {
                 s.order = EngineOrder::from_index(((cfg.frame / 90) % 4) as usize).unwrap_or_default();
             }
         }
     }
     if cfg.script == Some(Script::Course) && cfg.frame == 3 {
-        for (_, mut s) in &mut ships {
+        for (_, mut s, tf) in &mut ships {
             if s.side == Side::Player {
-                s.waypoints = vec![Vec3::new(-90.0, 0.0, -80.0), Vec3::new(40.0, 0.0, -200.0)];
+                s.set_course(tf.translation, [Vec3::new(-90.0, 0.0, -80.0), Vec3::new(40.0, 0.0, -200.0)]);
                 s.order = EngineOrder::Full;
                 s.goal = None;
             }
@@ -69,7 +69,7 @@ pub fn scripted_steps(
         && let Ok(mut slot) = command.single_mut()
         && slot.ordered().is_none()
     {
-        *slot = TargetSlot::order(ships.iter().find(|(_, s)| s.side == Side::Enemy).map(|(e, _)| e), None);
+        *slot = TargetSlot::order(ships.iter().find(|(_, s, _)| s.side == Side::Enemy).map(|(e, ..)| e), None);
         if cfg.script == Some(Script::Target) {
             orbit.focus = slot.target(); // screenshots look at the target
         }

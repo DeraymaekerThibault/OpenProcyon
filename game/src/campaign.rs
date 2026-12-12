@@ -28,9 +28,6 @@ pub struct MissionShip {
     /// Per-ship 'Create Lifeboats' flag (rule `Set Lifeboat Creation State`): false until a rule sets it. Mission-start saves restart
     /// the mission, so the rules re-apply it and nothing else needs to persist it.
     pub create_lifeboats: bool,
-    /// 'Set Group/Unit Border Zone': the volume the ship is leashed to, and the 'Return Point' it heads for when outside.
-    pub border: Option<String>,
-    pub return_point: Option<Vec3>,
     /// 'Set Group/Unit AI Captain' Captain_Human: no captain AI of its own; it takes the human fleet's orders.
     pub human: bool,
     /// 'Set Group/Unit Warning Shot Mode': its shells do no damage (mission 5's dummy charge).
@@ -63,8 +60,6 @@ impl Default for MissionShip {
             looping: None,
             stop_at_end: false,
             create_lifeboats: false,
-            border: None,
-            return_point: None,
             human: false,
             warning_shots: false,
             ram: false,

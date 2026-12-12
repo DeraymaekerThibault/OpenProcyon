@@ -159,7 +159,7 @@ pub(super) fn grapple_orders(
         // centres within it), then brings a harpoon to bear and fires.
         let surface = tf.translation.distance(ttf.translation) - lib.classes[ship.class].radius - lib.classes[tship.class].radius;
         if surface > reach {
-            ship.waypoints = vec![ttf.translation];
+            ship.set_course(tf.translation, [ttf.translation]);
             ship.order = EngineOrder::Full;
             continue;
         }
@@ -169,7 +169,7 @@ pub(super) fn grapple_orders(
             commands.entity(e).remove::<GrappleOrder>();
         } else if let Some(heading) = bearing_heading(&lib, &ship, health, guns, tf.translation, ttf.translation) {
             // No harpoon covers the target (they face the beam or the stern): turn slowly until the nearest one does.
-            ship.waypoints = vec![tf.translation + Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * TURN_LEG];
+            ship.set_course(tf.translation, [tf.translation + Vec3::new(-ops::sin(heading), 0.0, -ops::cos(heading)) * TURN_LEG]);
             ship.order = EngineOrder::Slow;
         }
     }

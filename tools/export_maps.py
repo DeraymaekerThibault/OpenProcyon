@@ -111,6 +111,11 @@ def parse_twt(text):
         m["campaign"] = True
     size, buf = metadata.get("World Size - Max"), metadata.get("World Buffer Size")
     m["world_half"] = size[0] - buf if size is not None and buf is not None else None
+    # The whole world box, buffer band included (game axes x, y, z): a ship's default border zone (#951). Additive; absent when the
+    # world gives none.
+    low = metadata.get("World Size - Min")
+    if size is not None and low is not None:
+        m["world_min"], m["world_max"] = low, size
     for b in list(blocks(nodes, "Team List - Element"))[
         : metadata.get("Team List - Size", 0)
     ]:

@@ -536,15 +536,23 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
     match kind {
         &Kind::Move { ship, to, append } => {
             release(world, ship);
-            if direct(world, ship, player) {
-                if let Some(mut s) = world.get_mut::<Ship>(ship) {
+            // The point goes through the ship's follower, clamped to its border zone once, as it is given (a captain's destination too).
+            let pos = world.get::<Transform>(ship).map_or(Vec3::ZERO, |t| t.translation);
+            let direct = direct(world, ship, player);
+            let mut to = to;
+            if let Some(mut s) = world.get_mut::<Ship>(ship) {
+                if direct {
                     if !append {
                         s.waypoints.clear();
                     }
-                    s.waypoints.push(to);
+                    let end = s.waypoints.len();
+                    to = s.add_waypoint(pos, end, to);
                     sail_on(&mut s);
+                } else {
+                    to = s.zone.clamp(pos, to);
                 }
-            } else if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
+            }
+            if !direct && let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
                 p.move_to(to);
             }
             record_move_mark(world, player, to);
@@ -553,11 +561,14 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if *ends {
                 release(world, *ship);
             }
+            let pos = world.get::<Transform>(*ship).map_or(Vec3::ZERO, |t| t.translation);
+            let mut last = points.last().copied();
             if let Some(mut s) = world.get_mut::<Ship>(*ship) {
-                s.waypoints.clone_from(points);
+                s.set_course(pos, points.iter().copied());
+                last = s.waypoints.last().copied().or(last);
                 sail_on(&mut s);
             }
-            if let Some(&last) = points.last() {
+            if let Some(last) = last {
                 record_move_mark(world, player, last);
             }
         }

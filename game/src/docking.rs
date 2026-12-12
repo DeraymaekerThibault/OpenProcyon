@@ -541,7 +541,7 @@ fn tow_routine(
             commands.entity(tower).remove::<Tower>();
             sh.halt();
         } else {
-            sh.waypoints = vec![(front - (rear - here)).with_y(here.y)];
+            sh.set_course(here, [(front - (rear - here)).with_y(here.y)]);
             sh.goal = None;
             sh.order = EngineOrder::Full;
         }
@@ -717,7 +717,7 @@ fn wait_phase(st: &Step, dockable: &mut Dockable, docker: &mut Docker, ship: &mu
         ship.waypoints.clear();
         ship.order = EngineOrder::Stop;
     } else {
-        ship.waypoints = vec![p.with_y(here.y)];
+        ship.set_course(here, [p.with_y(here.y)]);
         ship.goal = None;
         ship.order = EngineOrder::Emergency;
     }

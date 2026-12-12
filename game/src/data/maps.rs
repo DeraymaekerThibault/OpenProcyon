@@ -90,6 +90,13 @@ pub struct MapDoc {
     /// Half the side of the map's square (default 1000).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub world_half: Option<f64>,
+    /// The world box's low corner, buffer band included (game axes x, y, z; retail `World Size - Min`): with `world_max`, a ship's
+    /// default border zone (#951). Optional, added after format 1 was frozen: without both, the zone is the square of `world_half`.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub world_min: Option<[f64; 3]>,
+    /// The world box's high corner (retail `World Size - Max`); see `world_min`.
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub world_max: Option<[f64; 3]>,
     /// The map's campaign flag (retail `IsCampaign`: the 13 missions and both tutorials). On a campaign map a computer ship looks for
     /// a target and a repair dock only within its scan range, a tender gives the full refit, and the change-command-ship key does
     /// nothing (`scenario::Battle`); the skirmish map lists leave it out (`menu::skirmish_maps`). Default: `true` for a map with a `mission.json` (a custom mission, or an import from before the
@@ -175,6 +182,14 @@ impl MapDoc {
     /// `world_half`, default 1000.
     pub fn half(&self) -> f64 {
         self.world_half.unwrap_or(1000.0)
+    }
+    /// A ship's default border zone (#951), game axes (x, y): `world_min`..`world_max` when both are given and each low corner lies
+    /// below the high one, else the square of `half`.
+    pub fn world_box(&self) -> ([f64; 2], [f64; 2]) {
+        match (self.world_min, self.world_max) {
+            (Some(lo), Some(hi)) if lo[0] < hi[0] && lo[1] < hi[1] => ([lo[0], lo[1]], [hi[0], hi[1]]),
+            _ => ([-self.half(), -self.half()], [self.half(), self.half()]),
+        }
     }
     /// Whether the map asks for a star map picture: `true` or a non-empty name.
     pub fn wants_backdrop(&self) -> bool {
@@ -655,6 +670,12 @@ mod tests {
         assert_eq!(d.alliances, Some(vec![["A".to_string(), "B".to_string()]]));
         assert_eq!((d.sky.as_deref(), d.music.as_deref(), d.half()), (Some("skybox_99_Layer1"), Some("Track"), 1500.5));
         assert!(d.wants_backdrop() && d.schema.is_some() && d.name_id.is_some() && d.desc_id.is_some());
+        assert_eq!(d.world_box(), ([-1500.5, -1500.5], [1500.5, 1500.5]), "no world box: the square of world_half");
+        let boxed = MapDoc::from_value(&json!({"world_half": 1600, "world_min": [-2100, -1750, -750], "world_max": [2100, 1750, 750]}));
+        assert_eq!(boxed.world_box(), ([-2100.0, -1750.0], [2100.0, 1750.0]), "the world box, buffer band included");
+        assert_eq!(MapDoc::from_value(&json!({"world_min": "x", "world_max": [1, 2, 3]})).world_box(), ([-1000.0, -1000.0], [1000.0, 1000.0]));
+        let swapped = MapDoc::from_value(&json!({"world_half": 500, "world_min": [2000, 2000, 0], "world_max": [-2000, -2000, 0]}));
+        assert_eq!(swapped.world_box(), ([-500.0, -500.0], [500.0, 500.0]), "a box with its corners swapped is no box");
         let l = d.lighting.as_ref().unwrap();
         assert_eq!(
             (l.roof.as_ref().unwrap().at(2), l.roof_direction.as_ref().unwrap().at(2), l.floor.as_ref().unwrap().numbers().count(), l.ambient.as_ref().unwrap().at(3)),
@@ -780,6 +801,8 @@ mod tests {
             "backdrop",
             "lighting",
             "world_half",
+            "world_min",
+            "world_max",
             "alliance_change",
             "alliances",
             "islands_make_sounds",

@@ -931,10 +931,19 @@ fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
     assert!(waypoints(&app).is_empty(), "a far move does nothing");
     send(&mut app, Kind::Move { ship: me, to: near, append: false });
     frame(&mut app, 40);
-    assert_eq!(waypoints(&app), vec![near], "a point on the bound applies");
+    // A point on the bound applies; the ship's border zone (the world box) then clamps it to the box's edge (#951).
+    let applied = waypoints(&app);
+    let world = app.world().get::<Ship>(me).unwrap().zone.world;
+    assert!(applied.len() == 1 && ((applied[0].x - world.max.x).abs() < 1e-2 || (-applied[0].z - world.max.y).abs() < 1e-2), "{applied:?}");
     send(&mut app, Kind::Course { ship: me, points: vec![Vec3::X, far, Vec3::Z], release: false });
     frame(&mut app, 40);
-    assert_eq!(waypoints(&app), vec![near], "a course with one far point is dropped whole");
+    assert_eq!(waypoints(&app), applied, "a course with one far point is dropped whole");
+    // A fleet captain's destination is clamped once, when the order is given.
+    let captain = app.world().resource::<crate::ship::Fleets>().groups.values().next().unwrap().members[1];
+    send(&mut app, Kind::Move { ship: captain, to: Vec3::new(5000.0, 0.0, 0.0), append: false });
+    frame(&mut app, 40);
+    let dest = app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination;
+    assert_eq!(dest, Some(Vec3::new(world.max.x, 0.0, 0.0)), "the captain's destination is on the box's edge");
     send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(far) });
     send(&mut app, Kind::Lob { ship: me, shot: Some((2, far)) });
     frame(&mut app, 40);

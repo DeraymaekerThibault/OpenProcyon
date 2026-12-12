@@ -248,9 +248,10 @@ fn callouts(
     let mut hazards = vec![];
     let mut reports = vec![];
     hazards.extend(world.sensors.hazards_at(here));
-    if let Some(m) = world.mission.as_deref_mut()
-        && std::mem::take(&mut m.script.helm_off_course)
-    {
+    // The rule's helm line, or the command ship outside its border zone (`border::think` zeroes its throttle at every think; the
+    // line's cooldown spaces the repeats).
+    let rule_line = world.mission.as_deref_mut().is_some_and(|m| std::mem::take(&mut m.script.helm_off_course));
+    if rule_line || (!hp.destroyed && !ship.zone.contains(here)) {
         reports.push("out_of_bounds");
     }
     let near = |p: Vec3, r: f32| p.distance(here) < r;
