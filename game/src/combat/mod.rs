@@ -551,6 +551,11 @@ impl Sinking {
         Sinking { elapsed: 0.0, nodes: None, wiped: false }
     }
 
+    #[cfg(test)]
+    pub(crate) fn advance(&mut self, seconds: f32) {
+        self.elapsed += seconds;
+    }
+
     /// What the dying hull's drive sees (docs/re/effects.md "Death drive"): from `CLIP_DELAY` after the kill every section is at 0 HP,
     /// so the speed and turning losses sit at their 0.9 cap and thrust, top speed and rudder torque are 0.1 of normal. Before that the
     /// ship still has the sections it died with. The stored `Health` is left alone: crew speech, damage looks and statistics keep

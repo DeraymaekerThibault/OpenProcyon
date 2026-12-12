@@ -431,6 +431,8 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 // Islands and dragons take it through the same hit routine (#950; PROVISIONAL, no retail script aims it at one): no
                 // attacker, so only an island of a human player takes the factor (no dragon is a human player's).
                 let (lib, difficulty) = (env.lib, env.difficulty);
+                // The scars it scatters (#964): on each ship and island that is neither dying nor fully invulnerable.
+                let mut scarred: Vec<Entity> = u.iter().copied().filter(|&e| matches!(env.bases.get(e), Ok((.., Some((_, h)))) if !h.destroyed)).collect();
                 each_island(env.bases, &u, |(base, owner), h| {
                     let scale = difficulty.scale(None, difficulty.human(None, owner));
                     crate::combat::fraction_hit(&lib.classes[base.class], h, p, 0.0, scale, None);
@@ -444,6 +446,9 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                     // No attacker: only a human player's ships take the difficulty factor, by owner; an allied computer ship (mission 2's
                     // SS Coventry) takes the damage whole.
                     let human = env.difficulty.human(None, s.ship.side);
+                    if !s.health.destroyed && s.mission.invuln < 1.0 {
+                        scarred.push(s.entity);
+                    }
                     let core = crate::combat::fraction_hit(&env.lib.classes[s.ship.class], &mut s.health, p, s.mission.invuln, env.difficulty.scale(None, human), Some(&s.ship));
                     // No attacker: the core it takes counts only as the owner's damage taken.
                     let victim = s.entity;
@@ -454,7 +459,12 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                             }
                         });
                     }
-                })
+                });
+                commands.queue(move |w: &mut World| {
+                    if let Some(mut out) = w.get_resource_mut::<Messages<crate::decals::Scatter>>() {
+                        out.write_batch(scarred.into_iter().map(|owner| crate::decals::Scatter { owner, fraction: p }));
+                    }
+                });
             }
             // The ship's one hold, the right-click menu's Hold (`ship::set_hold`), on every map: the controls stop at once (a later
             // order in the same pass still counts), the marker follows. Ships only: a dragon is not held.
