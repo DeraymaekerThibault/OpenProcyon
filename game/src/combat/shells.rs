@@ -306,8 +306,8 @@ pub(super) fn apply_hit(class: &Class, hp: &mut Health, k: usize, damage: Potent
     HitOutcome { fire, core: core_lost(core, hp.core), guns: guns_on(class, &fallen), fallen, criticals: walk.criticals, dropped }
 }
 
-/// The material effect a struck section throws (decoded): wood and reinforced wood splinter, stone throws chunks, iron and cloth
-/// nothing; only for shells whose upper damage on that material is over 10. The caller rolls the 50 % chance.
+/// The material effect a struck section throws (decoded): wood and reinforced wood splinter, stone throws chunks, iron, cloth and
+/// dragon nothing; only for shells whose upper damage on that material is strictly over 10 (the lower damage does not matter).
 fn splinter_fx(key: &str, upper: f32) -> Option<&'static str> {
     match key {
         _ if upper <= 10.0 => None,
@@ -315,6 +315,33 @@ fn splinter_fx(key: &str, upper: f32) -> Option<&'static str> {
         "Stone" => Some("Rock_Chunks"),
         _ => None,
     }
+}
+
+/// A shell's section hit (after the ricochet roll failed) on a ship, island or base `host`: the material effect at the hit point with
+/// the shell's orientation, riding on the struck object, when the material and damage qualify (`splinter_fx`) and the cosmetic gate
+/// passes (`fx::spawn_section_fx`: a draw from the effect stream, then the camera within 300 units; #964). No draw at all when the
+/// material or damage does not qualify. Gravity charges never get here on a ship (they burst on the hull).
+fn section_fx(commands: &mut Commands, bd: &BulletDef, key: &str, at: Vec3, vel: Vec3, (host, htf): (Entity, &Transform)) {
+    if let Some(name) = splinter_fx(key, bd.damage[key][1]) {
+        let world = Transform::from_translation(at).looking_to(vel.normalize_or(Vec3::NEG_Z), Vec3::Y);
+        fx::spawn_section_fx(commands, name, world, Some((host, *htf)));
+    }
+}
+
+/// The scar a shell with a decal size leaves on section `k` (material `material`) of `owner` at world point `at`, travelling along
+/// `vel` (#964). None when the owner is dying (`hp.destroyed`: a dying object counts as fully invulnerable from the moment its kill
+/// begins); full script invulnerability is the caller's.
+fn scar(bd: &BulletDef, hp: &Health, material: &str, k: usize, (owner, otf): (Entity, &Transform), at: Vec3, vel: Vec3) -> Option<crate::decals::Scar> {
+    let size = bd.decal.filter(|_| !hp.destroyed)?;
+    let inv = otf.to_matrix().inverse();
+    Some(crate::decals::Scar {
+        owner,
+        section: k,
+        local: inv.transform_point3(at),
+        dir: inv.transform_vector3(vel).normalize_or_zero(),
+        material: crate::combat::material_key(material),
+        size,
+    })
 }
 
 /// A base part brought down plays its destruct effect at once at the effect's point in the base frame (start times are ignored on
@@ -683,12 +710,8 @@ pub(super) fn shells(
             sfx.write_batch(bd.impact_sound(key, at, &mut rng));
             base_parts_burst(&mut commands, &fxl, class, btf, outcome.fallen);
             hit_fx(&mut commands, &fxl, bd, at, s.vel, None, Surface { body: Some(be), normal, material: Some(key) });
-            // Decoded: a struck wood section splinters and a stone one throws chunks, half the time (the original also needs the
-            // hit within 300 of the camera; not gated here, far hits are unseen anyway).
-            if let Some(name) = splinter_fx(key, bd.damage[key][1]).filter(|_| rng.f() < 0.5) {
-                let t = Transform::from_translation(at);
-                fx::spawn(&mut commands, &fxl, name, None, t, t, true);
-            }
+            section_fx(&mut commands, bd, key, at, s.vel, (be, btf));
+            scars.write_batch(scar(bd, &hp, &class.sections[k].material, k, (be, btf), at, s.vel));
             // A star mortar bursts where it struck, after its direct hit.
             if matches!(s.payload, Payload::Blast { .. }) {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
@@ -744,8 +767,8 @@ pub(super) fn shells(
             }
             crate::queue_removal(&mut commands, e);
         } else if let Some(t) = ground {
-            // Land: the shot is spent with its impact; explosive and lobbed shells burst there. PROVISIONAL (not decoded): the
-            // island hit effect the original shows half the time near the player, and how a section hit ricochets.
+            // Land: the shot is spent with its impact; explosive and lobbed shells burst there. A hit on the island or base mesh
+            // between sections plays only the shell's own impact effect (#964): no material effect, no scar.
             let at = p0.lerp(p1, t.min(1.0));
             if !s.harmless && (s.aim.is_some() || matches!(s.payload, Payload::Blast { .. } | Payload::Nova | Payload::Grav { .. } | Payload::Mine { .. })) {
                 detonate.write(Detonate { bullet: s.bullet.clone(), at, shooter: Some(s.shooter), owner: Some(s.side) });
@@ -880,14 +903,10 @@ pub(super) fn hit_ship(
     for &(j, c) in &outcome.criticals {
         debug!("critical on {} of {}: {}", class.sections[j].label, class.name, class.sections[j].criticals[c]);
     }
-    if let (Some(size), true) = (bd.decal, invuln < 1.0) {
-        let inv = stf.to_matrix().inverse();
-        let material = if sec.material.contains("Cloth") { "Cloth" } else { key };
-        scars.write(crate::decals::Scar { ship: se, section: k, local: inv.transform_point3(at), dir: inv.transform_vector3(s.vel).normalize_or_zero(), material, size });
+    if invuln < 1.0 {
+        scars.write_batch(scar(bd, hp, &sec.material, k, (se, stf), at, s.vel));
     }
-    if let Some(name) = splinter_fx(key, bd.damage[key][1]).filter(|_| rng.f() < 0.5) {
-        spawn_on(commands, fxl, name, Transform::from_translation(at), Some((se, stf)), fx::Origin { host: Some(se), ..default() });
-    }
+    section_fx(commands, bd, key, at, s.vel, (se, stf));
     if let Some(fire_str) = outcome.fire {
         // The flame takes the shell's orientation (its up axis tilts with a steep shot), in the hull's frame. PROVISIONAL: the original's
         // conversion of that basis into the hull's frame was not decoded.
@@ -972,5 +991,22 @@ mod net_sail_tests {
     fn no_net_is_drawn_when_the_ship_has_no_cloth() {
         let class = class(vec![hull(Vec3::ZERO)]);
         assert!(verts(&class, Vec3::ZERO).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod section_fx_tests {
+    use super::splinter_fx;
+
+    /// #964: the material effect needs the shell's upper damage on that material strictly above 10; iron, cloth and dragon have none.
+    #[test]
+    fn only_wood_and_stone_struck_harder_than_10_throw_an_effect() {
+        assert_eq!(splinter_fx("Wood", 10.0), None);
+        assert_eq!(splinter_fx("Wood", 11.0), Some("Splintering_Wood"));
+        assert_eq!(splinter_fx("Reinforced", 11.0), Some("Splintering_Wood"));
+        assert_eq!(splinter_fx("Stone", 11.0), Some("Rock_Chunks"));
+        for key in ["Iron", "Cloth", "Dragon"] {
+            assert_eq!(splinter_fx(key, 100.0), None, "{key}");
+        }
     }
 }
