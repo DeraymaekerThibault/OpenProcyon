@@ -20,7 +20,8 @@ pub enum IslandStance {
 }
 
 impl IslandStance {
-    /// The stance a `Setup Island`'s 'AI Stance' field names; none when the field is missing (the setup then sets Aggressive).
+    /// The stance a `Setup Island`'s 'AI Stance' text names: the three names exactly, anything else Unknown. (A missing field is the
+    /// setup's business: it sets Aggressive.)
     pub fn parse(text: &str) -> Self {
         match text {
             "Stance_Aggressive" => Self::Aggressive,

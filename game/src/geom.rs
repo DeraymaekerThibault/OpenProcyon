@@ -51,8 +51,9 @@ pub fn surface_distance(a: (Vec3, f32), b: (Vec3, f32)) -> f32 {
     a.0.distance(b.0) - a.1 - b.1
 }
 
-/// The range test of every scan (#955, shared with #954's sight): the surface distance between the two bodies' bounding spheres is
-/// at most `range`. The one exception, a volcano's candidate test, measures centre distance (`combat::islands`).
+/// The range test of the island scan (#955), meant for every scan and sight test (#954 moves the sight test, still strict, onto it):
+/// the surface distance between the two bodies' bounding spheres is at most `range`. A volcano's candidate test measures centre
+/// distance instead (`combat::islands`).
 pub fn in_range(a: (Vec3, f32), b: (Vec3, f32), range: f32) -> bool {
     surface_distance(a, b) <= range
 }

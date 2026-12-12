@@ -10,7 +10,7 @@ Sources: the retail island world objects, the gun and bullet definitions they na
 ## Island and volcano AI (#955)
 
 Ranges. Every range test below, and every captain's scan, measures the surface distance (centre distance less both bounding radii)
-and accepts "less than or equal" (`geom::in_range`, shared with sight, #954); the one exception is the volcano's candidate test, a
+and accepts "less than or equal" (`geom::in_range`; the sight test moves onto it with #954); the one exception is the volcano's candidate test, a
 centre distance. A body's bounding radius is its collision sphere's: the four armed asteroids set one in their collision data (10,
 6.3, 6.5, 4.05); every other object takes half the diagonal of the box around all its model's vertices. That gives the volcanoes
 R = 162.32, 113.01, 69.89, 130.11, 74.28, 70.35, 68.15 (volcanoes 1 to 7), as the import has them. The scan range of an island or base
@@ -30,7 +30,7 @@ never fires. Volcanoes have no stance. One think:
 - Dummy clears the target (and every gun's) and stops. Otherwise nothing at all when no gun is alive.
 - Neutral: candidates are ships, islands and bases, and dragons that hold this island as their target. Aggressive: ships, islands and
   bases, with no such test. Both keep the candidates hostile to the island's owner (the relation test, #940), drawn, not a fully
-  cloaked ship its owner does not know, and alive; the nearest within the scan range becomes the target, replacing the held one (with
+  cloaked ship its owner does not know, and alive (no nebula line test, as a captain's scan); the nearest within the scan range becomes the target, replacing the held one (with
   none, the held target stays: it is not dropped for distance). PROVISIONAL: a held target that is gone or dead is dropped.
 - Then, with a held target: one that has turned friendly is cleared; else a friendly ship on the line from the island to it (the
   segment against friendly ships' bounding spheres) holds fire until the next think; else every gun takes the target and fires on its

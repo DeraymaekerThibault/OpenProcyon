@@ -512,11 +512,11 @@ pub(super) fn shells(
                 })
                 .or_else(|| s.target.and_then(|target| animals.get(target).ok()).filter(|(_, _, animal)| animal.visible).map(|(_, tf, animal)| (tf.translation, animal.velocity)))
                 // An island or base (a captain's or player's target handed to a torpedo launcher, #955): its position. PROVISIONAL: which
-                // islands a torpedo gives up on is not read; a dead or hidden one is, as a ship.
+                // islands a torpedo gives up on is not read; a dead, hidden or no longer hostile one is, as a ship.
                 .or_else(|| {
                     s.target
                         .and_then(|target| bases.get(target).ok())
-                        .filter(|(.., h, _, v)| !h.destroyed && *v != Some(&Visibility::Hidden))
+                        .filter(|(.., h, base, v)| !h.destroyed && *v != Some(&Visibility::Hidden) && table.hostile(base.side, s.side))
                         .map(|(_, tf, ..)| (tf.translation, Vec3::ZERO))
                 });
             // A torpedo whose target is gone (destroyed, despawned, released or cloaked) keeps its thrust and flies straight on until
