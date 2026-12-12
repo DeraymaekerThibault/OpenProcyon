@@ -491,6 +491,31 @@ fn op_teleport_places_a_mixed_group_in_its_layout_turned_to_the_heading_and_at_r
     assert!(tf.rotation.dot(Quat::IDENTITY).abs() > 0.99999, "and is not turned");
 }
 
+/// 'Set Group/Unit AI Captain' with Captain_Human hands each ship of the group to the human in turn: every one is human-captained and
+/// joins the human's fleet, and the last becomes its command ship (#960).
+#[test]
+fn a_human_captain_hands_each_ship_of_the_group_to_the_human() {
+    let mut app = order_app(serde_json::json!({
+        "players": ["Player0 Group", "Navy"],
+        "groups": {"Fleet": [1, 2]},
+        "rules": [once("hand over", init(), serde_json::json!([{"Type": "Set Group/Unit AI Captain", "Group/Unit Name": "Fleet", "AI Stance": "Captain_Human"}]))],
+    }));
+    let human = side_for(&app, "Player0 Group");
+    app.world_mut().resource_mut::<crate::ship::Fleets>().local = human;
+    let ships = [1, 2].map(|id| {
+        let e = order_ship(&mut app, id, "Navy", Vec3::ZERO);
+        app.world_mut().entity_mut(e).insert(crate::ship::FleetMember(id as usize));
+        e
+    });
+    app.update();
+    for e in ships {
+        assert!(app.world().get::<MissionShip>(e).unwrap().human, "human-captained");
+        assert_eq!(app.world().get::<Ship>(e).unwrap().side, human, "in the human's fleet");
+    }
+    assert!(app.world().get::<crate::commands::Commander>(ships[1]).is_some(), "the last ship handed over commands the fleet");
+    assert!(app.world().get::<crate::commands::Commander>(ships[0]).is_none());
+}
+
 fn spawned_entity(app: &mut App) -> Entity {
     let mut q = app.world_mut().query::<(Entity, &MissionShip)>();
     q.iter(app.world()).find(|(_, m)| m.id == -1).map(|(e, _)| e).expect("spawned")

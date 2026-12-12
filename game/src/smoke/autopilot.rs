@@ -107,7 +107,7 @@ fn drive_lent(
         }
     }
     autopilot_dock(&mission.script, world, &mission.data, extra);
-    autopilot_tow(&mission.script, world, &mission.data, extra);
+    autopilot_tow(&mission.script, world, extra);
     // While running, the fleet follows in formation with cease fire, as a player would order from the fleet bar: left to their
     // own captains the escorts stay and fight a battle they cannot win (mission 3's ambush). Released when the run ends.
     let flee = fleeing(&mission.script);
@@ -176,7 +176,7 @@ fn drive_lent(
             .collect();
         let course = |ships: &Query<RuleShip>| ships.iter().find(|s| s.primary).map(|s| (s.entity, s.ship.waypoints.clone()));
         let before = course(ships);
-        autopilot(&mission.script, world, &mission.data, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
+        autopilot(&mission.script, world, rocks, &base_ids, &boats, ships, target, &mortars, &sight, lib, &mut extra.pilot);
         // A new course from the autopilot is a move order, as a player's click: it ends a hold (mission 1 holds the player's ship at
         // its tender cutscene and never releases it; a player clicks on the water).
         if let Some((e, now)) = course(ships)
@@ -323,9 +323,9 @@ fn defend_task(text: &str) -> bool {
     ["defend", "protect", "keep the pirates from"].iter().any(|w| t.contains(w))
 }
 
-/// Where the objective marker is: a ship it follows ('Set Current Objective Point On Ship', mission 9's St Roch), else the point.
-fn objective_at(sc: &Script, data: &Value) -> Option<Vec3> {
-    sc.point_pos.or_else(|| sc.point.map(|i| game_to_bevy(&data["points"][i]["Position"])))
+/// Where the objective marker is (a point 'Set Current Objective Point On Ship' placed included, mission 9's St Roch).
+fn objective_at(sc: &Script) -> Option<Vec3> {
+    sc.objective().map(|(_, at)| at)
 }
 
 /// A task to dock, by its name or its text (mission 9's "M09E - Return To Ship" reads "Return to and dock with Command Ship").
@@ -335,7 +335,7 @@ fn is_dock_task(name: &str, text: &str) -> bool {
 
 /// The dev autopilot is running for the objective point instead of fighting (see `flee_task`).
 fn fleeing(sc: &Script) -> bool {
-    (sc.point.is_some() || sc.point_pos.is_some()) && live_tasks(sc).any(|(_, text)| flee_task(text))
+    sc.point.is_some() && live_tasks(sc).any(|(_, text)| flee_task(text))
 }
 
 /// True for an objective text that tells the player to get away rather than fight (dev autopilot heuristic, PROVISIONAL: English task texts).
@@ -604,7 +604,7 @@ fn task_towee<'a>(name: &str, text: &str, w: &'a [Unit], player: Entity) -> Opti
     name.and_then(|n| candidates().find(|u| u.name.ends_with(n))).or_else(|| candidates().find(|u| text.contains(u.name.as_str()))).or_else(|| candidates().find(stem))
 }
 
-fn autopilot_tow(sc: &Script, w: &[Unit], data: &Value, extra: &mut Extra) {
+fn autopilot_tow(sc: &Script, w: &[Unit], extra: &mut Extra) {
     let Some(p) = w.iter().find(|u| u.primary && u.alive) else { return };
     if sc.nis || !extra.towing_player.is_empty() || !extra.docking_player.is_empty() || sc.tows().iter().any(|t| t.0 == p.e) {
         return;
@@ -616,7 +616,7 @@ fn autopilot_tow(sc: &Script, w: &[Unit], data: &Value, extra: &mut Extra) {
     // Otherwise a visible ship an unfired rule waits for the player to tow (mission 11's SS Harvester at the black hole), once the
     // objective point is reached or there is none: like `wants`, it never outranks the point. Mission 11's tow rule has no gate, and
     // sailing for the Harvester straight after Cydonia skipped the pirate trap that starts the ambush.
-    if objective_at(sc, data).is_some_and(|at| at.distance(p.pos) > POINT_REACHED) {
+    if objective_at(sc).is_some_and(|at| at.distance(p.pos) > POINT_REACHED) {
         return;
     }
     let towee = sc
@@ -656,7 +656,7 @@ fn autopilot_dock(sc: &Script, w: &[Unit], data: &Value, extra: &mut Extra) {
     }
     // Otherwise whatever an unfired rule waits for the player to dock with, once the player is near it: while a task says to dock, or
     // when the target sits at the objective point (mission 5's "Deliver Supplies to Alamein" is a dock at Alamein).
-    let point = objective_at(sc, data);
+    let point = objective_at(sc);
     if let Some((dockee, at)) = dock_target(sc, w, p.pos).filter(|(_, at)| at.distance(p.pos) < NEAR)
         && (live_tasks(sc).any(|(name, text)| is_dock_task(name, text)) || point.is_some_and(|q| q.distance(at) < BASE_RANGE))
     {
@@ -673,7 +673,6 @@ fn dock_target(sc: &Script, w: &[Unit], from: Vec3) -> Option<(Entity, Vec3)> {
 fn autopilot(
     sc: &Script,
     w: &[Unit],
-    data: &Value,
     rocks: &Query<(Entity, &Transform, &Asteroid), (Without<Ship>, Without<crate::environment::SpaceAnimal>)>,
     bases: &[(Entity, Vec3, Vec3)],
     lifeboats: &[(Vec3, &str)],
@@ -704,7 +703,7 @@ fn autopilot(
     });
     // A task to defend what sits at the objective point (mission 12's "Defend Her Majesty Aboard Parliament"): the enemy closest to that
     // point comes before whatever attacks the player, or the boarders capture it while the bot duels submarines.
-    let raider = objective_at(sc, data).filter(|_| live_tasks(sc).any(|(_, text)| defend_task(text))).and_then(|at| {
+    let raider = objective_at(sc).filter(|_| live_tasks(sc).any(|(_, text)| defend_task(text))).and_then(|at| {
         w.iter().filter(|u| u.alive && u.visible && sc.hostile(&u.owner, &p.owner) && ships.contains(u.e)).nearest_to(at, |u| u.pos).filter(|u| u.pos.distance(at) < DEFEND_RADIUS)
     });
     // What the unfired rules wait for (`Script::wants`): a volume to enter or a unit to shoot (mission 5's blockaders) is where to sail
@@ -862,7 +861,7 @@ fn autopilot(
         // No objective point (mission 8's "Dock with Mining Camp"): sail for what the rules wait for the player to dock with.
         // An objective point already reached that nothing answers (mission 5's "Dock @ Elzrand" waits for a warning shot) gives way
         // to what the rules want.
-        objective_at(sc, data)
+        objective_at(sc)
             .filter(|at| at.distance(p.pos) > POINT_REACHED || wanted_at.is_none())
             .or_else(|| live_tasks(sc).any(|(name, text)| is_dock_task(name, text)).then(|| dock_target(sc, w, p.pos).map(|t| t.1)).flatten())
             .or(wanted_at)

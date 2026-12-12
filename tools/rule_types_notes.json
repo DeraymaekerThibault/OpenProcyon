@@ -23,7 +23,7 @@
     {
       "title": "Orders, movement and AI",
       "intro": "Scripted orders given to computer ships. The human's own course and throttle are left alone by most of these.",
-      "types": ["Group to follow path", "Set Group Throttle Percent", "Set Max Throttle Percent (Max user settable)", "Set Ship Top Speed Percentage", "GroupA to attack GroupB", "GroupA to Ram GroupB", "Is Group A attacking Group B", "Clear all AI commands", "Set Group/Unit Hold Position", "Set Group/Unit AI Stance", "Set Group/Unit AI Captain", "Set Group/Unit Warning Shot Mode", "Set Group/Unit Border Zone", "Clear Group/Unit Border Zone", "Set Group/Unit Border Zone Return Point"]
+      "types": ["Group to follow path", "Set Group Throttle Percent", "Set Max Throttle Percent (Max user settable)", "Set Ship Top Speed Percentage", "GroupA to attack GroupB", "GroupA to Ram GroupB", "Is Group A attacking Group B", "Clear all AI commands", "Set Group/Unit Hold Position", "Set Group/Unit AI Stance", "Set Group/Unit AI Captain", "Set Group/Unit Warning Shot Mode", "Set Group/Unit Border Zone", "Clear Group/Unit Border Zone", "Set Group/Unit Border Zone Return Point", "Set Ships Slowdown Factor"]
     },
     {
       "title": "Damage and vulnerability",
@@ -53,12 +53,12 @@
     {
       "title": "Fleets, alliances and formations",
       "intro": "Player names are the owners listed in `players`; a leading `Player0 Group` always means the human player.",
-      "types": ["Set FleetFormation Type", "Set Fleet Hold Formation", "Set Fleet Primary Ship", "Set Fleet Hold Fire", "Set alliance between PlayerA and PlayerB to TRUE/FALSE"]
+      "types": ["Set FleetFormation Type", "Set Fleet Hold Formation", "Set Fleet Primary Ship", "Set Fleet Hold Fire", "Set alliance between PlayerA and PlayerB to TRUE/FALSE", "Set Group Formation"]
     },
     {
       "title": "Teams and the end of a battle",
       "intro": "Teams, team points and the end of a battle. End rules are ordinary rules of a map's script, on every map (a mission's `mission.json` or a skirmish map's `script.json`): a rule whose conditions hold names the winners (`Team X Wins`, `Remaining Team Wins`, `Goto Next Level`) and `End Game` ends the battle with its messages. The battle is decided on the next once-a-second pass; the first rule to speak in a step decides.",
-      "types": ["Team Member Enters Volume", "Team has captured a ship from Group/Unit", "Team has destroyed a ship from Group/Unit", "Team has X points", "Grant Team X Points", "Setup Team Objective", "Team X Wins", "Remaining Team Wins", "No Human Controlled Ships Remain", "No Team Has Ships", "Skirmish Game Complete", "Team Game Complete", "Team X has no ships"]
+      "types": ["Team Member Enters Volume", "Team has captured a ship from Group/Unit", "Team has destroyed a ship from Group/Unit", "Team has X points", "Grant Team X Points", "Team With Most Points Wins", "Setup Team Objective", "Team X Wins", "Remaining Team Wins", "No Human Controlled Ships Remain", "No Team Has Ships", "Skirmish Game Complete", "Team Game Complete", "Team X has no ships"]
     },
     {
       "title": "State-init setup actions",
@@ -85,7 +85,7 @@
     "Set Objective Task Failed State": "Marks the task failed (or clears it). A name not in `tasks` does nothing.",
     "Set Objective Task Complete State": "Marks the task complete (or clears it). A name not in `tasks` does nothing.",
     "Set Current Objective Point": "Selects the objective point by `Name` from `points`; `NO OBJECTIVE POINT` clears it. Also drops any point attached to a ship.",
-    "Set Current Objective Point On Ship": "Attaches the objective marker to the ship(s) of the group instead of a fixed point.",
+    "Set Current Objective Point On Ship": "A snapshot: appends a new objective point where the group's first ship is now, under one fixed name, and makes the first point of that name current. The marker does not follow the ship, and running the action again keeps pointing at the first run's position. A group with no ship changes nothing.",
     "Set Current Objective Point Visible On Starmap": "Shows or hides the objective marker on the star map.",
     "Set Map Text Visibility": "Shows or hides one `map_text` label on the star map.",
     "Is Starmap Open": "Holds while the star map is open.",
@@ -132,13 +132,14 @@
     "Set Group Throttle Percent": "Sets the current throttle (a fraction 0..1 of top speed) of every ship of the group, the human's included, on every map; 0 stops a ship without ending its course. Not a cap (see `Set Max Throttle Percent`): the ship sails on at that share until its captain, its path or the player's next engine order sets another.",
     "Set Max Throttle Percent (Max user settable)": "Caps the throttle as a fraction 0..1, also for the human.",
     "Set Ship Top Speed Percentage": "Treated as the same cap as the max throttle (PROVISIONAL), fraction 0..1.",
+    "Set Ships Slowdown Factor": "Does nothing (the original looks the group up and stops there). PROVISIONAL: no shipped map uses it, so the Type spelling and field names are this engine's.",
     "GroupA to attack GroupB": "Adds the target group to the attackers' orders.",
     "GroupA to Ram GroupB": "Attack order flown bow-on at emergency speed; contact damage comes from the normal collision rules.",
     "Is Group A attacking Group B": "True when a member of A has B in its orders, or fired at B within the last 6 seconds.",
     "Clear all AI commands": "Drops the ships' scripted orders. The human's own course and throttle stay.",
     "Set Group/Unit Hold Position": "The ship's hold, the same as the right-click menu's Hold, on every map: TRUE stops the ship (its course, order and throttle end) and keeps it where it is, still firing, until FALSE or a move, dock, tow or board order clears it. Ships only: dragons are not held. A missing `Boolean` means TRUE, unlike most boolean fields.",
     "Set Group/Unit AI Stance": "Stances: `Stance_Neutral`, `Stance_Defensive`, `Stance_Aggressive`, `Stance Persistant` (sic) and others listed.",
-    "Set Group/Unit AI Captain": "Only `Captain_Human` is meaningful: it gives the human control of the ships and makes them the primary. Other captains keep the stance AI.",
+    "Set Group/Unit AI Captain": "Per ship of the group. `Captain_Human` hands the ship to the human: it joins the human's fleet, becomes its primary and is selected (with several ships the last one ends up primary). Other captains are only stored on the ship and keep the stance AI.",
     "Set Group/Unit Warning Shot Mode": "Makes the ships fire warning shots.",
     "Set Group/Unit Border Zone": "Gives the ships and dragons a border zone, a polygon (a `volume`): every waypoint they are given afterwards is kept inside it (one beyond it is moved to where the line toward it leaves the zone). Nothing steers one that is already outside back in; see the return-point action. Without a zone the map's world box is the zone.",
     "Clear Group/Unit Border Zone": "Removes the border zone: the map's world box is the zone again.",
@@ -196,15 +197,17 @@
     "Mission 9 - If Mortar explodes within Area": "Mission 9 only: true after a mortar burst inside the volume, and stays true afterwards.",
     "Set FleetFormation Type": "Sets the fleet's formation (None, Custom, LineAbreast, EchelonRight, EchelonLeft, Column, Diamond, Convoy) and whether it is held.",
     "Set Fleet Hold Formation": "Only changes whether the formation is held.",
+    "Set Group Formation": "Does nothing (the original's editor lists it as an obsolete action); use `Set FleetFormation Type`. PROVISIONAL: no shipped map uses it, so the Type spelling and field names are this engine's.",
     "Set Fleet Primary Ship": "Makes the unit the fleet's primary ship.",
     "Set Fleet Hold Fire": "Fleet holds or releases fire.",
     "Set alliance between PlayerA and PlayerB to TRUE/FALSE": "TRUE allies the two players, FALSE makes them hostile (both directions).",
     "Team Member Enters Volume": "Edge condition, as `Enter Volume`, over every ship of every player of the team: true on the pass one comes into the volume. No visibility or alive test.",
     "Team has captured a ship from Group/Unit": "Event quota: true when more than `Number Of Captures` of the group's ships were captured by the team since the rule last fired. So 0 means \"at least one\".",
     "Team has destroyed a ship from Group/Unit": "Event quota like the capture one: more than `Number Of Ships Destroyed`.",
-    "Team has X points": "True once the team's points reach `Points` (at least).",
-    "Grant Team X Points": "Adds points to the team (truncated to an integer).",
-    "Setup Team Objective": "Sets the team's objective point and task text for the star map. The winner is decided by the map's end rules, not by this.",
+    "Team has X points": "True once the team's points, the sum of its players' scores, reach `Points` (at least).",
+    "Grant Team X Points": "Shares the points equally over the team's players (points / number of players, not rounded) and adds each share to that player's score. An unknown team gets nothing.",
+    "Team With Most Points Wins": "Walks every player with the best score so far starting at 0: a higher score restarts the list with that player's team, an equal one adds its team again, a lower one is skipped. With exactly one entry that team wins (pair it with `End Game`); otherwise the winner is left as it was, so two players of one team tied on top, or everyone at 0, decide nothing. PROVISIONAL: no shipped map uses it, so the Type spelling is this engine's.",
+    "Setup Team Objective": "For the battle's human players of the team only (other teams' players are not touched): sets the objective point the star map rings (`NO OBJECTIVE POINT` clears it, any other unknown name leaves it) and adds the task's text to the team's objectives. The winner is decided by the map's end rules, not by this.",
     "Team X Wins": "The team's players win, those with no ships left included (no team: the survivors, as `Remaining Team Wins`). Pair it with `End Game` in the same rule.",
     "Remaining Team Wins": "The players with ships afloat win when they all fight together (allied, or on one team), with every player allied with one of them; survivors hostile to each other, or none, give no winner.",
     "No Human Controlled Ships Remain": "No ship of a human player is afloat (lifeboats do not count).",

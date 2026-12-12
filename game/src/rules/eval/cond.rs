@@ -142,7 +142,7 @@ impl Script {
                 let n = seen.len() as u32;
                 self.event(EventKey::Once { group, volume }, n, 0.0)
             }
-            T::TeamHasXPoints => self.team_points.get(s(c, "Team Name")).copied().unwrap_or(0) as f32 >= f(c, "Points"),
+            T::TeamHasXPoints => self.team_score(s(c, "Team Name")) >= f(c, "Points"),
             // True for an unknown player; otherwise no lifeboat is owned by the player (a boat counts until it is removed).
             T::PlayerHasNoLifeboats => {
                 let p = base(s(c, "Player Name"));
