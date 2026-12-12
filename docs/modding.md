@@ -419,8 +419,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 | Wake tint per fleet type | `data/fx/wake_tint.json` | presentation | `game/src/wake.rs` |
 | Render profile: sails, plumes, wakes, tracers, bursts, surfaces, deck crews, beams, skies, nebulae, currents, black holes, lights | `data/render/look.json` plus the mod's shaders | presentation | `game/src/render/` |
 | Vsync and anti-aliasing options | always (Display Options) | presentation | `game/src/menu/settings.rs` |
-| Graphics options: Remaster look and quality groups over the render profile | always (Options > Graphics, and Esc > Options in a battle). No `graphics` entry: classic | presentation | `game/src/render/graphics.rs`, `game/src/menu/settings.rs` |
-| Remaster / Classic compare key | Remaster on in Graphics (L, rebindable on Control Options). Nothing while Remaster is off | presentation | `game/src/render/graphics.rs`, `game/src/bindings.rs` |
+| Graphics options: a Look row (Classic, or any installed mod that ships a render profile) and quality groups over that profile | always (Options > Graphics, and Esc > Options in a battle). The look is `mods.json`; quality is `settings.json` `graphics`, and High writes nothing | presentation | `game/src/render/graphics.rs`, `game/src/menu/settings.rs`, `game/src/menu/mods.rs` |
 | Scene-wide particle budget | always | presentation | `game/src/fx/sim.rs` |
 | A drawing seed and age on each particle's quads, for a render profile's smoke shader | always (read only by the `smoke` block) | presentation | `game/src/fx/mod.rs` |
 | Debris smoke that stops after a few seconds | always | presentation | `game/src/combat/damage.rs` |
@@ -989,13 +988,15 @@ the classic look; `data/render/skies.json` and `nebulae.json` are the two parts 
 
 ### Player graphics options
 
-Options > Graphics (and Esc > Options > Graphics during a battle) is the player's control of this profile. It is saved in `settings.json` under `graphics` and merged over the profile when the profile is read, which is once, at launch, so a change of Remaster or of a group applies the next time the game starts. With no `graphics` entry the game starts in the classic look: Remaster is off, including when an older `mods.json` had that mod ticked. Turning it on (here, or on the Mods screen, which records the same choice) loads it on the next start. Quality High then leaves that profile as authored.
+Options > Graphics (and Esc > Options > Graphics during a battle) is the player's control of this profile. The page says "Applies from the next battle."
 
-In a battle, with Remaster on, Control Options' **Remaster / Classic** (L, unless rebound) swaps the picture. It does nothing while Remaster is off. The swap is visual and immediate for what the running systems read: the camera's bloom, grading, vignette, ambient occlusion and contact shadows, the sun's shadow flags and colour, flag cloth, and any block a system checks each frame (so it stops adding new crew, puffs, tracers and the like). It does not unload a shader already on a sail, a hull or a volume, and it does not despawn crew already on deck. Those stay until the next start. The frame stays HDR. Quality groups are not part of this key; they still apply after restart.
+**Look** is Classic, or one installed mod that ships `data/render/look.json` (the bundled Remaster look, and any third-party graphics mod, with nothing extra to declare). It reads and writes the mod list (`mods.json`), the same choice as the Mods screen. Classic means every such mod is off. Picking a mod switches that one on and the other graphics mods off, so the list matches the profile that loads: with two graphics mods enabled, the later one's `look.json` is the only one. The overlay is built at launch, so a different look is drawn the next time the game starts. There is no `graphics.remaster` key. An older settings file that has one is ignored.
+
+**Quality** is Low, Medium or High for all five groups at once, or each group on its own (the page shows Custom when they differ). It is saved under `graphics` in `settings.json`. High writes no keys, so a missing `graphics` entry leaves the loaded profile as authored. The groups are merged over that profile when a battle starts, including a restart of the same battle. They only turn cost down: a block the profile does not have is never added. With Classic the quality rows are greyed out ("Classic look: nothing to turn down."), because there is no profile to change. Restore defaults sets Classic and High.
 
 | Row | What it does |
 |---|---|
-| Remaster look | On switches on the bundled `remaster` mod; Off is the classic look. Missing from `settings.json` is Off. The Mods screen writes the same choice. |
+| Look | Classic, or the name of an installed mod that ships `data/render/look.json`. Writes `mods.json` only. |
 | Quality | Low, Medium or High sets all five groups at once. Custom is shown when the groups differ. High writes no keys. |
 | Lighting & shadows | `sun` (Medium: half the shadow distance, 2 cascades, a 1024 shadow map; Low: shadows off), `placed_lights` budget and clusters (half / quarter), `lights` entries that cast shadows (those shadows off), and at Low `sky_light` off. `ambient`, `ambient_floor` and `surfaces` stay as authored. |
 | Volumes | `nebulae` rules: Medium keeps about 60% of the ray steps and at most one light step; Low uses 4 steps and no light steps. `black_holes` `volume.steps` is halved (at least 8) or set to 8. `sky.near`, when it is a list, keeps two layers at Medium and one at Low. `currents` stays as authored. |

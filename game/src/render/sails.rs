@@ -137,7 +137,7 @@ pub fn plugin(app: &mut App, look: &Look) {
         bevy::asset::embedded_asset!(app, "sail_prepass.wesl");
         app.add_plugins(MaterialPlugin::<SailMaterial>::default())
             .add_systems(Startup, make_state)
-            .add_systems(Update, (sails, sail_motion, super::surfaces::present_restyled::<SailMaterial>, super::surfaces::cloaked::<SailMaterial>).chain());
+            .add_systems(Update, (sails, sail_motion, super::surfaces::cloaked::<SailMaterial>).chain());
     }
 }
 
@@ -406,7 +406,6 @@ pub(super) fn sails(
                     (sail.size, sail.pleats, sail.depth) = (b.size, b.pleats, b.depth);
                 }
                 let restyled = Restyled { original: mat.clone(), styled: handle.clone(), ship };
-                let retail_mesh = (*mesh).clone();
                 let mut entity = super::kit::swap::<StandardMaterial, _>(&mut commands, *e, handle);
                 entity.try_insert((restyled, MeshTag::new(row as u32)));
                 if !s.opaque {
@@ -421,7 +420,7 @@ pub(super) fn sails(
                         shade_normals(&mut fine, &b.leader, b.parts[k].clone());
                         add_fold(&mut fine, &rows[b.parts[k].clone()]);
                         let styled_mesh = meshes.add(fine);
-                        entity.try_insert((Mesh3d(styled_mesh.clone()), super::kit::MeshPair { retail: retail_mesh.clone(), styled: styled_mesh }, fold_bounds(b, s), NoAutoAabb));
+                        entity.try_insert((Mesh3d(styled_mesh), fold_bounds(b, s), NoAutoAabb));
                     }
                     // an uncut sail is drawn as it is, but its mesh still carries (empty) fold data for the shared pipeline
                     _ => {
@@ -429,7 +428,7 @@ pub(super) fn sails(
                             let n = whole.count_vertices();
                             add_fold(&mut whole, &vec![[Vec4::ZERO; FOLD_ROWS]; n]);
                             let styled_mesh = meshes.add(whole);
-                            entity.try_insert((Mesh3d(styled_mesh.clone()), super::kit::MeshPair { retail: retail_mesh, styled: styled_mesh }));
+                            entity.try_insert(Mesh3d(styled_mesh));
                         }
                     }
                 }

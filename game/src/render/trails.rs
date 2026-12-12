@@ -172,7 +172,7 @@ pub fn plugin(app: &mut App, look: &Look) {
             .add_systems(Update, (plumes, plume_motion).chain());
     }
     if look.wakes.is_some() {
-        app.add_plugins(MaterialPlugin::<WakeMaterial>::default()).add_systems(Update, (wakes, wake_tubes, present_wakes).chain());
+        app.add_plugins(MaterialPlugin::<WakeMaterial>::default()).add_systems(Update, (wakes, wake_tubes).chain());
     }
 }
 
@@ -278,7 +278,6 @@ fn plumes(
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
                 Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
                 Visibility::Inherited,
-                super::kit::ProfileOnly { shown: Visibility::Inherited },
                 NotShadowCaster,
             );
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
@@ -323,8 +322,6 @@ fn plume_motion(
 struct WakeTube {
     wake: Entity,
     ribbon: Handle<Mesh>,
-    /// The retail ribbon material, worn again while the compare key shows classic.
-    retail: Handle<crate::fx::EffectMaterial>,
 }
 
 /// A new wake stops drawing its retail ribbon (wake.rs keeps updating it) and gets crossed ribbons with the wake material,
@@ -353,35 +350,14 @@ fn wakes(
         let tube = meshes.add(crate::fx::placeholder_mesh());
         commands.spawn((
             crate::Scenario,
-            WakeTube { wake: e, ribbon: ribbon.0.clone(), retail: old.0.clone() },
+            WakeTube { wake: e, ribbon: ribbon.0.clone() },
             Mesh3d(tube),
             MeshMaterial3d(material),
             Transform::default(),
             Visibility::Inherited,
-            super::kit::ProfileOnly { shown: Visibility::Inherited },
             bevy::camera::visibility::NoFrustumCulling,
             NotShadowCaster,
         ));
-    }
-}
-
-/// The retail ribbon draws while classic is compared; the profile's tubes draw again with Remaster.
-fn present_wakes(showing: Option<Res<super::kit::Showing>>, mut commands: Commands, tubes: Query<&WakeTube>, mut was: Local<Option<bool>>) {
-    let Some(showing) = showing else { return };
-    if *was == Some(showing.classic) {
-        return;
-    }
-    let first = was.is_none();
-    *was = Some(showing.classic);
-    if first {
-        return;
-    }
-    for tube in &tubes {
-        if showing.classic {
-            commands.entity(tube.wake).insert(MeshMaterial3d(tube.retail.clone()));
-        } else {
-            commands.entity(tube.wake).remove::<MeshMaterial3d<crate::fx::EffectMaterial>>();
-        }
     }
 }
 

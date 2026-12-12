@@ -206,21 +206,8 @@ pub type HoleMaterial = ExtendedMaterial<StandardMaterial, HoleGlow>;
 
 pub fn plugin(app: &mut App, look: &Look) {
     if look.black_holes.is_some() {
-        app.add_plugins((MaterialPlugin::<HoleMaterial>::default(), MaterialPlugin::<HoleVolumeMaterial>::default(), MaterialPlugin::<RibbonMaterial>::default())).add_systems(
-            Update,
-            (
-                spawn_discs,
-                spawn_volumes,
-                update_discs,
-                update_volumes,
-                flash_on_swallow,
-                ribbon_gain,
-                restyle_ribbons,
-                update_ribbons,
-                super::kit::present_swapped::<StandardMaterial, RibbonMaterial>,
-            )
-                .chain(),
-        );
+        app.add_plugins((MaterialPlugin::<HoleMaterial>::default(), MaterialPlugin::<HoleVolumeMaterial>::default(), MaterialPlugin::<RibbonMaterial>::default()))
+            .add_systems(Update, (spawn_discs, spawn_volumes, update_discs, update_volumes, flash_on_swallow, ribbon_gain, restyle_ribbons, update_ribbons).chain());
     }
 }
 
@@ -327,14 +314,14 @@ impl BlackHoles {
 fn restyle_ribbons(
     mut commands: Commands,
     look: Res<Look>,
-    holes: Query<(Entity, &Pull, &GlobalTransform, &MeshMaterial3d<StandardMaterial>), (With<BlackHole>, With<MeshMaterial3d<StandardMaterial>>, Without<RibbonStyled>)>,
+    holes: Query<(Entity, &Pull, &GlobalTransform), (With<BlackHole>, With<MeshMaterial3d<StandardMaterial>>, Without<RibbonStyled>)>,
     mut materials: ResMut<Assets<RibbonMaterial>>,
 ) {
     let Some(b) = look.black_holes.as_ref().filter(|b| b.replace) else { return };
-    for (e, pull, at, mat) in &holes {
+    for (e, pull, at) in &holes {
         let handle =
             materials.add(RibbonMaterial { base: super::kit::additive_base(None), extension: RibbonGlow { u: b.ribbon(at.translation(), pull, look.fx_gain), frame: default() } });
-        super::kit::swap::<StandardMaterial, _>(&mut commands, e, handle.clone()).try_insert((RibbonStyled, super::kit::Swapped { retail: mat.0.clone(), styled: handle }));
+        super::kit::swap::<StandardMaterial, _>(&mut commands, e, handle).try_insert(RibbonStyled);
     }
 }
 
@@ -380,7 +367,6 @@ fn spawn_discs(
             MeshMaterial3d(material),
             tf,
             Visibility::Inherited,
-            super::kit::ProfileOnly { shown: Visibility::Inherited },
             bevy::light::NotShadowCaster,
         ));
     }
@@ -516,7 +502,6 @@ fn spawn_volumes(
             MeshMaterial3d(material),
             Transform::from_scale(size),
             Visibility::Visible,
-            super::kit::ProfileOnly { shown: Visibility::Visible },
             bevy::camera::visibility::NoFrustumCulling,
             bevy::light::NotShadowCaster,
             bevy::light::NotShadowReceiver,

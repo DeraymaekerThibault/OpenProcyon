@@ -55,7 +55,7 @@ pub enum Screen {
     /// Options > Sound Options (`Audio_Options.tst`) and Display Options (`Display Options Screen.tst`).
     Audio,
     Display,
-    /// Not retail: Options > Graphics. The Remaster look and the five cost groups. Comfort is a later page, not this one.
+    /// Not retail: Options > Graphics. The look and the five cost groups. Comfort is a later page, not this one.
     Graphics,
     /// Main menu > Multiplayer: the LAN game list (`Multiplayer Lan Screen.tst`, `net_menu`).
     GameList,
@@ -1114,15 +1114,6 @@ impl ClickClock {
     }
 }
 
-/// The Graphics page and the Mods screen share the Remaster switch. Toggling that mod here records the same choice in
-/// `settings.json`, or the next launch would put the mod back (`settings::apply_saved_remaster`).
-fn remember_remaster(mods: &ModList, settings: &mut Settings, n: usize) {
-    if mods.mods.get(n).is_some_and(|m| m.id == mods::REMASTER) {
-        settings.remaster = Some(mods.mods[n].enabled);
-        settings.save();
-    }
-}
-
 /// Runs the `Action` of a pressed button (whichever view drew it).
 #[allow(deprecated)] // Interaction, see pointer.rs
 fn buttons(
@@ -1167,32 +1158,21 @@ fn buttons(
         match action {
             Action::Goto(s) => next.set(*s),
             Action::Rebind(n) => (cui.capture, cui.swapped) = (Some(*n), None),
-            Action::ToggleMod(n) => {
-                mods.toggle(*n);
-                remember_remaster(&mods, &mut settings, *n);
-            }
+            Action::ToggleMod(n) => mods.toggle(*n),
             Action::SortMods(c) => mods.sort_by(*c),
             Action::PickMod(n) => {
                 mods.picked = Some(*n);
                 if clicks.double(1, *n, time.elapsed_secs_f64()) {
                     mods.toggle(*n);
-                    remember_remaster(&mods, &mut settings, *n);
                 }
             }
             Action::ToggleModGroup(name) => mods.toggle_group(name),
             Action::MoveMod(n, later) => mods.move_mod(*n, *later),
             Action::BakeSkies => mods.bake_or_stop(&mut bake),
-            Action::Setting(Setting::Remaster) => {
-                let shown = settings.remaster_on();
-                settings.toggle_remaster(shown);
-                if let Some(on) = settings.remaster {
-                    mods.set_enabled(mods::REMASTER, on);
-                }
-                settings.save();
-            }
+            Action::Setting(Setting::Look) => mods.cycle_look(),
             Action::Setting(Setting::RestoreGraphics) => {
                 settings.step(Setting::RestoreGraphics);
-                mods.set_enabled(mods::REMASTER, false);
+                mods.set_look(None);
                 settings.save();
             }
             Action::Setting(s) => {

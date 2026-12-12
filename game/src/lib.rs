@@ -178,14 +178,10 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     if player && let Some(dir) = base.parent() {
         setup::report_crashes(dir.to_path_buf());
     }
-    // `--only-mod` never lists the player's installed mods and does not read or write `mods.json`. The normal path writes
-    // `mods.json` so the Remaster mod matches Graphics: missing or off is classic (`menu::apply_saved_remaster`).
+    // `--only-mod` never lists the player's installed mods and does not read or write `mods.json`. Which look is on is
+    // that list: the Graphics page reads and writes the same record as the Mods screen.
     let only_mod = args.iter().skip(1).any(|a| a == modding::ONLY_MOD);
-    let mut installed = if only_mod { vec![] } else { modding::installed(bundled_mods_dir().as_deref()) };
-    // The Graphics page's Remaster switch. Absent from settings.json, the Mods screen's list is left as it is.
-    if !only_mod {
-        menu::apply_saved_remaster(&mut installed);
-    }
+    let installed = if only_mod { vec![] } else { modding::installed(bundled_mods_dir().as_deref()) };
     let (all_mods, dirs) = modding::pick_mods(args, installed, mods.clone()).unwrap_or_else(|error| {
         eprintln!("error: {error}");
         exit::quit(2)

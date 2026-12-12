@@ -24,10 +24,11 @@ pub enum Setting {
     Console,
     /// Not retail: Display screen, whether a release asks GitHub for a newer one at start (`update.rs`, #894).
     UpdateCheck,
-    /// Not retail: Graphics screen. The Remaster look, the quality preset, one cost group, or restoring those.
-    /// Comfort (shake, colour fringing, vignette, bloom, full-screen flashes) is not one of these: it is a later page,
-    /// added beside Graphics on the options list (`classic/menu.rs`), not as more rows here.
-    Remaster,
+    /// Not retail: Graphics screen. The look (Classic or a mod that ships a render profile), the quality preset,
+    /// one cost group, or restoring those. The look is the mod list, not a key in `settings.json`. Comfort (shake,
+    /// colour fringing, vignette, bloom, full-screen flashes) is not one of these: it is a later page, added beside
+    /// Graphics on the options list (`classic/menu.rs`), not as more rows here.
+    Look,
     Quality,
     Group(GraphicsGroup),
     RestoreGraphics,
@@ -170,11 +171,8 @@ pub struct Settings {
     /// The Check for Updates option (#894): a release asks GitHub at start whether a newer release exists, and the main menu says
     /// so. On by default; off, the game sends nothing.
     pub update_check: bool,
-    /// The Graphics page's Remaster switch. None (no `graphics.remaster` key) and `Some(false)` are Classic: a new player,
-    /// and any launch with no graphics entry, does not load the Remaster look. `Some(true)` turns that mod on at the next start.
-    pub remaster: Option<bool>,
     /// Cost of each [`GraphicsGroup`], Low / Medium / High. High is the profile as authored. Quality on the page is derived
-    /// from these (all the same, or Custom).
+    /// from these (all the same, or Custom). The look itself is not here: it is which graphics mod is on (`mods.json`).
     pub graphics: [GraphicsLevel; 5],
 }
 impl Default for Settings {
@@ -196,7 +194,6 @@ impl Default for Settings {
             player_name: String::new(),
             relay: None,
             update_check: true,
-            remaster: None,
             graphics: [GraphicsLevel::High; 5],
         }
     }
@@ -294,7 +291,6 @@ impl Settings {
             player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
             relay: v["relay"].as_str().map(clean_relay),
             update_check: b("update_check", d.update_check),
-            remaster: v["graphics"]["remaster"].as_bool(),
             graphics: graphics_levels(&v["graphics"]),
         }
     }
@@ -339,7 +335,8 @@ impl Settings {
                 let d = Self::default();
                 (self.fullscreen, self.vsync, self.aa, self.detail, self.background, self.flags) = (d.fullscreen, d.vsync, d.aa, d.detail, d.background, d.flags);
             }
-            Setting::Remaster => self.toggle_remaster(self.remaster_on()),
+            // The look is the mod list. The button handler writes it; this step does not.
+            Setting::Look => {}
             Setting::Quality => self.graphics = [self.graphics_quality().next_level(); 5],
             Setting::Group(g) => self.graphics[g as usize] = self.graphics[g as usize].next(),
             Setting::RestoreGraphics => self.restore_graphics(),
@@ -369,22 +366,14 @@ impl Settings {
             ]
         }
     }
-    /// Rows of the Graphics page. Remaster is off until the player turns it on.
+    /// Rows of the Graphics page under the Look row: Quality and the five cost groups. The Look row is the mod list
+    /// (`ModList::look_name`), not one of these.
     pub fn graphics_rows(&self) -> Vec<(Setting, &'static str, String)> {
-        let on = |b: bool| if b { "On" } else { "Off" }.to_string();
-        let mut rows = vec![(Setting::Remaster, "Remaster look", on(self.remaster_on())), (Setting::Quality, "Quality", self.graphics_quality().label().to_string())];
+        let mut rows = vec![(Setting::Quality, "Quality", self.graphics_quality().label().to_string())];
         for group in GraphicsGroup::ALL {
             rows.push((Setting::Group(group), group.label(), self.graphics[group as usize].label().to_string()));
         }
         rows
-    }
-    /// Whether this launch should load the Remaster look. Missing and false are Classic.
-    pub fn remaster_on(&self) -> bool {
-        self.remaster == Some(true)
-    }
-    /// A click on the Remaster row. `shown` is the value the row was displaying.
-    pub fn toggle_remaster(&mut self, shown: bool) {
-        self.remaster = Some(!shown);
     }
     pub fn graphics_quality(&self) -> GraphicsQuality {
         let first = self.graphics[0];
@@ -404,25 +393,20 @@ impl Settings {
     }
     fn restore_graphics(&mut self) {
         self.graphics = [GraphicsLevel::High; 5];
-        self.remaster = Some(false);
     }
-    /// `graphics` in `settings.json`, or nothing while it is the default (no Remaster choice, every group High).
+    /// `graphics` in `settings.json`, or nothing while every group is High. A `remaster` key from an older file is not
+    /// read and not written: the mod list is the only record of the look.
     fn graphics_json(&self) -> Option<serde_json::Value> {
         let authored = self.graphics.iter().all(|level| *level == GraphicsLevel::High);
-        if self.remaster.is_none() && authored {
+        if authored {
             return None;
         }
         let mut g = serde_json::Map::new();
-        if let Some(on) = self.remaster {
-            g.insert("remaster".into(), serde_json::Value::Bool(on));
-        }
         let quality = self.graphics_quality();
-        if !authored {
-            g.insert("quality".into(), serde_json::Value::String(quality.name().into()));
-            if quality == GraphicsQuality::Custom {
-                for group in GraphicsGroup::ALL {
-                    g.insert(group.key().into(), serde_json::Value::String(self.graphics[group as usize].name().to_lowercase()));
-                }
+        g.insert("quality".into(), serde_json::Value::String(quality.name().into()));
+        if quality == GraphicsQuality::Custom {
+            for group in GraphicsGroup::ALL {
+                g.insert(group.key().into(), serde_json::Value::String(self.graphics[group as usize].name().to_lowercase()));
             }
         }
         Some(serde_json::Value::Object(g))
@@ -446,28 +430,6 @@ fn graphics_levels(g: &serde_json::Value) -> [GraphicsLevel; 5] {
             levels
         }
         Some(_) => levels,
-    }
-}
-
-/// The Graphics page's Remaster choice applied to the installed mods. Missing and false are Classic, so the Remaster mod
-/// is off; only `Some(true)` leaves it on. Returns whether `installed` changed.
-pub fn sync_remaster(installed: &mut [crate::modding::Installed], choice: Option<bool>) -> bool {
-    let on = choice == Some(true);
-    let Some(m) = installed.iter_mut().find(|m| m.id == super::mods::REMASTER) else { return false };
-    if m.enabled == on {
-        return false;
-    }
-    m.enabled = on;
-    true
-}
-
-/// Reads the saved Remaster choice and, when it differs, updates the mod list and `mods.json` before the overlay is built.
-pub fn apply_saved_remaster(installed: &mut [crate::modding::Installed]) {
-    if !sync_remaster(installed, Settings::load().remaster) {
-        return;
-    }
-    if let Some(dir) = crate::campaign::user_dir() {
-        crate::modding::save_enabled_in(&dir, installed);
     }
 }
 
@@ -565,20 +527,18 @@ mod tests {
     #[test]
     fn graphics_defaults_are_not_written_and_round_trip() {
         let d = Settings::default();
-        assert!(d.to_json().get("graphics").is_none(), "no graphics entry: the profile stays as authored and the Mods screen decides");
+        assert!(d.to_json().get("graphics").is_none(), "High writes nothing: the profile stays as authored");
         assert_eq!(d.graphics_quality(), GraphicsQuality::High);
-        assert!(!d.remaster_on(), "no entry: classic");
-        assert_eq!(d.graphics_rows()[0].2, "Off");
-        assert_eq!(d.graphics_rows().len(), 7);
+        assert_eq!(d.graphics_rows()[0].2, "High");
+        assert_eq!(d.graphics_rows().len(), 6, "Quality and the five groups; the look is the mod list");
 
         let mut s = d.clone();
-        s.toggle_remaster(false);
         s.step(Setting::Group(GraphicsGroup::Lighting));
         let back = Settings::from_json(&s.to_json());
-        assert_eq!(back.remaster, Some(true));
+        assert!(back.to_json().get("graphics").is_some_and(|g| g.get("remaster").is_none()), "the look is not a settings key");
         assert_eq!(back.graphics, s.graphics);
         assert_eq!(back.graphics_quality(), GraphicsQuality::Custom);
-        assert_eq!(back.graphics_rows()[1].2, "Custom");
+        assert_eq!(back.graphics_rows()[0].2, "Custom");
 
         s.step(Setting::Quality);
         assert!(s.graphics.iter().all(|level| *level == GraphicsLevel::Low), "a preset sets every group");
@@ -591,26 +551,13 @@ mod tests {
         assert_eq!(one.graphics[GraphicsGroup::Lighting as usize], GraphicsLevel::High);
         let unknown = Settings::from_json(&serde_json::json!({"graphics": {"quality": "ultra", "lighting": "low"}}));
         assert!(unknown.graphics.iter().all(|level| *level == GraphicsLevel::High));
-        assert_eq!(Settings::from_json(&serde_json::json!({"graphics": {"remaster": false}})).remaster, Some(false));
-        assert_eq!(Settings::from_json(&serde_json::json!({"graphics": {"remaster": "yes"}})).remaster, None);
+        let old = Settings::from_json(&serde_json::json!({"graphics": {"remaster": true}}));
+        assert!(old.to_json().get("graphics").is_none(), "an older remaster key is ignored and not written back");
 
-        let mut restored = Settings { remaster: Some(true), ..Settings::default() };
+        let mut restored = Settings::default();
         restored.graphics[GraphicsGroup::Volumes as usize] = GraphicsLevel::Low;
         restored.step(Setting::RestoreGraphics);
-        assert_eq!(restored.remaster, Some(false));
         assert!(restored.graphics.iter().all(|level| *level == GraphicsLevel::High));
-    }
-
-    #[test]
-    fn the_remaster_choice_updates_the_mod_only_when_it_is_set() {
-        use crate::modding::Installed;
-        let mut mods = vec![Installed { id: super::super::mods::REMASTER.into(), enabled: true, ..Installed::default() }];
-        assert!(sync_remaster(&mut mods, None) && !mods[0].enabled, "no entry: classic, even if the mod was ticked");
-        assert!(!sync_remaster(&mut mods, None), "already classic");
-        assert!(sync_remaster(&mut mods, Some(true)) && mods[0].enabled);
-        assert!(!sync_remaster(&mut mods, Some(true)), "already on: nothing to write");
-        assert!(sync_remaster(&mut mods, Some(false)) && !mods[0].enabled);
-        let mut other = vec![Installed { id: "speed".into(), enabled: true, ..Installed::default() }];
-        assert!(!sync_remaster(&mut other, Some(true)) && other[0].enabled, "another mod is not the Remaster look");
+        assert!(restored.to_json().get("graphics").is_none());
     }
 }

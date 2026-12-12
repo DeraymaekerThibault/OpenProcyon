@@ -13,10 +13,48 @@ use crate::setup::ToolMsg;
 
 /// The mod folder the sky baker writes (`MOD["id"]` in `tools/bake_sky.py`).
 pub const HD_SKIES: &str = "hd-skies";
-/// The bundled Remaster look (`mods/remaster`). The Graphics page's switch is this mod.
+/// The bundled Remaster look (`mods/remaster`). The Graphics page lists it with every other mod that ships a render profile.
 pub const REMASTER: &str = "remaster";
 /// Mods whose panel offers the bake: the skies themselves, and the remaster look that is "best with HD skies".
 const BAKE_FROM: [&str; 2] = [HD_SKIES, REMASTER];
+
+/// Whether `dir` ships a render profile. The Graphics page lists every installed mod that does, plus Classic.
+pub fn brings_profile(dir: &Path) -> bool {
+    dir.join(crate::render::PROFILE).is_file()
+}
+
+/// The look that loads: the last enabled mod with a render profile. A later mod's `look.json` replaces an earlier one.
+/// None is the classic look.
+pub fn active_look(mods: &[Installed]) -> Option<&Installed> {
+    mods.iter().rev().find(|m| m.enabled && brings_profile(&m.dir))
+}
+
+/// The graphics mod after the one that loads, in list order. None is Classic (nothing on, or the last mod was showing).
+pub fn next_look(mods: &[Installed]) -> Option<&str> {
+    let current = active_look(mods).map(|m| m.id.as_str());
+    let mut ids = mods.iter().filter(|m| brings_profile(&m.dir)).map(|m| m.id.as_str());
+    match current {
+        None => ids.next(),
+        Some(id) => ids.skip_while(|x| *x != id).nth(1),
+    }
+}
+
+/// Classic (`id` none) or one graphics mod. Every other mod that brings a profile is switched off, so the list matches
+/// the profile that loads. Mods without a profile are left as they are. Returns whether the list changed.
+pub fn choose_look(mods: &mut [Installed], id: Option<&str>) -> bool {
+    let mut changed = false;
+    for m in mods.iter_mut() {
+        if !brings_profile(&m.dir) {
+            continue;
+        }
+        let on = id == Some(m.id.as_str());
+        if m.enabled != on {
+            m.enabled = on;
+            changed = true;
+        }
+    }
+    changed
+}
 
 /// Not retail: the HD skies bake, the importer's `--bake-skies` (`tools/bake_sky.py`) on the imported assets, written into the player's
 /// mods folder. The new skies show from the next start, like any mod change.
@@ -404,6 +442,27 @@ impl ModList {
             crate::modding::save_enabled_in(&dir, &self.mods);
         }
     }
+    /// The name the Graphics page shows for the look that loads: Classic, or the last enabled mod that ships a render profile.
+    pub fn look_name(&self) -> String {
+        active_look(&self.mods).map(|m| m.name.clone()).unwrap_or_else(|| "Classic".into())
+    }
+    /// No graphics mod is on, so the quality groups have nothing to turn down.
+    pub fn classic_look(&self) -> bool {
+        active_look(&self.mods).is_none()
+    }
+    /// The next click on the Look row: Classic, then each graphics mod in list order, then Classic again.
+    pub fn cycle_look(&mut self) {
+        let next = next_look(&self.mods).map(str::to_string);
+        self.set_look(next.as_deref());
+    }
+    /// Writes the Look row into the mod list. `None` is Classic. Saves `mods.json` when the list changes.
+    pub fn set_look(&mut self, id: Option<&str>) {
+        if choose_look(&mut self.mods, id)
+            && let Some(dir) = crate::campaign::user_dir()
+        {
+            crate::modding::save_enabled_in(&dir, &self.mods);
+        }
+    }
     /// Flips mod `i` (an index into `mods`) and saves `mods.json`.
     pub fn toggle(&mut self, i: usize) {
         let Some(m) = self.mods.get_mut(i) else { return };
@@ -650,6 +709,30 @@ mod tests {
         assert!(l.split_stars(), "the remaster look is on: its sky block twinkles a separate stars cube");
         l.mods[0].enabled = false;
         assert!(!l.split_stars());
+    }
+
+    #[test]
+    fn the_look_row_is_classic_or_one_graphics_mod() {
+        let profile = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mods/remaster");
+        let plain = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        assert!(brings_profile(&profile) && !brings_profile(&plain));
+        let mut mods = vec![
+            Installed { id: "speed".into(), name: "Speed".into(), dir: plain, enabled: true, ..Installed::default() },
+            Installed { id: "remaster".into(), name: "Remaster look".into(), dir: profile.clone(), enabled: false, ..Installed::default() },
+            Installed { id: "other".into(), name: "Other look".into(), dir: profile, enabled: true, ..Installed::default() },
+        ];
+        assert_eq!(active_look(&mods).map(|m| m.id.as_str()), Some("other"), "the later graphics mod is the one that loads");
+        assert_eq!(next_look(&mods), None, "the last graphics mod's next click is Classic");
+        assert!(choose_look(&mut mods, Some("remaster")));
+        assert!(mods[0].enabled && mods[1].enabled && !mods[2].enabled, "one graphics mod; a rules mod stays on");
+        assert!(!choose_look(&mut mods, Some("remaster")), "already that look");
+        assert_eq!(next_look(&mods), Some("other"));
+        assert!(choose_look(&mut mods, None));
+        assert!(mods[0].enabled && !mods[1].enabled && !mods[2].enabled);
+        assert_eq!(next_look(&mods), Some("remaster"));
+        let list = ModList::from(mods);
+        assert!(list.classic_look());
+        assert_eq!(list.look_name(), "Classic");
     }
 
     #[test]

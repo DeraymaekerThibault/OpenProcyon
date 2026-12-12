@@ -49,13 +49,14 @@ The import goes to `assets/` in this checkout. Pass `--out <dir>` to put it else
 `~/.local/share/openprocyon/assets` (Windows: `%APPDATA%\openprocyon\assets`) or `PROCYON_ASSETS`.
 Installs with community mods can be imported too.
 
-Options > Graphics (also Esc > Options in a battle) turns the Remaster look on or off and sets how heavy that look is.
-With nothing saved, the game starts in the classic look. Quality Low, Medium or High sets every group at once; each group
-can be set on its own, and the page then shows Custom. Lighting and shadows, volumes (nebulae, black holes, sky gas),
-particles and smoke, crew and sails, and screen effects (contact shadows and ambient occlusion) are the five groups.
-Once Remaster is on, High leaves that profile as it was made. A change of Remaster or of a group applies the next time
-the game starts. In a battle, L (Control Options: Remaster / Classic) compares the two looks when Remaster is on, and
-does nothing while it is off. What that key can and cannot swap is in
+Options > Graphics (also Esc > Options in a battle) chooses the look and how heavy it is.
+Look is Classic, or any installed mod that ships a render profile (the bundled Remaster look, or one you added).
+That choice is the mod list, the same one as the Mods screen, and a different look is drawn the next time the game starts.
+Quality Low, Medium or High sets every group at once; each group can be set on its own, and the page then shows Custom.
+Lighting and shadows, volumes (nebulae, black holes, sky gas), particles and smoke, crew and sails, and screen effects
+(contact shadows and ambient occlusion) are the five groups. They apply to whichever look is loaded. High leaves that
+profile as it was made. With Classic the quality rows are greyed out, because there is nothing to turn down.
+A change of quality applies from the next battle, including a restart of the one you are in. What each row changes is in
 [docs/modding.md](docs/modding.md) under "Graphics mods".
 
 ## How to help
