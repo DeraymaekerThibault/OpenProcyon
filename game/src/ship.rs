@@ -613,7 +613,7 @@ pub fn ai(
             // A rock the script ordered attacked has no owner: it counts as hostile to whoever holds it.
             let held_hostile = |f: &Snap, t: Entity| party(t).map_or(rock(t).is_some(), |p| table.hostile(f.2, p));
             let fleets = snap.iter().filter(|f| f.0 != e && f.3).map(|f| (f.2.side, targets.of(f.0).filter(|t| held_hostile(f, *t))));
-            chosen = adopt(s.side, fleets, |a, b| table.offered(a, b) && table.offered(b, a), &valid).map(|t| (t, false, true));
+            chosen = adopt(s.side, fleets, |a, b| table.offered(a, b) && table.offered(b, a), valid).map(|t| (t, false, true));
         }
         // An Aggressive ship with no working gun and nothing else to attack rams the nearest hostile ship at any range (PROVISIONAL).
         let gunless = attack::plan(&lib, &lib.classes[s.class], h, guns).is_none_or(|p| p.0 == attack::Routine::Ram);
