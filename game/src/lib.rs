@@ -178,8 +178,10 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
     if player && let Some(dir) = base.parent() {
         setup::report_crashes(dir.to_path_buf());
     }
-    // `--only-mod` never even lists the player's installed mods; `mods.json` is read by the normal path only and written by neither.
-    let installed = if args.iter().skip(1).any(|a| a == modding::ONLY_MOD) { vec![] } else { modding::installed(bundled_mods_dir().as_deref()) };
+    // `--only-mod` never lists the player's installed mods and does not read or write `mods.json`. Which look is on is
+    // that list: the Graphics page reads and writes the same record as the Mods screen.
+    let only_mod = args.iter().skip(1).any(|a| a == modding::ONLY_MOD);
+    let installed = if only_mod { vec![] } else { modding::installed(bundled_mods_dir().as_deref()) };
     let (all_mods, dirs) = modding::pick_mods(args, installed, mods.clone()).unwrap_or_else(|error| {
         eprintln!("error: {error}");
         exit::quit(2)
@@ -272,6 +274,8 @@ pub fn run(view: fn(&mut App), setup_view: fn(&mut App)) {
             Some("load") => menu::Screen::Load,
             Some("audio") => menu::Screen::Audio,
             Some("display") => menu::Screen::Display,
+            Some("graphics") => menu::Screen::Graphics,
+            Some("comfort") => menu::Screen::Comfort,
             Some("tutorial") => menu::Screen::Tutorial,
             Some("missions") => menu::Screen::Missions,
             Some("games") => menu::Screen::GameList,

@@ -284,6 +284,18 @@ pub fn parse(v: &Value) -> Option<SkyDome> {
 }
 
 impl SkyDome {
+    /// Screen flashes off. Strengths go to zero, including a per-sky copy that [`Self::for_sky`] would parse again.
+    pub fn mute_flashes(&mut self) {
+        self.flash.strength = 0.0;
+        for event in &mut self.events {
+            event.strength = 0.0;
+        }
+        mute_flash_json(&mut self.raw);
+        for (_, over) in &mut self.skies {
+            mute_flash_json(over);
+        }
+    }
+
     /// The block for the sky whose baked cube is named `<name>_cube.png` (`skybox_05`): its `skies` entry merged over the defaults.
     pub fn for_sky(&self, name: &str) -> SkyDome {
         let name = name.to_lowercase();
@@ -291,6 +303,20 @@ impl SkyDome {
         let mut d = parse(&merge(&self.raw, over)).unwrap_or_else(|| self.clone());
         d.skies = self.skies.clone();
         d
+    }
+}
+
+/// `flash.strength` and each `events` strength, when those keys are present. Colours and lengths stay.
+fn mute_flash_json(v: &mut Value) {
+    if let Some(strength) = v.get_mut("flash").and_then(|f| f.get_mut("strength")) {
+        *strength = Value::from(0);
+    }
+    if let Some(events) = v.get_mut("events").and_then(|e| e.as_array_mut()) {
+        for event in events {
+            if let Some(strength) = event.get_mut("strength") {
+                *strength = Value::from(0);
+            }
+        }
     }
 }
 
@@ -654,6 +680,7 @@ fn dome(
             Mesh3d(meshes.add(Sphere::new(1.0).mesh().uv(48, 24))),
             MeshMaterial3d(material),
             Transform::from_scale(Vec3::splat(DOME_SCALE)),
+            Visibility::Inherited,
             bevy::light::NotShadowCaster,
             bevy::camera::visibility::NoFrustumCulling,
         ));

@@ -277,6 +277,7 @@ fn plumes(
                 MeshMaterial3d(material),
                 Transform { rotation: local.rotation.inverse(), scale: Vec3::ZERO, ..default() },
                 Plume { length: class.length * e.length * l, width: class.length * e.width * w, thrust: 0.0, clock: 0.0, seed, shown: 0.0 },
+                Visibility::Inherited,
                 NotShadowCaster,
             );
             commands.entity(engine).queue_silenced(move |mut fx: EntityWorldMut| {
@@ -353,7 +354,7 @@ fn wakes(
             Mesh3d(tube),
             MeshMaterial3d(material),
             Transform::default(),
-            Visibility::default(),
+            Visibility::Inherited,
             bevy::camera::visibility::NoFrustumCulling,
             NotShadowCaster,
         ));

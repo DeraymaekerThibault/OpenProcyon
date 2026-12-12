@@ -24,6 +24,158 @@ pub enum Setting {
     Console,
     /// Not retail: Display screen, whether a release asks GitHub for a newer one at start (`update.rs`, #894).
     UpdateCheck,
+    /// Not retail: Graphics screen. The look (Classic or a mod that ships a render profile), the quality preset,
+    /// one cost group, or restoring those. The look is the mod list, not a key in `settings.json`. Comfort is
+    /// [`ComfortToggle`] on its own page.
+    Look,
+    Quality,
+    Group(GraphicsGroup),
+    RestoreGraphics,
+    /// Not retail: Comfort screen. One toggle, or restoring all five to on.
+    Comfort(ComfortToggle),
+    RestoreComfort,
+}
+
+/// Not retail: one cost group of the render profile (`render::graphics::BLOCKS`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum GraphicsGroup {
+    Lighting = 0,
+    Volumes = 1,
+    Particles = 2,
+    Crew = 3,
+    Screen = 4,
+}
+
+impl GraphicsGroup {
+    pub const ALL: [Self; 5] = [Self::Lighting, Self::Volumes, Self::Particles, Self::Crew, Self::Screen];
+    /// The `settings.json` key, and the label the Graphics page shows.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Lighting => "lighting",
+            Self::Volumes => "volumes",
+            Self::Particles => "particles",
+            Self::Crew => "crew",
+            Self::Screen => "screen",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lighting => "Lighting & shadows",
+            Self::Volumes => "Volumes",
+            Self::Particles => "Particles & smoke",
+            Self::Crew => "Crew, sails, deck life",
+            Self::Screen => "Screen effects",
+        }
+    }
+}
+
+/// Not retail: how expensive one graphics group is. High is the profile as authored.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GraphicsLevel {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl GraphicsLevel {
+    fn next(self) -> Self {
+        match self {
+            Self::Low => Self::Medium,
+            Self::Medium => Self::High,
+            Self::High => Self::Low,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        }
+    }
+    fn parse(s: &str) -> Self {
+        match s {
+            "low" | "Low" => Self::Low,
+            "medium" | "Medium" => Self::Medium,
+            _ => Self::High,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        self.name()
+    }
+}
+
+/// Not retail: the Graphics page's Quality row. Custom is derived, when the five groups are not all the same.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GraphicsQuality {
+    Low,
+    Medium,
+    High,
+    Custom,
+}
+
+/// Not retail: one Comfort-page toggle. On leaves the profile as authored. Off writes zero to the keys that toggle owns
+/// (`render::comfort`). The `settings.json` name is [`ComfortToggle::key`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum ComfortToggle {
+    Shake = 0,
+    Fringe = 1,
+    Vignette = 2,
+    Bloom = 3,
+    Flashes = 4,
+}
+
+impl ComfortToggle {
+    pub const ALL: [Self; 5] = [Self::Shake, Self::Fringe, Self::Vignette, Self::Bloom, Self::Flashes];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Shake => "shake",
+            Self::Fringe => "fringe",
+            Self::Vignette => "vignette",
+            Self::Bloom => "bloom",
+            Self::Flashes => "flashes",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shake => "Camera shake",
+            Self::Fringe => "Colour fringing",
+            Self::Vignette => "Vignette",
+            Self::Bloom => "Bloom",
+            Self::Flashes => "Screen flashes",
+        }
+    }
+}
+
+impl GraphicsQuality {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Custom => "custom",
+        }
+    }
+    /// The level a click on Quality sets every group to. Custom, like High, starts the cycle at Low.
+    fn next_level(self) -> GraphicsLevel {
+        match self {
+            Self::Low => GraphicsLevel::Medium,
+            Self::Medium => GraphicsLevel::High,
+            Self::High | Self::Custom => GraphicsLevel::Low,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Custom => "Custom",
+        }
+    }
 }
 
 /// Sound and display options, saved as `settings.json` in the user folder. PROVISIONAL: the retail sound channel/detail options
@@ -57,6 +209,12 @@ pub struct Settings {
     /// The Check for Updates option (#894): a release asks GitHub at start whether a newer release exists, and the main menu says
     /// so. On by default; off, the game sends nothing.
     pub update_check: bool,
+    /// Cost of each [`GraphicsGroup`], Low / Medium / High. High is the profile as authored. Quality on the page is derived
+    /// from these (all the same, or Custom). The look itself is not here: it is which graphics mod is on (`mods.json`).
+    pub graphics: [GraphicsLevel; 5],
+    /// Comfort toggles, in [`ComfortToggle`] order. True is on: the profile key stays as authored. False writes zero to
+    /// the keys that toggle owns, at the next battle. All true is the default and is not written.
+    pub comfort: [bool; 5],
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -77,6 +235,8 @@ impl Default for Settings {
             player_name: String::new(),
             relay: None,
             update_check: true,
+            graphics: [GraphicsLevel::High; 5],
+            comfort: [true; 5],
         }
     }
 }
@@ -173,6 +333,8 @@ impl Settings {
             player_name: crate::menu::net_menu::clean_name(v["player_name"].as_str().unwrap_or_default(), crate::commands::net::lobby::MAX_NAME),
             relay: v["relay"].as_str().map(clean_relay),
             update_check: b("update_check", d.update_check),
+            graphics: graphics_levels(&v["graphics"]),
+            comfort: comfort_flags(&v["comfort"]),
         }
     }
     pub(crate) fn save(&self) {
@@ -189,6 +351,12 @@ impl Settings {
         // Left out while it is the release's default, so a later release's default reaches the player.
         if let Some(relay) = &self.relay {
             v["relay"] = serde_json::Value::String(relay.clone());
+        }
+        if let Some(graphics) = self.graphics_json() {
+            v["graphics"] = graphics;
+        }
+        if let Some(comfort) = self.comfort_json() {
+            v["comfort"] = comfort;
         }
         v
     }
@@ -213,6 +381,13 @@ impl Settings {
                 let d = Self::default();
                 (self.fullscreen, self.vsync, self.aa, self.detail, self.background, self.flags) = (d.fullscreen, d.vsync, d.aa, d.detail, d.background, d.flags);
             }
+            // The look is the mod list. The button handler writes it; this step does not.
+            Setting::Look => {}
+            Setting::Quality => self.graphics = [self.graphics_quality().next_level(); 5],
+            Setting::Group(g) => self.graphics[g as usize] = self.graphics[g as usize].next(),
+            Setting::RestoreGraphics => self.restore_graphics(),
+            Setting::Comfort(t) => self.comfort[t as usize] = !self.comfort[t as usize],
+            Setting::RestoreComfort => self.comfort = [true; 5],
         }
     }
     /// (label, value) rows a view shows for the Sound or Display screen.
@@ -238,6 +413,112 @@ impl Settings {
                 (Setting::Dialogue, "Volume Crew Dialogue", pct(self.dialogue)),
             ]
         }
+    }
+    /// Rows of the Graphics page under the Look row: Quality and the five cost groups. The Look row is the mod list
+    /// (`ModList::look_name`), not one of these.
+    pub fn graphics_rows(&self) -> Vec<(Setting, &'static str, String)> {
+        let mut rows = vec![(Setting::Quality, "Quality", self.graphics_quality().label().to_string())];
+        for group in GraphicsGroup::ALL {
+            rows.push((Setting::Group(group), group.label(), self.graphics[group as usize].label().to_string()));
+        }
+        rows
+    }
+    pub fn graphics_quality(&self) -> GraphicsQuality {
+        let first = self.graphics[0];
+        if self.graphics.iter().all(|level| *level == first) {
+            match first {
+                GraphicsLevel::Low => GraphicsQuality::Low,
+                GraphicsLevel::Medium => GraphicsQuality::Medium,
+                GraphicsLevel::High => GraphicsQuality::High,
+            }
+        } else {
+            GraphicsQuality::Custom
+        }
+    }
+    /// The five levels, in [`GraphicsGroup`] order, for the profile merge.
+    pub fn graphics_levels(&self) -> [GraphicsLevel; 5] {
+        self.graphics
+    }
+    fn restore_graphics(&mut self) {
+        self.graphics = [GraphicsLevel::High; 5];
+    }
+    /// `graphics` in `settings.json`, or nothing while every group is High. A `remaster` key from an older file is not
+    /// read and not written: the mod list is the only record of the look.
+    fn graphics_json(&self) -> Option<serde_json::Value> {
+        let authored = self.graphics.iter().all(|level| *level == GraphicsLevel::High);
+        if authored {
+            return None;
+        }
+        let mut g = serde_json::Map::new();
+        let quality = self.graphics_quality();
+        g.insert("quality".into(), serde_json::Value::String(quality.name().into()));
+        if quality == GraphicsQuality::Custom {
+            for group in GraphicsGroup::ALL {
+                g.insert(group.key().into(), serde_json::Value::String(self.graphics[group as usize].name().to_lowercase()));
+            }
+        }
+        Some(serde_json::Value::Object(g))
+    }
+
+    /// Whether this comfort toggle is on. Missing from `settings.json` is on.
+    pub fn comfort_on(&self, toggle: ComfortToggle) -> bool {
+        self.comfort[toggle as usize]
+    }
+
+    /// The toggles that are off, by their `settings.json` / profile-list name. Empty when every toggle is on.
+    pub fn comfort_off(&self) -> Vec<&'static str> {
+        ComfortToggle::ALL.into_iter().filter(|t| !self.comfort_on(*t)).map(ComfortToggle::key).collect()
+    }
+
+    /// Rows of the Comfort page. Every toggle starts on.
+    pub fn comfort_rows(&self) -> Vec<(Setting, &'static str, String)> {
+        ComfortToggle::ALL.into_iter().map(|t| (Setting::Comfort(t), t.label(), if self.comfort_on(t) { "On" } else { "Off" }.to_string())).collect()
+    }
+
+    /// `comfort` in `settings.json`, or nothing while every toggle is on. Only an off toggle is written, so a later
+    /// default still reaches a key the player has not touched.
+    fn comfort_json(&self) -> Option<serde_json::Value> {
+        if self.comfort.iter().all(|on| *on) {
+            return None;
+        }
+        let mut c = serde_json::Map::new();
+        for toggle in ComfortToggle::ALL {
+            if !self.comfort_on(toggle) {
+                c.insert(toggle.key().into(), serde_json::Value::Bool(false));
+            }
+        }
+        Some(serde_json::Value::Object(c))
+    }
+}
+
+/// Comfort flags of a `comfort` object. A missing key, or anything that is not `false`, is on.
+fn comfort_flags(c: &serde_json::Value) -> [bool; 5] {
+    let mut on = [true; 5];
+    for toggle in ComfortToggle::ALL {
+        if c.get(toggle.key()).and_then(serde_json::Value::as_bool) == Some(false) {
+            on[toggle as usize] = false;
+        }
+    }
+    on
+}
+
+/// Levels of a `graphics` object. A Low / Medium / High preset sets every group; Custom, or no preset, reads each group
+/// (a missing group is High). An unknown preset is High and ignores the group keys.
+fn graphics_levels(g: &serde_json::Value) -> [GraphicsLevel; 5] {
+    let mut levels = [GraphicsLevel::High; 5];
+    match g["quality"].as_str() {
+        Some("low") => [GraphicsLevel::Low; 5],
+        Some("medium") => [GraphicsLevel::Medium; 5],
+        Some("high") | None if g.as_object().is_none_or(|o| !o.keys().any(|k| GraphicsGroup::ALL.iter().any(|group| group.key() == k))) => levels,
+        Some("custom") | None => {
+            for group in GraphicsGroup::ALL {
+                if let Some(name) = g[group.key()].as_str() {
+                    levels[group as usize] = GraphicsLevel::parse(name);
+                }
+            }
+            levels
+        }
+        Some(_) => levels,
     }
 }
 
@@ -330,5 +611,76 @@ mod tests {
         assert_eq!(typed_relay("", default).as_deref(), Some(""), "emptied: off");
         assert_eq!(typed_relay("", None).as_deref(), Some(""), "no default: emptied is still off");
         assert_eq!(typed_relay("mine:1", None).as_deref(), Some("mine:1"));
+    }
+
+    #[test]
+    fn graphics_defaults_are_not_written_and_round_trip() {
+        let d = Settings::default();
+        assert!(d.to_json().get("graphics").is_none(), "High writes nothing: the profile stays as authored");
+        assert_eq!(d.graphics_quality(), GraphicsQuality::High);
+        assert_eq!(d.graphics_rows()[0].2, "High");
+        assert_eq!(d.graphics_rows().len(), 6, "Quality and the five groups; the look is the mod list");
+
+        let mut s = d.clone();
+        s.step(Setting::Group(GraphicsGroup::Lighting));
+        let back = Settings::from_json(&s.to_json());
+        assert!(back.to_json().get("graphics").is_some_and(|g| g.get("remaster").is_none()), "the look is not a settings key");
+        assert_eq!(back.graphics, s.graphics);
+        assert_eq!(back.graphics_quality(), GraphicsQuality::Custom);
+        assert_eq!(back.graphics_rows()[0].2, "Custom");
+
+        s.step(Setting::Quality);
+        assert!(s.graphics.iter().all(|level| *level == GraphicsLevel::Low), "a preset sets every group");
+        assert_eq!(Settings::from_json(&s.to_json()).graphics, [GraphicsLevel::Low; 5]);
+
+        let preset = Settings::from_json(&serde_json::json!({"graphics": {"quality": "medium", "lighting": "low"}}));
+        assert!(preset.graphics.iter().all(|level| *level == GraphicsLevel::Medium), "a preset wins over a stray group key");
+        let one = Settings::from_json(&serde_json::json!({"graphics": {"crew": "low"}}));
+        assert_eq!(one.graphics[GraphicsGroup::Crew as usize], GraphicsLevel::Low);
+        assert_eq!(one.graphics[GraphicsGroup::Lighting as usize], GraphicsLevel::High);
+        let unknown = Settings::from_json(&serde_json::json!({"graphics": {"quality": "ultra", "lighting": "low"}}));
+        assert!(unknown.graphics.iter().all(|level| *level == GraphicsLevel::High));
+        let old = Settings::from_json(&serde_json::json!({"graphics": {"remaster": true}}));
+        assert!(old.to_json().get("graphics").is_none(), "an older remaster key is ignored and not written back");
+
+        let mut restored = Settings::default();
+        restored.graphics[GraphicsGroup::Volumes as usize] = GraphicsLevel::Low;
+        restored.step(Setting::RestoreGraphics);
+        assert!(restored.graphics.iter().all(|level| *level == GraphicsLevel::High));
+        assert!(restored.to_json().get("graphics").is_none());
+    }
+
+    #[test]
+    fn comfort_defaults_are_not_written_and_round_trip() {
+        let d = Settings::default();
+        assert!(d.to_json().get("comfort").is_none(), "all on: the profile stays as authored");
+        assert!(d.comfort_off().is_empty());
+        assert_eq!(d.comfort_rows().len(), 5);
+        assert!(d.comfort_rows().iter().all(|(_, _, value)| value == "On"));
+
+        let mut s = d.clone();
+        s.step(Setting::Comfort(ComfortToggle::Bloom));
+        s.step(Setting::Comfort(ComfortToggle::Flashes));
+        let saved = s.to_json();
+        assert_eq!(saved["comfort"]["bloom"], serde_json::json!(false));
+        assert_eq!(saved["comfort"]["flashes"], serde_json::json!(false));
+        assert!(saved["comfort"].get("shake").is_none(), "an on toggle is not written");
+        let back = Settings::from_json(&saved);
+        assert_eq!(back.comfort, s.comfort);
+        assert!(!back.comfort_on(ComfortToggle::Bloom) && back.comfort_on(ComfortToggle::Shake));
+
+        s.step(Setting::RestoreComfort);
+        assert!(s.comfort.iter().all(|on| *on));
+        assert!(s.to_json().get("comfort").is_none());
+
+        let odd = Settings::from_json(&serde_json::json!({"comfort": {"fringe": false, "bloom": "no"}}));
+        assert!(!odd.comfort_on(ComfortToggle::Fringe));
+        assert!(odd.comfort_on(ComfortToggle::Bloom), "a value that is not false stays on");
+        assert_eq!(Settings::from_json(&serde_json::json!({})).comfort, [true; 5]);
+
+        let mut kept = Settings::default();
+        kept.step(Setting::Comfort(ComfortToggle::Shake));
+        kept.step(Setting::RestoreGraphics);
+        assert!(!kept.comfort_on(ComfortToggle::Shake), "restoring graphics does not turn comfort back on");
     }
 }
