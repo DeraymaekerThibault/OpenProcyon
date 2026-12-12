@@ -380,7 +380,8 @@ swappable section is destroyed (its mesh swap; a section that does not swap keep
 lose theirs when its break-up takes every section down), when a repair sets a section whole (a dock refit or a script heal touches
 every section, destroyed or not; passive repair one section at a time as it reaches full), and with the object. Remake: `decals.rs`
 (PROVISIONAL: a camera-lit quad facing back along the shell's path instead of the box clipped onto the struck triangles, and a
-scattered scar sits at its triangle's centre). Damage smoke (decoded, applied): each section's effect is attached at the hull origin, ship-local, and every primitive that
+scattered scar sits at its triangle's centre, facing out of the section, with a uniformly drawn size, and none is scattered on a
+section already at 0). Damage smoke (decoded, applied): each section's effect is attached at the hull origin, ship-local, and every primitive that
 declares the mesh-vertex variable adds a random vertex of the section's mesh to each spawn position (the invisible source primitive keeps
 10 particles for Light and 2 for the others, re-rolled when the state changes; the smoke follows them; the third primitive is a flame
 spawning at a fresh vertex). Fires (decoded, applied): several per section allowed; they change state only on the 6 s ticks: a fire that is

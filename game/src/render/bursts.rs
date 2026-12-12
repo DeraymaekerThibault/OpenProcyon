@@ -496,7 +496,7 @@ fn scorch(time: Res<Time>, look: Res<Look>, mut parts: ResMut<Particles>, mut sc
         scars.clear();
         return;
     };
-    for s in scars.read() {
+    for s in scars.read().filter(|s| !s.scattered) {
         let p = Part { size: p.size * (SCORCH_SIZE_MIN + SCORCH_SIZE_SPAN * s.size as f32), speed: 0.0, ..p };
         parts.throw(Kind::Scorch, &p, s.local - s.dir * SCORCH_LIFT, -s.dir, time.elapsed_secs(), Some(s.owner));
     }

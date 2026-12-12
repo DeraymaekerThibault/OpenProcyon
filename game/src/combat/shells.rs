@@ -341,6 +341,7 @@ fn scar(bd: &BulletDef, hp: &Health, material: &str, k: usize, (owner, otf): (En
         dir: inv.transform_vector3(vel).normalize_or_zero(),
         material: crate::combat::material_key(material),
         size,
+        scattered: false,
     })
 }
 

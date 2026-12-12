@@ -1,6 +1,6 @@
 //! Damage decals (scars): a shell that strikes a ship, island or base leaves a scar texture from `BD_DecalTextures`
 //! (assets/decals, data/decals.json from tools/export_decals.py): the bucket for the struck section's material, the size class of
-//! the bullet's 'Decal Damage Size' (docs/re/effects.md "Scars", #964). Decoded: every hit that is not a ricochet leaves a scar of
+//! the bullet's 'Decal Damage Size' (docs/re/gunnery.md, #964). Decoded: every hit that is not a ricochet leaves a scar of
 //! 0.25 / 0.5 / 1.0 units unless the owner is fully invulnerable or dying, crowded scars merge (`merge`), no new one once the owner
 //! holds more than 150, the texture is one draw from the effect stream, and the rules' damage action scatters 20 f to 40 f scars on
 //! each section (`Scatter`). Scars never age: a swappable section's go when it is destroyed (its mesh is swapped for the broken one;
@@ -53,6 +53,8 @@ pub struct Scar {
     pub dir: Vec3,
     pub material: &'static str,
     pub size: u8,
+    /// Scattered by the damage action (`Scatter`), not left by a shell.
+    pub scattered: bool,
 }
 
 /// The rules' 'Damage Group/Unit by X percent' took `fraction` of every section of `owner` (#964): each section with a mesh gets
@@ -101,17 +103,23 @@ fn pick(r: f32, lo: usize, hi: usize) -> usize {
     (lo + (r * (hi - lo + 1) as f32) as usize).min(hi)
 }
 
-/// The scars the damage action scatters over `class` for `fraction` (`Scatter`), drawing from `draw`. PROVISIONAL: the scar sits at
-/// the picked triangle's centre, facing along its normal (where in the triangle is not read).
-fn scatter_scars(class: &Class, owner: Entity, fraction: f32, mut draw: impl FnMut() -> f32) -> Vec<Scar> {
+/// The scars the damage action scatters over `class` for `fraction` (`Scatter`) on the sections that still stand (`hp`), drawing from
+/// `draw`. PROVISIONAL: a section at 0 takes nothing from the action and gets none (a swappable one already shows its broken mesh);
+/// the size is drawn uniformly; the scar sits at the picked triangle's centre, facing out along its normal, the side away from the
+/// section's box centre (where in the triangle, the size distribution and the facing are not read).
+fn scatter_scars(class: &Class, hp: &[f32], owner: Entity, fraction: f32, mut draw: impl FnMut() -> f32) -> Vec<Scar> {
     let (lo, hi) = ((20.0 * fraction).ceil().max(0.0) as usize, (40.0 * fraction).ceil().max(0.0) as usize);
     let mut out = vec![];
-    for (section, sec) in class.sections.iter().enumerate().filter(|(_, s)| !s.tris.is_empty()) {
+    for (section, sec) in class.sections.iter().enumerate().filter(|(j, s)| !s.tris.is_empty() && hp.get(*j).is_some_and(|h| *h > 0.0)) {
+        let centre = (sec.min + sec.max) / 2.0;
         for _ in 0..pick(draw(), lo, hi) {
             let size = pick(draw(), 0, 2) as u8;
             let [a, b, c] = sec.tris[pick(draw(), 0, sec.tris.len() - 1)];
+            let at = (a + b + c) / 3.0;
             let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
-            out.push(Scar { owner, section, local: (a + b + c) / 3.0, dir: -normal, material: crate::combat::material_key(&sec.material), size });
+            let out_normal = if normal.dot(at - centre) < 0.0 { -normal } else { normal };
+            let material = crate::combat::material_key(&sec.material);
+            out.push(Scar { owner, section, local: at, dir: -out_normal, material, size, scattered: true });
         }
     }
     out
@@ -122,36 +130,34 @@ fn scatter(
     mut rng: ResMut<crate::fx::FxRng>,
     mut msgs: MessageReader<Scatter>,
     mut scars: MessageWriter<Scar>,
-    owners: Query<(Option<&crate::Ship>, Option<&crate::combat::ArmedBase>)>,
+    owners: Query<(&Health, Option<&crate::Ship>, Option<&crate::combat::ArmedBase>)>,
 ) {
     for s in msgs.read() {
-        let Ok((ship, base)) = owners.get(s.owner) else { continue };
+        let Ok((hp, ship, base)) = owners.get(s.owner) else { continue };
         let Some(class) = crate::combat::body_class(&lib, ship, base, None) else { continue };
-        scars.write_batch(scatter_scars(class, s.owner, s.fraction, || rng.f()));
+        scars.write_batch(scatter_scars(class, &hp.sections, s.owner, s.fraction, || rng.f()));
     }
 }
 
 fn place(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    (lib_data, mut rng): (Res<Library>, ResMut<crate::fx::FxRng>),
+    mut rng: ResMut<crate::fx::FxRng>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut lib: ResMut<DecalLib>,
     mut msgs: MessageReader<Scar>,
-    mut owners: Query<(Option<&mut Scars>, Option<&crate::Ship>, Option<&crate::combat::ArmedBase>)>,
+    mut owners: Query<(Option<&mut Scars>, &Health)>,
 ) {
     let lib = &mut *lib;
     // Scars made this frame on an owner that had none yet (its `Scars` is inserted by a command).
     let mut fresh: HashMap<Entity, Scars> = HashMap::new();
     for s in msgs.read() {
-        let Ok((scars, ship, base)) = owners.get_mut(s.owner) else { continue };
+        let Ok((scars, hp)) = owners.get_mut(s.owner) else { continue };
         let list = match scars {
             Some(l) => &mut l.into_inner().list,
-            None => {
-                let full = crate::combat::body_class(&lib_data, ship, base, None).map_or(vec![], |c| c.sections.iter().map(|x| x.hp).collect());
-                &mut fresh.entry(s.owner).or_insert_with(|| Scars { list: vec![], last: full }).list
-            }
+            // `mend` starts from the hit points as they are now, so only later changes clear.
+            None => &mut fresh.entry(s.owner).or_insert_with(|| Scars { list: vec![], last: hp.sections.clone() }).list,
         };
         if list.len() > CAP {
             continue;
@@ -245,7 +251,8 @@ mod tests {
 
     fn section(hp: f32, swappable: bool) -> crate::data::Section {
         let tri = [Vec3::ZERO, Vec3::X, Vec3::Z];
-        crate::data::Section { hp, swappable, material: "Hull Wood".into(), tris: vec![tri, tri], ..Default::default() }
+        let (min, max) = (Vec3::new(0.0, -2.0, 0.0), Vec3::new(1.0, 0.0, 1.0));
+        crate::data::Section { hp, swappable, material: "Hull Wood".into(), tris: vec![tri, tri], min, max, ..Default::default() }
     }
 
     /// An app with `mend`, one ship of a class with a swappable and a fixed section (100 hp each), and its scars: one on each section.
@@ -319,12 +326,13 @@ mod tests {
             .insert_resource(crate::fx::FxRng(1))
             .insert_resource(DecalLib { pool, ..default() })
             .add_systems(Update, place);
-        let e = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Enemy), Transform::default())).id();
+        let health = Health { sections: vec![100.0], core: 100.0, destroyed: false, struck: false };
+        let e = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Enemy), Transform::default(), health)).id();
         // 150 scars far apart from each other and from the new ones.
         let list = (0..150).map(|i| (Entity::PLACEHOLDER, 0, Vec3::new(i as f32 * 10.0, 0.0, 0.0), 0)).collect();
         app.world_mut().entity_mut(e).insert(Scars { list, last: vec![100.0] });
         let hit = |app: &mut App, z: f32| {
-            app.world_mut().write_message(Scar { owner: e, section: 0, local: Vec3::new(0.0, 0.0, z), dir: Vec3::Z, material: "Wood", size: 0 });
+            app.world_mut().write_message(Scar { owner: e, section: 0, local: Vec3::new(0.0, 0.0, z), dir: Vec3::Z, material: "Wood", size: 0, scattered: false });
             app.update();
             app.world().get::<Scars>(e).unwrap().list.len()
         };
@@ -339,14 +347,15 @@ mod tests {
         let mut x = 99u64;
         let mut draw = || crate::combat::xorshift_unit(&mut x);
         for f in [0.05, 0.3, 1.0] {
-            let scars = scatter_scars(&class, Entity::PLACEHOLDER, f, &mut draw);
+            let scars = scatter_scars(&class, &[100.0, 0.0, 100.0], Entity::PLACEHOLDER, f, &mut draw);
             let per = |j| scars.iter().filter(|s| s.section == j).count();
             let (lo, hi) = ((20.0 * f).ceil() as usize, (40.0 * f).ceil() as usize);
-            for j in 0..2 {
-                assert!((lo..=hi).contains(&per(j)), "fraction {f}: {} scars on section {j}, not in {lo}..={hi}", per(j));
-            }
+            assert!((lo..=hi).contains(&per(0)), "fraction {f}: {} scars, not in {lo}..={hi}", per(0));
+            assert_eq!(per(1), 0, "a section at 0 gets none");
             assert_eq!(per(2), 0, "a section with no mesh gets none");
-            assert!(scars.iter().all(|s| s.size <= 2 && s.material == "Wood"));
+            assert!(scars.iter().all(|s| s.size <= 2 && s.material == "Wood" && s.scattered));
+            // The triangle's winding faces down, the section's box lies below it: the scar faces up, out of the section.
+            assert!(scars.iter().all(|s| s.dir.y < -0.99), "{:?}", scars[0].dir);
         }
         assert_eq!(pick(0.0, 6, 12), 6);
         assert_eq!(pick(0.9999, 6, 12), 12);
