@@ -145,6 +145,7 @@ fn group_under_attack_lasts_two_and_a_half_seconds_after_a_gun_hit() {
         s.step(&w, 0.1, false); // the ship is created
         s.step(&w, 10.0, false);
         s.record_hit(Some("Player0 Group"), e(1), gun);
+        s.step(&w, 0.0, false); // the step after the hit stamps it
         s.step(&w, secs, false);
         s.cond(&c, &w, false)
     };
@@ -188,4 +189,29 @@ fn the_kill_count_reads_the_statistics_by_kind() {
     assert!(!s.cond(&c("Dragon", "Equal To", 0, "Player0 Group"), &[], false), "an unknown kind is false");
     assert!(!s.cond(&c("Ship", "Equal To", 0, "Nobody"), &[], false), "an unknown player is false");
     assert!(!s.cond(&c("Ship", "Roughly", 2, "Player0 Group"), &[], false), "an unknown comparison is false");
+}
+
+/// The damage test's first ship is the first of the group as the map lists it, whatever order the world reports the ships in.
+#[test]
+fn the_damage_test_takes_the_groups_listed_order() {
+    let mut s = script_with(json!({"groups": {"Pair": [7, 3]}, "rules": []}));
+    let c = json!({"Type": "Group/Unit has >,<,= X damage", "Group/Unit Name": "Pair", "Equivalence": "Greater Than", "Damage Percent": 0.5});
+    let hurt = |n: u32, id: i64, d: f32| Unit { id, damage: d, speed: Some(0.0), ..Unit::new(e(n), id, Vec3::ZERO) };
+    let mut w = vec![hurt(1, 3, 0.1), hurt(2, 7, 0.6)];
+    s.tag(&mut w);
+    assert!(s.cond(&c, &w, false), "id 7 is listed first");
+    w.reverse();
+    assert!(s.cond(&c, &w, false));
+}
+
+/// A dragon (an animal here, not a ship) takes gunfire: hits on it count (mission 7 scores them).
+#[test]
+fn hits_on_a_dragon_count() {
+    let mut s = script(json!([]));
+    let dragon = Unit { owner: "Dragons".into(), ..Unit::new(e(9), -1, Vec3::ZERO) };
+    for _ in 0..2 {
+        s.record_hit(Some("Player0 Group"), dragon.e, true);
+    }
+    let c = json!({"Type": "Player has hit Group/Unit at least x Times", "Player Name": "Player0 Group", "Group/Unit Name": "Dragons", "Number Of Times Hit": 2});
+    assert!(s.cond(&c, &[dragon], false));
 }

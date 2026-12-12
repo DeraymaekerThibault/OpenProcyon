@@ -137,6 +137,13 @@ impl Script {
             consume: vec![],
             players: players.iter().map(|p| p.to_string()).collect(),
             group_names: data["groups"].as_object().into_iter().flat_map(|g| g.keys().cloned()).collect(),
+            group_order: data["groups"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, ids)| (name.clone(), ids.as_array().into_iter().flatten().filter_map(Value::as_i64).collect()))
+                .collect(),
+            gun_pending: vec![],
             point_on: None,
             point_pos: None,
             kills: HashMap::new(),
@@ -174,9 +181,12 @@ impl Script {
         let voice = if opening { None } else { self.speech_tick(dt) };
         let mut out = vec![];
         let mut w = w.to_vec();
-        // A ship's gunfire clock starts when it is created ('Group Under Attack').
+        // A ship's gunfire clock starts when it is created, and restarts at each gunfire hit since the last step ('Group Under Attack').
         for u in w.iter().filter(|u| u.is_ship()) {
             self.gun_hit.entry(u.e).or_insert(self.time);
+        }
+        for e in std::mem::take(&mut self.gun_pending) {
+            self.gun_hit.insert(e, self.time);
         }
         let rules = std::mem::take(&mut self.rules);
         if first_step {

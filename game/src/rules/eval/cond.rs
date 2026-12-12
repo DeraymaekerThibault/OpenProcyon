@@ -41,8 +41,9 @@ impl Script {
                 self.edge(c, inside, true)
             }
             T::GroupDestroyed => self.group_destroyed(c, w),
-            // A ship of the group has a damaging hit recorded and its last gunfire hit (or its creation) is under 2.5 s old.
-            T::GroupUnderAttack => present_ships(w, s(c, "Group Name"))
+            // A member of the group has a damaging hit recorded and its last gunfire hit (or its creation) is under 2.5 s old. PROVISIONAL:
+            // the original tests ship members; dragons (animals here, not ships) take gunfire too and are kept.
+            T::GroupUnderAttack => present(w, s(c, "Group Name"))
                 .iter()
                 .any(|u| self.hits.get(&u.e).is_some_and(|n| *n > 0) && self.time - self.gun_hit.get(&u.e).copied().unwrap_or(self.time) < UNDER_ATTACK_SECS),
             T::GroupUnitFiredXShots => {
@@ -66,10 +67,11 @@ impl Script {
                 let n = self.hit_total(w, c, Some(base(s(c, "Player Name"))));
                 cmp(s(c, "Equivalence"), n as f32, f(c, "Number Of Times Hit"))
             }
-            // One ship of the group hit at least X times by the player (per ship, not summed); an unknown player is false.
+            // One member of the group hit at least X times by the player (per member, not summed); an unknown player is false.
+            // PROVISIONAL: the original tests ship members; dragons (animals here, not ships) are kept, as mission 7 scores hits on them.
             T::PlayerHasHitGroupUnitAtLeastXTimes => {
                 let (p, x) = (base(s(c, "Player Name")), f(c, "Number Of Times Hit"));
-                self.known_player(p) && present_ships(w, s(c, "Group/Unit Name")).iter().any(|u| self.hits_by.get(&(p.into(), u.e)).copied().unwrap_or(0) as f32 >= x)
+                self.known_player(p) && present(w, s(c, "Group/Unit Name")).iter().any(|u| self.hits_by.get(&(p.into(), u.e)).copied().unwrap_or(0) as f32 >= x)
             }
             // The player's kills of one object kind (the battle statistics); an unknown player, kind or comparison is false.
             T::PlayerWorldObjectKillCount => {
@@ -81,7 +83,8 @@ impl Script {
             T::GroupHasXMembers => cmp(s(c, "Equivalence"), members(w, s(c, "Group Name")).iter().filter(|u| u.alive).count() as f32, f(c, "number")),
             // The ships are tested in group order and the answer turns true once every ship tested so far passed: the first ship's
             // result. An empty group is false.
-            T::GroupUnitHasXDamage => present_ships(w, s(c, "Group/Unit Name"))
+            T::GroupUnitHasXDamage => self
+                .ships_in_order(w, s(c, "Group/Unit Name"))
                 .first()
                 .is_some_and(|u| schema::Equivalence::parse(s(c, "Equivalence")).is_some_and(|e| e.holds(u.damage, f(c, "Damage Percent"), f32::MIN_POSITIVE))),
             T::GroupUnitContainsNoMissionEssentialShips => !w.iter().any(|u| u.owner == base(s(c, "Group Name")) && u.primary && u.alive),

@@ -81,7 +81,10 @@ down to a floor of 0 otherwise) is never compared, and the loader appends rules 
 ### Rule conditions (#960)
 
 - **Rule order**: a rule's conditions are tested in file order and stop at the first false one; a condition after it is not evaluated that
-  pass. A condition's first evaluation is the first pass the rule actually reaches it, not the start of the mission.
+  pass. A condition's first evaluation is the first pass the rule actually reaches it, not the start of the mission. PROVISIONAL: the
+  conditions that collect state as they are evaluated ('All Units from Group have entered trigger volume Once', 'Unit from Group enters
+  trigger volume ( Once per Unit )', the mission 9 mortar test) therefore collect only on the passes they are reached; whether the
+  original collects them elsewhere is not read.
 - **Group membership**: a destroyed ship stays in its groups through its break-up; it leaves every group when the world removes it (the
   break-up starts 0.14 s after the kill, lasts the ship's explosion animation, then the removal is carried out at the start of the next
   tick). Ships removed other ways (leaving the map, a scripted removal) and ships taken out of a group (capture, transfer) leave it too.
@@ -93,10 +96,13 @@ down to a floor of 0 otherwise) is never compared, and the loader appends rules 
   the answer every pass. Inside = a ship of the group has its x, y position in the volume polygon (z ignored); non-ship members are dropped;
   hidden and sinking ships count. Team Member Enters Volume uses the same edge over every ship of every player of the team, with no
   visibility or alive test. An unknown volume reads as outside (Enter logs an error). Is Group In Volume is level-true: at least one member
-  inside, or with Entire Group TRUE every member inside (an emptied group counts as all inside).
+  inside, or with Entire Group TRUE every member inside (an emptied group counts as all inside); it counts every member, ships or not
+  (PROVISIONAL: the issue does not say that non-ships are dropped here).
 - **Player has hit Group/Unit at least X times**: true when one ship member alone has at least X hits by the player (not summed; X of 0
   or less holds for any ship member); an unknown player or an empty group is false. PROVISIONAL: a hit is counted once per damaging hit
-  event (a shell or a blast; the remake's rams, fires and lightning record none), not confirmed against the original's unit.
+  event (a shell or a blast; the remake's rams, fires and lightning record none), not confirmed against the original's unit. The remake
+  also keeps non-ship members (dragons, which are animals here) for this test and for Group Under Attack (PROVISIONAL), since mission 7
+  scores hits on dragons.
 - **Player World Object Kill Count**: the player's kill total for one object type (the battle statistics' kills by kind) compared with X
   (Greater Than / Less Than / Equal To; any other operator, an unknown player or object type is false). No shipped mission uses it, so
   its field names and type spellings are this engine's (PROVISIONAL).
@@ -109,7 +115,7 @@ down to a floor of 0 otherwise) is never compared, and the loader appends rules 
 - **Group/Unit has X damage**: per ship, damage = 1 - current/maximum, both the sum of its damage sections' hit points plus its core hit
   points, each total truncated to a whole number. Greater Than / Less Than strict, Equal To exact, any other operator fails. The answer turns
   true once every ship tested so far passed (ships in group order, non-ships skipped), so it is the first ship's result; an empty group is
-  false.
+  false. The remake's group order is the map's listed ids of a named group, then world object id (PROVISIONAL for an owner's fleet).
 
 PROVISIONAL in the interpreter: 'attacking' = attack order or fired at the group in the last 6 s,
 camera smoothing/path speeds, music volume scale (0.5 x script volume), speech without audio shows its text for max(2 s, chars/14), and `Set Max Throttle Percent` multiplies the ordered speed.

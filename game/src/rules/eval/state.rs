@@ -135,6 +135,10 @@ pub struct Script {
     /// TWT named groups by world object id (a unit also answers to its current owner, `matches`).
     pub(in crate::rules) groups: HashMap<i64, Vec<GroupName>>,
     pub(in crate::rules) group_names: HashSet<String>,
+    /// Each named TWT group's world object ids in the order the map lists them: the group order of 'Group/Unit has X damage'.
+    pub(in crate::rules) group_order: HashMap<String, Vec<i64>>,
+    /// Ships hit by gunfire since the last step; the step stamps them with its time (`gun_hit`).
+    pub(in crate::rules) gun_pending: Vec<Entity>,
     /// Lifeboats saved as the original tallies them: (collecting player, lifeboat owner, count). The only source of the rules'
     /// capture counts: no boarding, of a ship or a base, touches it (#941).
     pub(in crate::rules) lifeboats_saved: Vec<(Owner, Owner, u32)>,
@@ -403,7 +407,7 @@ impl Script {
     pub fn record_hit(&mut self, shooter_owner: Option<&str>, victim: Entity, gun: bool) {
         *self.hits.entry(victim).or_default() += 1;
         if gun {
-            self.gun_hit.insert(victim, self.time);
+            self.gun_pending.push(victim);
         }
         if let Some(o) = shooter_owner {
             *self.hits_by.entry((o.into(), victim)).or_default() += 1;
@@ -656,6 +660,16 @@ impl Script {
             None => false,
             Some(was) => was != inside && inside == entering,
         }
+    }
+
+    /// The present ships of `spec` in group order: a named group's in the order the map lists their ids, any other ships after them by
+    /// world object id, then by entity (spawned ships), so the order never depends on the ECS's query order. PROVISIONAL: the original's
+    /// order of an owner's ships (a player's fleet) is not read.
+    pub(super) fn ships_in_order<'a>(&self, w: &'a [Unit], spec: &str) -> Vec<&'a Unit> {
+        let listed = self.group_order.get(spec);
+        let mut m = present_ships(w, spec);
+        m.sort_by_key(|u| (listed.and_then(|l| l.iter().position(|id| *id == u.id && u.id >= 0)).unwrap_or(usize::MAX), u.id < 0, u.id, u.e.index()));
+        m
     }
 
     /// 'Group Destroyed' (docs/re/campaign.md): the first evaluation latches whether the group has a member at all; while latched it
