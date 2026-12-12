@@ -342,7 +342,7 @@ fn space_animals_and_bases_without_guns_have_ids() {
     let mut app = battle();
     let (me, _, enemy) = fleet(&mut app);
     let w = app.world_mut();
-    let whale = w.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, Vec3::ZERO, 1, true), SpawnIndex(0))).id();
+    let whale = w.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, 1, true), SpawnIndex(0))).id();
     let stockade = w.spawn((Transform::default(), SceneryIndex(4))).id();
     let island = w.spawn((Transform::default(), SceneryIndex(0))).id();
     let armed = w.spawn((crate::combat::ArmedBase { class: 0 }, SpawnIndex(0), SceneryIndex(5))).id();

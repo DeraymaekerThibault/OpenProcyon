@@ -84,8 +84,8 @@ measured bank limit above.
 - A ship's physics has a restricted-plane switch, on by default. While on: the vertical part of the thrust direction is dropped before it is
   normalised, the vertical velocity is dropped before drag is built, the vertical damping term is zero, and after the step the height is forced
   to the plane height (0). Every ship therefore sails exactly in the plane. The switch is cleared only in the constructors of torpedoes, whales and
-  dragons, which move freely in 3-D. Nothing clears it for a ship at run time. The remake's ships are planar everywhere (same); torpedoes,
-  whales and dragons are not moved by this physics here.
+  dragons, which move freely in 3-D. Nothing clears it for a ship at run time. The remake's ships are planar everywhere (same); whales move by
+  this physics free in height (`environment::swim`, #962); torpedoes and dragons are not moved by it here.
 - A second switch, rotate-only, is set by the dock routine only while it turns a ship in place toward its return point (state 6 in
   docking-and-orders.md) and cleared in every other dock state; in the dock glide it removes the forward motion and leaves the turn.
   Remake: `docking.rs` `glide(.., turn_only, ..)`.

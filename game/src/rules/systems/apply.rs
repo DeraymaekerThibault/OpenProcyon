@@ -17,8 +17,13 @@ pub(in crate::rules) type Bases<'w, 's> = Query<
 /// The dragons as the rule dispatcher reads them: the brain and the damage sections (#950).
 pub(in crate::rules) type Dragons<'w, 's> =
     Query<'w, 's, (&'static mut crate::dragons::Dragon, Option<&'static mut Health>), (With<crate::environment::SpaceAnimal>, Without<Ship>)>;
-/// The space animals (whales and dragons) as the rule dispatcher moves and shows them.
-pub(in crate::rules) type Animals<'w, 's> = Query<'w, 's, (Entity, &'static mut crate::environment::SpaceAnimal, &'static mut Transform, &'static mut Visibility), Without<Ship>>;
+/// The space animals (whales, with their movement, and dragons) as the rule dispatcher moves and shows them.
+pub(in crate::rules) type Animals<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut crate::environment::SpaceAnimal, &'static mut Transform, &'static mut Visibility, Option<&'static mut crate::environment::swim::Swim>),
+    Without<Ship>,
+>;
 pub(in crate::rules) type Mines<'w, 's> = Query<
     'w,
     's,
@@ -139,7 +144,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             }
             Fx::Path { units, path, closest, mode, fleet } => {
                 let path = path_points(env.paths, &path);
-                follow_path(ships, animals, env.dragons, env.fleets, fleet, &units, &path, closest, mode == crate::combat::PathMode::Loop);
+                follow_path(ships, animals, env.dragons, env.fleets, fleet, &units, &path, closest, mode);
                 // The group's rocks on their own path controller, with the follow mode as it is (#951).
                 env.asteroids.write(crate::combat::AsteroidSetup { units, path, closest, mode, draw: None });
             }
@@ -150,10 +155,11 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             Fx::MeteorSpeed(group, speed) => {
                 env.meteors.write(crate::nebula::MeteorRoute::Speed { group, speed });
             }
+            // A whale's throttle (`Swim::set_speed`); a dragon takes no velocity from the rules.
             Fx::Velocity(u, v) => {
                 for e in u {
-                    if let Ok((_, mut animal, ..)) = animals.get_mut(e) {
-                        animal.speed = v;
+                    if let Ok((.., Some(mut swim))) = animals.get_mut(e) {
+                        swim.set_speed(v);
                     }
                 }
             }
@@ -373,7 +379,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                     if env.bases.contains(e) {
                         commands.entity(e).insert(if v { Visibility::Inherited } else { Visibility::Hidden });
                     }
-                    if let Ok((_, mut animal, _, mut vis)) = animals.get_mut(e) {
+                    if let Ok((_, mut animal, _, mut vis, _)) = animals.get_mut(e) {
                         animal.visible = v;
                         *vis = if v { Visibility::Inherited } else { Visibility::Hidden };
                     }
@@ -601,9 +607,9 @@ fn place(
             sh.heading = h;
             tf.rotation = Quat::from_rotation_y(h);
         }
-    } else if let Ok((_, mut animal, mut tf, _)) = animals.get_mut(e) {
+    } else if let Ok((_, _, mut tf, ..)) = animals.get_mut(e) {
+        // Nothing else: a whale keeps its velocity and path (the original sets the position only).
         tf.translation = p;
-        animal.velocity = Vec3::ZERO;
     } else if env.bases.contains(e) {
         // Scenery (wrecks): move the model and its collision body together.
         commands.queue(move |w: &mut World| {

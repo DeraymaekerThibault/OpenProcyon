@@ -373,9 +373,10 @@ stored tangents, 2 (nearly every key) Kochanek-Bartels from the key values with 
 incoming tangent is only the chord, so two-key channels are straight lines). The dragon's clip always loops from a random start
 phase at 0.2 x its speed, held between 0.8 and 1.3; the whale's loops at 1 from a random phase but only while it moves (frozen
 otherwise). Remake: `tools/skin.py` bakes the skeleton, weights and clip (sampled at 30 per second) into the animal's GLB;
-`environment::play_clips` / `clip_rates` play it. PROVISIONAL: weights are normalised per vertex (stored values are small and do
-not sum to one; most vertices have a single bone), at most four kept; the whale's on/off value is read as its speed; the manta ray
-is not exported.
+`environment::play_clips` / `clip_rates` play it; a whale's phase is a draw from the battle's stream at its first tick and its clip
+runs while its throttle is at least 0.01 (#962). PROVISIONAL: weights are normalised per vertex (stored values are small and do
+not sum to one; most vertices have a single bone), at most four kept; the dragon's phase comes from its entity, not a draw; the manta
+ray is not exported.
 
 ### Ambient effect points on scenery
 A mesh scene node can carry a `PlayEffect` attribute; the world object that uses the scene lists it under the node's name with a

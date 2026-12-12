@@ -79,17 +79,11 @@ counts ticks from the one after the shot.
 - A whale has the space-object type: against ships, rocks, wrecks and other space objects the only response is a mass-weighted push apart (each moves
   along the contact normal by the depth times the other's share of the total mass); no velocity change, no damage, no sound. Ramming a whale
   does nothing but push. Shells that hit a whale are consumed (or deflected and then inert) without damage, since only rocks take hit points from
-  shells. Islands push a whale out. Remake: shells match. Ships do not push a whale; the whale steers round them instead (Different, engine-added, below). The whale's mass was not read.
-
-## Whales steer round hulls and rocks (engine-added; not the original's behaviour)
-Retail does nothing but push a whale apart from what it touches (above), and the whale's own path following ignores the contact. The remake
-does not push a whale with a ship (no mass for it was read); a flock animal on its path instead looks 2.5 s of swimming ahead (three samples) and
-turns away from a ship's collision box or a rock that its body (the exported box's half diagonal plus 1.5 u of margin) would hit, in proportion to how
-deep the body is inside that clearance, then heads for its next path point again, so it rejoins the path by itself without a recorded detour. It never
-slows. A body that clears it by the margin changes nothing (a ship can pass between two whales that leave the room), and a body at another height does
-not count (whales are not held to the water plane: mission 2 flies them 36 above the ships). A hull that sails onto a whale pushes only the whale
-out. Dragons and every other animal are untouched. Code: `environment/avoid.rs`. PROVISIONAL: the look-ahead, the margin and the turn gain are
-tuned by eye; they are not read from the original.
+  shells. Islands and bases push a whale out (only the whale moves). The push: w = |cos(a)| x D, D the boxes' overlap depth along the 3-D
+  contact normal and a its angle to the horizontal unit normal the push runs along; the first body moves w x m2 / (m1 + m2), the second
+  w x m1 / (m1 + m2), once per 0.033 s step while they overlap (whale mass 2000, #962). Manta rays have no collision response. Remake:
+  `environment::swim::contact`, after the ships' collision pass; shells match. PROVISIONAL: the order of the pairs (each whale in creation order
+  against land, ships, rocks; then whale against whale); a pinned or docked ship does not move (the whale takes the whole push).
 
 ## Teleport and overlap (engine-added; not the original's behaviour)
 'Teleport Group/Unit' sets the position (the first point of the set) and nothing else in the original, so a group lands stacked and ships

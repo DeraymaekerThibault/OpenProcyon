@@ -307,7 +307,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let expected = path.clone();
     app.world_mut()
         .run_system_once(move |mut ships: Query<RuleShip>, mut animals: apply::Animals, mut dragons: apply::Dragons| {
-            follow_path(&mut ships, &mut animals, &mut dragons, None, true, &[persistent], &path, true, true);
+            follow_path(&mut ships, &mut animals, &mut dragons, None, true, &[persistent], &path, true, crate::combat::PathMode::Loop);
         })
         .unwrap();
     let ship = app.world().get::<Ship>(persistent).unwrap();
@@ -1195,7 +1195,7 @@ fn damage_acts_on_a_dragon_and_destroy_does_nothing() {
     let (mut app, _, _) = skirmish_rules_app(data);
     let d = crate::dragons::Dragon::test();
     let hp = Health::new(d.class(app.world().resource::<Library>()));
-    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, Vec3::ZERO, 0, true);
+    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, 0, true);
     let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(-100.0, 0.0, 0.0), Visibility::Inherited)).id();
     app.init_resource::<crate::combat::LastDamager>().add_message::<crate::lifeboats::ShipLost>().add_systems(Update, crate::combat::deaths.after(update));
     app.update();
@@ -1250,7 +1250,7 @@ fn a_dragons_path_is_clamped_to_its_zone_but_its_flee_to_the_return_point_is_not
     }));
     let d = crate::dragons::Dragon::test();
     let hp = Health::new(d.class(app.world().resource::<Library>()));
-    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, Vec3::ZERO, 0, true);
+    let animal = crate::environment::SpaceAnimal::new("Wyrms", 9.0, 0, true);
     // It flies 30 above the path's points.
     let dragon = app.world_mut().spawn((animal, d, hp, Transform::from_xyz(20.0, 30.0, -50.0), Visibility::Inherited)).id();
     app.update();

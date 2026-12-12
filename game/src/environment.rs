@@ -1,6 +1,5 @@
-//! Mission environment: retail nebula mesh/point sets and space-whale placements, paths and calls.
-//! PROVISIONAL: whale bind-pose swimming, nebula energy rates and sensor occlusion; retail skeletal/mesh-shifting animation is not decoded.
-use bevy::math::ops;
+//! Mission environment: retail nebula mesh/point sets and space-whale placements, movement (`swim`) and calls.
+//! PROVISIONAL: nebula energy rates and sensor occlusion.
 use bevy::prelude::*;
 use serde_json::Value;
 
@@ -313,22 +312,25 @@ pub struct Clip {
     pub clips: Vec<Handle<AnimationClip>>,
     /// The entity holding the clips' player and the graph nodes playing them, once the model has spawned.
     player: Option<(Entity, Vec<AnimationNodeIndex>)>,
+    /// A whale's clip has been moved to the start phase its first tick drew (`Swim::draw`).
+    phased: bool,
 }
 impl Clip {
     pub fn load(assets: &AssetServer, file: &str) -> Self {
-        Clip { clips: vec![assets.load(GltfAssetLabel::Animation(0).from_asset(crate::data::model(file)))], player: None }
+        Clip { clips: vec![assets.load(GltfAssetLabel::Animation(0).from_asset(crate::data::model(file)))], player: None, phased: false }
     }
     /// Every clip in a scenery model, or None when it has none (all retail scenery: its clips are `data/animations.json`).
     pub fn scenery(assets: &AssetServer, file: &str) -> Option<Self> {
         let path = crate::data::model(file);
         let bytes = std::fs::read(crate::assets_dir().join(&path)).ok()?;
         let n = crate::data::glb_json(&bytes)?.0["animations"].as_array().map_or(0, Vec::len);
-        (n > 0).then(|| Clip { clips: (0..n).map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path.clone()))).collect(), player: None })
+        (n > 0).then(|| Clip { clips: (0..n).map(|i| assets.load(GltfAssetLabel::Animation(i).from_asset(path.clone()))).collect(), player: None, phased: false })
     }
 }
 
 /// Starts an animal's clip once its model has spawned (the glTF loader puts the player on the skeleton root): looped, from a
-/// phase of its own (the original draws a random start in [0, duration)). PROVISIONAL: the phase comes from the entity, not a draw.
+/// phase of its own. A whale's clip is then moved to the phase its first tick drew (`clip_rates`); a dragon's phase comes from the
+/// entity (PROVISIONAL: the original draws a random start in [0, duration)).
 fn play_clips(
     mut commands: Commands,
     mut players: Query<(Entity, &mut AnimationPlayer), Added<AnimationPlayer>>,
@@ -352,19 +354,25 @@ fn play_clips(
 }
 
 /// The clip's rate (the original's rules): a dragon beats its wings at 0.2 x its speed, held between 0.8 and 1.3; a whale swims
-/// at 1 while it moves and holds its pose while it does not. PROVISIONAL: the whale's on/off value is read as its speed.
-fn clip_rates(animals: Query<(&Clip, &SpaceAnimal, Has<crate::dragons::Dragon>)>, mut players: Query<&mut AnimationPlayer>) {
-    for (clip, animal, dragon) in &animals {
-        let Some((e, nodes)) = &clip.player else { continue };
-        let Ok(mut player) = players.get_mut(*e) else { continue };
+/// at 1 while its physics runs (|throttle| at least 0.01) and holds its pose while it does not. A whale's clip starts from the phase
+/// its first tick drew, a fraction of the clip's length.
+fn clip_rates(mut animals: Query<(&mut Clip, &SpaceAnimal, Option<&swim::Swim>)>, mut players: Query<&mut AnimationPlayer>, assets: Res<Assets<AnimationClip>>) {
+    for (mut clip, animal, whale) in &mut animals {
+        let Some((e, nodes)) = clip.player.clone() else { continue };
+        let Ok(mut player) = players.get_mut(e) else { continue };
+        if let Some(phase) = whale.and_then(|w| w.phase).filter(|_| !clip.phased) {
+            for (node, h) in nodes.iter().zip(&clip.clips) {
+                let duration = assets.get(h).map_or(0.0, |c| c.duration());
+                if let Some(active) = player.animation_mut(*node) {
+                    active.seek_to(phase * duration);
+                }
+            }
+            clip.phased = true;
+        }
         let Some(active) = player.animation_mut(nodes[0]) else { continue };
-        let speed = animal.velocity.length();
-        let rate = if dragon {
-            (0.2 * speed).clamp(0.8, 1.3)
-        } else if speed >= 0.01 {
-            1.0
-        } else {
-            0.0
+        let rate = match whale {
+            Some(w) => f32::from(u8::from(w.moving())),
+            None => (0.2 * animal.velocity.length()).clamp(0.8, 1.3),
         };
         active.set_speed(rate);
     }
@@ -376,34 +384,14 @@ pub struct SpaceAnimal {
     pub owner: String,
     pub visible: bool,
     pub radius: f32,
+    /// How it moves this tick (a whale's physics velocity while it swims, a dragon's drive): what guns lead it by.
     pub velocity: Vec3,
-    pub speed: f32,
-    path: Vec<Vec3>,
-    next: usize,
-    looping: bool,
-    offset: Vec3,
-    /// Where the leg to `path[next]` began: the line a swerving animal rejoins (`avoid.rs`).
-    line_from: Option<Vec3>,
     call_in: f32,
     calls: usize,
 }
 impl SpaceAnimal {
-    pub fn new(home: &str, radius: f32, offset: Vec3, id: u64, visible: bool) -> Self {
-        SpaceAnimal {
-            home: home.into(),
-            owner: home.into(),
-            visible,
-            radius,
-            velocity: Vec3::ZERO,
-            speed: 0.0,
-            path: vec![],
-            next: 0,
-            looping: false,
-            offset,
-            line_from: None,
-            call_in: 3.0 + (id % 7) as f32,
-            calls: id as usize,
-        }
+    pub fn new(home: &str, radius: f32, id: u64, visible: bool) -> Self {
+        SpaceAnimal { home: home.into(), owner: home.into(), visible, radius, velocity: Vec3::ZERO, call_in: 3.0 + (id % 7) as f32, calls: id as usize }
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> Unit {
         Unit {
@@ -412,60 +400,6 @@ impl SpaceAnimal {
             groups: vec![self.home.as_str().into()],
             visible: self.visible,
             ..Unit::new(e, -1, tf.translation)
-        }
-    }
-    pub fn follow(&mut self, points: &[Vec3], pos: Vec3, closest: bool, looping: bool) {
-        self.path = points.iter().map(|p| *p + self.offset).collect();
-        self.next = if closest { self.path.iter().enumerate().min_by(|a, b| a.1.distance_squared(pos).total_cmp(&b.1.distance_squared(pos))).map_or(0, |(i, _)| i) } else { 0 };
-        self.looping = looping;
-        self.line_from = Some(pos);
-    }
-    #[cfg(test)]
-    fn advance(&mut self, tf: &mut Transform, dt: f32) {
-        self.advance_around(tf, dt, &[]);
-    }
-    /// `advance` that swims round `bodies` (ships' hulls and rocks) near its way and rejoins the path after them (engine-added,
-    /// `avoid.rs`). With none about it is the plain path follower.
-    fn advance_around(&mut self, tf: &mut Transform, dt: f32, bodies: &[avoid::Body]) {
-        if dt <= 0.0 {
-            return;
-        }
-        let before = tf.translation;
-        let mut remaining = self.speed.max(0.0) * dt;
-        // At most one circuit per frame also handles a path made entirely of duplicate points.
-        for _ in 0..=self.path.len() {
-            let Some(point) = self.path.get(self.next) else { break };
-            let delta = *point - tf.translation;
-            let distance = delta.length();
-            if distance > remaining {
-                let mut dir = delta.normalize_or_zero();
-                if !bodies.is_empty() {
-                    if let Some(from) = self.line_from {
-                        dir = avoid::rejoin(tf.translation, from, *point).map_or(dir, |aim| (aim - tf.translation).normalize_or(dir));
-                    }
-                    dir = avoid::steer(tf.translation, dir, self.radius, self.speed.max(0.0) * avoid::LOOKAHEAD, bodies);
-                }
-                tf.translation += dir * remaining;
-                break;
-            }
-            tf.translation = *point;
-            self.line_from = Some(*point);
-            remaining -= distance;
-            self.next += 1;
-            if self.next == self.path.len() && self.looping {
-                self.next = 0;
-            }
-            if remaining <= 0.0 {
-                break;
-            }
-        }
-        if !bodies.is_empty() {
-            tf.translation = avoid::push_out(tf.translation, self.radius, bodies);
-        }
-        self.velocity = (tf.translation - before) / dt.max(0.0001);
-        if self.velocity.length_squared() > 0.001 {
-            let heading = crate::geom::heading_of(self.velocity);
-            tf.rotation = tf.rotation.slerp(Quat::from_rotation_y(heading), 1.0 - ops::exp(-2.0 * dt));
         }
     }
 }
@@ -540,19 +474,22 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat:
     let animals = env["animals"].as_array().cloned().unwrap_or_default();
     // An import from before skirmish maps exported their whale has none: no whales rather than a panic.
     let animals = if whale["scene"].is_string() { animals } else { vec![] };
-    for a in &animals {
+    // The hull (an import from before #962 has none: the shipped whale's) and the collision box, in Bevy axes.
+    let hull = swim::Hull::from_json(&whale["physics"]);
+    let (a, b) = (game_to_bevy(&whale["min"]), game_to_bevy(&whale["max"]));
+    let bounds = [a.min(b), a.max(b)];
+    for (number, a) in animals.iter().enumerate() {
         let home = a["group"].as_str().expect("animal group");
         let pos = game_to_bevy(&a["pos"]);
-        let group: Vec<_> = animals.iter().filter(|b| b["group"] == a["group"]).map(|b| game_to_bevy(&b["pos"])).collect();
-        let centre = group.iter().copied().sum::<Vec3>() / group.len() as f32;
         let id = a["id"].as_u64().unwrap_or(0);
         let forward = crate::scenario::game_rotation(&a["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
-        let min = game_to_bevy(&whale["min"]);
-        let max = game_to_bevy(&whale["max"]);
+        // Its number among the battle's animals: the dragons are created first (`dragons::spawn`).
+        let number = number + env["dragons"].as_array().map_or(0, Vec::len);
         commands.spawn((
             Scenario,
-            SpaceAnimal::new(home, (max - min).length() / 2.0, pos - centre, id, true),
+            SpaceAnimal::new(home, (bounds[1] - bounds[0]).length() / 2.0, id, true),
+            swim::Swim::new(hull, bounds, number, heading),
             crate::data::scene(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Clip::load(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Transform::from_translation(pos).with_rotation(Quat::from_rotation_y(heading)),
@@ -714,33 +651,42 @@ fn flow_currents(time: Res<Time>, mut materials: ResMut<Assets<crate::fx::Effect
     }
 }
 
+/// The whales, each tick in creation order: the draws of a new whale (its clip's phase and its bob's start); then, while it is shown,
+/// its physics step (`swim::Swim::step`), its think when its 0.5 s clock is due (`swim::Swim::think`; the clock starts at its first shown
+/// tick, as a dragon's), and its calls. A hidden whale neither moves nor thinks (PROVISIONAL, as before #962).
 fn update(
     time: Res<Time>,
     active: Option<Res<crate::rules::BattleScript>>,
-    // Dragons move on the ship waypoint follower (dragons.rs), not here.
-    mut animals: Query<(&mut SpaceAnimal, &mut Transform), (Without<Ship>, Without<crate::combat::Asteroid>, Without<crate::dragons::Dragon>)>,
-    ships: Query<(&Transform, &Ship, Option<&Visibility>), Without<SpaceAnimal>>,
-    rocks: Query<(&Transform, &crate::combat::Asteroid), Without<SpaceAnimal>>,
-    lib: Option<Res<crate::combat::Library>>,
+    mut rng: Option<ResMut<crate::combat::SimRng>>,
+    spawn_order: Query<&crate::scenario::SpawnIndex>,
+    mut animals: Query<(Entity, &mut SpaceAnimal, &mut swim::Swim, &mut Transform), (Without<Ship>, Without<crate::combat::Asteroid>)>,
     mut sfx: MessageWriter<crate::audio::Sfx>,
 ) {
     let dt = time.delta_secs();
+    let now = time.elapsed_secs();
     // The mission's or the skirmish map's whale (#707: a skirmish map's whales used to wait for a mission and never swam).
     let def = active.as_ref().map_or(&Value::Null, |a| &a.environment()["whale"]);
-    // What a swimming flock steers round, gathered once a step and only when some flock animal is on its way.
-    let mut bodies = vec![];
-    if animals.iter().any(|(a, _)| a.visible && a.speed > 0.0) {
-        if let Some(lib) = lib {
-            bodies
-                .extend(ships.iter().filter(|(_, _, v)| v.is_none_or(|v| *v != Visibility::Hidden)).map(|(tf, s, _)| avoid::Body::hull(lib.classes[s.class].collision_bounds, tf)));
+    for (_, mut animal, mut swim, mut tf) in crate::scenario::in_spawn_order(&spawn_order, animals.iter_mut(), |a| a.0) {
+        if swim.phase.is_none() {
+            match rng.as_deref_mut() {
+                Some(rng) => swim.draw(rng),
+                None => swim.phase = Some(0.0),
+            }
         }
-        bodies.extend(rocks.iter().filter(|(_, a)| a.radius > 0.0).map(|(tf, a)| avoid::Body::rock(tf.translation, a.radius)));
-    }
-    for (mut animal, mut tf) in &mut animals {
         if !animal.visible {
             continue;
         }
-        animal.advance_around(&mut tf, dt, &bodies);
+        let mut pos = tf.translation;
+        if swim.step(&mut pos, dt) {
+            tf.translation = pos;
+            tf.rotation = swim.rotation();
+        }
+        let number = swim.number();
+        if swim.follow.due(now, number) {
+            swim.think(&mut pos);
+            tf.translation = pos;
+        }
+        animal.velocity = swim.velocity();
         animal.call_in -= dt;
         if animal.call_in <= 0.0 {
             if let Some(sounds) = def["sounds"].as_array().filter(|a| !a.is_empty()) {
@@ -804,6 +750,6 @@ fn crosses(polygon: &crate::rules::Region, a: Vec2, b: Vec2) -> bool {
     })
 }
 
-mod avoid;
+pub mod swim;
 #[cfg(test)]
 mod tests;

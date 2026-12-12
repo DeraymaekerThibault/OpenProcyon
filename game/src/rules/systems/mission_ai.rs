@@ -172,8 +172,9 @@ pub(super) fn mission_ai(
 
 /// `Group to follow path` by mover (#951): when the group's first member is a ship of a fleet whose other members keep formation on
 /// their leader, the fleet's leader alone takes the path and the fleet follows it in formation; otherwise each member takes it in its own
-/// mover: a ship or a dragon on the waypoint follower (its border zone clamps every point; a loop restarts with the clamped points), a
-/// space animal on its own follower. Each chooses its closest start itself. Rocks take it on their path controller (`apply`, through
+/// mover: a ship or a dragon on the waypoint follower (its border zone clamps every point; a loop restarts with the clamped points; only
+/// `loop` loops), the group's whales together on their path controller with the follow mode as it is (`swim::flock`: offsets from and
+/// closest start to their centroid). Ships and dragons each choose their closest start themselves. Rocks take it on their path controller (`apply`, through
 /// `AsteroidSetup`). `fleet`: the rule `Group to follow path` (a ship's own setup path never goes to its leader). PROVISIONAL: "a fleet with members" is read as a fleet holding
 /// formation (`FleetPilot::hold` on a member other than the leader): this engine puts every ship of an owner in one fleet roster.
 #[allow(clippy::too_many_arguments)]
@@ -186,18 +187,28 @@ pub(super) fn follow_path(
     units: &[Entity],
     points: &[Vec3],
     closest: bool,
-    looping: bool,
+    mode: crate::combat::PathMode,
 ) {
+    let looping = mode == crate::combat::PathMode::Loop;
     let leader = units.first().filter(|_| fleet).and_then(|first| {
         let fleet = fleets?.groups.get(&ships.get(*first).ok()?.ship.side).filter(|f| f.members.contains(first))?;
         let formation = fleet.members.iter().skip(1).any(|m| ships.get(*m).ok().and_then(|s| s.pilot).is_some_and(|p| p.hold));
         formation.then(|| fleet.members[0]).filter(|l| ships.contains(*l))
     });
-    for e in leader.as_slice().iter().chain(if leader.is_some() { &[][..] } else { units }) {
-        if let Ok((_, mut animal, tf, _)) = animals.get_mut(*e) {
-            match dragons.get_mut(*e) {
-                Ok((mut d, _)) => d.set_course(tf.translation, points, closest, looping),
-                Err(_) => animal.follow(points, tf.translation, closest, looping),
+    let members = leader.as_slice().iter().chain(if leader.is_some() { &[][..] } else { units });
+    // The group's whales, read before any of them is moved.
+    let whales: Vec<Entity> = members.clone().copied().filter(|e| animals.get(*e).is_ok_and(|a| a.4.is_some())).collect();
+    let at: Vec<Vec3> = whales.iter().filter_map(|e| animals.get(*e).ok()).map(|a| a.2.translation).collect();
+    let (paths, start) = crate::environment::swim::flock(&at, points, closest);
+    for (e, path) in whales.iter().zip(paths) {
+        if let Ok((.., Some(mut swim))) = animals.get_mut(*e) {
+            swim.follow.set(path, start, mode);
+        }
+    }
+    for e in members {
+        if let Ok((_, _, tf, ..)) = animals.get(*e) {
+            if let Ok((mut d, _)) = dragons.get_mut(*e) {
+                d.set_course(tf.translation, points, closest, looping);
             }
             continue;
         }

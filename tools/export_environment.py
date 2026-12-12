@@ -26,6 +26,20 @@ def export_environment(root, out, mission):
             ],
             "sounds": [whale[f"Sound_{i}"] for i in range(10) if whale[f"Sound_{i}"]],
             "sound_distance": whale["Sound Distance"],
+            # Its hull: the ship physics' numbers and the pitch bob (docs/re/dragons.md "Space animals", #962).
+            "physics": {
+                k: whale[k]
+                for k in (
+                    "Mass",
+                    "MaxThrust",
+                    "MaxSpeed",
+                    "RotationalFriction",
+                    "MaxAngularAcceleration",
+                    "Max Dive Pitch",
+                    "Max Climb Pitch",
+                    "Dive Time",
+                )
+            },
         }
         dst = model_path(out, "SpaceWhale", mkdir=True)
         if not dst.exists():

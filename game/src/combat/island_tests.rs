@@ -205,7 +205,7 @@ fn an_armed_asteroid_breaks_up_once_its_vital_section_and_core_are_gone() {
 fn spawn_dragon(app: &mut App) -> Entity {
     let dragon = crate::dragons::Dragon::test();
     let hp = Health::new(dragon.class(app.world().resource::<Library>()));
-    let animal = crate::environment::SpaceAnimal::new("Dragons", 9.0, Vec3::ZERO, 0, true);
+    let animal = crate::environment::SpaceAnimal::new("Dragons", 9.0, 0, true);
     app.world_mut().spawn((Transform::default(), Visibility::Inherited, animal, dragon, hp)).id()
 }
 

@@ -1476,7 +1476,7 @@ pub mod tests {
         let hidden = world.spawn((Ship::new(0, enemy_side), alive(), at(25.0), mission_ship(false))).id();
         let destroyed = world.spawn((Ship::new(0, enemy_side), Health { destroyed: true, ..alive() }, at(30.0), mission_ship(true))).id();
         let far = world.spawn((Ship::new(0, enemy_side), alive(), at(5000.0), mission_ship(true))).id();
-        let animal = world.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, Vec3::ZERO, 1, true), at(35.0))).id();
+        let animal = world.spawn((crate::environment::SpaceAnimal::new("Whales", 5.0, 1, true), at(35.0))).id();
         let mut fleets = world.resource_mut::<crate::ship::Fleets>();
         fleets.local = crate::Side::Player;
         fleets.groups.insert(crate::Side::Player, crate::ship::Fleet { members: vec![player, fleet], formation: default(), cease_fire: false });

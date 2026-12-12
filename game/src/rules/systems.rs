@@ -204,7 +204,7 @@ pub(super) fn build_world(
     if kind != WorldKind::Console {
         script.keep_sunk(&mut world);
     }
-    world.extend(animals.iter().map(|(e, a, tf, _)| a.unit(e, tf)));
+    world.extend(animals.iter().map(|(e, a, tf, ..)| a.unit(e, tf)));
     world.extend(rocks.iter().map(|(e, tf, a)| a.unit(e, tf)));
     if kind == WorldKind::Battle {
         world.extend(fx.mines.iter().map(|(e, tf, m, _)| Unit { owner: GroupName::default(), ..m.unit(e, tf) }));

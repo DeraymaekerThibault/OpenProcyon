@@ -843,7 +843,7 @@ mod tests {
     #[test]
     fn a_right_click_finds_islands_and_animals_the_player_sees() {
         let island = crate::collision::Obstacle::from_triangles(&[[Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 0.0, -10.0), Vec3::new(0.0, 0.0, 10.0)]]);
-        let whale = crate::environment::SpaceAnimal::new("Whale", 3.0, Vec3::ZERO, 1, true);
+        let whale = crate::environment::SpaceAnimal::new("Whale", 3.0, 1, true);
         let (at_island, at_whale) = (Transform::default(), Transform::from_xyz(40.0, 0.0, 0.0));
         let (e_island, e_whale) = (Entity::from_raw_u32(1).unwrap(), Entity::from_raw_u32(2).unwrap());
         let spots = || [(e_island, &at_island, None, None, Some(&island)), (e_whale, &at_whale, None, Some(&whale), None)].into_iter();
