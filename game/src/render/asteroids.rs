@@ -61,6 +61,16 @@ pub struct Asteroids {
     pub explosion_scale: f32,
     /// Not retail. Multiplies that explosion's colour and alpha. 1 = the authored curves.
     pub explosion_opacity: f32,
+    /// Not retail. Cap interiors leave the cut plane by this share of the piece. 0 = flat caps.
+    pub fracture_roughness: f32,
+    /// Not retail. Noise frequency of `fracture_roughness`.
+    pub fracture_scale: f32,
+    /// Not retail. Emissive strength on a fresh cap. 0 = no glow mesh.
+    pub fracture_glow: f32,
+    /// Not retail. Colour of that glow (linear).
+    pub fracture_glow_color: Vec3,
+    /// Not retail. Seconds for the glow to fade to nothing. The rock colour underneath is unchanged.
+    pub fracture_cool_seconds: f32,
     /// Procedural stand-in meshes. None, or `enable` false: the authored mesh stays.
     pub mesh: Option<RockMesh>,
 }
@@ -99,7 +109,13 @@ impl Asteroids {
 
     /// Breakup drawing that is not the default: slower pieces, a smaller puff, or a quieter explosion.
     fn break_looks(&self) -> bool {
-        self.break_speed != 1.0 || self.puff_scale != 1.0 || self.puff_opacity != 1.0 || self.explosion_scale != 1.0 || self.explosion_opacity != 1.0
+        self.break_speed != 1.0
+            || self.puff_scale != 1.0
+            || self.puff_opacity != 1.0
+            || self.explosion_scale != 1.0
+            || self.explosion_opacity != 1.0
+            || self.fracture_roughness > 0.0
+            || self.fracture_glow > 0.0
     }
 
     /// Colour, tiling, relief, specular, emissive or rim. Scale and the mesh swap are separate.
@@ -125,6 +141,11 @@ pub fn parse(v: &Value) -> Option<Asteroids> {
         puff_opacity: num(&v["puff_opacity"], 1.0).clamp(0.0, 1.0),
         explosion_scale: num(&v["explosion_scale"], 1.0).clamp(0.0, 2.0),
         explosion_opacity: num(&v["explosion_opacity"], 1.0).clamp(0.0, 1.0),
+        fracture_roughness: num(&v["fracture_roughness"], 0.0).clamp(0.0, 0.35),
+        fracture_scale: num(&v["fracture_scale"], 1.0).clamp(0.1, 8.0),
+        fracture_glow: num(&v["fracture_glow"], 0.0).clamp(0.0, 8.0),
+        fracture_glow_color: rgb(&v["fracture_glow_color"]).unwrap_or(Vec3::new(1.0, 0.42, 0.12)).max(Vec3::ZERO),
+        fracture_cool_seconds: num(&v["fracture_cool_seconds"], 6.0).clamp(0.2, 30.0),
         mesh: v["mesh"].is_object().then(|| parse_mesh(&v["mesh"])),
     })
 }
@@ -241,6 +262,8 @@ struct RockLibrary {
     handles: Vec<Handle<Mesh>>,
     shards: Vec<Vec<Handle<Mesh>>>,
     caps: Vec<Vec<u32>>,
+    /// Cap-only overlay, same space as `shards`, for the cooling fracture glow. Unused while `fracture_glow` is 0.
+    glows: Vec<Vec<Handle<Mesh>>>,
     chunk: Handle<Mesh>,
     puff: Handle<Mesh>,
     puff_mat: Handle<StandardMaterial>,
@@ -310,37 +333,55 @@ pub fn plugin(app: &mut App, look: &Look) {
         app.add_systems(Update, survey_break.after(style_classic));
     }
     // After the mesh fit, so the stored child pose already includes it. The entity transform is never written.
-    app.add_systems(Update, (lag_fragments, tone_break_fx).after(style_classic));
+    app.add_systems(Update, (lag_fragments, tone_break_fx, cool_fractures).after(style_classic));
 }
 
-fn carve_of(spec: &RockMesh) -> super::asteroid_mesh::RockCarve {
-    super::asteroid_mesh::RockCarve { seed: spec.seed, lumpiness: spec.lumpiness, craters: spec.craters, crater_depth: spec.crater_depth, subdiv: spec.subdiv, crease: spec.crease }
+fn glow_of(rock: &Asteroids) -> Glow {
+    Glow { strength: rock.fracture_glow, color: rock.fracture_glow_color, seconds: rock.fracture_cool_seconds }
+}
+
+fn carve_of(spec: &RockMesh, rock: &Asteroids) -> super::asteroid_mesh::RockCarve {
+    super::asteroid_mesh::RockCarve {
+        seed: spec.seed,
+        lumpiness: spec.lumpiness,
+        craters: spec.craters,
+        crater_depth: spec.crater_depth,
+        subdiv: spec.subdiv,
+        crease: spec.crease,
+        fracture_roughness: rock.fracture_roughness,
+        fracture_scale: rock.fracture_scale,
+    }
 }
 
 fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut materials: ResMut<Assets<StandardMaterial>>, look: Res<Look>) {
-    let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.clone()).filter(|m| m.enable) else { return };
-    let carve = carve_of(&spec);
+    let Some(rock) = look.asteroids.clone() else { return };
+    let Some(spec) = rock.mesh.clone().filter(|m| m.enable) else { return };
+    let carve = carve_of(&spec, &rock);
     let handles: Vec<_> = (0..spec.variants).map(|i| meshes.add(super::asteroid_mesh::build_rock(carve, i))).collect();
-    let (shards, caps) = if spec.shards {
+    let (shards, caps, glows) = if spec.shards {
         let mut shards = Vec::new();
         let mut caps = Vec::new();
+        let mut glows = Vec::new();
         for i in 0..spec.variants {
             let mut row = Vec::new();
             let mut crow = Vec::new();
+            let mut grow = Vec::new();
             for slot in 0..10 {
-                let (mesh, n) = super::asteroid_mesh::build_shard(carve, i, slot);
+                let (mesh, n, glow) = super::asteroid_mesh::build_shard(carve, i, slot);
                 row.push(meshes.add(mesh));
                 crow.push(n);
+                grow.push(meshes.add(glow));
             }
             shards.push(row);
             caps.push(crow);
+            glows.push(grow);
         }
-        (shards, caps)
+        (shards, caps, glows)
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new())
     };
     let chip = super::asteroid_mesh::RockCarve { subdiv: 4, ..carve };
-    let (chunk_mesh, _) = super::asteroid_mesh::build_shard(chip, 0, 1);
+    let (chunk_mesh, _, _) = super::asteroid_mesh::build_shard(chip, 0, 1);
     let chunk = meshes.add(chunk_mesh);
     let puff = meshes.add(super::asteroid_mesh::puff_quad());
     let puff_tex = images.add(super::asteroid_mesh::puff_image());
@@ -351,7 +392,7 @@ fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut i
         puff_mat.base_color = Color::linear_rgba(c.red, c.green, c.blue, c.alpha * puff_opacity);
     }
     let puff_mat = materials.add(puff_mat);
-    commands.insert_resource(RockLibrary { handles, shards, caps, chunk, puff, puff_mat });
+    commands.insert_resource(RockLibrary { handles, shards, caps, glows, chunk, puff, puff_mat });
 }
 
 fn cosmetic_debris(
@@ -506,6 +547,8 @@ fn replace_mesh(
     shards: &Query<&crate::combat::BreakShard>,
     material: &'static str,
     notes: Option<&mut BreakNotes>,
+    glow: Glow,
+    glow_mats: &mut Assets<StandardMaterial>,
 ) {
     if library.handles.is_empty() {
         return;
@@ -534,10 +577,79 @@ fn replace_mesh(
         let Some(src) = assets.get(&piece).cloned() else { return };
         let baked = super::asteroid_mesh::bake_into(&src, min, max);
         commands.entity(entity).insert(Mesh3d(assets.add(baked)));
+        spawn_fracture_glow(commands, entity, applied, broken, index, library, glow, glow_mats);
         return;
     }
     commands.entity(entity).insert(Mesh3d(piece));
     *tf = super::asteroid_mesh::fit(*tf, min, max);
+    spawn_fracture_glow(commands, entity, applied, broken, index, library, glow, glow_mats);
+}
+
+#[derive(Clone, Copy)]
+struct Glow {
+    strength: f32,
+    color: Vec3,
+    seconds: f32,
+}
+
+/// Fresh cap overlay. Vertex colour is hottest on the rim. The material cools in `cool_fractures`.
+#[derive(Component)]
+struct FractureHot {
+    strength: f32,
+    color: Vec3,
+    life: f32,
+    age: f32,
+    mat: Handle<StandardMaterial>,
+}
+
+fn spawn_fracture_glow(
+    commands: &mut Commands,
+    entity: Entity,
+    applied: bool,
+    broken: Option<&crate::combat::BreakShard>,
+    index: usize,
+    library: &RockLibrary,
+    glow: Glow,
+    mats: &mut Assets<StandardMaterial>,
+) {
+    if !applied || glow.strength <= 0.0 {
+        return;
+    }
+    let Some(s) = broken else { return };
+    let slot = s.slot as usize;
+    let Some(gmesh) = library.glows.get(index).and_then(|row| row.get(slot % row.len().max(1))).cloned() else { return };
+    let mat = mats.add(StandardMaterial {
+        base_color: Color::linear_rgba(glow.color.x, glow.color.y, glow.color.z, 1.0),
+        emissive: LinearRgba::rgb(glow.color.x * glow.strength, glow.color.y * glow.strength, glow.color.z * glow.strength),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(gmesh),
+        MeshMaterial3d(mat.clone()),
+        FractureHot { strength: glow.strength, color: glow.color, life: glow.seconds, age: 0.0, mat },
+        Transform::IDENTITY,
+        ChildOf(entity),
+        bevy::light::NotShadowCaster,
+    ));
+}
+
+fn cool_fractures(mut commands: Commands, time: Res<Time>, mut hot: Query<(Entity, &mut FractureHot)>, mut mats: ResMut<Assets<StandardMaterial>>) {
+    let dt = time.delta_secs();
+    for (e, mut h) in &mut hot {
+        h.age += dt;
+        let u = (1.0 - h.age / h.life.max(0.05)).clamp(0.0, 1.0);
+        if let Some(mut m) = mats.get_mut(&h.mat) {
+            m.emissive = LinearRgba::rgb(h.color.x * h.strength * u, h.color.y * h.strength * u, h.color.z * h.strength * u);
+            m.base_color = Color::linear_rgba(h.color.x, h.color.y, h.color.z, u);
+        }
+        if h.age >= h.life {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 /// A breakup fragment often keeps a second, untextured retail face (the pale cut). It is not restyled and it is not
@@ -835,8 +947,10 @@ fn style_surfaces(
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
     mut notes: Option<ResMut<BreakNotes>>,
+    mut glow_mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
+    let glow = glow_of(&rock);
     for (e, mat, mesh, mut tf) in &mut meshes {
         let Some((root, id, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
         let Some(current) = materials.get(&mat.0).cloned() else { continue };
@@ -855,7 +969,7 @@ fn style_surfaces(
             commands.entity(e).insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
-            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "surface", notes.as_deref_mut());
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "surface", notes.as_deref_mut(), glow, &mut glow_mats);
         }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
@@ -877,6 +991,7 @@ fn style_classic(
     mut notes: Option<ResMut<BreakNotes>>,
 ) {
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
+    let glow = glow_of(&rock);
     for (e, mat, mesh, mut tf) in &mut meshes {
         let Some((root, id, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
         let Some(current) = materials.get(&mat.0).cloned() else { continue };
@@ -894,7 +1009,7 @@ fn style_classic(
             commands.entity(e).insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
-            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "standard", notes.as_deref_mut());
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "standard", notes.as_deref_mut(), glow, &mut materials);
         }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
@@ -937,6 +1052,7 @@ mod tests {
         assert_eq!((z.brightness, z.tint, z.vary, z.tile, z.detail, z.shine, z.glow, z.rim), (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0));
         assert_eq!((z.glow_color, z.rim_color), (DEFAULT_GLOW, DEFAULT_RIM));
         assert_eq!((z.break_speed, z.puff_scale, z.puff_opacity, z.explosion_scale, z.explosion_opacity), (1.0, 1.0, 1.0, 1.0, 1.0));
+        assert_eq!((z.fracture_roughness, z.fracture_glow), (0.0, 0.0));
         assert!(z.mesh.is_none());
         assert!(!parse(&serde_json::json!({"mesh": {}})).unwrap().active(), "a mesh block left off does not restyle");
         assert!(Look::parse(&serde_json::json!({})).asteroids.is_none());
@@ -996,6 +1112,8 @@ mod tests {
         assert!((mesh.crease - 55.0).abs() < 1e-3 && shown.crease > mesh.crease);
         assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
         assert!((a.break_speed - 1.0).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
+        assert!((a.fracture_roughness - 0.12).abs() < 1e-4 && (a.fracture_glow - 1.4).abs() < 1e-4 && (a.fracture_cool_seconds - 6.0).abs() < 1e-3);
+        assert!(show.fracture_roughness > a.fracture_roughness && show.fracture_glow >= a.fracture_glow);
         assert!((a.explosion_scale - 0.5).abs() < 1e-4 && (a.explosion_opacity - 0.5).abs() < 1e-4);
         assert!((show.break_speed - a.break_speed).abs() < 1e-4 && (show.puff_scale - a.puff_scale).abs() < 1e-4);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
@@ -1112,6 +1230,8 @@ mod tests {
                             crater_depth: spec.crater_depth,
                             subdiv: spec.subdiv,
                             crease: spec.crease,
+                            fracture_roughness: 0.0,
+                            fracture_scale: 1.0,
                         },
                         i,
                     ))
@@ -1123,7 +1243,15 @@ mod tests {
             let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
             app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), unlit: true, ..default() })
         };
-        app.insert_resource(RockLibrary { handles: handles.clone(), shards: Vec::new(), caps: Vec::new(), chunk: placeholder.clone(), puff: placeholder, puff_mat: mat_handle });
+        app.insert_resource(RockLibrary {
+            handles: handles.clone(),
+            shards: Vec::new(),
+            caps: Vec::new(),
+            glows: Vec::new(),
+            chunk: placeholder.clone(),
+            puff: placeholder,
+            puff_mat: mat_handle,
+        });
         let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
         let (root, child) = {
             let w = app.world_mut();
@@ -1160,12 +1288,21 @@ mod tests {
 
     #[test]
     fn a_breakup_child_takes_the_shard_and_an_untextured_face_is_hidden() {
-        let carve = super::super::asteroid_mesh::RockCarve { seed: 11, lumpiness: 0.2, craters: 1, crater_depth: 0.1, subdiv: 2, crease: 55.0 };
+        let carve = super::super::asteroid_mesh::RockCarve {
+            seed: 11,
+            lumpiness: 0.2,
+            craters: 1,
+            crater_depth: 0.1,
+            subdiv: 2,
+            crease: 55.0,
+            fracture_roughness: 0.0,
+            fracture_scale: 1.0,
+        };
         let mut app = app(serde_json::json!({"asteroids": {"mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}}));
         let (rock, shard) = {
             let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
             let rock = meshes.add(super::super::asteroid_mesh::build_rock(carve, 0));
-            let (piece, caps) = super::super::asteroid_mesh::build_shard(carve, 0, 0);
+            let (piece, caps, _) = super::super::asteroid_mesh::build_shard(carve, 0, 0);
             assert!(caps > 0);
             (rock, meshes.add(piece))
         };
@@ -1177,6 +1314,7 @@ mod tests {
             handles: vec![rock],
             shards: vec![vec![shard.clone()]],
             caps: vec![vec![4]],
+            glows: Vec::new(),
             chunk: shard.clone(),
             puff: shard.clone(),
             puff_mat: mat_handle,
@@ -1225,7 +1363,7 @@ mod tests {
         app.world_mut().register_component::<crate::collision::Obstacle>();
         let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
         let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-        app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), caps: Vec::new(), chunk: mesh.clone(), puff: mesh, puff_mat: mat });
+        app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), caps: Vec::new(), glows: Vec::new(), chunk: mesh.clone(), puff: mesh, puff_mat: mat });
         let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
         let rock_mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), ..default() });
         let parent = app.world_mut().spawn_empty().id();
@@ -1333,7 +1471,7 @@ mod tests {
         app.insert_resource(BreakNotes::default());
         let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
         let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
-        app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), caps: Vec::new(), chunk: mesh.clone(), puff: mesh, puff_mat: mat });
+        app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), caps: Vec::new(), glows: Vec::new(), chunk: mesh.clone(), puff: mesh, puff_mat: mat });
         let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
         let rock_mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), ..default() });
         let parent = app.world_mut().spawn_empty().id();

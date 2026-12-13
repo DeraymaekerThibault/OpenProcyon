@@ -17,6 +17,10 @@ pub(super) struct RockCarve {
     pub subdiv: u32,
     /// Faces whose normals differ by less than this (degrees) share a smoothed normal. Sharper edges stay.
     pub crease: f32,
+    /// How far cap interiors may leave the cut plane, as a share of the piece. 0 leaves the cap flat. The rim stays.
+    pub fracture_roughness: f32,
+    /// Noise frequency for that displacement. Ignored while `fracture_roughness` is 0.
+    pub fracture_scale: f32,
 }
 
 /// Triangles of Bevy's icosphere at `subdiv`: 20 faces times `(subdiv + 1)` squared.
@@ -36,19 +40,74 @@ pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
 
 /// One piece of `build_rock(carve, variant)`, the side of a plane through that rock. Fitted to the unit cube again
 /// so a fragment's own bounds can scale it. The same inputs always build the same piece.
-pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> (Mesh, u32) {
+pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> (Mesh, u32, Mesh) {
     let (mut mesh, shaped, indices) = carved(&carve, variant);
     let (n, d) = shard_plane(slot);
-    let (mut piece, piece_ix, cap_from) = clip(&shaped, &indices, n, d);
+    let (mut piece, mut piece_ix, cap_from) = clip(&shaped, &indices, n, d);
     if piece_ix.len() < 3 {
         piece.clone_from(&shaped);
         facet(&mut mesh, &piece, &indices, crease_cos(carve.crease), usize::MAX, -n);
-        return (mesh, 0);
+        return (mesh, 0, Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
     }
-    let caps = (piece_ix.len() / 3).saturating_sub(cap_from) as u32;
     fit_unit_cube(&mut piece);
+    // Interiors only. The rim vertices are the shell's cut edge, so the cap stays shut.
+    roughen_cap(&mut piece, &mut piece_ix, cap_from, -n, carve.seed.wrapping_add(slot.wrapping_mul(0x9e37_79b1)), carve.fracture_roughness, carve.fracture_scale);
+    let caps = (piece_ix.len() / 3).saturating_sub(cap_from) as u32;
+    let glow = cap_sheet(&piece, &piece_ix, cap_from);
     facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n);
-    (mesh, caps)
+    (mesh, caps, glow)
+}
+
+/// Push each cap triangle's centre off the cut plane. Corner positions are unchanged, so the loop stays on the rim.
+pub(super) fn roughen_cap(positions: &mut Vec<[f32; 3]>, indices: &mut Vec<u32>, cap_from: usize, outward: Vec3, seed: u32, roughness: f32, freq: f32) {
+    if roughness <= 1e-5 || cap_from >= indices.len() / 3 {
+        return;
+    }
+    let n = outward.normalize_or(Vec3::Y);
+    let start = cap_from * 3;
+    let cap: Vec<u32> = indices[start..].to_vec();
+    indices.truncate(start);
+    let freq = freq.max(0.1);
+    for tri in cap.chunks(3) {
+        let (ia, ib, ic) = (tri[0], tri[1], tri[2]);
+        let (a, b, c) = (Vec3::from_array(positions[ia as usize]), Vec3::from_array(positions[ib as usize]), Vec3::from_array(positions[ic as usize]));
+        let centre = (a + b + c) / 3.0;
+        let q = centre * freq;
+        let h = super::beams::hash(seed ^ q.x.to_bits() ^ q.y.to_bits().rotate_left(7), q.z.to_bits() ^ seed.rotate_left(3));
+        let p = centre + n * roughness * (h * 2.0 - 1.0);
+        let ip = positions.len() as u32;
+        positions.push(p.to_array());
+        indices.extend([ia, ib, ip, ib, ic, ip, ic, ia, ip]);
+    }
+}
+
+/// The cap alone, in the same space as the shard, with vertex colour 1 on the rim and lower inside.
+fn cap_sheet(positions: &[[f32; 3]], indices: &[u32], cap_from: usize) -> Mesh {
+    let start = cap_from.saturating_mul(3).min(indices.len());
+    let mut map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+    let mut pos = Vec::new();
+    let mut col = Vec::new();
+    let mut ix = Vec::new();
+    let shell: std::collections::HashSet<(i32, i32, i32)> = indices[..start].iter().map(|&i| quant_key(positions[i as usize])).collect();
+    for &i in &indices[start..] {
+        let slot = *map.entry(i).or_insert_with(|| {
+            let p = positions[i as usize];
+            let heat = if shell.contains(&quant_key(p)) { 1.0 } else { 0.4 };
+            pos.push(p);
+            col.push([heat, heat * 0.55, heat * 0.2, 1.0]);
+            pos.len() as u32 - 1
+        });
+        ix.push(slot);
+    }
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; col.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
+        .with_inserted_indices(bevy::mesh::Indices::U32(ix))
+}
+
+fn quant_key(p: [f32; 3]) -> (i32, i32, i32) {
+    ((p[0] * 512.0).round() as i32, (p[1] * 512.0).round() as i32, (p[2] * 512.0).round() as i32)
 }
 
 /// `mesh` is in the unit cube. Returns a copy whose vertices fill `min`..`max`, so the asteroid entity's transform can stay put.
@@ -653,7 +712,7 @@ mod tests {
     use super::*;
 
     fn sample() -> RockCarve {
-        RockCarve { seed: 11, lumpiness: 0.2, craters: 4, crater_depth: 0.12, subdiv: 7, crease: 55.0 }
+        RockCarve { seed: 11, lumpiness: 0.2, craters: 4, crater_depth: 0.12, subdiv: 7, crease: 55.0, fracture_roughness: 0.0, fracture_scale: 1.0 }
     }
 
     fn positions(mesh: &Mesh) -> Vec<[f32; 3]> {
@@ -759,9 +818,9 @@ mod tests {
     fn a_shard_is_a_deterministic_piece_of_its_parent_and_still_fits_the_cube() {
         let carve = RockCarve { subdiv: 5, ..sample() };
         let parent = positions(&build_rock(carve, 1));
-        let (a, caps) = build_shard(carve, 1, 0);
-        let (b, _) = build_shard(carve, 1, 0);
-        let (other, _) = build_shard(carve, 1, 2);
+        let (a, caps, _) = build_shard(carve, 1, 0);
+        let (b, _, _) = build_shard(carve, 1, 0);
+        let (other, _, _) = build_shard(carve, 1, 2);
         assert!(caps > 0, "the cut is a real cap, not an open hole");
         assert_eq!(positions(&a), positions(&b));
         assert_ne!(positions(&a), positions(&other));
@@ -801,7 +860,7 @@ mod tests {
     fn every_break_slot_caps_the_cut_and_faces_out_of_it() {
         let carve = RockCarve { subdiv: 4, ..sample() };
         for slot in 0..6 {
-            let (mesh, caps) = build_shard(carve, 1, slot);
+            let (mesh, caps, _) = build_shard(carve, 1, slot);
             assert!(caps > 0, "slot {slot} has no cap");
             let outward = -shard_plane(slot).0;
             let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
@@ -842,6 +901,25 @@ mod tests {
         }
         // 3×3 square minus the 2×1 bite.
         assert!((area - 7.0).abs() < 1e-3, "cap area {area} does not match the loop");
+    }
+
+    #[test]
+    fn fracture_noise_is_deterministic_and_keeps_the_rim() {
+        let flat = RockCarve { subdiv: 4, fracture_roughness: 0.0, ..sample() };
+        let rough = RockCarve { fracture_roughness: 0.2, fracture_scale: 2.0, ..flat };
+        let (a, _, _) = build_shard(rough, 3, 1);
+        let (b, _, _) = build_shard(rough, 3, 1);
+        let (smooth, _, _) = build_shard(flat, 3, 1);
+        assert_eq!(positions(&a), positions(&b), "the same seed and slot build the same cut");
+        assert_ne!(positions(&a), positions(&smooth));
+        let jagged = positions(&a);
+        let mut kept = 0usize;
+        for p in positions(&smooth) {
+            if jagged.iter().any(|q| Vec3::from_array(p).distance_squared(Vec3::from_array(*q)) < 1e-8) {
+                kept += 1;
+            }
+        }
+        assert!(kept * 10 > positions(&smooth).len() * 8, "shell and rim vertices stay put, {kept} of {}", positions(&smooth).len());
     }
 
     #[test]

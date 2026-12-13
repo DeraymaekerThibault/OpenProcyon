@@ -856,6 +856,11 @@
     "puff_opacity": 0.4,
     "explosion_scale": 0.5,
     "explosion_opacity": 0.5,
+    "fracture_roughness": 0.12,
+    "fracture_scale": 1.6,
+    "fracture_glow": 1.4,
+    "fracture_glow_color": [1.0, 0.42, 0.12],
+    "fracture_cool_seconds": 6,
     "mesh": {
       "enable": true,
       "variants": 8,
@@ -887,6 +892,11 @@
     "puff_opacity": 0.4,
     "explosion_scale": 0.5,
     "explosion_opacity": 0.5,
+    "fracture_roughness": 0.2,
+    "fracture_scale": 2.2,
+    "fracture_glow": 2.0,
+    "fracture_glow_color": [1.0, 0.48, 0.16],
+    "fracture_cool_seconds": 8,
     "mesh": {
       "enable": true,
       "variants": 8,
