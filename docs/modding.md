@@ -383,7 +383,7 @@ rules. Data keys the engine adds are also listed per file: ship and gun keys in 
 |---|---|---|---|
 | Beam guns: charge, then a held beam that burns ships | a `beam` block on a gun in `data/weapons/guns.json` | simulation | `game/src/combat/beam.rs`, `game/src/data.rs`, `game/src/data/weapons.rs` |
 | Mission rule extensions (`OP ` Types, `Is Active`, self-completing tasks, `victory`) | the keys in `mission.json` / `script.json` | simulation | `game/src/rules/eval/schema.rs`, `game/src/rules/check.rs` |
-| Mission rules that act on ships and the world (`OP Board Ship`, `OP Abandon Ship`, `OP Teleport`, `OP Spawn Ship`, `OP Follow Group`, `OP Place Mines`, `OP Etherium Current`, the campaign counters) | the `OP ` Types in a rule, and a custom mission's `mines` in `map.json` | simulation | `game/src/boarding.rs`, `game/src/boarding/order.rs`, `game/src/boarding/fight.rs`, `game/src/lifeboats.rs`, `game/src/combat/gunnery.rs`, `game/src/environment.rs`, `game/src/campaign.rs`, `game/src/scenario/spawn.rs`, `game/src/rules/systems.rs`, `game/src/rules/systems/apply.rs`, `game/src/rules/systems/mission_ai.rs` |
+| Mission rules that act on ships and the world (`OP Board Ship`, `OP Abandon Ship`, `OP Teleport`, `OP Spawn Ship`, `OP Follow Group`, `OP Place Mines`, `OP Etherium Current`, the campaign counters) | the `OP ` Types in a rule, and a custom mission's `mines` in `map.json` | simulation | `game/src/boarding.rs`, `game/src/boarding/order.rs`, `game/src/boarding/fight.rs`, `game/src/lifeboats.rs`, `game/src/combat/gunnery.rs`, `game/src/environment.rs`, `game/src/campaign.rs`, `game/src/helm.rs`, `game/src/helm/steer.rs`, `game/src/scenario/spawn.rs`, `game/src/rules/systems.rs`, `game/src/rules/systems/apply.rs`, `game/src/rules/systems/mission_ai.rs` |
 | `OP Fade` (the picture fades to black and back) | the `OP Fade` Type in a mission rule | presentation | `game/src/rules/systems/presentation.rs`, `game/src/layout/messages.rs` |
 | Sheet lightning: a flicker and a distant crack inside a storm with lightning, beside the retail bolts (cosmetic draws, no battle roll) | a nebula `storm` with `"lightning": true` | presentation | `game/src/nebula/weather.rs` |
 | Skirmish map scripts and their speech | `maps/<id>/script.json`, `maps/<id>/media.json` | simulation | `game/src/rules/battle_script.rs`, `game/src/layout/messages.rs` |
@@ -951,7 +951,7 @@ the asset loader fails to load (a message in the log); nothing plays.
 | music | the map's rules: `Play Music Track` (in every retail map's world-start rule) starts a track by name, looped unless it is a `TRANS_` sting; the battle starts no music of its own; a skirmish map without a `script.json` plays its `map.json` `music` track instead; the main menu plays `FrontEndMusic` |
 | speech | `maps/<id>/speech/<file>.ogg`, named by the mission's `media.json` |
 | interface sounds | by name in `sound/ui/` (`HUD_*`); replace the file |
-| the helmsman's lines | `voice/<file>.ogg`, chosen by `content/voice/events.json`; replace a file at the same path |
+| the helmsman's lines | `voice/<file>.ogg`, chosen by `content/voice/events.json` (a mod's own table without `thrusters_hit`, #913, gives the thrusters the `engine_hit` line); replace a file at the same path |
 
 How loud a sound is: the player's volume sliders times the `*Volume` of the data; a positional sound plays at full volume within
 25 units of the camera and falls off with distance (halving per doubling, silent past its maximum distance; PROVISIONAL, as are

@@ -215,11 +215,12 @@ This is a provisional workaround, not recovered retail damaged-mesh collision: s
 - Hit counts are only read by the debug overlay; the gameplay effect is crew speech for the player's ship on section
   loss (by system type). No physics/gun effect found. Remake (#950): the roll and the pick are in the one hit routine
   (`combat::shells::apply_hit`, with the engineers' factor, crew.md); the counters and the overlay are not built.
-  Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines / Engines -> engine_hit (50 %), Power
+  Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines -> engine_hit (ENGINEER07/07B, whose subtitles speak of the engine transformers), Engines ->
+  thrusters_hit (ENGINEER09, whose subtitle speaks of the thrusters; the subtitles settle the pairing, #913), both 50 %, Power
   Transformer Guns -> weapons_destroyed (50 %), Rudder Linkage -> rudder_destroyed, Munnitions -> ammo_hit; the other tags are
   silent. Cloth sections: destroyed -> sails_destroyed, hit -> sails_damaged; crossing 50 % HP on another section -> firstmate07,
   destroying one -> firstmate08. Every event has a 15 s minimum interval (weapons_destroyed 3-10 s, all_weapons_destroyed 40 s).
-  Remake: `crew.rs` speaks the five mapped tags from the exported `criticals` list; engine_hit, weapons_destroyed and fire_weapon play with
+  Remake: `crew.rs` speaks the five mapped tags from the exported `criticals` list; engine_hit, thrusters_hit, weapons_destroyed and fire_weapon play with
   chance 0.5 (rolled once the 15 s interval allows); the firstmate lines are not modelled (PROVISIONAL).
 
 ## Path end behaviour (partial)
@@ -484,6 +485,30 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally), and a lifeboat is everyone's friend whoever owns it (#940); a volcano aims at
   every ship with no relation test.
   Cutscenes redirect only the human's input.
+- **One order per ship (#288):** a ship holds a single current order (none, attack, follow a path, dock, board, tow, grapple, ram,
+  move, ...); a player's command, a rule action and the computer captain each push a new one, which ends the old one: there is no
+  precedence list. With no order a computer-run ship's captain chooses what to do. Remake (`helm::Order`, step 2b): moves, script paths,
+  follow and attack/ram orders share the slot, so a script's attack order ends a path the ship was on (a loop no longer restarts) and a
+  player's move ends a script's order. PROVISIONAL: a second attack order on an attacking ship adds its group (and a ram keeps ramming), as
+  before; the original's names one target group. A hold ends only a move, course or follow order. The human's course for their command
+  ship is an order too (step 2c). One helm system (`helm::steer`) turns the order, or with none the computer captain's choice at its
+  think, into the course, heading goal, engine order and throttle. The captain's chooser only fills an empty order (step 2e): a ship
+  on a script's path keeps to it whatever it holds as a target, and fires at that target from the path; it no longer breaks off to
+  chase. A path to its end ends its order at the last point (PROVISIONAL: read as the end of the follow-path routine), and the chooser
+  has the ship again at its next think. An attack or ram order's routine is the chooser's attack. The dock, tow, grapple and board
+  orders share the slot too (step 2d): starting the routine pushes its order, the routine's end ends it, and a new order ends the
+  routine the next time it runs. A dock not yet reached frees its point; a docked ship (or one leaving) releases its point and any
+  link to the dockee and sails clear of the dockee on the new order (`Clear`: no collision with it until clear, at most 10 s;
+  PROVISIONAL, not observed in the original: a repair not yet landed is lost). A rule's Clear leaves these four orders (PROVISIONAL). A tow
+  approach ends with no link, and a grapple order before it fires. A board order lasts as long as the fight it ordered; a new order
+  leaves the fight running, as Stop does. A computer captain's own fight (its grapple-and-board) comes with no order, and a fight holds
+  the ship whatever its order. A computer ship's repair dock is its captain's choice, so it fills only an empty order: a ship under a
+  script's order does not break off to repair. Enter's plotted course (no click) leaves a dock, tow, grapple or board order, as before.
+  The routines and rules that steer outside the helm system (the dock, tow and grapple routines; the rules' teleport, opening NIS, Clear
+  and abandon) write the course, heading goal, engine order and throttle only through the helm's movement interface (`helm::sail`,
+  `steer_to`, `halt`, `stop`, ...), where and when they ran before (step 2f; no change in behaviour). Outside the helm only the player's
+  commands, 'Set Group Throttle Percent', boarding's own routines, the waypoint follower and the collision avoider write them, besides
+  dev and smoke scripts and a lifeboat's first course (the list: `STEERS_OK` in `tests/test_layers.py`).
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;
   both rear quadrants → **rear**; otherwise **broadside** on the side it covers (port if only port quadrants). No live gun → **ram**

@@ -109,7 +109,7 @@ pub fn plugin(app: &mut App) {
                 (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
                     .run_if(resource_exists::<crate::campaign::CampaignRun>),
                 // The scripted-captain layer runs wherever a script does, as in the original (#939 step 7).
-                mission_ai.after(crate::ai).before(crate::border::think).in_set(crate::battle::Step::Captains),
+                mission_ai.after(crate::ai).before(crate::helm::steer).in_set(crate::battle::Step::Captains),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -155,8 +155,12 @@ pub struct RuleShip {
     pub boat: Has<crate::lifeboats::Lifeboat>,
     /// Its dock routine: 'Is Docked' reads what it is docked with.
     pub docker: Option<&'static crate::docking::Docker>,
-    /// A captain of a human's fleet: a hold ends its destination (`ship::hold_stop`).
-    pub pilot: Option<&'static mut crate::ship::FleetPilot>,
+    /// A captain of a human's fleet: whether it holds its formation slot (`follow_path`).
+    pub pilot: Option<&'static crate::ship::FleetPilot>,
+    /// Its one current order, which rule actions push (`helm::Order`).
+    pub order: &'static mut crate::helm::Order,
+    /// What the helm keeps for it (a path end's halt).
+    pub helmsman: &'static mut crate::helm::Helmsman,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).
@@ -219,7 +223,7 @@ pub(super) fn build_world(
 fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Alliances) -> Vec<Unit> {
     ships
         .iter()
-        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, .. }| {
+        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, order, .. }| {
             let class = &lib.classes[ship.class];
             Unit {
                 name: m.name.as_str().into(),
@@ -228,7 +232,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 visible: m.visible,
                 primary,
                 flag: m.flag.clone(),
-                attack: m.attack.clone(),
+                attack: order.groups().to_vec(),
                 heading: ship.heading,
                 speed: Some(ship.speed.abs()),
                 cloaked: cloak.is_some_and(|c| c.state == crate::cloak::State::Full),

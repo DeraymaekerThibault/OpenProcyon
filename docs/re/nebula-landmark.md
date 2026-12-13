@@ -87,7 +87,8 @@ Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind)
 - **Lightning** (lightning on): when more than the authored recharge period has passed (no floor; shipped 0.05 s in mission 3, 2 or
   20 s), one draw; a bolt when bit 2 of its raw 32-bit value is set (one pulse in two). Point sampler: per try one draw per polygon
   vertex (the weights) and one for the height; the point is the weighted mean of the vertices, its height uniform within 200 of the
-  nebula's. A point is retried while within 50 units of any object on the inside list, at most 50 tries (the 50th is used anyway). The
+  nebula's (the WOT's spawn z amplitude, an offset along the nebula's up axis per bolt end, #290, #913; the remake's nebulae are not
+  tilted, so that is the world's up). A point is retried while within 50 units of any object on the inside list, at most 50 tries (the 50th is used anyway). The
   second point is sampled the same way, again up to 50 times while closer than 100 to the first; the last try is used even if short.
   The segment is tested against the triangles of the ships on the inside list; the hit nearest the first point takes lightning damage
   on its nearest section. The bolt effect plays whether or not it hits. Remake: the hit is `combat::ship_segment_hit`; a missing bolt

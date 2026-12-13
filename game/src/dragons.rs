@@ -204,9 +204,9 @@ impl Dragon {
     fn clamp(&mut self, pos: Vec3, to: Vec3) -> Vec3 {
         if self.unclamped { to } else { self.zone.clamp(pos, to) }
     }
-    /// `Follow Path` on the follower, as a ship's (`Ship::set_course`): every point clamped to the zone from `pos`, the course started
+    /// `Follow Path` on the follower, as a ship's (`helm::path`): every point clamped to the zone from `pos`, the course started
     /// at the point nearest `pos` when `closest`; a loop starts the whole clamped path again once it has run out.
-    pub fn set_course(&mut self, pos: Vec3, points: &[Vec3], closest: bool, looping: bool) {
+    pub fn set_path(&mut self, pos: Vec3, points: &[Vec3], closest: bool, looping: bool) {
         let full: Vec<Vec3> = points.iter().map(|p| self.clamp(pos, *p)).collect();
         let from = if closest { crate::nearest(0..full.len(), pos, |i| full[*i]).unwrap_or(0) } else { 0 };
         self.waypoints = full[from..].to_vec();
@@ -242,7 +242,8 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, data:
         let forward = crate::scenario::game_rotation(&d["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
         let id = d["id"].as_i64().unwrap_or(-1);
-        let animal = SpaceAnimal::new(group, 9.0, id.max(0) as u64, true);
+        let mut animal = SpaceAnimal::new(group, 9.0, id.max(0) as u64, true);
+        animal.report = crate::environment::report_spotting(def);
         let mut dragon = Dragon::new(class, number, parsed.clone());
         (dragon.roar_in, dragon.roars) = (4.0 + (id.rem_euclid(5)) as f32, id.max(0) as usize);
         commands.spawn((

@@ -487,7 +487,7 @@ mod tests {
         capture(&mut app, boarder);
         assert_eq!(texture(&app), Some(procyon.clone()), "the boarder's own flag, not the faction's first");
         assert_eq!(app.world().get::<MissionShip>(target).unwrap().flag, "Flag_Pirate00.tga", "the rule-visible string stays");
-        app.world_mut().get_mut::<MissionShip>(target).unwrap().attack.clear();
+        app.world_mut().get_mut::<crate::helm::Order>(target).unwrap().end_attack();
         app.update();
         assert_eq!(texture(&app), Some(procyon.clone()), "a later change of orders keeps the captured cloth");
 

@@ -21,9 +21,9 @@ pub(super) fn stop(ship: &mut Ship, human: bool) {
     ship.speed = 0.0;
     ship.ang_vel = 0.0;
     ship.helm.steer = 0.0;
-    ship.waypoints.clear();
+    crate::helm::drop_course(ship);
     if human {
-        ship.halt();
-        ship.throttle = None;
+        crate::helm::halt(ship);
+        crate::helm::throttle(ship, None);
     }
 }

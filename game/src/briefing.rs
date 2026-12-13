@@ -1,6 +1,5 @@
 //! Mission one's in-engine opening; retail paths/voices and provisional camera interpolation. Its line is shown through
 //! `rules::MissionScreen` (the retail layout's `briefing` messages draw it).
-use crate::EngineOrder;
 use crate::{Scenario, campaign::MissionShip, game_to_bevy, rules::BattleScript};
 use bevy::prelude::*;
 use serde_json::Value;
@@ -91,7 +90,7 @@ pub(crate) fn halt_arrival(mission: Option<Res<BattleScript>>, mut ships: Query<
     if active(mission.as_deref()) {
         for mut sh in &mut ships {
             if sh.waypoints.is_empty() {
-                sh.order = EngineOrder::Stop;
+                crate::helm::stop(&mut sh);
             }
         }
     }
@@ -148,9 +147,9 @@ fn finish(
     for (mut tf, _, mut sh, primary) in ships {
         if let (true, Some(&end)) = (primary, sh.waypoints.last()) {
             tf.translation = end;
-            sh.waypoints.clear();
+            crate::helm::drop_course(&mut sh);
             sh.speed = 0.0;
-            sh.order = EngineOrder::Stop;
+            crate::helm::stop(&mut sh);
         }
     }
     // Rules 'END Opening NIS' (music, command-ship focus at 60 / 10 degrees, throttle) run in rules.rs once these are marked played.

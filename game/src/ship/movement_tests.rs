@@ -44,9 +44,9 @@ fn secondary_selection_focus_and_orders_do_not_promote_or_touch_siblings() {
     assert!(w.get::<PlayerShip>(ids[2]).is_none());
     w.resource_mut::<Orbit>().focus = Some(ids[5]);
     let actor = w.resource::<Fleets>().selected.unwrap();
-    w.get_mut::<FleetPilot>(actor).unwrap().move_to(Vec3::new(100.0, 0.0, -200.0));
-    assert!(w.get::<FleetPilot>(ids[0]).unwrap().destination.is_none());
-    assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
+    crate::ship::FleetPilot::move_to(&mut w, actor, Vec3::new(100.0, 0.0, -200.0));
+    assert!(w.get::<crate::helm::Order>(ids[0]).unwrap().destination().is_none());
+    assert!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination().is_none());
     attack(&mut w, actor, ids[5]);
     assert_eq!(ordered(&w, actor), Some(ids[5]));
     assert_eq!(crate::testutil::command_target(&mut w), None);
@@ -108,14 +108,14 @@ fn formation_detach_attack_rejoin_release_and_fleet_help_are_per_secondary() {
     let (mut w, ids) = fleet_world();
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(!w.get::<FleetPilot>(ids[0]).unwrap().hold);
-    w.get_mut::<FleetPilot>(ids[1]).unwrap().move_to(Vec3::X * 100.0);
+    FleetPilot::move_to(&mut w, ids[1], Vec3::X * 100.0);
     attack(&mut w, ids[2], ids[5]);
     assert!(!w.get::<FleetPilot>(ids[1]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[2]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[3]).unwrap().hold);
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(ids[1..4].iter().all(|e| w.get::<FleetPilot>(*e).unwrap().hold));
-    assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
+    assert!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination().is_none());
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), false);
     assert_eq!(w.resource::<Fleets>().groups[&Side::Player].formation, Formation::Diamond);
     assert!(ids[1..4].iter().all(|e| !w.get::<FleetPilot>(*e).unwrap().hold));
@@ -149,16 +149,16 @@ fn all_layouts_custom_and_rotated_following_preserve_altitude_and_limits() {
     w.get_mut::<Transform>(ids[0]).unwrap().rotation = Quat::from_rotation_y(PI / 2.0);
     set_formation(&mut w, Side::Player, Some(Formation::Custom), true);
     let before = w.get::<Transform>(ids[1]).unwrap().translation;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints, Vec::<Vec3>::new()); // Already at its captured slot.
     assert_eq!(w.get::<Transform>(ids[1]).unwrap().translation, before);
     set_formation(&mut w, Side::Player, Some(Formation::Column), true);
     let slot = w.get::<FleetPilot>(ids[1]).unwrap().slot;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     // The order is only picked up at the follower's next re-plan (retail: up to 4.2 s later): still on the old plan, so no new waypoint.
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints, Vec::<Vec3>::new());
     w.get_mut::<FleetPilot>(ids[1]).unwrap().replan_in = 0.0;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     let leader = w.get::<Transform>(ids[0]).unwrap();
     let expected = leader.translation + leader.rotation * slot;
     assert!(w.get::<Ship>(ids[1]).unwrap().waypoints[0].distance(expected) < 0.001);
@@ -166,7 +166,7 @@ fn all_layouts_custom_and_rotated_following_preserve_altitude_and_limits() {
     w.get_mut::<Transform>(ids[1]).unwrap().translation.y = 25.0;
     w.get_mut::<Ship>(ids[1]).unwrap().cap = 0.2;
     w.get_mut::<Health>(ids[1]).unwrap().sections.iter_mut().for_each(|h| *h *= 0.25);
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().waypoints[0].y, 25.0);
     assert_eq!(w.get::<Ship>(ids[1]).unwrap().cap, 0.2);
     assert!((0.0..=2.0).contains(&w.get::<Ship>(ids[1]).unwrap().throttle.unwrap()));
@@ -186,7 +186,7 @@ fn a_follower_closes_on_its_slot_at_its_own_emergency_speed() {
     w.get_mut::<Ship>(ids[0]).unwrap().speed = 8.0;
     w.get_mut::<FleetPilot>(ids[1]).unwrap().replan_in = 0.0;
     w.get_mut::<Ship>(ids[1]).unwrap().heading = w.get::<Ship>(ids[0]).unwrap().heading;
-    fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     let s = w.get::<Ship>(ids[1]).unwrap();
     assert_eq!((s.order, s.ordered()), (EngineOrder::Emergency, EngineOrder::Emergency.fraction()), "{:?} {:?}", s.order, s.throttle);
 }
@@ -425,11 +425,16 @@ pub(crate) fn captain_ship(w: &mut World, side: Side, at: Vec3) -> Entity {
 }
 #[derive(Resource)]
 struct Captains(bevy::ecs::system::SystemId, bevy::ecs::system::SystemId);
+/// The captains, then the helm that carries out their choices.
+fn captains_and_helm(w: &mut World) {
+    w.run_system_cached(ai).unwrap();
+    crate::helm::steer_now(w);
+}
 /// Runs the sensors and the captains three times a second apart (each captain thinks at least once, every captain after the others'
 /// first picks); the systems keep their state between calls.
 pub(crate) fn think(w: &mut World) {
     if !w.contains_resource::<Captains>() {
-        let ids = Captains(w.register_system(crate::environment::refresh_sensors), w.register_system(ai));
+        let ids = Captains(w.register_system(crate::environment::refresh_sensors), w.register_system(captains_and_helm));
         w.insert_resource(ids);
     }
     let (sense, captains) = (w.resource::<Captains>().0, w.resource::<Captains>().1);
@@ -792,7 +797,7 @@ fn allied_ships_and_the_humans_other_ships_hunt_the_enemy_base_the_ship_the_huma
     w.init_resource::<Time>();
     // A captain first thinks one period (plus its start delay) after it appears, so run the system at 0 s and again at 1 s.
     w.init_resource::<combat::SimRng>();
-    let captains = w.register_system(ai);
+    let captains = w.register_system(captains_and_helm);
     w.run_system(captains).unwrap();
     assert_eq!(w.get::<Ship>(ids[4]).unwrap().order, EngineOrder::Stop, "no captain has thought yet");
     w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
@@ -800,6 +805,75 @@ fn allied_ships_and_the_humans_other_ships_hunt_the_enemy_base_the_ship_the_huma
     assert!(w.get::<Ship>(ids[4]).unwrap().order > EngineOrder::Stop, "the ally sets off for the enemy base");
     assert!(w.get::<Ship>(ids[1]).unwrap().order > EngineOrder::Stop, "the captain drives the human's other ships to the base");
     assert_eq!(w.get::<Ship>(ids[0]).unwrap().order, EngineOrder::Stop, "the ship the human steers waits for orders");
+}
+
+/// #288: the captain only chooses; the helm steers. The captain's think leaves its choice for the helm and writes no course, speed or
+/// throttle itself; the helm takes the choice the same tick and sets the ship off.
+#[test]
+#[ignore = "needs imported assets"]
+fn the_captain_leaves_its_choice_to_the_helm_which_steers() {
+    let (mut w, ids) = fleet_world();
+    w.despawn(ids[5]);
+    let class = w.resource::<Library>().index("Base_SmugglersCamp");
+    let health = Health::new(&w.resource::<Library>().classes[class]);
+    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), crate::campaign::MissionBase::new(-1, Side::Enemy), health, combat::ArmedBase { class }));
+    w.insert_resource(crate::Config { speed: 1.0, ..default() });
+    w.init_resource::<crate::environment::Sensors>();
+    w.init_resource::<Time>();
+    w.init_resource::<combat::SimRng>();
+    let captains = w.register_system(ai);
+    w.run_system(captains).unwrap();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let before = w.get::<Ship>(ids[4]).unwrap().clone();
+    assert_eq!((before.order, before.throttle, before.waypoints.len()), (EngineOrder::Stop, None, 0), "the captain steers nothing");
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(choice.steers && choice.target && choice.foe.is_some_and(|f| f.base), "{choice:?}");
+    crate::helm::steer_now(&mut w);
+    assert!(w.get::<Ship>(ids[4]).unwrap().order > EngineOrder::Stop, "the helm sets the ally off for the enemy base");
+    assert!(w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.is_none(), "taken");
+}
+
+/// #288: the computer captain only fills an empty order. A ship on a script's path picks its target (its guns fire at it) but does not
+/// chase it: the helm keeps it to the path.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_captain_on_a_path_order_picks_a_target_but_keeps_to_the_path() {
+    let (mut w, ids) = fleet_world();
+    w.despawn(ids[5]);
+    let class = w.resource::<Library>().index("Base_SmugglersCamp");
+    let health = Health::new(&w.resource::<Library>().classes[class]);
+    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), crate::campaign::MissionBase::new(-1, Side::Enemy), health, combat::ArmedBase { class }));
+    w.insert_resource(crate::Config { speed: 1.0, ..default() });
+    w.init_resource::<crate::environment::Sensors>();
+    w.init_resource::<Time>();
+    w.init_resource::<combat::SimRng>();
+    let route = [Vec3::new(900.0, 0.0, 0.0)];
+    let here = w.get::<Transform>(ids[4]).unwrap().translation;
+    {
+        let mut ship = w.get_mut::<Ship>(ids[4]).unwrap();
+        ship.set_course(here, route.iter().copied());
+        ship.order = EngineOrder::Full;
+    }
+    let route = w.get::<Ship>(ids[4]).unwrap().waypoints.clone();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: Some(route.clone()) });
+    let captains = w.register_system(ai);
+    w.run_system(captains).unwrap();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(!choice.steers && choice.target, "it holds a target but does not steer for it: {choice:?}");
+    assert!(w.get::<TargetSlot>(ids[4]).unwrap().target().is_some(), "the target is in its slot, for its guns");
+    crate::helm::steer_now(&mut w);
+    let ship = w.get::<Ship>(ids[4]).unwrap();
+    assert_eq!((&ship.waypoints, ship.order), (&route, EngineOrder::Full), "it keeps to its path");
+    // A path whose points have run out that the helm's path end did not end (no stop at its end): the chooser has the ship again.
+    w.get_mut::<Ship>(ids[4]).unwrap().waypoints.clear();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: None });
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(choice.steers, "an exhausted path is over: {choice:?}");
 }
 
 #[test]
@@ -836,23 +910,22 @@ fn plain_ship() -> Ship {
 #[test]
 fn hold_and_stop_zero_the_controls_and_end_the_course() {
     let mut s = plain_ship();
-    s.stand_still();
+    crate::helm::halt(&mut s);
     assert_eq!((s.order, s.ordered()), (EngineOrder::Stop, 0.0));
     assert!(s.waypoints.is_empty() && s.goal.is_none(), "no leftover course for the helm to steer to");
 }
 
 #[test]
-fn hold_ends_a_captains_destination_but_keeps_its_formation_hold() {
-    let mut p = FleetPilot { hold: true, destination: Some(Vec3::X), hold_fire: true, ..default() };
-    p.hold_position();
-    assert_eq!((p.destination, p.hold, p.hold_fire), (None, true, true));
-}
-
-#[test]
-fn stop_leaves_formation_hold_and_hold_fire_alone() {
-    let mut p = FleetPilot { hold: true, destination: Some(Vec3::X), hold_fire: true, ..default() };
-    p.cancel_actions();
-    assert_eq!((p.destination, p.hold, p.hold_fire), (None, true, true));
+fn hold_ends_a_captains_destination_or_follow_order_but_no_other() {
+    use crate::helm::Order;
+    let follow = crate::rules::FollowOrder { group: "G".into(), station: crate::rules::Station::Astern, distance: 50.0, leader: None };
+    for (order, ends) in
+        [(Order::Move(Vec3::X), true), (Order::Follow(follow), true), (Order::Path { looping: None }, false), (Order::Attack { groups: vec!["G".into()], ram: false }, false)]
+    {
+        let (mut s, mut o) = (plain_ship(), order.clone());
+        hold_stop(&mut s, &mut o);
+        assert_eq!(o, if ends { Order::None } else { order });
+    }
 }
 
 #[test]
@@ -957,10 +1030,12 @@ fn a_tower_is_slowed_by_the_mass_it_tows() {
 }
 
 #[test]
-fn an_attack_order_ends_hold_fire_on_that_ship() {
-    let mut p = FleetPilot { hold_fire: true, ..default() };
-    p.attack();
-    assert!(!p.hold_fire);
+fn an_attack_order_ends_hold_fire_and_the_move_order_on_that_ship() {
+    let mut w = World::new();
+    let e = w.spawn((FleetPilot { hold_fire: true, hold: true, ..default() }, crate::helm::Order::Move(Vec3::X))).id();
+    FleetPilot::attack(&mut w, e);
+    assert!(!w.get::<FleetPilot>(e).unwrap().hold_fire);
+    assert_eq!((w.get::<FleetPilot>(e).unwrap().hold, w.get::<crate::helm::Order>(e).unwrap()), (true, &crate::helm::Order::None));
 }
 
 /// The Fleet Commands buttons and P as commands (`commands::Kind`) do what the direct calls did.
@@ -1329,7 +1404,7 @@ fn exploring_draws_its_quarter_point_from_the_battles_seeded_stream() {
         let mut at = Vec3::ZERO;
         (0..12)
             .map(|_| {
-                let goal = explore.goal(&cfg, e, at, 100.0, &mut rng.explore);
+                let goal = explore.goal(&cfg.map, e, at, 100.0, &mut rng.explore);
                 at = goal; // arrived: within half the scan range, so the next call draws again
                 goal
             })
@@ -1339,8 +1414,8 @@ fn exploring_draws_its_quarter_point_from_the_battles_seeded_stream() {
     assert!((0..4).all(|q| course(7).contains(&Explore::centre(q, 1000.0)) || course(8).contains(&Explore::centre(q, 1000.0))), "every quarter can come up");
     assert!(course(7).iter().all(|g| (0..4).any(|q| *g == Explore::centre(q, 1000.0))), "only the four fixed points");
     let (mut explore, mut rng) = (Explore::default(), combat::SimRng::new(7));
-    let first = explore.goal(&cfg, e, Vec3::ZERO, 100.0, &mut rng.explore);
-    assert_eq!(explore.goal(&cfg, e, Vec3::new(300.0, 0.0, 0.0), 100.0, &mut rng.explore), first, "far from it: the same point");
+    let first = explore.goal(&cfg.map, e, Vec3::ZERO, 100.0, &mut rng.explore);
+    assert_eq!(explore.goal(&cfg.map, e, Vec3::new(300.0, 0.0, 0.0), 100.0, &mut rng.explore), first, "far from it: the same point");
 }
 
 /// A ship's ordered target (its slot with the override flag clear).
@@ -1350,7 +1425,7 @@ fn ordered(w: &World, e: Entity) -> Option<Entity> {
 
 /// An attack order on a captain, as `commands` applies it.
 fn attack(w: &mut World, e: Entity, target: Entity) {
-    w.get_mut::<FleetPilot>(e).unwrap().attack();
+    crate::ship::FleetPilot::attack(w, e);
     *w.get_mut::<TargetSlot>(e).unwrap() = TargetSlot::order(Some(target), None);
 }
 
@@ -1370,11 +1445,24 @@ fn promotion_leaves_both_target_slots_alone() {
     assert_eq!(*w.get::<crate::combat::ManualFire>(ids[1]).unwrap(), crate::combat::ManualFire::default());
 }
 
+/// A captured captain joins its new owner's fleet with a new pilot: the old owner's move order ends with the old one.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_ship_that_changes_fleet_drops_its_old_move_order() {
+    let (mut w, ids) = fleet_world();
+    FleetPilot::move_to(&mut w, ids[1], Vec3::X * 100.0);
+    w.get_mut::<Ship>(ids[1]).unwrap().side = Side::Enemy;
+    reconcile_fleets(&mut w);
+    assert_eq!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination(), None);
+}
+
 #[test]
 fn a_new_move_order_is_taken_at_once() {
-    let mut p = FleetPilot { replan_in: 4.2, hold: true, ..Default::default() };
-    p.move_to(Vec3::X * 50.0);
-    assert_eq!((p.destination, p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
+    let mut w = World::new();
+    let e = w.spawn((FleetPilot { replan_in: 4.2, hold: true, ..Default::default() }, crate::helm::Order::default())).id();
+    FleetPilot::move_to(&mut w, e, Vec3::X * 50.0);
+    let p = w.get::<FleetPilot>(e).unwrap();
+    assert_eq!((w.get::<crate::helm::Order>(e).unwrap().destination(), p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
 }
 
 /// Attack in formation (#288; docs/re/fleet-controls.md): a ship a fleet order steers (a held formation slot) takes a script's attack

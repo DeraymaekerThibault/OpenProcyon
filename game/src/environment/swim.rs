@@ -264,7 +264,7 @@ pub(crate) fn contact(
             Option<&crate::docking::Docker>,
             Has<crate::collision::Pinned>,
             Has<crate::collision::Ghost>,
-            Option<&crate::campaign::MissionShip>,
+            Option<(&crate::campaign::MissionShip, &crate::helm::Order, &crate::helm::Helmsman)>,
         ),
         Without<crate::environment::SpaceAnimal>,
     >,
@@ -307,12 +307,12 @@ pub(crate) fn contact(
         for &s in &ship_order {
             let Ok((_, ship, mut stf, hp, docker, pinned, ghost, ms)) = ships.get_mut(s) else { continue };
             // The rules' visibility, not the drawn one (a cloak hides a ship from one viewer only).
-            if hp.destroyed || ghost || ms.is_some_and(|m| !m.visible) {
+            if hp.destroyed || ghost || ms.is_some_and(|(m, ..)| !m.visible) {
                 continue;
             }
             let class = &lib.classes[ship.class];
             let Some(full) = touch(&Box3::placed(bounds, &tf), &Box3::placed(class.collision_bounds, &stf)) else { continue };
-            let held = cinematic && !ms.is_some_and(|m| (m.stop_at_end || m.looping.is_some()) && !ship.waypoints.is_empty());
+            let held = cinematic && !ms.is_some_and(|(_, o, hm)| (hm.stop_at_end || o.looping().is_some()) && !ship.waypoints.is_empty());
             let fixed = pinned || held || docker.is_some_and(|d| d.gliding() || d.is_docked());
             let (mine, theirs) = share(full, mass, (!fixed).then_some(class.phys.mass));
             tf.translation += mine;

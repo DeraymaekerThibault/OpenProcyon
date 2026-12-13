@@ -182,7 +182,7 @@ pub enum Kind {
     /// Backspace with no course being plotted: the ship's waypoints and grapple order go, and with them the armed bank and its shot
     /// (command ship), or the captain's destination, target and hold, and its engines.
     Cancel { ship: Entity },
-    /// The right-click menu's Stop: the ship's course, heading goal and engines end (`Ship::stand_still`), a captain's destination
+    /// The right-click menu's Stop: the ship's course, heading goal and engines end (`helm::halt`), a captain's destination
     /// and target too (the formation hold and hold fire stay), and so does a dock routine in progress.
     Stop { ship: Entity },
     /// The menu's Hold (`on`) and its release: a held ship stands still where it is and keeps firing (`ship::HoldPosition`).
@@ -436,9 +436,9 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 }
             } else if let Some(target) = target
                 && attackable(world, ship, target)
-                && let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship)
+                && world.get::<crate::ship::FleetPilot>(ship).is_some()
             {
-                p.attack();
+                crate::ship::FleetPilot::attack(world, ship);
                 // The click and its spot go into the ship's slot, kept for the life of the order (procyon-re `evidence/ai-captain/`).
                 if let Some(mut slot) = world.get_mut::<crate::ship::TargetSlot>(ship) {
                     *slot = crate::ship::TargetSlot::order(Some(target), spot);
@@ -480,17 +480,8 @@ fn direct(world: &World, ship: Entity, player: PlayerId) -> bool {
     world.get::<Commander>(ship).is_some_and(|c| c.0 == player)
 }
 
-/// A move ends a dock routine in progress and gives control back (original behaviour), and ends a hold (`ship::release_hold`).
-fn release(world: &mut World, ship: Entity) {
-    dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
-    release_hold(world, ship);
-    // A grapple still on its way ends too, as a dock does (#693); hooks already fast stay (Backspace drops them).
-    if let Ok(mut e) = world.get_entity_mut(ship) {
-        e.remove::<crate::boarding::GrappleOrder>();
-    }
-}
-
-/// A move, dock, tow or board order ends a hold (`ship::release_hold`).
+/// A move, dock, tow or board order ends a hold (`ship::release_hold`). (A move is a new order, so it also ends a dock, tow or grapple
+/// order, #288: their routines end themselves; hooks already fast stay, Backspace drops them.)
 fn release_hold(world: &mut World, ship: Entity) {
     if let Ok(mut e) = world.get_entity_mut(ship) {
         e.remove::<crate::ship::HoldPosition>();
@@ -511,14 +502,6 @@ fn board_msg(world: &mut World, msg: crate::boarding::BoardMsg) {
     }
 }
 
-/// A stopped ship given a course sails at light-green Full, as in the original.
-fn sail_on(ship: &mut Ship) {
-    if ship.order == EngineOrder::Stop || ship.throttle == Some(0.0) {
-        ship.throttle = None;
-        ship.order = EngineOrder::Full;
-    }
-}
-
 /// Record the last clicked move point for the green destination marker (`course::LastMoveMark`). Only this machine's player's
 /// orders place it: another player's orders reach every machine too.
 fn record_move_mark(world: &mut World, player: PlayerId, point: Vec3) {
@@ -535,38 +518,39 @@ fn record_move_mark(world: &mut World, player: PlayerId, point: Vec3) {
 fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
     match kind {
         &Kind::Move { ship, to, append } => {
-            release(world, ship);
+            release_hold(world, ship);
             // The point goes through the ship's follower, clamped to its border zone once, as it is given (a captain's destination too).
             let pos = world.get::<Transform>(ship).map_or(Vec3::ZERO, |t| t.translation);
             let direct = direct(world, ship, player);
             let mut to = to;
-            if let Some(mut s) = world.get_mut::<Ship>(ship) {
-                if direct {
-                    if !append {
-                        s.waypoints.clear();
-                    }
-                    let end = s.waypoints.len();
-                    to = s.add_waypoint(pos, end, to);
-                    sail_on(&mut s);
-                } else {
-                    to = s.zone.clamp(pos, to);
+            if direct {
+                // The human's own course (`helm::course`).
+                if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
+                    to = crate::helm::course(&mut s, &mut o, pos, &[to], append, true).unwrap_or(to);
                 }
+            } else if let Some(mut s) = world.get_mut::<Ship>(ship) {
+                to = s.zone.clamp(pos, to);
             }
-            if !direct && let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
-                p.move_to(to);
+            if !direct {
+                crate::ship::FleetPilot::move_to(world, ship, to);
+            }
+            // A ship with no fleet pilot takes no move order, but the move still ends its dock, tow or grapple order, as it did.
+            if !direct
+                && world.get::<crate::ship::FleetPilot>(ship).is_none()
+                && let Some(mut o) = world.get_mut::<crate::helm::Order>(ship)
+            {
+                o.end_if(|o| matches!(o, crate::helm::Order::Dock(_) | crate::helm::Order::Tow(_) | crate::helm::Order::Grapple(_)));
             }
             record_move_mark(world, player, to);
         }
         Kind::Course { ship, points, release: ends } => {
             if *ends {
-                release(world, *ship);
+                release_hold(world, *ship);
             }
             let pos = world.get::<Transform>(*ship).map_or(Vec3::ZERO, |t| t.translation);
             let mut last = points.last().copied();
-            if let Some(mut s) = world.get_mut::<Ship>(*ship) {
-                s.set_course(pos, points.iter().copied());
-                last = s.waypoints.last().copied().or(last);
-                sail_on(&mut s);
+            if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, *ship) {
+                last = crate::helm::course(&mut s, &mut o, pos, points, false, *ends).or(last);
             }
             if let Some(last) = last {
                 record_move_mark(world, player, last);
@@ -577,11 +561,8 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if let Ok(mut e) = world.get_entity_mut(ship) {
                 e.remove::<crate::boarding::GrappleOrder>();
             }
-            if let Some(mut s) = world.get_mut::<Ship>(ship) {
-                s.waypoints.clear();
-                if !direct {
-                    s.order = EngineOrder::Stop;
-                }
+            if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
+                crate::helm::cancel_course(&mut s, &mut o, !direct);
             }
             if direct {
                 // (The view disarms its armed bank itself when it sends the cancel.)
@@ -589,8 +570,8 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
                     f.shot = None;
                 }
             } else if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
-                p.destination = None;
                 p.hold = false;
+                end_move(world, ship);
                 clear_target(world, ship);
             }
         }
@@ -602,11 +583,12 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
 fn apply_menu(world: &mut World, kind: &Kind) {
     match *kind {
         Kind::Stop { ship } => {
-            if let Some(mut s) = world.get_mut::<Ship>(ship) {
-                s.stand_still();
+            if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
+                crate::helm::halt(&mut s);
+                o.end_if(|o| matches!(o, crate::helm::Order::Course));
             }
-            if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
-                p.cancel_actions();
+            if world.get::<crate::ship::FleetPilot>(ship).is_some() {
+                end_move(world, ship);
                 clear_target(world, ship);
             }
             dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
@@ -1480,6 +1462,13 @@ pub fn plugin(app: &mut App) {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A captain's move order ends (`helm::Order::Move`); any other order stands.
+fn end_move(world: &mut World, ship: Entity) {
+    if let Some(mut o) = world.get_mut::<crate::helm::Order>(ship) {
+        o.end_move();
+    }
+}
 
 /// Stop and cancel end a captain's target (the original's cancel clears the ship's slot). PROVISIONAL: a command ship keeps its
 /// attack click, as before the slot; whether the original's cancel clears a human command ship's target is not read.

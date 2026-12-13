@@ -113,8 +113,7 @@
   ],
   "engine_hit": [
    "hfengineer07",
-   "hfengineer07b",
-   "hfengineer09"
+   "hfengineer07b"
   ],
   "engine_hit25": [
    "hfengineer03",
@@ -289,6 +288,9 @@
   "tender_spotted": [
    "hfspotter15"
   ],
+  "thrusters_hit": [
+   "hfengineer09"
+  ],
   "torpedoes_away": [
    "hfgunner02"
   ],
@@ -440,8 +442,7 @@
   ],
   "engine_hit": [
    "hmengineer07",
-   "hmengineer07b",
-   "hmengineer09"
+   "hmengineer07b"
   ],
   "engine_hit25": [
    "hmengineer03",
@@ -619,6 +620,9 @@
   "tender_spotted": [
    "hmspotter15"
   ],
+  "thrusters_hit": [
+   "hmengineer09"
+  ],
   "torpedoes_away": [
    "hmgunner02"
   ],
@@ -770,8 +774,7 @@
   ],
   "engine_hit": [
    "prengineer07",
-   "prengineer07b",
-   "prengineer09"
+   "prengineer07b"
   ],
   "engine_hit25": [
    "prengineer03",
@@ -943,6 +946,9 @@
   "tender_spotted": [
    "prspotter15"
   ],
+  "thrusters_hit": [
+   "prengineer09"
+  ],
   "torpedoes_away": [
    "prgunner02"
   ],
@@ -1037,8 +1043,7 @@
   ],
   "engine_hit": [
    "roengineer07",
-   "roengineer07b",
-   "roengineer09"
+   "roengineer07b"
   ],
   "engine_hit25": [
    "roengineer03",
@@ -1122,6 +1127,9 @@
   ],
   "tender_spotted": [
    "rospotter15"
+  ],
+  "thrusters_hit": [
+   "roengineer09"
   ],
   "torpedoes_away": [
    "rogunner02"
