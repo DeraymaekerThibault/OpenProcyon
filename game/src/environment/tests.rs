@@ -416,3 +416,11 @@ fn a_current_can_be_made_stronger_wider_and_switched_off() {
     let retail = Current::new(path);
     assert_eq!((retail.name(), retail.is_on()), ("", true));
 }
+
+/// #913: 'Report spotting' false silences the lookout for that animal; an older import (no key) keeps the sighting line.
+#[test]
+fn report_spotting_defaults_to_true_and_false_silences_the_lookout() {
+    assert!(report_spotting(&serde_json::json!({})));
+    assert!(report_spotting(&serde_json::json!({"report_spotting": true})));
+    assert!(!report_spotting(&serde_json::json!({"report_spotting": false})));
+}

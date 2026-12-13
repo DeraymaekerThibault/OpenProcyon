@@ -242,7 +242,8 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &Library, data:
         let forward = crate::scenario::game_rotation(&d["rot"]) * Vec3::NEG_Z;
         let heading = crate::geom::heading_of(forward);
         let id = d["id"].as_i64().unwrap_or(-1);
-        let animal = SpaceAnimal::new(group, 9.0, id.max(0) as u64, true);
+        let mut animal = SpaceAnimal::new(group, 9.0, id.max(0) as u64, true);
+        animal.report = crate::environment::report_spotting(def);
         let mut dragon = Dragon::new(class, number, parsed.clone());
         (dragon.roar_in, dragon.roars) = (4.0 + (id.rem_euclid(5)) as f32, id.max(0) as usize);
         commands.spawn((

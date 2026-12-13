@@ -253,14 +253,14 @@ pub struct EnvironmentDoc {
     #[schemars(with = "Vec<AnimalDoc>")]
     pub animals: Vec<AnimalDoc>,
     /// The whale's definition: `scene` (a model name), `min` and `max` (the bounding box, game axes) and the sound keys `sounds`,
-    /// `sound_distance`, `sound_interval`.
+    /// `sound_distance`, `sound_interval`; `report_spotting` (false: the lookout never announces it; absent: true).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub whale: Option<Value>,
     /// Dragon placements, as `animals`.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<AnimalDoc>")]
     pub dragons: Vec<AnimalDoc>,
-    /// The dragon's definition: `hp`, `scene`, `physics.MaxSpeed`.
+    /// The dragon's definition: `hp`, `scene`, `physics.MaxSpeed`; `report_spotting` (as the whale's).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub dragon: Option<Value>,
     /// The `*State Init* Setup Nebula` records of the mission, one per nebula (the retail exporter copies the action).

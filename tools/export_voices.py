@@ -34,6 +34,11 @@ def table(root, voicelines, races, dst=EVENTS):
             )
             if names:
                 ev[d.name] = names
+        # Not the community layout: ENGINEER09 (thrusters) is the "Engines" critical's own line, apart from the transformers' (#913).
+        thrusters = [n for n in ev.get("engine_hit", []) if n.endswith("engineer09")]
+        if thrusters:
+            ev["engine_hit"] = [n for n in ev["engine_hit"] if n not in thrusters]
+            ev["thrusters_hit"] = thrusters
     write(Path(dst), events, sort_keys=True)
     print(sum(len(v) for r in events.values() for v in r.values()), "event entries")
 

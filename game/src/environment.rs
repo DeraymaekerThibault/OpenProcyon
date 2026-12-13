@@ -415,12 +415,14 @@ pub struct SpaceAnimal {
     pub radius: f32,
     /// How it moves this tick (a whale's physics velocity while it swims, a dragon's drive): what guns lead it by.
     pub velocity: Vec3,
+    /// 'Report spotting' (`environment.whale` / `.dragon` `report_spotting`, absent = true): whether the lookout announces it (#913).
+    pub report: bool,
     call_in: f32,
     calls: usize,
 }
 impl SpaceAnimal {
     pub fn new(home: &str, radius: f32, id: u64, visible: bool) -> Self {
-        SpaceAnimal { home: home.into(), owner: home.into(), visible, radius, velocity: Vec3::ZERO, call_in: 3.0 + (id % 7) as f32, calls: id as usize }
+        SpaceAnimal { home: home.into(), owner: home.into(), visible, radius, velocity: Vec3::ZERO, report: true, call_in: 3.0 + (id % 7) as f32, calls: id as usize }
     }
     pub fn unit(&self, e: Entity, tf: &Transform) -> Unit {
         Unit {
@@ -494,6 +496,12 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (play_clips, clip_rates).chain());
 }
 
+/// An animal definition's 'Report spotting' (`report_spotting`): false means the lookout never announces it; absent (an import from
+/// before #913, a mod) means true, as on every retail whale and dragon.
+pub(crate) fn report_spotting(def: &Value) -> bool {
+    def["report_spotting"].as_bool().unwrap_or(true)
+}
+
 /// The space whales and dragons a rule file names. They start visible, as every placed object does (#939); a map that hides them does
 /// so with its own world-start rules (missions 1 and 2).
 pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat::Library, data: &Value) {
@@ -507,6 +515,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat:
     let hull = swim::Hull::from_json(&whale["physics"]);
     let (a, b) = (game_to_bevy(&whale["min"]), game_to_bevy(&whale["max"]));
     let bounds = [a.min(b), a.max(b)];
+    let report = report_spotting(whale);
     for a in &animals {
         let home = a["group"].as_str().expect("animal group");
         let pos = game_to_bevy(&a["pos"]);
@@ -515,7 +524,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, lib: &crate::combat:
         let heading = crate::geom::heading_of(forward);
         commands.spawn((
             Scenario,
-            SpaceAnimal::new(home, (bounds[1] - bounds[0]).length() / 2.0, id, true),
+            SpaceAnimal { report, ..SpaceAnimal::new(home, (bounds[1] - bounds[0]).length() / 2.0, id, true) },
             swim::Swim::new(hull, bounds, heading),
             crate::data::scene(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
             Clip::load(assets, &format!("{}.glb", whale["scene"].as_str().expect("whale scene"))),
