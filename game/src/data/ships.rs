@@ -526,7 +526,7 @@ fn merge_spheres(a: (DVec3, f64), b: (DVec3, f64)) -> (DVec3, f64) {
     (cb + (cs - cb) * ((r - rb) / d), r)
 }
 
-/// The render bounding radius from a model (a GLB's JSON) whose `ship.json` states none: each mesh node but the `*Damage_Layer*`
+/// The render bounding radius from a model (a GLB's JSON) whose `ship.json` states none: each mesh node but the `<A>Damage_<B>`
 /// swap meshes, in node order, its vertex box's sphere moved by the node's translation, merged by `merge_spheres`. Rounded to 6
 /// decimals as the importer writes it, so an import without the key agrees with one that has it when the two orders agree.
 /// PROVISIONAL: the node's rotation and scale are ignored (no shipped ship layer is turned); the importer reads the scene's own
@@ -536,7 +536,7 @@ fn model_render_radius(doc: &Value) -> Option<f64> {
     let mut out: Option<(DVec3, f64)> = None;
     for n in doc["nodes"].as_array()? {
         let Some(mesh) = n["mesh"].as_u64() else { continue };
-        if n["name"].as_str().is_some_and(|s| s.to_lowercase().contains("damage_layer")) {
+        if n["name"].as_str().is_some_and(|s| s.to_lowercase().contains("damage_")) {
             continue;
         }
         let (lo, hi) = doc["meshes"][mesh as usize]["primitives"].as_array().into_iter().flatten().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), p| {

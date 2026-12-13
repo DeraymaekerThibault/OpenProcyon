@@ -263,7 +263,7 @@ game would use instead, not as a value to rely on.
 
 | `x-default-from` | Meaning | Keys |
 |---|---|---|
-| `model` | derived from the ship's `model.glb` (layers, hardpoint nodes, geometry) | `core_hp`, `sections`, `engines`, `wakes`, `flags`, `sphere`, `physics` extents and centre of mass, a gun's or engine's `pos`, `rot`, `parent_layer` |
+| `model` | derived from the ship's `model.glb` (layers, hardpoint nodes, geometry) | `core_hp`, `sections`, `engines`, `wakes`, `flags`, `sphere`, `render_radius`, `physics` extents and centre of mass, a gun's or engine's `pos`, `rot`, `parent_layer` |
 | `race_and_size` | a choice by the hull's race and size | `crew_posts`, `explosion_fx`, `repair_fx`, `engine_snd`, an engine's `fx`, a wake's `fx` (by size only) |
 | `navy_cutter` | the PROVISIONAL Navy Cutter numbers | `physics` (`Mass`, `MaxThrust`, `MaxSpeed`, `RotationalFriction`, `MaxAngularAcceleration`) |
 | `hull` | the model's node, else the hull's ends or vital centre | `tow`, `homing` |
