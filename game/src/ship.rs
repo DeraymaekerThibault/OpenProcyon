@@ -92,6 +92,9 @@ pub struct Ship {
     pub ang_vel: f32,
     pub order: EngineOrder,
     pub waypoints: Vec<Vec3>,
+    /// The waypoint follower's last point taken and the point that came after it then (`reached`): the line through the next point
+    /// needs the point before it. It stands only while that next point is still the first waypoint, so a new course drops it.
+    pub taken: Option<(Vec3, Vec3)>,
     pub goal: Option<f32>,         // AI: heading to hold when there are no waypoints
     pub cap: f32,                  // script 'Max Throttle Percent': fraction of the ordered speed the ship may use
     pub throttle: Option<f32>,     // continuous command/captain speed fraction, independent of script cap
@@ -131,6 +134,7 @@ impl Ship {
             ang_vel: 0.0,
             order: EngineOrder::Stop,
             waypoints: vec![],
+            taken: None,
             goal: None,
             cap: 1.0,
             throttle: None,
@@ -678,11 +682,20 @@ pub fn full_speed(class: &combat::Class) -> f32 {
 
 /// One movement step for a ship; also used to predict the player's course.
 pub fn step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, health: &Health, dt: f32) {
-    helm_step(ship, tf, class, health, dt, false);
+    helm_step(ship, tf, class, health, dt, false, Course::default());
+}
+
+/// What the waypoint follower needs to know of a ship's course besides its points (`helm_step`, from the collision pass).
+#[derive(Clone, Copy, Default)]
+pub struct Course {
+    /// A looping path: its last point is taken by crossing the line through it, as the others (`reached`).
+    pub loops: bool,
+    /// The collision avoider's detour, when it is the first waypoint: the ship steers for it, the avoider takes it.
+    pub detour: Option<Vec3>,
 }
 
 /// `step`, for a ship whose helm is the computer's (`ai`) or the human's.
-pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, health: &Health, dt: f32, ai: bool) {
+pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, health: &Health, dt: f32, ai: bool, course: Course) {
     {
         let ph = &class.phys;
         // 1/s; retail settles with this rate for every order change. A towed hull keeps it: it brakes itself and the tow keeper
@@ -696,7 +709,9 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         let mut want = None;
         if let Some(&wp) = ship.waypoints.first() {
             // The original ship sails straight on past the last marker at the same order and speed.
-            if !reached(&mut ship.waypoints, tf.translation, ship.speed.abs()) {
+            // The last point of a course to its end counts within 2 x the collision-sphere radius R (docs/re/movement.md).
+            let (at, end) = (usize::from(course.detour == Some(wp)), (!course.loops).then_some(2.0 * class.sphere.1));
+            if !reached(&mut ship.waypoints, at, &mut ship.taken, tf.translation, end, 0.0) || at == 1 {
                 want = Some(crate::geom::heading_of(wp - tf.translation));
             }
         } else if let Some(g) = ship.goal {
@@ -750,15 +765,33 @@ pub fn rudder_accel(gain: f32, factor: f32, v: f32, ang_vel: f32, ph: &crate::da
     a.clamp(-60.0, 60.0)
 }
 
-/// The waypoint follower's arrival test, for ships and dragons alike (#951): the first point of `waypoints` counts as reached, and is
-/// dropped, within 3 of `pos` when it is the last, and within about 3 s of travel at `speed` (at least 3) when more follow, so the mover
-/// cuts the corner instead of overshooting wide. Returns whether it dropped one.
-pub fn reached(waypoints: &mut Vec<Vec3>, pos: Vec3, speed: f32) -> bool {
-    let Some(&wp) = waypoints.first() else { return false };
-    let reach = if waypoints.len() > 1 { (speed * 3.0).max(3.0) } else { 3.0 };
-    let hit = wp.distance(pos) < reach;
+/// How near a course of a single point the mover must come to reach it (`reached`). PROVISIONAL: the original's distance test for a
+/// one-point path is not traced (docs/re/movement.md "Path following").
+pub const SINGLE_POINT_REACH: f32 = 3.0;
+
+/// The waypoint follower's arrival test, for ships and dragons alike (#951, #979; docs/re/movement.md "Path following"), on the course
+/// point `waypoints[at]` (`at` 1 skips the collision avoider's detour, which the avoider takes itself). On a course of two points or more,
+/// every point but the last is reached once `pos` is on the far side of the line through it across the course (`waypoints::crossed`:
+/// perpendicular to the leg at the first point, the corner's bisector at a middle one), however far from it; the last within `end` of it
+/// (a course to its end: 2 x the collision-sphere radius for a ship), or by crossing too when `end` is None (a looping path). A course of
+/// a single point is reached within `SINGLE_POINT_REACH`. A reached point is dropped and `taken` keeps it with the point after it (the
+/// line through that one needs it). Any point also counts within `near` (a mover that halts at its goal: dragons). Returns whether it
+/// dropped one.
+pub fn reached(waypoints: &mut Vec<Vec3>, at: usize, taken: &mut Option<(Vec3, Vec3)>, pos: Vec3, end: Option<f32>, near: f32) -> bool {
+    let ahead = waypoints.get(at..).unwrap_or_default();
+    let Some(&point) = ahead.first() else { return false };
+    let next = ahead.get(1).copied();
+    let before = taken.filter(|t| t.1 == point).map(|t| t.0);
+    let line: Vec<Vec3> = before.into_iter().chain(ahead.iter().take(2).copied()).collect();
+    let hit = point.distance(pos) < near
+        || match (line.len(), next, end) {
+            (1, ..) => point.distance(pos) < SINGLE_POINT_REACH,
+            (_, None, Some(r)) => point.distance(pos) < r,
+            _ => crate::waypoints::crossed(&line, usize::from(before.is_some()), pos, true),
+        };
     if hit {
-        waypoints.remove(0);
+        waypoints.remove(at);
+        *taken = next.map(|n| (point, n));
     }
     hit
 }

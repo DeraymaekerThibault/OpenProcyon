@@ -742,6 +742,7 @@ pub fn sail(
             continue;
         }
         let class = &lib.classes[s.class];
+        let course = crate::ship::Course { loops: captains.get(e).is_ok_and(|(_, o)| o.looping().is_some()), detour: avoiders.get(&e).and_then(|a| a.detour) };
         let towed = tows.iter().any(|link| link.1 == e);
         if s.towed != towed {
             s.towed = towed;
@@ -757,11 +758,11 @@ pub fn sail(
             s.heading += dir * (class.phys.max_ang_acc / class.phys.rot_friction.max(1e-3)).sqrt() / 3.0 * substep;
             tf.rotation = Quat::from_rotation_y(s.heading);
         } else if let Some(wreck) = sinking.and_then(|k| k.drive_health(health)) {
-            crate::ship::helm_step(&mut s, &mut tf, class, &wreck, substep, true);
+            crate::ship::helm_step(&mut s, &mut tf, class, &wreck, substep, true, course);
             tf.rotation = Quat::from_rotation_y(s.heading); // the roll of a sinking hull is the break-up clip's, not the helm's
         } else {
             let ai = sinking.is_some() || !humans(e);
-            crate::ship::helm_step(&mut s, &mut tf, class, health, substep, ai);
+            crate::ship::helm_step(&mut s, &mut tf, class, health, substep, ai, course);
             if sinking.is_some() {
                 tf.rotation = Quat::from_rotation_y(s.heading);
             }

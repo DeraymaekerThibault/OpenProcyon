@@ -327,17 +327,18 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
     // A ship its captain sends after a target is not at a path end; one on a path order is.
     if helmsman.stop_at_end && order.looping().is_none() && (target.is_none() || path) {
         // Retail path end (docs/re/movement.md): throttle holds the speed fraction while turned off the point, else full; the last point
-        // of the path counts as reached inside 2 x the ship's radius, then the throttle is 0.
-        // PROVISIONAL: `class.radius` stands in for the original's radius field. A finished chase (remake AI) likewise waits for orders.
+        // of the path counts as reached inside 2 x the ship's collision-sphere radius R, then the throttle is 0. A finished chase (remake
+        // AI) likewise waits for orders.
         let class = &lib.classes[ship.class];
+        let r = class.sphere.1;
         if let Some(&wp) = ship.waypoints.first() {
             let last = ship.waypoints.len() == 1;
             let to_last = ship.waypoints.last().map_or(0.0, |p| p.distance(here));
-            if !(last && to_last < 2.0 * class.radius) {
+            if !(last && to_last < 2.0 * r) {
                 let top = crate::ship::max_speed(ship, class, h);
                 let fraction = crate::ship::speed_fraction(ship.speed, top);
                 let error = crate::ship::angdiff(crate::geom::heading_of(wp - here), ship.heading);
-                ship.throttle = Some(crate::ship::path_end::throttle(fraction, error, to_last, class.radius, false));
+                ship.throttle = Some(crate::ship::path_end::throttle(fraction, error, to_last, r, false));
                 return;
             }
         }

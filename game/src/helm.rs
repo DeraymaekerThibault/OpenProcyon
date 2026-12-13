@@ -232,6 +232,8 @@ pub fn path(ship: &mut crate::Ship, helmsman: &mut Helmsman, order: &mut Order, 
     let from = if closest { crate::nearest(0..full.len(), pos, |i| full[*i]).unwrap_or(0) } else { 0 };
     ship.throttle = None;
     sail(ship, full[from..].to_vec(), crate::EngineOrder::Full);
+    // Started past the first point, the point it starts at is a middle point: the line through it needs the one before (`ship::reached`).
+    ship.taken = from.checked_sub(1).map(|b| (full[b], full[from]));
     helmsman.stop_at_end = !looping;
     order.push(Order::Path { looping: looping.then_some(full) });
 }

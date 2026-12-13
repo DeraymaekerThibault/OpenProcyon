@@ -41,6 +41,8 @@ pub struct Dragon {
     pub zone: crate::border::Zone,
     /// The follower's waypoints still ahead on its scripted path (`Follow Path`), clamped to the zone when given.
     pub waypoints: Vec<Vec3>,
+    /// The follower's last point taken and the one after it (`ship::reached`).
+    taken: Option<(Vec3, Vec3)>,
     /// A looping path's points, as clamped when it was given: the follower starts them again once it has run out.
     looping: Option<Vec<Vec3>>,
     /// Its class in the library (`Animal_SpaceDragon`); `None` when the import has none (`Dragon::class` falls back).
@@ -170,6 +172,7 @@ impl Dragon {
             attack: vec![],
             zone: default(),
             waypoints: vec![],
+            taken: None,
             looping: None,
             class,
             number,
@@ -210,6 +213,7 @@ impl Dragon {
         let full: Vec<Vec3> = points.iter().map(|p| self.clamp(pos, *p)).collect();
         let from = if closest { crate::nearest(0..full.len(), pos, |i| full[*i]).unwrap_or(0) } else { 0 };
         self.waypoints = full[from..].to_vec();
+        self.taken = from.checked_sub(1).map(|b| (full[b], full[from]));
         self.looping = looping.then_some(full);
     }
     /// The flee test, redone every think: no latch and no healing, so raising the threshold re-engages it. A dragon at 0 keeps fleeing
@@ -429,8 +433,10 @@ pub(crate) fn think(
                 }
                 // The dragon flies level (`fly`), so a point counts as reached by its distance across, at whatever height the path has.
                 let level = d.waypoints.first().map_or(pos, |p| pos.with_y(p.y));
-                let speed = d.drive.length();
-                crate::ship::reached(&mut d.waypoints, level, speed);
+                let end = d.looping.is_none().then_some(2.0 * class.sphere.1);
+                let d = &mut *d;
+                // Its flight halts within `ARRIVAL` of its goal, so a point counts there too (PROVISIONAL).
+                crate::ship::reached(&mut d.waypoints, 0, &mut d.taken, level, end, ARRIVAL);
                 d.waypoints.first().copied()
             }
         };
