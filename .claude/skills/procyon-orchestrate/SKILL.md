@@ -28,7 +28,8 @@ agent and bring the user only real decisions. Keep going until every issue is do
 2. Tell the user in a line which step started. While it runs, end your turn with an empty reply on interim notifications.
 3. When the agent reports:
    - Read its report critically: does it match the step, are the review findings handled, are the gate, the asset tests,
-     the asset-free run and CI green? Check `gh pr checks <n>` yourself.
+     the asset-free run green? Agents do not wait for CI: check `gh pr checks <n>` yourself at merge time (wait with
+     `--watch` if pending) and hold the merge only if it is red.
    - "Decision needed" items: settle them yourself when the issue, the docs/re spec or an earlier user decision already
      answers them (say so). Bring to the user only what is theirs: data/save/mod format changes not written in the issue,
      dependencies, an unobserved rule of the original, a gameplay regression with no backed fix, anything that publishes.
@@ -60,7 +61,8 @@ Working setup (from the user, binding):
   `git checkout main && git pull`, then create your branch.
 - Run games/tests on the GPU: `PROCYON_RUN=window`. Game shot runs must be foreground calls (they hang from background
   tasks); cargo builds/tests may run in the background.
-- Iterate with `tools/check.sh --quick`; before the PR run `tools/check.sh --full` once. It hangs if backgrounded because it
+- Speed: iterate with `tools/check.sh --quick`; run `tools/check.sh --full` exactly once per PR, on the final head after
+  the review fixes. Do not wait for CI (the orchestrator checks it at merge). The full gate hangs if backgrounded because it
   launches the game: run it in a terminal tab (load `mcp__terminal__run_in_terminal` / `mcp__terminal__read_terminal` via
   ToolSearch, cwd = the checkout) and read the tab until it finishes. On Windows call Git Bash explicitly in that tab:
   `& 'C:\Program Files\Git\bin\bash' -lc 'PROCYON_RUN=window tools/check.sh --full'` (plain `bash` breaks on CRLF).
@@ -70,7 +72,8 @@ Working setup (from the user, binding):
   APPDATA=$PWD/local/noassets cargo test --manifest-path game/Cargo.toml -q` (empty dir) so every test that loads game data
   has `#[ignore = "needs imported assets"]`.
 - For simulation changes compare seeded `--fixed-step` traces before/after with `tools/tracediff.py` and explain every
-  difference in the PR.
+  difference in the PR. Trace only what the change touches (the maps/missions that use the feature, or the battle_check
+  scenarios for a refactor) plus one unrelated skirmish map as a control.
 - Prefer changes that remove code over changes that add it. Keep asset paths, JSON, save and mod layouts stable unless the
   issue or a user decision says to change them (then document it in docs/data-format.md).
 - Do not edit the issue body beyond your own step; do not touch the fidelity board.
@@ -81,7 +84,7 @@ Delivery:
    explained, ending with the session's PR attribution line.
 2. Run `/code-review high` once (Skill tool, skill "code-review", args "high") on your branch. Fix every real finding,
    re-run the relevant checks, commit and push. Do not run the review a second time.
-3. Wait for CI (`gh pr checks <n> --watch`) and fix any failure.
+3. Run the single `tools/check.sh --full` and the asset-free test on the final head. Do not wait for CI.
 4. Stop your own background tasks, leave the checkout clean (all committed and pushed). Do NOT merge. Report: PR number,
    summary, review findings and what you did with each, gate/CI results, behaviour changes, what is left for later steps,
    and anything that needs the user.
