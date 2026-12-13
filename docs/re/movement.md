@@ -506,8 +506,8 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   The routines and rules that steer outside the helm system (the dock, tow and grapple routines; the rules' teleport, opening NIS, Clear
   and abandon) write the course, heading goal, engine order and throttle only through the helm's movement interface (`helm::sail`,
   `steer_to`, `halt`, `stop`, ...), where and when they ran before (step 2f; no change in behaviour). Outside the helm only the player's
-  commands, 'Set Group Throttle Percent', docking's final glide, boarding's own routines, the waypoint follower and the collision
-  avoider write them (`tests/test_layers.py`).
+  commands, 'Set Group Throttle Percent', boarding's own routines, the waypoint follower and the collision avoider write them, besides
+  dev and smoke scripts and a lifeboat's first course (the list: `STEERS_OK` in `tests/test_layers.py`).
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;
   both rear quadrants → **rear**; otherwise **broadside** on the side it covers (port if only port quadrants). No live gun → **ram**

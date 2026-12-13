@@ -6,8 +6,8 @@
 //! (`Ship::waypoints`, `goal`, `order`, `throttle`). The dock, tow and grapple routines steer their ship, and the rules' teleport,
 //! NIS, clear and abandon actions halt ships, through the helm's movement interface (`sail`, `halt`, ...), where and when they run.
 //! Writes outside the helm: the player's commands (the speed buttons, Stop and Hold, the fleet's formations) and 'Set Group Throttle
-//! Percent' set the throttle or the engine order, docking's final glide and boarding's own routines steer their ship, and the
-//! waypoint follower and the collision avoider work the course.
+//! Percent' set the throttle or the engine order, boarding's own routines steer their ship, and the waypoint follower and the
+//! collision avoider work the course (the whole list: `STEERS_OK` in `tests/test_layers.py`).
 //!
 //! The dock, tow, grapple and board orders are orders like the others (step 2d): starting the routine (its component: `docking::Docker`,
 //! `docking::Tower`, `boarding::GrappleOrder`, an ordered `boarding::Boarding`) pushes the order, the routine's end ends it, and a new
@@ -239,8 +239,8 @@ pub fn path(ship: &mut crate::Ship, helmsman: &mut Helmsman, order: &mut Order, 
 // The ship's movement interface (#288 "only the current routine writes rudder and throttle, through the ship's one movement
 // interface"): the routines that steer outside `steer` (the dock, tow and grapple routines) and the rules' halts (teleport, the
 // opening NIS, Clear, abandon) write a ship's course, heading goal, engine order and throttle only through these, where and when they
-// run. Docking's final glide and boarding's own routines are the exceptions; the player's speed buttons and 'Set Group Throttle
-// Percent' set the throttle (`Ship::set_throttle`). `tests/test_layers.py` holds the list of who writes.
+// run (docking's final glide halts through it too). Boarding's own routines are the exception; the player's speed buttons and 'Set
+// Group Throttle Percent' set the throttle (`Ship::set_throttle`). `STEERS_OK` in `tests/test_layers.py` lists who else writes.
 
 /// Sails for `course` as it is (a routine's own leg, or points clamped when they were given) at `order`, with no heading goal.
 pub fn sail(ship: &mut crate::Ship, course: Vec<Vec3>, order: crate::EngineOrder) {

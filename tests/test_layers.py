@@ -121,10 +121,12 @@ def view_state_reads(path: Path):
 # written by the helm (helm.rs, helm/: `steer`, and the movement interface the routines and the rules call) and only these others.
 # file (or folder/): why.
 STEERING = re.compile(
-    r"(?<!mission)\.(?:waypoints|goal|order|throttle)\s*=(?![=>])"
-    r"|\.(?:waypoints|goal|order|throttle)\b[^;=\n]*\)\s*=(?![=>])"  # in a tuple: (ship.goal, ship.order) = ...
+    r"\.(?:waypoints|goal|order|throttle)\b[^;=\n]*\)\s*=(?![=>])"  # in a tuple: (ship.goal, ship.order) = ...
     r"|\.waypoints\.(?:clear|push|insert|remove|retain|truncate|drain|extend|pop)\("
     r"|\.(?:set_course|add_waypoint)\("
+    r"|(?<!mission)\.(?:waypoints|goal|order|throttle)\s*(?:\[[^\]]*\]\s*)?[-+*/]?=(?![=>])"  # a write: =, indexed or compound
+    r"|&mut [\w.]*\.(?:waypoints|goal|order|throttle)\b"  # handed out: mem::take(&mut ship.waypoints)
+    r"|\.(?:waypoints|goal|order|throttle)\.(?:take|replace|last_mut|first_mut|iter_mut|dedup|splice|swap|sort)\w*\("
 )
 STEERS_OK = {
     "helm.rs": "the helm and its movement interface",
@@ -164,10 +166,19 @@ class Layers(unittest.TestCase):
         code = (
             "ship.order = EngineOrder::Stop;\nif s.order == o.order => {}\nms.mission.throttle = x;\nsh.waypoints.clear();\n"
             "(ship.goal, ship.order) = (None, o);\nassert_eq!(f(s.order), o);\n"
+            "let c = std::mem::take(&mut s.ship.waypoints);\nship.waypoints[0] = p;\nship.goal.take();\nship.throttle -= 0.1;\n"
         )
         self.assertEqual(
             [m[0] for m in STEERING.finditer(code)],
-            [".order =", ".waypoints.clear(", ".goal, ship.order) ="],
+            [
+                ".order =",
+                ".waypoints.clear(",
+                ".goal, ship.order) =",
+                "&mut s.ship.waypoints",
+                ".waypoints[0] =",
+                ".goal.take(",
+                ".throttle -=",
+            ],
         )
 
     def test_simulation_does_not_read_the_local_players_view_state(self):
