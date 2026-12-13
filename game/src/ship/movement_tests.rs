@@ -1389,7 +1389,12 @@ fn a_formation_follower_takes_the_scripts_attack_order_but_no_course_and_no_pick
         e
     };
     let (ordered, free) = (follower(&mut w, Vec3::ZERO, Some(foe)), follower(&mut w, Vec3::Z * 10.0, None));
+    // A player's order already in the slot stands: the script's order does not replace it.
+    let other = captain_ship(&mut w, Side::Player, Vec3::X * -40.0);
+    let clicked = follower(&mut w, Vec3::Z * -10.0, Some(foe));
+    w.entity_mut(clicked).insert(TargetSlot::order(Some(other), None));
     think(&mut w);
+    assert_eq!(w.get::<TargetSlot>(clicked).and_then(TargetSlot::ordered).map(|o| o.0), Some(other), "the player's order stands");
     let t = |e| w.get::<TargetSlot>(e).and_then(TargetSlot::ordered).map(|o| o.0);
     assert_eq!(t(ordered), Some(foe), "the order's target, not to be overridden");
     assert_eq!(w.get::<TargetSlot>(free).and_then(TargetSlot::target), None, "no pick of its own, the foe in scan range or not");

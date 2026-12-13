@@ -602,8 +602,9 @@ pub fn ai(
         let held_now = targets.0.get(&e).map(|t| (t.0, t.1, t.3));
         let mut chosen = match in_formation {
             false => choose_target(held_now, explicit, pick, valid),
-            // In formation the slot changes only for an order's target.
-            true if explicit.is_some_and(valid) => choose_target(held_now, explicit, None, valid),
+            // In formation the slot changes only for the script's order, and only while it holds no other order that still stands
+            // (a player's attack click or Fleet Attack is kept until lost, as before the formation's ships took the script's orders).
+            true if explicit.is_some_and(valid) && !held_now.is_some_and(|h| !h.2 && Some(h.0) != explicit && valid(h.0)) => choose_target(held_now, explicit, None, valid),
             true => continue,
         };
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.

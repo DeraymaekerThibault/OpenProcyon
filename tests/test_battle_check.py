@@ -347,7 +347,9 @@ class MissionScenario(unittest.TestCase):
         s = next(s for s in SCENARIOS if s.name == "m1_pirates")
         self.assertEqual(s.args[:2], ["--mission", "1"])
         self.assertIn("--start-at", s.args)
-        self.assertEqual(s.expect, {"fires:side1", "fires:side4", "resolve"})
+        self.assertEqual(
+            s.expect, {"fires:side1", "all-fire:side1", "fires:side4", "resolve"}
+        )
 
     def test_named_sides_must_fire_in_time_and_hit(self):
         r = report()
@@ -382,3 +384,15 @@ class MissionScenario(unittest.TestCase):
             self.assertFalse(passed, warning)
             self.assertIn(warning.split(":")[0], summary)
         self.assertTrue(outcome(ok, set())[0])
+
+    def test_every_ship_of_a_named_side_must_fire_lifeboats_aside(self):
+        r = report()
+        r["ships"][1]["bursts"] = 4
+        r["ships"].append(
+            {"class": "Ship_Navy_Sloop", "side": "side1", "bursts": 0, "sailed": 9.0}
+        )
+        self.assertEqual(
+            evaluate(r, {"all-fire:side1"}), ["Ship_Navy_Sloop (side1) never fired"]
+        )
+        r["ships"][-1]["class"] = "Ship_Pirate_Lifeboat"
+        self.assertEqual(evaluate(r, {"all-fire:side1"}), [])
