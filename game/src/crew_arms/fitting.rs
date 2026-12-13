@@ -76,7 +76,7 @@ impl Outfit {
             }
         }
         let post = &mut self.ships.entry(key.into()).or_default().crew[role];
-        if post.len() >= capacity as usize
+        while post.len() >= capacity as usize
             && let Some(hand) = post.iter().position(|c| c == DEFAULT_CREWMAN)
         {
             post.remove(hand);
@@ -97,7 +97,7 @@ pub const DEFAULT_CREWMAN: &str = "Crew_Navy_ZeroValue";
 impl Outfit {
     /// This outfit with the command crew alone at their posts on the ship `command` names (`ship_key`) and on no other ship: every
     /// slot they leave holds the default hand, and a crewman they replace goes back to the pool unpaid (out of `hired`, his cost lost).
-    /// PROVISIONAL: read from the original, unchecked against play.
+    /// PROVISIONAL: the rule in docs/re/crew.md (#986), unchecked against play.
     pub fn pinned(&self, command: Option<&str>) -> Outfit {
         let mut out = self.clone();
         for slot in out.ships.values_mut().flat_map(|f| f.crew.iter_mut()).flatten() {
@@ -105,6 +105,7 @@ impl Outfit {
                 *slot = DEFAULT_CREWMAN.into();
             }
         }
+        out.hired.retain(|c| c != DEFAULT_CREWMAN); // a save from before #986 could have recruited him
         let Some(key) = command else { return out };
         for (role, id) in COMMAND_CREW {
             let post = std::mem::replace(&mut out.ships.entry(key.into()).or_default().crew[role], vec![id.into()]);

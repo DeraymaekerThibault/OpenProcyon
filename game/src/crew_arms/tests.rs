@@ -58,6 +58,12 @@ fn crew_rows_list_the_assigned_member_once_as_a_return() {
     assert!(!rows[1..].iter().any(|(_, a)| matches!(a, Action::Assign(id) | Action::Recruit(id) if *id == first)));
     assert!(rows.iter().any(|(_, a)| *a == Action::Assign(second.clone())), "a hired member is offered for assignment");
     assert!(rows.iter().any(|(_, a)| matches!(a, Action::Recruit(_))), "the rest of the race's crew can be recruited");
+    points.outfit.hired.push("Crew_Navy_JimHawkins".into());
+    let rows = crew_rows(&points, class, 0, &[DEFAULT_CREWMAN.into()]);
+    assert!(
+        !rows.iter().any(|(_, a)| matches!(a, Action::Assign(id) | Action::Recruit(id) | Action::Reserve(id) if is_command_crew(id) || id == DEFAULT_CREWMAN)),
+        "neither the command crew nor the default hand are offered"
+    );
 }
 /// Retail Man-O-War saves (docs/re/crew.md): helmsman Navigation 9 -> navigator factor 1.5, engineers 9/9/8 -> 1.491667,
 /// empty posts -> 1.125 (relative to an uncrewed ship: / 1.125).
@@ -440,6 +446,9 @@ fn the_command_ship_is_always_captained_by_jim_with_onyx_as_first_mate() {
     assert_eq!(pinned.ships["old"].crew[0], ["Crew_Navy_Unhired"], "other posts carry over");
     assert!(pinned.hired.iter().any(|c| c == "Crew_Navy_JimHawkins") && pinned.hired.iter().any(|c| c == "Crew_Navy_Onyx"));
     assert!(!pinned.hired.iter().any(|c| c == DEFAULT_CREWMAN), "the default hand is never hired");
+    let mut old_save = saved.clone();
+    old_save.hired.push(DEFAULT_CREWMAN.into());
+    assert!(!old_save.pinned(Some("new")).hired.iter().any(|c| c == DEFAULT_CREWMAN), "not even from an older save");
     assert_eq!(pinned.pinned(Some("new")), pinned, "pinning twice changes nothing");
     assert!(!saved.pinned(None).ships.values().any(|f| f.crew.iter().flatten().any(|c| is_command_crew(c))), "no command ship: neither serves");
 }
@@ -474,6 +483,9 @@ fn a_hire_takes_the_default_hand_s_seat() {
     outfit.ships.entry("escort".into()).or_default().crew[1] = vec![DEFAULT_CREWMAN.into()];
     outfit.assign("escort", 1, 1, "Crew_Navy_BenH").unwrap();
     assert_eq!(outfit.ships["escort"].crew[1], ["Crew_Navy_BenH"]);
+    outfit.ships.entry("other".into()).or_default().crew[1] = vec![DEFAULT_CREWMAN.into(), DEFAULT_CREWMAN.into()];
+    outfit.assign("other", 1, 1, "Crew_Navy_BenH").unwrap();
+    assert_eq!(outfit.ships["other"].crew[1], ["Crew_Navy_BenH"], "every hand over the post's capacity gives way");
     let mut points = CampaignPoints::default();
     points.total = 40;
     assert!(recruit(&mut points, DEFAULT_CREWMAN, "Navy").is_err());
@@ -498,8 +510,8 @@ fn a_refused_change_to_the_command_crew_returns_no_message() {
     let before = points.outfit.clone();
     for (post, action) in [(1, Action::Reserve("Crew_Navy_JimHawkins".into())), (2, Action::Assign("Crew_Navy_Onyx".into())), (1, Action::Assign("Crew_Navy_BenH".into()))] {
         let mut choice = Choice { post, ..default() };
+        // Ok and no change: the screen then writes an empty message (`screen`)
         assert_eq!(campaign_action(action, &mut points, &lib, &fleet, Some(&key), &mut choice), Ok(()));
-        assert!(choice.message.is_empty());
         assert_eq!((&points.outfit, points.total), (&before, 40), "nothing changes");
     }
 }

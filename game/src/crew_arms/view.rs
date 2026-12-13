@@ -306,7 +306,7 @@ pub(super) fn campaign_screen_model(
                 "{} — {} ({}/{})\nNamed crew replace generic hands in these posts; unfilled posts retain generic crew.",
                 ms.name,
                 ROLES[role],
-                assigned.len(),
+                assigned.iter().filter(|c| *c != DEFAULT_CREWMAN).count(),
                 crate::boarding::counts(&class.name)[role]
             );
             rows = crew_rows(points, class, role, assigned);
@@ -360,6 +360,7 @@ pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, rol
         .iter()
         .filter(|(id, d)| {
             *id != DEFAULT_CREWMAN
+                && !is_command_crew(id)
                 && (d.race.as_deref() == Some(&class.race) || points.outfit.hired.contains(id))
                 && d.points.is_some()
                 && (points.offered_crew().is_empty() || points.offered_crew().contains(id) || points.outfit.hired.contains(id))

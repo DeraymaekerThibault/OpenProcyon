@@ -149,8 +149,9 @@ someone onto those posts while they hold them. Dismissing anyone else gives his 
 Every Navy hull has one captain slot and at most one first-mate slot, so "seated" means alone at the post.
 Remake (#986): `crew_arms::Outfit::pinned` (the screen and every own ship's record), the silent refusals in `crew_arms::screen`. A slot
 the two leave holds `Crew_Navy_ZeroValue` (`crew_arms::DEFAULT_CREWMAN`), which is never hired, offered or paid, and a hire onto its post
-takes its seat; the man Jim or Onyx replace leaves `hired` without a refund. PROVISIONAL: all of this is unchecked against play. Not
-built: a dismissal's refund and default hand (the remake's Reserve keeps the man hired, unpaid, and empties the slot).
+takes its seat; the man Jim or Onyx replace leaves `hired` without a refund; the two are offered for no other post. PROVISIONAL: all
+of this is unchecked against play. Not built: a dismissal's refund and default hand (the remake's Reserve keeps the man hired, unpaid,
+and empties the slot).
 
 ## Engineers lower the critical-hit chance of their own ship (unchecked against play, 2026-11, not yet measured in play)
 For every section a hit reaches, including the neighbours that take the 0.4 spill, the chance of a critical on that section is
