@@ -1110,6 +1110,8 @@ pub enum Flag {
     /// The journal has a page before, or after, the one shown.
     JournalHasPrev,
     JournalHasNext,
+    /// The journal's book picture is in the assets (`menu/journal_bg.png`: an older import has none).
+    JournalBook,
 }
 
 use Scope as S;
@@ -1180,6 +1182,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("journal.ready", Flag::JournalReady, ANY),
     ("journal.has_prev", Flag::JournalHasPrev, ANY),
     ("journal.has_next", Flag::JournalHasNext, ANY),
+    ("journal.book", Flag::JournalBook, ANY),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -1283,6 +1286,8 @@ pub enum Text {
     /// The journal's title, and the text of its page shown.
     JournalTitle,
     JournalText,
+    /// The path of the journal's book picture, empty without one (`"src": "{journal.backdrop}"`).
+    JournalBackdrop,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1312,6 +1317,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("item.flag", Text::ItemFlag, &[S::Player]),
     ("journal.title", Text::JournalTitle, ANY),
     ("journal.text", Text::JournalText, ANY),
+    ("journal.backdrop", Text::JournalBackdrop, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -3733,10 +3739,13 @@ mod tests {
         "end",
         "journal",
         "journal.canvas",
+        "journal.book",
         "journal.glass",
         "journal.picture",
         "journal.title",
+        "journal.title.ink",
         "journal.text",
+        "journal.text.ink",
         "journal.prev",
         "journal.prev.label",
         "journal.next",

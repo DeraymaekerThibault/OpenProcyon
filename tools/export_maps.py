@@ -445,6 +445,7 @@ def main(root, out):
         "ShipScreen",
         "FE_ShipScreen_bg",
         "FE_Ingame_Window",
+        "Journal_BG",
     ]:
         if not (out / "menu" / f"{n.lower()}.png").exists():
             im = tiles(root, n)

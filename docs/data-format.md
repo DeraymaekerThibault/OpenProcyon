@@ -83,6 +83,7 @@ Short form first (paths by area), the full description of every path under "Deta
 | `hud/bar/<skin>.png`, `hud/bar/<skin>.json` | The composed static main bar and its part boxes |
 | `hud/scales.json` | HD factor of the 9-slice strips |
 | `menu/shipscreen.png` | Exported but unused |
+| `menu/journal_bg.png` | The journal's open-book picture |
 | `hud/tex/*.png` | Waypoint line art and the 9-slice strips |
 
 ### Details by path
@@ -156,6 +157,10 @@ Short form first (paths by area), the full description of every path under "Deta
 - `hud/bar/<skin>.png`, `hud/bar/<skin>.json`: the static main bar of one art set, composed at import by `tools/compose_bar.py` from the `hud/sprites/` art and `data/hud/bar.json`: one image with every part's idle art butted exactly, and `{"width", "height", "parts": [{"sprite", "x", "width", "height"}]}` in reference pixels (the part boxes the game puts buttons, gauge fills and hover art on; the order is the order of `bar.json`). The game draws only these two files for the bar; a mod can ship a redesigned pair
 - `hud/scales.json`: HD factor of the 9-slice strips only (`hud/tex/slice_*.png`); sprites need none, their scale is their PNG size over their reference size
 - `menu/shipscreen.png`: exported for compatibility but unused: the Ships / Crew / Arms panels are drawn by the engine over `menu/gamelobby.png`
+- `menu/journal_bg.png`: the mission journal's open book, 800x640 (its top 800x600 is the front-end canvas, its pages under `hud.hdt`'s
+  `Journal_Picture_Area` and `Journal_Text_Area`), stitched from the retail `BD_GUITextures/Journal_BG_<col>_<row>.tga` tiles like the other
+  `menu/*.png` pictures (`tools/export_maps.py`; #913 follow-up). Optional: an import from before it has none, and the retail layout then
+  draws the journal's black glass box (`journal.book`, `{journal.backdrop}` in `docs/hud-layout.md`). A mod may replace it
 - `hud/tex/*.png`: waypoint line art and the 9-slice strips `slice_<group>_<skin>_<state>.png` of `data/hud/slices.json` (`tools/make_slices.py`). The 240 retail UI atlases are no longer written
 
 Axes in the files are the game's (x starboard, y forward, z up); the loader converts to Bevy's. Numbers keep the retail units; values marked

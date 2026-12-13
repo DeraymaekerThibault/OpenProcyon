@@ -16,6 +16,8 @@ use super::{InGame, MenuRoot, Overlay, Page, PausedByMenu, Screen, close_overlay
 const OPEN_SECS: f32 = 1.5;
 /// The share of the opening at which the title and the buttons start to move in, when hud.hdt has no `Journal: Start Move Buttons`.
 const READY_AT: f32 = 0.7;
+/// The open-book picture the importer stitches from the retail `Journal_BG_*` tiles (800x640, its top 800x600 the screen).
+pub const BOOK: &str = "menu/journal_bg.png";
 
 /// One page: its text, its spoken line and its picture (a hud sprite).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,6 +43,9 @@ pub struct Journal {
     /// The opening's length and the share of it at which the contents show (hud.hdt's, read when it opens).
     pub open_secs: f32,
     pub ready_at: f32,
+    /// The book picture's path when the assets have it ([`BOOK`]; an older import or a mod may not): the layout draws it behind
+    /// the pages, else the black glass box.
+    pub book: Option<String>,
 }
 
 impl Journal {
@@ -71,6 +76,7 @@ impl Journal {
             music,
             open_secs: hud("Animation Speed", "Animation Speed: Journal Open/Close").filter(|s| *s > 0.0).unwrap_or(OPEN_SECS),
             ready_at: hud("Journal Display", "Journal: Start Move Buttons").unwrap_or(READY_AT),
+            book: crate::assets_dir().join(BOOK).is_file().then(|| BOOK.to_string()),
             ..default()
         })
     }
@@ -265,6 +271,16 @@ mod tests {
         assert_eq!(Journal::from_docs(&media(), &json!({"journal_music": "None"})).unwrap().music, None);
         assert_eq!(Journal::from_docs(&json!({"journal": {}}), &json!({})), None);
         assert_eq!(Journal::from_docs(&Value::Null, &Value::Null), None);
+    }
+
+    /// The importer stitches the retail Journal_BG tiles into the book picture, 800x640, and a mission's journal finds it.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_imported_book_picture_is_found() {
+        let file = crate::assets_dir().join(BOOK);
+        let size = crate::sprites::png_size(&file).unwrap_or_else(|| panic!("{} is not a picture", file.display()));
+        assert_eq!(size, (800, 640));
+        assert_eq!(Journal::from_docs(&media(), &Value::Null).unwrap().book.as_deref(), Some(BOOK));
     }
 
     #[test]

@@ -559,6 +559,7 @@ impl Snap {
             Flag::JournalReady => self.journal.ready(),
             Flag::JournalHasPrev => self.journal.has_prev(),
             Flag::JournalHasNext => self.journal.has_next(),
+            Flag::JournalBook => self.journal.book.is_some(),
         }
     }
 
@@ -608,6 +609,7 @@ impl Snap {
             (hl::Text::PlayersCount, _) => self.players.len().to_string(),
             (hl::Text::JournalTitle, _) => self.journal.title.clone(),
             (hl::Text::JournalText, _) => self.journal.current().map(|p| p.text.clone()).unwrap_or_default(),
+            (hl::Text::JournalBackdrop, _) => self.journal.book.clone().unwrap_or_default(),
             (hl::Text::ItemFlag, _) => self.player_row(item).map(|p| p.flag.to_string()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Player(_))) => self.player_row(item).map(|p| p.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
@@ -2685,6 +2687,22 @@ mod tests {
         assert_eq!(s.opacity(Some(&hl::Opacity::By("mission.fade".into())), None), 0.25);
         assert_eq!(s.opacity(Some(&hl::Opacity::Fixed(0.5)), None), 0.5);
         assert_eq!(s.opacity(None, None), 1.0);
+    }
+
+    /// #913 follow-up: the book picture draws behind the journal when the assets have it; without it (an older import) its path
+    /// is empty, so the image loads nothing, and the black glass box shows instead.
+    #[test]
+    fn the_journal_book_shows_only_when_imported() {
+        use crate::menu::journal::{BOOK, Journal, JournalPage};
+        let pages = vec![JournalPage::default()];
+        let old = Snap { journal: Journal { pages: pages.clone(), book: None, ..default() }, ..default() };
+        assert!(!old.flag(Flag::JournalBook, None));
+        assert_eq!(old.text(hl::Text::JournalBackdrop, None), "");
+        let (path, _) = Template::parse("{journal.backdrop}", Scope::None);
+        assert_eq!(old.path(&path), None, "nothing to load");
+        let new = Snap { journal: Journal { pages, book: Some(BOOK.into()), ..default() }, ..default() };
+        assert!(new.flag(Flag::JournalBook, None));
+        assert_eq!(new.path(&path).as_deref(), Some("menu/journal_bg.png"));
     }
 
     /// #834: the original has no hint line. The retail layout keeps its `mission.hint` widget (format 1's ids are frozen), and it
