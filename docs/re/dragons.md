@@ -63,7 +63,8 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
   steered for: error = tan(dz / horizontal distance) - (tan(fz / horizontal part of f) - bob angle), tan of the plain ratios, f the body's forward
   unit vector; past 0.05 the body tilts 0.005 rad further toward it each step, unless that takes the trim past Max Climb Pitch.
   As read, the bob's pitch does not swing about zero (from k = 0 it runs between -0.57 and 0 rad) and the trim's error leaves the bob out, so a
-  whale swims a little below or above its points' height; not checked against play.
+  whale swims a little below or above its points' height; not checked against play. The bob and the trim are the second #290 reading,
+  confirmed against `Swim::bob_step` / `trim_step` for #913.
 - **Rules**: 'Setup Space Animal Flock' builds each member's waypoint list from the named path, every point moved by the member's offset from its
   group's centroid (all three axes, read when the rule runs), sets the follow mode and, with Find Closest Point, starts every member at the point
   nearest the centroid (3-D, first on ties). Its Velocity (a whole number) becomes the throttle: Velocity / top speed, held to 0..1;
@@ -72,7 +73,9 @@ Stances used: `Stance Persistant`, `Stance_Dummy`, `Stance_Aggressive`, `Stance_
 - Remake: `environment::swim` (`Swim::step`, `think`, `flock`, `contact`), `environment::update`. PROVISIONAL: the two creation draws are made at
   the whale's first tick in creation order (phase, then k); a hidden whale neither moves nor thinks and its think clock starts at its first shown
   tick, as a dragon's; no crew factor on the turn (1.0); `Group to follow path` on whales builds the list as the flock rule does. Manta rays are not
-  exported (not built).
+  exported (not built), although the retail maps place them: Mission02 (19, beside its 4 whales), Mission03 (14), Mission04 (5),
+  Mission11 (9), Mission13 (2), Basic_Tutorial (27), Tutorial (6) and Bayles Stand (8) (`Animal_SpaceMantaray` objects in the TWT files;
+  #913). Their `Report spotting` is false (no sighting line; sound.md).
 
 ## Behaviour (decoded from the original's AI; implemented in `game/src/dragons.rs`)
 **Damage.** Every bullet type has a `Dragon` material column, so any gun hurts it. Heavy/medium cannonballs and carronades do 20-60 per hit,

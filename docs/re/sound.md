@@ -28,6 +28,10 @@ Sounds" flag allows it: on by default, off only in missions 7 and 8 (static read
 **Sighting lines.** The lookout's line for a sighted Procyon ship follows its engine type (WOT `EngineType`, exported as `engine`):
 "Dark Matter" (the Cruiser, Destroyer, Destroyer FastTurn, Dreadnought, Dreadnought Feather and Submersible) says the ironclad line
 (`ironclad_spotted`), any other the Procyon vessel line; no other use of the engine type was found (static reading, #290).
+An animal speaks only when its WOT `Report spotting` is true: then its `Report type` line (whale `SPOTTER_WHALES`, dragon
+`SPOTTER_DRAGONS`) through the usual sighting gate; when false (the manta ray) its report type is not even read and the lookout never
+announces it (static reading, #290, #913). Remake: exported as `report_spotting` on `environment.whale` / `.dragon`, read into
+`SpaceAnimal::report`, checked by `crew.rs`; the retail whale and dragon are true, so vanilla play does not change.
 
 ## PROVISIONAL in the remake
 - Which event uses which original pool (unchecked against play, 2026-11-01; earlier recording: one `Explosion_Heavy` file about 2.3 s before a wreck stops).

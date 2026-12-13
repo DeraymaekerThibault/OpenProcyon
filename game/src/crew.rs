@@ -19,9 +19,22 @@ const COOLDOWN: f32 = 15.0;
 /// per voice line (some events list lines with 1.0 and 0.5), and rolls before or after its interval check.
 fn play_chance(ev: &str) -> f32 {
     match ev {
-        "engine_hit" | "weapons_destroyed" | "fire_weapon" => 0.5,
+        "engine_hit" | "thrusters_hit" | "weapons_destroyed" | "fire_weapon" => 0.5,
         _ => 1.0,
     }
+}
+
+/// The engineer's event for a destroyed section's critical system (docs/re/movement.md "Critical hits"); the other tags are silent.
+/// The subtitles split the engines: ENGINEER07/07B (transformers hit) go with the transformers, ENGINEER09 (thrusters) with "Engines" (#913).
+fn critical_event(tag: &str) -> Option<&'static str> {
+    Some(match tag {
+        "Power Transformer Engines" => "engine_hit",
+        "Engines" => "thrusters_hit",
+        "Power Transformer Guns" => "weapons_destroyed",
+        "Rudder Linkage" => "rudder_destroyed",
+        "Munnitions" => "ammo_hit",
+        _ => return None,
+    })
 }
 
 /// What `Tracker` watches, gathered from the ECS each frame.
@@ -262,7 +275,8 @@ fn callouts(
         hazards.push("asteroids");
     }
     for (e, a, dragon) in &world.animals {
-        if a.visible && world.sensors.player_sees(e, world.mission.as_deref()) {
+        // 'Report spotting' false: no sighting line at all (#913).
+        if a.visible && a.report && world.sensors.player_sees(e, world.mission.as_deref()) {
             hazards.push(if dragon { "dragons" } else { "whale_spotted" });
         }
     }
@@ -284,15 +298,7 @@ fn callouts(
     let now_dead: Vec<bool> = hp.sections.iter().map(|h| *h <= 0.0).collect();
     if dead.len() == now_dead.len() {
         for (k, _) in now_dead.iter().zip(dead.iter()).enumerate().filter(|(_, (n, o))| **n && !**o) {
-            for tag in &lib.classes[ship.class].sections[k].criticals {
-                match tag.as_str() {
-                    "Power Transformer Engines" | "Engines" => reports.push("engine_hit"),
-                    "Power Transformer Guns" => reports.push("weapons_destroyed"),
-                    "Rudder Linkage" => reports.push("rudder_destroyed"),
-                    "Munnitions" => reports.push("ammo_hit"),
-                    _ => {}
-                }
-            }
+            reports.extend(lib.classes[ship.class].sections[k].criticals.iter().map(String::as_str).filter_map(critical_event));
         }
     }
     *dead = now_dead;
@@ -402,7 +408,20 @@ mod tests {
     #[test]
     fn only_the_half_chance_events_can_stay_silent() {
         assert_eq!(play_chance("engine_hit"), 0.5);
+        assert_eq!(play_chance("thrusters_hit"), 0.5);
         assert_eq!(play_chance("ammo_hit"), 1.0);
+    }
+
+    /// The two engine criticals say different lines (#913); unlisted tags stay silent.
+    #[test]
+    fn engine_transformers_and_thrusters_are_separate_events() {
+        assert_eq!(critical_event("Power Transformer Engines"), Some("engine_hit"));
+        assert_eq!(critical_event("Engines"), Some("thrusters_hit"));
+        assert_eq!(critical_event("Munnitions"), Some("ammo_hit"));
+        assert_eq!(critical_event("Hull"), None);
+        let table: VoiceEvents = crate::data::load(&shipped()).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(table.human_male["engine_hit"], ["hmengineer07", "hmengineer07b"]);
+        assert_eq!(table.human_male["thrusters_hit"], ["hmengineer09"]);
     }
 
     #[test]
@@ -465,6 +484,7 @@ mod tests {
             "put_out_fire",
             "all_weapons_destroyed",
             "engine_hit",
+            "thrusters_hit",
             "weapons_destroyed",
             "rudder_destroyed",
             "ammo_hit",

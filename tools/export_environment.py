@@ -26,6 +26,8 @@ def export_environment(root, out, mission):
             ],
             "sounds": [whale[f"Sound_{i}"] for i in range(10) if whale[f"Sound_{i}"]],
             "sound_distance": whale["Sound Distance"],
+            # 'Report spotting': False means the lookout never announces it (#913; true on the retail whale).
+            "report_spotting": whale.get("Report spotting", True),
             # Its hull: the ship physics' numbers and the pitch bob (docs/re/dragons.md "Space animals", #962).
             "physics": {
                 k: whale[k]
@@ -85,6 +87,7 @@ def export_environment(root, out, mission):
             ],
             "sounds": [dragon[f"Sound_{i}"] for i in range(10) if dragon[f"Sound_{i}"]],
             "sound_distance": dragon["Sound Distance"],
+            "report_spotting": dragon.get("Report spotting", True),
             "gun": {
                 "bullet": gun["BulletTypeName_Primary"],
                 "muzzle": gun["MuzzleSpeed"],

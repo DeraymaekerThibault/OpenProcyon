@@ -90,6 +90,8 @@ class EnvironmentExportTests(unittest.TestCase):
             self.assertEqual(mission["environment"]["whale"]["sound_interval"], [3, 10])
             physics = mission["environment"]["whale"]["physics"]
             self.assertEqual((physics["Mass"], physics["Dive Time"]), (1500, 2.5))
+            # No 'Report spotting' in the record: the lookout announces it.
+            self.assertIs(mission["environment"]["whale"]["report_spotting"], True)
 
     def test_animal_ids_groups_and_cloud_point_sets_are_preserved(self):
         mission = parse_mission("""00000000 World Rules
