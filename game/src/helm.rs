@@ -27,7 +27,7 @@ pub enum Order {
     Course,
     /// A script's path (`Group to follow path`, `rules::systems::mission_ai::follow_path`): the ship's course holds its points; `looping`
     /// is the whole clamped path, which restarts once the course runs out. A path to its end has none (`Helmsman::stop_at_end`
-    /// halts it at the last point).
+    /// halts it at the last point, which ends the order: the captain's chooser has the ship again at its next think, #288).
     Path { looping: Option<Vec<Vec3>> },
     /// Not retail: a standing `OP Follow Group` order (`rules::systems::mission_ai` picks the leader, the helm keeps the station).
     Follow(crate::rules::FollowOrder),

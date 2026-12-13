@@ -164,8 +164,9 @@ struct Chooser<'a> {
 
 /// The computer captain's routine at its think (docs/re/movement.md "Computer captains"): with a target it attacks it (`ship::attack`:
 /// the routine and its range, the course and the throttle), turning away from a black hole first; with none an Aggressive ship
-/// explores and the others keep a course they were given or stop dead. It runs only for an empty order or an attack order: a ship on
-/// a script's path keeps to it and fires at its target without turning to it (#288). A Persistent ship that has done so with a target
+/// explores and the others keep a course they were given or stop dead. It steers only for an empty order or an attack order: a ship on
+/// a script's path keeps to it and fires at its target without turning to it (#288); for it the chooser only keeps the Persistent
+/// latch. A Persistent ship that has done so with a target
 /// held keeps doing so until the target is gone, and holds its position when the path ends (PROVISIONAL). A finished chase waits for
 /// orders at its last point (`Helmsman::stop_at_end`).
 fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, explore: &mut dyn FnMut(&mut Ship, &mut Memory) -> bool) {

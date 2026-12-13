@@ -867,6 +867,13 @@ fn a_captain_on_a_path_order_picks_a_target_but_keeps_to_the_path() {
     crate::helm::steer_now(&mut w);
     let ship = w.get::<Ship>(ids[4]).unwrap();
     assert_eq!((&ship.waypoints, ship.order), (&route, EngineOrder::Full), "it keeps to its path");
+    // A path whose points have run out that the helm's path end did not end (no stop at its end): the chooser has the ship again.
+    w.get_mut::<Ship>(ids[4]).unwrap().waypoints.clear();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: None });
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(choice.steers, "an exhausted path is over: {choice:?}");
 }
 
 #[test]
