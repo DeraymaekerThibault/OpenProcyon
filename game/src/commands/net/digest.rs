@@ -298,6 +298,7 @@ fn class(h: &mut H, c: &Class) {
         lifeboats,
         is_lifeboat,
         sphere,
+        render_radius,
         tow_points,
         homing_point,
         crew,
@@ -351,6 +352,8 @@ fn class(h: &mut H, c: &Class) {
     h.b(*is_lifeboat);
     h.v3(sphere.0);
     h.f(sphere.1);
+    // The meteor hit chance (`nebula::weather`).
+    h.f(*render_radius);
     tow_points.iter().for_each(|v| h.v3(*v));
     h.v3(*homing_point);
     crew.iter().for_each(|n| h.u(u64::from(*n)));

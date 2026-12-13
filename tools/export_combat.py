@@ -5,6 +5,7 @@ Raw WOT literals are kept; interpretation is the game's job. Hit geometry is MDB
 """
 
 import difflib
+import struct
 from pathlib import Path
 
 from tools import cli, importlog
@@ -527,7 +528,59 @@ def export(root, ship, outdir):
         ],
         # Selection ring radius as a fraction of the ship's radius (0.45-1.1 across the retail ships).
         ring=p.get("Selected Indicator Percentage Of Radius"),
+    ) | (
+        {"render_radius": r} if with_root and (r := render_radius(root, scene)) else {}
     )
+
+
+def merge_spheres(a, b):
+    """Two spheres ((centre, radius)) merged as the original grows a model's render sphere (#977): the larger is the base; when
+    the other reaches past it, the new radius is (d + r_small + r_big) / 2 and the centre moves toward the other's by the growth."""
+    if b[1] > a[1]:
+        a, b = b, a
+    (cb, rb), (cs, rs) = a, b
+    d = sum((x - y) ** 2 for x, y in zip(cs, cb, strict=True)) ** 0.5
+    if d + rs <= rb:
+        return a
+    r = (d + rs + rb) / 2
+    t = (r - rb) / d
+    return [x + (y - x) * t for x, y in zip(cb, cs, strict=True)], r
+
+
+def layer_sphere(points, pos, pivot):
+    """A mesh layer's sphere: its vertices' box (centre, half the diagonal), the layer at its node position minus its pivot (no
+    shipped ship layer is turned)."""
+    lo = [min(c) for c in zip(*points, strict=True)]
+    hi = [max(c) for c in zip(*points, strict=True)]
+    centre = [
+        (a + b) / 2 + p - q for a, b, p, q in zip(lo, hi, pos, pivot, strict=True)
+    ]
+    return centre, sum((b - a) ** 2 for a, b in zip(lo, hi, strict=True)) ** 0.5 / 2
+
+
+def render_radius(root, scene):
+    """The ship's render bounding radius (docs/re/nebula-landmark.md "Meteors"): the scene's mesh layers in scene order, each
+    `layer_sphere` of its full-detail model, merged one at a time (`merge_spheres`). None when the scene or every layer mesh is
+    unreadable (the game then fills it from the model)."""
+    try:
+        meshes = parse_scene(
+            ci_file(Path(root) / "BD_MeshScenes", f"{scene}.msb").read_bytes()
+        )["meshes"]
+    except (FileNotFoundError, ValueError, IndexError, struct.error):
+        return None
+    out = None
+    for m in meshes:
+        try:
+            model = parse_mdb(
+                ci_file(Path(root) / "BD_Meshes", f"{m['name']}.mdb").read_bytes()
+            ).models[0]
+        except (FileNotFoundError, MdbError, IndexError, struct.error):
+            continue
+        if not model.vertices:
+            continue
+        s = layer_sphere([v.pos for v in model.vertices], m["pos"], m["pivot"])
+        out = s if out is None else merge_spheres(out, s)
+    return out and out[1]
 
 
 def base_safe_physics(root, ship):
