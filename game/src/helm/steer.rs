@@ -62,6 +62,10 @@ struct Kin {
 ///   order's station, a path end;
 /// - the border zone (`leash`);
 /// - the hold and the fleet's formation and move orders.
+///
+/// The last two ran after the dock and tow routines (`Step::Routines`) before; they now run before them, so a dock or tow that ends
+/// there is seen one tick later, and a held ship a dock routine steers is no longer halted after it (a dock order ends a hold in the
+/// original, #288).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn steer(
     (time, lib, cfg, fleets, script, tows): (
@@ -121,11 +125,13 @@ pub fn steer(
         if let Some(choice) = s.helmsman.choice.take() {
             let scan = lib.classes[s.ship.class].sight * scans.get(e).map_or(1.0, |f| f.0);
             let submerged = cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
+            // Whether it set a course (a world without the battle's generator, such as a unit test's, explores nowhere).
             let mut explore = |ship: &mut Ship, mem: &mut Memory| {
-                let Some(rng) = rng.as_deref_mut() else { return };
+                let Some(rng) = rng.as_deref_mut() else { return false };
                 let goal = mem.explore.goal(&map, e, here, scan, &mut rng.explore);
                 ship.set_course(here, [goal]);
                 (ship.goal, ship.order) = (None, EngineOrder::Emergency);
+                true
             };
             let ctx = Chooser { e, here, key: key(e), now, lib: &lib, holes: &holes, submerged };
             chooser(&ctx, choice, &mut s, &mut mem, &mut explore);
@@ -160,7 +166,7 @@ struct Chooser<'a> {
 /// explores and the others keep a course they were given or stop dead. A Persistent ship on a path keeps to it and fires at its
 /// target without turning to it; once it has done so with a target held it keeps doing so until the target is gone, and holds its
 /// position when the path ends (PROVISIONAL). A finished chase waits for orders at its last point (`Helmsman::stop_at_end`).
-fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, explore: &mut dyn FnMut(&mut Ship, &mut Memory)) {
+fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, explore: &mut dyn FnMut(&mut Ship, &mut Memory) -> bool) {
     let (e, ship) = (c.e, &mut *s.ship);
     if choice.steers {
         ship.throttle = None;
@@ -184,8 +190,9 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
         // With no target an Aggressive ship explores (a ship on a script's or the player's path keeps to it, on every map:
         // PROVISIONAL); the others keep a path or stop dead.
         if choice.explores && !path {
-            explore(ship, mem);
-            if let Some(p) = ship.waypoints.first() {
+            if explore(ship, mem)
+                && let Some(p) = ship.waypoints.first()
+            {
                 mem.courses.insert(e, *p);
             }
         } else if !path {
@@ -207,7 +214,9 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
         return;
     };
     if routine == attack::Routine::Ram && foe_base {
-        explore(ship, mem); // the original: no gun left and a base to attack, so explore instead
+        // The original: no gun left and a base to attack, so explore instead. PROVISIONAL, as before #288: this course is not recorded
+        // as the captain's own, so the next think takes it for a path.
+        explore(ship, mem);
         return;
     }
     let r = if foe_base { range[1] } else { range[0] };

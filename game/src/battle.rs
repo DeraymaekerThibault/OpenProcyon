@@ -83,6 +83,7 @@ pub enum BattleSet {
     Sense,
     /// Per-object decisions (captains, mission AI) run after movement and collision; what they decide acts in the next tick's integration.
     Ai,
+    /// Empty since the fleet's formation routine joined the helm (`helm::steer`, in `Ai`); kept so the sets' order stays as it was.
     Fleet,
     /// Ship upkeep (fire, deaths, repair) and shells, after the object's decision.
     Combat,

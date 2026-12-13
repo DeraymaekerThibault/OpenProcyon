@@ -255,16 +255,14 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let n = lib.classes[0].sections.len();
     let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false, struck: false };
     app.insert_resource(lib);
-    let ms = |_| MissionShip { id: -1, name: "Test".into(), hold_fire: true, visible: true, stance: Stance::Dummy, ..Default::default() };
+    let ms = || MissionShip { id: -1, name: "Test".into(), hold_fire: true, visible: true, stance: Stance::Dummy, ..Default::default() };
     let hm = |stop| crate::helm::Helmsman { stop_at_end: stop, ..default() };
     let path = |looping: Option<Vec<Vec3>>| crate::helm::Order::Path { looping };
-    let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true), hm(true), path(None))).id();
-    let en_route =
-        app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship.clone() }, health(), Transform::default(), ms(true), hm(true), path(None))).id();
-    let turning =
-        app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship.clone() }, health(), Transform::default(), ms(true), hm(true), path(None))).id();
-    let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true), hm(true), path(Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
-    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship.clone() }, health(), Transform::default(), ms(true), hm(true), path(None))).id();
+    let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(), hm(true), path(Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
+    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
     let attack = || crate::helm::Order::Attack { groups: vec!["Target".into()], ram: false };
     let target = side_for(&app, "Target");
     let foe = app
@@ -283,7 +281,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
             Ship { waypoints: route.clone(), ..ship.clone() },
             health(),
             Transform::from_xyz(300.0, 0.0, 0.0),
-            MissionShip { stance: Stance::Persistent, ..ms(true) },
+            MissionShip { stance: Stance::Persistent, ..ms() },
             hm(true),
             attack(),
         ))
@@ -295,7 +293,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
             Ship { order: EngineOrder::Full, ..ship.clone() },
             health(),
             Transform::from_xyz(300.0, 0.0, 0.0),
-            MissionShip { stance: Stance::Persistent, throttle: Some(0.3), ..ms(true) },
+            MissionShip { stance: Stance::Persistent, throttle: Some(0.3), ..ms() },
             hm(true),
             attack(),
             crate::ship::FleetPilot { hold: true, ..default() },
@@ -328,10 +326,10 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         })
         .unwrap();
     let ship = app.world().get::<Ship>(persistent).unwrap();
-    let mission = app.world().get::<crate::helm::Helmsman>(persistent).unwrap();
+    let helmsman = app.world().get::<crate::helm::Helmsman>(persistent).unwrap();
     assert_eq!(ship.waypoints, expected[1..]);
     assert_eq!(app.world().get::<crate::helm::Order>(persistent).unwrap(), &crate::helm::Order::Path { looping: Some(expected) }, "the path order ends the attack order");
-    assert!(!mission.stop_at_end);
+    assert!(!helmsman.stop_at_end);
 }
 
 /// The mission AI on its own, with one synthetic class and a script that has no rules: what `OP Follow Group` and an abandoned hull make

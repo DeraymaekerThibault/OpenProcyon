@@ -411,7 +411,8 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             Fx::Clear(u) => {
                 each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
-                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_) | crate::helm::Order::Course));
+                    let primary = s.primary;
+                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)) && !(primary && matches!(o, crate::helm::Order::Course)));
                     if !s.primary {
                         s.ship.waypoints.clear();
                         s.ship.order = EngineOrder::Stop;

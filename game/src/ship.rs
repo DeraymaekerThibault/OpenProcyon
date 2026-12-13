@@ -559,7 +559,7 @@ pub fn ai(
             continue;
         }
         let explicit = script.and_then(|m| m.0);
-        // A fleet order steers it (a held formation slot or a move, `fleet_follow`): the captain gives it no course or speed, and only
+        // A fleet order steers it (a held formation slot or a move: the helm's formation routine, `helm/steer.rs`): the captain gives it no course or speed, and only
         // an order's target, which it attacks from its slot (docs/re/fleet-controls.md "attack in formation", #288). PROVISIONAL: whether
         // the original's held follower also picks targets itself is not read; it does not here.
         let in_formation = FleetPilot::is_steering(pilot, order);
