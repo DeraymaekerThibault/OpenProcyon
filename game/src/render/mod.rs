@@ -17,7 +17,7 @@
 //! - `tracers.rs`: streaks of light behind shells in flight (`shaders/tracer.wesl`);
 //! - `beams.rs`: beam guns (a mod feature) as a ribbon of light with a charge-up, a muzzle flare and sparks where it bites (`shaders/beam.wesl`);
 //! - `surfaces.rs`: relief, roughness and metal for the retail models' textured materials (`shaders/surface.wesl`);
-//! - `asteroids.rs`: ordinary rocks (`shaders/asteroid.wesl`): object-space grain, a per-rock tint and scale, a small bulge, emissive seams;
+//! - `asteroids.rs`: ordinary rocks stay on the surfaces material; per-rock tint, brightness and scale, texture tiling, shine, glow and rim;
 //! - `sky.rs`: a dome over the baked sky with a near layer of gas that slides against it (`shaders/sky.wesl`);
 //! - `holes.rs`: black holes as a horizon, a bent sky and a spinning accretion disc (`shaders/blackhole.wesl`);
 //! - `nebulae.rs`: nebula clouds and solar storms as churning, glowing gas inside their retail shell (`shaders/nebula.wesl`), or with
@@ -148,8 +148,8 @@ pub struct Look {
     /// Beam guns (a mod feature, `combat/beam.rs`) drawn as light (`beams`, `shaders/beam.wesl`); none = the classic cylinders.
     pub beams: Option<beams::Beams>,
     pub surfaces: Option<surfaces::Surfaces>,
-    /// Ordinary asteroids (`combat::Asteroid`) drawn with grain, per-rock tint and scale, a bulge and emissive seams.
-    /// None, or a block whose strengths are all 0: the classic mesh (or `surfaces`, when that block is on).
+    /// Ordinary asteroids (`combat::Asteroid`) keep their material. The block tints, brightens and scales the mesh child,
+    /// and can tile the colour texture and add shine, glow and rim. None, or a neutral block: no change.
     pub asteroids: Option<asteroids::Asteroids>,
     pub bursts: Option<bursts::Bursts>,
     /// The retail smoke drawn as soft, lit, curling puffs (`shaders/puff.wesl`); none = the retail sprites.
@@ -286,7 +286,6 @@ impl Look {
             tracers, "tracers", [tracers::SHADER];
             beams, "beams", [beams::SHADER];
             surfaces, "surfaces", [surfaces::SHADER];
-            asteroids, "asteroids", [asteroids::SHADER];
             bursts, "bursts", [bursts::SHADER, bursts::SMOKE_SHADER];
             smoke, "smoke", [smoke::SHADER];
             sky, "sky", [sky::SHADER];
@@ -677,7 +676,7 @@ mod tests {
             "flags": {"flutter": 1, "lit": true, "wind": true},
             "engines": {"colors": {"Navy": [0.3, 0.6, 1.0]}}, "wakes": {"planes": [0, 60, -60]},
             "tracers": {"bullets": [{"match": "Lancer", "color": [0.4, 0.7, 1]}]}, "surfaces": {"rules": [{"match": ["metal"], "metallic": 0.8}]},
-            "asteroids": {"detail": 0.4, "tint": 0.1},
+            "asteroids": {"brightness": 1.2, "tint": 0.1},
             "materials": {"rules": [{"match": ["hull"], "shader": "shaders/hull.wesl", "params": [1, 2, 3, 4]}], "skip": ["water"]},
             "black_holes": {"lensing": 2}, "nebulae": {"rules": [{"match": "Nebula"}]}, "currents": {"core": 2},
         }));
@@ -685,7 +684,7 @@ mod tests {
         assert_eq!(look.currents.as_ref().map(|c| c.core), Some(2.0));
         assert_eq!(look.black_holes.as_ref().map(|b| b.lensing), Some(2.0));
         assert!(look.tracers.is_some() && look.surfaces.is_some());
-        assert_eq!(look.asteroids.as_ref().map(|a| (a.detail, a.tint, a.active())), Some((0.4, 0.1, true)));
+        assert_eq!(look.asteroids.as_ref().map(|a| (a.brightness, a.tint, a.active())), Some((1.2, 0.1, true)));
         assert_eq!(look.materials.as_ref().map(|m| (m.rules.len(), m.find("hull.tga"), m.find("water"))), Some((1, Some(0), None)));
         assert!(lights::light_for(&look.lights, "Explosion_Medium").is_some());
         assert!(look.sails.is_some() && look.engines.is_some() && look.wakes.is_some());

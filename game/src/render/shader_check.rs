@@ -141,7 +141,7 @@ fn fragment() -> @location(0) vec4<f32> {
 #[test]
 fn remaster_shaders_compile_for_the_gpu() {
     let roots = Roots::new();
-    assert!(roots.remaster.join("asteroid.wesl").is_file(), "mods/remaster/shaders from {}", roots.remaster.display());
+    assert!(roots.remaster.join("surface.wesl").is_file(), "mods/remaster/shaders from {}", roots.remaster.display());
     assert!(roots.crates.contains_key("bevy_pbr"), "bevy_pbr sources in the cargo registry");
     let mut failed = Vec::new();
     for entry in std::fs::read_dir(&roots.remaster).unwrap().flatten() {
@@ -162,14 +162,4 @@ fn remaster_shaders_compile_for_the_gpu() {
         }
     }
     assert!(failed.is_empty(), "shader validation failed:\n\n{}", failed.join("\n\n"));
-}
-
-/// The engine vertex stages of the asteroid look, which the mod shader does not include.
-#[test]
-fn asteroid_vertex_stages_compile_for_the_gpu() {
-    let roots = Roots::new();
-    for name in ["asteroid_vertex", "asteroid_prepass"] {
-        let module = ModulePath { origin: PathOrigin::Package("openprocyon".into()), components: vec!["render".into(), name.into()] };
-        validate(&roots, module, true).unwrap_or_else(|err| panic!("{name}.wesl\n{err}"));
-    }
 }
