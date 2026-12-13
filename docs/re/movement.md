@@ -484,6 +484,13 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   quarter point from the battle's seeded generator. Only NO PLAYER is no one (every player's ally), and a lifeboat is everyone's friend whoever owns it (#940); a volcano aims at
   every ship with no relation test.
   Cutscenes redirect only the human's input.
+- **One order per ship (#288):** a ship holds a single current order (none, attack, follow a path, dock, board, tow, grapple, ram,
+  move, ...); a player's command, a rule action and the computer captain each push a new one, which ends the old one: there is no
+  precedence list. With no order a computer-run ship's captain chooses what to do. Remake (`helm::Order`, step 2b): moves, script paths,
+  follow and attack/ram orders share the slot, so a script's attack order ends a path the ship was on (a loop no longer restarts) and a
+  player's move ends a script's order. PROVISIONAL: a second attack order on an attacking ship adds its group (and a ram keeps ramming), as
+  before; the original's names one target group. A hold ends only a move or follow order. The dock, tow, grapple and board routines and
+  the command ship's own course are not in the slot yet.
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;
   both rear quadrants → **rear**; otherwise **broadside** on the side it covers (port if only port quadrants). No live gun → **ram**

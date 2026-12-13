@@ -155,8 +155,10 @@ pub struct RuleShip {
     pub boat: Has<crate::lifeboats::Lifeboat>,
     /// Its dock routine: 'Is Docked' reads what it is docked with.
     pub docker: Option<&'static crate::docking::Docker>,
-    /// A captain of a human's fleet: a hold ends its destination (`ship::hold_stop`).
-    pub pilot: Option<&'static mut crate::ship::FleetPilot>,
+    /// A captain of a human's fleet: whether it holds its formation slot (`follow_path`).
+    pub pilot: Option<&'static crate::ship::FleetPilot>,
+    /// Its one current order, which rule actions push (`helm::Order`).
+    pub order: &'static mut crate::helm::Order,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).
@@ -219,7 +221,7 @@ pub(super) fn build_world(
 fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Alliances) -> Vec<Unit> {
     ships
         .iter()
-        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, .. }| {
+        .map(|RuleShipReadOnlyItem { entity: e, ship, transform: tf, health: h, mission: m, primary, interp, cloak, boat, docker, order, .. }| {
             let class = &lib.classes[ship.class];
             Unit {
                 name: m.name.as_str().into(),
@@ -228,7 +230,7 @@ fn units(ships: &Query<RuleShip>, lib: &Library, table: &crate::alliance::Allian
                 visible: m.visible,
                 primary,
                 flag: m.flag.clone(),
-                attack: m.attack.clone(),
+                attack: order.groups().to_vec(),
                 heading: ship.heading,
                 speed: Some(ship.speed.abs()),
                 cloaked: cloak.is_some_and(|c| c.state == crate::cloak::State::Full),

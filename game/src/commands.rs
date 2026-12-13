@@ -436,9 +436,9 @@ pub fn apply(world: &mut World, player: PlayerId, kind: &Kind) {
                 }
             } else if let Some(target) = target
                 && attackable(world, ship, target)
-                && let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship)
+                && world.get::<crate::ship::FleetPilot>(ship).is_some()
             {
-                p.attack();
+                crate::ship::FleetPilot::attack(world, ship);
                 // The click and its spot go into the ship's slot, kept for the life of the order (procyon-re `evidence/ai-captain/`).
                 if let Some(mut slot) = world.get_mut::<crate::ship::TargetSlot>(ship) {
                     *slot = crate::ship::TargetSlot::order(Some(target), spot);
@@ -552,8 +552,8 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
                     to = s.zone.clamp(pos, to);
                 }
             }
-            if !direct && let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
-                p.move_to(to);
+            if !direct {
+                crate::ship::FleetPilot::move_to(world, ship, to);
             }
             record_move_mark(world, player, to);
         }
@@ -589,8 +589,8 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
                     f.shot = None;
                 }
             } else if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
-                p.destination = None;
                 p.hold = false;
+                end_move(world, ship);
                 clear_target(world, ship);
             }
         }
@@ -605,8 +605,8 @@ fn apply_menu(world: &mut World, kind: &Kind) {
             if let Some(mut s) = world.get_mut::<Ship>(ship) {
                 s.stand_still();
             }
-            if let Some(mut p) = world.get_mut::<crate::ship::FleetPilot>(ship) {
-                p.cancel_actions();
+            if world.get::<crate::ship::FleetPilot>(ship).is_some() {
+                end_move(world, ship);
                 clear_target(world, ship);
             }
             dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
@@ -1480,6 +1480,13 @@ pub fn plugin(app: &mut App) {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// A captain's move order ends (`helm::Order::Move`); any other order stands.
+fn end_move(world: &mut World, ship: Entity) {
+    if let Some(mut o) = world.get_mut::<crate::helm::Order>(ship) {
+        o.end_move();
+    }
+}
 
 /// Stop and cancel end a captain's target (the original's cancel clears the ship's slot). PROVISIONAL: a command ship keeps its
 /// attack click, as before the slot; whether the original's cancel clears a human command ship's target is not read.
