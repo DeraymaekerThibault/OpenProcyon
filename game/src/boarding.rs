@@ -83,7 +83,7 @@ impl Boardable {
 /// (`helm::Order::Board`, pushed when this is inserted, ended when it goes); a new order leaves the fight running (Stop does,
 /// docs/re/docking-and-orders.md). A computer captain's own fight comes with no order (docs/re/boarding.md §5).
 #[derive(Component)]
-#[component(on_insert = fight_started, on_remove = fight_ended)]
+#[component(on_insert = fight_started, on_discard = fight_ended)]
 pub struct Boarding {
     target: Entity,
     /// A player's or a rule's board order started it (`BoardMsg::Board`), not the computer's grapple-and-board (`BoardMsg::Engage`).
@@ -174,7 +174,7 @@ fn crossed(tf: &Transform, other: Vec3, side: Vec3) -> bool {
 /// The Grapple order: steer for `target` until it is inside harpoon range, then fire. The routine of the ship's grapple order
 /// (`helm::Order::Grapple`, pushed when this is inserted, ended when it goes); a new order ends it (`grapple::grapple_orders`).
 #[derive(Component)]
-#[component(on_insert = grapple_started, on_remove = grapple_ended)]
+#[component(on_insert = grapple_started, on_discard = grapple_ended)]
 pub struct GrappleOrder(pub(crate) Entity);
 
 fn grapple_started(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {

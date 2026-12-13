@@ -534,6 +534,13 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if !direct {
                 crate::ship::FleetPilot::move_to(world, ship, to);
             }
+            // A ship with no fleet pilot takes no move order, but the move still ends its dock, tow or grapple order, as it did.
+            if !direct
+                && world.get::<crate::ship::FleetPilot>(ship).is_none()
+                && let Some(mut o) = world.get_mut::<crate::helm::Order>(ship)
+            {
+                o.end_if(|o| matches!(o, crate::helm::Order::Dock(_) | crate::helm::Order::Tow(_) | crate::helm::Order::Grapple(_)));
+            }
             record_move_mark(world, player, to);
         }
         Kind::Course { ship, points, release: ends } => {

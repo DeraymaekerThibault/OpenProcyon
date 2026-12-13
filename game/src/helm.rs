@@ -139,7 +139,8 @@ pub(crate) fn routine_started(world: &mut bevy::ecs::world::DeferredWorld, e: En
     }
 }
 
-/// A routine's component left `e` (the routine ended, or a new order ended it): its order ends, if it is still the order.
+/// A routine's component left `e` or was replaced (the routine ended, a new order ended it, or another routine of the same kind took
+/// its place: the `on_discard` hooks): its order ends, if it is still the order.
 pub(crate) fn routine_ended(world: &mut bevy::ecs::world::DeferredWorld, e: Entity, order: &Order) {
     if let Some(mut o) = world.get_mut::<Order>(e)
         && *o == *order

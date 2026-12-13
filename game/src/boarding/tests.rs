@@ -835,3 +835,23 @@ fn a_new_order_ends_the_grapple_order_before_it_fires() {
     assert!(held(&mut app, a).iter().any(|g| g.0 == b), "fired");
     assert_eq!(app.world().get::<Order>(a), Some(&Order::None), "the routine's end ends its order");
 }
+
+/// #288: a routine's component replaced by another (a computer's own fight over an ordered one) ends the old order: the hooks run on
+/// discard, not only on removal. Asset-free.
+#[test]
+fn a_fight_replaced_by_another_ends_the_old_board_order() {
+    use crate::helm::Order;
+    let mut world = World::new();
+    let (t1, t2) = (world.spawn_empty().id(), world.spawn_empty().id());
+    let me = world.spawn(Order::None).id();
+    let fight = |target, ordered| Boarding { target, ordered, interval: 1.0, since: 0.0, live: false, fx: vec![] };
+    world.entity_mut(me).insert(fight(t1, true));
+    assert_eq!(world.get::<Order>(me), Some(&Order::Board(t1)));
+    world.entity_mut(me).insert(fight(t2, false));
+    assert_eq!(world.get::<Order>(me), Some(&Order::None), "the ordered fight is over; the new one has no order");
+    world.entity_mut(me).insert(fight(t1, true));
+    world.entity_mut(me).insert(GrappleOrder(t2));
+    assert_eq!(world.get::<Order>(me), Some(&Order::Grapple(t2)), "the last order pushed is the order");
+    world.entity_mut(me).remove::<Boarding>();
+    assert_eq!(world.get::<Order>(me), Some(&Order::Grapple(t2)), "a routine's end leaves another order");
+}

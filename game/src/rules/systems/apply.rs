@@ -407,12 +407,13 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 each_dragon(env.dragons, &u, |d| add_once(&mut d.attack, &g));
                 each_ship(ships, u, |s| s.order.attack(&g, false));
             }
-            // Only script-given orders are cleared: the human's own course and throttle, and a player's move order to a captain, stay.
+            // Only script-given orders are cleared: the human's own course and throttle, and a player's move order to a captain, stay. A
+            // dock, tow, grapple or board order stays too, as its routine did before it was an order (#288; PROVISIONAL: not read).
             Fx::Clear(u) => {
                 each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
                     let primary = s.primary;
-                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)) && !(primary && matches!(o, crate::helm::Order::Course)));
+                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)) && o.routine().is_none() && !(primary && matches!(o, crate::helm::Order::Course)));
                     if !s.primary {
                         s.ship.waypoints.clear();
                         s.ship.order = EngineOrder::Stop;

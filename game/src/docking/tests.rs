@@ -725,6 +725,24 @@ fn a_new_order_ends_the_dock_and_the_tow() {
     app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 200.0);
     tick(&mut app, 0.1);
     assert!(app.world().get::<Docker>(me).is_none(), "clear: the routine is over");
+    // Broken off and still sailing clear, it can be ordered back to the same dock at once.
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+    tick(&mut app, 0.1);
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
+    tick(&mut app, 0.1);
+    tick(&mut app, 0.1);
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::None);
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Docker>(me).unwrap().phase, Phase::Clear);
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+    tick(&mut app, 0.1);
+    assert_eq!(order(&app), Order::Dock(dockee), "a new dock order on the same dockee is taken");
+    // A computer's own repair dock fills only an empty order: one given since it chose stands.
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::Course);
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Repair { docker: me, dockee });
+    tick(&mut app, 0.1);
+    assert_eq!(order(&app), Order::Course, "the repair dock does not override the order");
+    app.world_mut().entity_mut(me).remove::<Docker>();
     // Tow: the approach is the order, and a new one ends it with no link.
     let (t, th) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
     let towee = app.world_mut().spawn((Transform::from_xyz(60.0, 0.0, 600.0), t, th)).id();

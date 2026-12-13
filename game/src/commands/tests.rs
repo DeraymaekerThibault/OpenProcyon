@@ -164,6 +164,7 @@ fn move_course_and_cancel_orders_do_what_the_clicks_and_keys_did() {
     }
     // Each move is a new order, so a dock, tow or grapple order the ship had ends (its routine ends itself, #288).
     assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Course));
+    assert_eq!(app.world().get::<crate::helm::Order>(captain), Some(&crate::helm::Order::Move(c)));
     send(&mut app, Kind::Move { ship: me, to: c, append: false });
     frame(&mut app, 40);
     assert_eq!(ship(&app, me).waypoints, vec![c], "without Shift the course starts again");

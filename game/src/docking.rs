@@ -203,7 +203,7 @@ pub enum DockMsg {
 /// A ship on its way to tow `towee` (PROVISIONAL approach), the routine of its tow order (`helm::Order::Tow`, pushed when this is
 /// inserted, ended when it goes). It becomes a rules tow link once in range.
 #[derive(Component)]
-#[component(on_insert = tow_started, on_remove = tow_ended)]
+#[component(on_insert = tow_started, on_discard = tow_ended)]
 pub struct Tower {
     towee: Entity,
 }
@@ -257,7 +257,7 @@ enum Phase {
 /// The dock routine of one ship, the routine of its dock order (`helm::Order::Dock`, pushed when this is inserted, ended when it
 /// goes). A new order ends it (`routine`); the ship may keep this in the `Clear` phase after that, to sail clear of the dockee.
 #[derive(Component)]
-#[component(on_insert = dock_started, on_remove = dock_ended)]
+#[component(on_insert = dock_started, on_discard = dock_ended)]
 pub struct Docker {
     dockee: Entity,
     point: Option<usize>,
@@ -465,7 +465,7 @@ fn handle_messages(
     mut commands: Commands,
     pos: Query<&Transform, With<Ship>>,
     mut dockables: Query<&mut Dockable>,
-    dockers: Query<&Docker>,
+    (dockers, orders): (Query<(&Docker, &crate::helm::Order)>, Query<&crate::helm::Order>),
     mut tows: ResMut<Tows>,
 ) {
     for m in msgs.read() {
@@ -483,11 +483,17 @@ fn handle_messages(
             }
             DockMsg::Dock { docker, dockee } | DockMsg::Repair { docker, dockee } => {
                 let chosen = matches!(*m, DockMsg::Repair { .. });
-                if docker == dockee || dockers.get(docker).is_ok_and(|d| d.dockee == dockee) || !dockables.get(dockee).is_ok_and(Dockable::open) {
+                // The dock it is ordered to already (one a new order broke off, leaving it to sail clear, is none).
+                let current = dockers.get(docker).ok().filter(|(d, o)| d.ordered(o));
+                if docker == dockee || current.is_some_and(|(d, _)| d.dockee == dockee) || !dockables.get(dockee).is_ok_and(Dockable::open) {
+                    continue;
+                }
+                // A repair dock is the captain's own choice: an order given since it chose (a rule's) stands (#288).
+                if chosen && current.is_none_or(|(d, _)| !d.chosen) && orders.get(docker).is_ok_and(|o| *o != crate::helm::Order::None) {
                     continue;
                 }
                 let Ok(start) = pos.get(docker).map(|t| t.translation) else { continue };
-                if let Ok(old) = dockers.get(docker)
+                if let Ok((old, _)) = dockers.get(docker)
                     && let Ok(mut od) = dockables.get_mut(old.dockee)
                 {
                     od.release(docker);
@@ -521,7 +527,7 @@ fn handle_messages(
             }
             DockMsg::CancelShip(e) => {
                 commands.entity(e).remove::<Tower>();
-                if let Ok(d) = dockers.get(e)
+                if let Ok((d, _)) = dockers.get(e)
                     && matches!(d.phase, Phase::Wait | Phase::Approach)
                 {
                     if let Ok(mut dk) = dockables.get_mut(d.dockee) {
@@ -918,7 +924,8 @@ fn routine(
         if !docker.ordered(order) && docker.phase != Phase::Clear {
             // A new order ended the dock (#288): a point it holds is released and any link between the pair goes, as at a cancel or
             // the end of the dock time. A ship not yet docked is free at once; a docked one, or one already leaving, sails clear of
-            // the dockee on its new order (`Clear`: no collision with the dockee until it is out, at most `LEG_SECS`).
+            // the dockee on its new order (`Clear`: no collision with the dockee until it is out, at most `LEG_SECS`). PROVISIONAL:
+            // what the original does with a docked ship given a new order is not observed; a repair not yet landed is lost.
             if matches!(docker.phase, Phase::Wait | Phase::Approach | Phase::Docked) {
                 release_dock(&mut tows, e, &mut dockable, &docker);
             }
