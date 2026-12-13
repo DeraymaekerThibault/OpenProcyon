@@ -308,6 +308,8 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     let order = |e| app.world().get::<Ship>(e).unwrap().order;
     assert_eq!(order(done), EngineOrder::Stop, "finished route stops");
     assert!(!app.world().get::<crate::helm::Helmsman>(done).unwrap().stop_at_end);
+    assert_eq!(app.world().get::<crate::helm::Order>(done), Some(&crate::helm::Order::None), "the path's end ends its order (#288)");
+    assert_eq!(app.world().get::<crate::helm::Order>(en_route), Some(&path(None)), "not yet at its end");
     assert_eq!(order(en_route), EngineOrder::Full, "still on its path");
     assert_eq!(app.world().get::<Ship>(en_route).unwrap().throttle, Some(1.0), "aligned with its point: full throttle");
     let held = app.world().get::<Ship>(turning).unwrap().throttle.unwrap();

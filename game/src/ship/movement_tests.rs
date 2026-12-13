@@ -834,6 +834,48 @@ fn the_captain_leaves_its_choice_to_the_helm_which_steers() {
     assert!(w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.is_none(), "taken");
 }
 
+/// #288: the computer captain only fills an empty order. A ship on a script's path picks its target (its guns fire at it) but does not
+/// chase it: the helm keeps it to the path.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_captain_on_a_path_order_picks_a_target_but_keeps_to_the_path() {
+    let (mut w, ids) = fleet_world();
+    w.despawn(ids[5]);
+    let class = w.resource::<Library>().index("Base_SmugglersCamp");
+    let health = Health::new(&w.resource::<Library>().classes[class]);
+    w.spawn((Transform::from_xyz(0.0, 0.0, -2000.0), crate::campaign::MissionBase::new(-1, Side::Enemy), health, combat::ArmedBase { class }));
+    w.insert_resource(crate::Config { speed: 1.0, ..default() });
+    w.init_resource::<crate::environment::Sensors>();
+    w.init_resource::<Time>();
+    w.init_resource::<combat::SimRng>();
+    let route = [Vec3::new(900.0, 0.0, 0.0)];
+    let here = w.get::<Transform>(ids[4]).unwrap().translation;
+    {
+        let mut ship = w.get_mut::<Ship>(ids[4]).unwrap();
+        ship.set_course(here, route.iter().copied());
+        ship.order = EngineOrder::Full;
+    }
+    let route = w.get::<Ship>(ids[4]).unwrap().waypoints.clone();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: Some(route.clone()) });
+    let captains = w.register_system(ai);
+    w.run_system(captains).unwrap();
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(!choice.steers && choice.target, "it holds a target but does not steer for it: {choice:?}");
+    assert!(w.get::<TargetSlot>(ids[4]).unwrap().target().is_some(), "the target is in its slot, for its guns");
+    crate::helm::steer_now(&mut w);
+    let ship = w.get::<Ship>(ids[4]).unwrap();
+    assert_eq!((&ship.waypoints, ship.order), (&route, EngineOrder::Full), "it keeps to its path");
+    // A path whose points have run out that the helm's path end did not end (no stop at its end): the chooser has the ship again.
+    w.get_mut::<Ship>(ids[4]).unwrap().waypoints.clear();
+    w.get_mut::<crate::helm::Order>(ids[4]).unwrap().push(crate::helm::Order::Path { looping: None });
+    w.resource_mut::<Time>().advance_by(std::time::Duration::from_secs(1));
+    w.run_system(captains).unwrap();
+    let choice = w.get::<crate::helm::Helmsman>(ids[4]).unwrap().choice.expect("the captain's choice");
+    assert!(choice.steers, "an exhausted path is over: {choice:?}");
+}
+
 #[test]
 fn a_formation_swap_pass_gives_ships_the_slot_nearest_them_and_leaves_fitting_ones() {
     let slots = formation_slots(Formation::Diamond, &[10.0, 10.0, 10.0]);

@@ -164,9 +164,11 @@ struct Chooser<'a> {
 
 /// The computer captain's routine at its think (docs/re/movement.md "Computer captains"): with a target it attacks it (`ship::attack`:
 /// the routine and its range, the course and the throttle), turning away from a black hole first; with none an Aggressive ship
-/// explores and the others keep a course they were given or stop dead. A Persistent ship on a path keeps to it and fires at its
-/// target without turning to it; once it has done so with a target held it keeps doing so until the target is gone, and holds its
-/// position when the path ends (PROVISIONAL). A finished chase waits for orders at its last point (`Helmsman::stop_at_end`).
+/// explores and the others keep a course they were given or stop dead. It steers only for an empty order or an attack order: a ship on
+/// a script's path keeps to it and fires at its target without turning to it (#288); for it the chooser only keeps the Persistent
+/// latch. A Persistent ship that has done so with a target
+/// held keeps doing so until the target is gone, and holds its position when the path ends (PROVISIONAL). A finished chase waits for
+/// orders at its last point (`Helmsman::stop_at_end`).
 fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, explore: &mut dyn FnMut(&mut Ship, &mut Memory) -> bool) {
     let (e, ship) = (c.e, &mut *s.ship);
     if choice.steers {
@@ -247,7 +249,7 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
 fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &HashMap<Entity, Kin>, target: Option<Entity>, busy: bool, place: usize) {
     let (e, here, h) = (s.entity, s.transform.translation, s.health);
     let Some(ms) = s.mission else { return };
-    let (ship, order, helmsman) = (&mut *s.ship, &*s.order, &mut *s.helmsman);
+    let (ship, order, helmsman) = (&mut *s.ship, &mut *s.order, &mut *s.helmsman);
     // Not retail: an abandoned hull (`OP Abandon Ship`) takes no orders from its captain and cannot be given speed by a later rule.
     if s.abandoned {
         ship.halt();
@@ -275,8 +277,11 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
     // A fleet order steers it (a held formation slot or a move): the formation routine moves it (docs/re/fleet-controls.md "attack
     // in formation", #288).
     let in_formation = FleetPilot::is_steering(s.pilot.as_deref(), order);
-    // The captain's attack throttle stands between its thinks; without a target the ship sails at the rules' throttle, if any.
-    if !in_formation && target.is_none() && ship.throttle != ms.throttle {
+    // A path order is the ship's routine whatever its target (the captain's chooser fills only an empty order, #288).
+    let path = matches!(order, Order::Path { .. });
+    // The captain's attack throttle stands between its thinks; without a target, or on a path, the ship sails at the rules' throttle, if
+    // any.
+    if !in_formation && (target.is_none() || path) && ship.throttle != ms.throttle {
         ship.throttle = ms.throttle;
     }
     // loops: restart an exhausted path (its points were clamped when the path was given)
@@ -319,8 +324,8 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
     if ms.human {
         return; // a human-captained ship (Captain_Human) moves on the human fleet's orders (the formation routine)
     }
-    // A ship its captain sends after a target is not at a path end.
-    if helmsman.stop_at_end && order.looping().is_none() && target.is_none() {
+    // A ship its captain sends after a target is not at a path end; one on a path order is.
+    if helmsman.stop_at_end && order.looping().is_none() && (target.is_none() || path) {
         // Retail path end (docs/re/movement.md): throttle holds the speed fraction while turned off the point, else full; the last point
         // of the path counts as reached inside 2 x the ship's radius, then the throttle is 0.
         // PROVISIONAL: `class.radius` stands in for the original's radius field. A finished chase (remake AI) likewise waits for orders.
@@ -341,6 +346,9 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
         helmsman.stop_at_end = false;
         ship.order = EngineOrder::Stop;
         ship.goal = None;
+        // The path routine is over, and its order with it: the captain's chooser has the ship again at its next think (#288; PROVISIONAL:
+        // the original's path end is read as the end of the follow-path routine).
+        order.end_if(|o| matches!(o, Order::Path { .. }));
     }
 }
 
