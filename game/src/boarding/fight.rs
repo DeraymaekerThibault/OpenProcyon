@@ -337,7 +337,7 @@ pub(super) fn settled(
                     commands.entity(s.target).insert((member, crate::ship::FleetPilot::default()));
                 }
                 if let Some(mut sh) = tship {
-                    sh.halt();
+                    crate::helm::halt(&mut sh);
                     if let Some(side) = by_side.filter(|_| bship.is_some()) {
                         sh.side = side;
                     }

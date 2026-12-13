@@ -182,7 +182,7 @@ pub enum Kind {
     /// Backspace with no course being plotted: the ship's waypoints and grapple order go, and with them the armed bank and its shot
     /// (command ship), or the captain's destination, target and hold, and its engines.
     Cancel { ship: Entity },
-    /// The right-click menu's Stop: the ship's course, heading goal and engines end (`Ship::stand_still`), a captain's destination
+    /// The right-click menu's Stop: the ship's course, heading goal and engines end (`helm::halt`), a captain's destination
     /// and target too (the formation hold and hold fire stay), and so does a dock routine in progress.
     Stop { ship: Entity },
     /// The menu's Hold (`on`) and its release: a held ship stands still where it is and keeps firing (`ship::HoldPosition`).
@@ -584,7 +584,7 @@ fn apply_menu(world: &mut World, kind: &Kind) {
     match *kind {
         Kind::Stop { ship } => {
             if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
-                s.stand_still();
+                crate::helm::halt(&mut s);
                 o.end_if(|o| matches!(o, crate::helm::Order::Course));
             }
             if world.get::<crate::ship::FleetPilot>(ship).is_some() {

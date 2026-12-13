@@ -4,7 +4,6 @@
 //! while it runs.
 
 use super::*;
-use crate::EngineOrder;
 use bevy::math::ops;
 
 /// Base queries as the rule dispatcher reads them (bases carry no `Ship`).
@@ -279,7 +278,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 if s.health.destroyed || s.abandoned {
                     return;
                 }
-                s.ship.halt();
+                crate::helm::halt(&mut s.ship);
                 s.ship.cap = 0.0;
                 s.mission.hold_fire = true;
                 s.order.end_attack();
@@ -415,9 +414,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                     let primary = s.primary;
                     s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)) && o.routine().is_none() && !(primary && matches!(o, crate::helm::Order::Course)));
                     if !s.primary {
-                        s.ship.waypoints.clear();
-                        s.ship.order = EngineOrder::Stop;
-                        s.ship.goal = None;
+                        crate::helm::halt(&mut s.ship);
                     }
                 });
             }
@@ -558,7 +555,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                             let side = Vec3::new(ops::cos(heading), 0.0, -ops::sin(heading));
                             tf.translation = p + side * (r + 8.0 + 6.0 * k as f32);
                             sh.heading = heading;
-                            sh.waypoints.clear();
+                            crate::helm::drop_course(&mut sh);
                             sh.speed = 0.0;
                         }
                     }
@@ -606,7 +603,7 @@ fn place(
 ) {
     if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, mission, primary, mut order, .. }) = ships.get_mut(e) {
         tf.translation = p;
-        sh.waypoints.clear();
+        crate::helm::drop_course(&mut sh);
         let human = mission.human || primary;
         if let Some(hulls) = retail_fix {
             let bounds = env.lib.classes[sh.class].collision_bounds;

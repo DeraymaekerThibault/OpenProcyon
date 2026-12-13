@@ -117,7 +117,59 @@ def view_state_reads(path: Path):
         yield (fns[-1] if fns else "-"), m[0]
 
 
+# One helm per ship (#288): a ship's course, heading goal, engine order and throttle (`Ship::waypoints`, `goal`, `order`, `throttle`) are
+# written by the helm (helm.rs, helm/: `steer`, and the movement interface the routines and the rules call) and only these others.
+# file (or folder/): why.
+STEERING = re.compile(
+    r"(?<!mission)\.(?:waypoints|goal|order|throttle)\s*=(?![=>])"
+    r"|\.(?:waypoints|goal|order|throttle)\b[^;=\n]*\)\s*=(?![=>])"  # in a tuple: (ship.goal, ship.order) = ...
+    r"|\.waypoints\.(?:clear|push|insert|remove|retain|truncate|drain|extend|pop)\("
+    r"|\.(?:set_course|add_waypoint)\("
+)
+STEERS_OK = {
+    "helm.rs": "the helm and its movement interface",
+    "helm/": "the helm",
+    "ship.rs": "the ship's own course setters, the fleet's formation commands, a promoted ship's speed, the follower's station",
+    "commands.rs": "the player's speed buttons",
+    "collision.rs": "the waypoint follower's arrival and the collision avoider's detour",
+    "boarding/fight.rs": "boarding's own routines",
+    "lifeboats.rs": "a new boat's drift course",
+    "dragons.rs": "a dragon's own follower (no ship)",
+    "environment/swim.rs": "a whale's own throttle (no ship)",
+    "scenario/script.rs": "dev scripts acting as the player",
+    "smoke/": "smoke scripts acting as the player",
+}
+
+
+def is_test_file(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1]
+    return name == "tests.rs" or name.endswith("_tests.rs") or name.startswith("tests_")
+
+
 class Layers(unittest.TestCase):
+    def test_only_the_helm_steers(self):
+        for path in sorted(SRC.rglob("*.rs")):
+            rel = path.relative_to(SRC).as_posix()
+            if is_test_file(rel) or any(
+                rel == s or (s.endswith("/") and rel.startswith(s)) for s in STEERS_OK
+            ):
+                continue
+            found = STEERING.search(code_without_tests(path))
+            self.assertIsNone(
+                found,
+                f"{rel} writes a ship's steering ({found and found[0]}): go through the helm (helm.rs) or list it in STEERS_OK",
+            )
+
+    def test_the_steering_guard_finds_a_write(self):
+        code = (
+            "ship.order = EngineOrder::Stop;\nif s.order == o.order => {}\nms.mission.throttle = x;\nsh.waypoints.clear();\n"
+            "(ship.goal, ship.order) = (None, o);\nassert_eq!(f(s.order), o);\n"
+        )
+        self.assertEqual(
+            [m[0] for m in STEERING.finditer(code)],
+            [".order =", ".waypoints.clear(", ".goal, ship.order) ="],
+        )
+
     def test_simulation_does_not_read_the_local_players_view_state(self):
         for path in sorted(SRC.rglob("*.rs")):
             rel = path.relative_to(SRC).as_posix()

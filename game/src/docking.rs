@@ -580,11 +580,9 @@ fn tow_routine(
             info!("tow: {tower} tows {towee}");
             tows.set(tower, towee, true);
             commands.entity(tower).remove::<Tower>();
-            sh.halt();
+            crate::helm::halt(&mut sh);
         } else {
-            sh.set_course(here, [(front - (rear - here)).with_y(here.y)]);
-            sh.goal = None;
-            sh.order = EngineOrder::Full;
+            crate::helm::sail_from(&mut sh, here, [(front - (rear - here)).with_y(here.y)], EngineOrder::Full);
         }
     }
 }
@@ -643,7 +641,7 @@ fn glide(ship: &mut Ship, tf: &mut Transform, to: Vec3, top: f32, turn_only: boo
     } else {
         GLIDE_TURNING
     };
-    (ship.waypoints, ship.goal, ship.order) = (vec![], None, EngineOrder::Stop);
+    crate::helm::halt(ship);
     tf.translation += Vec3::new(-ops::sin(ship.heading), 0.0, -ops::cos(ship.heading)) * ship.speed * dt;
     tf.rotation = Quat::from_rotation_y(ship.heading);
 }
@@ -756,12 +754,10 @@ fn wait_phase(st: &Step, dockable: &mut Dockable, docker: &mut Docker, ship: &mu
         claim(dockable, docker, e, i);
         return bumped;
     } else if here.distance(p) < WAIT_DIST {
-        ship.waypoints.clear();
-        ship.order = EngineOrder::Stop;
+        crate::helm::drop_course(ship);
+        crate::helm::stop(ship);
     } else {
-        ship.set_course(here, [p.with_y(here.y)]);
-        ship.goal = None;
-        ship.order = EngineOrder::Emergency;
+        crate::helm::sail_from(ship, here, [p.with_y(here.y)], EngineOrder::Emergency);
     }
     None
 }
@@ -791,7 +787,7 @@ fn arrive(
     commands.entity(e).insert(DockTime(docker.duration));
     docker.offset = dockee_tf.compute_affine().inverse().transform_point3(here);
     info!("docking: {e} docked with {} for {:.1} s (repair {:.1} s)", docker.dockee, docker.duration, docker.repair_secs);
-    ship.halt();
+    crate::helm::halt(ship);
     ship.speed = 0.0;
     // The rules' 'Is Docked' reads the dock routine (`Docker::docked_with`), so a base or island counts as well: mission 11's Cydonia
     // shipyard starts its cutscene and the Man-O-War handover from it.
@@ -824,7 +820,7 @@ fn approach_phase(st: &Step, dockable: &Dockable, docker: &mut Docker, ship: &mu
     }
     // The final leg's glide is movement: `dock_glide` runs it in the next tick's step.
     if !docker.final_leg {
-        (ship.waypoints, ship.goal, ship.order) = (vec![ap], None, EngineOrder::Emergency);
+        crate::helm::sail(ship, vec![ap], EngineOrder::Emergency);
     }
     false
 }
@@ -834,7 +830,7 @@ fn docked_phase(st: &Step, docker: &mut Docker, ship: &mut Ship) -> bool {
     docker.timer += st.dt;
     // Retail: the ship stays where the glide left it (within 10 units, any heading); the link pull (`docked_hold`) keeps it on
     // station on a moving dockee, and the heal (`docked_repair`) is the upkeep armed at docking.
-    ship.order = EngineOrder::Stop;
+    crate::helm::stop(ship);
     ship.speed = 0.0;
     if docker.timer < docker.duration {
         return false;
@@ -879,7 +875,7 @@ fn leave_phase(st: &Step, dockable: &Dockable, docker: &mut Docker, ship: &mut S
             if crate::ship::angdiff(bearing(here, docker.start), ship.heading).abs() < TURN_DONE || docker.timer >= LEG_SECS {
                 // Retail: one leg of 100 units toward where the ship came from, not back to that point.
                 let dir = (docker.start - here).with_y(0.0).normalize_or_zero();
-                (ship.waypoints, ship.order) = (vec![here + dir * RETURN_LEG], EngineOrder::Emergency);
+                crate::helm::sail(ship, vec![here + dir * RETURN_LEG], EngineOrder::Emergency);
                 docker.phase = Phase::Return;
             }
             false
@@ -887,7 +883,7 @@ fn leave_phase(st: &Step, dockable: &Dockable, docker: &mut Docker, ship: &mut S
         Phase::Return => {
             let done = ship.waypoints.is_empty();
             if done {
-                ship.order = EngineOrder::Stop;
+                crate::helm::stop(ship);
             }
             done
         }
