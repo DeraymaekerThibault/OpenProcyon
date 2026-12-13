@@ -871,8 +871,8 @@ fn impact_marks(
 fn drift_sparks(
     mut commands: Commands,
     time: Res<Time>,
-    mut sparks: Query<(Entity, &mut Transform, &mut Spark)>,
-    mut scorch: Query<(Entity, &mut Scorch, &mut Transform)>,
+    mut sparks: Query<(Entity, &mut Transform, &mut Spark), Without<Scorch>>,
+    mut scorch: Query<(Entity, &mut Scorch, &mut Transform), Without<Spark>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let dt = time.delta_secs();
@@ -1928,5 +1928,30 @@ mod tests {
         let tf = w.get::<Transform>(root).unwrap();
         assert_eq!((body.hp, body.velocity, body.tumble), (12.0, Vec3::X * 4.0, 0.3));
         assert_eq!(tf.translation, Vec3::new(3.0, 4.0, 5.0));
+    }
+
+    #[test]
+    fn the_remaster_asteroid_plugin_runs_a_few_frames() {
+        // System-parameter checks (B0001) happen when the schedule runs, not when a system is added.
+        let profile: Value = serde_json::from_str(include_str!("../../../mods/remaster/data/render/look.json")).unwrap();
+        let look = Look::parse(&profile);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SurfaceMaterial>()
+            .add_message::<crate::combat::Hit>()
+            .add_message::<crate::fx::EffectStarted>()
+            .insert_resource(look.clone());
+        plugin(&mut app, &look);
+        app.world_mut().spawn((
+            crate::combat::Asteroid::new_for_test(),
+            crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: Entity::PLACEHOLDER },
+            Transform::from_xyz(1.0, 2.0, 3.0),
+        ));
+        for _ in 0..3 {
+            app.update();
+        }
     }
 }
