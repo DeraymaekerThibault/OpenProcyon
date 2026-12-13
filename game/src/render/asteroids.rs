@@ -1,6 +1,6 @@
 //! Not retail: asteroid look of the render profile (`asteroids` block). Ordinary rocks (`combat::Asteroid`) are the retail
 //! meshes, lit by the scene and tumbled by the simulation. This restyles those meshes only: object-space grain, a per-rock
-//! tint and scale, a small bulge along the normal, and emissive seams with a cool rim. Nothing here writes a transform, a
+//! tint and scale, a small outward bulge, and emissive seams with a cool rim. Nothing here writes a transform, a
 //! collider, hit points or a spawn. An empty block, or one whose every strength is 0, leaves the mesh on its classic material
 //! (or on `surfaces`, when that block is on). Armed asteroids are bases, not `Asteroid`, so they stay on `surfaces`.
 //!
@@ -43,7 +43,7 @@ pub struct Asteroids {
     pub tint: f32,
     /// Half-range of each rock's uniform scale, as a share of its authored size (0.06 = ±6%). 0 = authored size.
     pub vary: f32,
-    /// How far a vertex may bulge along its normal, in world units. 0 = the authored silhouette.
+    /// How far a vertex may bulge outward from the mesh origin, in world units. 0 = the authored silhouette.
     pub displace: f32,
     /// Brightness of the emissive seams and glints. 0 = none.
     pub veins: f32,
@@ -148,6 +148,83 @@ pub fn plugin(app: &mut App, look: &Look) {
         bevy::asset::embedded_asset!(app, "asteroid_prepass.wesl");
         app.add_plugins(MaterialPlugin::<AsteroidMaterial>::default()).add_systems(Update, asteroids);
     }
+}
+
+/// The bulge and its shading normal (`shape_vertex` in `asteroid_shape.wesl` repeats this; keep them alike).
+///
+/// The offset is along the outward radial. The sun's shadow pass has no vertex normals, so a bulge along the face
+/// normal there and along the real normal in the colour pass draws two different hulls, and whole faces fall into
+/// their own shadow. The shading normal stays a unit vector in the authored normal's hemisphere.
+#[cfg(test)]
+pub(crate) fn displace(position: Vec3, normal: Vec3, amp: f32, grain: f32, vary: f32, seed: f32) -> (Vec3, Vec3) {
+    let scale = 1.0 + vary * (seed * 2.0 - 1.0);
+    let p = position * scale;
+    let radial = unit(p, Vec3::Y);
+    let base = unit(normal, radial);
+    if amp <= 0.0 {
+        return (p, base);
+    }
+    let grain = grain.max(0.02);
+    let h = noise3(field(p, grain, seed));
+    let moved = p + radial * ((h * 2.0 - 1.0) * amp);
+    let e = 0.75;
+    let g = Vec3::new(noise3(field(p + Vec3::X * e, grain, seed)) - h, noise3(field(p + Vec3::Y * e, grain, seed)) - h, noise3(field(p + Vec3::Z * e, grain, seed)) - h) / e;
+    let mut tilt = (g - base * g.dot(base)) * (amp * 2.0);
+    let tilt_len = tilt.length();
+    if tilt_len > 1.0 {
+        tilt *= 1.0 / tilt_len;
+    }
+    let mut n = unit(base - tilt, base);
+    if n.dot(base) < 0.5 {
+        n = base;
+    }
+    (moved, n)
+}
+
+/// Local point of `world` under the columns of a transform. Parallel columns (a zero determinant) give a finite result.
+#[cfg(test)]
+pub(crate) fn local_from_world(c0: Vec3, c1: Vec3, c2: Vec3, translation: Vec3, world: Vec3) -> Vec3 {
+    let det = c0.dot(c1.cross(c2));
+    let inv_det = if det.abs() > 1e-6 { det.signum() / det.abs().max(1e-6) } else { 0.0 };
+    let adj = Mat3::from_cols(c1.cross(c2), c2.cross(c0), c0.cross(c1)).transpose();
+    adj * inv_det * (world - translation)
+}
+
+#[cfg(test)]
+fn unit(n: Vec3, fallback: Vec3) -> Vec3 {
+    let len = n.length();
+    if len < 1e-5 { fallback } else { n / len }
+}
+
+#[cfg(test)]
+fn fract(x: f32) -> f32 {
+    x - x.floor()
+}
+
+#[cfg(test)]
+fn hash31(p: Vec3) -> f32 {
+    fract(bevy::math::ops::sin(p.dot(Vec3::new(127.1, 311.7, 74.7))) * 43_758.547)
+}
+
+#[cfg(test)]
+fn noise3(p: Vec3) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let h = |o: Vec3| hash31(i + o);
+    let (n000, n100, n010, n110) = (h(Vec3::ZERO), h(Vec3::X), h(Vec3::Y), h(Vec3::X + Vec3::Y));
+    let (n001, n101, n011, n111) = (h(Vec3::Z), h(Vec3::X + Vec3::Z), h(Vec3::Y + Vec3::Z), h(Vec3::ONE));
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = mix(n000, n100, u.x);
+    let x10 = mix(n010, n110, u.x);
+    let x01 = mix(n001, n101, u.x);
+    let x11 = mix(n011, n111, u.x);
+    mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z)
+}
+
+#[cfg(test)]
+fn field(position: Vec3, grain: f32, seed: f32) -> Vec3 {
+    position * grain + Vec3::new(seed * 19.0, seed * 7.0, seed * 3.0)
 }
 
 /// 1..9999, mixed from the entity so two rocks of one mesh do not share a phase. `f32(tag) * 0.0001` is the shader's seed.
@@ -313,5 +390,48 @@ mod tests {
         let u = w.resource::<Assets<AsteroidMaterial>>().get(&h).unwrap().extension.u;
         assert_eq!(u.params, Vec4::new(0.0, DEFAULT_GRAIN, 0.25, 0.0));
         assert_eq!((u.shape.w, u.surface.x, u.veins.w, u.surface.yzw()), (0.0, 0.0, 0.0, Vec3::ZERO));
+    }
+
+    #[test]
+    fn displacement_normals_stay_unit_finite_and_outward() {
+        fn rnd(state: &mut u32) -> f32 {
+            *state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (*state >> 8) as f32 / 16_777_216.0
+        }
+        fn vec(state: &mut u32) -> Vec3 {
+            Vec3::new(rnd(state), rnd(state), rnd(state)) * 20.0 - Vec3::splat(10.0)
+        }
+        let check = |position: Vec3, normal: Vec3, amp: f32, grain: f32, seed: f32| {
+            let (moved, n) = super::displace(position, normal, amp, grain, 0.0, seed);
+            assert!(moved.is_finite() && n.is_finite(), "finite: pos {position:?} n {normal:?} amp {amp} -> {moved:?} {n:?}");
+            assert!((n.length() - 1.0).abs() < 1e-4, "unit normal {n:?} from {normal:?}");
+            let base = super::unit(normal, super::unit(position, Vec3::Y));
+            assert!(n.dot(base) > 0.49, "same hemisphere: dot {} for {normal:?} at {position:?}", n.dot(base));
+        };
+        check(Vec3::ZERO, Vec3::ZERO, 0.4, 0.18, 0.3);
+        check(Vec3::splat(1e-8), Vec3::ZERO, 1.5, 4.0, 0.0);
+        check(Vec3::new(4.0, -2.0, 0.5), Vec3::ZERO, 0.4, 0.18, 0.7);
+        check(Vec3::X, -Vec3::X, 0.4, 0.18, 0.2);
+        check(Vec3::Y, Vec3::Y, 0.0, 0.18, 0.5);
+        let mut state = 1u32;
+        for _ in 0..200 {
+            let position = vec(&mut state);
+            let normal = vec(&mut state);
+            let amp = rnd(&mut state) * 1.5;
+            let grain = 0.02 + rnd(&mut state) * 3.98;
+            let seed = rnd(&mut state);
+            check(position, normal, amp, grain, seed);
+        }
+        let (still, _) = super::displace(Vec3::new(1.0, 2.0, 3.0), Vec3::X, 0.0, 0.18, 0.0, 0.4);
+        assert_eq!(still, Vec3::new(1.0, 2.0, 3.0), "no bulge when displace is 0");
+    }
+
+    #[test]
+    fn a_degenerate_transform_stays_finite() {
+        let flat = super::local_from_world(Vec3::X, Vec3::X, Vec3::ZERO, Vec3::ZERO, Vec3::new(3.0, 4.0, 5.0));
+        assert!(flat.is_finite() && flat == Vec3::ZERO, "parallel axes: {flat:?}");
+        let world = Vec3::new(1.5, -2.0, 0.25);
+        let back = super::local_from_world(Vec3::X, Vec3::Y, Vec3::Z, Vec3::ZERO, world);
+        assert!(back.abs_diff_eq(world, 1e-5), "identity axes: {back:?}");
     }
 }

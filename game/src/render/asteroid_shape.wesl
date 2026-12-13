@@ -33,29 +33,40 @@ fn safe_normal(n: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     return n / len;
 }
 
-// Mesh-local. `tag` is the instance's MeshTag. Scale first, then a low-frequency bulge along the normal so the silhouette
-// is not the authored mesh. The normal tilts with the bulge (a short finite difference) so the light agrees with the shape.
+// Mesh-local. `tag` is the instance's MeshTag. The same steps as `displace` in asteroids.rs: keep them alike.
+// The bulge is along the outward radial, not the face normal. The sun's shadow pass is depth-only, so Bevy does not
+// give it vertex normals (`VERTEX_NORMALS` is set only for a normal prepass). Bulging that pass along a stand-in
+// +Y and the colour pass along each face made the shadow the wrong shape, and whole faces fell into their own shadow.
 fn shape_vertex(position: vec3<f32>, normal: vec3<f32>, tag: u32) -> Shaped {
     var out: Shaped;
-    let n = safe_normal(normal, vec3<f32>(0.0, 1.0, 0.0));
     let seed = seed01(tag);
     let scale = 1.0 + rock.surface.x * (seed * 2.0 - 1.0);
     let p = position * scale;
+    let radial = safe_normal(p, vec3<f32>(0.0, 1.0, 0.0));
+    let base = safe_normal(normal, radial);
     out.position = p;
-    out.normal = n;
+    out.normal = base;
     let amp = rock.shape.a;
     if amp <= 0.0 {
         return out;
     }
-    let q = field(p, rock.params.y, seed);
-    let h = noise3(q);
-    // a step in mesh units; the same grain the fragment shades, so the broad darks sit in the broad hollows
+    let grain = max(rock.params.y, 0.02);
+    let h = noise3(field(p, grain, seed));
+    out.position = p + radial * ((h * 2.0 - 1.0) * amp);
+    // Slope of that height across the surface, then a tilt that cannot turn the face away from its authored normal.
     let e = 0.75;
-    let hx = noise3(field(p + vec3<f32>(e, 0.0, 0.0), rock.params.y, seed));
-    let hy = noise3(field(p + vec3<f32>(0.0, e, 0.0), rock.params.y, seed));
-    let hz = noise3(field(p + vec3<f32>(0.0, 0.0, e), rock.params.y, seed));
-    let g = vec3<f32>(hx - h, hy - h, hz - h) / e;
-    out.position = p + n * ((h * 2.0 - 1.0) * amp);
-    out.normal = safe_normal(n - g * amp * 2.0, n);
+    let gx = (noise3(field(p + vec3<f32>(e, 0.0, 0.0), grain, seed)) - h) / e;
+    let gy = (noise3(field(p + vec3<f32>(0.0, e, 0.0), grain, seed)) - h) / e;
+    let gz = (noise3(field(p + vec3<f32>(0.0, 0.0, e), grain, seed)) - h) / e;
+    let g = vec3<f32>(gx, gy, gz);
+    var tilt = (g - base * dot(g, base)) * (amp * 2.0);
+    let tilt_len = length(tilt);
+    if tilt_len > 1.0 {
+        tilt = tilt / tilt_len;
+    }
+    out.normal = safe_normal(base - tilt, base);
+    if dot(out.normal, base) < 0.5 {
+        out.normal = base;
+    }
     return out;
 }

@@ -16,7 +16,8 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-    var normal = vec3<f32>(0.0, 1.0, 0.0);
+    // No normal attribute on a depth-only shadow pass. A zero asks the bulge to use the radial instead of +Y.
+    var normal = vec3<f32>(0.0);
 @if(VERTEX_NORMALS)
     normal = vertex.normal;
     let shaped = shape_vertex(vertex.position, normal, mesh[vertex_in.instance_index].tag);

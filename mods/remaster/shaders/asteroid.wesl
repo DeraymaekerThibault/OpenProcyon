@@ -110,8 +110,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let world_from_local = mesh_functions::get_world_from_local(id);
     let axes = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
     let det = dot(axes[0], cross(axes[1], axes[2]));
-    // WGSL has no matrix/scalar divide. The adjugate over the determinant is the inverse.
-    let inv_axes = transpose(mat3x3<f32>(cross(axes[1], axes[2]), cross(axes[2], axes[0]), cross(axes[0], axes[1]))) * (1.0 / det);
+    // WGSL has no matrix/scalar divide. A vanishing determinant (parallel axes) stays finite instead of Inf.
+    let inv_det = select(0.0, sign(det) / max(abs(det), 1e-6), abs(det) > 1e-6);
+    let inv_axes = transpose(mat3x3<f32>(cross(axes[1], axes[2]), cross(axes[2], axes[0]), cross(axes[0], axes[1]))) * inv_det;
     let local = inv_axes * (in.world_position.xyz - world_from_local[3].xyz);
     // cells per pixel: the grain fades out before it shimmers. Derivatives stay outside any branch.
     let fade = 1.0 - smoothstep(0.45, 1.3, length(dpx) * rock.params.y);
@@ -119,8 +120,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let h = noise3(q) * 0.65 + noise3(q * 2.7) * 0.35;
     let gx = dpdx(h);
     let gy = dpdy(h);
+    // Uniform branch: a zero detail must not do `0 * NaN` (that is NaN, and the face goes black).
+    if rock.params.x > 0.0 {
+        let bumped = pbr_input.N - rock.params.x * fade * 2.0 * (gx * dpy - gy * dpx);
+        if dot(bumped, pbr_input.N) > 0.5 * length(bumped) {
+            pbr_input.N = normalize(bumped);
+        }
+    }
     let gain = rock.params.x * fade;
-    pbr_input.N = normalize(pbr_input.N - gain * 2.0 * (gx * dpy - gy * dpx));
     let pit = clamp(0.55 - h, 0.0, 1.0);
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * (1.0 - gain * pit * 0.65), pbr_input.material.base_color.a);
     pbr_input.material.perceptual_roughness = clamp(pbr_input.material.perceptual_roughness + gain * (0.5 - h) * 0.4, 0.04, 1.0);
