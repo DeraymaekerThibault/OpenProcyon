@@ -537,6 +537,8 @@ pub struct Ended {
     pub loser_message: Option<String>,
     /// The Game Summary shows once the end line has (else the next mission or the main menu follows).
     pub summary: bool,
+    /// The human players won as 'Goto Next Level' ends a mission (`EndKind::Human`: also a custom mission's objectives, the console's `win`): the end line's 10 s open the mission's journal (#913, `menu/journal.rs`).
+    pub next_level: bool,
 }
 impl Ended {
     /// Whether `player` is among the winners, and the message it sees.

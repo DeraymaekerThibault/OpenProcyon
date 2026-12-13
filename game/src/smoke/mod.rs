@@ -58,6 +58,7 @@ scripts! {
     Dock => "dock", DockClick => "dock-click", DockMenu => "dock-menu",
     Fleet => "fleet", FleetPrimary => "fleet-primary", FleetCrew => "fleet-crew", FleetArms => "fleet-arms", FleetProfile => "fleet-profile", FleetProfileCrew => "fleet-profile-crew", FleetProfileArms => "fleet-profile-arms", FleetShips => "fleet-ships",
     Fire => "fire", FxTest => "fxtest", HudParts => "hud-parts", HuntM3 => "hunt-m3", Impacts => "impacts",
+    Journal => "journal", JournalEnd => "journal-end",
     Ingame => "ingame", IngameLoad => "ingame-load", IngameDoLoad => "ingame-do-load", IngameQuit => "ingame-quit",
     IngameSave => "ingame-save", IngameOptions => "ingame-options", IngameControls => "ingame-controls",
     LifeboatM1 => "lifeboat-m1", LifeboatM1Fallback => "lifeboat-m1-fallback",
@@ -82,6 +83,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(PreUpdate, fleet::fleet_smoke.after(bevy::ui::UiSystems::Focus).before(crate::panels::hud_input))
         .add_systems(PreUpdate, lifeboats::smoke.after(bevy::ui::UiSystems::Focus))
         .add_systems(Update, hud_parts_map.before(crate::starmap::StarmapSet))
+        .add_systems(Update, journal.before(crate::menu::journal::input).run_if(in_state(crate::menu::Screen::Battle)))
         .add_systems(
             Update,
             (
@@ -795,5 +797,76 @@ fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship
     }
     for mut ship in &mut ships {
         crate::helm::halt(&mut ship);
+    }
+}
+
+/// `--script journal --mission 2`: presses the journal's key from 60 frames into the battle (until the opening cutscene lets it) (the journal opens over the paused battle) and,
+/// once it has opened, its Next button; 30 frames later the second page must show over the paused battle; 570 frames on (time for a
+/// picture of it) Esc must close it and resume the battle. `--script journal-end --mission 2`: the console's `win` (Goto Next Level)
+/// at 60; once the end line has shown, the journal must open by itself over the paused battle, its exit is pressed, and the next
+/// mission must load. Each logs its PASS line and ends the run, or ends it with code 1 when a check fails.
+#[allow(deprecated)] // Interaction, see pointer.rs
+#[allow(clippy::too_many_arguments)]
+fn journal(
+    cfg: Res<Config>,
+    (mut keys, binds): (ResMut<ButtonInput<KeyCode>>, Res<crate::bindings::Bindings>),
+    (book, ig, vtime): (Res<crate::menu::journal::Journal>, crate::menu::InGame, Res<Time<Virtual>>),
+    mut buttons: Query<(&mut Interaction, &crate::menu::journal::JournalButton)>,
+    mut console: ResMut<crate::rules::console::Console>,
+    loading: Option<Res<crate::loading::Loading>>,
+    (mut frame, mut turned, mut waited): (Local<u32>, Local<Option<u32>>, Local<f32>),
+    real: Res<Time<Real>>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    use crate::menu::journal::JournalButton;
+    let script = cfg.script.filter(|s| matches!(s, Script::Journal | Script::JournalEnd));
+    let Some(script) = script.filter(|_| loading.is_none()) else { return };
+    *frame += 1;
+    *waited += real.delta_secs();
+    let key = binds.key(crate::bindings::Act::Journal);
+    keys.release(key);
+    keys.release(KeyCode::Escape);
+    let open = ig.page() == Some(crate::menu::Page::Journal);
+    let mut end = |why: Option<String>| match why {
+        Some(why) => {
+            error!("{}: {why}", script.name());
+            exit.write(crate::exit::app_exit(1));
+        }
+        None => {
+            info!("{}: PASS", script.name());
+            exit.write(AppExit::Success);
+        }
+    };
+    let mut press = |which: JournalButton| buttons.iter_mut().filter(|b| *b.1 == which).for_each(|mut b| *b.0 = Interaction::Pressed);
+    if *waited > 90.0 {
+        return end(Some(format!("timed out: open {open}, page {}, ending {}", book.page, book.ending)));
+    }
+    if script == Script::JournalEnd {
+        match *frame {
+            _ if cfg.map.as_deref() != Some("mission02") && turned.is_some() => end(None),
+            1 if cfg.map.as_deref() != Some("mission02") => end(Some("run it with --mission 2".into())),
+            60 => console.submit("win"),
+            _ if open && book.ending && book.ready() && !vtime.is_paused() => end(Some("the battle runs under the journal".into())),
+            _ if open && book.ending && book.ready() => {
+                press(JournalButton::Exit);
+                *turned = Some(*frame);
+            }
+            _ => {}
+        }
+        return;
+    }
+    match (*frame, *turned) {
+        // The key does nothing under the opening cutscene: try every 10 frames until the journal opens.
+        (f, None) if f >= 60 && f % 10 == 0 && !open => keys.press(key),
+        (_, None) if open && book.ready() => {
+            press(JournalButton::Next);
+            *turned = Some(*frame);
+        }
+        (f, Some(t)) if f == t + 30 && !(open && book.page == 1 && vtime.is_paused()) => {
+            end(Some(format!("expected the second page over the paused battle: open {open}, page {}, paused {}", book.page, vtime.is_paused())))
+        }
+        (f, Some(t)) if f == t + 600 => keys.press(KeyCode::Escape),
+        (f, Some(t)) if f == t + 630 => end((open || vtime.is_paused()).then(|| "Esc did not close the journal and resume the battle".into())),
+        _ => {}
     }
 }

@@ -38,7 +38,7 @@ pub(super) fn spawn(
         layout: &loaded.0,
         assets: &assets,
         u: window.height().max(1.0) / UNIT_H,
-        refs: false,
+        units: UNIT_H,
         skin: snap.skin,
         snap: &snap,
         lib: &lib,
