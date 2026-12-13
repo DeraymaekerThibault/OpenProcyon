@@ -167,7 +167,6 @@ pub struct Script {
     /// The TWT's players (the capture conditions credit a captor's allies too).
     pub(in crate::rules) players: Vec<String>,
     pub(in crate::rules) kills: HashMap<(String, bool), u32>,
-    pub hint: String,
     pub(in crate::rules) warned: HashSet<String>,
     /// 'Set Radar Active State': radar contacts shown.
     pub radar: bool,

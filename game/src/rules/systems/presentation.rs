@@ -20,8 +20,6 @@ pub struct MissionScreen {
     pub portrait: Option<String>,
     /// The speech event's own text colour (RGBA, the TWT `Text Color`), if it has one.
     pub speech_colour: Option<[f32; 4]>,
-    /// The mission's hint line, while the battle HUD shows.
-    pub hint: Option<String>,
     /// On a campaign map, the victory points this battle earned and the campaign total (none outside the retail campaign): the
     /// Game Summary shows them in place of its winners header.
     pub points: Option<(u32, Option<u32>)>,
@@ -125,7 +123,6 @@ fn mission_screen(mission: &BattleScript, campaign: Option<Option<u32>>) -> (Mis
         bottom: line(bottom),
         portrait: portrait.clone().filter(|_| top || bottom),
         speech_colour: sc.speech_colour(),
-        hint: Some(sc.hint.clone()).filter(|h| !h.is_empty() && !crate::panels::cinematic(Some(mission)) && !super::console::hud_hidden()),
         points: campaign.map(|total| (sc.score, total)),
         bars: sc.nis && opening.is_none(),
         fade: sc.fade_alpha(),

@@ -360,7 +360,6 @@ fn update(
     }
     // Mission 1's refit task: the scripted smokes dock with the weapons tender once it is in range (docking itself is docking.rs).
     // `world` is last frame-start's snapshot: good enough for this and the dev autopilot.
-    script.hint.clear();
     if let (Some(p), Some(t)) = (world.iter().find(|u| u.primary && u.alive), world.iter().find(|u| u.name == "RLS Bounty")) {
         let wants = battle_script.script.task_active("Dock With Tender");
         let near = extra.sensors.in_scan(p.e, t.e) && p.docked_at != Some(t.e);
