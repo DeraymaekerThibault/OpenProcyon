@@ -140,7 +140,8 @@ the game, `"hud/overlay/{overlay.name}.png"`, and draws nothing while a binding 
 "Computer"), `item.flag` (the flag's number: `"FrontEnd_Flag_Small_Icon_{item.flag:02}"`), and `{item.colour}` as a colour (the
 player's). `fleet.rows`, the ship bar's rows (two fleet ships a row, at least one), a number for lengths: `"{fleet.rows} * @ShipBar_StretchedCenter.h"`.
 `journal.title`, `journal.text` (the journal's title and the text of its page shown), `journal.backdrop` (the path of its book
-picture, empty without one: `"src": "{journal.backdrop}"` draws nothing on an older import).
+picture, empty without one: `"src": "{journal.backdrop}"` draws nothing on an older import), and the colour binding `{journal.ink}`
+(the journal's title and text colour: hud.hdt's green on the black glass, a dark ink of ours on the book, PROVISIONAL).
 `{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`

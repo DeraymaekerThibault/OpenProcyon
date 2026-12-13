@@ -268,8 +268,9 @@ def tiles(root, name):
     """Reassembles a GUI texture split into <name>_<col>_<row>.tga tiles."""
     t = {}
     for f in ci_files(Path(root) / "BD_GUITextures", f"{name}_*_*.tga"):
-        c, r = map(int, f.stem[len(name) + 1 :].split("_"))
-        t[(c, r)] = Image.open(f).convert("RGBA")
+        # Only <col>_<row> tiles: a modded install may add other files with the same prefix.
+        if m := re.fullmatch(r"(\d+)_(\d+)", f.stem[len(name) + 1 :]):
+            t[(int(m[1]), int(m[2]))] = Image.open(f).convert("RGBA")
     if not t:
         return None
     cols, rows = max(k[0] for k in t) + 1, max(k[1] for k in t) + 1

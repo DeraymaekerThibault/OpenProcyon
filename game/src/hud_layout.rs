@@ -1374,12 +1374,14 @@ const PICTURES: &[(&str, Picture, &[Scope])] = &[
 ];
 
 /// A colour, or a colour binding: `{item.colour}` (a labelled ship's banner colour), `{mission.speech_colour}` (the speech event's
-/// text colour).
+/// text colour), `{journal.ink}` (the journal's text colour).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tint {
     Fixed(Color),
     ItemColour,
     SpeechColour,
+    /// The journal's title and text colour: hud.hdt's on the black glass, a dark ink on the book picture.
+    JournalInk,
 }
 
 /// What a button does (the shared input code acts on the marker the view tags it with).
@@ -1657,6 +1659,7 @@ impl Tint {
             "{item.colour}" if matches!(scope, Scope::Ship | Scope::Player) => Ok(Tint::ItemColour),
             "{item.colour}" => Err(format!("colour '{{item.colour}}' cannot be used {}", scope.name())),
             "{mission.speech_colour}" => Ok(Tint::SpeechColour),
+            "{journal.ink}" => Ok(Tint::JournalInk),
             c => crate::theme::hex(c).map(Tint::Fixed).ok_or_else(|| format!("'{c}' is not a #RRGGBB or #RRGGBBAA colour")),
         }
     }
@@ -3743,9 +3746,7 @@ mod tests {
         "journal.glass",
         "journal.picture",
         "journal.title",
-        "journal.title.ink",
         "journal.text",
-        "journal.text.ink",
         "journal.prev",
         "journal.prev.label",
         "journal.next",
