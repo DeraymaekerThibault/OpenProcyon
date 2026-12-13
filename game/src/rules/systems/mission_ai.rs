@@ -83,15 +83,19 @@ pub(super) fn mission_ai(
             ship.waypoints = ms.towed_course.take().unwrap_or_default();
             ship.order = EngineOrder::Full;
         }
-        if primary || h.destroyed || busy.contains(e) || held.contains(e) || pilot.is_some_and(crate::ship::FleetPilot::is_steering) {
+        if primary || h.destroyed || busy.contains(e) || held.contains(e) {
             continue;
         }
+        // A fleet order steers it (a held formation slot or a move): the formation routine moves it, and a script's attack order still
+        // names its target, which it attacks from its slot (docs/re/fleet-controls.md "attack in formation", #288).
+        let in_formation = pilot.is_some_and(crate::ship::FleetPilot::is_steering);
         // The captain's attack throttle stands between its thinks; without a target the ship sails at the rules' throttle, if any.
-        if captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() && ship.throttle != ms.throttle {
+        if !in_formation && captains.get(e).ok().and_then(crate::ship::TargetSlot::target).is_none() && ship.throttle != ms.throttle {
             ship.throttle = ms.throttle;
         }
         // loops: restart an exhausted path (its points were clamped when the path was given)
-        if ship.waypoints.is_empty()
+        if !in_formation
+            && ship.waypoints.is_empty()
             && let Some(p) = ms.looping.clone()
         {
             ship.waypoints = p;
@@ -107,6 +111,9 @@ pub(super) fn mission_ai(
         let ordered = near(&snap[..n_ships], &attack).or_else(|| near(&snap[n_ships..], &attack));
         if ms.ordered != ordered {
             ms.ordered = ordered;
+        }
+        if in_formation {
+            continue;
         }
         // Not retail: a standing `OP Follow Group` order. The ship keeps its station beside, ahead of or astern of a ship of the group
         // (the one it first chose, until that one is gone) as a fleet's follower holds its formation slot (`ship::follow_speed`); it still

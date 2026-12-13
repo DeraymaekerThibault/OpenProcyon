@@ -290,8 +290,22 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
             MissionShip { attack: vec!["Target".into()], stance: Stance::Persistent, ..ms(true, None) },
         ))
         .id();
+    // A held formation follower with the same order (#288): the order names its target too, and its course is the formation's.
+    let follower = app
+        .world_mut()
+        .spawn((
+            Ship { order: EngineOrder::Full, ..ship.clone() },
+            health(),
+            Transform::from_xyz(300.0, 0.0, 0.0),
+            MissionShip { attack: vec!["Target".into()], stance: Stance::Persistent, throttle: Some(0.3), ..ms(true, Some(vec![Vec3::ZERO])) },
+            crate::ship::FleetPilot { hold: true, ..default() },
+        ))
+        .id();
     app.update();
     assert_eq!(app.world().get::<MissionShip>(persistent).unwrap().ordered, Some(foe), "the attack order names the target for the captain");
+    assert_eq!(app.world().get::<MissionShip>(follower).unwrap().ordered, Some(foe), "in formation too");
+    let f = app.world().get::<Ship>(follower).unwrap();
+    assert_eq!((f.waypoints.is_empty(), f.order, f.throttle), (true, EngineOrder::Full, None), "no loop, path end or script throttle");
     assert_eq!(app.world().get::<Ship>(persistent).unwrap().waypoints, route, "persistent attack order must not cancel the scripted swoop");
     let order = |e| app.world().get::<Ship>(e).unwrap().order;
     assert_eq!(order(done), EngineOrder::Stop, "finished route stops");
