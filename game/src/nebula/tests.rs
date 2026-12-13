@@ -21,6 +21,7 @@ fn weather_clocks_have_no_floor_and_a_bolt_needs_bit_two() {
 fn meteor_chance_for_radius_20_is_a_half_and_the_section_is_the_draw_modulo_the_count() {
     assert_eq!(meteor_hit_chance(20.0), 0.5);
     assert_eq!(meteor_hit_chance(8.75), 17.5 / 80.0);
+    assert!((meteor_hit_chance(18.038) - 0.451).abs() < 1e-4, "a Navy Frigate's render radius (#977)");
     assert_eq!(meteor_section(7, 5), 2);
     assert_eq!(meteor_section(u32::MAX, 5), 1, "-1 modulo 5 is -1, made positive");
     assert_eq!(meteor_section((-7i32) as u32, 5), 2);
@@ -366,4 +367,39 @@ fn a_destroyed_ship_leaves_both_lists_at_the_next_refresh() {
     tick(&mut app, 46);
     let l = &app.world().resource::<NebulaLists>().0[0];
     assert!(l.inside.is_empty() && l.left.is_empty(), "{l:?}");
+}
+
+/// Wind damage (#977): each pulse strikes every cloth section of a listed ship beyond 5 % of the radius and no other section; a
+/// period of 0 pulses every tick, 1.0 once every 31 ticks (1.023 s) at the 30 Hz tick. A ship within 5 % takes none.
+#[test]
+fn wind_damage_strikes_every_cloth_section_every_tick_at_period_zero() {
+    let strikes = |period: f32, x: f32, ticks: usize| {
+        let mut app = storm_app(serde_json::json!({
+            "name": "gale", "polygon": square(100.0), "meteors": { "on": false },
+            "storm": { "winds": true, "wind_damage_frequency": period, "wind_magnitude": 0.0 }
+        }));
+        let mut class = crate::fixed_tests::synthetic_class();
+        let section = |label: &str, material: &str| crate::data::Section { label: label.into(), material: material.into(), hp: 200.0, ..default() };
+        class.sections = vec![section("hull", "Wood"), section("main", "Cloth"), section("fore", "Cloth"), section("deck", "Reinforced Wood")];
+        app.world_mut().resource_mut::<crate::data::Library>().classes = vec![class.clone()];
+        let table: HashMap<String, HashMap<String, [f32; 5]>> =
+            ["lightning", "meteor", "wind"].map(|k| (k.into(), HashMap::from([("Cloth".into(), [5.0, 7.0, 0.0, 0.0, 0.0])]))).into();
+        app.insert_resource(WeatherDamage(table));
+        let ship = app.world_mut().spawn((crate::Ship::new(0, crate::Side::Player), crate::combat::Health::new(&class), Transform::from_xyz(x, 0.0, 0.0))).id();
+        tick(&mut app, 1); // the first tick sets up the lists; then the ship is listed with fresh clocks
+        app.insert_resource(NebulaLists(vec![Lists { inside: vec![ship], ..default() }]));
+        app.world_mut().resource_mut::<Messages<crate::combat::Strike>>().clear();
+        let mut per_tick = vec![];
+        for _ in 0..ticks {
+            tick(&mut app, 1);
+            let hits: Vec<usize> = app.world_mut().resource_mut::<Messages<crate::combat::Strike>>().drain().map(|s| s.section).collect();
+            per_tick.push(hits);
+        }
+        per_tick
+    };
+    let every = strikes(0.0, 50.0, 5);
+    assert!(every.iter().all(|h| h == &[1, 2]), "both sails and nothing else, every tick: {every:?}");
+    let slow: Vec<usize> = strikes(1.0, 50.0, 62).iter().enumerate().filter(|(_, h)| !h.is_empty()).map(|(i, _)| i + 1).collect();
+    assert_eq!(slow, [31, 62], "period 1.0 pulses once every 31 ticks");
+    assert!(strikes(0.0, 3.0, 5).iter().all(Vec::is_empty), "calm within 5 % of the radius");
 }

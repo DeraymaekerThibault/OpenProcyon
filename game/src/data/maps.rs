@@ -412,7 +412,7 @@ pub struct StormDoc {
     /// `true`: lightning strikes (default `false`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub lightning: Option<bool>,
-    /// Seconds between lightning blasts (the engine uses at least 3).
+    /// Seconds between lightning pulses: a pulse when more than this has passed (no floor).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub lightning_recharge: Option<f64>,
     /// `true`: rotational winds damage ships (default `false`).
@@ -421,7 +421,8 @@ pub struct StormDoc {
     /// Wind strength. Exported; the engine does not read it.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub wind_magnitude: Option<f64>,
-    /// Seconds between wind damage ticks (0: no wind damage).
+    /// Seconds between wind damage pulses: a pulse when more than this has passed, so 0 (also when left out) strikes the sails
+    /// every tick, as the original does (#977).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub wind_damage_frequency: Option<f64>,
 }
