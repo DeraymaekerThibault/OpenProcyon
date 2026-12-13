@@ -160,19 +160,6 @@ impl Ship {
         p
     }
 
-    /// Drops the course and heading goal and orders a stop (the speed bleeds off on its own).
-    pub fn halt(&mut self) {
-        self.waypoints.clear();
-        self.goal = None;
-        self.order = EngineOrder::Stop;
-    }
-
-    /// The Hold and Stop orders' effect on the controls: rudder and throttle to zero, the current order and course end. A held ship
-    /// does not steer or follow a path (`HoldPosition` is the marker); neither order touches the formation hold.
-    pub fn stand_still(&mut self) {
-        self.halt();
-    }
-
     /// The commanded share of Ahead Full: 0 at All Stop (or a throttle of 0), otherwise the throttle or the order's fraction.
     pub fn ordered(&self) -> f32 {
         if self.order == EngineOrder::Stop { 0.0 } else { self.throttle.unwrap_or(self.order.fraction()) }
@@ -219,7 +206,7 @@ pub struct HoldPosition;
 /// heading goal end, and so does a move, course or follow order (a captain's destination, the human's course, a script's follow
 /// order; any other order stands). The caller sets the `HoldPosition` marker.
 pub fn hold_stop(ship: &mut Ship, order: &mut crate::helm::Order) {
-    ship.stand_still();
+    crate::helm::halt(ship);
     order.end_if(|o| matches!(o, crate::helm::Order::Move(_) | crate::helm::Order::Course | crate::helm::Order::Follow(_)));
 }
 

@@ -143,7 +143,7 @@ pub fn steer(
         }
         leash(&mut s, &mut mem.leash, now, key(e).0 as usize);
         if held.contains(e) {
-            s.ship.halt();
+            super::halt(&mut s.ship);
         }
         if let Some(&leader) = leaders.get(&e) {
             formation(&mut s, &lib, &kin, leader, routine, held.contains(e), dt);
@@ -252,7 +252,7 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
     let (ship, order, helmsman) = (&mut *s.ship, &mut *s.order, &mut *s.helmsman);
     // Not retail: an abandoned hull (`OP Abandon Ship`) takes no orders from its captain and cannot be given speed by a later rule.
     if s.abandoned {
-        ship.halt();
+        super::halt(ship);
         ship.throttle = None;
         return;
     }
@@ -316,7 +316,7 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
             helmsman.stop_at_end = false;
         } else {
             // Nothing to follow (the group is gone): stand still until a ship of it shows up.
-            ship.halt();
+            super::halt(ship);
             ship.throttle = None;
         }
         return;

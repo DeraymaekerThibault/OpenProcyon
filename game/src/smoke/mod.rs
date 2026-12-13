@@ -794,6 +794,6 @@ fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship
         return;
     }
     for mut ship in &mut ships {
-        ship.halt();
+        crate::helm::halt(&mut ship);
     }
 }

@@ -3,7 +3,6 @@
 //! waypoint follower's (`border.rs`).
 
 use super::*;
-use crate::EngineOrder;
 
 /// Owners -> sides, hold fire, and the targets and leaders the script's orders name for every unit but the player's. Runs after the
 /// captain (`ship::ai`), which picks targets and attacks, and before the helm, which steers.
@@ -126,21 +125,13 @@ pub(super) fn follow_path(
     for e in members {
         if let Ok((_, _, tf, ..)) = animals.get(*e) {
             if let Ok((mut d, _)) = dragons.get_mut(*e) {
-                d.set_course(tf.translation, points, closest, looping);
+                d.set_path(tf.translation, points, closest, looping);
             }
             continue;
         }
         let Ok(RuleShipItem { ship: mut sh, transform: tf, helmsman: mut hm, order: mut o, .. }) = ships.get_mut(*e) else { continue };
         // Continuous fleet followers supply leader-relative slots, not cloned path offsets.
-        sh.set_course(tf.translation, points.iter().copied());
-        let full = std::mem::take(&mut sh.waypoints);
-        let from = if closest { (0..full.len()).nearest_to(tf.translation, |a| full[*a]).unwrap_or(0) } else { 0 };
-        sh.throttle = None;
-        sh.waypoints = full[from..].to_vec();
-        sh.order = EngineOrder::Full;
-        sh.goal = None;
-        hm.stop_at_end = !looping;
-        o.push(crate::helm::Order::Path { looping: looping.then_some(full) });
+        crate::helm::path(&mut sh, &mut hm, &mut o, tf.translation, points, closest, looping);
     }
 }
 

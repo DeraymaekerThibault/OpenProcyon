@@ -3,9 +3,11 @@
 //! A player's command, a rule action and the computer captain set the order the same way, by pushing a new one, which replaces the
 //! old; there is no precedence list. One system, `steer` (`helm/steer.rs`), turns the current order, or with none the computer
 //! captain's choice at its think (`Choice`, from `ship::ai`), into the ship's course, heading goal, engine order and throttle
-//! (`Ship::waypoints`, `goal`, `order`, `throttle`). Writes outside it: the speed buttons and 'Set Group Throttle Percent' set the
-//! throttle, docking's, towing's, grappling's and boarding's own routines steer their ship, and the rules' teleport, NIS and clear
-//! actions halt ships.
+//! (`Ship::waypoints`, `goal`, `order`, `throttle`). The dock, tow and grapple routines steer their ship, and the rules' teleport,
+//! NIS, clear and abandon actions halt ships, through the helm's movement interface (`sail`, `halt`, ...), where and when they run.
+//! Writes outside the helm: the player's commands (the speed buttons, Stop and Hold, the fleet's formations) and 'Set Group Throttle
+//! Percent' set the throttle or the engine order, boarding's own routines steer their ship, and the waypoint follower and the
+//! collision avoider work the course (the whole list: `STEERS_OK` in `tests/test_layers.py`).
 //!
 //! The dock, tow, grapple and board orders are orders like the others (step 2d): starting the routine (its component: `docking::Docker`,
 //! `docking::Tower`, `boarding::GrappleOrder`, an ordered `boarding::Boarding`) pushes the order, the routine's end ends it, and a new
@@ -221,6 +223,69 @@ pub fn cancel_course(ship: &mut crate::Ship, order: &mut Order, captain: bool) {
     }
 }
 
+/// A script's path order (`Group to follow path`, `rules::systems::mission_ai::follow_path`) for a ship at `pos`: its course is the
+/// path, each point clamped to its border zone as it is given, from the point nearest the ship when `closest`; it sails at Ahead
+/// Full at its own speed (a manual throttle ends) and, unless `looping` (the whole clamped path, restarted once the course runs out),
+/// halts at the path's end.
+pub fn path(ship: &mut crate::Ship, helmsman: &mut Helmsman, order: &mut Order, pos: Vec3, points: &[Vec3], closest: bool, looping: bool) {
+    let full: Vec<Vec3> = points.iter().map(|p| ship.zone.clamp(pos, *p)).collect();
+    let from = if closest { crate::nearest(0..full.len(), pos, |i| full[*i]).unwrap_or(0) } else { 0 };
+    ship.throttle = None;
+    sail(ship, full[from..].to_vec(), crate::EngineOrder::Full);
+    helmsman.stop_at_end = !looping;
+    order.push(Order::Path { looping: looping.then_some(full) });
+}
+
+// The ship's movement interface (#288 "only the current routine writes rudder and throttle, through the ship's one movement
+// interface"): the routines that steer outside `steer` (the dock, tow and grapple routines) and the rules' halts (teleport, the
+// opening NIS, Clear, abandon) write a ship's course, heading goal, engine order and throttle only through these, where and when they
+// run (docking's final glide halts through it too). Boarding's own routines are the exception; the player's speed buttons and 'Set
+// Group Throttle Percent' set the throttle (`Ship::set_throttle`). `STEERS_OK` in `tests/test_layers.py` lists who else writes.
+
+/// Sails for `course` as it is (a routine's own leg, or points clamped when they were given) at `order`, with no heading goal.
+pub fn sail(ship: &mut crate::Ship, course: Vec<Vec3>, order: crate::EngineOrder) {
+    ship.waypoints = course;
+    ship.goal = None;
+    ship.order = order;
+}
+
+/// Sails from `pos` for `points`, each clamped to the ship's border zone as it is given (`Ship::set_course`), at `order`, with no
+/// heading goal.
+pub fn sail_from(ship: &mut crate::Ship, pos: Vec3, points: impl IntoIterator<Item = Vec3>, order: crate::EngineOrder) {
+    ship.set_course(pos, points);
+    ship.goal = None;
+    ship.order = order;
+}
+
+/// Steers from `pos` for `point`, clamped as `sail_from`, at `order`; the heading goal stands (the grapple's approach).
+pub fn steer_to(ship: &mut crate::Ship, pos: Vec3, point: Vec3, order: crate::EngineOrder) {
+    ship.set_course(pos, [point]);
+    ship.order = order;
+}
+
+/// Halts: the course and the heading goal end and the engines stop (the speed bleeds off on its own); the throttle stands. The Hold
+/// and Stop orders' effect on the controls too (a held ship does not steer or follow a path: `ship::HoldPosition`).
+pub fn halt(ship: &mut crate::Ship) {
+    ship.waypoints.clear();
+    ship.goal = None;
+    ship.order = crate::EngineOrder::Stop;
+}
+
+/// All Stop: the engines stop; the course and the heading goal stand.
+pub fn stop(ship: &mut crate::Ship) {
+    ship.order = crate::EngineOrder::Stop;
+}
+
+/// The course ends; the heading goal and the engine order stand.
+pub fn drop_course(ship: &mut crate::Ship) {
+    ship.waypoints.clear();
+}
+
+/// Sets the throttle: a share of the top speed, or None for the engine order's own speed.
+pub fn throttle(ship: &mut crate::Ship, share: Option<f32>) {
+    ship.throttle = share;
+}
+
 mod steer;
 pub use steer::steer;
 
@@ -266,6 +331,36 @@ mod tests {
         assert_eq!(ship.waypoints, [Vec3::Y], "replaced");
         cancel_course(&mut ship, &mut o, false);
         assert_eq!((&o, ship.waypoints.len(), ship.order), (&Order::None, 0, crate::EngineOrder::Full), "the command ship keeps its speed");
+    }
+
+    #[test]
+    fn the_movement_interface_writes_only_what_it_says() {
+        use crate::EngineOrder::*;
+        let mut ship = crate::Ship::new(0, crate::Side::Player);
+        ship.goal = Some(1.0);
+        steer_to(&mut ship, Vec3::ZERO, Vec3::X, Slow);
+        assert_eq!((&ship.waypoints[..], ship.goal, ship.order), (&[Vec3::X][..], Some(1.0), Slow), "steer_to keeps the heading goal");
+        stop(&mut ship);
+        assert_eq!((ship.waypoints.len(), ship.goal, ship.order), (1, Some(1.0), Stop), "stop keeps the course and goal");
+        drop_course(&mut ship);
+        assert_eq!((ship.waypoints.len(), ship.goal), (0, Some(1.0)), "drop_course keeps the goal");
+        sail_from(&mut ship, Vec3::ZERO, [Vec3::Z], Emergency);
+        assert_eq!((&ship.waypoints[..], ship.goal, ship.order), (&[Vec3::Z][..], None, Emergency), "sailing ends the heading goal");
+        throttle(&mut ship, Some(0.3));
+        halt(&mut ship);
+        assert_eq!((ship.waypoints.len(), ship.goal, ship.order, ship.throttle), (0, None, Stop, Some(0.3)), "halt leaves the throttle");
+    }
+
+    #[test]
+    fn a_path_order_starts_at_the_nearest_point_and_keeps_the_whole_loop() {
+        let mut ship = crate::Ship { throttle: Some(0.2), ..crate::Ship::new(0, crate::Side::Player) };
+        let (mut helmsman, mut order) = (Helmsman::default(), Order::None);
+        let points = [Vec3::new(0.0, 0.0, -100.0), Vec3::new(100.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 100.0)];
+        path(&mut ship, &mut helmsman, &mut order, Vec3::new(90.0, 0.0, 0.0), &points, true, true);
+        assert_eq!((&ship.waypoints[..], ship.order, ship.throttle), (&points[1..], crate::EngineOrder::Full, None));
+        assert_eq!((order.looping(), helmsman.stop_at_end), (Some(&points.to_vec()), false));
+        path(&mut ship, &mut helmsman, &mut order, Vec3::new(90.0, 0.0, 0.0), &points, false, false);
+        assert_eq!((ship.waypoints.len(), order.looping(), helmsman.stop_at_end), (3, None, true), "to its end, from its first point");
     }
 
     #[test]

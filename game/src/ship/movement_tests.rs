@@ -910,7 +910,7 @@ fn plain_ship() -> Ship {
 #[test]
 fn hold_and_stop_zero_the_controls_and_end_the_course() {
     let mut s = plain_ship();
-    s.stand_still();
+    crate::helm::halt(&mut s);
     assert_eq!((s.order, s.ordered()), (EngineOrder::Stop, 0.0));
     assert!(s.waypoints.is_empty() && s.goal.is_none(), "no leftover course for the helm to steer to");
 }
