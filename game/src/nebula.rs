@@ -239,10 +239,11 @@ pub struct Nebula {
     pub groups: Vec<String>,
     /// The nebula's outline in game axes (x, y).
     pub region: crate::rules::Region,
-    /// The centre of the polygon's bounding box (Bevy axes), at the nebula's own height: 0, where every retail nebula object sits.
+    /// The centre of the polygon's bounding box (Bevy axes), at the nebula's own height: `pos`'s (0 for every retail nebula), or
+    /// 0 without it.
     pub centre: Vec3,
     /// The nebula object's map position (Bevy axes; `map.json` `pos`, #976): the computer captains' avoidance sphere. A nebula
-    /// without it (an older import, a mod) uses `centre`.
+    /// without it (an older import, a mod), or with fewer than two numbers in it, uses `centre`.
     pub pos: Vec3,
     /// The largest distance of a polygon vertex from `centre`.
     pub radius: f32,
@@ -291,13 +292,18 @@ impl NebulaLayer {
 impl Nebula {
     fn from_json(n: &Value) -> Self {
         let region = crate::rules::Region::from_json(&n["polygon"]);
-        let (centre, radius, longest_edge) = Self::extent(&region.0);
+        let (mut centre, radius, longest_edge) = Self::extent(&region.0);
+        // The object's placement, when the entry has one (x, y at least): its height is the nebula's own height.
+        let pos = n["pos"].as_array().is_some_and(|a| a.len() >= 2).then(|| game_to_bevy(&n["pos"]));
+        if let Some(p) = pos {
+            centre.y = p.y;
+        }
         Nebula {
             name: n["name"].as_str().unwrap_or_default().into(),
             groups: n["groups"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
             region,
             centre,
-            pos: if n["pos"].is_array() { game_to_bevy(&n["pos"]) } else { centre },
+            pos: pos.unwrap_or(centre),
             radius,
             longest_edge,
             cloud: NebulaLayer::from_json(&n["cloud"]),
@@ -305,7 +311,7 @@ impl Nebula {
             meteors: NebulaLayer::from_json(&n["meteors"]),
         }
     }
-    /// Centre (Bevy axes: the bounding box's centre at height 0), radius (largest vertex distance from it) and longest edge of a
+    /// Centre (Bevy axes: the bounding box's centre at height 0; `from_json` lifts it to the object's height), radius (largest vertex distance from it) and longest edge of a
     /// polygon in game x, y. An empty polygon is a point at the origin.
     fn extent(points: &[Vec2]) -> (Vec3, f32, f32) {
         let (min, max) = points.iter().fold((Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));

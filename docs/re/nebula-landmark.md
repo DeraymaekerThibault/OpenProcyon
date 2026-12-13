@@ -59,8 +59,8 @@ Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind)
   = authored `Wind Magnitude` x 1000, wind-damage period. Every nebula has an inside list and a left list. Remake: built from the
   exported `map.json` `nebulae` entry when the battle starts; the rule action itself does nothing at run time.
 - **Centre and radius**: centre = the centre of the polygon's bounding box (x, y) at the nebula's own height; radius = the largest
-  distance of a vertex from it. (The point-set magnitude is only the drawn cloud's size.) The nebula's height is 0: every retail
-  nebula object sits at z = 0 (the World and SinglePlayer `.twt` placements, #976).
+  distance of a vertex from it. (The point-set magnitude is only the drawn cloud's size.) The nebula's own height is its object's
+  height (`map.json` `pos`, 0 without it); every retail nebula object sits at z = 0 (the World and SinglePlayer `.twt` placements, #976).
 - **Membership**: whenever more than 1.5 s of game time has passed since the last refresh, a nebula rebuilds its inside list from
   ships and from bases/islands only (mines, shells, rocks, dragons and other nebulae are never listed). The previous inside list is
   first copied to the left list and the inside list emptied; an object found inside is appended to the inside list and erased from
@@ -139,8 +139,9 @@ Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind)
 - **Computer captains**: every nebula object (cloud, storm or meteor) is a sphere obstacle for the collision avoider; a nebula object
   has no collision shape, so it is the default unit bounding sphere: radius 1 around the nebula object's own position (not the polygon
   centre). Remake: `nebula::avoid_spheres` feeds `ship::flee`, the sphere at the `map.json` nebula's `pos` (the object's placement,
-  #976; moved with the nebula); a nebula without `pos` (an older import, a mod) uses the polygon's centre. On the retail maps the
-  two points are often hundreds of units apart (about 380 on Red Rover, 330 on Storm Front). `Nebula Occlusion` blocks sensors/line of sight through the polygon
+  #976; moved with the nebula); a nebula without `pos` (an older import, a mod) uses the polygon's centre. On most retail nebulae
+  the two points are within about 90 units; on three they are far apart: Border Dispute's Boranaz Nebula (object at the origin,
+  about 1540), Red Rover (about 380) and Storm Front (about 330). `Nebula Occlusion` blocks sensors/line of sight through the polygon
   (`environment.rs`).
 - Damage tables: lightning, wind and meteor strikes use the separate `Terrain_Nebula.wot` potentials exported to `data/nebula.json`,
   applied through the shared damage pipeline. For cloth, wind is 5-7 damage versus lightning's 15-40; for wood, meteors are 5-10.

@@ -170,6 +170,9 @@ class EnvironmentExportTests(unittest.TestCase):
  {{
 {setup.replace("'N'", "'Bare'")}  World Object ID Int 10
 {numbers} }}
+ 00000002 Action List
+ {{
+{setup.replace("'N'", "'NoId'")}{numbers} }}
 }}
 \tID Int 9
 \tType String 'Terrain_Nebula'
@@ -178,11 +181,19 @@ class EnvironmentExportTests(unittest.TestCase):
 \t\tPosition Vector3( 30.0, -40.0, 0.0 )
 \t\tOrientation Matrix33( 1,0,0,0,1,0,0,0,1 )
 \t}}
+\tType String 'Rock'
+\t00000014 State
+\t{{
+\t\tPosition Vector3( 7.0, 8.0, 0.0 )
+\t\tOrientation Matrix33( 1,0,0,0,1,0,0,0,1 )
+\t}}
 """
-        n, bare = nebulae(text, "World/X.twt")
-        # #976: the object's placement is the avoidance sphere; an object the map does not place gets no pos
+        n, bare, no_id = nebulae(text, "World/X.twt")
+        # #976: the object's placement is the avoidance sphere; an object the map does not place, or a setup naming no
+        # object, gets no pos (not the position of a placement without an ID)
         self.assertEqual(n["pos"], [30, -40, 0])
         self.assertNotIn("pos", bare)
+        self.assertNotIn("pos", no_id)
 
     @needs_assets
     def test_mission01_environment_assets_and_retail_groups_exist(self):

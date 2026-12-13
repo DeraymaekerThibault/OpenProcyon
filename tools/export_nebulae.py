@@ -34,7 +34,11 @@ def nebulae(text, source):
     m = parse_mission(text)
     env = m["environment"]
     # where each world object is placed: the nebula object's position is the AI's avoidance sphere (#976)
-    placed = {o["id"]: o["pos"] for o in objects(parse_text(text, source)[0])}
+    placed = {
+        o["id"]: o["pos"]
+        for o in objects(parse_text(text, source)[0])
+        if o["id"] is not None
+    }
     out = []
     for n in env["nebulae"]:
 
