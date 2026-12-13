@@ -214,17 +214,36 @@ struct RockLibrary {
     puff_mat: Handle<StandardMaterial>,
 }
 
-/// Which material the chips of a breakup actually copied, keyed by the fragment entity. The mesh swap logs it later,
-/// once that fragment's scene has loaded and the shard decision is real.
+/// What the mesh swap decided, and which chip material the burst copied. The survey logs both once the scene is in.
+#[derive(Clone, Copy)]
+struct Drawn {
+    shard: &'static str,
+    where_: &'static str,
+    caps: u32,
+    material: &'static str,
+}
+
 #[derive(Resource, Default)]
 struct BreakNotes {
     kind: std::collections::HashMap<Entity, &'static str>,
+    drawn: std::collections::HashMap<Entity, Drawn>,
 }
 
-/// One line per drawn breakup mesh. `shard` is whether the slice replaced the retail mesh, `where` is `child`, `root`
-/// or `hidden`, `material` and `debris_material` are `surface`, `standard`, `untextured` or `unknown`.
-fn log_breakup(slot: u8, shard: &str, where_: &str, caps: u32, material: &str, debris: u32, debris_material: &str) {
-    info!("asteroid breakup: slot={slot} shard={shard} where={where_} caps={caps} material={material} debris={debris} debris_material={debris_material}");
+/// Logged once the fragment's scene is in. `meshes` is every mesh entity under it. `skipped` is each one the shard
+/// swap did not take, as `reason:alpha_mode` (and the material name when the scene has one), separated by `;`.
+fn log_breakup(slot: u8, drawn: Drawn, debris: u32, debris_material: &str, meshes: usize, skipped: &str, effects: usize) {
+    info!(
+        "asteroid breakup: slot={slot} shard={} where={} caps={} material={} debris={debris} debris_material={debris_material} meshes={meshes} skipped={skipped} effects={effects}",
+        drawn.shard, drawn.where_, drawn.caps, drawn.material
+    );
+}
+
+fn remember(notes: Option<&mut BreakNotes>, root: Entity, drawn: Drawn) {
+    let Some(notes) = notes else { return };
+    if notes.drawn.get(&root).is_some_and(|d| d.shard == "yes") && drawn.shard != "yes" {
+        return;
+    }
+    notes.drawn.insert(root, drawn);
 }
 
 /// A cosmetic chip or dust puff. No collider and no `Asteroid`, so it is not part of the battle.
@@ -254,6 +273,9 @@ pub fn plugin(app: &mut App, look: &Look) {
         app.add_systems(Update, (style_surfaces, style_classic).chain().after(super::surfaces::surfaces));
     } else {
         app.add_systems(Update, style_classic);
+    }
+    if look.asteroids.as_ref().is_some_and(|a| a.mesh.as_ref().is_some_and(|m| m.enable && m.shards)) {
+        app.add_systems(Update, survey_break.after(style_classic));
     }
 }
 
@@ -288,7 +310,8 @@ fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut i
     let chunk = meshes.add(chunk_mesh);
     let puff = meshes.add(super::asteroid_mesh::puff_quad());
     let puff_tex = images.add(super::asteroid_mesh::puff_image());
-    let puff_mat = materials.add(StandardMaterial { base_color_texture: Some(puff_tex), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
+    let puff_mat =
+        materials.add(StandardMaterial { base_color_texture: Some(puff_tex), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, double_sided: true, ..default() });
     commands.insert_resource(RockLibrary { handles, shards, caps, chunk, puff, puff_mat });
 }
 
@@ -337,13 +360,13 @@ fn cosmetic_debris(
                 None => {}
             }
         }
-        // One soft billboard, about a fifth of the parent. It does not cast: the shadow pass would draw the card solid.
-        let puff_scale = (shard.extent * 0.22).max(0.4);
+        // Above the cut, about half the parent, so it is outside the pieces once the flash thins. It does not cast.
+        let puff_scale = (shard.extent * 0.5).max(1.5);
         commands.spawn((
             Mesh3d(library.puff.clone()),
             MeshMaterial3d(library.puff_mat.clone()),
-            Transform::from_translation(shard.at + Vec3::Y * shard.extent * 0.08).with_scale(Vec3::splat(puff_scale * 0.35)),
-            Debris { velocity: Vec3::Y * shard.extent * 0.15, spin: Vec3::Y * 0.4, life: spec.debris_seconds, age: 0.0, start: puff_scale, puff: true },
+            Transform::from_translation(shard.at + Vec3::Y * shard.extent * 0.35).with_scale(Vec3::splat(puff_scale)),
+            Debris { velocity: Vec3::Y * shard.extent * 0.12, spin: Vec3::ZERO, life: spec.debris_seconds, age: 0.0, start: puff_scale, puff: true },
             bevy::light::NotShadowCaster,
         ));
     }
@@ -387,7 +410,12 @@ fn copied_rock_material(
     classic
 }
 
-fn drift_debris(mut commands: Commands, time: Res<Time>, cams: Query<&GlobalTransform, With<Camera3d>>, mut bits: Query<(Entity, &mut Transform, &mut Debris)>) {
+fn drift_debris(
+    mut commands: Commands,
+    time: Res<Time>,
+    cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
+    mut bits: Query<(Entity, &mut Transform, &mut Debris)>,
+) {
     let dt = time.delta_secs();
     let cam = cams.iter().next().map(|c| c.translation());
     for (e, mut tf, mut bit) in &mut bits {
@@ -407,8 +435,9 @@ fn drift_debris(mut commands: Commands, time: Res<Time>, cams: Query<&GlobalTran
         let u = (bit.age / bit.life.max(0.05)).clamp(0.0, 1.0);
         let mut scale = bit.start;
         if bit.puff {
-            let appear = (bit.age / 1.2).clamp(0.0, 1.0);
-            scale *= 0.35 + 0.65 * appear;
+            // Already most of its size: the flash covers the first moment, and a puff that grows up from nothing never reads.
+            let appear = (bit.age / 0.6).clamp(0.0, 1.0);
+            scale *= 0.85 + 0.15 * appear;
         }
         if u > 0.7 {
             scale *= 1.0 - (u - 0.7) / 0.3;
@@ -432,8 +461,8 @@ fn replace_mesh(
     assets: &mut Assets<Mesh>,
     library: &RockLibrary,
     shards: &Query<&crate::combat::BreakShard>,
-    material: &str,
-    debris_material: &str,
+    material: &'static str,
+    notes: Option<&mut BreakNotes>,
 ) {
     if library.handles.is_empty() {
         return;
@@ -452,10 +481,10 @@ fn replace_mesh(
     } else {
         (library.handles[index].clone(), 0, false)
     };
-    if let Some(s) = broken {
+    if broken.is_some() {
         let where_ = if physics_root { "root" } else { "child" };
         let shard = if applied { "yes" } else { "no" };
-        log_breakup(s.slot, shard, where_, caps, material, spec.debris, debris_material);
+        remember(notes, root, Drawn { shard, where_, caps, material });
     }
     if physics_root {
         // The mesh shares the collider's entity. Bake the size into the vertices and leave the transform alone.
@@ -468,17 +497,166 @@ fn replace_mesh(
     *tf = super::asteroid_mesh::fit(*tf, min, max);
 }
 
-fn debris_kind(notes: Option<&BreakNotes>, root: Entity) -> &'static str {
-    notes.and_then(|n| n.kind.get(&root).copied()).unwrap_or("unknown")
-}
-
 /// A breakup fragment often keeps a second, untextured retail face (the pale cut). It is not restyled and it is not
 /// the shard, so it used to draw in front of the cap, pixel for pixel the old mesh. Hide it.
-fn hide_retail_cut(commands: &mut Commands, entity: Entity, root: Entity, rock: &Asteroids, shards: &Query<&crate::combat::BreakShard>, notes: Option<&BreakNotes>) {
-    let Some(spec) = rock.mesh.as_ref().filter(|m| m.enable && m.shards) else { return };
-    let Ok(s) = shards.get(root) else { return };
-    log_breakup(s.slot, "no", "hidden", 0, "untextured", spec.debris, debris_kind(notes, root));
+fn hide_retail_cut(commands: &mut Commands, entity: Entity, root: Entity, rock: &Asteroids, shards: &Query<&crate::combat::BreakShard>, notes: Option<&mut BreakNotes>) {
+    if rock.mesh.as_ref().is_none_or(|m| !m.enable || !m.shards) || shards.get(root).is_err() {
+        return;
+    }
+    remember(notes, root, Drawn { shard: "no", where_: "hidden", caps: 0, material: "untextured" });
     commands.entity(entity).insert((Visibility::Hidden, RockLook));
+}
+
+#[derive(Component)]
+struct BreakSurvey {
+    key: u32,
+}
+
+/// Meshes under the fragment the shard swap did not take, plus any blended mesh the death effect spawned beside it.
+/// The swap only sees `Added` materials of the kinds it styles, so a blend primitive or an effect mesh never logged `where=hidden`.
+fn survey_break(
+    mut commands: Commands,
+    look: Res<Look>,
+    notes: Option<Res<BreakNotes>>,
+    shards: Query<(Entity, &crate::combat::BreakShard, Option<&BreakSurvey>)>,
+    children: Query<&Children>,
+    meshes: Query<&Mesh3d>,
+    surfaces: Query<&MeshMaterial3d<SurfaceMaterial>>,
+    standards: Query<&MeshMaterial3d<StandardMaterial>>,
+    names: Query<&bevy::gltf::GltfMaterialName>,
+    plain: Res<Assets<StandardMaterial>>,
+    styled: Res<Assets<SurfaceMaterial>>,
+    effects: Query<(Entity, &GlobalTransform, Option<&Children>), With<crate::fx::Fx>>,
+) {
+    let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.as_ref()).filter(|m| m.enable && m.shards) else { return };
+    for (root, shard, survey) in &shards {
+        let mut under = Vec::new();
+        descendants(root, &children, &mut under);
+        let mesh_ents: Vec<Entity> = under.into_iter().filter(|e| meshes.get(*e).is_ok()).collect();
+        if mesh_ents.is_empty() {
+            continue;
+        }
+        let mut skipped = Vec::new();
+        for e in &mesh_ents {
+            if let Some(hit) = mesh_skip(*e, &surfaces, &standards, &names, &plain, &styled) {
+                if hit.reason != "unloaded" {
+                    commands.entity(*e).insert((Visibility::Hidden, RockLook));
+                }
+                skipped.push(hit);
+            }
+        }
+        let mut effects_n = 0usize;
+        let reach = (shard.extent * 1.5).max(2.0);
+        for (fx, gt, kids) in &effects {
+            if gt.translation().distance_squared(shard.at) > reach * reach {
+                continue;
+            }
+            effects_n += 1;
+            let mut extra = vec![fx];
+            if let Some(kids) = kids {
+                extra.extend(kids.iter());
+            }
+            for e in extra {
+                if meshes.get(e).is_err() {
+                    continue;
+                }
+                let Some(mut hit) = mesh_skip(e, &surfaces, &standards, &names, &plain, &styled) else { continue };
+                let unloaded = hit.reason == "unloaded";
+                hit.reason = "fx-mesh";
+                if !unloaded {
+                    commands.entity(e).insert((Visibility::Hidden, RockLook));
+                }
+                skipped.push(hit);
+            }
+        }
+        let key = ((mesh_ents.len() as u32) << 16) | ((effects_n as u32) << 8) | skipped.len() as u32;
+        if survey.is_some_and(|s| s.key == key) {
+            continue;
+        }
+        let drawn = notes.as_ref().and_then(|n| n.drawn.get(&root).copied()).unwrap_or(Drawn { shard: "no", where_: "unseen", caps: 0, material: "none" });
+        let debris_material = notes.as_ref().and_then(|n| n.kind.get(&root).copied()).unwrap_or("unknown");
+        let skipped_text = if skipped.is_empty() { "none".to_string() } else { skipped.iter().map(Skip::label).collect::<Vec<_>>().join(";") };
+        log_breakup(shard.slot, drawn, spec.debris, debris_material, mesh_ents.len(), &skipped_text, effects_n);
+        commands.entity(root).insert(BreakSurvey { key });
+    }
+}
+
+fn descendants(root: Entity, children: &Query<&Children>, out: &mut Vec<Entity>) {
+    let mut stack = vec![root];
+    let mut seen = 0;
+    while let Some(e) = stack.pop() {
+        seen += 1;
+        if seen > 64 {
+            break;
+        }
+        if e != root {
+            out.push(e);
+        }
+        if let Ok(kids) = children.get(e) {
+            stack.extend(kids.iter());
+        }
+    }
+}
+
+struct Skip {
+    reason: &'static str,
+    alpha: &'static str,
+    name: String,
+}
+
+impl Skip {
+    fn label(&self) -> String {
+        let name = self.name.replace([';', ':', ' '], "_");
+        if name.is_empty() { format!("{}:{}", self.reason, self.alpha) } else { format!("{}:{}:{name}", self.reason, self.alpha) }
+    }
+}
+
+fn mesh_skip(
+    entity: Entity,
+    surfaces: &Query<&MeshMaterial3d<SurfaceMaterial>>,
+    standards: &Query<&MeshMaterial3d<StandardMaterial>>,
+    names: &Query<&bevy::gltf::GltfMaterialName>,
+    plain: &Assets<StandardMaterial>,
+    styled: &Assets<SurfaceMaterial>,
+) -> Option<Skip> {
+    let name = names.get(entity).map(|n| n.0.clone()).unwrap_or_default();
+    if let Ok(mat) = surfaces.get(entity) {
+        let Some(m) = styled.get(&mat.0) else { return Some(Skip { reason: "unloaded", alpha: "none", name }) };
+        if paintable(&m.base) {
+            return None;
+        }
+        return Some(Skip { reason: skip_reason(&m.base), alpha: alpha_label(m.base.alpha_mode), name });
+    }
+    if let Ok(mat) = standards.get(entity) {
+        let Some(m) = plain.get(&mat.0) else { return Some(Skip { reason: "unloaded", alpha: "none", name }) };
+        if paintable(m) {
+            return None;
+        }
+        return Some(Skip { reason: skip_reason(m), alpha: alpha_label(m.alpha_mode), name });
+    }
+    Some(Skip { reason: "no-material", alpha: "none", name })
+}
+
+fn skip_reason(mat: &StandardMaterial) -> &'static str {
+    if mat.unlit {
+        "unlit"
+    } else if mat.base_color_texture.is_none() {
+        "untextured"
+    } else {
+        alpha_label(mat.alpha_mode)
+    }
+}
+
+fn alpha_label(mode: AlphaMode) -> &'static str {
+    match mode {
+        AlphaMode::Opaque => "opaque",
+        AlphaMode::Mask(_) => "mask",
+        AlphaMode::Blend => "blend",
+        AlphaMode::Premultiplied => "premultiplied",
+        AlphaMode::AlphaToCoverage => "coverage",
+        AlphaMode::Add => "add",
+        AlphaMode::Multiply => "multiply",
+    }
 }
 
 fn style_surfaces(
@@ -491,14 +669,14 @@ fn style_surfaces(
     mut materials: ResMut<Assets<SurfaceMaterial>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
-    notes: Option<Res<BreakNotes>>,
+    mut notes: Option<ResMut<BreakNotes>>,
 ) {
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
     for (e, mat, mesh, mut tf) in &mut meshes {
         let Some((root, id, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
         let Some(current) = materials.get(&mat.0).cloned() else { continue };
         if !paintable(&current.base) {
-            hide_retail_cut(&mut commands, e, root, &rock, &shards, notes.as_deref());
+            hide_retail_cut(&mut commands, e, root, &rock, &shards, notes.as_deref_mut());
             continue;
         }
         let seed = seed_of(root);
@@ -512,7 +690,7 @@ fn style_surfaces(
             commands.entity(e).insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
-            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "surface", debris_kind(notes.as_deref(), root));
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "surface", notes.as_deref_mut());
         }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
@@ -531,14 +709,14 @@ fn style_classic(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
-    notes: Option<Res<BreakNotes>>,
+    mut notes: Option<ResMut<BreakNotes>>,
 ) {
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
     for (e, mat, mesh, mut tf) in &mut meshes {
         let Some((root, id, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
         let Some(current) = materials.get(&mat.0).cloned() else { continue };
         if !paintable(&current) {
-            hide_retail_cut(&mut commands, e, root, &rock, &shards, notes.as_deref());
+            hide_retail_cut(&mut commands, e, root, &rock, &shards, notes.as_deref_mut());
             continue;
         }
         let seed = seed_of(root);
@@ -551,7 +729,7 @@ fn style_classic(
             commands.entity(e).insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
-            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "standard", debris_kind(notes.as_deref(), root));
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "standard", notes.as_deref_mut());
         }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
@@ -902,5 +1080,40 @@ mod tests {
                 assert_eq!(got, rock_mat, "chunks wear the parent's lit textured material, not the grey fallback");
             }
         }
+    }
+
+    #[test]
+    fn the_break_survey_hides_a_blended_face_and_leaves_the_lit_rock() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SurfaceMaterial>()
+            .insert_resource(Look::parse(&serde_json::json!({"asteroids": {"mesh": {"enable": true, "shards": true}}})))
+            .add_systems(Update, survey_break);
+        let rock = textured(app.world_mut(), false, AlphaMode::Opaque);
+        let glass = textured(app.world_mut(), false, AlphaMode::Blend);
+        let (root, solid, pale) = {
+            let w = app.world_mut();
+            let solid_mesh = w.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+            let pale_mesh = w.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+            let solid = w.spawn((Mesh3d(solid_mesh), MeshMaterial3d(rock), bevy::gltf::GltfMaterialName("rock.tga".into()))).id();
+            let node = w.spawn_empty().id();
+            let pale = w.spawn((Mesh3d(pale_mesh), MeshMaterial3d(glass), bevy::gltf::GltfMaterialName("fade.tga".into()))).id();
+            w.entity_mut(node).add_child(pale);
+            let root = w.spawn(crate::combat::Asteroid::new_for_test()).id();
+            w.entity_mut(root).insert(crate::combat::BreakShard { slot: 1, at: Vec3::ZERO, extent: 8.0, parent: root });
+            w.entity_mut(root).add_child(solid);
+            w.entity_mut(root).add_child(node);
+            (root, solid, pale)
+        };
+        let mut drawn = std::collections::HashMap::new();
+        drawn.insert(root, Drawn { shard: "yes", where_: "child", caps: 12, material: "surface" });
+        app.insert_resource(BreakNotes { kind: std::collections::HashMap::new(), drawn });
+        app.update();
+        let w = app.world();
+        assert!(w.get::<Visibility>(solid).is_none(), "the lit rock stays");
+        assert_eq!(w.get::<Visibility>(pale).copied(), Some(Visibility::Hidden), "the blended cut is hidden");
     }
 }

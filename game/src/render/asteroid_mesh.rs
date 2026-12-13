@@ -48,7 +48,7 @@ pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> (Mesh, u
     let caps = (piece_ix.len() / 3).saturating_sub(cap_from) as u32;
     // Sit the cap just proud of the rim, then fit. Otherwise the cap and the shell edge share a plane and the
     // depth test punches holes through the cut.
-    lift_cap(&mut piece, &piece_ix, cap_from, -n, 0.02);
+    lift_cap(&mut piece, &piece_ix, cap_from, -n, 0.004);
     fit_unit_cube(&mut piece);
     facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n);
     (mesh, caps)
@@ -218,11 +218,12 @@ pub(super) fn puff_image() -> Image {
             let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
             let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
             let fall = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
+            // A wide, nearly opaque centre. The squared falloff from before faded out before it cleared the flash.
             let i = ((y * N + x) * 4) as usize;
-            data[i] = 196;
-            data[i + 1] = 176;
-            data[i + 2] = 152;
-            data[i + 3] = (fall * fall * 170.0) as u8;
+            data[i] = 210;
+            data[i + 1] = 190;
+            data[i + 2] = 165;
+            data[i + 3] = (fall * 230.0) as u8;
         }
     }
     Image::new(Extent3d { width: N, height: N, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::default())
@@ -293,7 +294,7 @@ fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 
     let cross = |a: Vec3, b: Vec3, sa: f32, sb: f32| a + (b - a) * (sa / (sa - sb));
     let mut out = Vec::new();
     let mut ix = Vec::new();
-    let mut rim = Vec::new();
+    let mut rim: Vec<(Vec3, Vec3)> = Vec::new();
     let push = |out: &mut Vec<[f32; 3]>, ix: &mut Vec<u32>, a: Vec3, b: Vec3, c: Vec3| {
         let base = out.len() as u32;
         out.push(a.to_array());
@@ -315,8 +316,7 @@ fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 
                 let (j, k) = ((i + 1) % 3, (i + 2) % 3);
                 let (pj, pk) = (cross(p[i], p[j], s[i], s[j]), cross(p[i], p[k], s[i], s[k]));
                 push(&mut out, &mut ix, p[i], pj, pk);
-                rim.push(pj);
-                rim.push(pk);
+                rim.push((pj, pk));
             }
             2 => {
                 let o = (0..3).find(|&i| s[i] < 0.0).unwrap();
@@ -325,21 +325,157 @@ fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 
                 let b = cross(p[k], p[o], s[k], s[o]);
                 push(&mut out, &mut ix, p[j], a, b);
                 push(&mut out, &mut ix, p[j], b, p[k]);
-                rim.push(a);
-                rim.push(b);
+                rim.push((a, b));
             }
             _ => {}
         }
     }
     let cap_from = ix.len() / 3;
-    for (a, b, c) in cap_fan(&rim, -n) {
+    for (a, b, c) in cap_from_edges(&rim, -n) {
         push(&mut out, &mut ix, a, b, c);
     }
     (out, ix, cap_from)
 }
 
-/// A fan that fills the cut. Wound so the geometric normal points along `outward`.
-fn cap_fan(points: &[Vec3], outward: Vec3) -> Vec<(Vec3, Vec3, Vec3)> {
+/// Fill the cut. The rim is the clipped edges, chained into loops and ear-clipped, so a concave opening is covered
+/// instead of bridged by its convex hull (that bridge leaves the bite open, or lays triangles across it).
+fn cap_from_edges(edges: &[(Vec3, Vec3)], outward: Vec3) -> Vec<(Vec3, Vec3, Vec3)> {
+    let loops = loops_from_edges(edges);
+    let covered = loops.iter().map(Vec::len).sum::<usize>();
+    if covered + 1 < edges.len() || loops.is_empty() {
+        let pts: Vec<Vec3> = edges.iter().flat_map(|(a, b)| [*a, *b]).collect();
+        return hull_fan(&pts, outward);
+    }
+    let mut tris = Vec::new();
+    for loop_pts in &loops {
+        tris.extend(triangulate_loop(loop_pts, outward));
+    }
+    tris
+}
+
+/// Ear-clip one planar loop. Triangle area matches the loop, and every triangle faces `outward`.
+pub(super) fn triangulate_loop(points: &[Vec3], outward: Vec3) -> Vec<(Vec3, Vec3, Vec3)> {
+    let (u, v, _) = planar_axes(outward);
+    let mut poly: Vec<(f32, f32, Vec3)> = points.iter().map(|p| (p.dot(u), p.dot(v), *p)).collect();
+    poly.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5);
+    if poly.len() >= 2 {
+        let a = poly[0];
+        let b = poly[poly.len() - 1];
+        if (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5 {
+            poly.pop();
+        }
+    }
+    if poly.len() < 3 {
+        return Vec::new();
+    }
+    let mut idx: Vec<usize> = (0..poly.len()).collect();
+    let sign = loop_sign(&poly, &idx);
+    let mut tris = Vec::new();
+    let mut guard = 0;
+    while idx.len() > 3 && guard < poly.len() * poly.len() {
+        guard += 1;
+        let m = idx.len();
+        let mut ear = None;
+        for i in 0..m {
+            let (i0, i1, i2) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            if is_ear(&poly, &idx, i0, i1, i2, sign) {
+                ear = Some(i);
+                break;
+            }
+        }
+        let Some(i) = ear else { break };
+        let (i0, i1, i2) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+        tris.push((poly[i0].2, poly[i1].2, poly[i2].2));
+        idx.remove(i);
+    }
+    if idx.len() == 3 {
+        tris.push((poly[idx[0]].2, poly[idx[1]].2, poly[idx[2]].2));
+    } else if idx.len() > 3 {
+        let rest: Vec<Vec3> = idx.iter().map(|&i| poly[i].2).collect();
+        tris.extend(hull_fan(&rest, outward));
+    }
+    if let Some((a, b, c)) = tris.first().copied()
+        && (b - a).cross(c - a).dot(outward) < 0.0
+    {
+        for (a, b, _) in &mut tris {
+            std::mem::swap(a, b);
+        }
+    }
+    tris
+}
+
+fn loop_sign(poly: &[(f32, f32, Vec3)], idx: &[usize]) -> f32 {
+    let mut area = 0.0;
+    for i in 0..idx.len() {
+        let (a, b) = (poly[idx[i]], poly[idx[(i + 1) % idx.len()]]);
+        area += a.0 * b.1 - b.0 * a.1;
+    }
+    if area < 0.0 { -1.0 } else { 1.0 }
+}
+
+fn is_ear(poly: &[(f32, f32, Vec3)], idx: &[usize], i0: usize, i1: usize, i2: usize, sign: f32) -> bool {
+    let (a, b, c) = (Vec2::new(poly[i0].0, poly[i0].1), Vec2::new(poly[i1].0, poly[i1].1), Vec2::new(poly[i2].0, poly[i2].1));
+    let cross = (b - a).perp_dot(c - a);
+    if cross * sign <= 1e-8 {
+        return false;
+    }
+    for &j in idx {
+        if j == i0 || j == i1 || j == i2 {
+            continue;
+        }
+        let p = Vec2::new(poly[j].0, poly[j].1);
+        if point_in_tri(p, a, b, c) {
+            return false;
+        }
+    }
+    true
+}
+
+fn point_in_tri(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let side = |u: Vec2, v: Vec2| (v - u).perp_dot(p - u);
+    let (ab, bc, ca) = (side(a, b), side(b, c), side(c, a));
+    ab > 1e-8 && bc > 1e-8 && ca > 1e-8 || ab < -1e-8 && bc < -1e-8 && ca < -1e-8
+}
+
+fn loops_from_edges(edges: &[(Vec3, Vec3)]) -> Vec<Vec<Vec3>> {
+    let key = |p: Vec3| ((p.x * 1_000.0).round() as i32, (p.y * 1_000.0).round() as i32, (p.z * 1_000.0).round() as i32);
+    let mut adj: std::collections::HashMap<(i32, i32, i32), Vec<usize>> = std::collections::HashMap::new();
+    for (i, (a, b)) in edges.iter().enumerate() {
+        adj.entry(key(*a)).or_default().push(i);
+        adj.entry(key(*b)).or_default().push(i);
+    }
+    let mut unused = vec![true; edges.len()];
+    let mut loops = Vec::new();
+    for start in 0..edges.len() {
+        if !unused[start] {
+            continue;
+        }
+        unused[start] = false;
+        let mut pts = vec![edges[start].0, edges[start].1];
+        loop {
+            let end = *pts.last().unwrap();
+            let Some(cands) = adj.get(&key(end)) else { break };
+            let Some(i) = cands.iter().copied().find(|&i| unused[i]) else { break };
+            unused[i] = false;
+            let (a, b) = edges[i];
+            let next = if key(a) == key(end) { b } else { a };
+            if key(next) == key(pts[0]) {
+                break;
+            }
+            pts.push(next);
+            if pts.len() > edges.len() + 2 {
+                break;
+            }
+        }
+        if pts.len() >= 3 {
+            loops.push(pts);
+        }
+    }
+    loops
+}
+
+/// Convex fallback when the rim edges do not chain into a loop.
+fn hull_fan(points: &[Vec3], outward: Vec3) -> Vec<(Vec3, Vec3, Vec3)> {
     if points.len() < 3 {
         return Vec::new();
     }
@@ -411,10 +547,10 @@ fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f
             break;
         }
         let (a, mut b, mut c) = (Vec3::from_array(positions[corner[0] as usize]), Vec3::from_array(positions[corner[1] as usize]), Vec3::from_array(positions[corner[2] as usize]));
-        let centroid = (a + b + c) / 3.0;
-        // Winding and the normal stay locked together. The hint is the cut's outward direction for a cap, and the
-        // triangle's own centre for the shell (the icosphere is wound that way, and a near-zero cap centre must not flip it).
-        let hint = if tri >= cap_from { outward } else { centroid.normalize_or(Vec3::Y) };
+        // The cap must face out of the cut. The shell keeps the clip's winding: recentering the piece puts some
+        // outward faces on the far side of the new origin, and flipping those to follow the centre opens a hole.
+        let geo = (b - a).cross(c - a);
+        let hint = if tri >= cap_from { outward } else { geo.normalize_or(outward) };
         if (b - a).cross(c - a).dot(hint) < 0.0 {
             std::mem::swap(&mut b, &mut c);
         }
@@ -642,15 +778,15 @@ mod tests {
         assert!(n > 8 && n <= 2000, "{n}");
         let ix = indices_u32(&a);
         let pos = positions(&a);
+        let Some(VertexAttributeValues::Float32x3(normals)) = a.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
         for tri in ix.chunks(3) {
             let (p, q, r) = (Vec3::from_array(pos[tri[0] as usize]), Vec3::from_array(pos[tri[1] as usize]), Vec3::from_array(pos[tri[2] as usize]));
-            let centre = (p + q + r) / 3.0;
             let geo = (q - p).cross(r - p);
-            if centre.length() > 0.2 {
-                assert!(geo.dot(centre) > 0.0, "inward winding at {centre:?}");
+            if geo.length_squared() > 1e-10 {
+                let stored = Vec3::from_array(normals[tri[0] as usize]);
+                assert!(geo.normalize().dot(stored) > 0.2, "winding and the stored normal disagree");
             }
         }
-        let Some(VertexAttributeValues::Float32x3(normals)) = a.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
         for normal in normals {
             let v = Vec3::from_array(*normal);
             assert!(v.is_finite() && (v.length() - 1.0).abs() < 1e-3, "{v:?}");
@@ -674,16 +810,10 @@ mod tests {
             let (mesh, caps) = build_shard(carve, 1, slot);
             assert!(caps > 0, "slot {slot} has no cap");
             let outward = -shard_plane(slot).0;
-            let pos = positions(&mesh);
             let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
             let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!("cap colour") };
             let mut cap_faces = 0;
             for tri in indices_u32(&mesh).chunks(3) {
-                let (a, b, c) = (Vec3::from_array(pos[tri[0] as usize]), Vec3::from_array(pos[tri[1] as usize]), Vec3::from_array(pos[tri[2] as usize]));
-                let centre = (a + b + c) / 3.0;
-                if centre.length() > 0.2 {
-                    assert!((b - a).cross(c - a).dot(centre) > 0.0, "slot {slot} winds inward at {centre:?}");
-                }
                 if colors[tri[0] as usize][0] < 0.9 {
                     let normal = Vec3::from_array(normals[tri[0] as usize]);
                     assert!(normal.dot(outward) > 0.4, "slot {slot} cap normal {normal:?} does not face {outward:?}");
@@ -692,6 +822,32 @@ mod tests {
             }
             assert!(cap_faces >= 1, "slot {slot} drew no cap");
         }
+    }
+
+    #[test]
+    fn a_concave_cap_covers_the_loop_and_faces_out() {
+        // A block with a rectangular bite. A convex hull would bridge the bite and the areas would not match.
+        let loop_pts = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(3.0, 2.0, 0.0),
+            Vec3::new(3.0, 3.0, 0.0),
+            Vec3::new(0.0, 3.0, 0.0),
+        ];
+        let outward = Vec3::Z;
+        let tris = triangulate_loop(&loop_pts, outward);
+        assert!(tris.len() >= 6, "the bite needs more than a hull fan, got {}", tris.len());
+        let mut area = 0.0;
+        for (a, b, c) in &tris {
+            let geo = (*b - *a).cross(*c - *a);
+            assert!(geo.dot(outward) > 0.0, "a cap triangle faces into the rock: {geo:?}");
+            area += geo.dot(outward).abs() * 0.5;
+        }
+        // 3×3 square minus the 2×1 bite.
+        assert!((area - 7.0).abs() < 1e-3, "cap area {area} does not match the loop");
     }
 
     fn uv_ratios(mesh: &Mesh) -> Vec<f32> {
