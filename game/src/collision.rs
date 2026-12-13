@@ -742,7 +742,11 @@ pub fn sail(
             continue;
         }
         let class = &lib.classes[s.class];
-        let course = crate::ship::Course { loops: captains.get(e).is_ok_and(|(_, o)| o.looping().is_some()), detour: avoiders.get(&e).and_then(|a| a.detour) };
+        let course = crate::ship::Course {
+            loops: captains.get(e).is_ok_and(|(_, o)| o.looping().is_some()),
+            detour: avoiders.get(&e).and_then(|a| a.detour),
+            attack: captains.get(e).is_ok_and(|(h, _)| h.own_course.is_some() && s.waypoints.last() == h.own_course.as_ref()),
+        };
         let towed = tows.iter().any(|link| link.1 == e);
         if s.towed != towed {
             s.towed = towed;

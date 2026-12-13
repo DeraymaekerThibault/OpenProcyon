@@ -370,11 +370,11 @@ fn g(x: f32, y: f32) -> Vec3 {
 fn the_first_point_is_reached_once_the_ship_is_past_the_line_through_it() {
     let path = vec![g(0.0, 0.0), g(0.0, 50.0), g(0.0, 130.0)];
     let (mut wp, mut taken) = (path.clone(), None);
-    assert!(!reached(&mut wp, 0, &mut taken, g(0.0, -8.0), Some(24.0), 0.0), "8 units short of it: not reached");
-    assert!(!reached(&mut wp, 0, &mut taken, g(0.0, 0.0), Some(24.0), 0.0), "on the point itself: not yet past it");
-    assert!(reached(&mut wp, 0, &mut taken, g(0.0, 8.0), Some(24.0), 0.0), "8 units past it: reached on the first think");
+    assert!(!reached(&mut wp, &mut taken, g(0.0, -8.0), Take { end: Some(24.0), ..Take::default() }), "8 units short of it: not reached");
+    assert!(!reached(&mut wp, &mut taken, g(0.0, 0.0), Take { end: Some(24.0), ..Take::default() }), "on the point itself: not yet past it");
+    assert!(reached(&mut wp, &mut taken, g(0.0, 8.0), Take { end: Some(24.0), ..Take::default() }), "8 units past it: reached on the first think");
     assert_eq!((&wp[..], taken), (&path[1..], Some((path[0], path[1]))));
-    assert!(reached(&mut path.clone(), 0, &mut None, g(-200.0, 1.0), Some(24.0), 0.0), "far off to the side, past the line: reached");
+    assert!(reached(&mut path.clone(), &mut None, g(-200.0, 1.0), Take { end: Some(24.0), ..Take::default() }), "far off to the side, past the line: reached");
 }
 
 /// #979: a middle point is taken once the ship crosses the corner's bisector, even 40 units from it; the line needs the point taken
@@ -387,13 +387,13 @@ fn a_middle_point_is_reached_across_the_corners_bisector() {
     let short = corner + g(-30.0, 28.0);
     assert!(past.distance(corner) > 40.0);
     let mut taken = Some((path[0], path[1]));
-    assert!(!reached(&mut path[1..].to_vec(), 0, &mut taken, short, Some(24.0), 0.0), "short of the bisector");
+    assert!(!reached(&mut path[1..].to_vec(), &mut taken, short, Take { end: Some(24.0), ..Take::default() }), "short of the bisector");
     let mut wp = path[1..].to_vec();
-    assert!(reached(&mut wp, 0, &mut taken, past, Some(24.0), 0.0), "past the bisector, 41 units off");
+    assert!(reached(&mut wp, &mut taken, past, Take { end: Some(24.0), ..Take::default() }), "past the bisector, 41 units off");
     assert_eq!((&wp[..], taken), (&path[2..], Some((path[1], path[2]))), "the last point is next");
     // The same corner as the first point of a new course: the line is across its own leg, so the ship 41 units off is not past it.
     let mut stale = Some((g(9.0, 9.0), g(9.0, 9.0)));
-    assert!(!reached(&mut path[1..].to_vec(), 0, &mut stale, corner + g(-28.0, -1.0), Some(24.0), 0.0), "a new course has no point before");
+    assert!(!reached(&mut path[1..].to_vec(), &mut stale, corner + g(-28.0, -1.0), Take { end: Some(24.0), ..Take::default() }), "a new course has no point before");
 }
 
 /// #979: the last point of a path to its end counts within 2R (R 12 here), by crossing on a looping path; a course of a single
@@ -401,16 +401,16 @@ fn a_middle_point_is_reached_across_the_corners_bisector() {
 #[test]
 fn the_last_point_counts_within_2r_a_loops_by_crossing_a_single_point_within_3() {
     let (a, b) = (g(0.0, 0.0), g(0.0, 100.0));
-    let last = |pos: Vec3, end: Option<f32>| reached(&mut vec![b], 0, &mut Some((a, b)), pos, end, 0.0);
+    let last = |pos: Vec3, end: Option<f32>| reached(&mut vec![b], &mut Some((a, b)), pos, Take { end, ..Take::default() });
     assert!(last(g(0.0, 77.0), Some(24.0)), "23 units off: reached");
     assert!(!last(g(0.0, 75.0), Some(24.0)), "25 units off: not");
     assert!(!last(g(30.0, 99.0), None), "a loop's last point: short of its line, near or not");
     assert!(last(g(300.0, 101.0), None), "a loop's last point: past its line");
-    assert!(reached(&mut vec![b], 0, &mut None, g(0.0, 97.5), Some(24.0), 0.0), "a single point: within 3");
-    assert!(!reached(&mut vec![b], 0, &mut None, g(0.0, 96.5), Some(24.0), 0.0), "a single point: not 3.5 off, whatever 2R is");
+    assert!(reached(&mut vec![b], &mut None, g(0.0, 97.5), Take { end: Some(24.0), ..Take::default() }), "a single point: within 3");
+    assert!(!reached(&mut vec![b], &mut None, g(0.0, 96.5), Take { end: Some(24.0), ..Take::default() }), "a single point: not 3.5 off, whatever 2R is");
     let detour = g(40.0, 20.0);
     let mut wp = vec![detour, b];
-    assert!(reached(&mut wp, 1, &mut Some((a, b)), g(0.0, 77.0), Some(24.0), 0.0), "the point behind the detour is the one tested");
+    assert!(reached(&mut wp, &mut Some((a, b)), g(0.0, 77.0), Take { skip: 1, end: Some(24.0), ..Take::default() }), "the point behind the detour is the one tested");
     assert_eq!(wp, [detour], "the detour stays for the avoider to take");
 }
 
@@ -668,7 +668,7 @@ fn a_broadside_attacker_circles_an_idle_ship_on_its_turning_circle() {
             let course = attack::course(routine, tf.translation, ship.heading, at, gap, range[0], i as f32 * dt, &mut None);
             let throttle = attack::throttle(routine, crate::scenario::SpawnIndex(3), tf.translation, ship.heading, course[0]).map(|_| 2.0 * min_throttle);
             (ship.throttle, ship.waypoints, ship.goal, ship.order) = (throttle, course, None, EngineOrder::Emergency);
-            helm_step(&mut ship, &mut tf, class, &h, dt, true, Default::default());
+            helm_step(&mut ship, &mut tf, class, &h, dt, true, Course { attack: true, ..default() });
             if i as f32 * dt > 120.0 {
                 let d = foe - tf.translation;
                 dists.push(Vec2::new(d.x, d.z).length());

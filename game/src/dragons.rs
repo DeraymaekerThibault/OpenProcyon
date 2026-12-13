@@ -436,7 +436,7 @@ pub(crate) fn think(
                 let end = d.looping.is_none().then_some(2.0 * class.sphere.1);
                 let d = &mut *d;
                 // Its flight halts within `ARRIVAL` of its goal, so a point counts there too (PROVISIONAL).
-                crate::ship::reached(&mut d.waypoints, 0, &mut d.taken, level, end, ARRIVAL);
+                crate::ship::reached(&mut d.waypoints, &mut d.taken, level, crate::ship::Take { end, near: ARRIVAL, ..default() });
                 d.waypoints.first().copied()
             }
         };

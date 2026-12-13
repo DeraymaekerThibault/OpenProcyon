@@ -692,6 +692,8 @@ pub struct Course {
     pub loops: bool,
     /// The collision avoider's detour, when it is the first waypoint: the ship steers for it, the avoider takes it.
     pub detour: Option<Vec3>,
+    /// The course is the computer captain's own attack course (`Take::early`).
+    pub attack: bool,
 }
 
 /// `step`, for a ship whose helm is the computer's (`ai`) or the human's.
@@ -710,8 +712,13 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
         if let Some(&wp) = ship.waypoints.first() {
             // The original ship sails straight on past the last marker at the same order and speed.
             // The last point of a course to its end counts within 2 x the collision-sphere radius R (docs/re/movement.md).
-            let (at, end) = (usize::from(course.detour == Some(wp)), (!course.loops).then_some(2.0 * class.sphere.1));
-            if !reached(&mut ship.waypoints, at, &mut ship.taken, tf.translation, end, 0.0) || at == 1 {
+            let take = Take {
+                skip: usize::from(course.detour == Some(wp)),
+                end: (!course.loops).then_some(2.0 * class.sphere.1),
+                near: 0.0,
+                early: course.attack.then_some(ship.speed.abs()),
+            };
+            if !reached(&mut ship.waypoints, &mut ship.taken, tf.translation, take) || take.skip == 1 {
                 want = Some(crate::geom::heading_of(wp - tf.translation));
             }
         } else if let Some(g) = ship.goal {
@@ -769,24 +776,41 @@ pub fn rudder_accel(gain: f32, factor: f32, v: f32, ang_vel: f32, ph: &crate::da
 /// one-point path is not traced (docs/re/movement.md "Path following").
 pub const SINGLE_POINT_REACH: f32 = 3.0;
 
-/// The waypoint follower's arrival test, for ships and dragons alike (#951, #979; docs/re/movement.md "Path following"), on the course
-/// point `waypoints[at]` (`at` 1 skips the collision avoider's detour, which the avoider takes itself). On a course of two points or more,
-/// every point but the last is reached once `pos` is on the far side of the line through it across the course (`waypoints::crossed`:
-/// perpendicular to the leg at the first point, the corner's bisector at a middle one), however far from it; the last within `end` of it
-/// (a course to its end: 2 x the collision-sphere radius for a ship), or by crossing too when `end` is None (a looping path). A course of
-/// a single point is reached within `SINGLE_POINT_REACH`. A reached point is dropped and `taken` keeps it with the point after it (the
-/// line through that one needs it). Any point also counts within `near` (a mover that halts at its goal: dragons). Returns whether it
-/// dropped one.
-pub fn reached(waypoints: &mut Vec<Vec3>, at: usize, taken: &mut Option<(Vec3, Vec3)>, pos: Vec3, end: Option<f32>, near: f32) -> bool {
+/// How the waypoint follower takes points (`reached`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Take {
+    /// The course point tested is `waypoints[skip]`: 1 skips the collision avoider's detour, which the avoider takes itself.
+    pub skip: usize,
+    /// The last point of a course to its end counts within this (a ship: 2 x its collision-sphere radius); None: by crossing, as the
+    /// others (a looping path).
+    pub end: Option<f32>,
+    /// Any point also counts within this (a mover that halts at its goal: dragons).
+    pub near: f32,
+    /// A computer captain's own attack course, at this speed: each point but the last counts within 3 s of travel (at least 3 units),
+    /// the last within 3. PROVISIONAL: the broadside circle measured on the original (docs/re/movement.md) was matched with this rule;
+    /// with the crossing test the circle grows to 70-110 units, so the attack routine's courses keep it until that routine is re-read
+    /// with the follower (#979).
+    pub early: Option<f32>,
+}
+
+/// The waypoint follower's arrival test, for ships and dragons alike (#951, #979; docs/re/movement.md "Path following"). On a course of
+/// two points or more, every point but the last is reached once `pos` is on the far side of the line through it across the course
+/// (`waypoints::crossed`: perpendicular to the leg at the first point, the corner's bisector at a middle one), however far from it; the
+/// last as `take.end` says. A course of a single point is reached within `SINGLE_POINT_REACH`. A reached point is dropped and `taken`
+/// keeps it with the point after it (the line through that one needs it). Returns whether it dropped one.
+pub fn reached(waypoints: &mut Vec<Vec3>, taken: &mut Option<(Vec3, Vec3)>, pos: Vec3, take: Take) -> bool {
+    let at = take.skip;
     let ahead = waypoints.get(at..).unwrap_or_default();
     let Some(&point) = ahead.first() else { return false };
     let next = ahead.get(1).copied();
     let before = taken.filter(|t| t.1 == point).map(|t| t.0);
     let line: Vec<Vec3> = before.into_iter().chain(ahead.iter().take(2).copied()).collect();
-    let hit = point.distance(pos) < near
-        || match (line.len(), next, end) {
-            (1, ..) => point.distance(pos) < SINGLE_POINT_REACH,
-            (_, None, Some(r)) => point.distance(pos) < r,
+    let off = point.distance(pos);
+    let hit = off < take.near
+        || match (take.early, line.len(), next, take.end) {
+            (Some(speed), _, Some(_), _) => off < (speed * 3.0).max(SINGLE_POINT_REACH),
+            (Some(_), ..) | (_, 1, ..) => off < SINGLE_POINT_REACH,
+            (_, _, None, Some(r)) => off < r,
             _ => crate::waypoints::crossed(&line, usize::from(before.is_some()), pos, true),
         };
     if hit {
