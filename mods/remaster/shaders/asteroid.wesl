@@ -110,7 +110,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let world_from_local = mesh_functions::get_world_from_local(id);
     let axes = mat3x3<f32>(world_from_local[0].xyz, world_from_local[1].xyz, world_from_local[2].xyz);
     let det = dot(axes[0], cross(axes[1], axes[2]));
-    let inv_axes = transpose(mat3x3<f32>(cross(axes[1], axes[2]), cross(axes[2], axes[0]), cross(axes[0], axes[1]))) / det;
+    // WGSL has no matrix/scalar divide. The adjugate over the determinant is the inverse.
+    let inv_axes = transpose(mat3x3<f32>(cross(axes[1], axes[2]), cross(axes[2], axes[0]), cross(axes[0], axes[1]))) * (1.0 / det);
     let local = inv_axes * (in.world_position.xyz - world_from_local[3].xyz);
     // cells per pixel: the grain fades out before it shimmers. Derivatives stay outside any branch.
     let fade = 1.0 - smoothstep(0.45, 1.3, length(dpx) * rock.params.y);

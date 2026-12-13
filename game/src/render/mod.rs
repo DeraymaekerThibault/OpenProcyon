@@ -64,6 +64,9 @@ mod tracers;
 mod trails;
 mod volnoise;
 
+#[cfg(test)]
+mod shader_check;
+
 /// The render profile's asset path.
 pub const PROFILE: &str = "data/render/look.json";
 /// Sky accents that content mods ship for skies of their own (`{"<sky>": {...sky keys...}}`, merged across mods): a mission mod
