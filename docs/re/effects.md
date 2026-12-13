@@ -472,9 +472,11 @@ piece's material and the effect and sound hooks at the end; the 5 / 7 draws only
 - Remake (`combat::damage::fire_fighting`): the crew rule above, with the same crew slots as damage control (every ship its
   own crew: bought or generic, empty slots rating-1 hands at 0.1, leadership bonuses as in crew.md). PROVISIONAL: at most one fire per section (retail allows several).
   Each burn goes through the one hit routine (`combat::shells::apply_hit`, #950): it spills when it leaves its section at 0, and a
-  burn that would take a section under the script floor is dropped whole, and that fire goes out, as one that burns its section out
-  does (PROVISIONAL: the original's rule for a fire under a floor is not read; this keeps the engine's behaviour from before #950, a
-  fire never builds up under a floor to land all at once when it lifts).
+  burn that would take a section under the script floor is dropped whole (#982; read, not yet checked in play). The tick does not
+  look at what its burns did: a fire goes out only when the crew brings it to exactly 0 or its section is at 0. Under a floor no section
+  reaches 0, so a fire whose burn is dropped burns on and doubles (less what the crew fights each tick); ignition is blocked only at a
+  floor of 1.0, so fires still start under a partial one. Once the floor is lowered or lifted, the next burn lands with the whole
+  built-up intensity (difficulty-scaled), and if it takes the section to 0 the 0.4 spill runs from it.
 
 ## Black holes (Vortex primitive, spawn, point update; Trail)
 Terrain_BlackHole_* WOTs name a render mesh, a radius, `Magnitude` (the pull, below), an ambient sound and a

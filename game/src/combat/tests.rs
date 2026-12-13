@@ -1767,38 +1767,88 @@ fn lob_cursor_sprites_follow_weapon_and_solution() {
     assert_eq!(b.cursor(), "Cursor_PrimaryShip_SetLobTarget_GravCharge_HAS_NO_FIRING_SOLUTION");
 }
 
-#[test]
-#[ignore = "needs imported assets"]
-fn a_fire_under_a_floor_goes_out_and_leaves_nothing_for_after() {
-    // Mission 4's stranded tender: a burn the script floor drops puts its fire out (PROVISIONAL, as before #950), so no fire builds up
-    // under the floor, and lifting the floor afterwards brings no burst of damage.
+/// A Cutter with one burning fire of `intensity` on a section that has neighbours, the section at `left` hit points under a script
+/// floor of `floor` hit points; returns the app, the ship, the section and the intensity the crew puts out per tick.
+fn fire_under_floor(intensity: f32, floor: f32, left: f32) -> (App, Entity, usize, f32) {
     let lib = crate::testutil::lib();
     let c = lib.index("Ship_Navy_Cutter");
-    let mut hp = Health::new(&lib.classes[c]);
-    let floor = 0.5 * lib.classes[c].sections[0].hp;
-    hp.sections[0] = floor + 1.0;
+    let class = &lib.classes[c];
+    let k = (0..class.sections.len()).find(|&k| !class.sections[k].adjacent.is_empty()).unwrap();
+    let crew = super::damage::fire_fighting(&std::array::from_fn(|r| super::damage::crew_slots(crate::scenario::SpawnIndex(0), class, None, r, "leadership")));
+    let mut hp = Health::new(class);
+    hp.sections[k] = left;
+    let ms = crate::campaign::MissionShip { invuln: floor / class.sections[k].hp, ..Default::default() };
     let mut app = App::new();
     app.init_resource::<Time>().init_resource::<crate::scenario::Difficulty>().add_systems(Update, super::damage::fires);
-    let fire = super::damage::Fire { sec: 0, intensity: 50.0, state: super::damage::FireState::Burning, fx: None };
-    let ms = crate::campaign::MissionShip { invuln: 0.5, ..Default::default() };
+    let fire = super::damage::Fire { sec: k, intensity, state: super::damage::FireState::Burning, fx: None };
     let ship = Ship { heading: 0.0, ..Ship::new(c, Side(1)) };
     let e = app.world_mut().spawn((Transform::default(), ship, hp, super::damage::Fires { list: vec![fire], tick: 0.0 }, ms)).id();
     app.insert_resource(lib);
-    let tick = |app: &mut App| {
-        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(super::damage::FIRE_TICK));
-        app.update();
-    };
-    tick(&mut app);
-    let fires = &app.world().get::<super::damage::Fires>(e).unwrap().list;
-    assert!(fires.iter().all(|f| f.state != super::damage::FireState::Burning), "the dropped burn put the fire out");
-    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "and took nothing");
-    for _ in 0..3 {
-        tick(&mut app);
-    }
-    assert!(app.world().get::<super::damage::Fires>(e).unwrap().list.is_empty(), "then it is removed");
+    (app, e, k, crew)
+}
+
+fn fire_tick(app: &mut App) {
+    app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f32(super::damage::FIRE_TICK));
+    app.update();
+}
+
+fn the_fire(app: &App, e: Entity) -> super::damage::Fire {
+    let list = &app.world().get::<super::damage::Fires>(e).unwrap().list;
+    assert_eq!(list.len(), 1);
+    super::damage::Fire { fx: None, ..list[0] }
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn a_fire_whose_burn_the_floor_drops_burns_on_and_doubles() {
+    // #982: the floor drops the burn whole, and a fire goes out only when its section is at 0, so it burns on and doubles.
+    let (mut app, e, k, crew) = fire_under_floor(50.0, 10.0, 11.0);
+    fire_tick(&mut app);
+    let f = the_fire(&app, e);
+    assert_eq!(f.state, super::damage::FireState::Burning, "the fire burns on");
+    assert!((f.intensity - (50.0 - crew) * super::damage::FIRE_GROWTH).abs() < 1e-3, "and doubles: {}", f.intensity);
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[k], 11.0, "the section took nothing");
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn a_fire_built_up_under_a_floor_lands_whole_once_it_lifts() {
+    // #982: with the floor set back to 0, the next burn takes the whole built-up intensity, and the section reaching 0 spills 0.4 of it.
+    let (mut app, e, k, crew) = fire_under_floor(50.0, 10.0, 11.0);
+    fire_tick(&mut app);
+    let built = the_fire(&app, e).intensity;
     app.world_mut().get_mut::<crate::campaign::MissionShip>(e).unwrap().invuln = 0.0;
-    tick(&mut app);
-    assert_eq!(app.world().get::<Health>(e).unwrap().sections[0], floor + 1.0, "lifting the floor brings no burst");
+    let before = app.world().get::<Health>(e).unwrap().sections.clone();
+    fire_tick(&mut app);
+    let burn = super::damage::fire_damage(built - crew, 1.0);
+    assert!(burn >= 11.0, "the burst outweighs the section: {burn}");
+    let lib = app.world().resource::<Library>();
+    let adjacent = lib.classes[lib.index("Ship_Navy_Cutter")].sections[k].adjacent.clone();
+    let after = &app.world().get::<Health>(e).unwrap().sections;
+    assert_eq!(after[k], 0.0, "the burst burns the section out");
+    for n in adjacent {
+        assert_eq!(after[n], (before[n] - (0.4 * burn).round()).max(0.0), "section {n} takes the spill");
+    }
+    assert_ne!(the_fire(&app, e).state, super::damage::FireState::Burning, "and the fire goes out with its section");
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn the_crew_fights_a_fire_under_a_floor() {
+    // #982: fire-fighting comes first and is untouched by the floor: it shrinks the fire, and one it brings to exactly 0 goes out.
+    let (mut app, e, k, crew) = fire_under_floor(4.0, 10.0, 11.0);
+    let target = crew + 4.0;
+    app.world_mut().get_mut::<super::damage::Fires>(e).unwrap().list[0].intensity = target;
+    fire_tick(&mut app);
+    let f = the_fire(&app, e);
+    assert_eq!(f.state, super::damage::FireState::Burning);
+    assert!((f.intensity - (target - crew) * super::damage::FIRE_GROWTH).abs() < 1e-3, "the crew took its share first: {}", f.intensity);
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[k], 11.0);
+    let (mut app, e, k, crew) = fire_under_floor(0.0, 10.0, 11.0);
+    app.world_mut().get_mut::<super::damage::Fires>(e).unwrap().list[0].intensity = crew;
+    fire_tick(&mut app);
+    assert_eq!(the_fire(&app, e).state, super::damage::FireState::Out, "a fire fought to exactly 0 goes out");
+    assert_eq!(app.world().get::<Health>(e).unwrap().sections[k], 11.0);
 }
 
 #[derive(Resource)]

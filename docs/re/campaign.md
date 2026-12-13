@@ -57,7 +57,7 @@ explicitly listed below; unsupported ones are logged once (`unsupported ...`) an
   hit counts (by anyone or by a player), group member counts, damage fraction, mission-essential ships, unit flag texture (original group
   membership), group distance, docked.
 - **Actions**: paths (with Find Closest Point, per-ship 35-unit lateral offsets as a stand-in for formations), max throttle (`Ship.cap`), AI stance,
-  owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: full damage, but hits and fires leave the core and every section at least that share of their hit points, so sails, helm and guns survive;
+  owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: a hit (a shell, a ram or a fire's burn) that would take the core or a section below that share of its hit points is dropped whole, so no section reaches 0 and sails, helm and guns survive; a fire whose burn is dropped burns on and doubles, and lands whole once the floor is lowered or lifted (#982, read, not yet checked in play);
   1.0 blocks all damage and fires. PROVISIONAL, inferred from the values the campaign uses, e.g. mission 4's towed RLS Bachanalia at 0.1
   after an 80% damage action, the player at 0.1 through scripted chases and 0.45 through mission 3's storm),
   flag texture and banner tint, attack orders, Clear all AI commands, Damage by percent, hold position/fire, reset hit counts, alliances (a
