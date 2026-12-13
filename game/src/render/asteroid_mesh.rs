@@ -30,7 +30,7 @@ pub(super) fn icosphere_triangles(subdiv: u32) -> usize {
 /// shallower than `crease`, and left sharp past it.
 pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
     let (mut mesh, shaped, indices) = carved(&carve, variant);
-    facet(&mut mesh, &shaped, &indices, crease_cos(carve.crease));
+    facet(&mut mesh, &shaped, &indices, crease_cos(carve.crease), usize::MAX, Vec3::Y);
     mesh
 }
 
@@ -39,14 +39,14 @@ pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
 pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> Mesh {
     let (mut mesh, shaped, indices) = carved(&carve, variant);
     let (n, d) = shard_plane(slot);
-    let (mut piece, piece_ix) = clip(&shaped, &indices, n, d);
+    let (mut piece, piece_ix, cap_from) = clip(&shaped, &indices, n, d);
     if piece_ix.len() < 3 {
         piece.clone_from(&shaped);
-        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease));
+        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease), usize::MAX, Vec3::Y);
         return mesh;
     }
     fit_unit_cube(&mut piece);
-    facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease));
+    facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n);
     mesh
 }
 
@@ -223,12 +223,13 @@ fn fracture(pos: Vec3, seed: u32) -> Vec3 {
     p
 }
 
-/// Keep the side `dot(p, n) >= d`, clipping triangles that cross the plane.
-fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
+/// Keep the side `dot(p, n) >= d`, and close the cut with a cap. `cap_from` is the first cap triangle.
+fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 3]>, Vec<u32>, usize) {
     let side = |p: Vec3| p.dot(n) - d;
     let cross = |a: Vec3, b: Vec3, sa: f32, sb: f32| a + (b - a) * (sa / (sa - sb));
     let mut out = Vec::new();
     let mut ix = Vec::new();
+    let mut rim = Vec::new();
     let push = |out: &mut Vec<[f32; 3]>, ix: &mut Vec<u32>, a: Vec3, b: Vec3, c: Vec3| {
         let base = out.len() as u32;
         out.push(a.to_array());
@@ -248,7 +249,10 @@ fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 
             1 => {
                 let i = inside[0];
                 let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-                push(&mut out, &mut ix, p[i], cross(p[i], p[j], s[i], s[j]), cross(p[i], p[k], s[i], s[k]));
+                let (pj, pk) = (cross(p[i], p[j], s[i], s[j]), cross(p[i], p[k], s[i], s[k]));
+                push(&mut out, &mut ix, p[i], pj, pk);
+                rim.push(pj);
+                rim.push(pk);
             }
             2 => {
                 let o = (0..3).find(|&i| s[i] < 0.0).unwrap();
@@ -257,11 +261,68 @@ fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 
                 let b = cross(p[k], p[o], s[k], s[o]);
                 push(&mut out, &mut ix, p[j], a, b);
                 push(&mut out, &mut ix, p[j], b, p[k]);
+                rim.push(a);
+                rim.push(b);
             }
             _ => {}
         }
     }
-    (out, ix)
+    let cap_from = ix.len() / 3;
+    for (a, b, c) in cap_fan(&rim, -n) {
+        push(&mut out, &mut ix, a, b, c);
+    }
+    (out, ix, cap_from)
+}
+
+/// A fan that fills the cut. Wound so the geometric normal points along `outward`.
+fn cap_fan(points: &[Vec3], outward: Vec3) -> Vec<(Vec3, Vec3, Vec3)> {
+    if points.len() < 3 {
+        return Vec::new();
+    }
+    let (u, v, _) = planar_axes(outward);
+    let mut flat: Vec<(f32, f32, Vec3)> = points.iter().map(|p| (p.dot(u), p.dot(v), *p)).collect();
+    flat.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal)));
+    flat.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4);
+    let hull = hull2d(flat);
+    if hull.len() < 3 {
+        return Vec::new();
+    }
+    let centre = hull.iter().fold(Vec3::ZERO, |acc, p| acc + p.2) / hull.len() as f32;
+    let mut wound = hull;
+    let n = (wound[1].2 - wound[0].2).cross(wound[2].2 - wound[0].2);
+    if n.dot(outward) < 0.0 {
+        wound.reverse();
+    }
+    (0..wound.len()).map(|i| (centre, wound[i].2, wound[(i + 1) % wound.len()].2)).collect()
+}
+
+fn hull2d(pts: Vec<(f32, f32, Vec3)>) -> Vec<(f32, f32, Vec3)> {
+    if pts.len() < 3 {
+        return pts;
+    }
+    let turn = |o: &(f32, f32, Vec3), a: &(f32, f32, Vec3), b: &(f32, f32, Vec3)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+    let mut lower = Vec::new();
+    for p in &pts {
+        while lower.len() >= 2 && turn(&lower[lower.len() - 2], &lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(*p);
+    }
+    let mut upper = Vec::new();
+    for p in pts.iter().rev() {
+        while upper.len() >= 2 && turn(&upper[upper.len() - 2], &upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(*p);
+    }
+    if lower.len() > 1 {
+        lower.pop();
+    }
+    if upper.len() > 1 {
+        upper.pop();
+    }
+    lower.extend(upper);
+    lower
 }
 
 fn indices_u32(mesh: &Mesh) -> Vec<u32> {
@@ -273,12 +334,14 @@ fn indices_u32(mesh: &Mesh) -> Vec<u32> {
 }
 
 /// One vertex per corner, so a triangle can have its own planar UV and a single outward normal.
-fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f32) {
+fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f32, cap_from: usize, cap_outward: Vec3) {
     let mut out_pos = Vec::with_capacity(indices.len());
     let mut normals = Vec::with_capacity(indices.len());
     let mut uvs = Vec::with_capacity(indices.len());
     let mut tangents = Vec::with_capacity(indices.len());
+    let mut colors = Vec::with_capacity(indices.len());
     let mut out_ix = Vec::with_capacity(indices.len());
+    let outward = cap_outward.normalize_or(Vec3::Y);
     for (tri, corner) in indices.chunks(3).enumerate() {
         if corner.len() < 3 {
             break;
@@ -286,17 +349,22 @@ fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f
         let (a, b, c) = (Vec3::from_array(positions[corner[0] as usize]), Vec3::from_array(positions[corner[1] as usize]), Vec3::from_array(positions[corner[2] as usize]));
         let centroid = (a + b + c) / 3.0;
         let mut normal = (b - a).cross(c - a);
-        if normal.dot(centroid) < 0.0 {
+        if tri >= cap_from {
+            normal = outward * normal.length().max(1e-5);
+        } else if normal.dot(centroid) < 0.0 {
             normal = -normal;
         }
-        normal = normal.normalize_or(centroid.normalize_or(Vec3::Y));
-        let (axis_u, axis_v, tangent) = planar_axes(normal);
+        normal = normal.normalize_or(if tri >= cap_from { outward } else { centroid.normalize_or(Vec3::Y) });
+        // The projection with the most area, at the same 0.5 scale as every other face, so a cut cannot collapse to one texel.
+        let (axis_u, axis_v, tangent) = project_axes(a, b, c);
         let w = if tangent.cross(axis_v).dot(normal) >= 0.0 { 1.0 } else { -1.0 };
+        let shade = if tri >= cap_from { 0.72 } else { 1.0 };
         for (k, p) in [a, b, c].into_iter().enumerate() {
             out_pos.push(p.to_array());
             normals.push(normal.to_array());
             uvs.push([p.dot(axis_u) * 0.5 + 0.5, p.dot(axis_v) * 0.5 + 0.5]);
             tangents.push([tangent.x, tangent.y, tangent.z, w]);
+            colors.push([shade, shade * 0.97, shade * 0.92, 1.0]);
             out_ix.push((tri * 3 + k) as u32);
         }
     }
@@ -305,7 +373,27 @@ fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    if cap_from < indices.len() / 3 {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    }
     mesh.insert_indices(bevy::mesh::Indices::U32(out_ix));
+}
+
+/// Planar axes for the triangle. The pair with the largest projected area wins, so a face-on cut is not a line in UV.
+fn project_axes(a: Vec3, b: Vec3, c: Vec3) -> (Vec3, Vec3, Vec3) {
+    let options = [(Vec3::Y, Vec3::Z, Vec3::Y), (Vec3::X, Vec3::Z, Vec3::X), (Vec3::X, Vec3::Y, Vec3::X)];
+    let mut best = options[0];
+    let mut best_area = -1.0;
+    for (u, v, t) in options {
+        let p = |q: Vec3| Vec2::new(q.dot(u), q.dot(v));
+        let (pa, pb, pc) = (p(a), p(b), p(c));
+        let area = (pb - pa).perp_dot(pc - pa).abs();
+        if area > best_area {
+            best = (u, v, t);
+            best_area = area;
+        }
+    }
+    best
 }
 
 /// Average face normals of corners that share a position, when the faces are within the crease. Steeper edges stay split.
@@ -492,5 +580,36 @@ mod tests {
             let v = Vec3::from_array(*normal);
             assert!(v.is_finite() && (v.length() - 1.0).abs() < 1e-3, "{v:?}");
         }
+        let parent_mesh = build_rock(carve, 1);
+        let mut parent_ratios = uv_ratios(&parent_mesh);
+        let shard_ratios = uv_ratios(&a);
+        assert!(shard_ratios.len() * 10 >= triangle_count(&a) * 8, "every real shard triangle has a UV area, {} of {}", shard_ratios.len(), triangle_count(&a));
+        parent_ratios.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let mid = parent_ratios[parent_ratios.len() / 2];
+        for ratio in &shard_ratios {
+            assert!(*ratio > 1e-5, "degenerate cut UV {ratio}");
+            assert!(*ratio > mid * 0.25 && *ratio < mid * 4.0, "cut UV density {ratio} vs parent median {mid}");
+        }
+    }
+
+    fn uv_ratios(mesh: &Mesh) -> Vec<f32> {
+        let positions = positions(mesh);
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(uvs)) => uvs,
+            _ => panic!("uvs"),
+        };
+        let mut ratios = Vec::new();
+        for tri in indices_u32(mesh).chunks(3) {
+            let (a, b, c) = (Vec3::from_array(positions[tri[0] as usize]), Vec3::from_array(positions[tri[1] as usize]), Vec3::from_array(positions[tri[2] as usize]));
+            let world = (b - a).cross(c - a).length() * 0.5;
+            if world < 1e-8 {
+                continue;
+            }
+            let p = |i: u32| Vec2::from_array(uvs[i as usize]);
+            let (ua, ub, uc) = (p(tri[0]), p(tri[1]), p(tri[2]));
+            let uv_area = (ub - ua).perp_dot(uc - ua).abs() * 0.5;
+            ratios.push(uv_area / world);
+        }
+        ratios
     }
 }

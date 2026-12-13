@@ -218,7 +218,13 @@ struct RockLibrary {
 #[derive(Component)]
 struct Debris {
     velocity: Vec3,
-    left: f32,
+    spin: Vec3,
+    life: f32,
+    age: f32,
+    /// World scale at full size. Chunks hold this until they shrink away; the puff grows up to it.
+    start: f32,
+    /// True for the dust puff, which grows in over the first moment so it shows after the flash.
+    puff: bool,
 }
 
 pub fn plugin(app: &mut App, look: &Look) {
@@ -256,37 +262,98 @@ fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut m
     commands.insert_resource(RockLibrary { handles, shards, chunk, puff, chunk_mat, puff_mat });
 }
 
-fn cosmetic_debris(mut commands: Commands, look: Res<Look>, library: Option<Res<RockLibrary>>, fresh: Query<&crate::combat::BreakShard, Added<crate::combat::BreakShard>>) {
+fn cosmetic_debris(
+    mut commands: Commands,
+    look: Res<Look>,
+    library: Option<Res<RockLibrary>>,
+    fresh: Query<&crate::combat::BreakShard, Added<crate::combat::BreakShard>>,
+    children: Query<&Children>,
+    surfaces: Query<&MeshMaterial3d<super::surfaces::SurfaceMaterial>>,
+    standards: Query<&MeshMaterial3d<StandardMaterial>>,
+) {
     let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.as_ref()).filter(|m| m.enable && m.debris > 0) else { return };
     let Some(library) = library.as_deref() else { return };
+    let mut seen = Vec::new();
     for shard in &fresh {
-        if shard.slot != 0 {
+        if seen.iter().any(|at: &Vec3| at.distance_squared(shard.at) < 0.01) {
             continue;
         }
+        seen.push(shard.at);
+        let rock = copied_rock_material(shard.parent, &children, &surfaces, &standards);
         for i in 0..spec.debris {
             let dir = super::asteroid_mesh::chip_dir(i, spec.seed);
-            commands.spawn((
-                Mesh3d(library.chunk.clone()),
-                MeshMaterial3d(library.chunk_mat.clone()),
-                Transform::from_translation(shard.at + dir * (0.5 + i as f32 * 0.18)).with_scale(Vec3::splat(0.2)),
-                Debris { velocity: dir * (2.0 + i as f32 * 0.12), left: spec.debris_seconds },
-            ));
+            // 6% to 12% of the parent's full size. The chunk mesh is the unit cube, two units across.
+            let frac = 0.06 + 0.06 * (i as f32 / spec.debris.max(1) as f32);
+            let scale = (frac * shard.extent * 0.5).max(0.05);
+            let spin = dir.cross(Vec3::Y).normalize_or(Vec3::X) * (1.6 + frac * 8.0);
+            let tf = Transform::from_translation(shard.at + dir * shard.extent * (0.2 + frac)).with_scale(Vec3::splat(scale));
+            let debris = Debris { velocity: dir * shard.extent * (0.55 + frac), spin, life: spec.debris_seconds, age: 0.0, start: scale, puff: false };
+            match &rock {
+                Some(Copied::Surface(mat)) => {
+                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris));
+                }
+                Some(Copied::Plain(mat)) => {
+                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris));
+                }
+                None => {
+                    commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(library.chunk_mat.clone()), tf, debris));
+                }
+            }
         }
+        // Puff mesh is about 0.9 across. It grows to roughly half the parent, so it is still there after the flash.
+        let puff_scale = (shard.extent * 0.5 / 0.9).max(0.4);
         commands.spawn((
             Mesh3d(library.puff.clone()),
             MeshMaterial3d(library.puff_mat.clone()),
-            Transform::from_translation(shard.at).with_scale(Vec3::splat(1.2)),
-            Debris { velocity: Vec3::Y * 0.35, left: spec.debris_seconds },
+            Transform::from_translation(shard.at + Vec3::Y * shard.extent * 0.08).with_scale(Vec3::splat(puff_scale * 0.35)),
+            Debris { velocity: Vec3::Y * shard.extent * 0.15, spin: Vec3::Y * 0.4, life: spec.debris_seconds, age: 0.0, start: puff_scale, puff: true },
         ));
     }
+}
+
+enum Copied {
+    Surface(Handle<super::surfaces::SurfaceMaterial>),
+    Plain(Handle<StandardMaterial>),
+}
+
+fn copied_rock_material(
+    parent: Entity,
+    children: &Query<&Children>,
+    surfaces: &Query<&MeshMaterial3d<super::surfaces::SurfaceMaterial>>,
+    standards: &Query<&MeshMaterial3d<StandardMaterial>>,
+) -> Option<Copied> {
+    let Ok(kids) = children.get(parent) else { return None };
+    for kid in kids.iter() {
+        if let Ok(mat) = surfaces.get(kid) {
+            return Some(Copied::Surface(mat.0.clone()));
+        }
+        if let Ok(mat) = standards.get(kid) {
+            return Some(Copied::Plain(mat.0.clone()));
+        }
+    }
+    None
 }
 
 fn drift_debris(mut commands: Commands, time: Res<Time>, mut bits: Query<(Entity, &mut Transform, &mut Debris)>) {
     let dt = time.delta_secs();
     for (e, mut tf, mut bit) in &mut bits {
         tf.translation += bit.velocity * dt;
-        bit.left -= dt;
-        if bit.left <= 0.0 {
+        let spin = bit.spin.length();
+        if spin > 1e-4 {
+            tf.rotate(Quat::from_axis_angle(bit.spin / spin, spin * dt));
+        }
+        bit.age += dt;
+        let u = (bit.age / bit.life.max(0.05)).clamp(0.0, 1.0);
+        let mut scale = bit.start;
+        if bit.puff {
+            let appear = (bit.age / 1.2).clamp(0.0, 1.0);
+            scale *= 0.35 + 0.65 * appear;
+        }
+        if u > 0.7 {
+            scale *= 1.0 - (u - 0.7) / 0.3;
+        }
+        tf.scale = Vec3::splat(scale.max(0.0));
+        if bit.age >= bit.life {
             commands.entity(e).despawn();
         }
     }
@@ -478,6 +545,7 @@ mod tests {
         assert_eq!((mesh.variants, mesh.seed, mesh.subdiv), (8, 11, 5));
         assert_eq!((mesh.lumpiness, mesh.craters, mesh.crater_depth), (0.26, 6, 0.28));
         assert!(mesh.shards && shown.shards && mesh.debris > 0 && shown.debris > mesh.debris);
+        assert!((mesh.debris_seconds - 4.0).abs() < 1e-3 && shown.debris_seconds > mesh.debris_seconds);
         assert!((mesh.crease - 55.0).abs() < 1e-3 && shown.crease > mesh.crease);
         assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
@@ -669,16 +737,21 @@ mod tests {
         let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
         let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
         app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), chunk: mesh.clone(), puff: mesh, chunk_mat: mat.clone(), puff_mat: mat });
-        app.world_mut().spawn(crate::combat::BreakShard { slot: 1, at: Vec3::ZERO });
-        app.update();
-        assert_eq!(app.world_mut().query::<&Debris>().iter(app.world()).count(), 0, "only the first slice of a break throws chips");
-        app.world_mut().spawn(crate::combat::BreakShard { slot: 0, at: Vec3::new(1.0, 2.0, 3.0) });
+        let parent = app.world_mut().spawn_empty().id();
+        app.world_mut().spawn(crate::combat::BreakShard { slot: 1, at: Vec3::ZERO, extent: 20.0, parent });
+        app.world_mut().spawn(crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 20.0, parent });
         app.update();
         let ids: Vec<_> = app.world_mut().query::<Entity>().iter(app.world()).filter(|e| app.world().get::<Debris>(*e).is_some()).collect();
         assert_eq!(ids.len(), 4, "three chunks and one puff");
         for e in ids {
             assert!(app.world().get::<crate::collision::Obstacle>(e).is_none());
             assert!(app.world().get::<crate::combat::Asteroid>(e).is_none());
+            let bit = app.world().get::<Debris>(e).unwrap();
+            if !bit.puff {
+                let share = bit.start * 2.0 / 20.0;
+                assert!(share > 0.055 && share < 0.125, "chunk is {share} of the parent");
+                assert!(bit.velocity.length() > 8.0, "the chip clears the flash");
+            }
         }
     }
 }
