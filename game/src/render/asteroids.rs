@@ -50,6 +50,17 @@ pub struct Asteroids {
     pub rim: f32,
     /// Colour mixed into the surfaces rim in proportion to `rim`.
     pub rim_color: Vec3,
+    /// Not retail. 1 draws a breakup fragment at the simulation pose. Below 1 the mesh lags, so the pieces appear to
+    /// separate and tumble more slowly. The asteroid entity, its collider and its velocity stay on the simulation.
+    pub break_speed: f32,
+    /// Not retail. Multiplies the dust puff's size. 1 = the size the mesh block already uses.
+    pub puff_scale: f32,
+    /// Not retail. Multiplies the dust puff's opacity. 1 = the authored alpha.
+    pub puff_opacity: f32,
+    /// Not retail. Multiplies the classic explosion's particle size when a rock breaks. 1 = authored. Other effects are not touched.
+    pub explosion_scale: f32,
+    /// Not retail. Multiplies that explosion's colour and alpha. 1 = the authored curves.
+    pub explosion_opacity: f32,
     /// Procedural stand-in meshes. None, or `enable` false: the authored mesh stays.
     pub mesh: Option<RockMesh>,
 }
@@ -83,7 +94,12 @@ pub struct RockMesh {
 impl Asteroids {
     /// A block that would change a pixel, a mesh-child scale, or the mesh itself.
     pub fn active(&self) -> bool {
-        self.paints() || self.vary > 0.0 || self.mesh.as_ref().is_some_and(|m| m.enable)
+        self.paints() || self.vary > 0.0 || self.break_looks() || self.mesh.as_ref().is_some_and(|m| m.enable)
+    }
+
+    /// Breakup drawing that is not the default: slower pieces, a smaller puff, or a quieter explosion.
+    fn break_looks(&self) -> bool {
+        self.break_speed != 1.0 || self.puff_scale != 1.0 || self.puff_opacity != 1.0 || self.explosion_scale != 1.0 || self.explosion_opacity != 1.0
     }
 
     /// Colour, tiling, relief, specular, emissive or rim. Scale and the mesh swap are separate.
@@ -104,8 +120,24 @@ pub fn parse(v: &Value) -> Option<Asteroids> {
         glow_color: rgb(&v["glow_color"]).unwrap_or(DEFAULT_GLOW).max(Vec3::ZERO),
         rim: num(&v["rim"], 0.0).clamp(0.0, 1.5),
         rim_color: rgb(&v["rim_color"]).unwrap_or(DEFAULT_RIM).max(Vec3::ZERO),
+        break_speed: num(&v["break_speed"], 1.0).clamp(0.05, 2.0),
+        puff_scale: num(&v["puff_scale"], 1.0).clamp(0.0, 2.0),
+        puff_opacity: num(&v["puff_opacity"], 1.0).clamp(0.0, 1.0),
+        explosion_scale: num(&v["explosion_scale"], 1.0).clamp(0.0, 2.0),
+        explosion_opacity: num(&v["explosion_opacity"], 1.0).clamp(0.0, 1.0),
         mesh: v["mesh"].is_object().then(|| parse_mesh(&v["mesh"])),
     })
+}
+
+/// Child-local lag and spin correction that put a fragment's mesh at `scale` of the way from `spawn` to `current`.
+/// `scale` 1 is no change. The entity transform itself is not this function's output.
+pub(crate) fn fragment_lag(spawn: Transform, current: Transform, scale: f32) -> (Vec3, Quat) {
+    let lag_local = current.rotation.inverse() * ((scale - 1.0) * (current.translation - spawn.translation));
+    let delta = spawn.rotation.inverse() * current.rotation;
+    let (axis, angle) = delta.to_axis_angle();
+    let visual = if angle.abs() < 1e-5 { Quat::IDENTITY } else { Quat::from_axis_angle(axis, angle * scale) };
+    let correction = current.rotation.inverse() * spawn.rotation * visual;
+    (lag_local, correction)
 }
 
 fn count(v: &Value, default: u32, min: u32, max: u32) -> u32 {
@@ -277,6 +309,8 @@ pub fn plugin(app: &mut App, look: &Look) {
     if look.asteroids.as_ref().is_some_and(|a| a.mesh.as_ref().is_some_and(|m| m.enable && m.shards)) {
         app.add_systems(Update, survey_break.after(style_classic));
     }
+    // After the mesh fit, so the stored child pose already includes it. The entity transform is never written.
+    app.add_systems(Update, (lag_fragments, tone_break_fx).after(style_classic));
 }
 
 fn carve_of(spec: &RockMesh) -> super::asteroid_mesh::RockCarve {
@@ -310,8 +344,13 @@ fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut i
     let chunk = meshes.add(chunk_mesh);
     let puff = meshes.add(super::asteroid_mesh::puff_quad());
     let puff_tex = images.add(super::asteroid_mesh::puff_image());
-    let puff_mat =
-        materials.add(StandardMaterial { base_color_texture: Some(puff_tex), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, double_sided: true, ..default() });
+    let puff_opacity = look.asteroids.as_ref().map(|a| a.puff_opacity).unwrap_or(1.0);
+    let mut puff_mat = StandardMaterial { base_color_texture: Some(puff_tex), unlit: true, alpha_mode: AlphaMode::Blend, cull_mode: None, double_sided: true, ..default() };
+    if (puff_opacity - 1.0).abs() > 1e-4 {
+        let c = puff_mat.base_color.to_linear();
+        puff_mat.base_color = Color::linear_rgba(c.red, c.green, c.blue, c.alpha * puff_opacity);
+    }
+    let puff_mat = materials.add(puff_mat);
     commands.insert_resource(RockLibrary { handles, shards, caps, chunk, puff, puff_mat });
 }
 
@@ -328,6 +367,10 @@ fn cosmetic_debris(
 ) {
     let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.as_ref()).filter(|m| m.enable && m.debris > 0) else { return };
     let Some(library) = library.as_deref() else { return };
+    let speed = look.asteroids.as_ref().map(|a| a.break_speed).unwrap_or(1.0).max(0.05);
+    let puff_key = look.asteroids.as_ref().map(|a| a.puff_scale).unwrap_or(1.0);
+    // Slower pieces need longer before the chips fade, or they disappear while still on top of each other.
+    let life = spec.debris_seconds / speed;
     let mut seen = Vec::new();
     for (entity, shard) in &fresh {
         let rock = copied_rock_material(shard.parent, &children, &surfaces, &standards, &plain);
@@ -347,9 +390,9 @@ fn cosmetic_debris(
             // 6% to 12% of the parent's full size. The chunk mesh is the unit cube, two units across.
             let frac = 0.06 + 0.06 * (i as f32 / spec.debris.max(1) as f32);
             let scale = (frac * shard.extent * 0.5).max(0.05);
-            let spin = dir.cross(Vec3::Y).normalize_or(Vec3::X) * (1.6 + frac * 8.0);
+            let spin = dir.cross(Vec3::Y).normalize_or(Vec3::X) * (1.6 + frac * 8.0) * speed;
             let tf = Transform::from_translation(shard.at + dir * shard.extent * (0.2 + frac)).with_scale(Vec3::splat(scale));
-            let debris = Debris { velocity: dir * shard.extent * (0.55 + frac), spin, life: spec.debris_seconds, age: 0.0, start: scale, puff: false };
+            let debris = Debris { velocity: dir * shard.extent * (0.55 + frac) * speed, spin, life, age: 0.0, start: scale, puff: false };
             match &rock {
                 Some(Copied::Surface(mat)) => {
                     commands.spawn((Mesh3d(library.chunk.clone()), MeshMaterial3d(mat.clone()), tf, debris));
@@ -361,12 +404,12 @@ fn cosmetic_debris(
             }
         }
         // Above the cut, about half the parent, so it is outside the pieces once the flash thins. It does not cast.
-        let puff_scale = (shard.extent * 0.5).max(1.5);
+        let puff_scale = ((shard.extent * 0.5).max(1.5)) * puff_key;
         commands.spawn((
             Mesh3d(library.puff.clone()),
             MeshMaterial3d(library.puff_mat.clone()),
             Transform::from_translation(shard.at + Vec3::Y * shard.extent * 0.35).with_scale(Vec3::splat(puff_scale)),
-            Debris { velocity: Vec3::Y * shard.extent * 0.12, spin: Vec3::ZERO, life: spec.debris_seconds, age: 0.0, start: puff_scale, puff: true },
+            Debris { velocity: Vec3::Y * shard.extent * 0.12 * speed, spin: Vec3::ZERO, life, age: 0.0, start: puff_scale, puff: true },
             bevy::light::NotShadowCaster,
         ));
     }
@@ -505,6 +548,70 @@ fn hide_retail_cut(commands: &mut Commands, entity: Entity, root: Entity, rock: 
     }
     remember(notes, root, Drawn { shard: "no", where_: "hidden", caps: 0, material: "untextured" });
     commands.entity(entity).insert((Visibility::Hidden, RockLook));
+}
+
+/// The authored pose of a breakup fragment's scene nodes, so the drawn mesh can lag the simulation without writing it.
+#[derive(Component)]
+struct BreakPose {
+    spawn: Transform,
+    nodes: Vec<(Entity, Transform)>,
+}
+
+/// Pulls each fragment's mesh back toward where it broke, and undoes the extra tumble, when `break_speed` is not 1.
+/// The asteroid entity's transform is the collider and is not written.
+fn lag_fragments(
+    mut commands: Commands,
+    look: Res<Look>,
+    new: Query<(Entity, &Transform), (With<crate::combat::BreakShard>, Without<BreakPose>)>,
+    mut have: Query<(&Transform, &mut BreakPose, Option<&Children>)>,
+    mut nodes: Query<&mut Transform, (Without<crate::combat::BreakShard>, Without<BreakPose>)>,
+) {
+    let Some(scale) = look.asteroids.as_ref().map(|a| a.break_speed).filter(|s| (*s - 1.0).abs() > 1e-4) else { return };
+    for (e, tf) in &new {
+        commands.entity(e).insert(BreakPose { spawn: *tf, nodes: Vec::new() });
+    }
+    for (tf, mut pose, children) in &mut have {
+        if pose.nodes.is_empty()
+            && let Some(kids) = children
+        {
+            pose.nodes = kids.iter().filter_map(|c| nodes.get(c).ok().map(|t| (c, *t))).collect();
+        }
+        if pose.nodes.is_empty() {
+            continue;
+        }
+        let (lag, correction) = fragment_lag(pose.spawn, *tf, scale);
+        for (child, authored) in &pose.nodes {
+            if let Ok(mut node) = nodes.get_mut(*child) {
+                node.translation = authored.translation + lag;
+                node.rotation = correction * authored.rotation;
+                node.scale = authored.scale;
+            }
+        }
+    }
+}
+
+/// The classic explosion that starts where a rock breaks. Other effects, including a ship's, are left at full size.
+fn tone_break_fx(
+    look: Res<Look>,
+    mut started: MessageReader<crate::fx::EffectStarted>,
+    fresh: Query<&crate::combat::BreakShard, Added<crate::combat::BreakShard>>,
+    mut fx: Query<&mut crate::fx::Fx>,
+) {
+    let Some(rock) = look.asteroids.as_ref() else {
+        started.read().for_each(|_| {});
+        return;
+    };
+    let adjust = (rock.explosion_scale - 1.0).abs() > 1e-4 || (rock.explosion_opacity - 1.0).abs() > 1e-4;
+    let breaks: Vec<Vec3> = fresh.iter().map(|s| s.at).collect();
+    for ev in started.read() {
+        if !adjust || breaks.iter().all(|b| b.distance_squared(ev.at) > 1.0) {
+            continue;
+        }
+        if let Ok(mut effect) = fx.get_mut(ev.entity) {
+            effect.size_scale = rock.explosion_scale;
+            effect.opacity = rock.explosion_opacity;
+        }
+    }
 }
 
 #[derive(Component)]
@@ -829,6 +936,7 @@ mod tests {
         assert!(!z.active());
         assert_eq!((z.brightness, z.tint, z.vary, z.tile, z.detail, z.shine, z.glow, z.rim), (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0));
         assert_eq!((z.glow_color, z.rim_color), (DEFAULT_GLOW, DEFAULT_RIM));
+        assert_eq!((z.break_speed, z.puff_scale, z.puff_opacity, z.explosion_scale, z.explosion_opacity), (1.0, 1.0, 1.0, 1.0, 1.0));
         assert!(z.mesh.is_none());
         assert!(!parse(&serde_json::json!({"mesh": {}})).unwrap().active(), "a mesh block left off does not restyle");
         assert!(Look::parse(&serde_json::json!({})).asteroids.is_none());
@@ -887,6 +995,9 @@ mod tests {
         assert!((mesh.debris_seconds - 4.0).abs() < 1e-3 && shown.debris_seconds > mesh.debris_seconds);
         assert!((mesh.crease - 55.0).abs() < 1e-3 && shown.crease > mesh.crease);
         assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
+        assert!((a.break_speed - 0.4).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
+        assert!((a.explosion_scale - 0.5).abs() < 1e-4 && (a.explosion_opacity - 0.5).abs() < 1e-4);
+        assert!((show.break_speed - a.break_speed).abs() < 1e-4 && (show.puff_scale - a.puff_scale).abs() < 1e-4);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
     }
 
@@ -1173,5 +1284,83 @@ mod tests {
         let w = app.world();
         assert!(w.get::<Visibility>(solid).is_none(), "the lit rock stays");
         assert_eq!(w.get::<Visibility>(pale).copied(), Some(Visibility::Hidden), "the blended cut is hidden");
+    }
+
+    #[test]
+    fn break_speed_one_does_not_move_the_mesh_and_a_slower_one_lags_without_touching_the_collider() {
+        let spawn = Transform::IDENTITY;
+        let current = Transform { translation: Vec3::X * 10.0, rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), scale: Vec3::ONE };
+        let (lag, correction) = fragment_lag(spawn, current, 1.0);
+        assert!(lag.abs_diff_eq(Vec3::ZERO, 1e-4), "speed 1 has no lag");
+        assert!((current.rotation * correction).dot(current.rotation).abs() > 0.999, "speed 1 keeps the spin");
+        let (lag, correction) = fragment_lag(spawn, current, 0.4);
+        assert!(lag.abs_diff_eq(current.rotation.inverse() * (Vec3::X * -6.0), 1e-3), "40% of the drift, the rest pulled back: {lag:?}");
+        let drawn = current.rotation * correction;
+        let (axis, angle) = drawn.to_axis_angle();
+        assert!(axis.dot(Vec3::Y).abs() > 0.9 && (angle.abs() - 0.4 * std::f32::consts::FRAC_PI_2).abs() < 1e-3, "spin is 40% of the tumble");
+
+        let mut app = app(serde_json::json!({"asteroids": {"break_speed": 0.4}}));
+        app.add_systems(Update, lag_fragments);
+        let (root, child) = {
+            let w = app.world_mut();
+            let child = w.spawn(Transform::from_xyz(0.0, 0.0, 1.0)).id();
+            let root = w
+                .spawn((
+                    crate::combat::Asteroid::new_for_test(),
+                    crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 4.0, parent: Entity::PLACEHOLDER },
+                    Transform::IDENTITY,
+                ))
+                .id();
+            w.entity_mut(root).add_child(child);
+            (root, child)
+        };
+        app.update();
+        {
+            let mut tf = app.world_mut().get_mut::<Transform>(root).unwrap();
+            tf.translation = Vec3::X * 10.0;
+        }
+        app.update();
+        let w = app.world();
+        assert_eq!(w.get::<Transform>(root).unwrap().translation, Vec3::X * 10.0, "the collider entity stays on the simulation");
+        let child_tf = w.get::<Transform>(child).unwrap();
+        assert!(child_tf.translation.x < -5.0, "the mesh is most of the way back toward the break: {:?}", child_tf.translation);
+    }
+
+    #[test]
+    fn a_slower_break_keeps_the_chips_slower_and_alive_longer() {
+        let mut app = app(serde_json::json!({"asteroids": {"break_speed": 0.4, "puff_scale": 0.4, "mesh": {"enable": true, "debris": 1, "debris_seconds": 4.0}}}));
+        app.add_systems(Update, cosmetic_debris);
+        app.insert_resource(BreakNotes::default());
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), caps: Vec::new(), chunk: mesh.clone(), puff: mesh, puff_mat: mat });
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+        let rock_mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), ..default() });
+        let parent = app.world_mut().spawn_empty().id();
+        let mesh_ent = app.world_mut().spawn(MeshMaterial3d(rock_mat)).id();
+        app.world_mut().entity_mut(parent).add_child(mesh_ent);
+        app.world_mut().spawn(crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 20.0, parent });
+        app.update();
+        let mut chip_life = 0.0;
+        let mut chip_speed = 0.0;
+        let mut puff_life = 0.0;
+        let mut puff_size = 0.0;
+        let mut saw_chip = false;
+        let mut saw_puff = false;
+        for bit in app.world_mut().query::<&Debris>().iter(app.world()) {
+            if bit.puff {
+                saw_puff = true;
+                puff_life = bit.life;
+                puff_size = bit.start;
+            } else {
+                saw_chip = true;
+                chip_life = bit.life;
+                chip_speed = bit.velocity.length();
+            }
+        }
+        assert!(saw_chip && saw_puff);
+        assert!((chip_life - 10.0).abs() < 1e-3 && (puff_life - 10.0).abs() < 1e-3, "4s / 0.4 so they outlast the slower drift");
+        assert!(chip_speed < 8.0, "chips drift at 40%: {chip_speed}");
+        assert!((puff_size - 4.0).abs() < 0.05, "half of a 20-wide parent, then 40%: {puff_size}");
     }
 }

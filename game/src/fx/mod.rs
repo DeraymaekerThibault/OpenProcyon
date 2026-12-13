@@ -191,6 +191,9 @@ pub struct Fx {
     prims: Vec<PrimState>,
     pub rate_scale: f32,
     pub size_scale: f32,
+    /// Multiplies particle colour and alpha at draw time. 1 = the authored curves. Not retail: a look profile uses it to
+    /// dim one effect (an asteroid break) without changing any other explosion.
+    pub opacity: f32,
     /// SPHERE_VELOCITY_EMITTER_LENGTH_MULTIPLY: scales the speed of the particles the velocity emitter gives (1 = authored).
     pub vel_scale: f32,
     pub emitting: bool,
@@ -277,6 +280,7 @@ pub fn spawn_with(commands: &mut Commands, lib: &FxLib, name: &str, parent: Opti
         prims: lib.list[eff].prims.iter().map(|_| PrimState { started: false, last_key: None, parts: vec![] }).collect(),
         rate_scale: 1.0,
         size_scale: 1.0,
+        opacity: 1.0,
         vel_scale: 1.0,
         emitting: true,
         vertices: vec![],

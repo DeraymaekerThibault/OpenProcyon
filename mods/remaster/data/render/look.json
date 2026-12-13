@@ -851,6 +851,11 @@
     "glow_color": [0.86, 0.74, 0.52],
     "rim": 0,
     "rim_color": [0.9, 0.78, 0.58],
+    "break_speed": 0.4,
+    "puff_scale": 0.4,
+    "puff_opacity": 0.4,
+    "explosion_scale": 0.5,
+    "explosion_opacity": 0.5,
     "mesh": {
       "enable": true,
       "variants": 8,
@@ -877,6 +882,11 @@
     "glow_color": [0.9, 0.78, 0.55],
     "rim": 0,
     "rim_color": [0.92, 0.8, 0.6],
+    "break_speed": 0.4,
+    "puff_scale": 0.4,
+    "puff_opacity": 0.4,
+    "explosion_scale": 0.5,
+    "explosion_opacity": 0.5,
     "mesh": {
       "enable": true,
       "variants": 8,
