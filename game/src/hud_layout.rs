@@ -1037,11 +1037,15 @@ pub enum Flag {
     Loading,
     /// The mission rules show a full-screen picture (`Open HUD Texture Overlay`: the end credits, the tutorial pages).
     Overlay,
-    /// Gameplay speech shows (the subtitle over the battle).
+    /// Gameplay speech at the docked talking head shows (the subtitle over the battle).
     MissionSpeech,
-    /// A cutscene line shows (the banner at the top).
+    /// A line shows while the cutscene bars are up (either floating head).
     MissionCutscene,
-    /// The cutscene banner has a speaker's portrait.
+    /// A line shows at the floating talking head at the top left (speech `head` 0).
+    MissionTop,
+    /// A line shows at the floating talking head at the bottom right (speech `head` 1 in a cutscene).
+    MissionBottom,
+    /// The floating talking head's line has a speaker's portrait.
     MissionPortrait,
     /// The cutscene bars show.
     MissionBars,
@@ -1126,6 +1130,8 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("overlay", Flag::Overlay, ANY),
     ("mission.speech", Flag::MissionSpeech, ANY),
     ("mission.cutscene", Flag::MissionCutscene, ANY),
+    ("mission.top", Flag::MissionTop, ANY),
+    ("mission.bottom", Flag::MissionBottom, ANY),
     ("mission.portrait", Flag::MissionPortrait, ANY),
     ("mission.bars", Flag::MissionBars, ANY),
     ("mission.fade", Flag::MissionFade, ANY),
@@ -1239,8 +1245,12 @@ pub enum Text {
     Overlay,
     /// Gameplay speech's line.
     MissionSpeech,
-    /// A cutscene's line.
+    /// A cutscene's line (either floating head).
     MissionCutscene,
+    /// The floating talking head's line at the top left.
+    MissionTop,
+    /// The floating talking head's line at the bottom right.
+    MissionBottom,
     MissionHint,
     /// Always empty: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
@@ -1270,6 +1280,8 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("overlay.name", Text::Overlay, ANY),
     ("mission.speech", Text::MissionSpeech, ANY),
     ("mission.cutscene", Text::MissionCutscene, ANY),
+    ("mission.top", Text::MissionTop, ANY),
+    ("mission.bottom", Text::MissionBottom, ANY),
     ("mission.hint", Text::MissionHint, ANY),
     ("mission.end", Text::MissionEnd, ANY),
     ("briefing.line", Text::BriefingLine, ANY),
@@ -3670,6 +3682,10 @@ mod tests {
         "mission.banner.frame",
         "mission.banner.portrait",
         "mission.banner.line",
+        "mission.head_bottom",
+        "mission.head_bottom.portrait",
+        "mission.head_bottom.frame",
+        "mission.head_bottom.line",
         "briefing",
         "briefing.portrait",
         "briefing.frame",
@@ -3729,7 +3745,7 @@ mod tests {
         let at = |id: &str| ids.iter().position(|i| *i == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
         let cover = at("mission.fade");
         assert!(["mission.bar_top", "mission.bar_bottom"].iter().all(|b| at(b) < cover));
-        assert!(["mission.banner", "briefing", "mission.speech", "mission.hint"].iter().all(|t| at(t) > cover));
+        assert!(["mission.banner", "mission.head_bottom", "briefing", "mission.speech", "mission.hint"].iter().all(|t| at(t) > cover));
         assert_eq!(retail["screens"]["messages"][cover]["opacity"], "mission.fade");
     }
 

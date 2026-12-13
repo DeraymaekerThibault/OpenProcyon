@@ -239,6 +239,12 @@ impl Script {
     pub(in crate::rules) fn face(&self) -> Option<&str> {
         self.media["speech"][self.speaking.as_ref()?.0.as_str()]["face"].as_str()
     }
+    /// Which talking head says the line being spoken: the TWT speech event's location (media `head`): 0 the floating head at the top
+    /// left, 1 the docked portal (a floating head at the bottom right while the cutscene bars are up). Without one: 1 (#913).
+    pub(in crate::rules) fn head(&self) -> u8 {
+        let head = &self.media["speech"][self.speaking.as_ref().map_or("", |s| s.0.as_str())]["head"];
+        if head.as_i64() == Some(0) { 0 } else { 1 }
+    }
     /// Subtitle colour (RGBA) of the line being spoken: the TWT speech event's 'Text Color' (media `color`), if exported.
     pub fn speech_colour(&self) -> Option<[f32; 4]> {
         let c = self.media["speech"][self.speaking.as_ref()?.0.as_str()]["color"].as_array()?;
