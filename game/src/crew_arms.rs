@@ -9,7 +9,7 @@ use crate::{campaign::CampaignPoints, combat::Library};
 mod fitting;
 mod posts;
 mod view;
-pub use fitting::{COMMAND_CREW, CrewArms, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
+pub use fitting::{COMMAND_CREW, CrewArms, DEFAULT_CREWMAN, Outfit, bank_compatible, bank_cost, fitting_delta, is_command_crew};
 use fitting::{Carry, apply, bank_delta, banks_for, campaign_records, fit_guns, fit_message, ship_key, signed, upgrade};
 pub use posts::{CrewPosts, ability, auto_post, best_post, crew_points, generic_posts, leadership_bonus, portrait, post_skill_name, skill_factor, sort_for_post, species};
 use posts::{member, name, place_crew, recruit, spend, unpost};
@@ -18,8 +18,6 @@ use view::{campaign_screen_model, skirmish_screen_model};
 pub const ROLES: [&str; 8] = ["Gunners", "Captains", "First mates", "Navigators", "Engineers", "Riggers", "Fighters", "Lookouts"];
 const SKILLS: [&str; 8] = ["gunnery", "leadership", "leadership", "navigation", "engineering", "rigging", "combat", "spotting"];
 const PAGE: usize = 6;
-/// Why a campaign Crew & Arms change to the command ship's fixed captain or first mate is refused.
-const FIXED: &str = "Jim Hawkins and Mister Onyx always captain the command ship.";
 
 /// The skill of a rating-1 hand (the default crewman, and what an empty slot holds), on the 0..1 scale.
 pub const DEFAULT_HAND: f32 = 0.1;
@@ -248,8 +246,9 @@ fn campaign_action(
                 let key = ship_key(class, ms);
                 let fixed = |role: usize| Some(key.as_str()) == command && COMMAND_CREW.iter().any(|(r, _)| *r == role);
                 match action {
-                    Action::Assign(id) | Action::Reserve(id) if is_command_crew(&id) => Err(FIXED.into()),
-                    Action::Assign(_) if fixed(choice.post) => Err(FIXED.into()),
+                    // Refused without a word, as the original does (PROVISIONAL: unchecked against play, docs/re/crew.md)
+                    Action::Assign(id) | Action::Reserve(id) if is_command_crew(&id) => Ok(()),
+                    Action::Assign(_) if fixed(choice.post) => Ok(()),
                     Action::Recruit(id) => recruit(points, &id, &class.race),
                     Action::Assign(id) => points.outfit.assign(&key, choice.post, crate::boarding::counts(&class.name)[choice.post], &id),
                     Action::Reserve(id) => {
