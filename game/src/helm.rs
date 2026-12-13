@@ -162,7 +162,7 @@ pub struct Helmsman {
     /// The computer captain's choice at its think this tick (`ship::ai`), taken by `steer` the same tick.
     pub choice: Option<Choice>,
     /// The end of the course the computer captain last set itself (an attack or explore course): a course that ends elsewhere is a
-    /// script's or the player's path, and one that ends there is the captain's own (`ship::Course::attack`).
+    /// script's or the player's path, and one that ends there is the captain's own (`ship::Course::own`).
     pub own_course: Option<Vec3>,
 }
 

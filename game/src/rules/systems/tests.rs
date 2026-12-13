@@ -1314,9 +1314,7 @@ fn a_dragons_path_is_clamped_to_its_zone_but_its_flee_to_the_return_point_is_not
     };
     // It flies level: the first point (30 across, 30 below) is reached by its distance across and dropped.
     tick(&mut app, 150);
-    // (The path's end, 50 further on, is within 2 x the dragon's collision-sphere radius of it: taken too, #979.)
-    let left = app.world().get::<crate::dragons::Dragon>(dragon).unwrap().waypoints.clone();
-    assert!(!left.contains(&Vec3::new(50.0, 0.0, -50.0)), "the first point reached: {left:?}");
+    assert_eq!(app.world().get::<crate::dragons::Dragon>(dragon).unwrap().waypoints.len(), 1, "the first point reached");
     // Past its threshold (all its strength lost) it flies for the return point, out of the zone.
     app.world_mut().get_mut::<Health>(dragon).unwrap().sections[0] = 0.0;
     tick(&mut app, 600);

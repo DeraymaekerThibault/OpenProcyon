@@ -131,7 +131,7 @@ the arrival radius 2): its scripted path (`Group to follow path`), the attack pa
 ship's (docs/re/movement.md "Border zone"): `Set/Clear Group/Unit Border Zone` and the return point act on it, and the path and the attack
 waypoints are clamped to it when given, until its first flee. Nothing steers a dragon outside its zone back except that every waypoint it is
 then given becomes the return point (the fixed one, else its last inside point). Its path points are taken as a ship's (docs/re/movement.md
-"Path following", #979): by crossing the line through each, the last of a path to its end within 2 x its collision-sphere radius;
+"Path following", #979): by crossing the line through each, the last of a path to its end within 3 (PROVISIONAL: it halts at its goal);
 any point also within the arrival radius 2, where its flight halts (PROVISIONAL).
 Remake: `dragons.rs` (`Dragon::set_path`, `think`).
 PROVISIONAL: the attack and flee waypoints are kept apart from the scripted path, which resumes once they end (the original's list after an

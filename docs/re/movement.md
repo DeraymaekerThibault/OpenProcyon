@@ -258,10 +258,11 @@ For a path of two points or more the follower tests only its current point, once
 - Not covered: a path of a single point is reached by distance (the remake: within 3 units, PROVISIONAL; the original adds a 10° bearing
   check under a follower option not traced), and the throttle near and after the last point.
 - Remake: one follower (`ship::reached`) for every ship course (script paths, the human's courses, fleet moves, the captains' explore
-  courses) and for dragons (#951). PROVISIONAL exception: a computer captain's own attack course keeps the earlier take (each point but
+  courses) and for dragons (#951). PROVISIONAL exception: a computer captain's own courses (attack, explore) keep the earlier take (each point but
   the last within 3 s of travel, the last within 3 units), because the broadside circle measured on the original ("Computer captains")
   was matched with it (Carrack 45-50 units round an idle Cutter) and grows to 70-110 under the crossing test; the attack routine's courses are to be re-read with
-  the follower. Dragons halt at their goal, so a point also counts within their arrival radius. Each course the remake gives is a path: a course started past its first point (Find Closest
+  the follower. Dragons halt at their goal, so a point also counts within their arrival radius 2, and the last of a path to its end within
+  3 (PROVISIONAL: 2R, about 50 for a dragon, would stop it that far short). Each course the remake gives is a path: a course started past its first point (Find Closest
   Point) tests its start point as a middle point. It runs every tick rather than once per think (PROVISIONAL; the crossing test does
   not depend on when it is asked). The collision avoider's detour is no path point: the avoider ends it itself (below).
 

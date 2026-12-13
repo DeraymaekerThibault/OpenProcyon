@@ -433,7 +433,9 @@ pub(crate) fn think(
                 }
                 // The dragon flies level (`fly`), so a point counts as reached by its distance across, at whatever height the path has.
                 let level = d.waypoints.first().map_or(pos, |p| pos.with_y(p.y));
-                let end = d.looping.is_none().then_some(2.0 * class.sphere.1);
+                // PROVISIONAL: a dragon halts at its goal (it does not coast on as a ship does), so the last point of a path to its end counts
+                // within 3, as before #979, not 2 x its sphere radius (about 50): it would stop that far short.
+                let end = d.looping.is_none().then_some(crate::ship::SINGLE_POINT_REACH);
                 let d = &mut *d;
                 // Its flight halts within `ARRIVAL` of its goal, so a point counts there too (PROVISIONAL).
                 crate::ship::reached(&mut d.waypoints, &mut d.taken, level, crate::ship::Take { end, near: ARRIVAL, ..default() });

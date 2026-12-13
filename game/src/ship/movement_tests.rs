@@ -668,7 +668,7 @@ fn a_broadside_attacker_circles_an_idle_ship_on_its_turning_circle() {
             let course = attack::course(routine, tf.translation, ship.heading, at, gap, range[0], i as f32 * dt, &mut None);
             let throttle = attack::throttle(routine, crate::scenario::SpawnIndex(3), tf.translation, ship.heading, course[0]).map(|_| 2.0 * min_throttle);
             (ship.throttle, ship.waypoints, ship.goal, ship.order) = (throttle, course, None, EngineOrder::Emergency);
-            helm_step(&mut ship, &mut tf, class, &h, dt, true, Course { attack: true, ..default() });
+            helm_step(&mut ship, &mut tf, class, &h, dt, true, Course { own: true, ..default() });
             if i as f32 * dt > 120.0 {
                 let d = foe - tf.translation;
                 dists.push(Vec2::new(d.x, d.z).length());

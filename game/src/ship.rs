@@ -93,7 +93,7 @@ pub struct Ship {
     pub order: EngineOrder,
     pub waypoints: Vec<Vec3>,
     /// The waypoint follower's last point taken and the point that came after it then (`reached`): the line through the next point
-    /// needs the point before it. It stands only while that next point is still the first waypoint, so a new course drops it.
+    /// needs the point before it. It stands only while that next point is still the first waypoint, so a new course that starts elsewhere drops it.
     pub taken: Option<(Vec3, Vec3)>,
     pub goal: Option<f32>,         // AI: heading to hold when there are no waypoints
     pub cap: f32,                  // script 'Max Throttle Percent': fraction of the ordered speed the ship may use
@@ -692,8 +692,8 @@ pub struct Course {
     pub loops: bool,
     /// The collision avoider's detour, when it is the first waypoint: the ship steers for it, the avoider takes it.
     pub detour: Option<Vec3>,
-    /// The course is the computer captain's own attack course (`Take::early`).
-    pub attack: bool,
+    /// The course is the computer captain's own (an attack or explore course: `Take::early`).
+    pub own: bool,
 }
 
 /// `step`, for a ship whose helm is the computer's (`ai`) or the human's.
@@ -716,7 +716,7 @@ pub fn helm_step(ship: &mut Ship, tf: &mut Transform, class: &combat::Class, hea
                 skip: usize::from(course.detour == Some(wp)),
                 end: (!course.loops).then_some(2.0 * class.sphere.1),
                 near: 0.0,
-                early: course.attack.then_some(ship.speed.abs()),
+                early: course.own.then_some(ship.speed.abs()),
             };
             if !reached(&mut ship.waypoints, &mut ship.taken, tf.translation, take) || take.skip == 1 {
                 want = Some(crate::geom::heading_of(wp - tf.translation));
@@ -786,9 +786,9 @@ pub struct Take {
     pub end: Option<f32>,
     /// Any point also counts within this (a mover that halts at its goal: dragons).
     pub near: f32,
-    /// A computer captain's own attack course, at this speed: each point but the last counts within 3 s of travel (at least 3 units),
+    /// A computer captain's own course (attack, explore), at this speed: each point but the last counts within 3 s of travel (at least 3 units),
     /// the last within 3. PROVISIONAL: the broadside circle measured on the original (docs/re/movement.md) was matched with this rule;
-    /// with the crossing test the circle grows to 70-110 units, so the attack routine's courses keep it until that routine is re-read
+    /// with the crossing test the circle grows to 70-110 units, so the captain's own courses keep it until the attack routine is re-read
     /// with the follower (#979).
     pub early: Option<f32>,
 }
