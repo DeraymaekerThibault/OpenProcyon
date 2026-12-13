@@ -547,9 +547,6 @@ pub fn ai(
             }
             continue;
         }
-        if pilot.is_some_and(FleetPilot::is_steering) {
-            continue;
-        }
         if held.contains(e) {
             s.order = EngineOrder::Stop;
             s.goal = None;
@@ -562,7 +559,11 @@ pub fn ai(
             continue;
         }
         let explicit = script.and_then(|m| m.0);
-        let steers = !script.is_some_and(|m| m.2);
+        // A fleet order steers it (a held formation slot or a move, `fleet_follow`): the captain gives it no course or speed, and only
+        // an order's target, which it attacks from its slot (docs/re/fleet-controls.md "attack in formation", #288). PROVISIONAL: whether
+        // the original's held follower also picks targets itself is not read; it does not here.
+        let in_formation = pilot.is_some_and(FleetPilot::is_steering);
+        let steers = !script.is_some_and(|m| m.2) && !in_formation;
         if steers {
             s.throttle = None;
         }
@@ -598,7 +599,14 @@ pub fn ai(
         let stance = scripted.get(e).map_or(crate::rules::Stance::Aggressive, |m| m.stance);
         let aggressive = stance == crate::rules::Stance::Aggressive;
         let pick = stance_pick(stance, crate::scenario::Battle::campaign(battle.as_deref()), &options);
-        let mut chosen = choose_target(targets.0.get(&e).map(|t| (t.0, t.1, t.3)), explicit, pick, valid);
+        let held_now = targets.0.get(&e).map(|t| (t.0, t.1, t.3));
+        let mut chosen = match in_formation {
+            false => choose_target(held_now, explicit, pick, valid),
+            // In formation the slot changes only for the script's order, and only while it holds no other order that still stands
+            // (a player's attack click or Fleet Attack is kept until lost, as before the formation's ships took the script's orders).
+            true if explicit.is_some_and(valid) && !held_now.is_some_and(|h| !h.2 && Some(h.0) != explicit && valid(h.0)) => choose_target(held_now, explicit, None, valid),
+            true => continue,
+        };
         // An order whose target is gone or not hostile is dropped: the ship then picks, adopts or explores as one without orders.
         let explicit = explicit.filter(|t| valid(*t));
         // Nothing in range: an Aggressive ship adopts a fleet mate's target, else an allied player's (`adopt`).
@@ -631,6 +639,9 @@ pub fn ai(
                 targets.0.insert(e, (t, 0.0, Some(aim.unwrap_or(Vec3::ZERO)), can));
             }
             None => _ = targets.0.remove(&e),
+        }
+        if in_formation {
+            continue;
         }
         // (position, radius, is a base, aim point)
         let foe = chosen.and_then(|(t, ..)| {

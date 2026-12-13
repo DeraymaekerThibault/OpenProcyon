@@ -95,6 +95,7 @@ def mission(name, number, rules, at, seconds, expect):
 # (allied computer fleets included, the human's own fleet excluded) that is still afloat sails at least 300 units. "fire": every side fires within FIRE_BY
 # s, and on a side with computer ships one of them fires. "budget": every computer fleet spends most of its victory points.
 # "fires:<side>": that side fires within FIRE_BY and hits (a mission scenario names the sides its fight is between).
+# "all-fire:<side>": every ship of that side fires at least once (lifeboats, which have no guns, aside).
 # "resolve": the battle ends (one side left) or a ship sinks within the time. "as-player": with --replay, a second replay plays
 # player 1 live (`--as-player 1 --script commands`, the others from the log) and must give the same report (#369 phase 2 E).
 # "lockstep": with --replay, another replay hands every player's orders out as lock-step turns, late and in bursts (`--lockstep 8`),
@@ -183,8 +184,9 @@ SCENARIOS = [
     # orders and alliances they would leave), up to the small ships' attack order, which the mission gives once they reach the tender in
     # distress (fired here at once, so they sail across the map to it instead of 2000 units at half throttle). The human's ship starts in the
     # trigger volume and takes no orders. side1 is the small ships (Small Ships (Red Team)), side4 the pirate schooner; the Navy
-    # tenders (side3) hold fire and the big ships (side2) have no orders. The human's ship and the small ships are vulnerable.
-    # PROVISIONAL: only Amelia's ship of side1 fires today; the other three sail without firing (#288).
+    # tenders (side3) hold fire and the big ships (side2) have no orders. The human's ship and the small ships are vulnerable. The
+    # small ships keep their Diamond formation on Amelia's ship and attack from it, every one of them firing (#288). With seed 1 the
+    # schooner sinks at 378 s and the mission is won at 402 s; "resolve" asks only that the battle ends or a ship sinks.
     mission(
         "m1_pirates",
         1,
@@ -200,7 +202,7 @@ SCENARIOS = [
         ],
         (842, -261),
         480,
-        {"fires:side1", "fires:side4"},
+        {"fires:side1", "all-fire:side1", "fires:side4", "resolve"},
     ),
     Scenario("net_menu_relay", [], 30, {"network", "relay", "menus"}),
     # "report" (with "menus"): the joining machine's state hash is made to differ (`PROCYON_DESYNC_AT`), the match stops on a desync,
@@ -428,6 +430,14 @@ def evaluate(report, expect, fire_by=FIRE_BY):
             fails.append(f"{name} first fired at {first:.0f} s")
         elif not line.get("hits"):
             fails.append(f"{name} never hit")
+    for name in sorted(e.split(":", 1)[1] for e in expect if e.startswith("all-fire:")):
+        fails += [
+            f"{s['class']} ({name}) never fired"
+            for s in report["ships"]
+            if s["side"] == name
+            and not s.get("bursts")
+            and "Lifeboat" not in s["class"]
+        ]
     if "patrol" in expect:
         fails += [
             f"{s['class']} ({s['side']}) sailed only {s['sailed']:.0f} units"

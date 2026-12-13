@@ -1376,3 +1376,30 @@ fn a_new_move_order_is_taken_at_once() {
     p.move_to(Vec3::X * 50.0);
     assert_eq!((p.destination, p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
 }
+
+/// Attack in formation (#288; docs/re/fleet-controls.md): a ship a fleet order steers (a held formation slot) takes a script's attack
+/// order into its target slot, so it fires from its slot, but gets no course or speed from its captain, and picks no target itself.
+#[test]
+fn a_formation_follower_takes_the_scripts_attack_order_but_no_course_and_no_pick_of_its_own() {
+    let mut w = captain_world(false);
+    let foe = captain_ship(&mut w, Side::Player, Vec3::X * 40.0);
+    let follower = |w: &mut World, at: Vec3, ordered: Option<Entity>| {
+        let e = captain_ship(w, Side::Enemy, at);
+        w.entity_mut(e).insert((FleetPilot { hold: true, ..default() }, campaign::MissionShip { ordered, ..campaign::MissionShip::placed(1, "f".into()) }));
+        e
+    };
+    let (ordered, free) = (follower(&mut w, Vec3::ZERO, Some(foe)), follower(&mut w, Vec3::Z * 10.0, None));
+    // A player's order already in the slot stands: the script's order does not replace it.
+    let other = captain_ship(&mut w, Side::Player, Vec3::X * -40.0);
+    let clicked = follower(&mut w, Vec3::Z * -10.0, Some(foe));
+    w.entity_mut(clicked).insert(TargetSlot::order(Some(other), None));
+    think(&mut w);
+    assert_eq!(w.get::<TargetSlot>(clicked).and_then(TargetSlot::ordered).map(|o| o.0), Some(other), "the player's order stands");
+    let t = |e| w.get::<TargetSlot>(e).and_then(TargetSlot::ordered).map(|o| o.0);
+    assert_eq!(t(ordered), Some(foe), "the order's target, not to be overridden");
+    assert_eq!(w.get::<TargetSlot>(free).and_then(TargetSlot::target), None, "no pick of its own, the foe in scan range or not");
+    for e in [ordered, free] {
+        let s = w.get::<Ship>(e).unwrap();
+        assert!(s.waypoints.is_empty() && s.goal.is_none() && s.order == EngineOrder::Stop && s.throttle.is_none(), "the formation steers it");
+    }
+}
