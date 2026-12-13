@@ -347,7 +347,7 @@ class MissionScenario(unittest.TestCase):
         s = next(s for s in SCENARIOS if s.name == "m1_pirates")
         self.assertEqual(s.args[:2], ["--mission", "1"])
         self.assertIn("--start-at", s.args)
-        self.assertEqual(s.expect, {"fires:side1", "fires:side4"})
+        self.assertEqual(s.expect, {"fires:side1", "fires:side4", "resolve"})
 
     def test_named_sides_must_fire_in_time_and_hit(self):
         r = report()

@@ -183,8 +183,9 @@ SCENARIOS = [
     # orders and alliances they would leave), up to the small ships' attack order, which the mission gives once they reach the tender in
     # distress (fired here at once, so they sail across the map to it instead of 2000 units at half throttle). The human's ship starts in the
     # trigger volume and takes no orders. side1 is the small ships (Small Ships (Red Team)), side4 the pirate schooner; the Navy
-    # tenders (side3) hold fire and the big ships (side2) have no orders. The human's ship and the small ships are vulnerable.
-    # PROVISIONAL: only Amelia's ship of side1 fires today; the other three sail without firing (#288).
+    # tenders (side3) hold fire and the big ships (side2) have no orders. The human's ship and the small ships are vulnerable. The
+    # small ships keep their Diamond formation on Amelia's ship and attack from it (#288); the schooner sinks and the mission is won
+    # (seed 1: at 378 s and 402 s).
     mission(
         "m1_pirates",
         1,
@@ -200,7 +201,7 @@ SCENARIOS = [
         ],
         (842, -261),
         480,
-        {"fires:side1", "fires:side4"},
+        {"fires:side1", "fires:side4", "resolve"},
     ),
     Scenario("net_menu_relay", [], 30, {"network", "relay", "menus"}),
     # "report" (with "menus"): the joining machine's state hash is made to differ (`PROCYON_DESYNC_AT`), the match stops on a desync,
