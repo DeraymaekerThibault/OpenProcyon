@@ -34,7 +34,9 @@ class MeshSceneExports(unittest.TestCase):
 
     def test_every_attribute_of_a_node_is_an_effect_point(self):
         got = self.run_export(export)["mesh_effects.json"]
-        pos = [1.0, 2.0, 3.0]
+        # The node at (1, 2, 3) is the scene's root: the frame under the root holds it at its pivot (0, 0, 0), and the map object's
+        # `scene_origin` places the root.
+        pos = [0.0, 0.0, 0.0]
         self.assertEqual(
             got["Fire"],
             [

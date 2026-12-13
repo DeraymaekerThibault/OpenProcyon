@@ -98,7 +98,7 @@ class ModelFrame(unittest.TestCase):
     ):
         # The Navy Tug's numbers: every hull layer has pivot z -4.61, so the hull and the gun on it rise 4.61; the tow point
         # under the root keeps its own position.
-        from tools.mdb_to_glb import model_frame
+        from tools.mdb_to_glb import place, scene_poses
         from tools.msb import Node
 
         nodes = [
@@ -123,15 +123,42 @@ class ModelFrame(unittest.TestCase):
             ),
             Node(1, 0, "front_tow", (0, 4.35, 1.45), (0, 0, 0), "ToweePoint"),
         ]
-        at = model_frame(nodes)
-        for i, want in (
-            (0, (0, 0, 0)),
-            (17, (0.06, -0.11, 4.61)),
-            (13, (0, 4.10, 2.97)),
-            (1, (0, 4.35, 1.45)),
+        at = scene_poses(nodes)
+        for got, want in (
+            (at[0].t, (0, 0, 0)),
+            (at[17].t, (0.06, -0.11, 4.61)),
+            (place(at, nodes[2]), (0, 4.10, 2.97)),
+            (place(at, nodes[3]), (0, 4.35, 1.45)),
         ):
-            for a, b in zip(at[i], want, strict=True):
-                self.assertAlmostEqual(a, b, places=6, msg=i)
+            for a, b in zip(got, want, strict=True):
+                self.assertAlmostEqual(a, b, places=6)
+
+    def test_a_turned_layer_sits_at_its_position_minus_its_turned_pivot(self):
+        # #964: a layer with pivot (2, 0, 0) and rest yaw 90 degrees sits at its position minus the turned pivot (yaw turns
+        # starboard to forward), and a child follows its shift and turn. With `root`, the scene root's own offset moves it all.
+        import math
+
+        from tools.mdb_to_glb import place, scene_poses
+        from tools.msb import Node
+
+        nodes = [
+            Node(0, -1, "root", (0, 0, 0), (0, 0, 0), pivot=(0, 1.5, -1.0)),
+            Node(1, 0, "Arm_Layer1", (5, 0, 0), (math.pi / 2, 0, 0), pivot=(2, 0, 0)),
+            Node(2, 1, "Tip", (1, 0, 0), (0, 0, 0), "GunPlacement"),
+        ]
+        for root, shift in ((False, (0, 0, 0)), (True, (0, -1.5, 1.0))):
+            at = scene_poses(nodes, root)
+            for got, want in (
+                (at[1].t, (5, -2, 0)),
+                (at[1].apply((2, 0, 0)), (5, 0, 0)),  # the pivot sits on the position
+                (place(at, nodes[2]), (5, -1, 0)),
+            ):
+                want = tuple(w + s for w, s in zip(want, shift, strict=True))
+                for a, b in zip(got, want, strict=True):
+                    self.assertAlmostEqual(a, b, places=6, msg=(root, got))
+            for a, b in zip(at[2].turn((1, 0, 0)), (0, 1, 0), strict=True):
+                self.assertAlmostEqual(a, b, places=6)  # the child is turned with it
+            self.assertAlmostEqual(at[2].yaw(), math.pi / 2, places=6)
 
 
 @unittest.skipUnless(os.environ.get("PROCYON_GAME_ROOT"), "needs PROCYON_GAME_ROOT")

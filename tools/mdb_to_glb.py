@@ -17,6 +17,7 @@ import re
 import struct
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image
 
@@ -24,7 +25,7 @@ from tools import importlog
 from tools.gamefs import ci_file, ci_files
 from tools.mdb import MdbError, normal, parse, vertex_rgba
 from tools.msb import parse as parse_msb
-from tools.msb import parse_scene, parse_scene_file
+from tools.msb import parse_scene_file
 from tools.skin import build as build_skin
 
 
@@ -32,30 +33,122 @@ def to_gltf(p):
     return (p[0], p[2], -p[1])
 
 
-def model_frame(nodes):
-    """{node id: place in the model frame}: each node at its parent's place plus its own position minus its pivot (the original's
-    rest pose; docs/re/scenery-placement.md "Ship models"). Rotations are ignored (no retail ship layer but the Procyon Refueling
-    Station's is rotated). PROVISIONAL: the root node is the origin; its own pivot's effect on the drawn model is not read."""
+class Pose(NamedTuple):
+    """A scene node's placement in its model frame: rotation `q` (quaternion x, y, z, w) then translation `t`, game axes."""
+
+    q: tuple = (0.0, 0.0, 0.0, 1.0)
+    t: tuple = (0.0, 0.0, 0.0)
+
+    def turn(self, p):
+        """`p` rotated by `q` (exactly `p` when `q` is the identity)."""
+        x, y, z, w = self.q
+        cx, cy, cz = y * p[2] - z * p[1], z * p[0] - x * p[2], x * p[1] - y * p[0]
+        return (
+            p[0] + 2 * (w * cx + y * cz - z * cy),
+            p[1] + 2 * (w * cy + z * cx - x * cz),
+            p[2] + 2 * (w * cz + x * cy - y * cx),
+        )
+
+    def apply(self, p):
+        return tuple(a + b for a, b in zip(self.turn(p), self.t, strict=True))
+
+    def __mul__(self, inner):
+        """This pose after `inner`: `inner` placed in this pose's frame."""
+        return Pose(qmul(self.q, inner.q), self.apply(inner.t))
+
+    def yaw(self):
+        """The heading of the rotated forward axis about up (0 forward, positive to port)."""
+        f = self.turn((0.0, 1.0, 0.0))
+        return math.atan2(-f[0], f[1])
+
+    def gltf_rotation(self):
+        """`q` in glTF axes (x, z, -y)."""
+        return [self.q[0], self.q[2], -self.q[1], self.q[3]]
+
+
+IDENTITY = Pose()
+
+
+def qmul(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def rest_turn(rot):
+    """A node's rest rotation from its yaw, pitch, roll: yaw about up, then pitch about starboard, then roll about forward."""
+
+    def about(axis, a):
+        v = [0.0, 0.0, 0.0]
+        v[axis] = math.sin(a / 2)
+        return (*v, math.cos(a / 2))
+
+    yaw, pitch, roll = (*rot, 0.0, 0.0, 0.0)[:3]
+    return qmul(qmul(about(2, yaw), about(0, pitch)), about(1, roll))
+
+
+def rest_pose(n):
+    """A node in its parent's frame: turned by its rest angles, at its position minus its turned pivot."""
+    q = Pose(rest_turn(n.rot))
+    return Pose(q.q, tuple(a - b for a, b in zip(n.pos, q.turn(n.pivot), strict=True)))
+
+
+def scene_poses(nodes, root=False, base=IDENTITY):
+    """{node id: `Pose` in the model frame}: every node at its parent's pose times its own rest pose (`rest_pose`; the original's
+    scene build, docs/re/scenery-placement.md "Ship models"). The model frame is the frame under the scene's root node, or with
+    `root` the root's own frame (the root posed like any other node: ships), then `base` (a debris piece in its hull's frame)."""
     by_id = {n.id: n for n in nodes}
+    poses = {}
 
-    def place(n, depth=0):
-        if n.parent not in by_id or depth > 16:
-            return (0.0, 0.0, 0.0)
-        p = place(by_id[n.parent], depth + 1)
-        return tuple(a + b - c for a, b, c in zip(p, n.pos, n.pivot, strict=True))
+    def pose_of(n, depth=0):
+        if n.id not in poses:
+            if (
+                n.parent not in by_id or depth > 32
+            ):  # 32: `clips::Clip::world`'s limit (a cycle or a deep mod scene)
+                poses[n.id] = base * rest_pose(n) if root else base
+            else:
+                poses[n.id] = pose_of(by_id[n.parent], depth + 1) * rest_pose(n)
+        return poses[n.id]
 
-    return {i: place(n) for i, n in by_id.items()}
+    for n in nodes:
+        pose_of(n)
+    return poses
 
 
-def hardpoints(root, scene):
-    """The scene's nodes other than its mesh layers, each with its place in the model frame (`model_frame`)."""
+def place(poses, n):
+    """Where a point node (gun, dock, boarding or effect point) sits in the model frame: its position in its parent's frame, the
+    point its pivot lands on. PROVISIONAL: which point of a node the original uses is not read; with the node's origin (its position
+    minus its pivot) four base docks (Depot, Dolinor, Pirate Stockade) would sit 1 to 5 units off the flight plane, with its position
+    they sit on it, and on every other node the two are the same (no pivot)."""
+    return poses[n.id].apply(n.pivot)
+
+
+def scene_nodes(root, scene):
+    """The scene's nodes (`tools.msb.parse`); empty when it has no MSB."""
     try:
         path = ci_file(Path(root) / "BD_MeshScenes", f"{scene}.msb")
     except FileNotFoundError:
         return []
-    nodes = parse_msb(path.read_bytes())
-    at = model_frame(nodes)
-    return [(n, at[n.id]) for n in nodes if n.kind != "DamageSection"]
+    return parse_msb(path.read_bytes())
+
+
+def hardpoints(root, scene, with_root=False):
+    """The scene's nodes other than its mesh layers, each with its place in the model frame (`scene_poses`)."""
+    nodes = scene_nodes(root, scene)
+    at = scene_poses(nodes, with_root)
+    return [(n, place(at, n)) for n in nodes if n.kind != "DamageSection"]
+
+
+def parent_yaw(poses, n):
+    """`n`'s yaw plus the heading its parents turn it by (0 under unrotated parents). PROVISIONAL: a parent's pitch and roll are
+    left out (a dock or gun keeps a heading in the flight plane); no retail dock or gun hangs under a pitched or rolled node."""
+    parent = poses.get(n.parent)
+    return n.rot[0] + (parent.yaw() if parent and parent.q != IDENTITY.q else 0.0)
 
 
 def scene_layers(root, scene):
@@ -105,27 +198,12 @@ def pad4(b, fill=b"\0"):
     return b + fill * (-len(b) % 4)
 
 
-def layer_offsets(root, scene):
-    """Where each mesh layer of a scenery scene sits relative to the object's origin, in the MDB-vertex frame: the layer node's
-    position minus its pivot. {lower-case layer name: (x, y, z)}; empty when the scene has no MSB."""
-    try:
-        data = ci_file(Path(root) / "BD_MeshScenes", f"{scene}.msb").read_bytes()
-    except FileNotFoundError:
-        return {}
-    return {
-        m["name"].lower(): tuple(
-            a - b for a, b in zip(m["pos"], m["pivot"], strict=True)
-        )
-        for m in parse_scene(data)["meshes"]
-    }
-
-
-def with_layer_offset(offsets, nodes, n):
-    """A scene point (dock, gun) in its scenery mesh layer's frame moves with that layer: n.pos plus its parent layer's
-    offset (layer_offsets). PROVISIONAL: immediate parent only; a point under a sub-layer of a layer misses the outer offset."""
-    parent = nodes.get(n.parent)
-    off = offsets.get(parent.name.lower(), (0, 0, 0)) if parent else (0, 0, 0)
-    return tuple(a + b for a, b in zip(n.pos, off, strict=True))
+def layer_offsets(root, scene, with_root=False, base=IDENTITY):
+    """The pose of each node of a scene in its model frame (`scene_poses`), by lower-case name: where a mesh layer's vertices go.
+    Empty when the scene has no MSB."""
+    nodes = scene_nodes(root, scene)
+    poses = scene_poses(nodes, with_root, base)
+    return {n.name.lower(): poses[n.id] for n in nodes}
 
 
 def scene_files(root, scene):
@@ -138,9 +216,23 @@ def scene_files(root, scene):
     return files or scene_layers(root, scene)
 
 
-def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0):
-    """offsets: place each layer at its MSB node's position minus pivot, as a node translation (the original's rest pose: ships,
-    their debris, islands and bases; without it a layer stays in its MDB vertex frame).
+def convert(
+    root,
+    scene,
+    model=0,
+    files=None,
+    skin=None,
+    offsets=False,
+    yaw=0.0,
+    with_root=False,
+    base=IDENTITY,
+):
+    """offsets: place each layer at its MSB node's pose (`scene_poses`: position minus turned pivot, rest rotation, under its
+    parents), as a node translation and rotation (the original's rest pose: ships, their debris, islands and bases; without it a
+    layer stays in its MDB vertex frame).
+    with_root: the model frame is the scene root's own frame (ships: the root's offset moves the whole model, docs/re/
+    scenery-placement.md "Ship models"); without it the frame under the root (scenery: `scene_origin` places the root).
+    base: a pose put before the whole model (a debris piece in its hull's model frame).
     files: explicit MDB paths (e.g. one gun layer); default is every <scene>_Layer*.mdb plus MSB hardpoints.
     model: the detail level (index into the MDB's models), or a function of the layer's file stem.
     skin: the MSB scene holding the skeleton and clip of a skinned animal mesh (tools/skin.py).
@@ -148,7 +240,7 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
     root = Path(root)
     explicit = files is not None
     files = files if explicit else scene_files(root, scene)
-    shifts = layer_offsets(root, scene) if offsets else {}
+    shifts = layer_offsets(root, scene, with_root, base) if offsets else {}
     if not files:
         raise FileNotFoundError(f"no {scene}_Layer*.mdb under {root / 'BD_Meshes'}")
     if not explicit:
@@ -343,8 +435,10 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
         shift = shifts.get(f.stem.lower()) or shifts.get(
             f.stem.lower().replace("damage_", "_", 1)
         )
-        if any(shift or ()):
-            nodes[-1]["translation"] = list(to_gltf(shift))
+        if shift and any(shift.t):
+            nodes[-1]["translation"] = list(to_gltf(shift.t))
+        if shift and shift.q != IDENTITY.q:
+            nodes[-1]["rotation"] = shift.gltf_rotation()
         skinned = skin and build_skin(
             root, skin, raw, len(m.vertices), add_view, accessors, nodes
         )
@@ -360,13 +454,16 @@ def convert(root, scene, model=0, files=None, skin=None, offsets=False, yaw=0.0)
     if not read:
         raise MdbError(f"no readable layer of {scene}")
     first_hp = len(nodes)
-    for n, pos in [] if explicit else hardpoints(root, scene):
-        h = math.sin(n.rot[0] / 2), math.cos(n.rot[0] / 2)
+    scene_nodes_ = [] if explicit else scene_nodes(root, scene)
+    poses = scene_poses(scene_nodes_, with_root, base)
+    for n in scene_nodes_:
+        if n.kind == "DamageSection":
+            continue
         nodes.append(
             {
                 "name": n.label or n.name,
-                "translation": list(to_gltf(pos)),
-                "rotation": [0, h[0], 0, h[1]],
+                "translation": list(to_gltf(place(poses, n))),
+                "rotation": poses[n.id].gltf_rotation(),
                 "extras": {"kind": n.kind, "node": n.name, "rot_raw": list(n.rot)},
             }
         )
@@ -422,8 +519,15 @@ if __name__ == "__main__":
     ap.add_argument(
         "--offsets",
         action="store_true",
-        help="place layers at position minus pivot (ships)",
+        help="place layers at their scene node's pose (ships)",
+    )
+    ap.add_argument(
+        "--with-root",
+        action="store_true",
+        help="pose the scene's root node too (ships; scenery is placed by its scene_origin)",
     )
     a = ap.parse_args()
-    Path(a.out).write_bytes(convert(a.root, a.scene, a.model, offsets=a.offsets))
+    Path(a.out).write_bytes(
+        convert(a.root, a.scene, a.model, offsets=a.offsets, with_root=a.with_root)
+    )
     print(f"wrote {a.out}")
