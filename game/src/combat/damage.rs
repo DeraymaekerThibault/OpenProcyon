@@ -333,7 +333,7 @@ pub fn fires(
             // criticals but the one a section reaching 0 always yields, the spill of a section left at 0, the core bleed and the
             // script floor ('Invulnerable Percent', which drops a burn whole when it would cross it). The tick does not look at the
             // result: a fire goes out only when its section is at 0, so one whose burn the floor drops burns on and doubles, and lands
-            // its built-up intensity once the floor is lowered or lifted (#982; read, not yet checked in play).
+            // its built-up intensity once the floor is lifted, or lowered far enough for the burn to fit above it (#982; read, not yet checked in play).
             // The burn is fixed and a fire's critical chance 0, so its rolls only fill the spill (of the same value) and the pick of a
             // critical: a generator of its own keeps the battle stream and the order the ships are walked in out of it. PROVISIONAL:
             // so that pick is the same every time (nothing in play reads it yet). A fire on a section already at 0 does nothing: it
@@ -378,7 +378,9 @@ pub fn fires(
                         }
                     }
                     _ => {
-                        f.intensity *= FIRE_GROWTH;
+                        // Not retail: held at the largest finite value, so a fire doubling under a floor for over 12 minutes never
+                        // turns its burn's rolls into NaN.
+                        f.intensity = (f.intensity * FIRE_GROWTH).min(f32::MAX);
                         if let Some(Ok(mut x)) = f.fx.map(|e| fxq.get_mut(e)) {
                             x.rate_scale = fire_scale(f.intensity);
                         }

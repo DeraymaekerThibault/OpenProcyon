@@ -1826,10 +1826,24 @@ fn a_fire_built_up_under_a_floor_lands_whole_once_it_lifts() {
     let adjacent = lib.classes[lib.index("Ship_Navy_Cutter")].sections[k].adjacent.clone();
     let after = &app.world().get::<Health>(e).unwrap().sections;
     assert_eq!(after[k], 0.0, "the burst burns the section out");
-    for n in adjacent {
-        assert_eq!(after[n], (before[n] - (0.4 * burn).round()).max(0.0), "section {n} takes the spill");
-    }
+    // The spill walks depth-first, so only the first neighbour is sure to take its 0.4 share from the burnt section itself.
+    let n = adjacent[0];
+    assert_eq!(after[n], (before[n] - (0.4 * burn).round()).max(0.0), "section {n} takes the spill");
     assert_ne!(the_fire(&app, e).state, super::damage::FireState::Burning, "and the fire goes out with its section");
+}
+
+#[test]
+#[ignore = "needs imported assets"]
+fn a_fire_doubling_under_a_floor_stays_finite_and_lands_as_a_number() {
+    // Not retail: the doubling stops at the largest finite value, so the burn once the floor lifts zeroes the section without a NaN.
+    let (mut app, e, k, _) = fire_under_floor(f32::MAX, 10.0, 11.0);
+    fire_tick(&mut app);
+    assert_eq!(the_fire(&app, e).intensity, f32::MAX);
+    app.world_mut().get_mut::<crate::campaign::MissionShip>(e).unwrap().invuln = 0.0;
+    fire_tick(&mut app);
+    let hp = app.world().get::<Health>(e).unwrap();
+    assert_eq!(hp.sections[k], 0.0);
+    assert!(hp.sections.iter().chain([&hp.core]).all(|v| v.is_finite()), "{:?} {}", hp.sections, hp.core);
 }
 
 #[test]
