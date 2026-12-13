@@ -176,6 +176,56 @@ fn quads_carry_kind_seed_and_age_and_motes_fill_the_box() {
     assert!(m.pos.iter().all(|p| (Vec3::from(*p) - Vec3::new(1000.0, 5.0, -300.0)).abs().max_element() <= 121.0), "around the camera");
 }
 
+/// Pearson correlation of two samples.
+fn correlation(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len() as f32;
+    let (ma, mb) = (a.iter().sum::<f32>() / n, b.iter().sum::<f32>() / n);
+    let mut num = 0.0;
+    let mut da = 0.0;
+    let mut db = 0.0;
+    for (&x, &y) in a.iter().zip(b) {
+        let (dx, dy) = (x - ma, y - mb);
+        num += dx * dy;
+        da += dx * dx;
+        db += dy * dy;
+    }
+    num / (da * db).sqrt()
+}
+
+/// Home positions, then the same cloud after it has drifted: each axis spreads across the box, and no two axes move together.
+#[test]
+fn motes_scatter_through_the_box_and_repeat_for_the_same_index() {
+    let part = Part { count: 300, ..defaults(Kind::Mote) };
+    let half = part.speed.max(1.0);
+    let draw = |now: f32| {
+        let mut batch = QuadBatch::with_normals();
+        motes(&mut batch, &part, Vec3::ZERO, now, &GlobalTransform::IDENTITY);
+        let centres = (0..part.count as usize)
+            .map(|i| {
+                let q = &batch.pos[i * 4..i * 4 + 4];
+                (Vec3::from(q[0]) + Vec3::from(q[1]) + Vec3::from(q[2]) + Vec3::from(q[3])) * 0.25
+            })
+            .collect::<Vec<_>>();
+        (batch.pos, batch.uv, centres)
+    };
+    let (pos, uv, _) = draw(0.0);
+    let (again, uv_again, _) = draw(0.0);
+    assert_eq!((pos, uv), (again, uv_again), "one index, one place");
+    let wide = half * 2.0;
+    for now in [0.0, 12.0] {
+        let (_, _, centres) = draw(now);
+        let (xs, ys, zs) = (centres.iter().map(|p| p.x).collect::<Vec<_>>(), centres.iter().map(|p| p.y).collect::<Vec<_>>(), centres.iter().map(|p| p.z).collect::<Vec<_>>());
+        for (name, v) in [("x", &xs), ("y", &ys), ("z", &zs)] {
+            let (lo, hi) = v.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), s| (lo.min(*s), hi.max(*s)));
+            assert!(hi - lo > half, "{name} spans {lo}..{hi}, the box is {wide} wide");
+        }
+        for (left, right, a, b) in [("x", "y", &xs, &ys), ("x", "z", &xs, &zs), ("y", "z", &ys, &zs)] {
+            let r = correlation(a, b);
+            assert!(r.abs() < 0.25, "{left} and {right} still line up: {r}");
+        }
+    }
+}
+
 #[test]
 fn an_emitter_throws_more_sparsely_as_its_rate_drops() {
     use bevy::ecs::system::RunSystemOnce;
