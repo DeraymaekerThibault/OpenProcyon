@@ -3745,7 +3745,7 @@ mod tests {
         let at = |id: &str| ids.iter().position(|i| *i == id).unwrap_or_else(|| panic!("no {id} in {ids:?}"));
         let cover = at("mission.fade");
         assert!(["mission.bar_top", "mission.bar_bottom"].iter().all(|b| at(b) < cover));
-        assert!(["mission.banner", "briefing", "mission.speech", "mission.hint"].iter().all(|t| at(t) > cover));
+        assert!(["mission.banner", "mission.head_bottom", "briefing", "mission.speech", "mission.hint"].iter().all(|t| at(t) > cover));
         assert_eq!(retail["screens"]["messages"][cover]["opacity"], "mission.fade");
     }
 

@@ -45,18 +45,20 @@ The manual gives no numbers: speeds, turning, timing and damage come from data a
 
 ## Talking heads (#913)
 
-Static reading of the original (#290's second comment), not checked against play. Each speech event has a 0/1 location value
-(TWT, exported as media `head`); when a line starts it picks the talking head:
+The rule as #290 (second comment) and #913 give it; not checked against play. Each speech event has a 0/1 location value (TWT
+speech list, exported as media `head`); when a line starts it picks the talking head:
 - **0**: the floating talking head at the **top left**, in a cutscene or not. Its text box is hud.hdt's `Floating Speech Event`
   `TopText*`: 130 px from the left, 7 px from the top, 650 x 108. Showing it closes the star map.
 - **1**: the **docked portal on the main bar**. While the cutscene bars are up it goes to a second floating head at the **bottom
   right** instead: `BottomText*`, 130 px from the right, 118 px from the bottom, 650 x 108.
 - The data agrees: Jim and Onyx (aboard) are always 1, Amelia mostly 1, every other speaker 0 (535 retail lines: 111 at 0).
 - The numbers are reference px (1/960 of the window height, as the HUD's sprites): the top box then fills the top cutscene bar
-  (7 + 108 = 115 of its 115.2) and the bottom box stands just above the main bar's housing (123 px).
+  (7 + 108 = 115 of its 115.2), and, reading 118 as the distance to the box's top edge (PROVISIONAL), the bottom box fills the
+  bottom one (10..118 above the bottom edge).
 - PROVISIONAL: the windows sit at `Left_Floating_Talking_Head_Window_Offset_From_TopLeft` (0, -2) and, read as its bottom-right
-  corner's offset, `Right_Floating_Talking_Head_Window_Offset_From_BottomRight` (10 px from the right, 27 up); the portrait at
-  `Left_TalkingHead_Character_From_TopLeft` (27, 23) inside either window. How the original composes these points was not read.
+  corner's offset, `Right_Floating_Talking_Head_Window_Offset_From_BottomRight` (10 px from the right, 27 up); inside either window
+  the frame at `Left_TalkingHead_PortalOverlay_From_TopLeft` (-8, -13) and the portrait at `Left_TalkingHead_Character_From_TopLeft`
+  (27, 23), which centres the 80 px portrait in the 152 px frame. How the original composes these points was not read.
   The windows' open animation and the text's typing, scrolling and fading (`Animation Speed` `Speech Event Text : *`) are not built.
 - A line without a `head` (a mod's) goes to 1.
 
