@@ -125,7 +125,9 @@ greyed (#833 phase D, a smoke hook lists two games); `--menu display --script re
    Every scenario also judges whole-run sanity from the report's `sanity` block: no ship position that is not finite, none farther
    than `BOUNDS` from the origin, at most `ENTITY_CAP` entities at once (both PROVISIONAL, generous). `resolve` (opt-in) wants the battle
    to end or a ship to sink. `battle_check --twice` plays each scenario twice, fixed-step with seed 1, and fails when the reports differ
-   (frame times excepted). Scenarios `red_rover` and `mixed_fleets` add a second map and mixed fleets. There is no `--batch` mode (many
+   (frame times excepted). Scenarios `red_rover` and `mixed_fleets` add a second map and mixed fleets. A mission scenario (`mission(...)`,
+   #288) starts a campaign mission at a later beat with `--fire-rule` / `--start-at`, so the mission AI is checked too (`m1_pirates`:
+   Mission 1's pirate fight); `fires:<side>` names the sides that must fire and hit, and a beat the mission does not have fails the run. There is no `--batch` mode (many
    battles in one process) yet: it needs the headless entry below first. Measured on 2026-11-24: nine `Single<&Window>` systems outside
    `classic/` (`panels.rs`, `view.rs`, `menu/settings.rs`, `options_menu.rs`, `menu.rs`, `campaign.rs`, `smoke/fleet.rs`, `setup.rs`), plus the render-asset and audio setup.
 

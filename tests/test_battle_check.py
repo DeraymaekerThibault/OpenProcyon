@@ -6,6 +6,7 @@ from tools.battle_check import (
     SCENARIOS,
     evaluate,
     longest_contact,
+    mission,
     outcome,
     recorded,
     replay_args,
@@ -195,7 +196,7 @@ class LobbyExpectations(unittest.TestCase):
         self.assertEqual(
             evaluate(late, {"fire"}, FIRE_BY_FOR["border_dispute_full"]), []
         )
-        self.assertEqual(list(FIRE_BY_FOR), ["border_dispute_full"])
+        self.assertEqual(sorted(FIRE_BY_FOR), ["border_dispute_full", "m1_pirates"])
 
     def test_a_fleet_that_leaves_its_budget_unspent_fails(self):
         # 1000 points and ten ships, and the computer bought a few cheap hulls.
@@ -323,3 +324,48 @@ class Invariants(unittest.TestCase):
             ["--seed", "2"],
         )
         self.assertEqual(replay_args(["--map", "red_rover"]), ["--map", "red_rover"])
+
+
+class MissionScenario(unittest.TestCase):
+    def test_a_mission_scenario_fires_its_beats_in_order_and_places_the_human(self):
+        s = mission("m", 1, ["A beat", "Next beat"], (842, -261), 60, set())
+        self.assertEqual(
+            s.args,
+            [
+                "--mission",
+                "1",
+                "--fire-rule",
+                "A beat",
+                "--fire-rule",
+                "Next beat",
+                "--start-at",
+                "842,-261",
+            ],
+        )
+
+    def test_mission_ones_pirate_fight_is_a_scenario(self):
+        s = next(s for s in SCENARIOS if s.name == "m1_pirates")
+        self.assertEqual(s.args[:2], ["--mission", "1"])
+        self.assertIn("--start-at", s.args)
+        self.assertEqual(s.expect, {"fires:side1", "fires:side4"})
+
+    def test_named_sides_must_fire_in_time_and_hit(self):
+        r = report()
+        self.assertEqual(evaluate(r, {"fires:side1", "fires:player"}), [])
+        r["sides"]["side1"]["first_burst"] = None
+        self.assertEqual(evaluate(r, {"fires:side1"}), ["side1 never fired"])
+        r["sides"]["side1"]["first_burst"] = 300.0
+        self.assertEqual(evaluate(r, {"fires:side1"}), ["side1 first fired at 300 s"])
+        self.assertEqual(evaluate(r, {"fires:side1"}, 360), [])
+        r["sides"]["side1"]["hits"] = 0
+        self.assertEqual(evaluate(r, {"fires:side1"}, 360), ["side1 never hit"])
+        self.assertEqual(evaluate(r, {"fires:side9"}), ["side9 never fired"])
+
+    def test_a_beat_the_mission_does_not_have_fails_the_run(self):
+        log = (
+            'WARN openprocyon::rules::eval: --fire-rule "Old name": no such rule; the rules are ["A"]\n'
+            "battle report " + json.dumps(report()) + "\n"
+        )
+        passed, summary = outcome(log, set())
+        self.assertFalse(passed)
+        self.assertIn('"Old name"', summary)
