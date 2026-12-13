@@ -841,15 +841,27 @@
     "rim_strength": 0.22
   },
   "asteroids": {
-    "detail": 0.65,
-    "grain": 0.18,
-    "tint": 0.12,
-    "vary": 0.06,
-    "displace": 0.4,
-    "veins": 1.1,
-    "vein_color": [0.55, 0.82, 1.0],
-    "rim": 0.28,
-    "rim_color": [0.5, 0.65, 1.0]
+    "detail": 1.15,
+    "grain": 0.08,
+    "tint": 0.4,
+    "vary": 0.12,
+    "displace": 0,
+    "veins": 2.4,
+    "vein_color": [0.75, 0.92, 1.0],
+    "rim": 0.95,
+    "rim_color": [0.65, 0.82, 1.0]
+  },
+  "_asteroids_showcase": {
+    "_note": "Not read. Paste over asteroids to see each effect at the mission 1 camera (--script asteroid, dist about 95). Leave displace at 0: 0.4 self-shadows. A cautious trial, once that is fixed, is 0.08.",
+    "detail": 1.6,
+    "grain": 0.06,
+    "tint": 0.75,
+    "vary": 0.18,
+    "displace": 0,
+    "veins": 3.5,
+    "vein_color": [0.9, 0.98, 1.0],
+    "rim": 1.6,
+    "rim_color": [0.75, 0.88, 1.0]
   },
   "bursts": {
     "impact_materials": [

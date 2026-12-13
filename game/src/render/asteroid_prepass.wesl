@@ -1,6 +1,9 @@
-// Not retail: the prepass vertex stage (depth prepass and shadow maps) of an asteroid of the render profile
-// (game/src/render/asteroids.rs, our own work under the project licence). Bevy's prepass vertex stage with the same
-// shape as the main pass (`asteroid_shape.wesl`), so depth, shadows and the drawn rock agree.
+// Not retail: the prepass vertex stage (camera depth prepass and shadow maps) of an asteroid of the render profile
+// (game/src/render/asteroids.rs, our own work under the project licence). This is the shader those passes run: a custom
+// prepass vertex shader makes Bevy set PREPASS_READS_MATERIAL, so the material uniform is bound and this is not the stock
+// mesh shader (`DrawDepthOnlyPrepass` is the path that skips it, and that path is not taken). The polygon depth bias on
+// this pipeline is 0. The sun then samples with a depth bias of 0.02 and a normal bias of 1.8 texels along the shading
+// normal. A bulge steeper than that still self-shadows, which is why the remaster leaves `displace` at 0.
 import bevy_pbr::{
     prepass::io::{Vertex, VertexOutput, decompress_vertex},
     render::{

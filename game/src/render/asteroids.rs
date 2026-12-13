@@ -152,9 +152,10 @@ pub fn plugin(app: &mut App, look: &Look) {
 
 /// The bulge and its shading normal (`shape_vertex` in `asteroid_shape.wesl` repeats this; keep them alike).
 ///
-/// The offset is along the outward radial. The sun's shadow pass has no vertex normals, so a bulge along the face
-/// normal there and along the real normal in the colour pass draws two different hulls, and whole faces fall into
-/// their own shadow. The shading normal stays a unit vector in the authored normal's hemisphere.
+/// The offset is along the outward radial, so the shadow pass (often without vertex normals) matches the colour pass.
+/// Even then a bulge of a few tenths of a unit is steeper than the sun's shadow bias (0.02, plus 1.8 texels along the
+/// shading normal) and the prepass polygon bias of 0, so faces self-shadow. The remaster leaves `displace` at 0.
+/// The shading normal stays a unit vector in the authored normal's hemisphere.
 #[cfg(test)]
 pub(crate) fn displace(position: Vec3, normal: Vec3, amp: f32, grain: f32, vary: f32, seed: f32) -> (Vec3, Vec3) {
     let scale = 1.0 + vary * (seed * 2.0 - 1.0);

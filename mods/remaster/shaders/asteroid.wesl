@@ -148,8 +148,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out.color = vec4<f32>(out.color.rgb + rim_rgb * fres * view.exposure, out.color.a);
 
     if rock.params.w > 0.0 {
-        let seam = smoothstep(0.64, 0.8, noise3(field(local, rock.params.y * 3.1, seed) + vec3<f32>(0.0, 4.0, 9.0)));
-        let glint = smoothstep(0.9, 0.98, noise3(field(local, rock.params.y * 8.0, seed) + vec3<f32>(2.0, 0.0, 5.0)));
+        // Coarser than a pixel at the mission-1 camera (a belt rock framed from about 95 units): a wide seam and a few glints.
+        let seam = smoothstep(0.5, 0.68, noise3(field(local, rock.params.y * 1.6, seed) + vec3<f32>(0.0, 4.0, 9.0)));
+        let glint = smoothstep(0.76, 0.9, noise3(field(local, rock.params.y * 2.6, seed) + vec3<f32>(2.0, 0.0, 5.0)));
         let pulse = 0.85 + 0.15 * sin(frame.clock.x * 0.6 + seed * 6.2831853);
         out.color = vec4<f32>(out.color.rgb + rock.veins.rgb * rock.params.w * (seam * 0.55 + glint) * pulse * fade * view.exposure, out.color.a);
     }
