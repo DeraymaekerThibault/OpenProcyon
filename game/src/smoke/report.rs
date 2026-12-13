@@ -1,4 +1,4 @@
-//! PROCYON_REPORT=<game seconds> (tools/battle_check.py): watch a skirmish battle and, when one side is gone or the time is up, log one
+//! PROCYON_REPORT=<game seconds> (tools/battle_check.py): watch a battle and, when one side is gone, the battle is decided or the time is up, log one
 //! `battle report {json}` line and quit. Per side: ships, bursts fired, hits, game time of the first burst. Per ship: distance
 //! sailed, bursts fired, whether a computer commands it, and the longest unbroken scenery contact (`on_scenery`). Per fleet of a lobby skirmish:
 //! victory points spent against the budget. Plus the closest approach between hostile ships. The checker turns these
@@ -205,7 +205,10 @@ fn watch(
     }
     report.entities = report.entities.max(everything.iter().len());
     let sides_alive = report.sides.values().filter(|l| l.alive > 0).count();
-    if report.time < report.limit && (sides_alive > 1 || report.time < 5.0) {
+    // A battle the rules or the outcome decided ends here too: a mission's victory leaves the battle for the next level, and a report
+    // written after that would never come (#288).
+    let decided = cfg.ended.is_some();
+    if report.time < report.limit && !decided && (sides_alive > 1 || report.time < 5.0) {
         return;
     }
     let (p50, p99, worst, over) = frame_stats(&report.frames);
@@ -223,7 +226,7 @@ fn watch(
             "worst_contact": (s.worst_contact * 10.0).round() / 10.0,
         })).collect::<Vec<_>>(),
         "fleets": fleets_json(&cfg, &sk, &lib),
-        "ended": sides_alive <= 1,
+        "ended": sides_alive <= 1 || decided,
         "sanity": {"non_finite": report.non_finite, "farthest": report.farthest.round(), "entities": report.entities},
     });
     info!("battle report {json}");

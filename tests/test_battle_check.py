@@ -369,3 +369,16 @@ class MissionScenario(unittest.TestCase):
         passed, summary = outcome(log, set())
         self.assertFalse(passed)
         self.assertIn('"Old name"', summary)
+        self.assertFalse(recorded(log)[0], "a --replay recording is judged on it too")
+
+    def test_every_start_the_game_could_not_make_fails_the_run(self):
+        ok = "battle report " + json.dumps(report()) + "\n"
+        for warning in (
+            r'--fire-rule "Pirates \"Ambush\" \\ 2": no such rule; the rules are []',
+            "--start-at: the mission has no primary ship to place",
+            "--fire-rule / --start-at: map 'x' has no script.json, so there are no rules to fire and nothing runs them; they are ignored",
+        ):
+            passed, summary = outcome(f"WARN openprocyon: {warning}\n" + ok, set())
+            self.assertFalse(passed, warning)
+            self.assertIn(warning.split(":")[0], summary)
+        self.assertTrue(outcome(ok, set())[0])

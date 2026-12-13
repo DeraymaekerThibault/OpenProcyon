@@ -207,7 +207,12 @@ SCENARIOS = [
     # and each machine sends the report it is offered (`PROCYON_SEND_REPORT`) to the relay, which keeps reports here (#833 phase C).
     Scenario("net_report_desync", [], 30, {"network", "relay", "menus", "report"}),
 ]
-NO_RULE = re.compile(r'--fire-rule ("[^"]*"): no such rule')
+# The game's warnings that a mission scenario did not start where it says (rules/eval.rs, scenario/spawn.rs): a beat the mission does
+# not have (the name is logged with Rust's {:?}, quotes escaped), no primary ship for --start-at, a map with no script to fire.
+START_WARNING = re.compile(
+    r'--fire-rule "(?:[^"\\]|\\.)*": no such rule|--start-at: the mission has no primary ship to place'
+    r"|--fire-rule / --start-at: map '[^']*' has no script\.json"
+)
 MENU_STARTED = re.compile(r"net-play-(?:host|join): the match started")
 RELAY_JOINED = re.compile(r"the relay joined this machine to game [A-Z0-9]{4,6}")
 REPORT_STORED = re.compile(r"report: the relay stored it as (\S+)")
@@ -450,12 +455,20 @@ def evaluate(report, expect, fire_by=FIRE_BY):
     return fails
 
 
+def start_problem(log):
+    """Why a mission scenario did not start at its beat: a renamed or mistyped beat, a missing primary ship or script would start the
+    battle somewhere else without failing anything else."""
+    return f"the start did not happen as asked: {START_WARNING.search(log)[0]}"
+
+
 def recorded(log):
     """(passed, summary) for the recorded run of `--replay`: it ran and its report is sane. The battle's rules are not judged here: a
     normal-clock run is a different battle every time, so a rule failure in it could not be reproduced. The default mode judges them
     on fixed-step, seeded battles, which repeat exactly; this mode only asks that the replay gives the same report."""
     if "panicked at" in log:
         return False, "PANIC"
+    if START_WARNING.search(log):
+        return False, start_problem(log)
     m = REPORT.search(log)
     if not m:
         return False, "no battle report (crash or wall-clock timeout)"
@@ -476,10 +489,8 @@ def outcome(log, expect, fire_by=FIRE_BY):
     """(passed, summary) for one run's log text."""
     if "panicked at" in log:
         return False, "PANIC"
-    # A renamed or mistyped beat would start the mission somewhere else without failing anything else.
-    missing = NO_RULE.search(log)
-    if missing:
-        return False, f"--fire-rule {missing[1]}: the mission has no such rule"
+    if START_WARNING.search(log):
+        return False, start_problem(log)
     m = REPORT.search(log)
     if not m:
         return False, "no battle report (crash or wall-clock timeout)"
@@ -839,7 +850,7 @@ def main():
             log,
             r"panicked at|battle report|desync at tick|the match (?:cannot start|ends)"
             r"|net-play-\w+: the match started|hosting through the relay|the relay joined this machine"
-            r"|report: |--fire-rule .*: no such rule",
+            r"|report: |--fire-rule|--start-at",
         )
 
     start = time.monotonic()
