@@ -551,7 +551,7 @@ pub fn sail(
     mut rng: Option<ResMut<crate::combat::SimRng>>,
     flags: Query<(Has<Pinned>, Has<Ghost>)>,
     mut rams: Option<ResMut<Messages<Ram>>>,
-    captains: Query<&crate::campaign::MissionShip>,
+    captains: Query<(&crate::campaign::MissionShip, &crate::helm::Order)>,
     (mut avoiders, mut rammed, mut moved, dying, mut broken, spawn_order): (
         Local<HashMap<Entity, avoid::Avoid>>,
         Local<HashMap<Entity, f32>>,
@@ -589,7 +589,7 @@ pub fn sail(
     let mut stopped = std::collections::HashSet::new();
     if cinematic {
         for (e, mut ship, _, _, mut drift, _) in &mut ships {
-            if !captains.get(e).is_ok_and(|m| (m.stop_at_end || m.looping.is_some()) && !ship.waypoints.is_empty()) {
+            if !captains.get(e).is_ok_and(|(m, o)| (m.stop_at_end || o.looping().is_some()) && !ship.waypoints.is_empty()) {
                 ship.speed = 0.0;
                 ship.ang_vel = 0.0;
                 drift.0 = Vec3::ZERO;

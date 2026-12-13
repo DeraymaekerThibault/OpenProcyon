@@ -228,10 +228,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             // Not retail: `OP Follow Group`. A later order of any kind (path, attack, ram, hold, clear) replaces it; the mission AI keeps the
             // station (rules/systems/mission_ai.rs).
             Fx::Follow { units, group, station, distance } => each_ship(ships, units, |s| {
-                s.mission.follow = Some(crate::rules::FollowOrder { group: group.clone(), station, distance, leader: None });
-                s.mission.attack.clear();
-                s.mission.ram = false;
-                s.mission.looping = None;
+                s.order.push(crate::helm::Order::Follow(crate::rules::FollowOrder { group: group.clone(), station, distance, leader: None }));
                 s.mission.stop_at_end = false;
             }),
             Fx::Dock(dockers, dockees) => {
@@ -280,7 +277,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 s.ship.halt();
                 s.ship.cap = 0.0;
                 s.mission.hold_fire = true;
-                s.mission.attack.clear();
+                s.order.end_attack();
                 s.mission.ordered = None;
                 commands.entity(s.entity).insert(crate::lifeboats::Abandoned);
             }),
@@ -400,26 +397,16 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 }
             }
             Fx::Banner(u, bn) => each_ship(ships, u, |s| s.mission.banner.clone_from(&bn)),
-            Fx::Ram(u, g) => each_ship(ships, u, |s| {
-                s.mission.follow = None;
-                s.mission.ram = true;
-                add_once(&mut s.mission.attack, &g);
-            }),
+            Fx::Ram(u, g) => each_ship(ships, u, |s| s.order.attack(&g, true)),
             Fx::Attack(u, g) => {
                 each_dragon(env.dragons, &u, |d| add_once(&mut d.attack, &g));
-                each_ship(ships, u, |s| {
-                    s.mission.follow = None;
-                    add_once(&mut s.mission.attack, &g);
-                });
+                each_ship(ships, u, |s| s.order.attack(&g, false));
             }
             // Only script-given orders are cleared: the human's own course and throttle stay.
             Fx::Clear(u) => {
                 each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
-                    s.mission.follow = None;
-                    s.mission.attack.clear();
-                    s.mission.ram = false;
-                    s.mission.looping = None;
+                    s.order.push(crate::helm::Order::None);
                     if !s.primary {
                         s.ship.waypoints.clear();
                         s.ship.order = EngineOrder::Stop;
@@ -470,9 +457,9 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             // order in the same pass still counts), the marker follows. Ships only: a dragon is not held.
             Fx::Hold(u, on) => {
                 for e in u {
-                    let Ok(RuleShipItem { ship: mut sh, pilot, mission: mut ms, .. }) = ships.get_mut(e) else { continue };
+                    let Ok(RuleShipItem { ship: mut sh, order: mut o, .. }) = ships.get_mut(e) else { continue };
                     if on {
-                        crate::ship::hold_stop(&mut sh, pilot.map(Mut::into_inner), &mut ms);
+                        crate::ship::hold_stop(&mut sh, &mut o);
                         commands.entity(e).insert(crate::ship::HoldPosition);
                     } else {
                         commands.entity(e).remove::<crate::ship::HoldPosition>();
@@ -610,7 +597,7 @@ fn place(
     ships: &mut Query<RuleShip>,
     animals: &mut Animals,
 ) {
-    if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, mission, primary, .. }) = ships.get_mut(e) {
+    if let Ok(RuleShipItem { ship: mut sh, transform: mut tf, mission, primary, mut order, .. }) = ships.get_mut(e) {
         tf.translation = p;
         sh.waypoints.clear();
         let human = mission.human || primary;
@@ -620,11 +607,9 @@ fn place(
             tf.translation = crate::collision::spot::free_spot(bounds, rotation, p, hulls);
             hulls.push(crate::collision::spot::hull(bounds, &Transform { rotation, ..*tf }));
             super::teleport::stop(&mut sh, human);
-            commands.queue(move |w: &mut World| {
-                if human && let Some(mut pilot) = w.get_mut::<crate::ship::FleetPilot>(e) {
-                    pilot.destination = None;
-                }
-            });
+            if human {
+                order.end_move();
+            }
         }
         if clear_speed {
             sh.speed = 0.0;

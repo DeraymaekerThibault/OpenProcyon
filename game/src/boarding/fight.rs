@@ -292,7 +292,7 @@ pub(super) fn settled(
     mut voice: Local<crate::combat::Rng>,
     mut sfx: MessageWriter<Sfx>,
     mut captured: MessageWriter<Captured>,
-    mut things: Query<(Option<&mut Ship>, Option<&mut MissionShip>, Option<&mut MissionBase>, &mut Boardable)>,
+    mut things: Query<(Option<&mut Ship>, Option<(&mut MissionShip, &mut crate::helm::Order)>, Option<&mut MissionBase>, &mut Boardable)>,
     (members, spawn_order, players, table): (
         Query<&crate::ship::FleetMember>,
         Query<&crate::scenario::SpawnIndex>,
@@ -319,16 +319,18 @@ pub(super) fn settled(
                 let (by, victim) = (name(by_side), name(victim_side));
                 info!("boarding: {} captured {}", by, victim);
                 captured.write(Captured { by: by.clone(), victim: victim.to_string(), unit: s.target, boarder: s.boarder });
-                if let Some(mut m) = tms {
+                // A ship that joins the captor's fleet gets a new `FleetPilot` (below): its move order ends with the old one.
+                let joins = members.contains(s.boarder) && is_ship;
+                if let Some((mut m, mut o)) = tms {
                     m.ordered = None;
-                    m.attack.clear();
+                    o.end_if(|o| matches!(o, crate::helm::Order::Attack { .. }) || (joins && matches!(o, crate::helm::Order::Move(_))));
                 }
                 // The captor's owner becomes the target's, in its one place: a base fights for it at once, guns included, and shows its
                 // flag; a ship joins its fleet (below) and flies its flag (`flag::recloth`, the banner `panels::sync_banner_colour`).
                 if let (Some(mut b), Some(side)) = (tbase, by_side) {
                     b.side = side;
                 }
-                if members.contains(s.boarder) && is_ship {
+                if joins {
                     // Behind the fleet's own ships in roster order, captured ships among themselves in creation order.
                     let member = crate::ship::FleetMember((1 << 32) + crate::scenario::SpawnIndex::of(&spawn_order, s.target).0 as usize);
                     commands.entity(s.target).insert((member, crate::ship::FleetPilot::default()));

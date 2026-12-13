@@ -82,7 +82,7 @@ impl Side {
 pub const DEFAULT_SHIP: &str = "Ship_Navy_Cutter";
 
 #[derive(Component, Clone, PartialEq)]
-#[require(TargetSlot, campaign::MissionShip, crate::field::FieldVelocity)]
+#[require(TargetSlot, campaign::MissionShip, crate::helm::Order, crate::field::FieldVelocity)]
 #[component(on_insert = crate::border::take_world)]
 pub struct Ship {
     pub class: usize,
@@ -215,14 +215,12 @@ fn command_ship_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::e
 #[derive(Component)]
 pub struct HoldPosition;
 
-/// What setting the hold does to the controls, the menu's and the rules' alike: rudder and throttle go to zero and the order ends
-/// (the course and heading goal, a captain's destination, a script's follow order). The caller sets the `HoldPosition` marker.
-pub fn hold_stop(ship: &mut Ship, pilot: Option<&mut FleetPilot>, mission: &mut campaign::MissionShip) {
+/// What setting the hold does to the controls, the menu's and the rules' alike: rudder and throttle go to zero and the course and
+/// heading goal end, and so does a move or follow order (a captain's destination, a script's follow order; any other order stands).
+/// The caller sets the `HoldPosition` marker.
+pub fn hold_stop(ship: &mut Ship, order: &mut crate::helm::Order) {
     ship.stand_still();
-    if let Some(p) = pilot {
-        p.hold_position();
-    }
-    mission.follow = None;
+    order.end_if(|o| matches!(o, crate::helm::Order::Move(_) | crate::helm::Order::Follow(_)));
 }
 
 /// Sets (`on`: `hold_stop` and the marker) or clears the hold of ship `e`.
@@ -233,8 +231,8 @@ pub fn set_hold(world: &mut World, e: Entity, on: bool) {
         return;
     }
     ent.insert(HoldPosition);
-    if let Ok((mut ship, pilot, mut mission)) = world.query::<(&mut Ship, Option<&mut FleetPilot>, &mut campaign::MissionShip)>().get_mut(world, e) {
-        hold_stop(&mut ship, pilot.map(Mut::into_inner), &mut mission);
+    if let Ok((mut ship, mut order)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, e) {
+        hold_stop(&mut ship, &mut order);
     }
 }
 
@@ -458,7 +456,16 @@ pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
 /// follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
 pub fn ai(
     cfg: Res<Config>,
-    mut ships: Query<(Entity, &Transform, &mut Ship, &Health, Has<crate::commands::Commander>, Option<&FleetPilot>, Option<&FleetMember>, Option<&combat::GunStates>)>,
+    mut ships: Query<(
+        Entity,
+        &Transform,
+        &mut Ship,
+        &Health,
+        Has<crate::commands::Commander>,
+        (Option<&FleetPilot>, &crate::helm::Order),
+        Option<&FleetMember>,
+        Option<&combat::GunStates>,
+    )>,
     busy: Query<(), CaptainBusy>,
     sensors: Res<crate::environment::Sensors>,
     held: Query<(), With<HoldPosition>>,
@@ -523,7 +530,7 @@ pub fn ai(
     breakoffs.retain(|e, _| snap.iter().any(|f| f.0 == *e));
     clocks.retain(|e, _| snap.iter().any(|f| f.0 == *e));
     // Captains think in creation order (docs/re/tick.md step 8): a captain adopting a mate's target sees the targets chosen before it.
-    for (e, tf, mut s, h, me, pilot, member, guns) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
+    for (e, tf, mut s, h, me, (pilot, order), member, guns) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
         let key = crate::scenario::SpawnIndex::of(&spawn_order, e);
         // Between thinks the ship keeps the course, speed order and target of its last think.
         let clock = clocks.entry(e).or_insert_with(|| ThinkClock::new(now, key.0 as usize));
@@ -536,7 +543,7 @@ pub fn ai(
         let demo = me && !autopiloted && cfg.shot.is_some() && cfg.script != Some(crate::smoke::Script::Fleet);
         let steered = me && !sinking && !demo;
         let human = !sinking && !demo && (is_human_ship(s.side, member, players.as_deref(), Some(&fleets)) || scripted.get(e).is_ok_and(|m| m.human));
-        let script = scripted.get(e).ok().map(|m| (m.ordered, m.ram, m.follow.is_some()));
+        let script = scripted.get(e).ok().map(|m| (m.ordered, order.rams(), order.follow().is_some()));
         if busy.contains(e) || scripted.get(e).is_ok_and(left_to_script) {
             // A dock, tow, grapple or board order (the player's, the script's, or a chosen repair dock) names the ship's target.
             let order = orders.get(e).ok().and_then(|(d, t, g, b)| d.map(|d| d.dockee()).or(t.map(|t| t.towee())).or(g.map(|g| g.0)).or(b.map(|b| b.target())));
@@ -562,7 +569,7 @@ pub fn ai(
         // A fleet order steers it (a held formation slot or a move, `fleet_follow`): the captain gives it no course or speed, and only
         // an order's target, which it attacks from its slot (docs/re/fleet-controls.md "attack in formation", #288). PROVISIONAL: whether
         // the original's held follower also picks targets itself is not read; it does not here.
-        let in_formation = pilot.is_some_and(FleetPilot::is_steering);
+        let in_formation = FleetPilot::is_steering(pilot, order);
         let steers = !script.is_some_and(|m| m.2) && !in_formation;
         if steers {
             s.throttle = None;
@@ -948,7 +955,6 @@ impl Fleets {
 pub struct FleetPilot {
     pub hold: bool,
     pub slot: Vec3,
-    pub destination: Option<Vec3>,
     pub hold_fire: bool,
     /// Seconds to the next re-plan; runs whether or not the ship holds formation, so an order waits for the next one.
     pub replan_in: f32,
@@ -964,18 +970,10 @@ pub struct SlotPlan {
 }
 
 impl FleetPilot {
-    /// A fleet order is steering the ship: it holds a formation slot or sails to a destination. Computer captains leave such a ship alone.
-    pub fn is_steering(&self) -> bool {
-        self.hold || self.destination.is_some()
-    }
-    /// Hold: the captain's own destination ends with the order.
-    pub fn hold_position(&mut self) {
-        self.destination = None;
-    }
-
-    /// Stop: the destination ends (and the ship's target: `TargetSlot`); the formation hold and hold fire stay.
-    pub fn cancel_actions(&mut self) {
-        self.destination = None;
+    /// A fleet order is steering the ship: it holds a formation slot (`pilot`) or sails to a move order's point (`order`). Computer
+    /// captains give such a ship no course.
+    pub fn is_steering(pilot: Option<&FleetPilot>, order: &crate::helm::Order) -> bool {
+        pilot.is_some_and(|p| p.hold || order.destination().is_some())
     }
 }
 
@@ -991,18 +989,26 @@ impl SlotPlan {
 const REPLAN: f32 = 4.2;
 
 impl FleetPilot {
-    /// A move order. The ship's target stays in its slot: the original's move order leaves it, and the ship goes back to it when the
-    /// path ends (procyon-re `evidence/ai-captain/`, stage 2 Read).
-    pub fn move_to(&mut self, point: Vec3) {
-        self.hold = false;
-        self.destination = Some(point);
+    /// A move order to captain `e`: it sails to `point` (`helm::Order::Move`) and leaves its formation slot. The ship's target stays in
+    /// its slot: the original's move order leaves it, and the ship goes back to it when the path ends (procyon-re `evidence/ai-captain/`,
+    /// stage 2 Read). A ship with no `FleetPilot` (no captain of a human's fleet) takes no move order.
+    pub fn move_to(world: &mut World, e: Entity, point: Vec3) {
+        let Some(mut p) = world.get_mut::<FleetPilot>(e) else { return };
+        p.hold = false;
         // A new order is taken at once; the 4.2 s cadence is only for a held formation slot.
-        self.replan_in = 0.0;
+        p.replan_in = 0.0;
+        if let Some(mut order) = world.get_mut::<crate::helm::Order>(e) {
+            order.push(crate::helm::Order::Move(point));
+        }
     }
-    /// An attack order: its target goes into the ship's slot (`TargetSlot::order`), written by the caller.
-    pub fn attack(&mut self) {
-        self.destination = None;
-        self.hold_fire = false;
+    /// An attack order to captain `e`: a move order ends and hold fire is lifted; its target goes into the ship's slot
+    /// (`TargetSlot::order`), written by the caller.
+    pub fn attack(world: &mut World, e: Entity) {
+        let Some(mut p) = world.get_mut::<FleetPilot>(e) else { return };
+        p.hold_fire = false;
+        if let Some(mut order) = world.get_mut::<crate::helm::Order>(e) {
+            order.end_move();
+        }
     }
 }
 
@@ -1187,9 +1193,9 @@ pub fn set_formation(world: &mut World, owner: Side, kind: Option<Formation>, ho
                 p.slot = if fleet.formation == Formation::Custom { custom } else { slots[i] };
             }
             p.hold = hold && fleet.formation != Formation::None;
-            if hold {
-                p.destination = None;
-            }
+        }
+        if hold && let Some(mut o) = world.get_mut::<crate::helm::Order>(*e) {
+            o.end_move();
         }
         if (hold || was_held)
             && let Some(mut s) = world.get_mut::<Ship>(*e)
@@ -1217,7 +1223,10 @@ fn install_primary(world: &mut World, candidate: Entity, player: PlayerId) {
     if let Some(mut m) = world.get_mut::<campaign::MissionShip>(candidate) {
         m.hold_fire = false;
         m.ordered = None;
-        m.attack.clear();
+    }
+    // Its move order (it had a new `FleetPilot`) and its attack order end; any other order stands, unused while it is a command ship.
+    if let Some(mut o) = world.get_mut::<crate::helm::Order>(candidate) {
+        o.end_if(|o| matches!(o, crate::helm::Order::Move(_) | crate::helm::Order::Attack { .. }));
     }
 }
 
@@ -1299,12 +1308,14 @@ pub fn fleet_help(world: &mut World, owner: Side, attack: bool) {
     // Fleet attack copies the command ship's slot, its aim point included, into each secondary's (procyon-re `evidence/ai-captain/`).
     let aim = fleet.members.first().and_then(|e| world.get::<TargetSlot>(*e)).and_then(TargetSlot::aim).filter(|a| Some(a.0) == target).and_then(|a| a.1);
     for e in fleet.members.into_iter().skip(1) {
-        if let Some(mut p) = world.get_mut::<FleetPilot>(e) {
-            if attack {
-                p.destination = None;
-            } else {
-                p.hold_fire = !fleet.cease_fire;
+        if attack {
+            if world.get::<FleetPilot>(e).is_some()
+                && let Some(mut o) = world.get_mut::<crate::helm::Order>(e)
+            {
+                o.end_move();
             }
+        } else if let Some(mut p) = world.get_mut::<FleetPilot>(e) {
+            p.hold_fire = !fleet.cease_fire;
         }
         if attack && let Some(mut s) = world.get_mut::<TargetSlot>(e) {
             *s = TargetSlot::order(target, aim);
@@ -1414,7 +1425,9 @@ pub fn fleet_follow(world: &mut World) {
                 }
                 if let Some(mut p) = world.get_mut::<FleetPilot>(e) {
                     p.hold = false;
-                    p.destination = None;
+                }
+                if let Some(mut o) = world.get_mut::<crate::helm::Order>(e) {
+                    o.end_move();
                 }
                 continue;
             }
@@ -1451,7 +1464,8 @@ pub fn fleet_follow(world: &mut World) {
                 }
                 p
             };
-            let goal = if pilot.hold { pilot.plan.map(|p| p.goal()) } else { pilot.destination };
+            let destination = world.get::<crate::helm::Order>(e).and_then(crate::helm::Order::destination);
+            let goal = if pilot.hold { pilot.plan.map(|p| p.goal()) } else { destination };
             if let Some(goal) = goal {
                 // PROVISIONAL: captain movement keeps altitude; the shared integrator has no vertical thrust.
                 let goal = goal.with_y(here.y);

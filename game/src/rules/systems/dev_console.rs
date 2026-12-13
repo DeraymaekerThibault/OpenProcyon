@@ -210,9 +210,9 @@ pub(super) fn run(
                     stance: format!("{:?}", s.mission.stance),
                     order: s.ship.order.index(),
                     waypoints: s.ship.waypoints.len(),
-                    attack: s.mission.attack.clone(),
+                    attack: s.order.groups().to_vec(),
                     human: s.mission.human || s.primary,
-                    ram: s.mission.ram,
+                    ram: s.order.rams(),
                     speed: s.ship.speed,
                 })
                 .collect(),

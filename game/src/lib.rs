@@ -33,6 +33,7 @@ pub mod flag;
 pub mod fx;
 mod gametime;
 pub mod geom;
+pub mod helm;
 pub mod hud_layout;
 pub mod interpolate;
 pub mod invite;

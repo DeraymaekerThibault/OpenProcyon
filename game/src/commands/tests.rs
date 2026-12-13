@@ -157,7 +157,7 @@ fn move_course_and_cancel_orders_do_what_the_clicks_and_keys_did() {
     frame(&mut app, 40);
     let ship = |app: &App, e| app.world().get::<Ship>(e).unwrap().clone();
     assert_eq!((ship(&app, me).waypoints, ship(&app, me).order), (vec![a, b], EngineOrder::Full));
-    assert_eq!(app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination, Some(c));
+    assert_eq!(app.world().get::<crate::helm::Order>(captain).unwrap().destination(), Some(c));
     assert!(ship(&app, captain).waypoints.is_empty(), "a captain's move is an order, not the command ship's course");
     for e in [me, captain] {
         assert!(app.world().get::<crate::ship::HoldPosition>(e).is_none(), "a move ends a hold");
@@ -188,7 +188,8 @@ fn move_course_and_cancel_orders_do_what_the_clicks_and_keys_did() {
     assert_eq!(manual_fire(&app, me).shot, None);
     assert_eq!((ship(&app, me).waypoints.len(), ship(&app, me).order), (0, EngineOrder::Full));
     let p = app.world().get::<crate::ship::FleetPilot>(captain).unwrap();
-    assert_eq!((p.destination, p.hold, ship(&app, captain).order), (None, false, EngineOrder::Stop));
+    let to = app.world().get::<crate::helm::Order>(captain).unwrap().destination();
+    assert_eq!((to, p.hold, ship(&app, captain).order), (None, false, EngineOrder::Stop));
     assert_eq!(ordered(&app, captain), None, "the cancel clears the captain's target");
 }
 
@@ -225,9 +226,8 @@ fn stop_hold_and_cloak_do_what_the_menu_did() {
         let w = app.world_mut();
         let mut s = w.get_mut::<Ship>(me).unwrap();
         (s.waypoints, s.order) = (vec![Vec3::X], EngineOrder::Full);
-        let mut p = w.get_mut::<crate::ship::FleetPilot>(captain).unwrap();
-        p.move_to(Vec3::Z);
-        p.hold = true;
+        crate::ship::FleetPilot::move_to(w, captain, Vec3::Z);
+        w.get_mut::<crate::ship::FleetPilot>(captain).unwrap().hold = true;
         w.entity_mut(me).insert(crate::cloak::Cloak::new(false));
     }
     let ship = |app: &App, e| app.world().get::<Ship>(e).unwrap().clone();
@@ -236,16 +236,17 @@ fn stop_hold_and_cloak_do_what_the_menu_did() {
     frame(&mut app, 40);
     assert_eq!((ship(&app, me).waypoints.len(), ship(&app, me).order), (0, EngineOrder::Stop));
     let p = app.world().get::<crate::ship::FleetPilot>(captain).unwrap();
-    assert_eq!((p.destination, p.hold), (None, true), "Stop leaves the formation hold");
+    let to = app.world().get::<crate::helm::Order>(captain).unwrap().destination();
+    assert_eq!((to, p.hold), (None, true), "Stop leaves the formation hold");
     let msgs: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
     assert_eq!(msgs.len(), 2, "Stop also ends a dock routine");
     attack(&mut app, captain, enemy);
-    app.world_mut().get_mut::<crate::ship::FleetPilot>(captain).unwrap().move_to(Vec3::X);
+    crate::ship::FleetPilot::move_to(app.world_mut(), captain, Vec3::X);
     app.world_mut().get_mut::<Ship>(captain).unwrap().order = EngineOrder::Full;
     send(&mut app, Kind::Hold { ship: captain, on: true });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::ship::HoldPosition>(captain).is_some());
-    assert_eq!((ship(&app, captain).order, app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination), (EngineOrder::Stop, None));
+    assert_eq!((ship(&app, captain).order, app.world().get::<crate::helm::Order>(captain).unwrap().destination()), (EngineOrder::Stop, None));
     send(&mut app, Kind::Hold { ship: captain, on: false });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::ship::HoldPosition>(captain).is_none());
@@ -844,7 +845,7 @@ fn manual_fire_mut(app: &mut App, e: Entity) -> Mut<'_, crate::combat::ManualFir
 
 /// An attack order on a captain, as `apply` gives it.
 fn attack(app: &mut App, e: Entity, target: Entity) {
-    app.world_mut().get_mut::<crate::ship::FleetPilot>(e).unwrap().attack();
+    crate::ship::FleetPilot::attack(app.world_mut(), e);
     *app.world_mut().get_mut::<crate::ship::TargetSlot>(e).unwrap() = crate::ship::TargetSlot::order(Some(target), None);
 }
 
@@ -862,7 +863,7 @@ fn a_captured_ship_takes_orders_from_its_new_owner_only() {
     };
     // Two humans: a match, where an order runs `INPUT_DELAY` ticks after the tick it was given for.
     let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
-    let destination = |app: &App| app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination;
+    let destination = |app: &App| app.world().get::<crate::helm::Order>(captain).unwrap().destination();
     push(&mut app, 1, Vec3::Z);
     through(&mut app);
     assert_eq!(destination(&app), None, "another player's order to our ship is dropped");
@@ -942,7 +943,7 @@ fn an_order_with_a_point_beyond_the_world_is_dropped_whole() {
     let captain = app.world().resource::<crate::ship::Fleets>().groups.values().next().unwrap().members[1];
     send(&mut app, Kind::Move { ship: captain, to: Vec3::new(5000.0, 0.0, 0.0), append: false });
     frame(&mut app, 40);
-    let dest = app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination;
+    let dest = app.world().get::<crate::helm::Order>(captain).unwrap().destination();
     assert_eq!(dest, Some(Vec3::new(world.max.x, 0.0, 0.0)), "the captain's destination is on the box's edge");
     send(&mut app, Kind::Target { ship: me, target: Some(enemy), spot: Some(far) });
     send(&mut app, Kind::Lob { ship: me, shot: Some((2, far)) });
@@ -1020,7 +1021,7 @@ fn only_the_local_players_move_order_places_the_destination_marker() {
     let through = |app: &mut App| (0..=lockstep::INPUT_DELAY).for_each(|_| frame(app, 33));
     app.world_mut().resource_mut::<Outbox>().0.push(PlayerCommand { player: PlayerId(1), kind: Kind::Move { ship: captain, to: Vec3::Z, append: false } });
     through(&mut app);
-    assert_eq!(app.world().get::<crate::ship::FleetPilot>(captain).unwrap().destination, Some(Vec3::Z), "the other player's order is applied");
+    assert_eq!(app.world().get::<crate::helm::Order>(captain).unwrap().destination(), Some(Vec3::Z), "the other player's order is applied");
     assert_eq!(app.world().resource::<crate::course::LastMoveMark>().point, None, "but places no marker here");
 }
 

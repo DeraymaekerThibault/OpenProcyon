@@ -115,7 +115,7 @@ fn hunt_m3(world: &mut World, frame: u32) {
         assert!(world.resource::<crate::rules::BattleScript>().script.nis, "spotting starts NIS");
         assert_eq!(world.get::<Ship>(primary).unwrap().speed, 0.0, "helm motion stops during NIS");
         let pirate = world.get::<campaign::MissionShip>(exile).unwrap();
-        assert!(pirate.looping.is_none() && pirate.stop_at_end, "Exile retreats instead of patrolling/attacking");
+        assert!(world.get::<crate::helm::Order>(exile).unwrap().looping().is_none() && pirate.stop_at_end, "Exile retreats instead of patrolling/attacking");
         assert!(world.get::<crate::ship::TargetSlot>(exile).and_then(crate::ship::TargetSlot::target).is_none(), "Exile must not engage");
     }
     if frame == 90 {
@@ -133,9 +133,9 @@ fn hunt_m3(world: &mut World, frame: u32) {
             world.get::<Ship>(exile).unwrap().waypoints
         );
         assert!(world.query::<&campaign::MissionShip>().iter(world).filter(|m| [247, 362, 42, 44].contains(&m.id)).all(|m| m.visible));
-        for (_, ship, mission_ship) in world.query::<(&Transform, &Ship, &campaign::MissionShip)>().iter(world).filter(|(_, _, m)| [41, 89].contains(&m.id)) {
+        for (order, ship, mission_ship) in world.query::<(&crate::helm::Order, &Ship, &campaign::MissionShip)>().iter(world).filter(|(_, _, m)| [41, 89].contains(&m.id)) {
             assert_eq!(mission_ship.stance, rules::Stance::Dummy, "intercept ships wait for the chase trigger");
-            assert!(ship.waypoints.is_empty() && mission_ship.attack.is_empty());
+            assert!(ship.waypoints.is_empty() && order.groups().is_empty());
         }
     }
     if frame == 120 {
@@ -144,16 +144,16 @@ fn hunt_m3(world: &mut World, frame: u32) {
         world.get_mut::<Transform>(primary).unwrap().translation = center;
     }
     if frame == 130 {
-        for m in world.query::<&campaign::MissionShip>().iter(world).filter(|m| [41, 89].contains(&m.id)) {
+        for (m, order) in world.query::<(&campaign::MissionShip, &crate::helm::Order)>().iter(world).filter(|(m, _)| [41, 89].contains(&m.id)) {
             assert_eq!(m.stance, rules::Stance::Aggressive);
-            assert!(!m.attack.is_empty(), "the chase trigger launches the intercept ships");
+            assert!(!order.groups().is_empty(), "the chase trigger launches the intercept ships");
         }
-        let punishers: Vec<_> = world.query::<(&Ship, &campaign::MissionShip)>().iter(world).filter(|(_, m)| [422, 423, 424].contains(&m.id)).collect();
+        let punishers: Vec<_> = world.query::<(&Ship, &campaign::MissionShip, &crate::helm::Order)>().iter(world).filter(|(_, m, _)| [422, 423, 424].contains(&m.id)).collect();
         assert_eq!(punishers.len(), 3);
-        for (ship, m) in punishers {
+        for (ship, m, order) in punishers {
             assert!(!m.visible, "normal mission flow keeps Punishers hidden");
             assert_eq!(m.stance, rules::Stance::Dummy);
-            assert!(ship.waypoints.is_empty() && m.attack.is_empty());
+            assert!(ship.waypoints.is_empty() && order.groups().is_empty());
         }
         info!("mission 3 reveal, patrol, spotting NIS halt, retreat, fleet hunt, delayed intercept and inactive Punishers ECS smoke passed");
     }
@@ -397,7 +397,7 @@ fn fleet(world: &mut World, frame: u32, previous: &mut Option<Entity>) {
             let f = world.resource::<ship::Fleets>();
             let actor = f.selected.unwrap();
             let p = world.get::<ship::FleetPilot>(actor).unwrap();
-            assert!(p.destination.is_some() && !p.hold, "secondary plane click must detach only its captain");
+            assert!(world.get::<crate::helm::Order>(actor).unwrap().destination().is_some() && !p.hold, "secondary plane click must detach only its captain");
             assert!(f.roster().iter().skip(1).filter(|e| **e != actor).all(|e| world.get::<ship::FleetPilot>(*e).unwrap().hold));
             assert!(world.get::<PlayerShip>(actor).is_none());
         }
@@ -410,7 +410,7 @@ fn fleet(world: &mut World, frame: u32, previous: &mut Option<Entity>) {
         72 => assert!(world.resource::<ship::Fleets>().commands_open),
         137 => {
             let actor = world.resource::<ship::Fleets>().selected.unwrap();
-            world.get_mut::<ship::FleetPilot>(actor).unwrap().move_to(Vec3::X * 100.0);
+            ship::FleetPilot::move_to(world, actor, Vec3::X * 100.0);
         }
         139 => assert!(world.resource::<crate::panels::FleetHud>().active.is_none()),
         143 => assert_eq!(world.resource::<crate::panels::FleetHud>().active, Some(ship::Formation::Convoy)),

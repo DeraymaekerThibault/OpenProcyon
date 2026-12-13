@@ -44,9 +44,9 @@ fn secondary_selection_focus_and_orders_do_not_promote_or_touch_siblings() {
     assert!(w.get::<PlayerShip>(ids[2]).is_none());
     w.resource_mut::<Orbit>().focus = Some(ids[5]);
     let actor = w.resource::<Fleets>().selected.unwrap();
-    w.get_mut::<FleetPilot>(actor).unwrap().move_to(Vec3::new(100.0, 0.0, -200.0));
-    assert!(w.get::<FleetPilot>(ids[0]).unwrap().destination.is_none());
-    assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
+    crate::ship::FleetPilot::move_to(&mut w, actor, Vec3::new(100.0, 0.0, -200.0));
+    assert!(w.get::<crate::helm::Order>(ids[0]).unwrap().destination().is_none());
+    assert!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination().is_none());
     attack(&mut w, actor, ids[5]);
     assert_eq!(ordered(&w, actor), Some(ids[5]));
     assert_eq!(crate::testutil::command_target(&mut w), None);
@@ -108,14 +108,14 @@ fn formation_detach_attack_rejoin_release_and_fleet_help_are_per_secondary() {
     let (mut w, ids) = fleet_world();
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(!w.get::<FleetPilot>(ids[0]).unwrap().hold);
-    w.get_mut::<FleetPilot>(ids[1]).unwrap().move_to(Vec3::X * 100.0);
+    FleetPilot::move_to(&mut w, ids[1], Vec3::X * 100.0);
     attack(&mut w, ids[2], ids[5]);
     assert!(!w.get::<FleetPilot>(ids[1]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[2]).unwrap().hold);
     assert!(w.get::<FleetPilot>(ids[3]).unwrap().hold);
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), true);
     assert!(ids[1..4].iter().all(|e| w.get::<FleetPilot>(*e).unwrap().hold));
-    assert!(w.get::<FleetPilot>(ids[1]).unwrap().destination.is_none());
+    assert!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination().is_none());
     set_formation(&mut w, Side::Player, Some(Formation::Diamond), false);
     assert_eq!(w.resource::<Fleets>().groups[&Side::Player].formation, Formation::Diamond);
     assert!(ids[1..4].iter().all(|e| !w.get::<FleetPilot>(*e).unwrap().hold));
@@ -842,17 +842,16 @@ fn hold_and_stop_zero_the_controls_and_end_the_course() {
 }
 
 #[test]
-fn hold_ends_a_captains_destination_but_keeps_its_formation_hold() {
-    let mut p = FleetPilot { hold: true, destination: Some(Vec3::X), hold_fire: true, ..default() };
-    p.hold_position();
-    assert_eq!((p.destination, p.hold, p.hold_fire), (None, true, true));
-}
-
-#[test]
-fn stop_leaves_formation_hold_and_hold_fire_alone() {
-    let mut p = FleetPilot { hold: true, destination: Some(Vec3::X), hold_fire: true, ..default() };
-    p.cancel_actions();
-    assert_eq!((p.destination, p.hold, p.hold_fire), (None, true, true));
+fn hold_ends_a_captains_destination_or_follow_order_but_no_other() {
+    use crate::helm::Order;
+    let follow = crate::rules::FollowOrder { group: "G".into(), station: crate::rules::Station::Astern, distance: 50.0, leader: None };
+    for (order, ends) in
+        [(Order::Move(Vec3::X), true), (Order::Follow(follow), true), (Order::Path { looping: None }, false), (Order::Attack { groups: vec!["G".into()], ram: false }, false)]
+    {
+        let (mut s, mut o) = (plain_ship(), order.clone());
+        hold_stop(&mut s, &mut o);
+        assert_eq!(o, if ends { Order::None } else { order });
+    }
 }
 
 #[test]
@@ -957,10 +956,12 @@ fn a_tower_is_slowed_by_the_mass_it_tows() {
 }
 
 #[test]
-fn an_attack_order_ends_hold_fire_on_that_ship() {
-    let mut p = FleetPilot { hold_fire: true, ..default() };
-    p.attack();
-    assert!(!p.hold_fire);
+fn an_attack_order_ends_hold_fire_and_the_move_order_on_that_ship() {
+    let mut w = World::new();
+    let e = w.spawn((FleetPilot { hold_fire: true, hold: true, ..default() }, crate::helm::Order::Move(Vec3::X))).id();
+    FleetPilot::attack(&mut w, e);
+    assert!(!w.get::<FleetPilot>(e).unwrap().hold_fire);
+    assert_eq!((w.get::<FleetPilot>(e).unwrap().hold, w.get::<crate::helm::Order>(e).unwrap()), (true, &crate::helm::Order::None));
 }
 
 /// The Fleet Commands buttons and P as commands (`commands::Kind`) do what the direct calls did.
@@ -1350,7 +1351,7 @@ fn ordered(w: &World, e: Entity) -> Option<Entity> {
 
 /// An attack order on a captain, as `commands` applies it.
 fn attack(w: &mut World, e: Entity, target: Entity) {
-    w.get_mut::<FleetPilot>(e).unwrap().attack();
+    crate::ship::FleetPilot::attack(w, e);
     *w.get_mut::<TargetSlot>(e).unwrap() = TargetSlot::order(Some(target), None);
 }
 
@@ -1372,9 +1373,11 @@ fn promotion_leaves_both_target_slots_alone() {
 
 #[test]
 fn a_new_move_order_is_taken_at_once() {
-    let mut p = FleetPilot { replan_in: 4.2, hold: true, ..Default::default() };
-    p.move_to(Vec3::X * 50.0);
-    assert_eq!((p.destination, p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
+    let mut w = World::new();
+    let e = w.spawn((FleetPilot { replan_in: 4.2, hold: true, ..Default::default() }, crate::helm::Order::default())).id();
+    FleetPilot::move_to(&mut w, e, Vec3::X * 50.0);
+    let p = w.get::<FleetPilot>(e).unwrap();
+    assert_eq!((w.get::<crate::helm::Order>(e).unwrap().destination(), p.hold, p.replan_in), (Some(Vec3::X * 50.0), false, 0.0));
 }
 
 /// Attack in formation (#288; docs/re/fleet-controls.md): a ship a fleet order steers (a held formation slot) takes a script's attack
