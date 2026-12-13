@@ -205,7 +205,12 @@ pub fn crossed(path: &[Vec3], i: usize, at: Vec3, forward: bool) -> bool {
         // Neighbour bisector: the direction out of the previous point plus the direction into the next one, so the test line is
         // the bisector itself. (A collinear point has no bisector in the original and may never be reached; here the plain
         // perpendicular line serves: PROVISIONAL.)
-        _ => unit(path[i + 1] - path[i]) - unit(path[i - 1] - path[i]),
+        // A path that turns straight back at the point (out and back) has no bisector: the line across the leg coming in serves, so the
+        // point is reached once passed rather than at once (PROVISIONAL: not in the shipped belts or paths).
+        _ => match unit(path[i + 1] - path[i]) - unit(path[i - 1] - path[i]) {
+            b if b.length_squared() < 1e-6 => unit(path[i] - path[i - 1]),
+            b => b,
+        },
     };
     let side = flat(at - path[i]);
     side != Vec3::ZERO && side.dot(if forward { along } else { -along }) >= 0.0

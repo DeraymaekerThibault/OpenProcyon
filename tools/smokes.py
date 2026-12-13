@@ -20,7 +20,7 @@ RELEVANT = re.compile(
 MAP = [
     (
         r"^game/src/(combat/|collision/|ship|scenario)",
-        ["battles", "damage", "target", "course"],
+        ["battles", "damage", "target", "course", "opening-m4"],
     ),
     (r"^game/src/(rules/eval/end|scenario/outcome)", ["victory", "defeat", "battles"]),
     (

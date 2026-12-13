@@ -15,7 +15,7 @@ pub fn stopping_distance() -> f32 {
 }
 
 /// Throttle as a share of Ahead Full, 0..1. `speed_fraction` is |speed| / max speed, `heading_error` the angle to the current point,
-/// `to_last` the distance to the last point, `radius` the ship's radius R (PROVISIONAL stand-in: `class.radius`), `done` the path being
+/// `to_last` the distance to the last point, `radius` the ship's collision-sphere radius R (`class.sphere.1`), `done` the path being
 /// exhausted (last point inside 2R).
 pub fn throttle(speed_fraction: f32, heading_error: f32, to_last: f32, radius: f32, done: bool) -> f32 {
     let t = if done || to_last <= stopping_distance() {
