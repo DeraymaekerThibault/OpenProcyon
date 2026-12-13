@@ -231,6 +231,7 @@ fn restyle(
     new: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>), (Added<MeshMaterial3d<StandardMaterial>>, Without<Restyled<RuleMaterial>>)>,
     parents: Query<&ChildOf>,
     ships: Query<(), With<crate::Ship>>,
+    rocks: Query<(), With<crate::combat::Asteroid>>,
     standard: Res<Assets<StandardMaterial>>,
     mut rule_mats: ResMut<Assets<RuleMaterial>>,
     mut made: ResMut<Made>,
@@ -238,6 +239,9 @@ fn restyle(
 ) {
     let Some(m) = &look.materials else { return };
     for (e, name, mat) in &new {
+        if super::asteroids::claimed(&look, e, &parents, &rocks) {
+            continue;
+        }
         let Some(i) = m.find(&name.0) else { continue };
         let Some(retail) = standard.get(&mat.0) else { continue };
         let rule = &m.rules[i];

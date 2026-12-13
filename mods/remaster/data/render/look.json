@@ -840,6 +840,17 @@
     ],
     "rim_strength": 0.22
   },
+  "asteroids": {
+    "detail": 0.65,
+    "grain": 0.18,
+    "tint": 0.12,
+    "vary": 0.06,
+    "displace": 0.4,
+    "veins": 1.1,
+    "vein_color": [0.55, 0.82, 1.0],
+    "rim": 0.28,
+    "rim_color": [0.5, 0.65, 1.0]
+  },
   "bursts": {
     "impact_materials": [
       {"match": ["Wood", "Reinforced"], "splinters": {"count": 9, "size": 0.82},

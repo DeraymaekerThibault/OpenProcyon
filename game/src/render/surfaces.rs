@@ -159,13 +159,14 @@ pub(super) fn surfaces(
     new: Query<(Entity, &GltfMaterialName, &MeshMaterial3d<StandardMaterial>), (Added<MeshMaterial3d<StandardMaterial>>, Without<Restyled<SurfaceMaterial>>)>,
     parents: Query<&ChildOf>,
     ships: Query<(), With<crate::Ship>>,
+    rocks: Query<(), With<crate::combat::Asteroid>>,
     standard: Res<Assets<StandardMaterial>>,
     mut surface_mats: ResMut<Assets<SurfaceMaterial>>,
     mut made: Local<HashMap<AssetId<StandardMaterial>, Handle<SurfaceMaterial>>>,
 ) {
     let Some(s) = &look.surfaces else { return };
     for (e, name, mat) in &new {
-        if look.sails.as_ref().is_some_and(|sails| sails.matches(name)) {
+        if look.sails.as_ref().is_some_and(|sails| sails.matches(name)) || super::asteroids::claimed(&look, e, &parents, &rocks) {
             continue;
         }
         let Some(surface) = s.of(&name.0) else { continue };
