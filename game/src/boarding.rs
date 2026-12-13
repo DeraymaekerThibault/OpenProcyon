@@ -79,10 +79,15 @@ impl Boardable {
     }
 }
 
-/// The boarding fight this ship (the boarder) is in.
+/// The boarding fight this ship (the boarder) is in. One a player or a rule ordered is the routine of the ship's board order
+/// (`helm::Order::Board`, pushed when this is inserted, ended when it goes); a new order leaves the fight running (Stop does,
+/// docs/re/docking-and-orders.md). A computer captain's own fight comes with no order (docs/re/boarding.md §5).
 #[derive(Component)]
+#[component(on_insert = fight_started, on_remove = fight_ended)]
 pub struct Boarding {
     target: Entity,
+    /// A player's or a rule's board order started it (`BoardMsg::Board`), not the computer's grapple-and-board (`BoardMsg::Engage`).
+    ordered: bool,
     interval: f32,
     since: f32,
     /// False while the order waits for the grapple to bring the hulls into range; once in range, leaving it ends the fight.
@@ -97,6 +102,15 @@ impl Boarding {
     pub fn live(&self) -> bool {
         self.live
     }
+}
+
+fn fight_started(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(target) = world.get::<Boarding>(ctx.entity).filter(|b| b.ordered).map(|b| b.target) else { return };
+    crate::helm::routine_started(&mut world, ctx.entity, crate::helm::Order::Board(target));
+}
+fn fight_ended(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(target) = world.get::<Boarding>(ctx.entity).map(|b| b.target) else { return };
+    crate::helm::routine_ended(&mut world, ctx.entity, &crate::helm::Order::Board(target));
 }
 
 /// What a boarding status bar shows: the friendly side's share of the two strengths still standing (the boarder's attack, the
@@ -157,14 +171,30 @@ fn side_of(tf: &Transform, other: Vec3) -> Vec3 {
 fn crossed(tf: &Transform, other: Vec3, side: Vec3) -> bool {
     (tf.rotation * side).dot(other - tf.translation) < 0.0
 }
-/// The Grapple order: steer for `target` until it is inside harpoon range, then fire.
+/// The Grapple order: steer for `target` until it is inside harpoon range, then fire. The routine of the ship's grapple order
+/// (`helm::Order::Grapple`, pushed when this is inserted, ended when it goes); a new order ends it (`grapple::grapple_orders`).
 #[derive(Component)]
+#[component(on_insert = grapple_started, on_remove = grapple_ended)]
 pub struct GrappleOrder(pub(crate) Entity);
+
+fn grapple_started(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(target) = world.get::<GrappleOrder>(ctx.entity).map(|g| g.0) else { return };
+    crate::helm::routine_started(&mut world, ctx.entity, crate::helm::Order::Grapple(target));
+}
+fn grapple_ended(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    let Some(target) = world.get::<GrappleOrder>(ctx.entity).map(|g| g.0) else { return };
+    crate::helm::routine_ended(&mut world, ctx.entity, &crate::helm::Order::Grapple(target));
+}
 
 #[derive(Message, Debug)]
 pub enum BoardMsg {
-    /// Every order names its ship: the original has no "the player's ship" default (#699).
+    /// Every order names its ship: the original has no "the player's ship" default (#699). A board order (`helm::Order::Board`).
     Board {
+        boarder: Entity,
+        target: Entity,
+    },
+    /// The computer's grapple-and-board starts a fight as `Board` does, with no order (`ai::ai_boarding`).
+    Engage {
         boarder: Entity,
         target: Entity,
     },

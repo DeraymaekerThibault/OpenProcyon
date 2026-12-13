@@ -332,10 +332,23 @@ fn boarding_needs_a_grapple_and_ends_when_the_ships_drift_apart() {
     app.world_mut().write_message(BoardMsg::Board { boarder: me, target: foe });
     tick(&mut app, 0.1);
     assert!(app.world().get::<Boarding>(me).is_some());
+    let order = |app: &App| app.world().get::<crate::helm::Order>(me).unwrap().clone();
+    assert_eq!(order(&app), crate::helm::Order::Board(foe), "an ordered fight is the ship's board order (#288)");
     app.world_mut().get_mut::<Ship>(foe).unwrap().speed = 8.0; // sails away faster than the relative-speed limit
     drop_grapples(&mut app, me);
     tick(&mut app, 0.1);
     assert!(app.world().get::<Boarding>(me).is_none(), "no grapple, no fight");
+    assert_eq!(order(&app), crate::helm::Order::None, "the fight's end ends the order");
+    // The computer's own grapple-and-board starts a fight with no order (docs/re/boarding.md §5).
+    app.world_mut().get_mut::<Ship>(foe).unwrap().speed = 0.0;
+    app.world_mut().spawn(Grapple::bitten(me, foe, Vec3::ZERO));
+    tick(&mut app, 0.1);
+    app.world_mut().write_message(BoardMsg::Engage { boarder: me, target: foe });
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Boarding>(me).is_some() && order(&app) == crate::helm::Order::None, "fight, no order");
+    app.world_mut().write_message(BoardMsg::Unboard { boarder: me });
+    drop_grapples(&mut app, me);
+    tick(&mut app, 0.1);
     app.world_mut().get_mut::<Boardable>(foe).unwrap().on = false;
     app.world_mut().spawn(Grapple::bitten(me, foe, Vec3::ZERO));
     tick(&mut app, 0.1);
@@ -606,7 +619,7 @@ fn two_fights_at_once_draw_in_spawn_order_not_query_order() {
             };
             let (b, t) = (hull(app, Side::Player, n), hull(app, Side::Enemy, 10 + n));
             app.world_mut().spawn(Grapple::bitten(b, t, Vec3::ZERO));
-            app.world_mut().entity_mut(b).insert(Boarding { target: t, interval: 0.0, since: 0.0, live: true, fx: vec![] });
+            app.world_mut().entity_mut(b).insert(Boarding { target: t, ordered: false, interval: 0.0, since: 0.0, live: true, fx: vec![] });
             (b, t)
         };
         let (a, c) = if first_pair_first {
@@ -670,7 +683,7 @@ fn a_fight_whose_crews_met_outlives_the_grapple() {
             app.world_mut().spawn((Transform::from_translation(at), Ship::new(0, side), health, Drift::default(), boardable)).id()
         };
         let (b, t) = (hull(app, Side::Player, Vec3::ZERO), hull(app, Side::Enemy, Vec3::new(0.0, 0.0, -5.0)));
-        app.world_mut().entity_mut(b).insert(Boarding { target: t, interval: 100.0, since: 0.0, live, fx: vec![] });
+        app.world_mut().entity_mut(b).insert(Boarding { target: t, ordered: false, interval: 100.0, since: 0.0, live, fx: vec![] });
         b
     };
     let met = pair(&mut app, true);
@@ -800,4 +813,25 @@ fn a_grapple_order_without_a_known_harpoon_gun_is_dropped_without_stopping() {
     tick(&mut app, 0.1);
     assert!(app.world().get::<GrappleOrder>(a).is_none() && held(&mut app, a).is_empty());
     assert_eq!(app.world().get::<Ship>(a).unwrap().order, crate::EngineOrder::Full, "not halted");
+}
+
+/// #288: the Grapple order is an order like the others. Starting it pushes it; a new order pushed over it ends the routine before it
+/// fires; and the routine's own end (the harpoon fired) ends the order. Asset-free.
+#[test]
+fn a_new_order_ends_the_grapple_order_before_it_fires() {
+    use crate::helm::Order;
+    let (mut app, a, b) = order_world(true, Side::Enemy);
+    app.world_mut().get_mut::<Transform>(b).unwrap().translation.z = -400.0; // out of reach: it sails for the target
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Order>(a), Some(&Order::Grapple(b)), "the grapple is the ship's order");
+    app.world_mut().get_mut::<Transform>(b).unwrap().translation.z = -40.0; // in reach now
+    app.world_mut().get_mut::<Order>(a).unwrap().push(Order::Move(Vec3::X));
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<GrappleOrder>(a).is_none() && held(&mut app, a).is_empty(), "ended, nothing fired");
+    assert_eq!(app.world().get::<Order>(a), Some(&Order::Move(Vec3::X)), "the new order stands");
+    app.world_mut().write_message(BoardMsg::Grapple { grappler: a, target: b });
+    tick(&mut app, 0.1);
+    assert!(held(&mut app, a).iter().any(|g| g.0 == b), "fired");
+    assert_eq!(app.world().get::<Order>(a), Some(&Order::None), "the routine's end ends its order");
 }

@@ -247,7 +247,12 @@ pub struct ShipName(pub String);
 
 pub use crate::geom::angdiff;
 
-pub type CaptainBusy = Or<(With<docking::Docker>, With<docking::Tower>, With<boarding::GrappleOrder>, With<boarding::Grapple>, With<boarding::Boarding>)>;
+/// A ship whose captain neither chooses nor steers this tick: its order is a dock, tow, grapple or board order (`helm::Order::routine`,
+/// the routine steers), or it is in a boarding fight (`fight`: one the computer's grapple-and-board started has no order, and the
+/// fight holds the ship, docs/re/boarding.md §5). Returns the target the routine or the fight names.
+pub fn routine_target(order: &crate::helm::Order, fight: Option<&boarding::Boarding>) -> Option<Entity> {
+    order.routine().or(fight.map(boarding::Boarding::target))
+}
 
 /// The original's computer helm: while the course point is at least this far off the bow, the ship's rudder
 /// torque rises linearly from x1 to x4 at 180°. Human-captained ships never get it.
@@ -467,15 +472,11 @@ pub fn ai(
         Option<&FleetMember>,
         Option<&combat::GunStates>,
     )>,
-    busy: Query<(), CaptainBusy>,
+    fights: Query<&boarding::Boarding>,
     sensors: Res<crate::environment::Sensors>,
     held: Query<(), With<HoldPosition>>,
     (mut clocks, spawn_order, mut start): (Local<std::collections::HashMap<Entity, ThinkClock>>, Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
-    (time, mut slots, orders): (
-        Res<Time>,
-        Query<(Entity, &mut TargetSlot)>,
-        Query<(Option<&docking::Docker>, Option<&docking::Tower>, Option<&boarding::GrappleOrder>, Option<&boarding::Boarding>)>,
-    ),
+    (time, mut slots): (Res<Time>, Query<(Entity, &mut TargetSlot)>),
     (lib, fleets): (Res<combat::Library>, Res<Fleets>),
     bases: Query<(Entity, &Transform, &Health, &combat::ArmedBase, Option<&campaign::MissionBase>)>,
     scripted: Query<&campaign::MissionShip>,
@@ -539,9 +540,10 @@ pub fn ai(
         let steered = me && !sinking && !demo;
         let human = !sinking && !demo && (is_human_ship(s.side, member, players.as_deref(), Some(&fleets)) || scripted.get(e).is_ok_and(|m| m.human));
         let script = scripted.get(e).ok().map(|m| (m.ordered, order.rams(), order.follow().is_some()));
-        if busy.contains(e) || scripted.get(e).is_ok_and(left_to_script) {
+        let routine = routine_target(order, fights.get(e).ok());
+        if routine.is_some() || scripted.get(e).is_ok_and(left_to_script) {
             // A dock, tow, grapple or board order (the player's, the script's, or a chosen repair dock) names the ship's target.
-            let order = orders.get(e).ok().and_then(|(d, t, g, b)| d.map(|d| d.dockee()).or(t.map(|t| t.towee())).or(g.map(|g| g.0)).or(b.map(|b| b.target())));
+            let order = routine;
             // PROVISIONAL (#369 C, step 3): the human's command ship keeps its attack click; the original's dock, tow, board and
             // grapple commands write the slot of any ship.
             if let Some(t) = order.filter(|t| !me && targets.of(e) != Some(*t)) {

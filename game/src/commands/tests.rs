@@ -162,8 +162,8 @@ fn move_course_and_cancel_orders_do_what_the_clicks_and_keys_did() {
     for e in [me, captain] {
         assert!(app.world().get::<crate::ship::HoldPosition>(e).is_none(), "a move ends a hold");
     }
-    let cancels: Vec<_> = app.world_mut().resource_mut::<Messages<crate::docking::DockMsg>>().drain().collect();
-    assert_eq!(cancels.iter().filter(|m| matches!(m, crate::docking::DockMsg::CancelShip(_))).count(), 3, "each move ends a dock routine");
+    // Each move is a new order, so a dock, tow or grapple order the ship had ends (its routine ends itself, #288).
+    assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Course));
     send(&mut app, Kind::Move { ship: me, to: c, append: false });
     frame(&mut app, 40);
     assert_eq!(ship(&app, me).waypoints, vec![c], "without Shift the course starts again");
@@ -299,11 +299,13 @@ fn dock_tow_board_and_grapple_orders_send_what_the_menu_sent() {
     send(&mut app, Kind::DropGrapple { ship: me });
     frame(&mut app, 40);
     assert!(app.world().get::<crate::boarding::GrappleOrder>(me).is_none());
-    // A new waypoint ends a grapple still on its way, as it ends a dock (#693).
+    // A new waypoint ends a grapple still on its way, as it ends a dock (#693): the move is the ship's order now, and the grapple
+    // routine ends itself when it next runs (`boarding::grapple::grapple_orders`, #288).
     app.world_mut().entity_mut(me).insert(crate::boarding::GrappleOrder(enemy));
+    assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Grapple(enemy)), "the grapple is the ship's order");
     send(&mut app, Kind::Move { ship: me, to: Vec3::new(50.0, 0.0, 50.0), append: false });
     frame(&mut app, 40);
-    assert!(app.world().get::<crate::boarding::GrappleOrder>(me).is_none(), "a move cancels the grapple order");
+    assert_eq!(app.world().get::<crate::helm::Order>(me), Some(&crate::helm::Order::Course), "a move replaces the grapple order");
 }
 
 /// Panic fire and indirect shots act on the command ship's own gunnery state only.

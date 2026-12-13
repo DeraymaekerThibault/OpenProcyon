@@ -139,14 +139,15 @@ pub(super) fn handle_messages(
     let me = local.single().ok();
     for m in msgs.read() {
         match *m {
-            BoardMsg::Board { boarder: b, target } => {
+            BoardMsg::Board { boarder: b, target } | BoardMsg::Engage { boarder: b, target } => {
                 if !boarders.can_board(b, target) {
                     continue;
                 }
                 let (Ok((_, bt)), Ok((_, tt))) = (boarders.bodies.get(b), boarders.bodies.get(target)) else { continue };
                 let tick = interval(&bt.strength, &tt.strength, rng.f());
                 info!("boarding: {b} boards {target} (attack {} against defend {}, a casualty every {tick:.2}s)", bt.strength.attack, tt.strength.defend);
-                commands.entity(b).insert(Boarding { target, interval: tick, since: 0.0, live: false, fx: vec![] });
+                let ordered = matches!(*m, BoardMsg::Board { .. });
+                commands.entity(b).insert(Boarding { target, ordered, interval: tick, since: 0.0, live: false, fx: vec![] });
             }
             BoardMsg::Unboard { boarder: b } => {
                 if let Some((_, f)) = boarders.fighters.iter().find(|(e, _)| *e == b) {
