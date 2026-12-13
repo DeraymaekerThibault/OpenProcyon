@@ -511,7 +511,8 @@ impl Snap {
             Flag::MissionPortrait => self.mission.portrait.is_some(),
             Flag::MissionBars => self.mission.bars,
             Flag::MissionFade => self.mission.fade > 0.0,
-            Flag::MissionHint => self.mission.hint.is_some(),
+            // Retired (#834): the original has no hint line; kept so format 1 layouts that use it still load.
+            Flag::MissionHint => false,
             // Kept so layouts written before #939 step 8 still load: every battle's end now shows the Game Summary.
             Flag::MissionEnd => false,
             Flag::Briefing => self.mission.briefing.is_some(),
@@ -601,7 +602,7 @@ impl Snap {
             (hl::Text::MissionCutscene, _) => self.mission.cutscene.clone().unwrap_or_default(),
             (hl::Text::MissionTop, _) => self.mission.top.clone().unwrap_or_default(),
             (hl::Text::MissionBottom, _) => self.mission.bottom.clone().unwrap_or_default(),
-            (hl::Text::MissionHint, _) => self.mission.hint.clone().unwrap_or_default(),
+            (hl::Text::MissionHint, _) => String::new(),
             (hl::Text::MissionEnd, _) => String::new(),
             (hl::Text::BriefingLine, _) => self.mission.briefing.clone().unwrap_or_default(),
             (hl::Text::PlayersCount, _) => self.players.len().to_string(),
@@ -2684,6 +2685,30 @@ mod tests {
         assert_eq!(s.opacity(Some(&hl::Opacity::By("mission.fade".into())), None), 0.25);
         assert_eq!(s.opacity(Some(&hl::Opacity::Fixed(0.5)), None), 0.5);
         assert_eq!(s.opacity(None, None), 1.0);
+    }
+
+    /// #834: the original has no hint line. The retail layout keeps its `mission.hint` widget (format 1's ids are frozen), and it
+    /// never shows, whatever the mission screen holds.
+    #[test]
+    fn the_retired_hint_widget_still_loads_and_never_shows() {
+        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../content").join(hl::RETAIL)).unwrap();
+        let layout: Layout = serde_json::from_str(&text).unwrap();
+        let w = layout.screens.messages.iter().find(|w| w.id.as_deref() == Some("mission.hint")).expect("the retail hint widget");
+        let show = Cond::parse(w.show.as_deref().unwrap(), Scope::None).unwrap();
+        let (line, _) = Template::parse(w.text.as_deref().unwrap(), Scope::None);
+        let mission = crate::rules::MissionScreen {
+            speech: Some("Ahoy".into()),
+            top: Some("Ahoy".into()),
+            portrait: Some("TalkingHead_Character_Jim_Stoic".into()),
+            bars: true,
+            fade: 0.5,
+            briefing: Some("Ahoy".into()),
+            ..default()
+        };
+        for s in [Snap::default(), Snap { mission, ..default() }] {
+            assert!(!show.holds(&|f| s.flag(f, None), EngineOrder::Stop), "the hint widget never shows");
+            assert!(s.fill(&line, None).is_empty(), "the hint text is always empty");
+        }
     }
 
     #[test]

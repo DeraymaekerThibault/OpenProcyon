@@ -1055,6 +1055,7 @@ pub enum Flag {
     MissionBars,
     /// Not retail: `OP Fade` darkens the picture.
     MissionFade,
+    /// Never on: retired by #834 (the original has no hint line); kept for format 1.
     MissionHint,
     /// Never on: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
@@ -1269,6 +1270,7 @@ pub enum Text {
     MissionTop,
     /// The floating talking head's line at the bottom right.
     MissionBottom,
+    /// Always empty: retired by #834; kept for format 1.
     MissionHint,
     /// Always empty: kept so older layouts load (a battle's end shows the Game Summary since #939 step 8).
     MissionEnd,
