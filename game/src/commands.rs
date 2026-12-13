@@ -480,17 +480,8 @@ fn direct(world: &World, ship: Entity, player: PlayerId) -> bool {
     world.get::<Commander>(ship).is_some_and(|c| c.0 == player)
 }
 
-/// A move ends a dock routine in progress and gives control back (original behaviour), and ends a hold (`ship::release_hold`).
-fn release(world: &mut World, ship: Entity) {
-    dock_msg(world, crate::docking::DockMsg::CancelShip(ship));
-    release_hold(world, ship);
-    // A grapple still on its way ends too, as a dock does (#693); hooks already fast stay (Backspace drops them).
-    if let Ok(mut e) = world.get_entity_mut(ship) {
-        e.remove::<crate::boarding::GrappleOrder>();
-    }
-}
-
-/// A move, dock, tow or board order ends a hold (`ship::release_hold`).
+/// A move, dock, tow or board order ends a hold (`ship::release_hold`). (A move is a new order, so it also ends a dock, tow or grapple
+/// order, #288: their routines end themselves; hooks already fast stay, Backspace drops them.)
 fn release_hold(world: &mut World, ship: Entity) {
     if let Ok(mut e) = world.get_entity_mut(ship) {
         e.remove::<crate::ship::HoldPosition>();
@@ -527,7 +518,7 @@ fn record_move_mark(world: &mut World, player: PlayerId, point: Vec3) {
 fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
     match kind {
         &Kind::Move { ship, to, append } => {
-            release(world, ship);
+            release_hold(world, ship);
             // The point goes through the ship's follower, clamped to its border zone once, as it is given (a captain's destination too).
             let pos = world.get::<Transform>(ship).map_or(Vec3::ZERO, |t| t.translation);
             let direct = direct(world, ship, player);
@@ -535,7 +526,7 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if direct {
                 // The human's own course (`helm::course`).
                 if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
-                    to = crate::helm::course(&mut s, &mut o, pos, &[to], append).unwrap_or(to);
+                    to = crate::helm::course(&mut s, &mut o, pos, &[to], append, true).unwrap_or(to);
                 }
             } else if let Some(mut s) = world.get_mut::<Ship>(ship) {
                 to = s.zone.clamp(pos, to);
@@ -543,16 +534,23 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if !direct {
                 crate::ship::FleetPilot::move_to(world, ship, to);
             }
+            // A ship with no fleet pilot takes no move order, but the move still ends its dock, tow or grapple order, as it did.
+            if !direct
+                && world.get::<crate::ship::FleetPilot>(ship).is_none()
+                && let Some(mut o) = world.get_mut::<crate::helm::Order>(ship)
+            {
+                o.end_if(|o| matches!(o, crate::helm::Order::Dock(_) | crate::helm::Order::Tow(_) | crate::helm::Order::Grapple(_)));
+            }
             record_move_mark(world, player, to);
         }
         Kind::Course { ship, points, release: ends } => {
             if *ends {
-                release(world, *ship);
+                release_hold(world, *ship);
             }
             let pos = world.get::<Transform>(*ship).map_or(Vec3::ZERO, |t| t.translation);
             let mut last = points.last().copied();
             if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, *ship) {
-                last = crate::helm::course(&mut s, &mut o, pos, points, false).or(last);
+                last = crate::helm::course(&mut s, &mut o, pos, points, false, *ends).or(last);
             }
             if let Some(last) = last {
                 record_move_mark(world, player, last);

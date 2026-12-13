@@ -495,7 +495,7 @@ fn docked_hold_is_applied_before_movement_in_the_same_tick() {
         start: Vec3::ZERO,
         offset: Vec3::new(0.0, 0.0, 5.0),
     };
-    let ship = app.world_mut().spawn((docker, Transform::from_xyz(0.0, 0.0, 5.0))).id();
+    let ship = app.world_mut().spawn((docker, crate::helm::Order::None, Transform::from_xyz(0.0, 0.0, 5.0))).id();
     app.add_systems(
         FixedUpdate,
         (
@@ -686,4 +686,71 @@ fn a_docker_assigned_twice_by_a_re_pick_tallies_two_docks() {
     assert_eq!(app.world().get::<Docker>(me).unwrap().point, Some(1), "the nearer point is re-picked");
     assert!(!app.world().get::<Docker>(me).unwrap().is_docked());
     assert_eq!(app.world().resource::<Docks>().0, [me, me]);
+}
+
+/// #288: dock and tow are orders like the others. Starting the routine pushes the order; a new order ends the routine, with its side
+/// effects: a ship on its way frees its point at once; a docked one releases it and sails clear of the dockee on its new order.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_new_order_ends_the_dock_and_the_tow() {
+    use crate::helm::Order;
+    let (mut app, lib) = app();
+    app.add_systems(Update, tow_routine.after(routine));
+    let dockee = app.world_mut().spawn((Transform::from_xyz(100.0, 0.0, 0.0), Dockable::new(vec![point(-20.0)], true))).id();
+    let (s, h) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
+    let me = app.world_mut().spawn((Transform::from_xyz(60.0, 0.0, 90.0), s, h)).id();
+    let free = |app: &App| app.world().get::<Dockable>(dockee).unwrap().nearest_free(&Transform::default(), Vec3::ZERO).is_some();
+    let order = |app: &App| app.world().get::<Order>(me).unwrap().clone();
+    // On its way: the new order frees the point and ends the routine.
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+    tick(&mut app, 0.1);
+    assert_eq!(order(&app), Order::Dock(dockee), "the dock is the ship's order");
+    assert!(!free(&app), "point reserved");
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::Move(Vec3::ZERO));
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Docker>(me).is_none() && free(&app), "the move ended the dock and freed the point");
+    assert_eq!(order(&app), Order::Move(Vec3::ZERO), "the routine's end leaves the new order");
+    // Docked: released, and clear of the dockee on the new order.
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+    tick(&mut app, 0.1);
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
+    tick(&mut app, 0.1);
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Docker>(me).unwrap().is_docked());
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::None);
+    tick(&mut app, 0.1);
+    let d = app.world().get::<Docker>(me).unwrap();
+    assert_eq!(d.phase, Phase::Clear, "collision with the dockee stays off until the ship is clear");
+    assert!(free(&app), "released");
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 200.0);
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Docker>(me).is_none(), "clear: the routine is over");
+    // Broken off and still sailing clear, it can be ordered back to the same dock at once.
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+    tick(&mut app, 0.1);
+    app.world_mut().get_mut::<Transform>(me).unwrap().translation = Vec3::new(80.0, 0.0, 2.0);
+    tick(&mut app, 0.1);
+    tick(&mut app, 0.1);
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::None);
+    tick(&mut app, 0.1);
+    assert_eq!(app.world().get::<Docker>(me).unwrap().phase, Phase::Clear);
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Dock { docker: me, dockee });
+    tick(&mut app, 0.1);
+    assert_eq!(order(&app), Order::Dock(dockee), "a new dock order on the same dockee is taken");
+    // A computer's own repair dock fills only an empty order: one given since it chose stands.
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::Course);
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::Repair { docker: me, dockee });
+    tick(&mut app, 0.1);
+    assert_eq!(order(&app), Order::Course, "the repair dock does not override the order");
+    app.world_mut().entity_mut(me).remove::<Docker>();
+    // Tow: the approach is the order, and a new one ends it with no link.
+    let (t, th) = ship(&lib, "Ship_Navy_Cutter", Side::Player);
+    let towee = app.world_mut().spawn((Transform::from_xyz(60.0, 0.0, 600.0), t, th)).id();
+    app.world_mut().resource_mut::<Messages<DockMsg>>().write(DockMsg::TowStart { tower: me, towee });
+    tick(&mut app, 0.1);
+    assert_eq!(order(&app), Order::Tow(towee));
+    app.world_mut().get_mut::<Order>(me).unwrap().push(Order::Course);
+    tick(&mut app, 0.1);
+    assert!(app.world().get::<Tower>(me).is_none() && app.world().resource::<Tows>().0.is_empty(), "tow approach ended, no link");
+    assert_eq!(order(&app), Order::Course);
 }

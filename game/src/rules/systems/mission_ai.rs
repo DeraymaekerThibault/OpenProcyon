@@ -20,7 +20,7 @@ pub(super) fn mission_ai(
         Option<&crate::ship::FleetPilot>,
         Has<crate::lifeboats::Abandoned>,
     )>,
-    busy: Query<(), crate::ship::CaptainBusy>,
+    fights: Query<&crate::boarding::Boarding>,
     boats: Query<(), With<crate::lifeboats::Lifeboat>>,
     held: Query<(), With<crate::ship::HoldPosition>>,
     table: crate::alliance::Hostility,
@@ -58,7 +58,7 @@ pub(super) fn mission_ai(
             ms.ordered = None;
             continue;
         }
-        if tows.iter().any(|link| link.1 == e) || primary || h.destroyed || busy.contains(e) || held.contains(e) {
+        if tows.iter().any(|link| link.1 == e) || primary || h.destroyed || crate::ship::routine_target(&order, fights.get(e).ok()).is_some() || held.contains(e) {
             continue;
         }
         let partner = |x: Entity| tows.iter().any(|t| (t.0 == e && t.1 == x) || (t.1 == e && t.0 == x));

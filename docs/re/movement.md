@@ -492,8 +492,15 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   before; the original's names one target group. A hold ends only a move, course or follow order. The human's course for their command
   ship is an order too (step 2c). One helm system (`helm::steer`) turns the order, or with none the computer captain's choice at its
   think, into the course, heading goal, engine order and throttle. The captain's choice does not go into the slot: as before, it still
-  attacks from a script's path, which the original's chooser would not override (step 2d). The dock, tow, grapple and board routines
-  are not in the slot yet.
+  attacks from a script's path, which the original's chooser would not override (next step). The dock, tow, grapple and board
+  orders share the slot too (step 2d): starting the routine pushes its order, the routine's end ends it, and a new order ends the
+  routine the next time it runs. A dock not yet reached frees its point; a docked ship (or one leaving) releases its point and any
+  link to the dockee and sails clear of the dockee on the new order (`Clear`: no collision with it until clear, at most 10 s;
+  PROVISIONAL, not observed in the original: a repair not yet landed is lost). A rule's Clear leaves these four orders (PROVISIONAL). A tow
+  approach ends with no link, and a grapple order before it fires. A board order lasts as long as the fight it ordered; a new order
+  leaves the fight running, as Stop does. A computer captain's own fight (its grapple-and-board) comes with no order, and a fight holds
+  the ship whatever its order. A computer ship's repair dock is its captain's choice, so it fills only an empty order: a ship under a
+  script's order does not break off to repair. Enter's plotted course (no click) leaves a dock, tow, grapple or board order, as before.
 - **Which attack:** the primary gun bank is the one whose live guns cost the most victory points. Its guns' directions and arc edges
   (counted counter-clockwise from the bow in quadrants; an arc over 180° covers all four) decide: only forward quadrants → **frontal**;
   both rear quadrants → **rear**; otherwise **broadside** on the side it covers (port if only port quadrants). No live gun → **ram**

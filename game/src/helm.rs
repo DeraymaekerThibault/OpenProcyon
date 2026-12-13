@@ -4,11 +4,13 @@
 //! old; there is no precedence list. One system, `steer` (`helm/steer.rs`), turns the current order, or with none the computer
 //! captain's choice at its think (`Choice`, from `ship::ai`), into the ship's course, heading goal, engine order and throttle
 //! (`Ship::waypoints`, `goal`, `order`, `throttle`). Writes outside it: the speed buttons and 'Set Group Throttle Percent' set the
-//! throttle, docking's and boarding's own routines steer their ship, and the rules' teleport, NIS and clear actions halt ships.
+//! throttle, docking's, towing's, grappling's and boarding's own routines steer their ship, and the rules' teleport, NIS and clear
+//! actions halt ships.
 //!
-//! Not in the slot yet (#288 step 2d): the dock, tow, grapple and board routines (their components, `ship::CaptainBusy`) and the
-//! precedence guards (busy, tow, hold, formation, command ship) the helm still applies before the order. The hold
-//! (`ship::HoldPosition`) is no order: it gates path following.
+//! The dock, tow, grapple and board orders are orders like the others (step 2d): starting the routine (its component: `docking::Docker`,
+//! `docking::Tower`, `boarding::GrappleOrder`, an ordered `boarding::Boarding`) pushes the order, the routine's end ends it, and a new
+//! order pushed over it ends the routine, with its side effects, the next time the routine runs (`docking::routine`,
+//! `docking::tow_routine`, `boarding::grapple::grapple_orders`). The hold (`ship::HoldPosition`) is no order: it gates path following.
 
 use bevy::prelude::*;
 
@@ -32,6 +34,15 @@ pub enum Order {
     /// A script's attack order ('GroupA to attack GroupB'): the nearest ship of the groups, else the nearest of their rocks, is the
     /// ship's ordered target (`MissionShip::ordered`). `ram` ('GroupA to Ram GroupB'): it is flown bow-on at emergency speed.
     Attack { groups: Vec<String>, ram: bool },
+    /// Dock with the ship or base (`docking::Docker` is the routine).
+    Dock(Entity),
+    /// Tow the ship: sail for it until the tow link is made (`docking::Tower`).
+    Tow(Entity),
+    /// Grapple the ship: close to harpoon range and fire (`boarding::GrappleOrder`).
+    Grapple(Entity),
+    /// Board the ship: the fight a player or a rule ordered (`boarding::Boarding`). A computer captain's own grapple-and-board starts a
+    /// fight without an order (docs/re/boarding.md §5).
+    Board(Entity),
 }
 
 impl Order {
@@ -110,6 +121,32 @@ impl Order {
     pub fn rams(&self) -> bool {
         matches!(self, Order::Attack { ram: true, .. })
     }
+
+    /// The ship or base a dock, tow, grapple or board order names: the ship's target while the order lasts (`ship::ai`).
+    pub fn routine(&self) -> Option<Entity> {
+        match self {
+            Order::Dock(e) | Order::Tow(e) | Order::Grapple(e) | Order::Board(e) => Some(*e),
+            _ => None,
+        }
+    }
+}
+
+/// A routine's component was inserted on `e`: its order is pushed (the hooks of `docking::Docker`, `docking::Tower`,
+/// `boarding::GrappleOrder` and `boarding::Boarding`).
+pub(crate) fn routine_started(world: &mut bevy::ecs::world::DeferredWorld, e: Entity, order: Order) {
+    if let Some(mut o) = world.get_mut::<Order>(e) {
+        o.push(order);
+    }
+}
+
+/// A routine's component left `e` or was replaced (the routine ended, a new order ended it, or another routine of the same kind took
+/// its place: the `on_discard` hooks): its order ends, if it is still the order.
+pub(crate) fn routine_ended(world: &mut bevy::ecs::world::DeferredWorld, e: Entity, order: &Order) {
+    if let Some(mut o) = world.get_mut::<Order>(e)
+        && *o == *order
+    {
+        *o = Order::None;
+    }
 }
 
 /// What the helm keeps for one ship between ticks, besides its order. Every ship has one (`Ship` requires it).
@@ -153,9 +190,12 @@ pub struct Foe {
 
 /// The human's course for their command ship (`Order::Course`) from `pos`: a move click (`append`: added after the course it has,
 /// else replacing it) or a plotted course. Each point is clamped to the ship's border zone as it is given (`Ship::set_course`,
-/// `Ship::add_waypoint`); a stopped ship sails at Ahead Full, as in the original. Returns the last point stored.
-pub fn course(ship: &mut crate::Ship, order: &mut Order, pos: Vec3, points: &[Vec3], append: bool) -> Option<Vec3> {
-    order.push(Order::Course);
+/// `Ship::add_waypoint`); a stopped ship sails at Ahead Full, as in the original. Returns the last point stored. `release` false
+/// (a course plotted and closed with Enter): a dock, tow, grapple or board order stands, as Enter never ended one (`commands::Kind::Course`).
+pub fn course(ship: &mut crate::Ship, order: &mut Order, pos: Vec3, points: &[Vec3], append: bool, release: bool) -> Option<Vec3> {
+    if release || order.routine().is_none() {
+        order.push(Order::Course);
+    }
     if append {
         for p in points {
             let end = ship.waypoints.len();
@@ -217,11 +257,11 @@ mod tests {
     fn the_humans_course_is_an_order_that_a_cancel_ends() {
         let mut ship = crate::Ship::new(0, crate::Side::Player);
         let mut o = Order::Attack { groups: vec!["A".into()], ram: false };
-        assert_eq!(course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::X], false), Some(Vec3::X));
+        assert_eq!(course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::X], false, true), Some(Vec3::X));
         assert_eq!((&o, ship.order), (&Order::Course, crate::EngineOrder::Full), "it replaces the order; a stopped ship sails at Full");
-        assert_eq!(course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::Z], true), Some(Vec3::Z));
+        assert_eq!(course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::Z], true, true), Some(Vec3::Z));
         assert_eq!(ship.waypoints, [Vec3::X, Vec3::Z], "appended");
-        course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::Y], false);
+        course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::Y], false, true);
         assert_eq!(ship.waypoints, [Vec3::Y], "replaced");
         cancel_course(&mut ship, &mut o, false);
         assert_eq!((&o, ship.waypoints.len(), ship.order), (&Order::None, 0, crate::EngineOrder::Full), "the command ship keeps its speed");

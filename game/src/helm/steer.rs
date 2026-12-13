@@ -4,7 +4,7 @@
 use super::{Choice, Foe, Helmsman, Order};
 use crate::EngineOrder;
 use crate::combat::{GunStates, Health, Library};
-use crate::ship::{CaptainBusy, FleetPilot, FollowHelm, HoldPosition, Ship, SlotPlan, TargetSlot, ThinkClock, attack};
+use crate::ship::{FleetPilot, FollowHelm, HoldPosition, Ship, SlotPlan, TargetSlot, ThinkClock, attack};
 use bevy::ecs::query::QueryData;
 use bevy::math::ops;
 use bevy::prelude::*;
@@ -55,8 +55,8 @@ struct Kin {
 }
 
 /// The helm: each ship's routine, in spawn order (an exploring captain draws from the battle's seeded generator). In this order, as
-/// the routines stood before they shared one system (#288), each one only where the order and the precedence guards still in place
-/// leave it the ship (step 2d removes the guards):
+/// the routines stood before they shared one system (#288), each one only where the order and the guards still in place leave it the
+/// ship (a dock, tow, grapple or board order's routine, or a boarding fight, has it; the hold; the command ship; formation):
 /// - the computer captain's chooser at its think (`Choice`): attack, explore, keep a path, or stop;
 /// - the scripted layer's (a script runs on the map): an abandoned hull's halt, a tow's hold, a script's throttle and loop, a follow
 ///   order's station, a path end;
@@ -77,8 +77,8 @@ pub fn steer(
         Option<Res<crate::docking::Tows>>,
     ),
     mut ships: Query<Helmed>,
-    (busy, held, slots, spawn_order, scans, cloaks): (
-        Query<(), CaptainBusy>,
+    (fights, held, slots, spawn_order, scans, cloaks): (
+        Query<&crate::boarding::Boarding>,
         Query<(), With<HoldPosition>>,
         Query<&TargetSlot>,
         Query<&crate::scenario::SpawnIndex>,
@@ -136,16 +136,17 @@ pub fn steer(
             let ctx = Chooser { e, here, key: key(e), now, lib: &lib, holes: &holes, submerged };
             chooser(&ctx, choice, &mut s, &mut mem, &mut explore);
         }
+        // A dock, tow, grapple or board order's routine steers the ship, or a boarding fight holds it.
+        let routine = crate::ship::routine_target(&s.order, fights.get(e).ok()).is_some();
         if script.is_some() && !s.boat && s.mission.is_some() {
-            let busy = busy.contains(e) || held.contains(e);
-            scripted(&mut s, &lib, tows, &kin, target, busy, place_in_line(e));
+            scripted(&mut s, &lib, tows, &kin, target, routine || held.contains(e), place_in_line(e));
         }
         leash(&mut s, &mut mem.leash, now, key(e).0 as usize);
         if held.contains(e) {
             s.ship.halt();
         }
         if let Some(&leader) = leaders.get(&e) {
-            formation(&mut s, &lib, &kin, leader, busy.contains(e), held.contains(e), dt);
+            formation(&mut s, &lib, &kin, leader, routine, held.contains(e), dt);
         }
     }
 }
@@ -241,8 +242,8 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
 
 /// The scripted layer's routines, on a map with a script (every tick): an abandoned hull is held still; a towed ship keeps the course
 /// it was on for later and is moved by the tow alone; a ship with no target sails at the rules' throttle; a looping path restarts once
-/// it runs out; a follow order keeps its station; and a path to its end halts at its last point. `busy`: a dock, tow, grapple, board
-/// or hold routine has the ship. `place`: the ship's place in the line of ships that keep the same station.
+/// it runs out; a follow order keeps its station; and a path to its end halts at its last point. `busy`: a dock, tow, grapple or board
+/// order's routine, a boarding fight or the hold has the ship. `place`: the ship's place in the line of ships that keep the same station.
 fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &HashMap<Entity, Kin>, target: Option<Entity>, busy: bool, place: usize) {
     let (e, here, h) = (s.entity, s.transform.translation, s.health);
     let Some(ms) = s.mission else { return };
@@ -363,7 +364,7 @@ fn leash(s: &mut HelmedItem, clocks: &mut HashMap<Entity, ThinkClock>, now: f32,
 }
 
 /// A fleet member's routine (docs/re/fleet-controls.md): a held formation slot, re-planned every `ship::REPLAN` s, or a captain's
-/// move order. A ship a dock, tow, grapple or board routine has (`busy`) leaves its slot and its move order.
+/// move order. A ship a dock, tow, grapple or board order's routine or a boarding fight has (`busy`) leaves its slot and its move order.
 fn formation(s: &mut HelmedItem, lib: &Library, kin: &HashMap<Entity, Kin>, leader: Entity, busy: bool, held: bool, dt: f32) {
     let e = s.entity;
     if busy {

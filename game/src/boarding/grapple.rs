@@ -137,10 +137,15 @@ pub(super) fn grapple_orders(
     mut commands: Commands,
     lib: Res<Library>,
     (mut sfx, mut shoot): (MessageWriter<Sfx>, MessageWriter<crate::combat::Shoot>),
-    mut orders: Query<(Entity, &GrappleOrder, &mut Ship, &Transform, &Health, Option<&crate::combat::GunStates>)>,
+    mut orders: Query<(Entity, &GrappleOrder, &crate::helm::Order, &mut Ship, &Transform, &Health, Option<&crate::combat::GunStates>)>,
     others: Query<(&Transform, &Ship, &Health, Option<&Drift>), Without<GrappleOrder>>,
 ) {
-    for (e, order, mut ship, tf, health, guns) in &mut orders {
+    for (e, order, slot, mut ship, tf, health, guns) in &mut orders {
+        if *slot != crate::helm::Order::Grapple(order.0) {
+            // A new order ended the grapple order (#288): no harpoon is fired.
+            commands.entity(e).remove::<GrappleOrder>();
+            continue;
+        }
         let Ok((ttf, tship, thealth, tdrift)) = others.get(order.0) else {
             commands.entity(e).remove::<GrappleOrder>();
             continue;
