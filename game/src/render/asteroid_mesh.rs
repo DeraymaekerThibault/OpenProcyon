@@ -36,18 +36,58 @@ pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
 
 /// One piece of `build_rock(carve, variant)`, the side of a plane through that rock. Fitted to the unit cube again
 /// so a fragment's own bounds can scale it. The same inputs always build the same piece.
-pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> Mesh {
+pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> (Mesh, u32) {
     let (mut mesh, shaped, indices) = carved(&carve, variant);
     let (n, d) = shard_plane(slot);
     let (mut piece, piece_ix, cap_from) = clip(&shaped, &indices, n, d);
     if piece_ix.len() < 3 {
         piece.clone_from(&shaped);
-        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease), usize::MAX, Vec3::Y);
-        return mesh;
+        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease), usize::MAX, -n);
+        return (mesh, 0);
     }
+    let caps = (piece_ix.len() / 3).saturating_sub(cap_from) as u32;
+    // Sit the cap just proud of the rim, then fit. Otherwise the cap and the shell edge share a plane and the
+    // depth test punches holes through the cut.
+    lift_cap(&mut piece, &piece_ix, cap_from, -n, 0.02);
     fit_unit_cube(&mut piece);
     facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n);
-    mesh
+    (mesh, caps)
+}
+
+/// Move each cap vertex along `outward` once. The shell rim stays, so the cap is no longer coplanar with it.
+fn lift_cap(positions: &mut [[f32; 3]], indices: &[u32], cap_from: usize, outward: Vec3, distance: f32) {
+    let n = outward.normalize_or(Vec3::Y) * distance;
+    let mut seen = vec![false; positions.len()];
+    for &idx in indices.iter().skip(cap_from.saturating_mul(3)) {
+        let i = idx as usize;
+        if i >= positions.len() || seen[i] {
+            continue;
+        }
+        seen[i] = true;
+        positions[i] = (Vec3::from_array(positions[i]) + n).to_array();
+    }
+}
+
+/// `mesh` is in the unit cube. Returns a copy whose vertices fill `min`..`max`, so the asteroid entity's transform can stay put.
+pub(super) fn bake_into(mesh: &Mesh, min: Vec3, max: Vec3) -> Mesh {
+    let mut out = mesh.clone();
+    let center = (min + max) * 0.5;
+    let half = ((max - min) * 0.5).max(Vec3::splat(1e-4));
+    if let Some(VertexAttributeValues::Float32x3(pos)) = out.attribute(Mesh::ATTRIBUTE_POSITION) {
+        let next: Vec<[f32; 3]> = pos.iter().map(|p| (center + half * Vec3::from_array(*p)).to_array()).collect();
+        out.insert_attribute(Mesh::ATTRIBUTE_POSITION, next);
+    }
+    if let Some(VertexAttributeValues::Float32x3(ns)) = out.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        let next: Vec<[f32; 3]> = ns
+            .iter()
+            .map(|n| {
+                let v = Vec3::new(n[0] / half.x, n[1] / half.y, n[2] / half.z);
+                v.normalize_or(Vec3::Y).to_array()
+            })
+            .collect();
+        out.insert_attribute(Mesh::ATTRIBUTE_NORMAL, next);
+    }
+    out
 }
 
 fn carved(carve: &RockCarve, variant: u32) -> (Mesh, Vec<[f32; 3]>, Vec<u32>) {
@@ -168,9 +208,33 @@ pub(super) fn chip_dir(i: u32, seed: u32) -> Vec3 {
     direction(i + 80, seed)
 }
 
-/// A coarse sphere for the dust puff. Not a collider.
-pub(super) fn puff() -> Mesh {
-    SphereMeshBuilder::new(0.45, SphereKind::Ico { subdivisions: 1 }).build()
+/// A soft round alpha stamp for the dust puff. Generated here: no game texture, and a hard quad would read as a card.
+pub(super) fn puff_image() -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    const N: u32 = 32;
+    let mut data = vec![0u8; (N * N * 4) as usize];
+    for y in 0..N {
+        for x in 0..N {
+            let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+            let fall = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
+            let i = ((y * N + x) * 4) as usize;
+            data[i] = 196;
+            data[i + 1] = 176;
+            data[i + 2] = 152;
+            data[i + 3] = (fall * fall * 170.0) as u8;
+        }
+    }
+    Image::new(Extent3d { width: N, height: N, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::default())
+}
+
+/// One camera-facing quad for the dust puff. Not a collider, and not a faceted sphere.
+pub(super) fn puff_quad() -> Mesh {
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.0]])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, -1.0]; 4])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]])
+        .with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3]))
 }
 
 fn direction(i: u32, seed: u32) -> Vec3 {
@@ -346,15 +410,15 @@ fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f
         if corner.len() < 3 {
             break;
         }
-        let (a, b, c) = (Vec3::from_array(positions[corner[0] as usize]), Vec3::from_array(positions[corner[1] as usize]), Vec3::from_array(positions[corner[2] as usize]));
+        let (a, mut b, mut c) = (Vec3::from_array(positions[corner[0] as usize]), Vec3::from_array(positions[corner[1] as usize]), Vec3::from_array(positions[corner[2] as usize]));
         let centroid = (a + b + c) / 3.0;
-        let mut normal = (b - a).cross(c - a);
-        if tri >= cap_from {
-            normal = outward * normal.length().max(1e-5);
-        } else if normal.dot(centroid) < 0.0 {
-            normal = -normal;
+        // Winding and the normal stay locked together. The hint is the cut's outward direction for a cap, and the
+        // triangle's own centre for the shell (the icosphere is wound that way, and a near-zero cap centre must not flip it).
+        let hint = if tri >= cap_from { outward } else { centroid.normalize_or(Vec3::Y) };
+        if (b - a).cross(c - a).dot(hint) < 0.0 {
+            std::mem::swap(&mut b, &mut c);
         }
-        normal = normal.normalize_or(if tri >= cap_from { outward } else { centroid.normalize_or(Vec3::Y) });
+        let normal = (b - a).cross(c - a).normalize_or(hint);
         // The projection with the most area, at the same 0.5 scale as every other face, so a cut cannot collapse to one texel.
         let (axis_u, axis_v, tangent) = project_axes(a, b, c);
         let w = if tangent.cross(axis_v).dot(normal) >= 0.0 { 1.0 } else { -1.0 };
@@ -565,9 +629,10 @@ mod tests {
     fn a_shard_is_a_deterministic_piece_of_its_parent_and_still_fits_the_cube() {
         let carve = RockCarve { subdiv: 5, ..sample() };
         let parent = positions(&build_rock(carve, 1));
-        let a = build_shard(carve, 1, 0);
-        let b = build_shard(carve, 1, 0);
-        let other = build_shard(carve, 1, 2);
+        let (a, caps) = build_shard(carve, 1, 0);
+        let (b, _) = build_shard(carve, 1, 0);
+        let (other, _) = build_shard(carve, 1, 2);
+        assert!(caps > 0, "the cut is a real cap, not an open hole");
         assert_eq!(positions(&a), positions(&b));
         assert_ne!(positions(&a), positions(&other));
         assert_ne!(positions(&a), parent, "a slice is not the whole rock");
@@ -575,6 +640,16 @@ mod tests {
         assert!(min.abs_diff_eq(Vec3::splat(-1.0), 1e-3) && max.abs_diff_eq(Vec3::ONE, 1e-3), "the piece fills its own cube: {min:?} {max:?}");
         let n = triangle_count(&a);
         assert!(n > 8 && n <= 2000, "{n}");
+        let ix = indices_u32(&a);
+        let pos = positions(&a);
+        for tri in ix.chunks(3) {
+            let (p, q, r) = (Vec3::from_array(pos[tri[0] as usize]), Vec3::from_array(pos[tri[1] as usize]), Vec3::from_array(pos[tri[2] as usize]));
+            let centre = (p + q + r) / 3.0;
+            let geo = (q - p).cross(r - p);
+            if centre.length() > 0.2 {
+                assert!(geo.dot(centre) > 0.0, "inward winding at {centre:?}");
+            }
+        }
         let Some(VertexAttributeValues::Float32x3(normals)) = a.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
         for normal in normals {
             let v = Vec3::from_array(*normal);
@@ -589,6 +664,33 @@ mod tests {
         for ratio in &shard_ratios {
             assert!(*ratio > 1e-5, "degenerate cut UV {ratio}");
             assert!(*ratio > mid * 0.25 && *ratio < mid * 4.0, "cut UV density {ratio} vs parent median {mid}");
+        }
+    }
+
+    #[test]
+    fn every_break_slot_caps_the_cut_and_faces_out_of_it() {
+        let carve = RockCarve { subdiv: 4, ..sample() };
+        for slot in 0..6 {
+            let (mesh, caps) = build_shard(carve, 1, slot);
+            assert!(caps > 0, "slot {slot} has no cap");
+            let outward = -shard_plane(slot).0;
+            let pos = positions(&mesh);
+            let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
+            let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!("cap colour") };
+            let mut cap_faces = 0;
+            for tri in indices_u32(&mesh).chunks(3) {
+                let (a, b, c) = (Vec3::from_array(pos[tri[0] as usize]), Vec3::from_array(pos[tri[1] as usize]), Vec3::from_array(pos[tri[2] as usize]));
+                let centre = (a + b + c) / 3.0;
+                if centre.length() > 0.2 {
+                    assert!((b - a).cross(c - a).dot(centre) > 0.0, "slot {slot} winds inward at {centre:?}");
+                }
+                if colors[tri[0] as usize][0] < 0.9 {
+                    let normal = Vec3::from_array(normals[tri[0] as usize]);
+                    assert!(normal.dot(outward) > 0.4, "slot {slot} cap normal {normal:?} does not face {outward:?}");
+                    cap_faces += 1;
+                }
+            }
+            assert!(cap_faces >= 1, "slot {slot} drew no cap");
         }
     }
 
