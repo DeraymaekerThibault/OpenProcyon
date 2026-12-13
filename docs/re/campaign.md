@@ -485,9 +485,12 @@ the whole journal fading in over the opening (the edge, glass, title-backdrop an
 `Journal_Edge`, `Journal_Glass*`, `Journal_Title`, `Journal_Glass_BottomButtons`, have no texture in the retail install, so they are not
 drawn, nor the ball animation and handles whose place depends on them); no page-turn animation; that a page plays its spoken line when it
 shows and the battle music is held under the journal's; our button labels; the half-black window cover. Not done: the end movie
-(`PlayEndMovie`, mission 12): the engine plays no movies (`movies.md`), so the journal opens directly. Open: the retail install also has
-`BD_GUITextures/Journal_BG_*` tiles, an 800x640 open-book picture whose pages match `Journal_Picture_Area` and `Journal_Text_Area`
-exactly; nothing in `hud.hdt` or the screen file names it, and drawing it needs a new imported picture (a maintainer's call).
+(`PlayEndMovie`, mission 12): the engine plays no movies (`movies.md`), so the journal opens directly.
+- Book backdrop (#913 follow-up, maintainer decision 2026-12-13): the retail install's `BD_GUITextures/Journal_BG_*` tiles form an 800x640
+  open-book picture (its last 40 rows black) whose pages match `Journal_Picture_Area` and `Journal_Text_Area` exactly. The importer
+  stitches it into `menu/journal_bg.png` and the layout draws it at the canvas top left, behind the pages, in place of the black glass box.
+  PROVISIONAL: nothing in `hud.hdt` or the screen file names or places it; on it the title and text are in a dark ink of ours, since
+  `hud.hdt`'s light green on black was made for the glass. Without the picture (an older import) the journal is drawn as before.
 
 ## Island gun towers
 Bases whose WOT places guns (`Base_SmugglersCamp`, `Base_Grant`, ...), and gunless bases with a `vitalToMission` section (`Base_PirateStockade`, whose

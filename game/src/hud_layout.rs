@@ -1110,6 +1110,8 @@ pub enum Flag {
     /// The journal has a page before, or after, the one shown.
     JournalHasPrev,
     JournalHasNext,
+    /// The journal's book picture is in the assets (`menu/journal_bg.png`: an older import has none).
+    JournalBook,
 }
 
 use Scope as S;
@@ -1180,6 +1182,7 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("journal.ready", Flag::JournalReady, ANY),
     ("journal.has_prev", Flag::JournalHasPrev, ANY),
     ("journal.has_next", Flag::JournalHasNext, ANY),
+    ("journal.book", Flag::JournalBook, ANY),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -1283,6 +1286,8 @@ pub enum Text {
     /// The journal's title, and the text of its page shown.
     JournalTitle,
     JournalText,
+    /// The path of the journal's book picture, empty without one (`"src": "{journal.backdrop}"`).
+    JournalBackdrop,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1312,6 +1317,7 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("item.flag", Text::ItemFlag, &[S::Player]),
     ("journal.title", Text::JournalTitle, ANY),
     ("journal.text", Text::JournalText, ANY),
+    ("journal.backdrop", Text::JournalBackdrop, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1368,12 +1374,14 @@ const PICTURES: &[(&str, Picture, &[Scope])] = &[
 ];
 
 /// A colour, or a colour binding: `{item.colour}` (a labelled ship's banner colour), `{mission.speech_colour}` (the speech event's
-/// text colour).
+/// text colour), `{journal.ink}` (the journal's text colour).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tint {
     Fixed(Color),
     ItemColour,
     SpeechColour,
+    /// The journal's title and text colour: hud.hdt's on the black glass, a dark ink on the book picture.
+    JournalInk,
 }
 
 /// What a button does (the shared input code acts on the marker the view tags it with).
@@ -1651,6 +1659,7 @@ impl Tint {
             "{item.colour}" if matches!(scope, Scope::Ship | Scope::Player) => Ok(Tint::ItemColour),
             "{item.colour}" => Err(format!("colour '{{item.colour}}' cannot be used {}", scope.name())),
             "{mission.speech_colour}" => Ok(Tint::SpeechColour),
+            "{journal.ink}" => Ok(Tint::JournalInk),
             c => crate::theme::hex(c).map(Tint::Fixed).ok_or_else(|| format!("'{c}' is not a #RRGGBB or #RRGGBBAA colour")),
         }
     }
@@ -3733,6 +3742,7 @@ mod tests {
         "end",
         "journal",
         "journal.canvas",
+        "journal.book",
         "journal.glass",
         "journal.picture",
         "journal.title",

@@ -559,6 +559,7 @@ impl Snap {
             Flag::JournalReady => self.journal.ready(),
             Flag::JournalHasPrev => self.journal.has_prev(),
             Flag::JournalHasNext => self.journal.has_next(),
+            Flag::JournalBook => self.journal.book.is_some(),
         }
     }
 
@@ -608,6 +609,7 @@ impl Snap {
             (hl::Text::PlayersCount, _) => self.players.len().to_string(),
             (hl::Text::JournalTitle, _) => self.journal.title.clone(),
             (hl::Text::JournalText, _) => self.journal.current().map(|p| p.text.clone()).unwrap_or_default(),
+            (hl::Text::JournalBackdrop, _) => self.journal.book.clone().unwrap_or_default(),
             (hl::Text::ItemFlag, _) => self.player_row(item).map(|p| p.flag.to_string()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Player(_))) => self.player_row(item).map(|p| p.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
@@ -647,6 +649,8 @@ impl Snap {
             (Tint::ItemColour, _) => self.ship_of(item).map_or(Color::WHITE, |s| s.colour),
             // PROVISIONAL, as the classic view had it: gold when the speech event names no colour.
             (Tint::SpeechColour, _) => self.mission.speech_colour.map_or(SPEECH_GOLD, |[r, g, b, a]| Color::srgba(r, g, b, a)),
+            (Tint::JournalInk, _) if self.journal.book.is_some() => JOURNAL_INK,
+            (Tint::JournalInk, _) => JOURNAL_GREEN,
         }
     }
 
@@ -769,6 +773,10 @@ fn bound_tint(colour: Option<&str>, item: Option<Item>) -> Option<BoundTint> {
 
 /// Gameplay and cutscene speech without a colour of its own.
 const SPEECH_GOLD: Color = Color::srgb(1.0, 0.65, 0.1);
+/// The journal's title and text on its black glass: hud.hdt's Journal Title Color and Journal Text Color.
+const JOURNAL_GREEN: Color = Color::srgb(0.678, 0.890, 0.694);
+/// The journal's title and text on the book picture's pages. PROVISIONAL: ours (#913 follow-up); hud.hdt's green is not readable there.
+const JOURNAL_INK: Color = Color::srgb(0.169, 0.114, 0.055);
 
 #[derive(Component)]
 struct BoundImage {
@@ -2685,6 +2693,23 @@ mod tests {
         assert_eq!(s.opacity(Some(&hl::Opacity::By("mission.fade".into())), None), 0.25);
         assert_eq!(s.opacity(Some(&hl::Opacity::Fixed(0.5)), None), 0.5);
         assert_eq!(s.opacity(None, None), 1.0);
+    }
+
+    /// #913 follow-up: the book picture draws behind the journal when the assets have it; without it (an older import) its path
+    /// is empty, so the image loads nothing, and the black glass box shows instead.
+    #[test]
+    fn the_journal_book_shows_only_when_imported() {
+        use crate::menu::journal::{BOOK, Journal, JournalPage};
+        let pages = vec![JournalPage::default()];
+        let old = Snap { journal: Journal { pages: pages.clone(), book: None, ..default() }, ..default() };
+        assert!(!old.flag(Flag::JournalBook, None));
+        assert_eq!(old.text(hl::Text::JournalBackdrop, None), "");
+        let (path, _) = Template::parse("{journal.backdrop}", Scope::None);
+        assert_eq!(old.path(&path), None, "nothing to load");
+        let new = Snap { journal: Journal { pages, book: Some(BOOK.into()), ..default() }, ..default() };
+        assert!(new.flag(Flag::JournalBook, None));
+        assert_eq!(new.path(&path).as_deref(), Some("menu/journal_bg.png"));
+        assert_eq!((old.tint(Tint::JournalInk, None), new.tint(Tint::JournalInk, None)), (JOURNAL_GREEN, JOURNAL_INK), "green on the glass, ink on the book");
     }
 
     /// #834: the original has no hint line. The retail layout keeps its `mission.hint` widget (format 1's ids are frozen), and it
