@@ -8,7 +8,7 @@ from imported import ASSETS, needs_assets
 
 from tools.export_campaign import parse_mission
 from tools.export_environment import export_environment
-from tools.export_nebulae import weather_damage
+from tools.export_nebulae import nebulae, weather_damage
 from tools.models import model_path
 from tools.source_text import SourceLine
 from tools.wot import parse_lines
@@ -137,6 +137,63 @@ class EnvironmentExportTests(unittest.TestCase):
         self.assertEqual(
             env["point_sets"]["Clarke"], [{"pos": [10, 20, 4], "magnitude": 381}]
         )
+
+    def test_nebula_entry_carries_its_objects_position(self):
+        setup = "".join(
+            f"  {k} String '{v}'\n"
+            for k, v in {
+                "Type": "*State Init* Setup Nebula",
+                "New Nebula Name": "N",
+                "Polygon Name": "P",
+                "Nebula Cloud Effect Name": "Nebula",
+                "Nebula Cloud Energy Drain On/Off": "TRUE",
+                "Nebula Occlusion On/Off": "FALSE",
+                "Solar Storm Effect Name": "EFFECT",
+                "Lightning On/Off": "FALSE",
+                "Rotational Winds On/Off": "FALSE",
+                "Meteor Shower Effect Name": "EFFECT",
+                "Meteors On/Off": "FALSE",
+            }.items()
+        )
+        numbers = (
+            "  Lightning Blast Recharge Time Float 1.0\n  Wind Magnitude Float 1.0\n"
+            "  Solar Storm Wind Damage Frequency Float 1.0\n  Meteor Strike Recharge Time Float 1.0\n"
+        )
+        text = f"""00000000 World Rules
+{{
+ Rule Name String 'init'
+ 00000002 Action List
+ {{
+{setup}  World Object ID Int 9
+{numbers} }}
+ 00000002 Action List
+ {{
+{setup.replace("'N'", "'Bare'")}  World Object ID Int 10
+{numbers} }}
+ 00000002 Action List
+ {{
+{setup.replace("'N'", "'NoId'")}{numbers} }}
+}}
+\tID Int 9
+\tType String 'Terrain_Nebula'
+\t00000014 State
+\t{{
+\t\tPosition Vector3( 30.0, -40.0, 0.0 )
+\t\tOrientation Matrix33( 1,0,0,0,1,0,0,0,1 )
+\t}}
+\tType String 'Rock'
+\t00000014 State
+\t{{
+\t\tPosition Vector3( 7.0, 8.0, 0.0 )
+\t\tOrientation Matrix33( 1,0,0,0,1,0,0,0,1 )
+\t}}
+"""
+        n, bare, no_id = nebulae(text, "World/X.twt")
+        # #976: the object's placement is the avoidance sphere; an object the map does not place, or a setup naming no
+        # object, gets no pos (not the position of a placement without an ID)
+        self.assertEqual(n["pos"], [30, -40, 0])
+        self.assertNotIn("pos", bare)
+        self.assertNotIn("pos", no_id)
 
     @needs_assets
     def test_mission01_environment_assets_and_retail_groups_exist(self):

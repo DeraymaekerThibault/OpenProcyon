@@ -151,10 +151,9 @@ pub fn depth_factor(distance: f32, radius: f32) -> f32 {
 }
 
 /// Every nebula object is an obstacle for the computer captains: it has no collision shape, so it is the default unit bounding
-/// sphere, (centre, radius 1). PROVISIONAL: the sphere sits at the polygon's centre (moved with the nebula), not at the nebula
-/// object's map position, which is not exported.
+/// sphere, (centre, radius 1), at the nebula object's position (moved with the nebula).
 pub fn avoid_spheres(storms: &Storms, shift: &StormShift) -> Vec<(Vec3, f32)> {
-    storms.0.iter().filter(|n| !n.region.0.is_empty()).map(|n| (n.centre + shift.0.get(&n.name).map_or(Vec3::ZERO, |s| s.0), 1.0)).collect()
+    storms.0.iter().filter(|n| !n.region.0.is_empty()).map(|n| (n.pos + shift.0.get(&n.name).map_or(Vec3::ZERO, |s| s.0), 1.0)).collect()
 }
 
 type ShipQuery<'w, 's> = Query<'w, 's, (Entity, &'static mut Transform, &'static crate::Ship, &'static crate::combat::Health, Option<&'static crate::campaign::MissionShip>)>;
