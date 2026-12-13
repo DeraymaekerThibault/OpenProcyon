@@ -21,6 +21,8 @@ pub(super) struct RockCarve {
     pub fracture_roughness: f32,
     /// Noise frequency for that displacement. Ignored while `fracture_roughness` is 0.
     pub fracture_scale: f32,
+    /// How much lighter a fresh cap is than the outer rock. 0 leaves the cap the same colour. Not retail.
+    pub fracture_tint: f32,
 }
 
 /// Triangles of Bevy's icosphere at `subdiv`: 20 faces times `(subdiv + 1)` squared.
@@ -34,7 +36,7 @@ pub(super) fn icosphere_triangles(subdiv: u32) -> usize {
 /// shallower than `crease`, and left sharp past it.
 pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
     let (mut mesh, shaped, indices) = carved(&carve, variant);
-    facet(&mut mesh, &shaped, &indices, crease_cos(carve.crease), usize::MAX, Vec3::Y);
+    facet(&mut mesh, &shaped, &indices, crease_cos(carve.crease), usize::MAX, Vec3::Y, 0.0);
     mesh
 }
 
@@ -46,64 +48,346 @@ pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> (Mesh, u
     let (mut piece, mut piece_ix, cap_from) = clip(&shaped, &indices, n, d);
     if piece_ix.len() < 3 {
         piece.clone_from(&shaped);
-        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease), usize::MAX, -n);
+        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease), usize::MAX, -n, 0.0);
         return (mesh, 0, Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default()));
     }
     fit_unit_cube(&mut piece);
     // Interiors only. The rim vertices are the shell's cut edge, so the cap stays shut.
-    roughen_cap(&mut piece, &mut piece_ix, cap_from, -n, carve.seed.wrapping_add(slot.wrapping_mul(0x9e37_79b1)), carve.fracture_roughness, carve.fracture_scale);
+    let seed = carve.seed.wrapping_add(slot.wrapping_mul(0x9e37_79b1));
+    surface_cap(&mut piece, &mut piece_ix, cap_from, -n, seed, carve.fracture_roughness, carve.fracture_scale);
     let caps = (piece_ix.len() / 3).saturating_sub(cap_from) as u32;
-    let glow = cap_sheet(&piece, &piece_ix, cap_from);
-    facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n);
+    let glow = cap_sheet(&piece, &piece_ix, cap_from, -n);
+    facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n, carve.fracture_tint);
+    if caps > 0 {
+        // The cap shares this mesh, so it still casts. Smoothed tread normals stop the fan's shadow bands;
+        // a real step stays creased. No extra depth bias: that would shift the shell's shadow too.
+        crease_cap_normals(&mut mesh, caps as usize, -n);
+    }
     (mesh, caps, glow)
 }
 
-/// Push each cap triangle's centre off the cut plane. Corner positions are unchanged, so the loop stays on the rim.
-pub(super) fn roughen_cap(positions: &mut Vec<[f32; 3]>, indices: &mut Vec<u32>, cap_from: usize, outward: Vec3, seed: u32, roughness: f32, freq: f32) {
-    if roughness <= 1e-5 || cap_from >= indices.len() / 3 {
+/// Cells across a cap. A 6×6 grid is at most 36 interior vertices: enough for the steps to read at the
+/// breakup camera, and a few dozen triangles on top of a subdiv-5 shard (half of 720), still under 2000.
+const CAP_CELLS: i32 = 6;
+
+/// Replace the ear-clipped fan with a jittered grid clipped to the rim. Rim indices are kept, so the
+/// shell and the cap share the cut edge. Interior points then step across a few tilted planes.
+fn surface_cap(positions: &mut Vec<[f32; 3]>, indices: &mut Vec<u32>, cap_from: usize, outward: Vec3, seed: u32, roughness: f32, freq: f32) {
+    let start = cap_from.saturating_mul(3);
+    if start + 3 > indices.len() {
+        return;
+    }
+    let cap_ix = indices[start..].to_vec();
+    // The clip writes a fresh vertex per corner, so the rim is one position used by several indices.
+    // Weld those, preferring a shell index, and the cap keeps the cut edge.
+    let mut canon: std::collections::HashMap<(i32, i32, i32), u32> = std::collections::HashMap::new();
+    for &i in indices[..start].iter().chain(cap_ix.iter()) {
+        canon.entry(quant_key(positions[i as usize])).or_insert(i);
+    }
+    let weld = |i: u32| canon.get(&quant_key(positions[i as usize])).copied().unwrap_or(i);
+    let mut edge_count: std::collections::HashMap<(u32, u32), i32> = std::collections::HashMap::new();
+    for tri in cap_ix.chunks(3) {
+        let w = [weld(tri[0]), weld(tri[1]), weld(tri[2])];
+        for (a, b) in [(w[0], w[1]), (w[1], w[2]), (w[2], w[0])] {
+            if a == b {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_count.entry(key).or_default() += 1;
+        }
+    }
+    let mut edges: Vec<(u32, u32)> = edge_count.into_iter().filter(|(_, n)| *n == 1).map(|(k, _)| k).collect();
+    edges.sort();
+    let loop_idx = chain_indices(&edges);
+    if loop_idx.len() < 3 || loop_idx.len() + 1 < edges.len() {
         return;
     }
     let n = outward.normalize_or(Vec3::Y);
-    let start = cap_from * 3;
-    let cap: Vec<u32> = indices[start..].to_vec();
-    indices.truncate(start);
+    let (u_axis, v_axis, _) = planar_axes(n);
+    let rim: Vec<Vec3> = loop_idx.iter().map(|&i| Vec3::from_array(positions[i as usize])).collect();
+    let flat: Vec<(f32, f32)> = rim.iter().map(|p| (p.dot(u_axis), p.dot(v_axis))).collect();
+    let (min_u, max_u, min_v, max_v) = flat.iter().fold((f32::MAX, f32::MIN, f32::MAX, f32::MIN), |(a, b, c, d), (u, v)| (a.min(*u), b.max(*u), c.min(*v), d.max(*v)));
+    let span_u = (max_u - min_u).max(1e-4);
+    let span_v = (max_v - min_v).max(1e-4);
+    let step_u = span_u / CAP_CELLS as f32;
+    let step_v = span_v / CAP_CELLS as f32;
+    let margin = step_u.min(step_v) * 0.35;
+    let mut interior = Vec::new();
+    for gy in 0..CAP_CELLS {
+        for gx in 0..CAP_CELLS {
+            let cell = (gy * CAP_CELLS + gx) as u32;
+            let jx = (super::beams::hash(seed, cell) - 0.5) * 0.45;
+            let jy = (super::beams::hash(seed, cell ^ 0x51) - 0.5) * 0.45;
+            let u = min_u + (gx as f32 + 0.5 + jx) * step_u;
+            let v = min_v + (gy as f32 + 0.5 + jy) * step_v;
+            if point_in_poly(u, v, &flat) && dist_to_edges(u, v, &flat) > margin * 0.45 {
+                interior.push((u, v));
+            }
+        }
+    }
+    if interior.is_empty() {
+        let (u, v) = flat.iter().fold((0.0, 0.0), |(u, v), p| (u + p.0, v + p.1));
+        let u = u / flat.len() as f32;
+        let v = v / flat.len() as f32;
+        if point_in_poly(u, v, &flat) {
+            interior.push((u, v));
+        }
+    }
+    let mut tris = ear_indices(&flat, &loop_idx);
+    if tris.is_empty() {
+        return;
+    }
+    let pa = Vec3::from_array(positions[tris[0].0 as usize]);
+    let pb = Vec3::from_array(positions[tris[0].1 as usize]);
+    let pc = Vec3::from_array(positions[tris[0].2 as usize]);
+    if (pb - pa).cross(pc - pa).dot(n) < 0.0 {
+        for tri in &mut tris {
+            std::mem::swap(&mut tri.0, &mut tri.1);
+        }
+    }
+    let plane = n.dot(rim[0]);
     let freq = freq.max(0.1);
-    for tri in cap.chunks(3) {
-        let (ia, ib, ic) = (tri[0], tri[1], tri[2]);
-        let (a, b, c) = (Vec3::from_array(positions[ia as usize]), Vec3::from_array(positions[ib as usize]), Vec3::from_array(positions[ic as usize]));
-        let centre = (a + b + c) / 3.0;
-        let q = centre * freq;
-        let h = super::beams::hash(seed ^ q.x.to_bits() ^ q.y.to_bits().rotate_left(7), q.z.to_bits() ^ seed.rotate_left(3));
-        let p = centre + n * roughness * (h * 2.0 - 1.0);
+    let reach = (span_u.min(span_v) * 0.45).max(margin);
+    for (u, v) in interior {
+        let p2 = Vec2::new(u, v);
+        let Some(ti) = tris.iter().position(|tri| {
+            let proj = |i: u32| {
+                let q = Vec3::from_array(positions[i as usize]);
+                Vec2::new(q.dot(u_axis), q.dot(v_axis))
+            };
+            point_in_tri(p2, proj(tri.0), proj(tri.1), proj(tri.2))
+        }) else {
+            continue;
+        };
+        let fade = smoothstep(0.0, reach, dist_to_edges(u, v, &flat));
+        let h = terrace(u, v, seed, freq) * roughness.max(0.0) * fade;
+        let p = u_axis * u + v_axis * v + n * (plane + h);
         let ip = positions.len() as u32;
         positions.push(p.to_array());
-        indices.extend([ia, ib, ip, ib, ic, ip, ic, ia, ip]);
+        let (a, b, c) = tris[ti];
+        tris[ti] = (a, b, ip);
+        tris.push((b, c, ip));
+        tris.push((c, a, ip));
+    }
+    indices.truncate(start);
+    for (a, b, c) in tris {
+        indices.extend([a, b, c]);
     }
 }
 
-/// The cap alone, in the same space as the shard, with vertex colour 1 on the rim and lower inside.
-fn cap_sheet(positions: &[[f32; 3]], indices: &[u32], cap_from: usize) -> Mesh {
+fn chain_indices(edges: &[(u32, u32)]) -> Vec<u32> {
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let mut next: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for &(a, b) in edges {
+        next.entry(a).or_default().push(b);
+        next.entry(b).or_default().push(a);
+    }
+    let mut best = Vec::new();
+    for &(a, _) in edges {
+        let mut loop_ids = vec![a];
+        let mut prev = u32::MAX;
+        let mut cur = a;
+        let mut closed = false;
+        for _ in 0..edges.len() + 2 {
+            let Some(cands) = next.get(&cur) else { break };
+            let Some(&nbr) = cands.iter().find(|&&nbr| nbr != prev) else { break };
+            if nbr == a && loop_ids.len() >= 3 {
+                closed = true;
+                break;
+            }
+            if loop_ids.contains(&nbr) {
+                break;
+            }
+            loop_ids.push(nbr);
+            prev = cur;
+            cur = nbr;
+        }
+        if closed && loop_ids.len() > best.len() {
+            best = loop_ids;
+        }
+    }
+    best
+}
+
+fn ear_indices(flat: &[(f32, f32)], ids: &[u32]) -> Vec<(u32, u32, u32)> {
+    if flat.len() < 3 || flat.len() != ids.len() {
+        return Vec::new();
+    }
+    let mut idx: Vec<usize> = (0..flat.len()).collect();
+    let mut area = 0.0;
+    for i in 0..idx.len() {
+        let (a, b) = (flat[idx[i]], flat[idx[(i + 1) % idx.len()]]);
+        area += a.0 * b.1 - b.0 * a.1;
+    }
+    let sign = if area < 0.0 { -1.0 } else { 1.0 };
+    let mut tris = Vec::new();
+    let mut guard = 0;
+    while idx.len() > 3 && guard < flat.len() * flat.len() {
+        guard += 1;
+        let m = idx.len();
+        let mut ear = None;
+        for i in 0..m {
+            let (i0, i1, i2) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            let (a, b, c) = (Vec2::new(flat[i0].0, flat[i0].1), Vec2::new(flat[i1].0, flat[i1].1), Vec2::new(flat[i2].0, flat[i2].1));
+            let cross = (b - a).perp_dot(c - a);
+            if cross * sign <= 1e-8 {
+                continue;
+            }
+            let blocked = idx.iter().any(|&j| j != i0 && j != i1 && j != i2 && point_in_tri(Vec2::new(flat[j].0, flat[j].1), a, b, c));
+            if !blocked {
+                ear = Some(i);
+                break;
+            }
+        }
+        let Some(i) = ear else { break };
+        let (i0, i1, i2) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+        tris.push((ids[i0], ids[i1], ids[i2]));
+        idx.remove(i);
+    }
+    if idx.len() == 3 {
+        tris.push((ids[idx[0]], ids[idx[1]], ids[idx[2]]));
+    }
+    tris
+}
+
+fn point_in_poly(u: f32, v: f32, poly: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for i in 0..poly.len() {
+        let (xi, yi) = poly[i];
+        let (xj, yj) = poly[j];
+        let cross = (yj - yi).abs() > 1e-8 && ((yi > v) != (yj > v)) && (u < (xj - xi) * (v - yi) / (yj - yi) + xi);
+        if cross {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn dist_to_edges(u: f32, v: f32, poly: &[(f32, f32)]) -> f32 {
+    let p = Vec2::new(u, v);
+    let mut best = f32::MAX;
+    for i in 0..poly.len() {
+        let a = Vec2::new(poly[i].0, poly[i].1);
+        let b = Vec2::new(poly[(i + 1) % poly.len()].0, poly[(i + 1) % poly.len()].1);
+        let ab = b - a;
+        let t = if ab.length_squared() < 1e-12 { 0.0 } else { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) };
+        best = best.min(p.distance(a + ab * t));
+    }
+    best
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Three slightly tilted planes, quantised into steps with a short riser, plus a finer grit. Centred on 0.
+fn terrace(u: f32, v: f32, seed: u32, freq: f32) -> f32 {
+    let p = Vec3::new(u * freq, v * freq, seed as f32 * 0.001);
+    let n = fbm(p, seed);
+    let steps = 3.0;
+    let x = (n * steps).clamp(0.0, steps - 1e-4);
+    let q = (x as u32) as f32;
+    let f = x - q;
+    let riser = smoothstep(0.78, 1.0, f);
+    let grit = (fbm(p * 2.7, seed ^ 0x9e37_79b1) - 0.5) * 0.22;
+    ((q + riser) / steps + grit - 0.5).clamp(-0.6, 0.6)
+}
+
+/// The cap alone, lifted a hair off the cut so the glow does not z-fight the rock into a stipple.
+/// Vertex alpha is the heat, and the material blends it: no hashed coverage.
+fn cap_sheet(positions: &[[f32; 3]], indices: &[u32], cap_from: usize, outward: Vec3) -> Mesh {
     let start = cap_from.saturating_mul(3).min(indices.len());
+    let n = outward.normalize_or(Vec3::Y);
     let mut map: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let mut pos = Vec::new();
     let mut col = Vec::new();
     let mut ix = Vec::new();
-    let shell: std::collections::HashSet<(i32, i32, i32)> = indices[..start].iter().map(|&i| quant_key(positions[i as usize])).collect();
+    let shell: std::collections::HashSet<u32> = indices[..start].iter().copied().collect();
     for &i in &indices[start..] {
         let slot = *map.entry(i).or_insert_with(|| {
-            let p = positions[i as usize];
-            let heat = if shell.contains(&quant_key(p)) { 1.0 } else { 0.4 };
-            pos.push(p);
-            col.push([heat, heat * 0.55, heat * 0.2, 1.0]);
+            let rim = shell.contains(&i);
+            let heat = if rim { 0.85 } else { 0.28 };
+            let p = Vec3::from_array(positions[i as usize]) + n * if rim { 0.008 } else { 0.02 };
+            pos.push(p.to_array());
+            col.push([1.0, 0.42, 0.12, heat]);
             pos.len() as u32 - 1
         });
         ix.push(slot);
     }
+    let normal = n.to_array();
     Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; col.len()])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![normal; col.len()])
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
         .with_inserted_indices(bevy::mesh::Indices::U32(ix))
+}
+
+/// Tread normals are averaged across the cap. A step whose face leans off the cut, and the rim where
+/// the cap meets the shell, keep their own normal so the self-shadow does not band along every fold.
+fn crease_cap_normals(mesh: &mut Mesh, cap_tris: usize, outward: Vec3) {
+    let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return };
+    let positions: Vec<[f32; 3]> = pos.clone();
+    let Some(bevy::mesh::Indices::U32(ix)) = mesh.indices() else { return };
+    let ix = ix.clone();
+    let ntri = ix.len() / 3;
+    if cap_tris == 0 || cap_tris > ntri {
+        return;
+    }
+    let cap_start = ntri - cap_tris;
+    let outward = outward.normalize_or(Vec3::Y);
+    let mut face_n = vec![Vec3::Y; ntri];
+    let mut steep = vec![false; ntri];
+    for t in 0..ntri {
+        let (a, b, c) = (Vec3::from_array(positions[ix[t * 3] as usize]), Vec3::from_array(positions[ix[t * 3 + 1] as usize]), Vec3::from_array(positions[ix[t * 3 + 2] as usize]));
+        let normal = (b - a).cross(c - a).normalize_or(outward);
+        face_n[t] = normal;
+        if t >= cap_start {
+            steep[t] = normal.dot(outward) < 0.72;
+        }
+    }
+    let cell = |p: [f32; 3]| ((p[0] * 512.0).round() as i32, (p[1] * 512.0).round() as i32, (p[2] * 512.0).round() as i32);
+    let mut buckets: std::collections::HashMap<(i32, i32, i32), Vec<usize>> = std::collections::HashMap::new();
+    for (i, p) in positions.iter().enumerate() {
+        buckets.entry(cell(*p)).or_default().push(i);
+    }
+    let mut normals = vec![Vec3::Y; positions.len()];
+    for i in 0..positions.len() {
+        let t = i / 3;
+        let cap = t >= cap_start;
+        if cap && steep[t] {
+            normals[i] = face_n[t];
+            continue;
+        }
+        let (x, y, z) = cell(positions[i]);
+        let mut acc = Vec3::ZERO;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = buckets.get(&(x + dx, y + dy, z + dz)) else { continue };
+                    for &j in list {
+                        if Vec3::from_array(positions[j]).distance_squared(Vec3::from_array(positions[i])) > 1e-6 {
+                            continue;
+                        }
+                        let tj = j / 3;
+                        if (tj >= cap_start) != cap || (cap && steep[tj]) {
+                            continue;
+                        }
+                        if !cap && face_n[t].dot(face_n[tj]) < 0.57 {
+                            continue;
+                        }
+                        acc += face_n[tj];
+                    }
+                }
+            }
+        }
+        normals[i] = acc.normalize_or(face_n[t]);
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.iter().map(|v| v.to_array()).collect::<Vec<_>>());
 }
 
 fn quant_key(p: [f32; 3]) -> (i32, i32, i32) {
@@ -276,6 +560,35 @@ pub(super) fn puff_image() -> Image {
         bevy::asset::RenderAssetUsages::default(),
     );
     // Nearest filtering turns this stamp into a grid of squares over the explosion core. Blend stays smooth.
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
+}
+
+/// White disc, alpha falling smoothly to 0 at the rim. Linear sampled, so a quad does not read as a diamond.
+pub(super) fn soft_disc() -> Image {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    const N: u32 = 32;
+    let mut data = vec![0u8; (N * N * 4) as usize];
+    for y in 0..N {
+        for x in 0..N {
+            let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+            let t = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
+            let a = t * t * (3.0 - 2.0 * t);
+            let i = ((y * N + x) * 4) as usize;
+            data[i] = 255;
+            data[i + 1] = 255;
+            data[i + 2] = 255;
+            data[i + 3] = (a * a * 255.0) as u8;
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: N, height: N, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
     image.sampler = bevy::image::ImageSampler::linear();
     image
 }
@@ -587,7 +900,7 @@ fn indices_u32(mesh: &Mesh) -> Vec<u32> {
 }
 
 /// One vertex per corner, so a triangle can have its own planar UV and a single outward normal.
-fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f32, cap_from: usize, cap_outward: Vec3) {
+fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f32, cap_from: usize, cap_outward: Vec3, fracture_tint: f32) {
     let mut out_pos = Vec::with_capacity(indices.len());
     let mut normals = Vec::with_capacity(indices.len());
     let mut uvs = Vec::with_capacity(indices.len());
@@ -611,13 +924,14 @@ fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f
         // The projection with the most area, at the same 0.5 scale as every other face, so a cut cannot collapse to one texel.
         let (axis_u, axis_v, tangent) = project_axes(a, b, c);
         let w = if tangent.cross(axis_v).dot(normal) >= 0.0 { 1.0 } else { -1.0 };
-        let shade = if tri >= cap_from { 0.72 } else { 1.0 };
+        // 0 is the outer colour. A positive tint lifts a fresh break, which has not been space-weathered.
+        let lift = if tri >= cap_from { 1.0 + fracture_tint.max(0.0) } else { 1.0 };
         for (k, p) in [a, b, c].into_iter().enumerate() {
             out_pos.push(p.to_array());
             normals.push(normal.to_array());
             uvs.push([p.dot(axis_u) * 0.5 + 0.5, p.dot(axis_v) * 0.5 + 0.5]);
             tangents.push([tangent.x, tangent.y, tangent.z, w]);
-            colors.push([shade, shade * 0.97, shade * 0.92, 1.0]);
+            colors.push([lift, lift, lift, 1.0]);
             out_ix.push((tri * 3 + k) as u32);
         }
     }
@@ -712,7 +1026,7 @@ mod tests {
     use super::*;
 
     fn sample() -> RockCarve {
-        RockCarve { seed: 11, lumpiness: 0.2, craters: 4, crater_depth: 0.12, subdiv: 7, crease: 55.0, fracture_roughness: 0.0, fracture_scale: 1.0 }
+        RockCarve { seed: 11, lumpiness: 0.2, craters: 4, crater_depth: 0.12, subdiv: 7, crease: 55.0, fracture_roughness: 0.0, fracture_scale: 1.0, fracture_tint: 0.0 }
     }
 
     fn positions(mesh: &Mesh) -> Vec<[f32; 3]> {
@@ -864,16 +1178,21 @@ mod tests {
             assert!(caps > 0, "slot {slot} has no cap");
             let outward = -shard_plane(slot).0;
             let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
-            let Some(VertexAttributeValues::Float32x4(colors)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR) else { panic!("cap colour") };
+            assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some(), "cap colour");
+            let ix = indices_u32(&mesh);
+            let cap_start = (ix.len() / 3).saturating_sub(caps as usize);
             let mut cap_faces = 0;
-            for tri in indices_u32(&mesh).chunks(3) {
-                if colors[tri[0] as usize][0] < 0.9 {
+            let mut facing = 0.0;
+            for (i, tri) in ix.chunks(3).enumerate() {
+                if i >= cap_start {
                     let normal = Vec3::from_array(normals[tri[0] as usize]);
-                    assert!(normal.dot(outward) > 0.4, "slot {slot} cap normal {normal:?} does not face {outward:?}");
+                    // A step ledge leans off the cut. It must not face back into the rock.
+                    assert!(normal.dot(outward) > -0.05, "slot {slot} cap normal {normal:?} faces into the rock");
+                    facing += normal.dot(outward);
                     cap_faces += 1;
                 }
             }
-            assert!(cap_faces >= 1, "slot {slot} drew no cap");
+            assert!(cap_faces >= 1 && facing / cap_faces as f32 > 0.45, "slot {slot} cap does not face out");
         }
     }
 
@@ -905,21 +1224,73 @@ mod tests {
 
     #[test]
     fn fracture_noise_is_deterministic_and_keeps_the_rim() {
-        let flat = RockCarve { subdiv: 4, fracture_roughness: 0.0, ..sample() };
+        let flat = RockCarve { subdiv: 4, fracture_roughness: 0.0, fracture_tint: 0.1, ..sample() };
         let rough = RockCarve { fracture_roughness: 0.2, fracture_scale: 2.0, ..flat };
-        let (a, _, _) = build_shard(rough, 3, 1);
-        let (b, _, _) = build_shard(rough, 3, 1);
-        let (smooth, _, _) = build_shard(flat, 3, 1);
-        assert_eq!(positions(&a), positions(&b), "the same seed and slot build the same cut");
-        assert_ne!(positions(&a), positions(&smooth));
-        let jagged = positions(&a);
-        let mut kept = 0usize;
-        for p in positions(&smooth) {
-            if jagged.iter().any(|q| Vec3::from_array(p).distance_squared(Vec3::from_array(*q)) < 1e-8) {
-                kept += 1;
+        let mut richest = 0usize;
+        for slot in 0..6 {
+            let (a, caps, _) = build_shard(rough, 3, slot);
+            let (b, _, _) = build_shard(rough, 3, slot);
+            assert_eq!(positions(&a), positions(&b), "slot {slot} is deterministic");
+            let (smooth, _, _) = build_shard(flat, 3, slot);
+            assert_ne!(positions(&a), positions(&smooth), "slot {slot} displacement is not a no-op");
+            let (rim, interior) = cap_rim_and_interior(&a, caps as usize);
+            assert!(rim.len() >= 3, "slot {slot} lost its rim");
+            let (n, d) = rim_plane(&rim);
+            for p in &rim {
+                assert!((n.dot(*p) - d).abs() < 2e-3, "slot {slot} rim moved {p:?}");
+            }
+            let shell = positions(&smooth);
+            let kept = rim.iter().filter(|p| shell.iter().any(|q| p.distance_squared(Vec3::from_array(*q)) < 1e-6)).count();
+            assert!(kept * 10 >= rim.len() * 8, "slot {slot} rim left the shell, {kept} of {}", rim.len());
+            richest = richest.max(interior.len());
+        }
+        assert!(richest >= 6, "a cap needs interior vertices, richest was {richest}");
+        let (a, caps, _) = build_shard(rough, 3, 0);
+        let (_, interior) = cap_rim_and_interior(&a, caps as usize);
+        let (rim, _) = cap_rim_and_interior(&a, caps as usize);
+        let (n, d) = rim_plane(&rim);
+        let off = interior.iter().filter(|p| (n.dot(**p) - d).abs() > 0.01).count();
+        assert!(off >= 4, "the steps leave the cut, {off} of {}", interior.len());
+    }
+
+    fn cap_rim_and_interior(mesh: &Mesh, caps: usize) -> (Vec<Vec3>, Vec<Vec3>) {
+        let pos = positions(mesh);
+        let ix = indices_u32(mesh);
+        let ntri = ix.len() / 3;
+        let cap_start = ntri.saturating_sub(caps);
+        let mut shell = std::collections::HashSet::new();
+        let mut cap = Vec::new();
+        let key = |p: Vec3| ((p.x * 512.0).round() as i32, (p.y * 512.0).round() as i32, (p.z * 512.0).round() as i32);
+        for (i, tri) in ix.chunks(3).enumerate() {
+            for &k in tri {
+                let p = Vec3::from_array(pos[k as usize]);
+                if i < cap_start {
+                    shell.insert(key(p));
+                } else {
+                    cap.push(p);
+                }
             }
         }
-        assert!(kept * 10 > positions(&smooth).len() * 8, "shell and rim vertices stay put, {kept} of {}", positions(&smooth).len());
+        let mut rim = Vec::new();
+        let mut interior = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for p in cap {
+            let k = key(p);
+            if !seen.insert(k) {
+                continue;
+            }
+            if shell.contains(&k) {
+                rim.push(p);
+            } else {
+                interior.push(p);
+            }
+        }
+        (rim, interior)
+    }
+
+    fn rim_plane(rim: &[Vec3]) -> (Vec3, f32) {
+        let n = (rim[1] - rim[0]).cross(rim[2] - rim[0]).normalize_or(Vec3::Y);
+        (n, n.dot(rim[0]))
     }
 
     #[test]

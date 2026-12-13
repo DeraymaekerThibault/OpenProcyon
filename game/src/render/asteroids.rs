@@ -65,6 +65,8 @@ pub struct Asteroids {
     pub fracture_roughness: f32,
     /// Not retail. Noise frequency of `fracture_roughness`.
     pub fracture_scale: f32,
+    /// Not retail. How much lighter a fresh cap is than the weathered outside. 0 = the same colour.
+    pub fracture_tint: f32,
     /// Not retail. Emissive strength on a fresh cap. 0 = no glow mesh.
     pub fracture_glow: f32,
     /// Not retail. Colour of that glow (linear).
@@ -170,6 +172,7 @@ pub fn parse(v: &Value) -> Option<Asteroids> {
         explosion_opacity: num(&v["explosion_opacity"], 1.0).clamp(0.0, 1.0),
         fracture_roughness: num(&v["fracture_roughness"], 0.0).clamp(0.0, 0.35),
         fracture_scale: num(&v["fracture_scale"], 1.0).clamp(0.1, 8.0),
+        fracture_tint: num(&v["fracture_tint"], 0.0).clamp(0.0, 0.45),
         fracture_glow: num(&v["fracture_glow"], 0.0).clamp(0.0, 8.0),
         fracture_glow_color: rgb(&v["fracture_glow_color"]).unwrap_or(Vec3::new(1.0, 0.42, 0.12)).max(Vec3::ZERO),
         fracture_cool_seconds: num(&v["fracture_cool_seconds"], 6.0).clamp(0.2, 30.0),
@@ -391,6 +394,7 @@ fn carve_of(spec: &RockMesh, rock: &Asteroids) -> super::asteroid_mesh::RockCarv
         crease: spec.crease,
         fracture_roughness: rock.fracture_roughness,
         fracture_scale: rock.fracture_scale,
+        fracture_tint: rock.fracture_tint,
     }
 }
 
@@ -569,7 +573,7 @@ fn drift_debris(
         }
         tf.scale = Vec3::splat(scale.max(0.0));
         if bit.age >= bit.life {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
     }
 }
@@ -617,11 +621,11 @@ fn replace_mesh(
         // The mesh shares the collider's entity. Bake the size into the vertices and leave the transform alone.
         let Some(src) = assets.get(&piece).cloned() else { return };
         let baked = super::asteroid_mesh::bake_into(&src, min, max);
-        commands.entity(entity).insert(Mesh3d(assets.add(baked)));
+        commands.entity(entity).try_insert(Mesh3d(assets.add(baked)));
         spawn_fracture_glow(commands, entity, applied, broken, index, library, glow, glow_mats);
         return;
     }
-    commands.entity(entity).insert(Mesh3d(piece));
+    commands.entity(entity).try_insert(Mesh3d(piece));
     *tf = super::asteroid_mesh::fit(*tf, min, max);
     spawn_fracture_glow(commands, entity, applied, broken, index, library, glow, glow_mats);
 }
@@ -641,6 +645,17 @@ struct FractureHot {
     life: f32,
     age: f32,
     mat: Handle<StandardMaterial>,
+}
+
+/// Parent `bundle` only if `parent` is still alive when the command runs. A rock that broke this frame
+/// must not take a `ChildOf` (that command panics once the entity is gone).
+fn attach<B: Bundle>(commands: &mut Commands, parent: Entity, bundle: B) {
+    commands.entity(parent).queue_silenced(move |mut entity: EntityWorldMut| {
+        let id = entity.id();
+        entity.world_scope(|world| {
+            world.spawn((bundle, ChildOf(id)));
+        });
+    });
 }
 
 fn spawn_fracture_glow(
@@ -664,18 +679,22 @@ fn spawn_fracture_glow(
         emissive: LinearRgba::rgb(glow.color.x * glow.strength, glow.color.y * glow.strength, glow.color.z * glow.strength),
         unlit: true,
         alpha_mode: AlphaMode::Blend,
+        depth_bias: 1.0,
         cull_mode: None,
         double_sided: true,
         ..default()
     });
-    commands.spawn((
-        Mesh3d(gmesh),
-        MeshMaterial3d(mat.clone()),
-        FractureHot { strength: glow.strength, color: glow.color, life: glow.seconds, age: 0.0, mat },
-        Transform::IDENTITY,
-        ChildOf(entity),
-        bevy::light::NotShadowCaster,
-    ));
+    attach(
+        commands,
+        entity,
+        (
+            Mesh3d(gmesh),
+            MeshMaterial3d(mat.clone()),
+            FractureHot { strength: glow.strength, color: glow.color, life: glow.seconds, age: 0.0, mat },
+            Transform::IDENTITY,
+            bevy::light::NotShadowCaster,
+        ),
+    );
 }
 
 fn cool_fractures(mut commands: Commands, time: Res<Time>, mut hot: Query<(Entity, &mut FractureHot)>, mut mats: ResMut<Assets<StandardMaterial>>) {
@@ -688,7 +707,7 @@ fn cool_fractures(mut commands: Commands, time: Res<Time>, mut hot: Query<(Entit
             m.base_color = Color::linear_rgba(h.color.x, h.color.y, h.color.z, u);
         }
         if h.age >= h.life {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
     }
 }
@@ -745,10 +764,10 @@ fn damage_cracks(
                 double_sided: true,
                 ..default()
             });
-            commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, ChildOf(e), bevy::light::NotShadowCaster));
-            commands.entity(e).insert(CrackMem { max_hp, shown: strength, mesh, mat });
+            attach(&mut commands, e, (Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, bevy::light::NotShadowCaster));
+            commands.entity(e).try_insert(CrackMem { max_hp, shown: strength, mesh, mat });
         } else {
-            commands.entity(e).insert(CrackMem { max_hp, shown: 0.0, mesh: Handle::default(), mat: Handle::default() });
+            commands.entity(e).try_insert(CrackMem { max_hp, shown: 0.0, mesh: Handle::default(), mat: Handle::default() });
         }
     }
 }
@@ -789,16 +808,41 @@ struct Spark {
     velocity: Vec3,
     age: f32,
     life: f32,
+    start: f32,
+    /// Scale at the end of the puff, as a multiple of `start`.
+    grow: f32,
+    roll: f32,
+    alpha: f32,
+    mat: Handle<StandardMaterial>,
 }
 
 #[derive(Component)]
 struct Scorch {
     age: f32,
     life: f32,
+    dark: f32,
     mat: Handle<StandardMaterial>,
 }
 
-/// Sparks and a fading dark mark from an existing `Hit` on an asteroid. No new gameplay event is written.
+fn stamp(meshes: &mut Assets<Mesh>, images: &mut Assets<Image>, quad: &mut Option<Handle<Mesh>>, tex: &mut Option<Handle<Image>>) -> (Handle<Mesh>, Handle<Image>) {
+    let quad = quad.get_or_insert_with(|| meshes.add(super::asteroid_mesh::puff_quad())).clone();
+    let tex = tex.get_or_insert_with(|| images.add(super::asteroid_mesh::soft_disc())).clone();
+    (quad, tex)
+}
+
+fn dust_material(mats: &mut Assets<StandardMaterial>, tex: Handle<Image>, rgb: Vec3, alpha: f32) -> Handle<StandardMaterial> {
+    mats.add(StandardMaterial {
+        base_color: Color::linear_rgba(rgb.x, rgb.y, rgb.z, alpha),
+        base_color_texture: Some(tex),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    })
+}
+
+/// Soft dust and a fading mark from an existing `Hit` on an asteroid. No new gameplay event is written.
 fn impact_marks(
     mut commands: Commands,
     look: Res<Look>,
@@ -806,8 +850,10 @@ fn impact_marks(
     mut started: MessageReader<crate::fx::EffectStarted>,
     rocks: Query<(&crate::combat::Asteroid, &GlobalTransform)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut quad: Local<Option<Handle<Mesh>>>,
+    mut tex: Local<Option<Handle<Image>>>,
 ) {
     let Some(rock) = look.asteroids.as_ref() else {
         hits.read().for_each(|_| {});
@@ -816,7 +862,7 @@ fn impact_marks(
     };
     let effects: Vec<Vec3> = started.read().map(|e| e.at).collect();
     let mark = rock.scorch_dark > 0.0 || rock.spark_count > 0;
-    let quad = quad.get_or_insert_with(|| meshes.add(super::asteroid_mesh::puff_quad())).clone();
+    let (quad, tex) = stamp(&mut meshes, &mut images, &mut quad, &mut tex);
     for hit in hits.read() {
         if !mark {
             continue;
@@ -827,43 +873,57 @@ fn impact_marks(
         let at = effects.iter().copied().find(|p| p.distance_squared(centre) <= reach * reach).unwrap_or(centre);
         let outward = (at - centre).normalize_or(Vec3::Y);
         if rock.spark_count > 0 {
-            for i in 0..rock.spark_count {
-                let dir = (outward + hash_dir(hit.victim.to_bits() as u32, i) * 0.6).normalize_or(outward);
-                let mat = mats.add(StandardMaterial {
-                    base_color: Color::linear_rgba(1.0, 0.75, 0.35, 0.9),
-                    emissive: LinearRgba::rgb(2.0, 1.2, 0.4),
-                    unlit: true,
-                    alpha_mode: AlphaMode::Blend,
-                    ..default()
-                });
-                let size = (body.radius * 0.04).max(0.15);
+            // A few overlapping puffs, not one card per spark. The key still gates the effect.
+            let n = rock.spark_count.clamp(2, 4);
+            let seed = hit.victim.to_bits() as u32;
+            for i in 0..n {
+                let dir = (outward + hash_dir(seed, i) * 0.35).normalize_or(outward);
+                let start = (body.radius * 0.05).max(0.18);
+                let grow = 2.5 + 0.5 * super::beams::hash(seed, i ^ 9);
+                let alpha = 0.28 + 0.12 * super::beams::hash(seed, i ^ 4);
+                let mat = dust_material(&mut mats, tex.clone(), Vec3::new(0.62, 0.56, 0.48), alpha);
+                let offset = hash_dir(seed, i ^ 2) * start * 0.8;
                 commands.spawn((
                     Mesh3d(quad.clone()),
-                    MeshMaterial3d(mat),
-                    Transform::from_translation(at + dir * size).with_scale(Vec3::splat(size)),
-                    Spark { velocity: dir * body.radius * 1.4, age: 0.0, life: rock.spark_seconds },
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(at + outward * start + offset).with_scale(Vec3::splat(start)),
+                    Spark {
+                        velocity: dir * body.radius * 0.35,
+                        age: 0.0,
+                        life: rock.spark_seconds,
+                        start,
+                        grow,
+                        roll: super::beams::hash(seed, i) * std::f32::consts::TAU,
+                        alpha,
+                        mat,
+                    },
                     bevy::light::NotShadowCaster,
                 ));
             }
         }
         if rock.scorch_dark > 0.0 {
-            let local = gt.affine().inverse().transform_point(at + outward * body.radius * 0.02);
+            let local = gt.affine().inverse().transform_point(at + outward * body.radius * 0.04);
             let mat = mats.add(StandardMaterial {
-                base_color: Color::linear_rgba(0.05, 0.04, 0.03, rock.scorch_dark),
+                base_color: Color::linear_rgba(0.12, 0.1, 0.08, rock.scorch_dark),
+                base_color_texture: Some(tex.clone()),
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
+                depth_bias: 2.0,
                 cull_mode: None,
                 double_sided: true,
                 ..default()
             });
-            commands.spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(local).with_scale(Vec3::splat((body.radius * 0.18).max(0.3))),
-                Scorch { age: 0.0, life: rock.scorch_seconds, mat },
-                ChildOf(hit.victim),
-                bevy::light::NotShadowCaster,
-            ));
+            attach(
+                &mut commands,
+                hit.victim,
+                (
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(local).with_scale(Vec3::splat((body.radius * 0.22).max(0.35))),
+                    Scorch { age: 0.0, life: rock.scorch_seconds, dark: rock.scorch_dark, mat },
+                    bevy::light::NotShadowCaster,
+                ),
+            );
         }
     }
 }
@@ -871,30 +931,42 @@ fn impact_marks(
 fn drift_sparks(
     mut commands: Commands,
     time: Res<Time>,
+    cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
     mut sparks: Query<(Entity, &mut Transform, &mut Spark), Without<Scorch>>,
     mut scorch: Query<(Entity, &mut Scorch, &mut Transform), Without<Spark>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
     let dt = time.delta_secs();
+    let cam = cams.iter().next().map(|c| c.translation());
     for (e, mut tf, mut s) in &mut sparks {
         s.age += dt;
         tf.translation += s.velocity * dt;
-        let u = (1.0 - s.age / s.life.max(0.05)).clamp(0.0, 1.0);
-        tf.scale = Vec3::splat(tf.scale.x.max(0.05) * u.max(0.2));
+        let u = (s.age / s.life.max(0.05)).clamp(0.0, 1.0);
+        let fade = (1.0 - u) * (1.0 - u);
+        tf.scale = Vec3::splat(s.start * (1.0 + (s.grow - 1.0) * u));
+        if let Some(cam) = cam
+            && cam.distance_squared(tf.translation) > 1e-4
+        {
+            tf.look_at(cam, Vec3::Y);
+            tf.rotate_z(s.roll);
+        }
+        if let Some(mut m) = mats.get_mut(&s.mat) {
+            let a = m.base_color.to_linear();
+            m.base_color = Color::linear_rgba(a.red, a.green, a.blue, s.alpha * fade);
+        }
         if s.age >= s.life {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
     }
-    for (e, mut s, mut tf) in &mut scorch {
+    for (e, mut s, _) in &mut scorch {
         s.age += dt;
         let u = (1.0 - s.age / s.life.max(0.05)).clamp(0.0, 1.0);
         if let Some(mut m) = mats.get_mut(&s.mat) {
             let a = m.base_color.to_linear();
-            m.base_color = Color::linear_rgba(a.red, a.green, a.blue, u * 0.5);
+            m.base_color = Color::linear_rgba(a.red, a.green, a.blue, s.dark * u);
         }
-        tf.scale *= 1.0;
         if s.age >= s.life {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
     }
 }
@@ -903,6 +975,10 @@ fn drift_sparks(
 struct Mote {
     age: f32,
     life: f32,
+    start: f32,
+    alpha: f32,
+    roll: f32,
+    mat: Handle<StandardMaterial>,
 }
 
 /// Faint streaks behind breakup pieces and chips. Small and short, so they do not hide the rock.
@@ -913,25 +989,24 @@ fn dust_trails(
     mut frags: Query<(Entity, &GlobalTransform, &crate::combat::Asteroid, Option<&mut TrailClock>), With<crate::combat::BreakShard>>,
     chips: Query<(&GlobalTransform, &Debris)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut quad: Local<Option<Handle<Mesh>>>,
-    mut trail_mat: Local<Option<Handle<StandardMaterial>>>,
+    mut tex: Local<Option<Handle<Image>>>,
 ) {
     let Some(rock) = look.asteroids.as_ref().filter(|a| a.trail_alpha > 0.0) else { return };
     let dt = time.delta_secs();
-    let quad = quad.get_or_insert_with(|| meshes.add(super::asteroid_mesh::puff_quad())).clone();
-    let mat = trail_mat
-        .get_or_insert_with(|| {
-            mats.add(StandardMaterial {
-                base_color: Color::linear_rgba(0.55, 0.5, 0.45, rock.trail_alpha),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                cull_mode: None,
-                double_sided: true,
-                ..default()
-            })
-        })
-        .clone();
+    let (quad, tex) = stamp(&mut meshes, &mut images, &mut quad, &mut tex);
+    let spawn = |commands: &mut Commands, mats: &mut Assets<StandardMaterial>, at: Vec3, size: f32, life: f32, alpha: f32, roll: f32| {
+        let mat = dust_material(mats, tex.clone(), Vec3::new(0.55, 0.5, 0.45), alpha);
+        commands.spawn((
+            Mesh3d(quad.clone()),
+            MeshMaterial3d(mat.clone()),
+            Transform::from_translation(at).with_scale(Vec3::splat(size)),
+            Mote { age: 0.0, life, start: size, alpha, roll, mat },
+            bevy::light::NotShadowCaster,
+        ));
+    };
     for (e, gt, body, clock) in &mut frags {
         let due = match clock {
             Some(mut c) => {
@@ -944,19 +1019,14 @@ fn dust_trails(
                 }
             }
             None => {
-                commands.entity(e).insert(TrailClock { t: 0.0 });
+                commands.entity(e).try_insert(TrailClock { t: 0.0 });
                 false
             }
         };
         if due {
             let size = (body.radius * 0.08).clamp(0.2, 1.2);
-            commands.spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(gt.translation()).with_scale(Vec3::splat(size)),
-                Mote { age: 0.0, life: rock.trail_seconds },
-                bevy::light::NotShadowCaster,
-            ));
+            let roll = super::beams::hash(e.to_bits() as u32, (gt.translation().x * 10.0) as u32) * std::f32::consts::TAU;
+            spawn(&mut commands, &mut mats, gt.translation(), size, rock.trail_seconds, rock.trail_alpha, roll);
         }
     }
     for (gt, bit) in &chips {
@@ -966,13 +1036,8 @@ fn dust_trails(
         let step = 0.25;
         let prev = (bit.age - dt).max(0.0);
         if (bit.age / step) as u32 != (prev / step) as u32 {
-            commands.spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(gt.translation()).with_scale(Vec3::splat(0.25)),
-                Mote { age: 0.0, life: rock.trail_seconds * 0.6 },
-                bevy::light::NotShadowCaster,
-            ));
+            let roll = super::beams::hash(gt.translation().x.to_bits(), gt.translation().z.to_bits()) * std::f32::consts::TAU;
+            spawn(&mut commands, &mut mats, gt.translation(), 0.35, rock.trail_seconds * 0.6, rock.trail_alpha * 0.8, roll);
         }
     }
 }
@@ -982,14 +1047,32 @@ struct TrailClock {
     t: f32,
 }
 
-fn fade_motes(mut commands: Commands, time: Res<Time>, mut motes: Query<(Entity, &mut Transform, &mut Mote)>) {
+fn fade_motes(
+    mut commands: Commands,
+    time: Res<Time>,
+    cams: Query<&GlobalTransform, (With<Camera3d>, With<crate::MainCamera>)>,
+    mut motes: Query<(Entity, &mut Transform, &mut Mote)>,
+    mut mats: ResMut<Assets<StandardMaterial>>,
+) {
     let dt = time.delta_secs();
+    let cam = cams.iter().next().map(|c| c.translation());
     for (e, mut tf, mut m) in &mut motes {
         m.age += dt;
-        let u = (1.0 - m.age / m.life.max(0.05)).clamp(0.0, 1.0);
-        tf.scale = Vec3::splat(tf.scale.x.max(0.05) * (0.85 + 0.15 * u));
+        let u = (m.age / m.life.max(0.05)).clamp(0.0, 1.0);
+        let fade = (1.0 - u) * (1.0 - u);
+        tf.scale = Vec3::splat(m.start * (1.15 - 0.35 * u));
+        if let Some(cam) = cam
+            && cam.distance_squared(tf.translation) > 1e-4
+        {
+            tf.look_at(cam, Vec3::Y);
+            tf.rotate_z(m.roll);
+        }
+        if let Some(mut mat) = mats.get_mut(&m.mat) {
+            let a = mat.base_color.to_linear();
+            mat.base_color = Color::linear_rgba(a.red, a.green, a.blue, m.alpha * fade);
+        }
         if m.age >= m.life {
-            commands.entity(e).despawn();
+            commands.entity(e).try_despawn();
         }
     }
 }
@@ -1003,52 +1086,61 @@ struct Glint {
     mat: Handle<StandardMaterial>,
     color: Vec3,
     glow: f32,
+    /// Outward, in the rock's local frame, so the sparkle can follow the lit side.
+    dir: Vec3,
 }
 
-/// A few rocks get slow sparkles. The chance is a hash of the entity, not the battle random stream.
+/// A few rocks get brief sparkles. The chance is a hash of the entity, not the battle random stream.
 fn mineral_glints(
     mut commands: Commands,
     time: Res<Time>,
     look: Res<Look>,
     rocks: Query<(Entity, &crate::combat::Asteroid), Without<GlintChecked>>,
-    mut live: Query<&mut Glint>,
+    live: Query<(&Glint, &ChildOf)>,
+    parents: Query<&GlobalTransform, Without<DirectionalLight>>,
+    suns: Query<&GlobalTransform, With<DirectionalLight>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut quad: Local<Option<Handle<Mesh>>>,
+    mut tex: Local<Option<Handle<Image>>>,
 ) {
     let Some(rock) = look.asteroids.as_ref().filter(|a| a.glint_chance > 0.0 && a.glint_glow > 0.0) else { return };
-    let quad = quad.get_or_insert_with(|| meshes.add(super::asteroid_mesh::puff_quad())).clone();
+    let (quad, tex) = stamp(&mut meshes, &mut images, &mut quad, &mut tex);
     for (e, body) in &rocks {
-        commands.entity(e).insert(GlintChecked);
+        commands.entity(e).try_insert(GlintChecked);
         let roll = super::beams::hash(e.to_bits() as u32, rock.fracture_scale.to_bits() ^ 0x21);
         if roll > rock.glint_chance {
             continue;
         }
-        let n = 2 + (super::beams::hash(e.to_bits() as u32, 4) * 3.0) as u32;
+        let n = 1 + (super::beams::hash(e.to_bits() as u32, 4) * 2.0) as u32;
         for i in 0..n {
             let dir = hash_dir(e.to_bits() as u32, i.wrapping_add(20));
-            let mat = mats.add(StandardMaterial {
-                base_color: Color::linear_rgba(0.85, 0.92, 1.0, 0.85),
-                emissive: LinearRgba::rgb(rock.glint_glow, rock.glint_glow, rock.glint_glow),
-                unlit: true,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            });
-            commands.spawn((
-                Mesh3d(quad.clone()),
-                MeshMaterial3d(mat.clone()),
-                Transform::from_translation(dir * body.radius * 0.92).with_scale(Vec3::splat((body.radius * 0.05).max(0.12))),
-                Glint { phase: i as f32, mat, color: Vec3::new(0.8, 0.9, 1.0), glow: rock.glint_glow },
-                ChildOf(e),
-                bevy::light::NotShadowCaster,
-            ));
+            let mat = dust_material(&mut mats, tex.clone(), Vec3::new(0.85, 0.9, 1.0), 0.0);
+            let size = (body.radius * 0.012).max(0.03);
+            attach(
+                &mut commands,
+                e,
+                (
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(dir * body.radius * 1.01).with_scale(Vec3::splat(size)),
+                    Glint { phase: i as f32 * 1.7, mat, color: Vec3::new(0.75, 0.82, 0.95), glow: rock.glint_glow, dir },
+                    bevy::light::NotShadowCaster,
+                ),
+            );
         }
     }
     let t = time.elapsed_secs();
-    for g in &mut live {
-        let tw = 0.45 + 0.55 * (bevy::math::ops::sin(t * 1.3 + g.phase) * 0.5 + 0.5);
+    let sun = suns.iter().next().map(|s| s.forward().as_vec3()).unwrap_or(Vec3::new(0.25, -0.85, 0.2).normalize());
+    for (g, of) in &live {
+        let lit = parents.get(of.0).map(|p| (p.rotation() * g.dir).dot(-sun).max(0.0)).unwrap_or(0.0);
+        let s = bevy::math::ops::sin(t * 1.7 + g.phase);
+        let tw = ((s - 0.55) / 0.45).clamp(0.0, 1.0);
+        let tw = tw * tw * lit;
         if let Some(mut m) = mats.get_mut(&g.mat) {
             m.emissive = LinearRgba::rgb(g.color.x * g.glow * tw, g.color.y * g.glow * tw, g.color.z * g.glow * tw);
+            m.base_color = Color::linear_rgba(g.color.x, g.color.y, g.color.z, tw.min(0.65));
         }
     }
 }
@@ -1060,7 +1152,7 @@ fn hide_retail_cut(commands: &mut Commands, entity: Entity, root: Entity, rock: 
         return;
     }
     remember(notes, root, Drawn { shard: "no", where_: "hidden", caps: 0, material: "untextured" });
-    commands.entity(entity).insert((Visibility::Hidden, RockLook));
+    commands.entity(entity).try_insert((Visibility::Hidden, RockLook));
 }
 
 /// The authored pose of a breakup fragment's scene nodes, so the drawn mesh can lag the simulation without writing it.
@@ -1081,7 +1173,7 @@ fn lag_fragments(
 ) {
     let Some(scale) = look.asteroids.as_ref().map(|a| a.break_speed).filter(|s| (*s - 1.0).abs() > 1e-4) else { return };
     for (e, tf) in &new {
-        commands.entity(e).insert(BreakPose { spawn: *tf, nodes: Vec::new() });
+        commands.entity(e).try_insert(BreakPose { spawn: *tf, nodes: Vec::new() });
     }
     for (tf, mut pose, children) in &mut have {
         if pose.nodes.is_empty()
@@ -1168,7 +1260,7 @@ fn survey_break(
         for e in &mesh_ents {
             if let Some(hit) = mesh_skip(*e, &surfaces, &standards, &names, &plain, &styled) {
                 if hit.reason != "unloaded" {
-                    commands.entity(*e).insert((Visibility::Hidden, RockLook));
+                    commands.entity(*e).try_insert((Visibility::Hidden, RockLook));
                 }
                 skipped.push(hit);
             }
@@ -1190,7 +1282,7 @@ fn survey_break(
         let debris_material = notes.as_ref().and_then(|n| n.kind.get(&root).copied()).unwrap_or("unknown");
         let skipped_text = if skipped.is_empty() { "none".to_string() } else { skipped.iter().map(Skip::label).collect::<Vec<_>>().join(";") };
         log_breakup(shard.slot, drawn, spec.debris, debris_material, mesh_ents.len(), &skipped_text, effects_n);
-        commands.entity(root).insert(BreakSurvey { key });
+        commands.entity(root).try_insert(BreakSurvey { key });
     }
 }
 
@@ -1365,9 +1457,9 @@ fn style_surfaces(
             paint_base(&mut styled.base, &rock, seed);
             paint_extension(&mut styled.extension.u, &rock);
             let handle = materials.add(styled);
-            commands.entity(e).insert((MeshMaterial3d(handle), RockLook));
+            commands.entity(e).try_insert((MeshMaterial3d(handle), RockLook));
         } else {
-            commands.entity(e).insert(RockLook);
+            commands.entity(e).try_insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
             replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "surface", notes.as_deref_mut(), glow, &mut glow_mats);
@@ -1405,9 +1497,9 @@ fn style_classic(
             let mut styled = current;
             paint_base(&mut styled, &rock, seed);
             let handle = materials.add(styled);
-            commands.entity(e).insert((MeshMaterial3d(handle), RockLook));
+            commands.entity(e).try_insert((MeshMaterial3d(handle), RockLook));
         } else {
-            commands.entity(e).insert(RockLook);
+            commands.entity(e).try_insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
             replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mut mesh_assets, library, &shards, "standard", notes.as_deref_mut(), glow, &mut materials);
@@ -1453,7 +1545,7 @@ mod tests {
         assert_eq!((z.brightness, z.tint, z.vary, z.tile, z.detail, z.shine, z.glow, z.rim), (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0));
         assert_eq!((z.glow_color, z.rim_color), (DEFAULT_GLOW, DEFAULT_RIM));
         assert_eq!((z.break_speed, z.puff_scale, z.puff_opacity, z.explosion_scale, z.explosion_opacity), (1.0, 1.0, 1.0, 1.0, 1.0));
-        assert_eq!((z.fracture_roughness, z.fracture_glow), (0.0, 0.0));
+        assert_eq!((z.fracture_roughness, z.fracture_glow, z.fracture_tint), (0.0, 0.0, 0.0));
         assert_eq!((z.crack_glow, z.spark_count as f32, z.scorch_dark, z.trail_alpha, z.glint_chance, z.glint_glow), (0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
         assert!(z.mesh.is_none());
         assert!(!parse(&serde_json::json!({"mesh": {}})).unwrap().active(), "a mesh block left off does not restyle");
@@ -1517,7 +1609,8 @@ mod tests {
         assert!((a.fracture_roughness - 0.12).abs() < 1e-4 && (a.fracture_glow - 1.4).abs() < 1e-4 && (a.fracture_cool_seconds - 6.0).abs() < 1e-3);
         assert!(show.fracture_roughness > a.fracture_roughness && show.fracture_glow >= a.fracture_glow);
         assert!((a.crack_glow - 0.7).abs() < 1e-4 && (a.crack_onset - 0.2).abs() < 1e-4 && a.spark_count == 6);
-        assert!((a.scorch_dark - 0.5).abs() < 1e-4 && (a.trail_alpha - 0.14).abs() < 1e-4 && (a.glint_chance - 0.25).abs() < 1e-4);
+        assert!((a.scorch_dark - 0.5).abs() < 1e-4 && (a.trail_alpha - 0.14).abs() < 1e-4 && (a.glint_chance - 0.15).abs() < 1e-4);
+        assert!((a.glint_glow - 0.5).abs() < 1e-4 && (a.fracture_tint - 0.08).abs() < 1e-4 && show.fracture_tint > a.fracture_tint);
         assert!(crack_strength(0.1, 0.2) == 0.0);
         assert!(crack_strength(0.6, 0.2) > crack_strength(0.4, 0.2));
         assert!((crack_strength(1.0, 0.2) - 1.0).abs() < 1e-4);
@@ -1639,6 +1732,7 @@ mod tests {
                             crease: spec.crease,
                             fracture_roughness: 0.0,
                             fracture_scale: 1.0,
+                            fracture_tint: 0.0,
                         },
                         i,
                     ))
@@ -1704,6 +1798,7 @@ mod tests {
             crease: 55.0,
             fracture_roughness: 0.0,
             fracture_scale: 1.0,
+            fracture_tint: 0.0,
         };
         let mut app = app(serde_json::json!({"asteroids": {"mesh": {"enable": true, "variants": 1, "seed": 11, "subdiv": 2, "shards": true}}}));
         let (rock, shard) = {
@@ -1952,6 +2047,66 @@ mod tests {
         ));
         for _ in 0..3 {
             app.update();
+        }
+    }
+
+    #[test]
+    fn despawning_a_rock_mid_effect_does_not_panic() {
+        let look = Look::parse(&serde_json::json!({
+            "asteroids": {
+                "fracture_glow": 1.4, "crack_glow": 0.7, "spark_count": 6, "scorch_dark": 0.5,
+                "trail_alpha": 0.14, "glint_chance": 1.0, "glint_glow": 0.5, "fracture_roughness": 0.12
+            }
+        }));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::transform::TransformPlugin))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .init_asset::<SurfaceMaterial>()
+            .add_message::<crate::combat::Hit>()
+            .add_message::<crate::fx::EffectStarted>()
+            .insert_resource(look.clone());
+        plugin(&mut app, &look);
+        let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(super::super::asteroid_mesh::puff_quad());
+        let rock = app.world_mut().spawn((crate::combat::Asteroid::new_for_test(), Transform::from_xyz(1.0, 2.0, 3.0))).id();
+        app.world_mut().get_mut::<crate::combat::Asteroid>(rock).unwrap().hp = 8.0;
+        let frag = app
+            .world_mut()
+            .spawn((crate::combat::Asteroid::new_for_test(), crate::combat::BreakShard { slot: 0, at: Vec3::ZERO, extent: 8.0, parent: rock }, Transform::from_xyz(2.0, 2.0, 3.0)))
+            .id();
+        let hot = FractureHot { strength: 1.0, color: Vec3::X, life: 0.05, age: 1.0, mat: mat.clone() };
+        let scorch = Scorch { age: 1.0, life: 0.05, dark: 0.5, mat: mat.clone() };
+        let spark = Spark { velocity: Vec3::Y, age: 1.0, life: 0.05, start: 0.2, grow: 2.6, roll: 0.4, alpha: 0.4, mat: mat.clone() };
+        let mote = Mote { age: 1.0, life: 0.05, start: 0.3, alpha: 0.14, roll: 0.2, mat: mat.clone() };
+        let glint = Glint { phase: 0.5, mat: mat.clone(), color: Vec3::ONE, glow: 0.5, dir: Vec3::Y };
+        let w = app.world_mut();
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), scorch, ChildOf(rock)));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), spark, ChildOf(rock)));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::IDENTITY, hot, ChildOf(frag)));
+        w.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::default(), mote, ChildOf(frag)));
+        w.spawn((Mesh3d(mesh), MeshMaterial3d(mat), Transform::default(), glint, ChildOf(rock)));
+        app.add_systems(
+            Update,
+            drop_rocks_for_test
+                .before(damage_cracks)
+                .before(impact_marks)
+                .before(drift_sparks)
+                .before(cool_fractures)
+                .before(dust_trails)
+                .before(fade_motes)
+                .before(mineral_glints),
+        );
+        for _ in 0..4 {
+            app.update();
+        }
+    }
+
+    fn drop_rocks_for_test(mut commands: Commands, mut hits: MessageWriter<crate::combat::Hit>, rocks: Query<Entity, With<crate::combat::Asteroid>>) {
+        for e in &rocks {
+            hits.write(crate::combat::Hit { shooter: e, victim: e, side: None, gun: true });
+            commands.entity(e).despawn();
         }
     }
 }
