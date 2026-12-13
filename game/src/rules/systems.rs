@@ -109,7 +109,7 @@ pub fn plugin(app: &mut App) {
                 (crate::briefing::autoplay_skip.in_set(crate::battle::Step::Script), crate::smoke::autoplay_end.in_set(crate::battle::Step::End))
                     .run_if(resource_exists::<crate::campaign::CampaignRun>),
                 // The scripted-captain layer runs wherever a script does, as in the original (#939 step 7).
-                mission_ai.after(crate::ai).before(crate::border::think).in_set(crate::battle::Step::Captains),
+                mission_ai.after(crate::ai).before(crate::helm::steer).in_set(crate::battle::Step::Captains),
             )
                 .run_if(in_state(Screen::Battle))
                 .run_if(resource_exists::<BattleScript>),
@@ -159,6 +159,8 @@ pub struct RuleShip {
     pub pilot: Option<&'static crate::ship::FleetPilot>,
     /// Its one current order, which rule actions push (`helm::Order`).
     pub order: &'static mut crate::helm::Order,
+    /// What the helm keeps for it (a path end's halt).
+    pub helmsman: &'static mut crate::helm::Helmsman,
 }
 
 /// The simulation position of a ship whose drawn pose is `tf` (interpolated between ticks when it has an `Interp`).

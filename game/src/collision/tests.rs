@@ -96,7 +96,7 @@ fn nis_stops_helm_and_combat_motion_but_keeps_scripted_routes_and_resumes() {
     let route_pos = Vec3::X * 200.0;
     let route = app
         .world_mut()
-        .spawn((ship.clone(), route_health, Transform::from_translation(route_pos), Drift::default(), crate::campaign::MissionShip { stop_at_end: true, ..default() }))
+        .spawn((ship.clone(), route_health, Transform::from_translation(route_pos), Drift::default(), crate::helm::Helmsman { stop_at_end: true, ..default() }))
         .id();
     let ally_pos = Vec3::X * 300.0;
     let ally = app.world_mut().spawn((ship, ally_health, Transform::from_translation(ally_pos), Drift::default(), crate::campaign::MissionShip { human: true, ..default() })).id();

@@ -1,11 +1,14 @@
-//! A ship's single current order (#288 "the original's helm"): a player's command, a rule action and the computer captain set it the
-//! same way, by pushing a new order, which replaces the old one; there is no precedence list. With no order the computer captain's
-//! chooser picks what the ship does (`ship::ai`). The routines that carry an order out still live with their owners (the fleet's
-//! followers in `ship::fleet_follow`, the scripted layer in `rules::systems::mission_ai`, the attack in `ship::ai`).
+//! The helm (#288 "the original's helm"): a ship's single current order and the one system that steers it.
 //!
-//! Not in the slot yet (#288 step 2, later parts): the command ship's own course (its `Ship::waypoints`), the dock, tow, grapple and
-//! board routines (their components, `ship::CaptainBusy`), the hold (`ship::HoldPosition`, which gates path following and is no
-//! order), and the path end's halt (`MissionShip::stop_at_end`).
+//! A player's command, a rule action and the computer captain set the order the same way, by pushing a new one, which replaces the
+//! old; there is no precedence list. One system, `steer` (`helm/steer.rs`), turns the current order, or with none the computer
+//! captain's choice at its think (`Choice`, from `ship::ai`), into the ship's course, heading goal, engine order and throttle
+//! (`Ship::waypoints`, `goal`, `order`, `throttle`). Writes outside it: the speed buttons and 'Set Group Throttle Percent' set the
+//! throttle, docking's and boarding's own routines steer their ship, and the rules' teleport, NIS and clear actions halt ships.
+//!
+//! Not in the slot yet (#288 step 2d): the dock, tow, grapple and board routines (their components, `ship::CaptainBusy`) and the
+//! precedence guards (busy, tow, hold, formation, command ship) the helm still applies before the order. The hold
+//! (`ship::HoldPosition`) is no order: it gates path following.
 
 use bevy::prelude::*;
 
@@ -15,13 +18,16 @@ pub enum Order {
     #[default]
     None,
     /// A player's move order to a captain of the human's fleet: it sails to the point, clamped to its border zone when the order was
-    /// given (`commands.rs`), and stops there (`ship::fleet_follow`).
+    /// given (`commands.rs`), and stops there (the helm's formation routine).
     Move(Vec3),
+    /// The human's own course for their command ship (a move click, an appended one, a plotted course: `course`): the ship's course
+    /// holds its points, clamped as they were given, and it sails on past the last one at the same order and speed.
+    Course,
     /// A script's path (`Group to follow path`, `rules::systems::mission_ai::follow_path`): the ship's course holds its points; `looping`
-    /// is the whole clamped path, which restarts once the course runs out. A path to its end has none (`MissionShip::stop_at_end`
+    /// is the whole clamped path, which restarts once the course runs out. A path to its end has none (`Helmsman::stop_at_end`
     /// halts it at the last point).
     Path { looping: Option<Vec<Vec3>> },
-    /// Not retail: a standing `OP Follow Group` order (`rules::systems::mission_ai` keeps the station).
+    /// Not retail: a standing `OP Follow Group` order (`rules::systems::mission_ai` picks the leader, the helm keeps the station).
     Follow(crate::rules::FollowOrder),
     /// A script's attack order ('GroupA to attack GroupB'): the nearest ship of the groups, else the nearest of their rocks, is the
     /// ship's ordered target (`MissionShip::ordered`). `ram` ('GroupA to Ram GroupB'): it is flown bow-on at emergency speed.
@@ -106,6 +112,83 @@ impl Order {
     }
 }
 
+/// What the helm keeps for one ship between ticks, besides its order. Every ship has one (`Ship` requires it).
+#[derive(Component, Clone, PartialEq, Debug, Default)]
+pub struct Helmsman {
+    /// Halt once the course runs out instead of sailing on (docs/re/movement.md "Path end behaviour"): a script's path to its end
+    /// (`Group to follow path`), or a computer captain's chase, which then waits for orders at its last point.
+    pub stop_at_end: bool,
+    /// The course it was on when a tow took it; it sails on from there once the tow ends.
+    pub towed_course: Option<Vec<Vec3>>,
+    /// The computer captain's choice at its think this tick (`ship::ai`), taken by `steer` the same tick.
+    pub choice: Option<Choice>,
+}
+
+/// What a computer captain decided at a think, for the routine its chooser runs (`steer`): attack its target, explore, keep a path
+/// or stop. The target itself is the ship's `ship::TargetSlot`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Choice {
+    /// The chooser's routine steers the ship: false under a follow order, whose station the helm keeps instead.
+    pub steers: bool,
+    /// It holds a target.
+    pub target: bool,
+    /// Where the target is, when it holds one: what the attack routine steers for.
+    pub foe: Option<Foe>,
+    /// Its stance is Persistent: on a path it keeps to the path and fires at its target without turning to it.
+    pub persistent: bool,
+    /// With no target it explores the map (an Aggressive computer ship with no order that names a target).
+    pub explores: bool,
+    /// The script's ram order names its target.
+    pub ram: bool,
+}
+
+/// A captain's target as its attack routine reads it: position, radius, whether it is a base, and the aim point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Foe {
+    pub pos: Vec3,
+    pub radius: f32,
+    pub base: bool,
+    pub aim: Vec3,
+}
+
+/// The human's course for their command ship (`Order::Course`) from `pos`: a move click (`append`: added after the course it has,
+/// else replacing it) or a plotted course. Each point is clamped to the ship's border zone as it is given (`Ship::set_course`,
+/// `Ship::add_waypoint`); a stopped ship sails at Ahead Full, as in the original. Returns the last point stored.
+pub fn course(ship: &mut crate::Ship, order: &mut Order, pos: Vec3, points: &[Vec3], append: bool) -> Option<Vec3> {
+    order.push(Order::Course);
+    if append {
+        for p in points {
+            let end = ship.waypoints.len();
+            ship.add_waypoint(pos, end, *p);
+        }
+    } else {
+        ship.set_course(pos, points.iter().copied());
+    }
+    if ship.order == crate::EngineOrder::Stop || ship.throttle == Some(0.0) {
+        ship.throttle = None;
+        ship.order = crate::EngineOrder::Full;
+    }
+    ship.waypoints.last().copied()
+}
+
+/// Backspace's cancel: the course ends (a captain's also stops); an order to a captain ends with it (`commands.rs`).
+pub fn cancel_course(ship: &mut crate::Ship, order: &mut Order, captain: bool) {
+    ship.waypoints.clear();
+    order.end_if(|o| matches!(o, Order::Course));
+    if captain {
+        ship.order = crate::EngineOrder::Stop;
+    }
+}
+
+mod steer;
+pub use steer::steer;
+
+/// Runs the helm once on `world`, keeping its state between calls (unit tests).
+#[cfg(test)]
+pub(crate) fn steer_now(world: &mut World) {
+    world.run_system_cached(steer).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +211,20 @@ mod tests {
         o.attack("B", false);
         o.attack("A", false);
         assert_eq!(o, Order::Attack { groups: vec!["A".into(), "B".into()], ram: true });
+    }
+
+    #[test]
+    fn the_humans_course_is_an_order_that_a_cancel_ends() {
+        let mut ship = crate::Ship::new(0, crate::Side::Player);
+        let mut o = Order::Attack { groups: vec!["A".into()], ram: false };
+        assert_eq!(course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::X], false), Some(Vec3::X));
+        assert_eq!((&o, ship.order), (&Order::Course, crate::EngineOrder::Full), "it replaces the order; a stopped ship sails at Full");
+        assert_eq!(course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::Z], true), Some(Vec3::Z));
+        assert_eq!(ship.waypoints, [Vec3::X, Vec3::Z], "appended");
+        course(&mut ship, &mut o, Vec3::ZERO, &[Vec3::Y], false);
+        assert_eq!(ship.waypoints, [Vec3::Y], "replaced");
+        cancel_course(&mut ship, &mut o, false);
+        assert_eq!((&o, ship.waypoints.len(), ship.order), (&Order::None, 0, crate::EngineOrder::Full), "the command ship keeps its speed");
     }
 
     #[test]

@@ -551,7 +551,7 @@ pub fn sail(
     mut rng: Option<ResMut<crate::combat::SimRng>>,
     flags: Query<(Has<Pinned>, Has<Ghost>)>,
     mut rams: Option<ResMut<Messages<Ram>>>,
-    captains: Query<(&crate::campaign::MissionShip, &crate::helm::Order)>,
+    captains: Query<(&crate::helm::Helmsman, &crate::helm::Order)>,
     (mut avoiders, mut rammed, mut moved, dying, mut broken, spawn_order): (
         Local<HashMap<Entity, avoid::Avoid>>,
         Local<HashMap<Entity, f32>>,

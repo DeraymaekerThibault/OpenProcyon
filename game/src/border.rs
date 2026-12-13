@@ -2,7 +2,7 @@
 //! or dragon is given is clamped to its zone when it is given (`Zone::clamp`, through `Ship::set_course` and `Dragon::set_course`),
 //! and nothing steers one that is already outside back in. With no rule-set polygon the zone is the map's world box, buffer band included (`world_min`..`world_max`, else the square of
 //! `world_half`), so no ship is ever sent off the map. A human captain's ship outside its zone has its throttle zeroed at every think
-//! (`think`); the helmsman's line is `crew.rs`'s. PROVISIONAL: the default zone's exact edge is not yet checked against a stored
+//! (the helm's `leash`, `helm/steer.rs`); the helmsman's line is `crew.rs`'s. PROVISIONAL: the default zone's exact edge is not yet checked against a stored
 //! waypoint in play.
 use bevy::prelude::*;
 
@@ -135,39 +135,6 @@ pub(crate) fn take_world(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::
         && dragon.zone.world != b
     {
         dragon.zone.world = b;
-    }
-}
-
-/// Every tick, after the captains: each ship remembers its last inside point, and at every think of a human captain's ship (the command
-/// ship, or one the rules gave `Captain_Human`) that is outside its zone the throttle is set to 0. It is not steered: it coasts, and a
-/// throttle the player gives it lasts until the next think.
-#[allow(clippy::type_complexity)]
-pub fn think(
-    time: Res<Time>,
-    mut start: crate::scenario::BattleStart,
-    mut clocks: Local<std::collections::HashMap<Entity, crate::ship::ThinkClock>>,
-    mut ships: Query<(Entity, &Transform, &mut crate::Ship, &crate::combat::Health, Has<crate::commands::Commander>, Option<&crate::campaign::MissionShip>)>,
-    spawn_order: Query<&crate::scenario::SpawnIndex>,
-) {
-    if start.is_new() {
-        clocks.clear();
-    }
-    let now = time.elapsed_secs();
-    clocks.retain(|e, _| ships.contains(*e));
-    for (e, tf, mut ship, h, commander, ms) in &mut ships {
-        if h.destroyed {
-            continue;
-        }
-        let pos = tf.translation;
-        ship.zone.note(pos);
-        if !(commander || ms.is_some_and(|m| m.human)) {
-            continue;
-        }
-        let number = crate::scenario::SpawnIndex::of(&spawn_order, e).0 as usize;
-        let due = clocks.entry(e).or_insert_with(|| crate::ship::ThinkClock::new(now, number)).due(now).is_some();
-        if due && !ship.zone.contains(pos) && ship.throttle != Some(0.0) {
-            ship.throttle = Some(0.0);
-        }
     }
 }
 

@@ -165,7 +165,7 @@ speed is not lower. The wanted speed:
 - not catching up, not in the slot: 0 (it stops) when its heading is within 5 degrees of the leader's; otherwise 0.1 x its top speed,
   aimed at a point ahead of itself along the leader's heading.
 The follower aims at its slot in the leader's current pose plus 30 s of the leader's velocity. A share under 0.001 stops it (throttle and
-rudder 0). Remake: `ship::fleet_follow` divides by the follower's Emergency speed (order Emergency above its Ahead Full) and
+rudder 0). Remake: the helm's formation routine (`helm/steer.rs`) divides by the follower's Emergency speed (order Emergency above its Ahead Full) and
 `follow_speed` keeps its measured shape (full speed to 4.5 units, then the leader's speed; 0.2 of top speed while turned more than 5
 degrees off). PROVISIONAL / open: the 0.9 and 0.1 speeds, the stop when ahead and aligned, the two-radii slot test and the 30 s look-ahead
 are not built; the run above stopped 4 units from its slot, which a two-radii test (about 34 units for that member size) does not explain,

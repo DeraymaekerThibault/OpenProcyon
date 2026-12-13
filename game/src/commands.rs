@@ -511,14 +511,6 @@ fn board_msg(world: &mut World, msg: crate::boarding::BoardMsg) {
     }
 }
 
-/// A stopped ship given a course sails at light-green Full, as in the original.
-fn sail_on(ship: &mut Ship) {
-    if ship.order == EngineOrder::Stop || ship.throttle == Some(0.0) {
-        ship.throttle = None;
-        ship.order = EngineOrder::Full;
-    }
-}
-
 /// Record the last clicked move point for the green destination marker (`course::LastMoveMark`). Only this machine's player's
 /// orders place it: another player's orders reach every machine too.
 fn record_move_mark(world: &mut World, player: PlayerId, point: Vec3) {
@@ -540,17 +532,13 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             let pos = world.get::<Transform>(ship).map_or(Vec3::ZERO, |t| t.translation);
             let direct = direct(world, ship, player);
             let mut to = to;
-            if let Some(mut s) = world.get_mut::<Ship>(ship) {
-                if direct {
-                    if !append {
-                        s.waypoints.clear();
-                    }
-                    let end = s.waypoints.len();
-                    to = s.add_waypoint(pos, end, to);
-                    sail_on(&mut s);
-                } else {
-                    to = s.zone.clamp(pos, to);
+            if direct {
+                // The human's own course (`helm::course`).
+                if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
+                    to = crate::helm::course(&mut s, &mut o, pos, &[to], append).unwrap_or(to);
                 }
+            } else if let Some(mut s) = world.get_mut::<Ship>(ship) {
+                to = s.zone.clamp(pos, to);
             }
             if !direct {
                 crate::ship::FleetPilot::move_to(world, ship, to);
@@ -563,10 +551,8 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             }
             let pos = world.get::<Transform>(*ship).map_or(Vec3::ZERO, |t| t.translation);
             let mut last = points.last().copied();
-            if let Some(mut s) = world.get_mut::<Ship>(*ship) {
-                s.set_course(pos, points.iter().copied());
-                last = s.waypoints.last().copied().or(last);
-                sail_on(&mut s);
+            if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, *ship) {
+                last = crate::helm::course(&mut s, &mut o, pos, points, false).or(last);
             }
             if let Some(last) = last {
                 record_move_mark(world, player, last);
@@ -577,11 +563,8 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
             if let Ok(mut e) = world.get_entity_mut(ship) {
                 e.remove::<crate::boarding::GrappleOrder>();
             }
-            if let Some(mut s) = world.get_mut::<Ship>(ship) {
-                s.waypoints.clear();
-                if !direct {
-                    s.order = EngineOrder::Stop;
-                }
+            if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
+                crate::helm::cancel_course(&mut s, &mut o, !direct);
             }
             if direct {
                 // (The view disarms its armed bank itself when it sends the cancel.)
@@ -602,8 +585,9 @@ fn apply_movement(world: &mut World, player: PlayerId, kind: &Kind) {
 fn apply_menu(world: &mut World, kind: &Kind) {
     match *kind {
         Kind::Stop { ship } => {
-            if let Some(mut s) = world.get_mut::<Ship>(ship) {
+            if let Ok((mut s, mut o)) = world.query::<(&mut Ship, &mut crate::helm::Order)>().get_mut(world, ship) {
                 s.stand_still();
+                o.end_if(|o| matches!(o, crate::helm::Order::Course));
             }
             if world.get::<crate::ship::FleetPilot>(ship).is_some() {
                 end_move(world, ship);

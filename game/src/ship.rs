@@ -82,7 +82,7 @@ impl Side {
 pub const DEFAULT_SHIP: &str = "Ship_Navy_Cutter";
 
 #[derive(Component, Clone, PartialEq)]
-#[require(TargetSlot, campaign::MissionShip, crate::helm::Order, crate::field::FieldVelocity)]
+#[require(TargetSlot, campaign::MissionShip, crate::helm::Order, crate::helm::Helmsman, crate::field::FieldVelocity)]
 #[component(on_insert = crate::border::take_world)]
 pub struct Ship {
     pub class: usize,
@@ -211,16 +211,16 @@ fn command_ship_removed(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::e
 }
 
 /// 'AI_LOCK_POSITION': the ship's one hold, set by the right-click menu's Hold or by the rules' 'Set Group/Unit Hold Position'
-/// (`set_hold`, `hold_stop`). The ship stays where it is (it is halted every frame, `fleet_follow`); it still fires.
+/// (`set_hold`, `hold_stop`). The ship stays where it is (the helm halts it every tick, `helm::steer`); it still fires.
 #[derive(Component)]
 pub struct HoldPosition;
 
 /// What setting the hold does to the controls, the menu's and the rules' alike: rudder and throttle go to zero and the course and
-/// heading goal end, and so does a move or follow order (a captain's destination, a script's follow order; any other order stands).
-/// The caller sets the `HoldPosition` marker.
+/// heading goal end, and so does a move, course or follow order (a captain's destination, the human's course, a script's follow
+/// order; any other order stands). The caller sets the `HoldPosition` marker.
 pub fn hold_stop(ship: &mut Ship, order: &mut crate::helm::Order) {
     ship.stand_still();
-    order.end_if(|o| matches!(o, crate::helm::Order::Move(_) | crate::helm::Order::Follow(_)));
+    order.end_if(|o| matches!(o, crate::helm::Order::Move(_) | crate::helm::Order::Course | crate::helm::Order::Follow(_)));
 }
 
 /// Sets (`on`: `hold_stop` and the marker) or clears the hold of ship `e`.
@@ -271,11 +271,12 @@ impl Explore {
         let (x, y) = (if q & 1 == 1 { half / 2.0 } else { -half / 2.0 }, if q & 2 == 2 { half / 2.0 } else { -half / 2.0 });
         Vec3::new(x, 0.0, -y)
     }
-    fn goal(&mut self, cfg: &Config, e: Entity, here: Vec3, scan: f32, rng: &mut combat::Rng) -> Vec3 {
-        if self.map.as_ref() != Some(&cfg.map) {
-            let map = cfg.map.as_ref().and_then(|id| crate::data::map_json(id)).unwrap_or_default();
-            self.half = map["world_half"].as_f64().unwrap_or(1000.0) as f32;
-            self.map = Some(cfg.map.clone());
+    /// The point to explore for from `here`, on the map `map` (`Config::map`).
+    pub(crate) fn goal(&mut self, map: &Option<String>, e: Entity, here: Vec3, scan: f32, rng: &mut combat::Rng) -> Vec3 {
+        if self.map.as_ref() != Some(map) {
+            let doc = map.as_ref().and_then(|id| crate::data::map_json(id)).unwrap_or_default();
+            self.half = doc["world_half"].as_f64().unwrap_or(1000.0) as f32;
+            self.map = Some(map.clone());
             self.quadrant.clear();
         }
         let half = self.half;
@@ -451,59 +452,54 @@ pub fn in_reach(campaign: bool, in_scan: impl FnOnce() -> bool) -> bool {
 /// docs/re/tick.md) the target is the nearer of the nearest hostile ship in its own scan range and the nearest hostile base (within scan range on a
 /// campaign map, at any range otherwise: `in_reach`), re-chosen after `RESELECT_SECS` only while the ship's "AI can override" flag is set;
 /// failing both, a fleet mate's or an allied player's target (`adopt`). An explicit order names a target that cannot be overridden (`choose_target`;
-/// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The attack itself is `attack`. With no target a skirmish computer ship explores (`Explore`); a mission
-/// ship keeps its scripted course (PROVISIONAL: today's behaviour). The rules' scripted layer (`rules::mission_ai`: tows,
-/// follow orders, path ends) runs after this and wins. The player ship only uses this in demo (--shot) mode as an autopilot.
+/// nearly all ships in the retail saved games have the flag set: their captains chose their targets). The captain steers nothing
+/// itself: it leaves its choice (`helm::Choice`) to the helm, whose chooser routine attacks (`attack`), explores (`Explore`) or keeps a
+/// course the same tick (`helm::steer`). The player ship only uses this in demo (--shot) mode as an autopilot.
 pub fn ai(
     cfg: Res<Config>,
     mut ships: Query<(
         Entity,
         &Transform,
-        &mut Ship,
+        &Ship,
         &Health,
         Has<crate::commands::Commander>,
-        (Option<&FleetPilot>, &crate::helm::Order),
+        (Option<&FleetPilot>, &crate::helm::Order, &mut crate::helm::Helmsman),
         Option<&FleetMember>,
         Option<&combat::GunStates>,
     )>,
     busy: Query<(), CaptainBusy>,
     sensors: Res<crate::environment::Sensors>,
     held: Query<(), With<HoldPosition>>,
-    holes: Query<(&Transform, &crate::blackhole::Pull), Without<Ship>>,
-    storms: (Option<Res<crate::nebula::Storms>>, Option<Res<crate::nebula::StormShift>>),
-    (mut explore, mut breakoffs, mut courses): (Local<Explore>, Local<std::collections::HashMap<Entity, attack::Breakoff>>, Local<std::collections::HashMap<Entity, Vec3>>),
     (mut clocks, spawn_order, mut start): (Local<std::collections::HashMap<Entity, ThinkClock>>, Query<&crate::scenario::SpawnIndex>, crate::scenario::BattleStart),
     (time, mut slots, orders): (
         Res<Time>,
         Query<(Entity, &mut TargetSlot)>,
         Query<(Option<&docking::Docker>, Option<&docking::Tower>, Option<&boarding::GrappleOrder>, Option<&boarding::Boarding>)>,
     ),
-    (lib, fleets, mut rng, scans): (Res<combat::Library>, Res<Fleets>, ResMut<combat::SimRng>, Query<&crate::environment::ScanFactor>),
+    (lib, fleets): (Res<combat::Library>, Res<Fleets>),
     bases: Query<(Entity, &Transform, &Health, &combat::ArmedBase, Option<&campaign::MissionBase>)>,
-    mut scripted: Query<&mut campaign::MissionShip>,
+    scripted: Query<&campaign::MissionShip>,
     (dying, cloaks, table, rocks): (
         Query<(), With<combat::Sinking>>,
         Query<&crate::cloak::Cloak>,
         crate::alliance::Hostility,
         Query<(&Transform, &combat::Asteroid), Without<Ship>>,
     ),
-    (dragons, mut latched, players, battle, run): (
+    (dragons, players, battle, run): (
         Query<(Entity, &Transform, &crate::environment::SpaceAnimal, &crate::dragons::Dragon), Without<Ship>>,
-        Local<std::collections::HashSet<Entity>>,
         Option<Res<crate::commands::Players>>,
         Option<Res<crate::scenario::Battle>>,
         Option<Res<crate::campaign::CampaignRun>>,
     ),
 ) {
     if start.is_new() {
-        (*explore, *breakoffs, *clocks, *courses, *latched) = Default::default();
+        clocks.clear();
     }
     let mut targets = CaptainTargets(slots.iter().filter_map(|(e, s)| s.0.map(|h| (e, (h.target, h.age, h.aim, h.can_override)))).collect());
     // A campaign run's human ship is the dev autopilot's (`smoke::autopilot::drive`), never the demo captain's.
     let autopiloted = run.is_some();
     // Scripted ships: hidden ones and dummies wait for the script; one following a group takes a target but no course from the captain.
     let left_to_script = |m: &campaign::MissionShip| !m.visible || m.stance == crate::rules::Stance::Dummy;
-    let holes = hole_list(&holes, storms.0.as_deref(), storms.1.as_deref());
     let now = time.elapsed_secs();
     // (entity, position, the relation test's party, afloat, radius, fleet, the aim point seen from a position, its ordered or aimed
     // target, script-visible)
@@ -527,10 +523,9 @@ pub fn ai(
             )
         })
         .collect();
-    breakoffs.retain(|e, _| snap.iter().any(|f| f.0 == *e));
     clocks.retain(|e, _| snap.iter().any(|f| f.0 == *e));
     // Captains think in creation order (docs/re/tick.md step 8): a captain adopting a mate's target sees the targets chosen before it.
-    for (e, tf, mut s, h, me, (pilot, order), member, guns) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
+    for (e, tf, s, h, me, (pilot, order, mut helmsman), member, guns) in crate::scenario::in_spawn_order(&spawn_order, ships.iter_mut(), |x| x.0) {
         let key = crate::scenario::SpawnIndex::of(&spawn_order, e);
         // Between thinks the ship keeps the course, speed order and target of its last think.
         let clock = clocks.entry(e).or_insert_with(|| ThinkClock::new(now, key.0 as usize));
@@ -555,9 +550,7 @@ pub fn ai(
             continue;
         }
         if held.contains(e) {
-            s.order = EngineOrder::Stop;
-            s.goal = None;
-            continue;
+            continue; // the helm halts it every tick
         }
         if (h.destroyed && !sinking)
             || steered
@@ -571,14 +564,11 @@ pub fn ai(
         // the original's held follower also picks targets itself is not read; it does not here.
         let in_formation = FleetPilot::is_steering(pilot, order);
         let steers = !script.is_some_and(|m| m.2) && !in_formation;
-        if steers {
-            s.throttle = None;
-        }
         // What it could pick: hostile ships and dragons, and hostile bases. Armed volcano islands fire
         // on everyone but are no base to go for (retail Diablo Strait: the computer came for our ships).
         let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;
         type Base<'a> = (Entity, &'a Transform, &'a Health, &'a combat::ArmedBase, Option<&'a campaign::MissionBase>);
-        let us = crate::alliance::Party::ship(&s, &lib);
+        let us = crate::alliance::Party::ship(s, &lib);
         // A lifeboat keeps its owner (#940) but is captained as before, when every boat was the human's: it never explores, rams or
         // adopts a target (the relation test already makes every ship, base and dragon its friend).
         let human = human || us.lifeboat;
@@ -650,7 +640,6 @@ pub fn ai(
         if in_formation {
             continue;
         }
-        // (position, radius, is a base, aim point)
         let foe = chosen.and_then(|(t, ..)| {
             snap.iter()
                 .find(|f| f.0 == t)
@@ -664,80 +653,16 @@ pub fn ai(
                 .or_else(|| rock(t).map(|r| (r.0.translation, r.1.radius, false, r.0.translation)))
                 .or_else(|| dragon(t).map(|d| (d.1.translation, d.2.radius, false, d.1.translation)))
         });
-        let class = &lib.classes[s.class];
-        let scan = class.sight * scans.get(e).map_or(1.0, |f| f.0);
-        let explore_now = |s: &mut Ship, explore: &mut Explore, rng: &mut combat::SimRng| {
-            let goal = explore.goal(&cfg, e, tf.translation, scan, &mut rng.explore);
-            s.set_course(tf.translation, [goal]);
-            (s.goal, s.order) = (None, EngineOrder::Emergency);
-        };
-        // A course the captain did not set itself and the ship is still under way on: a script's path or one the player drew. An
-        // ended path (no waypoints left) or leftover points of a stopped ship are none.
-        let path = s.order != EngineOrder::Stop && s.waypoints.last().is_some_and(|p| courses.get(&e) != Some(p));
-        // A Persistent ship on a path keeps to it and fires at its target without turning to it; once it has done so with a target
-        // held it keeps doing so until the target is gone, and holds its position when the path ends. Without a path it attacks
-        // like the others. A formation comes first (the fleet's, above). PROVISIONAL.
-        if chosen.is_none() {
-            latched.remove(&e);
-        } else if stance == crate::rules::Stance::Persistent && (path || latched.contains(&e)) {
-            latched.insert(e);
-            if !path {
-                (s.goal, s.order) = (None, EngineOrder::Stop);
-            }
-            continue;
-        }
-        if !steers {
-            continue;
-        }
-        let Some((foe_pos, foe_radius, foe_base, foe_aim)) = foe else {
-            // With no target an Aggressive ship explores (a ship on a script's or the player's path keeps to it, on every map:
-            // PROVISIONAL); the others keep a path or stop dead (a formation is the fleet's, above).
-            if aggressive && !human && explicit.is_none() && !path {
-                explore_now(&mut s, &mut explore, &mut rng);
-                courses.insert(e, s.waypoints[0]);
-            } else if !path {
-                (s.goal, s.order) = (None, EngineOrder::Stop);
-                s.waypoints.clear();
-            }
-            continue;
-        };
-        let kept = std::mem::take(&mut s.waypoints); // contact: drop any exploring course (the quadrant is kept for later)
-        if let Some(away) = flee(&holes, tf.translation) {
-            (s.goal, s.order) = (Some(away), EngineOrder::Emergency);
-            continue;
-        }
-        // A script's ram order ('OP Ram') rams its ordered target.
-        let ram = script.is_some_and(|m| m.1 && m.0.is_some());
-        let Some((routine, range)) = attack::plan(&lib, class, h, guns).map(|(r, range)| (if ram { attack::Routine::Ram } else { r }, range)) else {
-            (s.goal, s.order) = (None, EngineOrder::Stop);
-            continue;
-        };
-        if routine == attack::Routine::Ram && foe_base {
-            explore_now(&mut s, &mut explore, &mut rng); // the original: no gun left and a base to attack, so explore instead
-            continue;
-        }
-        let r = if foe_base { range[1] } else { range[0] };
-        let gap = attack::range_gap(routine, tf.translation, class.radius, foe_pos, foe_radius, foe_aim);
-        let at = if routine == attack::Routine::Ram { foe_pos } else { foe_aim };
-        let submerged = cloaks.get(e).is_ok_and(|c| c.state == crate::cloak::State::Full);
-        let ranges = if routine == attack::Routine::Frontal { attack::frontal_ranges(r, submerged) } else { (r, r) };
-        let breakoff = breakoffs.entry(e).or_default();
-        let Some(course) = attack::course_to(routine, tf.translation, s.heading, at, gap, ranges, now, breakoff) else {
-            s.waypoints = kept; // no new course: the one it held stands (clamped when it was given), with its speed order
-            continue;
-        };
-        s.throttle = if routine == attack::Routine::Standoff && breakoff.is_none() {
-            attack::standoff_throttle(gap, r)
-        } else {
-            attack::throttle(routine, key, tf.translation, s.heading, course[0])
-        };
-        s.set_course(tf.translation, course);
-        courses.insert(e, *s.waypoints.last().unwrap_or(&tf.translation));
-        (s.goal, s.order) = (None, EngineOrder::Emergency);
-        // A finished chase waits for orders at its last point (rules::mission_ai's path end).
-        if let Ok(mut m) = scripted.get_mut(e) {
-            m.stop_at_end = true;
-        }
+        // The chooser's routine (attack, explore, keep a path, stop) is the helm's (`helm::steer`), this tick.
+        helmsman.choice = Some(crate::helm::Choice {
+            steers,
+            target: chosen.is_some(),
+            foe: foe.map(|(pos, radius, base, aim)| crate::helm::Foe { pos, radius, base, aim }),
+            persistent: stance == crate::rules::Stance::Persistent,
+            explores: aggressive && !human && explicit.is_none(),
+            // A script's ram order ('OP Ram') rams its ordered target.
+            ram: script.is_some_and(|m| m.1 && m.0.is_some()),
+        });
     }
     for (e, mut slot) in &mut slots {
         let held = targets.0.get(&e).map(|t| Held { target: t.0, age: t.1, aim: t.2, can_override: t.3 });
@@ -970,8 +895,8 @@ pub struct SlotPlan {
 }
 
 impl FleetPilot {
-    /// A fleet order is steering the ship: it holds a formation slot (`pilot`) or sails to a move order's point (`order`). Computer
-    /// captains give such a ship no course.
+    /// A fleet order is steering the ship: it holds a formation slot (`pilot`) or sails to a move order's point (`order`). The helm's
+    /// formation routine steers such a ship; the captain's chooser gives it no course.
     pub fn is_steering(pilot: Option<&FleetPilot>, order: &crate::helm::Order) -> bool {
         pilot.is_some_and(|p| p.hold || order.destination().is_some())
     }
@@ -986,7 +911,7 @@ impl SlotPlan {
 /// Seconds between a follower's re-plans. Retail (30 Hz logs of a Cutter in a Diamond slot): its movement path is reissued every 4.2 s
 /// (the speed drops to 0 and ramps up again at each), a formation order is only picked up at the next one (first move 0-4.2 s later),
 /// and a leader on a straight course is tracked exactly while one in a turn is not (the carried-along point is wrong between re-plans).
-const REPLAN: f32 = 4.2;
+pub(crate) const REPLAN: f32 = 4.2;
 
 impl FleetPilot {
     /// A move order to captain `e`: it sails to `point` (`helm::Order::Move`) and leaves its formation slot. The ship's target stays in
@@ -1393,7 +1318,7 @@ pub(crate) struct FollowHelm {
 }
 
 /// Puts a follower on its station: the course (`aim` while farther than 3 from the slot), the heading to hold, and the speed order and
-/// throttle for `wanted`. Shared by the fleet's followers (`fleet_follow`) and `OP Follow Group` (rules/systems/mission_ai.rs). The
+/// throttle for `wanted`. Shared by the helm's routines for the fleet's followers and `OP Follow Group` (`helm::steer`). The
 /// point skips the border zone's clamp: a formation slot is followed as it is, and a captain's destination was clamped once when the
 /// order was given (`commands.rs`).
 pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Option<f32>, wanted: f32, helm: FollowHelm) {
@@ -1407,87 +1332,6 @@ pub(crate) fn follow_station(ship: &mut Ship, aim: Vec3, distance: f32, goal: Op
         EngineOrder::Full
     };
     ship.throttle = Some(if helm.top > 0.001 { (wanted / helm.top).clamp(0.0, helm.max_share) } else { 0.0 });
-}
-
-pub fn fleet_follow(world: &mut World) {
-    let fleets = world.resource::<Fleets>().groups.clone();
-    let busy: std::collections::HashSet<_> = world.query_filtered::<Entity, CaptainBusy>().iter(world).collect();
-    let held: std::collections::HashSet<_> = world.query_filtered::<Entity, With<HoldPosition>>().iter(world).collect();
-    for e in &held {
-        if let Some(mut s) = world.get_mut::<Ship>(*e) {
-            s.halt();
-        }
-    }
-    for fleet in fleets.values() {
-        let Some(leader) = fleet.members.first().copied() else { continue };
-        let Some(tf) = world.get::<Transform>(leader).copied() else { continue };
-        let speed = world.get::<Ship>(leader).map_or(0.0, |s| s.speed);
-        for e in fleet.members.iter().copied() {
-            if busy.contains(&e) {
-                if let Some(mut s) = world.get_mut::<Ship>(e) {
-                    s.throttle = None;
-                }
-                if let Some(mut p) = world.get_mut::<FleetPilot>(e) {
-                    p.hold = false;
-                }
-                if let Some(mut o) = world.get_mut::<crate::helm::Order>(e) {
-                    o.end_move();
-                }
-                continue;
-            }
-            if e == leader || held.contains(&e) {
-                continue;
-            }
-            let Some(pilot) = world.get::<FleetPilot>(e).cloned() else { continue };
-            let Some(here) = world.get::<Transform>(e).map(|t| t.translation) else { continue };
-            let Some(ship) = world.get::<Ship>(e) else { continue };
-            // Retail: a follower's speeds are shares of its own top speed at full throttle, which is its Emergency speed, so it
-            // closes on its slot at Emergency and keeps up with a leader at Emergency (docs/re/fleet-controls.md "Follower speed").
-            let full = world.get::<Health>(e).map_or(0.0, |h| max_speed(ship, &world.resource::<Library>().classes[ship.class], h));
-            let max = full * EngineOrder::Emergency.fraction();
-            let (class_index, heading) = (ship.class, ship.heading);
-            let leader_velocity = world.get::<Ship>(leader).map_or(Vec3::ZERO, |l| Vec3::new(-ops::sin(l.heading), 0.0, -ops::cos(l.heading)) * l.speed);
-            let dt = world.get_resource::<Time>().map_or(0.0, |t| t.delta_secs());
-            let pilot = {
-                let mut p = pilot;
-                p.replan_in -= dt;
-                if !p.hold {
-                    p.plan = None;
-                } else if let Some(plan) = p.plan.as_mut() {
-                    plan.age += dt;
-                }
-                if p.replan_in <= 0.0 {
-                    p.replan_in = REPLAN;
-                    if p.hold {
-                        p.plan = Some(SlotPlan { point: tf.translation + tf.rotation * p.slot, velocity: leader_velocity, age: 0.0 });
-                    }
-                }
-                if let Some(mut live) = world.get_mut::<FleetPilot>(e) {
-                    live.replan_in = p.replan_in;
-                    live.plan = p.plan;
-                }
-                p
-            };
-            let destination = world.get::<crate::helm::Order>(e).and_then(crate::helm::Order::destination);
-            let goal = if pilot.hold { pilot.plan.map(|p| p.goal()) } else { destination };
-            if let Some(goal) = goal {
-                // PROVISIONAL: captain movement keeps altitude; the shared integrator has no vertical thrust.
-                let goal = goal.with_y(here.y);
-                let distance = here.distance(goal);
-                let lib = world.resource::<Library>();
-                let clearance = lib.classes[class_index].radius + world.get::<Ship>(leader).map_or(0.0, |l| lib.classes[l.class].radius);
-                let aim = steer_round(here, goal, tf.translation, clearance);
-                let to_goal = goal - here;
-                let heading_error = follow_error(to_goal, heading);
-                let wanted = follow_speed(pilot.hold, distance, speed, max, heading_error);
-                if let Some(mut s) = world.get_mut::<Ship>(e) {
-                    let goal = if pilot.hold { Some(crate::geom::heading_of(tf.rotation * Vec3::NEG_Z)) } else { None };
-                    let helm = FollowHelm { top: full, max_share: EngineOrder::Emergency.fraction(), emergency_over_top: true };
-                    follow_station(&mut s, aim, distance, goal, wanted, helm);
-                }
-            }
-        }
-    }
 }
 
 pub mod attack;

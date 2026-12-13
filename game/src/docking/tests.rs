@@ -138,7 +138,7 @@ fn towing_detaches_only_its_formation_follower() {
     let (mut w, ids) = crate::ship::movement_tests::fleet_world();
     crate::ship::set_formation(&mut w, Side::Player, Some(crate::ship::Formation::Column), true);
     w.entity_mut(ids[1]).insert(Tower { towee: ids[4] });
-    crate::ship::fleet_follow(&mut w);
+    crate::helm::steer_now(&mut w);
     assert!(!w.get::<crate::ship::FleetPilot>(ids[1]).unwrap().hold);
     assert!(w.get::<crate::ship::FleetPilot>(ids[2]).unwrap().hold);
 }
