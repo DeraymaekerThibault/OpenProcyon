@@ -389,14 +389,17 @@ mod tests {
         let a = parse(&profile["asteroids"]).unwrap();
         let show = parse(&profile["_asteroids_showcase"]).unwrap();
         assert!(a.active() && show.active());
-        assert_eq!((a.brightness, a.tint, a.vary, a.tile, a.detail, a.shine, a.glow, a.rim), (1.06, 0.05, 0.0, 1.25, 1.2, 0.05, 0.0, 0.0));
-        assert!((1.0..=1.1).contains(&a.brightness) && (1.0..=1.1).contains(&show.brightness));
-        assert_eq!(show.glow, 0.0);
+        assert_eq!((a.brightness, a.tint, a.vary, a.tile, a.detail, a.shine, a.glow, a.rim), (1.28, 0.05, 0.0, 1.0, 1.15, 0.04, 0.0, 0.0));
+        assert_eq!((show.brightness, show.glow, show.rim), (1.32, 0.0, 0.0));
+        // The rock rule's cavity is 0.23. 1.28 still leaves a fully dark crevice near a white classic texel, with glow and rim off.
+        assert!(a.brightness * (1.0 - 0.23) >= 0.95);
+        assert_eq!((a.glow, show.glow, a.rim, show.rim), (0.0, 0.0, 0.0, 0.0));
+        assert!(a.brightness <= 1.35 && show.brightness <= 1.35);
         let mesh = a.mesh.unwrap();
         let shown = show.mesh.unwrap();
         assert!(mesh.enable && shown.enable);
-        assert_eq!((mesh.variants, mesh.seed, mesh.subdiv), (8, 11, 7));
-        assert_eq!((mesh.lumpiness, mesh.craters, mesh.crater_depth), (0.2, 4, 0.12));
+        assert_eq!((mesh.variants, mesh.seed, mesh.subdiv), (8, 11, 5));
+        assert_eq!((mesh.lumpiness, mesh.craters, mesh.crater_depth), (0.26, 6, 0.28));
         assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
     }

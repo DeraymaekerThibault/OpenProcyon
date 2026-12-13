@@ -841,12 +841,12 @@
     "rim_strength": 0.22
   },
   "asteroids": {
-    "brightness": 1.06,
+    "brightness": 1.28,
     "tint": 0.05,
     "vary": 0,
-    "tile": 1.25,
-    "detail": 1.2,
-    "shine": 0.05,
+    "tile": 1.0,
+    "detail": 1.15,
+    "shine": 0.04,
     "glow": 0,
     "glow_color": [0.86, 0.74, 0.52],
     "rim": 0,
@@ -855,32 +855,32 @@
       "enable": true,
       "variants": 8,
       "seed": 11,
-      "lumpiness": 0.2,
-      "craters": 4,
-      "crater_depth": 0.12,
-      "subdiv": 7
+      "lumpiness": 0.26,
+      "craters": 6,
+      "crater_depth": 0.28,
+      "subdiv": 5
     }
   },
   "_asteroids_showcase": {
-    "_note": "Not read. Paste over asteroids to see the rocks at the mission 1 camera (--script asteroid, dist about 95). Lighting stays near Classic. The mesh keys are the ones turned up.",
-    "brightness": 1.1,
-    "tint": 0.1,
+    "_note": "Not read. Paste over asteroids to see the rocks at the mission 1 camera (--script asteroid, dist about 95). Glow stays off. The mesh keys are the ones turned up.",
+    "brightness": 1.32,
+    "tint": 0.08,
     "vary": 0,
-    "tile": 1.5,
-    "detail": 1.4,
-    "shine": 0.12,
+    "tile": 1.15,
+    "detail": 1.3,
+    "shine": 0.08,
     "glow": 0,
     "glow_color": [0.9, 0.78, 0.55],
-    "rim": 0.06,
+    "rim": 0,
     "rim_color": [0.92, 0.8, 0.6],
     "mesh": {
       "enable": true,
       "variants": 8,
       "seed": 11,
-      "lumpiness": 0.36,
-      "craters": 7,
-      "crater_depth": 0.26,
-      "subdiv": 7
+      "lumpiness": 0.38,
+      "craters": 8,
+      "crater_depth": 0.34,
+      "subdiv": 5
     }
   },
   "bursts": {

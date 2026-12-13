@@ -1,6 +1,7 @@
-//! Not retail: CPU rock meshes for the `asteroids.mesh` key (`asteroids.rs`). One icosphere per variant, displaced by
-//! seeded value noise and a few craters, then fitted to the unit cube. The surfaces material and Bevy's lighting draw
-//! it. Nothing here reads a game file.
+//! Not retail: CPU rock meshes for the `asteroids.mesh` key (`asteroids.rs`). One icosphere per variant, cut by fracture
+//! planes, ridged noise and craters, then fitted to the unit cube. Each triangle gets a flat outward normal and a planar
+//! UV on its facing axis, so the colour texture is not stretched the way a sphere's longitude is. The surfaces material
+//! and Bevy's lighting draw it. Nothing here reads a game file.
 
 use bevy::math::ops;
 use bevy::mesh::{Mesh, SphereKind, SphereMeshBuilder, VertexAttributeValues};
@@ -23,7 +24,7 @@ pub(super) fn icosphere_triangles(subdiv: u32) -> usize {
     20 * n * n
 }
 
-/// A rock in the unit cube `[-1, 1]³`, with smooth normals, spherical UVs and tangents.
+/// A rock in the unit cube `[-1, 1]³`. Normals are flat and face outward. UVs are a planar projection per triangle.
 pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
     let seed = carve.seed.wrapping_add(variant.wrapping_mul(0x9E37_79B1));
     let mut mesh = SphereMeshBuilder::new(1.0, SphereKind::Ico { subdivisions: carve.subdiv }).build();
@@ -31,30 +32,38 @@ pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
         return mesh;
     };
     let base: Vec<[f32; 3]> = src.clone();
+    let indices = indices_u32(&mesh);
     let craters = crater_list(seed, carve.craters, carve.crater_depth);
     let mut shaped = Vec::with_capacity(base.len());
     for p in &base {
         let radial = Vec3::from_array(*p).normalize_or(Vec3::Y);
         let n = fbm(radial, seed);
-        let mut radius = (1.0 + (n * 2.0 - 1.0) * carve.lumpiness).clamp(0.45, 1.6);
+        let ridge = 1.0 - (fbm(radial * 2.4, seed.wrapping_add(7)) * 2.0 - 1.0).abs();
+        let radius = (1.0 + ((n * 0.55 + ridge * 0.45) * 2.0 - 1.0) * carve.lumpiness).clamp(0.5, 1.55);
+        shaped.push((radial * radius).to_array());
+    }
+    for p in &mut shaped {
+        *p = fracture(Vec3::from_array(*p), seed).to_array();
+    }
+    for p in &mut shaped {
+        let mut pos = Vec3::from_array(*p);
+        let dir = pos.normalize_or(Vec3::Y);
         for crater in &craters {
-            let along = radial.dot(crater.dir);
+            let along = dir.dot(crater.dir);
             if along <= crater.gate {
                 continue;
             }
-            let t = (along - crater.gate) / (1.0 - crater.gate);
-            let fall = t * t * (3.0 - 2.0 * t);
-            radius -= crater.depth * fall;
+            let t = ((along - crater.gate) / (1.0 - crater.gate)).clamp(0.0, 1.0);
+            let s = t * t * (3.0 - 2.0 * t);
+            pos -= dir * (crater.depth * s * s);
         }
-        shaped.push((radial * radius.clamp(0.4, 1.7)).to_array());
+        if pos.length_squared() < 0.16 {
+            pos = dir * 0.4;
+        }
+        *p = pos.to_array();
     }
     fit_unit_cube(&mut shaped);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, shaped);
-    mesh.compute_normals();
-    repair_normals(&mut mesh);
-    if mesh.generate_tangents().is_err() {
-        analytical_tangents(&mut mesh);
-    }
+    facet(&mut mesh, &shaped, &indices);
     mesh
 }
 
@@ -106,8 +115,8 @@ fn crater_list(seed: u32, count: u32, depth: f32) -> Vec<Crater> {
     (0..count)
         .map(|i| {
             let dir = direction(i, seed);
-            let angle = 0.28 + hash01(i, 3, 0, seed) * 0.38;
-            let depth = depth * (0.55 + 0.45 * hash01(i, 4, 0, seed));
+            let angle = 0.55 + hash01(i, 3, 0, seed) * 0.4;
+            let depth = depth * (0.8 + 0.2 * hash01(i, 4, 0, seed));
             Crater { dir, gate: ops::cos(angle), depth }
         })
         .collect()
@@ -146,6 +155,75 @@ fn hash01(x: u32, y: u32, z: u32, seed: u32) -> f32 {
     (n & 0x00FF_FFFF) as f32 / 16_777_215.0
 }
 
+/// Flat cuts. Each plane shaves whatever sticks past it, so the outline is a faceted rock rather than a lumpy ball.
+fn fracture(pos: Vec3, seed: u32) -> Vec3 {
+    let mut p = pos;
+    for i in 0..6 {
+        let n = direction(i + 40, seed);
+        let offset = 0.55 + hash01(i, 9, 1, seed) * 0.22;
+        let along = p.dot(n);
+        if along > offset {
+            p -= n * (along - offset);
+        }
+    }
+    p
+}
+
+fn indices_u32(mesh: &Mesh) -> Vec<u32> {
+    match mesh.indices() {
+        Some(bevy::mesh::Indices::U32(ix)) => ix.clone(),
+        Some(bevy::mesh::Indices::U16(ix)) => ix.iter().copied().map(u32::from).collect(),
+        None => Vec::new(),
+    }
+}
+
+/// One vertex per corner, so a triangle can have its own planar UV and a single outward normal.
+fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32]) {
+    let mut out_pos = Vec::with_capacity(indices.len());
+    let mut normals = Vec::with_capacity(indices.len());
+    let mut uvs = Vec::with_capacity(indices.len());
+    let mut tangents = Vec::with_capacity(indices.len());
+    let mut out_ix = Vec::with_capacity(indices.len());
+    for (tri, corner) in indices.chunks(3).enumerate() {
+        if corner.len() < 3 {
+            break;
+        }
+        let (a, b, c) = (Vec3::from_array(positions[corner[0] as usize]), Vec3::from_array(positions[corner[1] as usize]), Vec3::from_array(positions[corner[2] as usize]));
+        let centroid = (a + b + c) / 3.0;
+        let mut normal = (b - a).cross(c - a);
+        if normal.dot(centroid) < 0.0 {
+            normal = -normal;
+        }
+        normal = normal.normalize_or(centroid.normalize_or(Vec3::Y));
+        let (axis_u, axis_v, tangent) = planar_axes(normal);
+        let w = if tangent.cross(axis_v).dot(normal) >= 0.0 { 1.0 } else { -1.0 };
+        for (k, p) in [a, b, c].into_iter().enumerate() {
+            out_pos.push(p.to_array());
+            normals.push(normal.to_array());
+            uvs.push([p.dot(axis_u) * 0.5 + 0.5, p.dot(axis_v) * 0.5 + 0.5]);
+            tangents.push([tangent.x, tangent.y, tangent.z, w]);
+            out_ix.push((tri * 3 + k) as u32);
+        }
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    mesh.insert_indices(bevy::mesh::Indices::U32(out_ix));
+}
+
+/// The two axes of a planar UV, and the 3D direction of increasing U. The dropped axis is the normal's strongest one.
+fn planar_axes(normal: Vec3) -> (Vec3, Vec3, Vec3) {
+    let a = normal.abs();
+    if a.x >= a.y && a.x >= a.z {
+        (Vec3::Y, Vec3::Z, Vec3::Y)
+    } else if a.y >= a.z {
+        (Vec3::X, Vec3::Z, Vec3::X)
+    } else {
+        (Vec3::X, Vec3::Y, Vec3::X)
+    }
+}
+
 fn fit_unit_cube(positions: &mut [[f32; 3]]) {
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
@@ -159,34 +237,6 @@ fn fit_unit_cube(positions: &mut [[f32; 3]]) {
     for p in positions {
         *p = ((Vec3::from_array(*p) - center) / half).to_array();
     }
-}
-
-fn repair_normals(mesh: &mut Mesh) {
-    let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return };
-    let positions: Vec<[f32; 3]> = positions.clone();
-    let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { return };
-    let fixed: Vec<[f32; 3]> = normals
-        .iter()
-        .zip(positions.iter())
-        .map(|(n, p)| {
-            let v = Vec3::from_array(*n);
-            if v.is_finite() && v.length_squared() > 1e-8 { v.normalize().to_array() } else { Vec3::from_array(*p).normalize_or(Vec3::Y).to_array() }
-        })
-        .collect();
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, fixed);
-}
-
-fn analytical_tangents(mesh: &mut Mesh) {
-    let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { return };
-    let tangents: Vec<[f32; 4]> = normals
-        .iter()
-        .map(|n| {
-            let normal = Vec3::from_array(*n).normalize_or(Vec3::Y);
-            let tangent = normal.cross(Vec3::Y).normalize_or(Vec3::X);
-            [tangent.x, tangent.y, tangent.z, 1.0]
-        })
-        .collect();
-    mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
 }
 
 #[cfg(test)]
@@ -225,6 +275,50 @@ mod tests {
         }
         assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_UV_0), Some(VertexAttributeValues::Float32x2(_))));
         assert!(matches!(mesh.attribute(Mesh::ATTRIBUTE_TANGENT), Some(VertexAttributeValues::Float32x4(_))));
+        let positions = positions(&mesh);
+        let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
+        let ix = super::indices_u32(&mesh);
+        let mut outward = 0.0;
+        let mut faces = 0.0;
+        for tri in ix.chunks(3) {
+            let (a, b, c) = (Vec3::from_array(positions[tri[0] as usize]), Vec3::from_array(positions[tri[1] as usize]), Vec3::from_array(positions[tri[2] as usize]));
+            let n = Vec3::from_array(normals[tri[0] as usize]);
+            let dot = n.dot((a + b + c) / 3.0);
+            assert!(dot > -0.05, "a face points inward: {dot}");
+            outward += dot;
+            faces += 1.0;
+        }
+        assert!(outward / faces > 0.35, "normals face out of the rock on average");
+    }
+
+    #[test]
+    fn planar_uvs_do_not_stretch_a_triangle_far_from_its_neighbours() {
+        let mesh = build_rock(sample(), 1);
+        let positions = positions(&mesh);
+        let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+            Some(VertexAttributeValues::Float32x2(uvs)) => uvs,
+            _ => panic!("uvs"),
+        };
+        let ix = super::indices_u32(&mesh);
+        let mut ratios = Vec::new();
+        for tri in ix.chunks(3) {
+            let (a, b, c) = (Vec3::from_array(positions[tri[0] as usize]), Vec3::from_array(positions[tri[1] as usize]), Vec3::from_array(positions[tri[2] as usize]));
+            let world = (b - a).cross(c - a).length() * 0.5;
+            if world < 1e-6 {
+                continue;
+            }
+            let (ua, ub, uc) = (Vec2::from_array(uvs[tri[0] as usize]), Vec2::from_array(uvs[tri[1] as usize]), Vec2::from_array(uvs[tri[2] as usize]));
+            let uv_area = (ub - ua).perp_dot(uc - ua).abs() * 0.5;
+            assert!(ua.is_finite() && ub.is_finite() && uc.is_finite());
+            ratios.push(uv_area / world);
+        }
+        assert!(ratios.len() > 100, "enough faces to judge stretch");
+        ratios.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mid = ratios[ratios.len() / 2];
+        let (min, max) = (ratios[0], ratios[ratios.len() - 1]);
+        assert!(mid > 1e-4, "the texture covers the rock");
+        assert!(min / mid > 0.35, "tightest triangle {min} vs median {mid}");
+        assert!(max / mid < 2.5, "most stretched triangle {max} vs median {mid}");
     }
 
     #[test]
