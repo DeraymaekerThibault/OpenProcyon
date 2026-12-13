@@ -227,9 +227,14 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             }
             // Not retail: `OP Follow Group`. A later order of any kind (path, attack, ram, hold, clear) replaces it; the mission AI keeps the
             // station (rules/systems/mission_ai.rs).
+            // PROVISIONAL (#288 step 2b): on a Captain_Human ship, which the mission AI never keeps on station, a player's move order
+            // stands, as before the order slot.
             Fx::Follow { units, group, station, distance } => each_ship(ships, units, |s| {
-                s.order.push(crate::helm::Order::Follow(crate::rules::FollowOrder { group: group.clone(), station, distance, leader: None }));
                 s.mission.stop_at_end = false;
+                if s.mission.human && s.order.destination().is_some() {
+                    return;
+                }
+                s.order.push(crate::helm::Order::Follow(crate::rules::FollowOrder { group: group.clone(), station, distance, leader: None }));
             }),
             Fx::Dock(dockers, dockees) => {
                 for d in dockers {
@@ -402,11 +407,11 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
                 each_dragon(env.dragons, &u, |d| add_once(&mut d.attack, &g));
                 each_ship(ships, u, |s| s.order.attack(&g, false));
             }
-            // Only script-given orders are cleared: the human's own course and throttle stay.
+            // Only script-given orders are cleared: the human's own course and throttle, and a player's move order to a captain, stay.
             Fx::Clear(u) => {
                 each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
-                    s.order.push(crate::helm::Order::None);
+                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)));
                     if !s.primary {
                         s.ship.waypoints.clear();
                         s.ship.order = EngineOrder::Stop;

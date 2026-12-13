@@ -1481,8 +1481,6 @@ pub fn plugin(app: &mut App) {
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// Stop and cancel end a captain's target (the original's cancel clears the ship's slot). PROVISIONAL: a command ship keeps its
-/// attack click, as before the slot; whether the original's cancel clears a human command ship's target is not read.
 /// A captain's move order ends (`helm::Order::Move`); any other order stands.
 fn end_move(world: &mut World, ship: Entity) {
     if let Some(mut o) = world.get_mut::<crate::helm::Order>(ship) {
@@ -1490,6 +1488,8 @@ fn end_move(world: &mut World, ship: Entity) {
     }
 }
 
+/// Stop and cancel end a captain's target (the original's cancel clears the ship's slot). PROVISIONAL: a command ship keeps its
+/// attack click, as before the slot; whether the original's cancel clears a human command ship's target is not read.
 fn clear_target(world: &mut World, ship: Entity) {
     if world.get::<Commander>(ship).is_none()
         && let Some(mut slot) = world.get_mut::<crate::ship::TargetSlot>(ship)

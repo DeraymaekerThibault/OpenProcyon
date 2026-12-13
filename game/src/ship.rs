@@ -1118,6 +1118,10 @@ pub fn reconcile_fleets(world: &mut World) {
             // PROVISIONAL joins/captures start detached; inherit fleet cease-fire, not a guessed formation slot.
             if joined || world.get::<FleetPilot>(*e).is_none() {
                 world.entity_mut(*e).insert(FleetPilot { hold_fire: f.cease_fire, ..default() });
+                // A move order belongs to the pilot it was given to: it ends with the old one.
+                if let Some(mut o) = world.get_mut::<crate::helm::Order>(*e) {
+                    o.end_move();
+                }
             }
         }
         // Each human's command ship heads its fleet; one lost (sunk, captured) hands over to the fleet's first ship.

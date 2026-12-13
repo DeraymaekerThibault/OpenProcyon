@@ -1371,6 +1371,17 @@ fn promotion_leaves_both_target_slots_alone() {
     assert_eq!(*w.get::<crate::combat::ManualFire>(ids[1]).unwrap(), crate::combat::ManualFire::default());
 }
 
+/// A captured captain joins its new owner's fleet with a new pilot: the old owner's move order ends with the old one.
+#[test]
+#[ignore = "needs imported assets"]
+fn a_ship_that_changes_fleet_drops_its_old_move_order() {
+    let (mut w, ids) = fleet_world();
+    FleetPilot::move_to(&mut w, ids[1], Vec3::X * 100.0);
+    w.get_mut::<Ship>(ids[1]).unwrap().side = Side::Enemy;
+    reconcile_fleets(&mut w);
+    assert_eq!(w.get::<crate::helm::Order>(ids[1]).unwrap().destination(), None);
+}
+
 #[test]
 fn a_new_move_order_is_taken_at_once() {
     let mut w = World::new();
