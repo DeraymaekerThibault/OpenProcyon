@@ -512,29 +512,37 @@ struct BreakSurvey {
     key: u32,
 }
 
-/// Meshes under the fragment the shard swap did not take, plus any blended mesh the death effect spawned beside it.
-/// The swap only sees `Added` materials of the kinds it styles, so a blend primitive or an effect mesh never logged `where=hidden`.
+/// Meshes under the fragment the shard swap did not take. The death effect is left alone: hiding it broke the flash core,
+/// and the pale shell was not one of its meshes. A separate line lists every mesh inside the parent's bounds.
 fn survey_break(
     mut commands: Commands,
     look: Res<Look>,
     notes: Option<Res<BreakNotes>>,
     shards: Query<(Entity, &crate::combat::BreakShard, Option<&BreakSurvey>)>,
     children: Query<&Children>,
-    meshes: Query<&Mesh3d>,
     surfaces: Query<&MeshMaterial3d<SurfaceMaterial>>,
     standards: Query<&MeshMaterial3d<StandardMaterial>>,
     names: Query<&bevy::gltf::GltfMaterialName>,
     plain: Res<Assets<StandardMaterial>>,
     styled: Res<Assets<SurfaceMaterial>>,
-    effects: Query<(Entity, &GlobalTransform, Option<&Children>), With<crate::fx::Fx>>,
+    effects: Query<&GlobalTransform, With<crate::fx::Fx>>,
+    mut listed: Local<Vec<Vec3>>,
+    world: Query<(Entity, &GlobalTransform, &Mesh3d, Option<&Debris>, Option<&crate::fx::ParticleGroup>, Has<crate::fx::Fx>)>,
+    mesh_assets: Res<Assets<Mesh>>,
+    parents: Query<&ChildOf>,
+    fx_lib: Option<Res<crate::fx::FxLib>>,
 ) {
     let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.as_ref()).filter(|m| m.enable && m.shards) else { return };
     for (root, shard, survey) in &shards {
         let mut under = Vec::new();
         descendants(root, &children, &mut under);
-        let mesh_ents: Vec<Entity> = under.into_iter().filter(|e| meshes.get(*e).is_ok()).collect();
+        let mesh_ents: Vec<Entity> = under.into_iter().filter(|e| world.get(*e).is_ok()).collect();
         if mesh_ents.is_empty() {
             continue;
+        }
+        if listed.iter().all(|p| p.distance_squared(shard.at) >= 0.01) {
+            listed.push(shard.at);
+            log_nearby(shard, root, &world, &mesh_assets, &parents, &effects, &surfaces, &standards, &names, &plain, &styled, fx_lib.as_deref());
         }
         let mut skipped = Vec::new();
         for e in &mesh_ents {
@@ -545,28 +553,13 @@ fn survey_break(
                 skipped.push(hit);
             }
         }
+        // Count the death effect. Do not hide it: its meshes are the retail flash, and the shell was not one of them
+        // (`skipped=none` while `effects=1`).
         let mut effects_n = 0usize;
-        let reach = (shard.extent * 1.5).max(2.0);
-        for (fx, gt, kids) in &effects {
-            if gt.translation().distance_squared(shard.at) > reach * reach {
-                continue;
-            }
-            effects_n += 1;
-            let mut extra = vec![fx];
-            if let Some(kids) = kids {
-                extra.extend(kids.iter());
-            }
-            for e in extra {
-                if meshes.get(e).is_err() {
-                    continue;
-                }
-                let Some(mut hit) = mesh_skip(e, &surfaces, &standards, &names, &plain, &styled) else { continue };
-                let unloaded = hit.reason == "unloaded";
-                hit.reason = "fx-mesh";
-                if !unloaded {
-                    commands.entity(e).insert((Visibility::Hidden, RockLook));
-                }
-                skipped.push(hit);
+        let reach = (shard.extent * 0.65).max(1.0);
+        for gt in &effects {
+            if gt.translation().distance_squared(shard.at) <= reach * reach {
+                effects_n += 1;
             }
         }
         let key = ((mesh_ents.len() as u32) << 16) | ((effects_n as u32) << 8) | skipped.len() as u32;
@@ -579,6 +572,71 @@ fn survey_break(
         log_breakup(shard.slot, drawn, spec.debris, debris_material, mesh_ents.len(), &skipped_text, effects_n);
         commands.entity(root).insert(BreakSurvey { key });
     }
+}
+
+/// One line per break: every mesh whose origin, or a particle quad, sits inside the parent's bounds.
+fn log_nearby(
+    shard: &crate::combat::BreakShard,
+    root: Entity,
+    world: &Query<(Entity, &GlobalTransform, &Mesh3d, Option<&Debris>, Option<&crate::fx::ParticleGroup>, Has<crate::fx::Fx>)>,
+    mesh_assets: &Assets<Mesh>,
+    parents: &Query<&ChildOf>,
+    effects: &Query<&GlobalTransform, With<crate::fx::Fx>>,
+    surfaces: &Query<&MeshMaterial3d<SurfaceMaterial>>,
+    standards: &Query<&MeshMaterial3d<StandardMaterial>>,
+    names: &Query<&bevy::gltf::GltfMaterialName>,
+    plain: &Assets<StandardMaterial>,
+    styled: &Assets<SurfaceMaterial>,
+    fx_lib: Option<&crate::fx::FxLib>,
+) {
+    let reach = (shard.extent * 0.65).max(1.0);
+    let reach2 = reach * reach;
+    let under = |entity: Entity, of: Entity| entity == of || parents.iter_ancestors(entity).any(|a| a == of);
+    let effect_entity = |entity: Entity| effects.get(entity).is_ok() || parents.iter_ancestors(entity).any(|a| effects.get(a).is_ok());
+    let mut rows = Vec::new();
+    for (e, gt, mesh, debris, particle, has_fx) in world {
+        let mut near = gt.translation().distance_squared(shard.at) <= reach2;
+        if !near && particle.is_some() {
+            // Particle batches sit at the origin; their quads are in world space.
+            if let Some(bevy::mesh::VertexAttributeValues::Float32x3(pts)) = mesh_assets.get(&mesh.0).and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION)) {
+                near = pts.iter().take(8000).any(|p| gt.transform_point(Vec3::from_array(*p)).distance_squared(shard.at) <= reach2);
+            }
+        }
+        if !near {
+            continue;
+        }
+        let source = if debris.is_some_and(|d| d.puff) {
+            "puff"
+        } else if debris.is_some() {
+            "debris"
+        } else if under(e, root) {
+            "fragment"
+        } else if under(e, shard.parent) {
+            "parent"
+        } else if particle.is_some() || has_fx || effect_entity(e) {
+            "effect"
+        } else {
+            "other"
+        };
+        let alpha = if let Some(group) = particle {
+            if group.additive { "add" } else { "blend" }
+        } else if let Ok(mat) = surfaces.get(e) {
+            styled.get(&mat.0).map(|m| alpha_label(m.base.alpha_mode)).unwrap_or("none")
+        } else if let Ok(mat) = standards.get(e) {
+            plain.get(&mat.0).map(|m| alpha_label(m.alpha_mode)).unwrap_or("none")
+        } else {
+            "none"
+        };
+        let name =
+            names.get(e).map(|n| n.0.clone()).unwrap_or_else(|_| particle.and_then(|g| fx_lib.and_then(|lib| lib.texture_name(g.texture)).map(str::to_string)).unwrap_or_default());
+        let name = name.replace([';', ':', ' '], "_");
+        let name = if name.is_empty() { "-".to_string() } else { name };
+        rows.push(format!("{}:{source}:{alpha}:{name}", e.index()));
+    }
+    rows.sort();
+    let count = rows.len();
+    let body = if rows.is_empty() { "-".to_string() } else { rows.join(";") };
+    info!("asteroid breakup survey: slot={slot} count={count} {body}", slot = shard.slot);
 }
 
 fn descendants(root: Entity, children: &Query<&Children>, out: &mut Vec<Entity>) {

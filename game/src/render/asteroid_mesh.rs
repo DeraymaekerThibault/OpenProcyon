@@ -46,26 +46,9 @@ pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> (Mesh, u
         return (mesh, 0);
     }
     let caps = (piece_ix.len() / 3).saturating_sub(cap_from) as u32;
-    // Sit the cap just proud of the rim, then fit. Otherwise the cap and the shell edge share a plane and the
-    // depth test punches holes through the cut.
-    lift_cap(&mut piece, &piece_ix, cap_from, -n, 0.004);
     fit_unit_cube(&mut piece);
     facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease), cap_from, -n);
     (mesh, caps)
-}
-
-/// Move each cap vertex along `outward` once. The shell rim stays, so the cap is no longer coplanar with it.
-fn lift_cap(positions: &mut [[f32; 3]], indices: &[u32], cap_from: usize, outward: Vec3, distance: f32) {
-    let n = outward.normalize_or(Vec3::Y) * distance;
-    let mut seen = vec![false; positions.len()];
-    for &idx in indices.iter().skip(cap_from.saturating_mul(3)) {
-        let i = idx as usize;
-        if i >= positions.len() || seen[i] {
-            continue;
-        }
-        seen[i] = true;
-        positions[i] = (Vec3::from_array(positions[i]) + n).to_array();
-    }
 }
 
 /// `mesh` is in the unit cube. Returns a copy whose vertices fill `min`..`max`, so the asteroid entity's transform can stay put.
@@ -226,7 +209,16 @@ pub(super) fn puff_image() -> Image {
             data[i + 3] = (fall * 230.0) as u8;
         }
     }
-    Image::new(Extent3d { width: N, height: N, depth_or_array_layers: 1 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, bevy::asset::RenderAssetUsages::default())
+    let mut image = Image::new(
+        Extent3d { width: N, height: N, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    );
+    // Nearest filtering turns this stamp into a grid of squares over the explosion core. Blend stays smooth.
+    image.sampler = bevy::image::ImageSampler::linear();
+    image
 }
 
 /// One camera-facing quad for the dust puff. Not a collider, and not a faceted sphere.
@@ -323,8 +315,10 @@ fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 
                 let (j, k) = ((o + 1) % 3, (o + 2) % 3);
                 let a = cross(p[j], p[o], s[j], s[o]);
                 let b = cross(p[k], p[o], s[k], s[o]);
-                push(&mut out, &mut ix, p[j], a, b);
-                push(&mut out, &mut ix, p[j], b, p[k]);
+                // (j, k, o) is the original winding. o is outside, so the kept pair is j, k and the cut points a, b.
+                // (j, a, b) ran that edge backwards and left a band of inward faces along the seam.
+                push(&mut out, &mut ix, p[j], p[k], b);
+                push(&mut out, &mut ix, p[j], b, a);
                 rim.push((a, b));
             }
             _ => {}
@@ -848,6 +842,24 @@ mod tests {
         }
         // 3×3 square minus the 2×1 bite.
         assert!((area - 7.0).abs() < 1e-3, "cap area {area} does not match the loop");
+    }
+
+    #[test]
+    fn clipping_a_triangle_keeps_the_original_winding_on_both_sides_of_the_cut() {
+        // CCW in XY, normal +Z. The plane x = 0.5 leaves two vertices inside, which is the seam case.
+        let positions = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0]];
+        let (pos, ix, _) = clip(&positions, &[0, 1, 2], Vec3::X, 0.5);
+        assert!(ix.len() >= 6, "two-inside split");
+        for tri in ix.chunks(3) {
+            let (a, b, c) = (Vec3::from_array(pos[tri[0] as usize]), Vec3::from_array(pos[tri[1] as usize]), Vec3::from_array(pos[tri[2] as usize]));
+            assert!((b - a).cross(c - a).dot(Vec3::Z) > 0.0, "seam triangle wound inward");
+        }
+        // One vertex inside: only (2, 0, 0) is past x = 1.5.
+        let positions = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        let (pos, ix, _) = clip(&positions, &[0, 1, 2], Vec3::X, 1.5);
+        assert_eq!(ix.len(), 3);
+        let (a, b, c) = (Vec3::from_array(pos[ix[0] as usize]), Vec3::from_array(pos[ix[1] as usize]), Vec3::from_array(pos[ix[2] as usize]));
+        assert!((b - a).cross(c - a).dot(Vec3::Z) > 0.0, "one-inside triangle wound inward");
     }
 
     fn uv_ratios(mesh: &Mesh) -> Vec<f32> {
