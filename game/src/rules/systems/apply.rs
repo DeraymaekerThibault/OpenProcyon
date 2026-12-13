@@ -230,7 +230,7 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             // PROVISIONAL (#288 step 2b): on a Captain_Human ship, which the mission AI never keeps on station, a player's move order
             // stands, as before the order slot.
             Fx::Follow { units, group, station, distance } => each_ship(ships, units, |s| {
-                s.mission.stop_at_end = false;
+                s.helmsman.stop_at_end = false;
                 if s.mission.human && s.order.destination().is_some() {
                     return;
                 }
@@ -239,8 +239,8 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             Fx::Dock(dockers, dockees) => {
                 for d in dockers {
                     // docking.rs steers and stops the docker itself
-                    if let Ok(RuleShipItem { mission: mut ms, .. }) = ships.get_mut(d) {
-                        ms.stop_at_end = false;
+                    if let Ok(RuleShipItem { helmsman: mut hm, .. }) = ships.get_mut(d) {
+                        hm.stop_at_end = false;
                     }
                     if let Some(t) = dockees.first() {
                         env.dock.write(DockMsg::Dock { docker: d, dockee: *t });
@@ -411,7 +411,8 @@ pub(in crate::rules) fn apply(fxs: Vec<Fx>, env: &mut FxEnv, commands: &mut Comm
             Fx::Clear(u) => {
                 each_dragon(env.dragons, &u, |d| d.attack.clear());
                 each_ship(ships, u, |s| {
-                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)));
+                    let primary = s.primary;
+                    s.order.end_if(|o| !matches!(o, crate::helm::Order::Move(_)) && !(primary && matches!(o, crate::helm::Order::Course)));
                     if !s.primary {
                         s.ship.waypoints.clear();
                         s.ship.order = EngineOrder::Stop;

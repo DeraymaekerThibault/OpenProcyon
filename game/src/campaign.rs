@@ -21,8 +21,6 @@ pub struct MissionShip {
     pub ordered: Option<Entity>,
     pub flag: String,
     pub banner: String,
-    /// Moving on a script order ('to end' path or chase): halt once it runs out instead of sailing on (docs/re/movement.md).
-    pub stop_at_end: bool,
     /// Per-ship 'Create Lifeboats' flag (rule `Set Lifeboat Creation State`): false until a rule sets it. Mission-start saves restart
     /// the mission, so the rules re-apply it and nothing else needs to persist it.
     pub create_lifeboats: bool,
@@ -30,8 +28,6 @@ pub struct MissionShip {
     pub human: bool,
     /// 'Set Group/Unit Warning Shot Mode': its shells do no damage (mission 5's dummy charge).
     pub warning_shots: bool,
-    /// The course it was on when a tow took it; it sails on from there once the tow ends (`rules::systems` AI).
-    pub towed_course: Option<Vec<Vec3>>,
     /// The current throttle a rule last set ('Set Group Throttle Percent'): the ship sails at it while its captain has no target and
     /// no path end or follow order sets one. It is no cap: a captain's attack throttle or a path end replaces it while they act.
     pub throttle: Option<f32>,
@@ -50,11 +46,9 @@ impl Default for MissionShip {
             ordered: None,
             flag: String::new(),
             banner: String::new(),
-            stop_at_end: false,
             create_lifeboats: false,
             human: false,
             warning_shots: false,
-            towed_course: None,
             throttle: None,
         }
     }

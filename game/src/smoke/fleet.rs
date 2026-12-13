@@ -114,7 +114,7 @@ fn hunt_m3(world: &mut World, frame: u32) {
     if frame == 80 {
         assert!(world.resource::<crate::rules::BattleScript>().script.nis, "spotting starts NIS");
         assert_eq!(world.get::<Ship>(primary).unwrap().speed, 0.0, "helm motion stops during NIS");
-        let pirate = world.get::<campaign::MissionShip>(exile).unwrap();
+        let pirate = world.get::<crate::helm::Helmsman>(exile).unwrap();
         assert!(world.get::<crate::helm::Order>(exile).unwrap().looping().is_none() && pirate.stop_at_end, "Exile retreats instead of patrolling/attacking");
         assert!(world.get::<crate::ship::TargetSlot>(exile).and_then(crate::ship::TargetSlot::target).is_none(), "Exile must not engage");
     }

@@ -75,7 +75,9 @@ fn a_formation_slot_beyond_the_zone_is_not_clamped() {
 
 fn zone_app() -> App {
     let mut app = App::new();
-    app.add_plugins(MinimalPlugins).add_systems(Update, think);
+    // The border check is the helm's (`helm::steer`).
+    app.add_plugins(MinimalPlugins).add_systems(Update, crate::helm::steer);
+    app.insert_resource(crate::combat::Library { classes: vec![crate::fixed_tests::synthetic_class()], guns: default(), bullets: default(), names: default(), clips: default() });
     app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100)));
     app
 }

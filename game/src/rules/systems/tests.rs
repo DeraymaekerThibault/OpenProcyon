@@ -175,7 +175,7 @@ fn a_group_throttle_sets_the_current_throttle_of_every_ship_on_every_map() {
             app.insert_resource(crate::scenario::Battle { campaign: false });
         }
         // The scripted captains run too: a computer ship without a target keeps the rules' throttle from tick to tick.
-        app.add_systems(Update, mission_ai.after(update));
+        app.add_systems(Update, (mission_ai, crate::helm::steer).chain().after(update));
         let own = order_ship(&mut app, 1, "Player0 Group", Vec3::ZERO);
         app.world_mut().entity_mut(own).insert(PlayerShip);
         let escort = order_ship(&mut app, 2, "Player0 Group", Vec3::new(30.0, 0.0, 0.0));
@@ -250,18 +250,19 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         .init_resource::<Time>()
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
-        .add_systems(Update, mission_ai);
+        .add_systems(Update, (mission_ai, crate::helm::steer).chain());
     let ship = Ship { heading: 0.0, speed: 5.0, order: EngineOrder::Full, ..Ship::new(0, Side::Player) };
     let n = lib.classes[0].sections.len();
     let health = || Health { sections: vec![1.0; n], core: 1.0, destroyed: false, struck: false };
     app.insert_resource(lib);
-    let ms = |stop| MissionShip { id: -1, name: "Test".into(), hold_fire: true, visible: true, stance: Stance::Dummy, stop_at_end: stop, ..Default::default() };
+    let ms = || MissionShip { id: -1, name: "Test".into(), hold_fire: true, visible: true, stance: Stance::Dummy, ..Default::default() };
+    let hm = |stop| crate::helm::Helmsman { stop_at_end: stop, ..default() };
     let path = |looping: Option<Vec<Vec3>>| crate::helm::Order::Path { looping };
-    let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true), path(None))).id();
-    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship.clone() }, health(), Transform::default(), ms(true), path(None))).id();
-    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship.clone() }, health(), Transform::default(), ms(true), path(None))).id();
-    let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(true), path(Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
-    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship.clone() }, health(), Transform::default(), ms(true), path(None))).id();
+    let done = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let en_route = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -500.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let turning = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, 500.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
+    let looping = app.world_mut().spawn((ship.clone(), health(), Transform::default(), ms(), hm(true), path(Some(vec![Vec3::new(0.0, 0.0, -500.0)])))).id();
+    let near = app.world_mut().spawn((Ship { waypoints: vec![Vec3::new(0.0, 0.0, -1.0)], ..ship.clone() }, health(), Transform::default(), ms(), hm(true), path(None))).id();
     let attack = || crate::helm::Order::Attack { groups: vec!["Target".into()], ram: false };
     let target = side_for(&app, "Target");
     let foe = app
@@ -280,7 +281,8 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
             Ship { waypoints: route.clone(), ..ship.clone() },
             health(),
             Transform::from_xyz(300.0, 0.0, 0.0),
-            MissionShip { stance: Stance::Persistent, ..ms(true) },
+            MissionShip { stance: Stance::Persistent, ..ms() },
+            hm(true),
             attack(),
         ))
         .id();
@@ -291,7 +293,8 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
             Ship { order: EngineOrder::Full, ..ship.clone() },
             health(),
             Transform::from_xyz(300.0, 0.0, 0.0),
-            MissionShip { stance: Stance::Persistent, throttle: Some(0.3), ..ms(true) },
+            MissionShip { stance: Stance::Persistent, throttle: Some(0.3), ..ms() },
+            hm(true),
             attack(),
             crate::ship::FleetPilot { hold: true, ..default() },
         ))
@@ -304,7 +307,7 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
     assert_eq!(app.world().get::<Ship>(persistent).unwrap().waypoints, route, "persistent attack order must not cancel the scripted swoop");
     let order = |e| app.world().get::<Ship>(e).unwrap().order;
     assert_eq!(order(done), EngineOrder::Stop, "finished route stops");
-    assert!(!app.world().get::<MissionShip>(done).unwrap().stop_at_end);
+    assert!(!app.world().get::<crate::helm::Helmsman>(done).unwrap().stop_at_end);
     assert_eq!(order(en_route), EngineOrder::Full, "still on its path");
     assert_eq!(app.world().get::<Ship>(en_route).unwrap().throttle, Some(1.0), "aligned with its point: full throttle");
     let held = app.world().get::<Ship>(turning).unwrap().throttle.unwrap();
@@ -323,10 +326,10 @@ fn mission_ships_halt_when_their_script_route_runs_out() {
         })
         .unwrap();
     let ship = app.world().get::<Ship>(persistent).unwrap();
-    let mission = app.world().get::<MissionShip>(persistent).unwrap();
+    let helmsman = app.world().get::<crate::helm::Helmsman>(persistent).unwrap();
     assert_eq!(ship.waypoints, expected[1..]);
     assert_eq!(app.world().get::<crate::helm::Order>(persistent).unwrap(), &crate::helm::Order::Path { looping: Some(expected) }, "the path order ends the attack order");
-    assert!(!mission.stop_at_end);
+    assert!(!helmsman.stop_at_end);
 }
 
 /// The mission AI on its own, with one synthetic class and a script that has no rules: what `OP Follow Group` and an abandoned hull make
@@ -342,7 +345,7 @@ fn ai_world() -> App {
         .init_resource::<Time>()
         .init_resource::<crate::environment::Sensors>()
         .add_systems(PreUpdate, crate::environment::refresh_sensors)
-        .add_systems(Update, mission_ai);
+        .add_systems(Update, (mission_ai, crate::helm::steer).chain());
     app
 }
 
@@ -368,7 +371,7 @@ fn a_follower_steers_for_its_station_in_the_leaders_frame_and_keeps_its_leader()
         let order = FollowOrder { group: "Convoy".into(), station, distance: 40.0, leader: None };
         let escort = ai_ship(&mut app, "Escort", "Escort", Vec3::new(30.0, 0.0, 400.0), Some(order), 0.0);
         app.update();
-        let (ship, ms) = (app.world().get::<Ship>(escort).unwrap(), app.world().get::<MissionShip>(escort).unwrap());
+        let (ship, ms) = (app.world().get::<Ship>(escort).unwrap(), app.world().get::<crate::helm::Helmsman>(escort).unwrap());
         let follow = app.world().get::<crate::helm::Order>(escort).unwrap().follow();
         assert_eq!(follow.and_then(|f| f.leader), Some(leader), "the nearest ship of the group, not {other:?}");
         assert!(ship.waypoints.first().is_some_and(|w| w.distance(slot) < 1e-3), "{station:?}: {:?}", ship.waypoints);
