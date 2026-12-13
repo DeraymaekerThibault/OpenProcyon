@@ -352,6 +352,10 @@ pub struct NebulaDoc {
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<String>")]
     pub groups: Vec<String>,
+    /// The nebula object's map position, game axes: the computer captains' avoidance sphere. Without it, the centre of the
+    /// polygon's bounding box (#976).
+    #[serde(default, deserialize_with = "crate::data::lenient")]
+    pub pos: Option<Numbers>,
     /// The region it covers: `[x, y]` points, game axes.
     #[serde(default, deserialize_with = "lenient_list")]
     #[schemars(with = "Vec<Numbers>")]
@@ -651,7 +655,7 @@ mod tests {
                 {"type": "Island_Test", "scene": "Island", "id": 7, "pos": [5, 6, 7], "rot": [1, 0, 0, 0, 1, 0, 0, 0, 1], "player": -1, "group": "Rocks", "scene_origin": [0, 0, 2]}
             ],
             "nebulae": [{
-                "name": "Storm", "groups": ["g"], "polygon": [[0, 0], [10, 0], [10, 10]],
+                "name": "Storm", "groups": ["g"], "pos": [4, 5, 0], "polygon": [[0, 0], [10, 0], [10, 10]],
                 "cloud": {"effect": "Nebula", "points": [{"pos": [1, 2, 3], "magnitude": 40.0}], "drain": true, "occlusion": false},
                 "storm": {"effect": "SolarStorm", "points": [], "lightning": true, "lightning_recharge": 5.0, "winds": true, "wind_magnitude": 2.0, "wind_damage_frequency": 1.5},
                 "meteors": {"effect": "MeteorStorm", "points": [], "on": true, "recharge": 3.0}, "sound_distance": 250.0
@@ -699,6 +703,7 @@ mod tests {
         assert_eq!((o.pos.as_ref().unwrap().at(1), o.rot.as_ref().unwrap().numbers().count(), o.scene_origin.as_ref().unwrap().at(2)), (Some(6.0), 9, Some(2.0)));
         let n = &d.nebulae[0];
         assert_eq!((n.name.as_deref(), n.groups.as_slice(), n.polygon.len(), n.sound_distance), (Some("Storm"), ["g".to_string()].as_slice(), 3, Some(250.0)));
+        assert_eq!(n.pos.as_ref().unwrap().at(1), Some(5.0));
         let (c, st, me) = (n.cloud.as_ref().unwrap(), n.storm.as_ref().unwrap(), n.meteors.as_ref().unwrap());
         assert_eq!(
             (c.effect.as_deref(), c.drain, c.occlusion, c.points[0].magnitude, c.points[0].pos.as_ref().unwrap().at(1)),

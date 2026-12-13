@@ -50,18 +50,41 @@ fn a_lightning_point_takes_fifty_tries_at_most_and_uses_the_last() {
     }
 }
 
-/// Every nebula object is a unit sphere for the captains, wherever the nebula has travelled; a nebula without a polygon is none.
+/// Every nebula object is a unit sphere for the captains at the object's position, wherever the nebula has travelled; a nebula
+/// without `pos` uses its polygon's centre; a nebula without a polygon is none.
 #[test]
 fn every_nebula_is_an_avoidance_sphere_of_radius_one() {
     let storms = Storms::from_json(&serde_json::json!([
-        {"name": "s", "polygon": [[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]], "storm": {"effect": "SolarStorm"}},
+        {"name": "s", "pos": [150.0, 120.0, 0.0], "polygon": [[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]], "storm": {"effect": "SolarStorm"}},
         {"name": "c", "polygon": [[100.0, 100.0], [300.0, 100.0], [300.0, 300.0], [100.0, 300.0]], "storm": {"effect": "EFFECT"}},
         {"name": "none"},
     ]));
     let mut shift = StormShift::default();
     shift.0.insert("s".into(), (Vec3::new(10.0, 0.0, 0.0), Vec3::ZERO));
     let spheres = avoid_spheres(&storms, &shift);
-    assert_eq!(spheres, [(Vec3::new(210.0, 0.0, -200.0), 1.0), (Vec3::new(200.0, 0.0, -200.0), 1.0)], "plain clouds too, moved with the nebula");
+    assert_eq!(spheres, [(Vec3::new(160.0, 0.0, -120.0), 1.0), (Vec3::new(200.0, 0.0, -200.0), 1.0)], "plain clouds too, moved with the nebula");
+}
+
+/// Red Rover's and Storm Front's storms: the avoidance sphere sits at the storm object's map position, hundreds of units from
+/// the polygon's centre, which membership and the wind keep using (#976).
+#[test]
+#[ignore = "needs imported assets"]
+fn retail_storms_avoid_at_the_object_position() {
+    for map in ["red_rover", "storm_front"] {
+        let m: Value = crate::data::read_json(&assets_dir().join(format!("maps/{map}/map.json")));
+        let storms = Storms::from_json(&m["nebulae"]);
+        assert!(!storms.0.is_empty(), "{map} has a storm");
+        let spheres = avoid_spheres(&storms, &StormShift::default());
+        for (n, (at, r)) in storms.0.iter().zip(&spheres) {
+            assert_eq!((*at, *r), (game_to_bevy(&n_json(&m, &n.name)["pos"]), 1.0), "{map} {}: the object's position", n.name);
+            assert_eq!(at.y, 0.0, "{map} {}: the object sits in the sailing plane", n.name);
+            assert!(at.distance(n.centre) > 300.0, "{map} {}: far from the polygon centre", n.name);
+        }
+    }
+}
+
+fn n_json<'a>(map: &'a Value, name: &str) -> &'a Value {
+    map["nebulae"].as_array().unwrap().iter().find(|n| n["name"] == name).unwrap()
 }
 
 /// Centre = the polygon's bounding-box centre, radius = the largest vertex distance from it; inside = within the sphere and the

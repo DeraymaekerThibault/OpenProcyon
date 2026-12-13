@@ -239,9 +239,11 @@ pub struct Nebula {
     pub groups: Vec<String>,
     /// The nebula's outline in game axes (x, y).
     pub region: crate::rules::Region,
-    /// Where it was placed (Bevy axes): the centre of the polygon's bounding box, at the nebula's own height. PROVISIONAL: height 0,
-    /// the plane ships sail in; the nebula object's map position (its height) is not exported.
+    /// The centre of the polygon's bounding box (Bevy axes), at the nebula's own height: 0, where every retail nebula object sits.
     pub centre: Vec3,
+    /// The nebula object's map position (Bevy axes; `map.json` `pos`, #976): the computer captains' avoidance sphere. A nebula
+    /// without it (an older import, a mod) uses `centre`.
+    pub pos: Vec3,
     /// The largest distance of a polygon vertex from `centre`.
     pub radius: f32,
     /// The polygon's longest edge (the polygon test's quick reject).
@@ -295,6 +297,7 @@ impl Nebula {
             groups: n["groups"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(String::from)).collect(),
             region,
             centre,
+            pos: if n["pos"].is_array() { game_to_bevy(&n["pos"]) } else { centre },
             radius,
             longest_edge,
             cloud: NebulaLayer::from_json(&n["cloud"]),
