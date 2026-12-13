@@ -920,7 +920,7 @@ fn esc_menu(
 /// A decided battle plays on under the end line (`scenario::EndLine`) for `END_LINE_SECS`, then shows the Game Summary when its end
 /// rule asks for it ('End Game' `Show Stats Screen`, `scenario::EndSummary`), on every map. Without it the campaign's next mission
 /// starts after a won mission, and otherwise the game goes back to the main menu (mission 13's credits). A mission won by 'Goto Next
-/// Level' opens its journal instead (#913: the original's timer presses the journal button), whose exit goes on to the next mission.
+/// Level' opens its journal instead (#913), whose exit goes on to the next mission.
 #[allow(clippy::too_many_arguments)]
 fn summary_on_end(
     (run, out, summary): (Option<Res<crate::campaign::CampaignRun>>, Res<crate::scenario::Outcome>, Res<crate::scenario::EndSummary>),

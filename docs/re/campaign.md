@@ -472,9 +472,9 @@ Implemented in `menu/journal.rs` (state, input, sound) and drawn by the retail l
   `ImplName` is the in-game menu's) with one full-screen 800x600 button (close menu), so the journal is a page of the in-game menu overlay.
 - Opening: the bindable "Show Journal Screen" (retail input name; the retail Control Options screen does not list it, and the default
   profile binds it to Ctrl+Shift+2). It never opens by itself at mission start. When 'Goto Next Level' won the mission, the end line's
-  10 s open it (the original's timer presses the journal button); a map without a journal shows the Game Summary as before.
+  10 s open it (#913; also any other human-side win: a custom mission's objectives, the console's `win`); a map without a journal shows the Game Summary as before.
 - Exit (the canvas, Esc or the key again): closes it; a journal the end of a mission opened then goes on to the next mission, or the main
-  menu without one (PROVISIONAL: inferred from the exit handler comparing the next level's name, #913).
+  menu without one (PROVISIONAL: as #913 plans it, not observed).
 - Layout from `hud.hdt`: the picture in `Journal_Picture_Area`, title and text in `Journal_Text_Area` (title at
   `Journal_Title_Text_OffsetFrom_TextArea`), Prev/Next at their offsets, the glass area's black backdrop, title/text colour
   (0.678, 0.890, 0.694) and fonts Immi14 / Univers12 (Sans stand-ins); the contents show from `Journal: Start Move Buttons` (0.7) of the

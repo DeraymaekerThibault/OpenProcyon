@@ -1786,9 +1786,8 @@ pub fn check(doc: &Json) -> Report {
         if c.sprite.is_none() && c.size.iter().any(|v| *v <= 0.0) {
             r.error(&at.clone().key("size"), "an image cursor needs a `size`");
         }
-        if let Some(u) = &c.units
-            && units_h(Some(u)).is_none()
-        {
+        // `canvas` is for widgets only: a cursor's art and hot spot are drawn in reference px.
+        if let Some(u) = c.units.as_ref().filter(|u| !matches!(u.as_str(), "ref" | "layout")) {
             r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
         }
         match c.hot.as_ref().map(Pair::names) {
@@ -1855,7 +1854,7 @@ pub fn check(doc: &Json) -> Report {
         let at = world.clone().key("target");
         let t = &doc["world"]["target"];
         r.keys(&at, t, &["min", "scale", "widgets", "units", "corners"]);
-        if let Some(u) = t["units"].as_str().filter(|u| units_h(Some(u)).is_none()) {
+        if let Some(u) = t["units"].as_str().filter(|u| !matches!(*u, "ref" | "layout")) {
             r.error(&at.clone().key("units"), format!("units '{u}' (ref or layout)"));
         }
         if let Some(c) = layout.world.target.as_ref().and_then(|t| t.corners.as_ref()) {

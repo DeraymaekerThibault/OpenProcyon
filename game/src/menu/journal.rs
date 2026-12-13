@@ -3,8 +3,8 @@
 //! file, not observed). One journal per mission: `media.json` `journal` (a title and pages of text, a spoken line and a picture,
 //! the hud sprite `Journal_Mission<N>_Shot<K>`) and `mission.json` `journal_music`. The bindable "Show Journal Screen" opens and closes
 //! it; it never opens by itself at the start of a mission. When 'Goto Next Level' won the mission, the end line's 10 s
-//! (`summary_on_end`) open it instead of the Game Summary, and its exit then continues to the next mission (PROVISIONAL: inferred from
-//! the original's exit handler comparing the next level's name, #913).
+//! (`summary_on_end`) open it instead of the Game Summary, and its exit then continues to the next mission (PROVISIONAL, as
+//! #913 plans it; not observed).
 //!
 //! This module owns the journal's state, input and sound; the layout draws it (`screens.messages`, the `journal.*` bindings).
 use bevy::prelude::*;
@@ -146,8 +146,10 @@ pub fn input(
     if ig.page() != Some(Page::Journal) {
         book.pages.clear();
         // Not in a network match: only missions have a journal, and a match never plays one.
+        // Not under a cutscene or the Crew & Arms screen: their own pause and input would go on under the journal.
         if key
             && ig.page().is_none()
+            && !crate::rules::locked(script.as_deref())
             && *outcome == crate::scenario::Outcome::Playing
             && crate::gametime::pausable(players.as_deref())
             && let Some(j) = script.as_deref().and_then(Journal::of)

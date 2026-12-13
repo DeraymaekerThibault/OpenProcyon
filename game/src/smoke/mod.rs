@@ -800,7 +800,7 @@ fn allstop(cfg: Res<Config>, mut ships: Query<&mut crate::Ship, With<crate::ship
     }
 }
 
-/// `--script journal --mission 2`: presses the journal's key 60 frames into the battle (the journal opens over the paused battle) and,
+/// `--script journal --mission 2`: presses the journal's key from 60 frames into the battle (until the opening cutscene lets it) (the journal opens over the paused battle) and,
 /// once it has opened, its Next button; 30 frames later the second page must show over the paused battle; 570 frames on (time for a
 /// picture of it) Esc must close it and resume the battle. `--script journal-end --mission 2`: the console's `win` (Goto Next Level)
 /// at 60; once the end line has shown, the journal must open by itself over the paused battle, its exit is pressed, and the next
@@ -843,16 +843,21 @@ fn journal(
     }
     if script == Script::JournalEnd {
         match *frame {
-            _ if cfg.map.as_deref() != Some("mission02") => end(None),
+            _ if cfg.map.as_deref() != Some("mission02") && turned.is_some() => end(None),
+            1 if cfg.map.as_deref() != Some("mission02") => end(Some("run it with --mission 2".into())),
             60 => console.submit("win"),
             _ if open && book.ending && book.ready() && !vtime.is_paused() => end(Some("the battle runs under the journal".into())),
-            _ if open && book.ending && book.ready() => press(JournalButton::Exit),
+            _ if open && book.ending && book.ready() => {
+                press(JournalButton::Exit);
+                *turned = Some(*frame);
+            }
             _ => {}
         }
         return;
     }
     match (*frame, *turned) {
-        (60, _) => keys.press(key),
+        // The key does nothing under the opening cutscene: try every 10 frames until the journal opens.
+        (f, None) if f >= 60 && f % 10 == 0 && !open => keys.press(key),
         (_, None) if open && book.ready() => {
             press(JournalButton::Next);
             *turned = Some(*frame);

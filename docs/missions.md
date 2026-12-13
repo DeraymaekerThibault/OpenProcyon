@@ -211,7 +211,7 @@ tender's dock points, a tow, a hull's size or speed) may not be winnable in anot
 | `speaker` | the retail exporter writes it; the engine ignores it |
 | `messages.<ID>` | the text of an `End Game` message (`Winner - ...` / `Loser - Custom Message String ID`) or of `victory_message` / `defeat_message`. An id that is neither here nor a game string (`IDGS_...`) shows the default "Game Won!" / "Game Lost!" line |
 | `ship_names.<ID>` | the display name `Set Ship Name` applies |
-| `journal` | the mission's journal (#913): `{"title": ..., "pages": [{"text", "speech", "picture"}]}`; `speech` a sound name its page plays, `picture` a hud sprite name (`Journal_Mission<N>_Shot<K>`). The player opens it with Show Journal Screen; when `Goto Next Level` wins the mission, it opens after the end line and its exit goes on to the next mission (without pages, the Game Summary shows instead). Optional |
+| `journal` | the mission's journal (#913): `{"title": ..., "pages": [{"text", "speech", "picture"}]}`; `speech` a sound name its page plays, `picture` a hud sprite name (`Journal_Mission<N>_Shot<K>`). The player opens it with Show Journal Screen; when the human players win (`Goto Next Level`, or `"victory": "objectives"`), it opens after the end line and its exit goes on to the next mission (without pages, the Game Summary shows instead). Optional |
 
 **Speech files.** Put each line at `maps/<id>/speech/<file>.ogg` in your mod (Ogg Vorbis). The file is found by its name without
 extension, in any case, among *every* sound under `sound/` and every map's `speech/` folder, so the name must be unique across all
