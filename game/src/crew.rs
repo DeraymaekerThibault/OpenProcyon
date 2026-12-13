@@ -1,5 +1,5 @@
 //! Crew voice callouts (docs/re/sound.md "Crew voice lines"). `Tracker` turns snapshots of the player's situation into event names
-//! (`content/voice/events.json`); `callouts` queues them and plays one line at a time. PROVISIONAL: the event grouping is the community remake's,
+//! (`content/voice/events.json`); `callouts` queues them and plays one line at a time. PROVISIONAL: the event grouping is the community remake's (but `thrusters_hit`, #913),
 //! the thresholds and 15 s per-event cooldown are guesses; the speaker's voice follows `voice_line`; spotting uses shared sensors. Hazards
 //! (nebula, storm, black hole, asteroids, dragons, whales, currents, meteors), weapon reports (torpedoes, mortars), fires, the
 //! collision alarm and out-of-bounds are reported on entering/starting; the rules' 'Crew Speech - Toggle On Off' mutes them all.
@@ -25,7 +25,7 @@ fn play_chance(ev: &str) -> f32 {
 }
 
 /// The engineer's event for a destroyed section's critical system (docs/re/movement.md "Critical hits"); the other tags are silent.
-/// The subtitles split the engines: ENGINEER07/07B (transformers hit) go with the transformers, ENGINEER09 (thrusters) with "Engines" (#913).
+/// The subtitles split the engines: ENGINEER07/07B (transformers) go with the transformers, ENGINEER09 (thrusters) with "Engines" (#913).
 fn critical_event(tag: &str) -> Option<&'static str> {
     Some(match tag {
         "Power Transformer Engines" => "engine_hit",
@@ -195,7 +195,9 @@ fn faction_crew(race: &str) -> (&'static str, &'static str) {
 /// first named crew member at the line's post whose species voices it, else by the ship's faction crew (`race` = the hull's
 /// race), else the human-male table entry. `exists` says whether a dialogue file was imported.
 pub fn voice_line(event: &str, n: usize, race: &str, posts: Option<&crate::crew_arms::CrewPosts>, exists: impl Fn(&str) -> bool) -> Option<(String, String)> {
-    let files = events().human_male.get(event).filter(|a| !a.is_empty())?;
+    let table = &events().human_male;
+    // A mod's table from before #913 has no thrusters_hit: the thrusters say the shared engine line, as they did then.
+    let files = table.get(event).or_else(|| table.get("engine_hit").filter(|_| event == "thrusters_hit")).filter(|a| !a.is_empty())?;
     let base = files[n % files.len()].as_str();
     let rest = base.strip_prefix("hm")?;
     let role = POSTS.iter().find(|(p, _)| rest.starts_with(p)).map(|(_, r)| *r);

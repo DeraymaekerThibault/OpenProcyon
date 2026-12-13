@@ -215,8 +215,8 @@ This is a provisional workaround, not recovered retail damaged-mesh collision: s
 - Hit counts are only read by the debug overlay; the gameplay effect is crew speech for the player's ship on section
   loss (by system type). No physics/gun effect found. Remake (#950): the roll and the pick are in the one hit routine
   (`combat::shells::apply_hit`, with the engineers' factor, crew.md); the counters and the overlay are not built.
-  Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines -> engine_hit (ENGINEER07/07B, "Engine transformers have been hit!"), Engines -> thrusters_hit
-  (ENGINEER09, "thrusters have taken damage!"; the subtitles settle the pairing, #913), both 50 %, Power
+  Speech (player's ship, section destroyed, once per list entry): Power Transformer Engines -> engine_hit (ENGINEER07/07B, whose subtitles speak of the engine transformers), Engines ->
+  thrusters_hit (ENGINEER09, whose subtitle speaks of the thrusters; the subtitles settle the pairing, #913), both 50 %, Power
   Transformer Guns -> weapons_destroyed (50 %), Rudder Linkage -> rudder_destroyed, Munnitions -> ammo_hit; the other tags are
   silent. Cloth sections: destroyed -> sails_destroyed, hit -> sails_damaged; crossing 50 % HP on another section -> firstmate07,
   destroying one -> firstmate08. Every event has a 15 s minimum interval (weapons_destroyed 3-10 s, all_weapons_destroyed 40 s).

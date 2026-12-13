@@ -951,7 +951,7 @@ the asset loader fails to load (a message in the log); nothing plays.
 | music | the map's rules: `Play Music Track` (in every retail map's world-start rule) starts a track by name, looped unless it is a `TRANS_` sting; the battle starts no music of its own; a skirmish map without a `script.json` plays its `map.json` `music` track instead; the main menu plays `FrontEndMusic` |
 | speech | `maps/<id>/speech/<file>.ogg`, named by the mission's `media.json` |
 | interface sounds | by name in `sound/ui/` (`HUD_*`); replace the file |
-| the helmsman's lines | `voice/<file>.ogg`, chosen by `content/voice/events.json`; replace a file at the same path |
+| the helmsman's lines | `voice/<file>.ogg`, chosen by `content/voice/events.json` (a mod's own table without `thrusters_hit`, #913, gives the thrusters the `engine_hit` line); replace a file at the same path |
 
 How loud a sound is: the player's volume sliders times the `*Volume` of the data; a positional sound plays at full volume within
 25 units of the camera and falls off with distance (halving per doubling, silent past its maximum distance; PROVISIONAL, as are

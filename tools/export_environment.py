@@ -11,6 +11,13 @@ from tools.models import model_path
 from tools.wot import properties
 
 
+def spotting(definition, out):
+    """'Report spotting' False: the lookout never announces the animal (#913). Written only when false (the retail whale and dragon
+    are true), so a re-import keeps the files of an older one alike: the network match compares them."""
+    if definition.get("Report spotting", True) is False:
+        out["report_spotting"] = False
+
+
 def export_environment(root, out, mission):
     root, out = Path(root), Path(out)
     environment = mission["environment"]
@@ -26,8 +33,6 @@ def export_environment(root, out, mission):
             ],
             "sounds": [whale[f"Sound_{i}"] for i in range(10) if whale[f"Sound_{i}"]],
             "sound_distance": whale["Sound Distance"],
-            # 'Report spotting': False means the lookout never announces it (#913; true on the retail whale).
-            "report_spotting": whale.get("Report spotting", True),
             # Its hull: the ship physics' numbers and the pitch bob (docs/re/dragons.md "Space animals", #962).
             "physics": {
                 k: whale[k]
@@ -43,6 +48,7 @@ def export_environment(root, out, mission):
                 )
             },
         }
+        spotting(whale, environment["whale"])
         dst = model_path(out, "SpaceWhale", mkdir=True)
         if not dst.exists():
             # Its one mesh, skinned to the scene skeleton with the swim clip (tools/skin.py).
@@ -87,7 +93,6 @@ def export_environment(root, out, mission):
             ],
             "sounds": [dragon[f"Sound_{i}"] for i in range(10) if dragon[f"Sound_{i}"]],
             "sound_distance": dragon["Sound Distance"],
-            "report_spotting": dragon.get("Report spotting", True),
             "gun": {
                 "bullet": gun["BulletTypeName_Primary"],
                 "muzzle": gun["MuzzleSpeed"],
@@ -106,6 +111,7 @@ def export_environment(root, out, mission):
                 "sound": gun.get("SoundName"),
             },
         }
+        spotting(dragon, environment["dragon"])
         dst = model_path(out, "SpaceDragon", mkdir=True)
         if not dst.exists():
             dst.write_bytes(
