@@ -68,8 +68,16 @@ pub struct RockMesh {
     pub craters: u32,
     /// How deep those craters cut, as a share of the radius.
     pub crater_depth: f32,
-    /// Icosphere subdivisions. 4 is 500 triangles, 7 is 1280, 9 is 2000. Clamped to that range.
+    /// Icosphere subdivisions. 4 is 500 triangles, 5 is 720, 7 is 1280, 9 is 2000. Clamped to 4..=9.
     pub subdiv: u32,
+    /// Edges sharper than this many degrees keep a hard normal. Shallower edges are smoothed. Default 55.
+    pub crease: f32,
+    /// Breakup children are drawn as slices of the parent's rock. Off: they reuse the parent's whole shape.
+    pub shards: bool,
+    /// Extra non-colliding chunks, plus one dust puff, spawned where a rock breaks. 0 = none.
+    pub debris: u32,
+    /// How long those chunks last, in seconds.
+    pub debris_seconds: f32,
 }
 
 impl Asteroids {
@@ -114,6 +122,10 @@ fn parse_mesh(v: &Value) -> RockMesh {
         craters: count(&v["craters"], 4, 0, 8),
         crater_depth: num(&v["crater_depth"], 0.12).clamp(0.0, 0.35),
         subdiv: count(&v["subdiv"], 7, 4, 9),
+        crease: num(&v["crease"], 55.0).clamp(15.0, 85.0),
+        shards: v["shards"].as_bool().unwrap_or(false),
+        debris: count(&v["debris"], 0, 0, 24),
+        debris_seconds: num(&v["debris_seconds"], 2.5).clamp(0.4, 8.0),
     }
 }
 
@@ -191,10 +203,22 @@ fn scale_child(tf: &mut Transform, vary: f32, seed: f32, physics_root: bool) {
 #[derive(Component)]
 struct RockLook;
 
-/// The shared rocks, built once when the profile turns `mesh` on.
+/// The shared rocks, built once when the profile turns `mesh` on. `shards[variant][slot]` is that rock sliced for a breakup child.
 #[derive(Resource)]
 struct RockLibrary {
     handles: Vec<Handle<Mesh>>,
+    shards: Vec<Vec<Handle<Mesh>>>,
+    chunk: Handle<Mesh>,
+    puff: Handle<Mesh>,
+    chunk_mat: Handle<StandardMaterial>,
+    puff_mat: Handle<StandardMaterial>,
+}
+
+/// A cosmetic chip or dust puff. No collider and no `Asteroid`, so it is not part of the battle.
+#[derive(Component)]
+struct Debris {
+    velocity: Vec3,
+    left: f32,
 }
 
 pub fn plugin(app: &mut App, look: &Look) {
@@ -203,6 +227,9 @@ pub fn plugin(app: &mut App, look: &Look) {
     }
     if look.asteroids.as_ref().is_some_and(|a| a.mesh.as_ref().is_some_and(|m| m.enable)) {
         app.add_systems(Startup, build_library);
+        if look.asteroids.as_ref().is_some_and(|a| a.mesh.as_ref().is_some_and(|m| m.debris > 0)) {
+            app.add_systems(Update, (cosmetic_debris, drift_debris));
+        }
     }
     if look.surfaces.is_some() {
         app.add_systems(Update, (style_surfaces, style_classic).chain().after(super::surfaces::surfaces));
@@ -212,14 +239,57 @@ pub fn plugin(app: &mut App, look: &Look) {
 }
 
 fn carve_of(spec: &RockMesh) -> super::asteroid_mesh::RockCarve {
-    super::asteroid_mesh::RockCarve { seed: spec.seed, lumpiness: spec.lumpiness, craters: spec.craters, crater_depth: spec.crater_depth, subdiv: spec.subdiv }
+    super::asteroid_mesh::RockCarve { seed: spec.seed, lumpiness: spec.lumpiness, craters: spec.craters, crater_depth: spec.crater_depth, subdiv: spec.subdiv, crease: spec.crease }
 }
 
-fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, look: Res<Look>) {
+fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, look: Res<Look>) {
     let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.clone()).filter(|m| m.enable) else { return };
     let carve = carve_of(&spec);
-    let handles = (0..spec.variants).map(|i| meshes.add(super::asteroid_mesh::build_rock(carve, i))).collect();
-    commands.insert_resource(RockLibrary { handles });
+    let handles: Vec<_> = (0..spec.variants).map(|i| meshes.add(super::asteroid_mesh::build_rock(carve, i))).collect();
+    let shards =
+        if spec.shards { (0..spec.variants).map(|i| (0..10).map(|slot| meshes.add(super::asteroid_mesh::build_shard(carve, i, slot))).collect()).collect() } else { Vec::new() };
+    let chip = super::asteroid_mesh::RockCarve { subdiv: 4, ..carve };
+    let chunk = meshes.add(super::asteroid_mesh::build_shard(chip, 0, 1));
+    let puff = meshes.add(super::asteroid_mesh::puff());
+    let chunk_mat = materials.add(StandardMaterial { base_color: Color::linear_rgba(0.42, 0.36, 0.3, 1.0), unlit: true, ..default() });
+    let puff_mat = materials.add(StandardMaterial { base_color: Color::linear_rgba(0.55, 0.5, 0.44, 0.4), unlit: true, alpha_mode: AlphaMode::Blend, ..default() });
+    commands.insert_resource(RockLibrary { handles, shards, chunk, puff, chunk_mat, puff_mat });
+}
+
+fn cosmetic_debris(mut commands: Commands, look: Res<Look>, library: Option<Res<RockLibrary>>, fresh: Query<&crate::combat::BreakShard, Added<crate::combat::BreakShard>>) {
+    let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.as_ref()).filter(|m| m.enable && m.debris > 0) else { return };
+    let Some(library) = library.as_deref() else { return };
+    for shard in &fresh {
+        if shard.slot != 0 {
+            continue;
+        }
+        for i in 0..spec.debris {
+            let dir = super::asteroid_mesh::chip_dir(i, spec.seed);
+            commands.spawn((
+                Mesh3d(library.chunk.clone()),
+                MeshMaterial3d(library.chunk_mat.clone()),
+                Transform::from_translation(shard.at + dir * (0.5 + i as f32 * 0.18)).with_scale(Vec3::splat(0.2)),
+                Debris { velocity: dir * (2.0 + i as f32 * 0.12), left: spec.debris_seconds },
+            ));
+        }
+        commands.spawn((
+            Mesh3d(library.puff.clone()),
+            MeshMaterial3d(library.puff_mat.clone()),
+            Transform::from_translation(shard.at).with_scale(Vec3::splat(1.2)),
+            Debris { velocity: Vec3::Y * 0.35, left: spec.debris_seconds },
+        ));
+    }
+}
+
+fn drift_debris(mut commands: Commands, time: Res<Time>, mut bits: Query<(Entity, &mut Transform, &mut Debris)>) {
+    let dt = time.delta_secs();
+    for (e, mut tf, mut bit) in &mut bits {
+        tf.translation += bit.velocity * dt;
+        bit.left -= dt;
+        if bit.left <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
 }
 
 fn replace_mesh(
@@ -233,22 +303,25 @@ fn replace_mesh(
     spec: &RockMesh,
     assets: &Assets<Mesh>,
     library: &RockLibrary,
+    shards: &Query<&crate::combat::BreakShard>,
 ) {
     if physics_root || library.handles.is_empty() {
         return;
     }
     let Some((min, max)) = assets.get(&mesh.0).and_then(super::asteroid_mesh::bounds) else { return };
     let index = super::asteroid_mesh::variant(spec.seed, spec.variants, id, root) as usize % library.handles.len();
-    commands.entity(entity).insert(Mesh3d(library.handles[index].clone()));
+    let piece = spec.shards.then(|| shards.get(root).ok()).flatten().and_then(|s| library.shards.get(index).and_then(|row| row.get(s.slot as usize % row.len().max(1))).cloned());
+    commands.entity(entity).insert(Mesh3d(piece.unwrap_or_else(|| library.handles[index].clone())));
     *tf = super::asteroid_mesh::fit(*tf, min, max);
 }
 
 fn style_surfaces(
     mut commands: Commands,
     look: Res<Look>,
-    mut meshes: Query<(Entity, &MeshMaterial3d<SurfaceMaterial>, &Mesh3d, &mut Transform), (Added<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>)>,
+    mut meshes: Query<(Entity, &MeshMaterial3d<SurfaceMaterial>, &Mesh3d, &mut Transform), (Added<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>, Without<Debris>)>,
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
+    shards: Query<&crate::combat::BreakShard>,
     mut materials: ResMut<Assets<SurfaceMaterial>>,
     mesh_assets: Res<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
@@ -271,7 +344,7 @@ fn style_surfaces(
             commands.entity(e).insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
-            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mesh_assets, library);
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mesh_assets, library, &shards);
         }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
@@ -282,10 +355,11 @@ fn style_classic(
     look: Res<Look>,
     mut meshes: Query<
         (Entity, &MeshMaterial3d<StandardMaterial>, &Mesh3d, &mut Transform),
-        (Added<MeshMaterial3d<StandardMaterial>>, Without<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>),
+        (Added<MeshMaterial3d<StandardMaterial>>, Without<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>, Without<Debris>),
     >,
     parents: Query<&ChildOf>,
     rocks: Query<&crate::combat::Asteroid>,
+    shards: Query<&crate::combat::BreakShard>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mesh_assets: Res<Assets<Mesh>>,
     library: Option<Res<RockLibrary>>,
@@ -307,7 +381,7 @@ fn style_classic(
             commands.entity(e).insert(RockLook);
         }
         if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
-            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mesh_assets, library);
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mesh_assets, library, &shards);
         }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
@@ -373,7 +447,10 @@ mod tests {
             .mesh
             .unwrap();
         assert_eq!((mesh.enable, mesh.variants, mesh.seed, mesh.craters, mesh.subdiv), (true, 12, 11, 0, 9));
+        assert!((mesh.crease - 55.0).abs() < 1e-4 && !mesh.shards && mesh.debris == 0, "shards and debris stay off until asked");
         assert!((mesh.lumpiness - 0.45).abs() < 1e-5 && (mesh.crater_depth - 0.35).abs() < 1e-5);
+        let sharp = parse(&serde_json::json!({"mesh": {"crease": 200.0, "debris": 99, "shards": true}})).unwrap().mesh.unwrap();
+        assert!((sharp.crease - 85.0).abs() < 1e-4 && sharp.debris == 24 && sharp.shards);
         for seed in [0.0, 0.2, 0.55, 0.9] {
             let c = color_scale(1.06, 0.05, seed);
             assert!(c.x + 1e-4 >= c.z, "warm, not cool: {c:?}");
@@ -400,6 +477,8 @@ mod tests {
         assert!(mesh.enable && shown.enable);
         assert_eq!((mesh.variants, mesh.seed, mesh.subdiv), (8, 11, 5));
         assert_eq!((mesh.lumpiness, mesh.craters, mesh.crater_depth), (0.26, 6, 0.28));
+        assert!(mesh.shards && shown.shards && mesh.debris > 0 && shown.debris > mesh.debris);
+        assert!((mesh.crease - 55.0).abs() < 1e-3 && shown.crease > mesh.crease);
         assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
     }
@@ -514,13 +593,26 @@ mod tests {
                             craters: spec.craters,
                             crater_depth: spec.crater_depth,
                             subdiv: spec.subdiv,
+                            crease: spec.crease,
                         },
                         i,
                     ))
                 })
                 .collect()
         };
-        app.insert_resource(RockLibrary { handles: handles.clone() });
+        let placeholder = handles[0].clone();
+        let mat_handle = {
+            let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+            app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial { base_color_texture: Some(image), unlit: true, ..default() })
+        };
+        app.insert_resource(RockLibrary {
+            handles: handles.clone(),
+            shards: Vec::new(),
+            chunk: placeholder.clone(),
+            puff: placeholder,
+            chunk_mat: mat_handle.clone(),
+            puff_mat: mat_handle,
+        });
         let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
         let (root, child) = {
             let w = app.world_mut();
@@ -566,6 +658,27 @@ mod tests {
             let h = w.get::<MeshMaterial3d<StandardMaterial>>(e).unwrap().0.clone();
             assert_eq!(w.resource::<Assets<StandardMaterial>>().get(&h).unwrap().base_color.to_linear().to_vec3(), Vec3::ONE);
             assert_eq!(w.get::<Transform>(e).unwrap().scale, Vec3::ONE);
+        }
+    }
+
+    #[test]
+    fn break_debris_is_cosmetic_and_has_no_collider() {
+        let mut app = app(serde_json::json!({"asteroids": {"mesh": {"enable": true, "debris": 3, "shards": true}}}));
+        app.add_systems(Update, cosmetic_debris);
+        app.world_mut().register_component::<crate::collision::Obstacle>();
+        let mesh = app.world_mut().resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        let mat = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
+        app.insert_resource(RockLibrary { handles: vec![mesh.clone()], shards: Vec::new(), chunk: mesh.clone(), puff: mesh, chunk_mat: mat.clone(), puff_mat: mat });
+        app.world_mut().spawn(crate::combat::BreakShard { slot: 1, at: Vec3::ZERO });
+        app.update();
+        assert_eq!(app.world_mut().query::<&Debris>().iter(app.world()).count(), 0, "only the first slice of a break throws chips");
+        app.world_mut().spawn(crate::combat::BreakShard { slot: 0, at: Vec3::new(1.0, 2.0, 3.0) });
+        app.update();
+        let ids: Vec<_> = app.world_mut().query::<Entity>().iter(app.world()).filter(|e| app.world().get::<Debris>(*e).is_some()).collect();
+        assert_eq!(ids.len(), 4, "three chunks and one puff");
+        for e in ids {
+            assert!(app.world().get::<crate::collision::Obstacle>(e).is_none());
+            assert!(app.world().get::<crate::combat::Asteroid>(e).is_none());
         }
     }
 }

@@ -15,6 +15,8 @@ pub(super) struct RockCarve {
     pub craters: u32,
     pub crater_depth: f32,
     pub subdiv: u32,
+    /// Faces whose normals differ by less than this (degrees) share a smoothed normal. Sharper edges stay.
+    pub crease: f32,
 }
 
 /// Triangles of Bevy's icosphere at `subdiv`: 20 faces times `(subdiv + 1)` squared.
@@ -24,12 +26,35 @@ pub(super) fn icosphere_triangles(subdiv: u32) -> usize {
     20 * n * n
 }
 
-/// A rock in the unit cube `[-1, 1]³`. Normals are flat and face outward. UVs are a planar projection per triangle.
+/// A rock in the unit cube `[-1, 1]³`. UVs are a planar projection per triangle. Normals are smoothed across edges
+/// shallower than `crease`, and left sharp past it.
 pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
-    let seed = carve.seed.wrapping_add(variant.wrapping_mul(0x9E37_79B1));
-    let mut mesh = SphereMeshBuilder::new(1.0, SphereKind::Ico { subdivisions: carve.subdiv }).build();
-    let Some(VertexAttributeValues::Float32x3(src)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+    let (mut mesh, shaped, indices) = carved(&carve, variant);
+    facet(&mut mesh, &shaped, &indices, crease_cos(carve.crease));
+    mesh
+}
+
+/// One piece of `build_rock(carve, variant)`, the side of a plane through that rock. Fitted to the unit cube again
+/// so a fragment's own bounds can scale it. The same inputs always build the same piece.
+pub(super) fn build_shard(carve: RockCarve, variant: u32, slot: u32) -> Mesh {
+    let (mut mesh, shaped, indices) = carved(&carve, variant);
+    let (n, d) = shard_plane(slot);
+    let (mut piece, piece_ix) = clip(&shaped, &indices, n, d);
+    if piece_ix.len() < 3 {
+        piece.clone_from(&shaped);
+        facet(&mut mesh, &piece, &indices, crease_cos(carve.crease));
         return mesh;
+    }
+    fit_unit_cube(&mut piece);
+    facet(&mut mesh, &piece, &piece_ix, crease_cos(carve.crease));
+    mesh
+}
+
+fn carved(carve: &RockCarve, variant: u32) -> (Mesh, Vec<[f32; 3]>, Vec<u32>) {
+    let seed = carve.seed.wrapping_add(variant.wrapping_mul(0x9E37_79B1));
+    let mesh = SphereMeshBuilder::new(1.0, SphereKind::Ico { subdivisions: carve.subdiv }).build();
+    let Some(VertexAttributeValues::Float32x3(src)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+        return (mesh, Vec::new(), Vec::new());
     };
     let base: Vec<[f32; 3]> = src.clone();
     let indices = indices_u32(&mesh);
@@ -39,7 +64,7 @@ pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
         let radial = Vec3::from_array(*p).normalize_or(Vec3::Y);
         let n = fbm(radial, seed);
         let ridge = 1.0 - (fbm(radial * 2.4, seed.wrapping_add(7)) * 2.0 - 1.0).abs();
-        let radius = (1.0 + ((n * 0.55 + ridge * 0.45) * 2.0 - 1.0) * carve.lumpiness).clamp(0.5, 1.55);
+        let radius = (1.0 + ((n * 0.85 + ridge * 0.15) * 2.0 - 1.0) * carve.lumpiness).clamp(0.5, 1.55);
         shaped.push((radial * radius).to_array());
     }
     for p in &mut shaped {
@@ -63,8 +88,24 @@ pub(super) fn build_rock(carve: RockCarve, variant: u32) -> Mesh {
         *p = pos.to_array();
     }
     fit_unit_cube(&mut shaped);
-    facet(&mut mesh, &shaped, &indices);
-    mesh
+    (mesh, shaped, indices)
+}
+
+fn crease_cos(degrees: f32) -> f32 {
+    ops::cos(degrees.clamp(0.0, 90.0) * core::f32::consts::PI / 180.0)
+}
+
+/// The cut for breakup slot `slot`. The kept side is the way that fragment leaves.
+fn shard_plane(slot: u32) -> (Vec3, f32) {
+    let n = match slot % 6 {
+        0 => Vec3::X,
+        1 => Vec3::NEG_X,
+        2 => Vec3::NEG_Z,
+        3 => Vec3::Z,
+        4 => Vec3::Y,
+        _ => Vec3::NEG_Y,
+    };
+    (n, -0.08 + (slot % 3) as f32 * 0.06)
 }
 
 /// Axis-aligned bounds of a mesh's positions.
@@ -122,6 +163,16 @@ fn crater_list(seed: u32, count: u32, depth: f32) -> Vec<Crater> {
         .collect()
 }
 
+/// A direction for a cosmetic chip, stable for `(i, seed)`.
+pub(super) fn chip_dir(i: u32, seed: u32) -> Vec3 {
+    direction(i + 80, seed)
+}
+
+/// A coarse sphere for the dust puff. Not a collider.
+pub(super) fn puff() -> Mesh {
+    SphereMeshBuilder::new(0.45, SphereKind::Ico { subdivisions: 1 }).build()
+}
+
 fn direction(i: u32, seed: u32) -> Vec3 {
     let z = hash01(i, 1, 0, seed) * 2.0 - 1.0;
     let ring = (1.0 - z * z).max(0.0).sqrt();
@@ -155,18 +206,62 @@ fn hash01(x: u32, y: u32, z: u32, seed: u32) -> f32 {
     (n & 0x00FF_FFFF) as f32 / 16_777_215.0
 }
 
-/// Flat cuts. Each plane shaves whatever sticks past it, so the outline is a faceted rock rather than a lumpy ball.
+/// Soft cuts. Past the plane the vertex is pulled most of the way back, with a smooth shoulder instead of a knife edge.
 fn fracture(pos: Vec3, seed: u32) -> Vec3 {
     let mut p = pos;
     for i in 0..6 {
         let n = direction(i + 40, seed);
-        let offset = 0.55 + hash01(i, 9, 1, seed) * 0.22;
+        let offset = 0.62 + hash01(i, 9, 1, seed) * 0.18;
         let along = p.dot(n);
         if along > offset {
-            p -= n * (along - offset);
+            let excess = along - offset;
+            let t = (excess / 0.35).clamp(0.0, 1.0);
+            let fall = t * t * (3.0 - 2.0 * t);
+            p -= n * excess * (0.42 + 0.38 * fall);
         }
     }
     p
+}
+
+/// Keep the side `dot(p, n) >= d`, clipping triangles that cross the plane.
+fn clip(positions: &[[f32; 3]], indices: &[u32], n: Vec3, d: f32) -> (Vec<[f32; 3]>, Vec<u32>) {
+    let side = |p: Vec3| p.dot(n) - d;
+    let cross = |a: Vec3, b: Vec3, sa: f32, sb: f32| a + (b - a) * (sa / (sa - sb));
+    let mut out = Vec::new();
+    let mut ix = Vec::new();
+    let push = |out: &mut Vec<[f32; 3]>, ix: &mut Vec<u32>, a: Vec3, b: Vec3, c: Vec3| {
+        let base = out.len() as u32;
+        out.push(a.to_array());
+        out.push(b.to_array());
+        out.push(c.to_array());
+        ix.extend([base, base + 1, base + 2]);
+    };
+    for tri in indices.chunks(3) {
+        if tri.len() < 3 {
+            break;
+        }
+        let p = [Vec3::from_array(positions[tri[0] as usize]), Vec3::from_array(positions[tri[1] as usize]), Vec3::from_array(positions[tri[2] as usize])];
+        let s = [side(p[0]), side(p[1]), side(p[2])];
+        let inside: Vec<usize> = (0..3).filter(|&i| s[i] >= 0.0).collect();
+        match inside.len() {
+            3 => push(&mut out, &mut ix, p[0], p[1], p[2]),
+            1 => {
+                let i = inside[0];
+                let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+                push(&mut out, &mut ix, p[i], cross(p[i], p[j], s[i], s[j]), cross(p[i], p[k], s[i], s[k]));
+            }
+            2 => {
+                let o = (0..3).find(|&i| s[i] < 0.0).unwrap();
+                let (j, k) = ((o + 1) % 3, (o + 2) % 3);
+                let a = cross(p[j], p[o], s[j], s[o]);
+                let b = cross(p[k], p[o], s[k], s[o]);
+                push(&mut out, &mut ix, p[j], a, b);
+                push(&mut out, &mut ix, p[j], b, p[k]);
+            }
+            _ => {}
+        }
+    }
+    (out, ix)
 }
 
 fn indices_u32(mesh: &Mesh) -> Vec<u32> {
@@ -178,7 +273,7 @@ fn indices_u32(mesh: &Mesh) -> Vec<u32> {
 }
 
 /// One vertex per corner, so a triangle can have its own planar UV and a single outward normal.
-fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32]) {
+fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32], crease_cos: f32) {
     let mut out_pos = Vec::with_capacity(indices.len());
     let mut normals = Vec::with_capacity(indices.len());
     let mut uvs = Vec::with_capacity(indices.len());
@@ -205,11 +300,43 @@ fn facet(mesh: &mut Mesh, positions: &[[f32; 3]], indices: &[u32]) {
             out_ix.push((tri * 3 + k) as u32);
         }
     }
+    smooth_normals(&out_pos, &mut normals, crease_cos);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, out_pos);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
     mesh.insert_indices(bevy::mesh::Indices::U32(out_ix));
+}
+
+/// Average face normals of corners that share a position, when the faces are within the crease. Steeper edges stay split.
+fn smooth_normals(positions: &[[f32; 3]], normals: &mut [[f32; 3]], crease_cos: f32) {
+    let mut buckets: std::collections::HashMap<(i32, i32, i32), Vec<usize>> = std::collections::HashMap::new();
+    let cell = |p: [f32; 3]| ((p[0] * 512.0).round() as i32, (p[1] * 512.0).round() as i32, (p[2] * 512.0).round() as i32);
+    for (i, p) in positions.iter().enumerate() {
+        buckets.entry(cell(*p)).or_default().push(i);
+    }
+    let face: Vec<Vec3> = normals.iter().map(|n| Vec3::from_array(*n)).collect();
+    for (i, p) in positions.iter().enumerate() {
+        let (x, y, z) = cell(*p);
+        let mut acc = Vec3::ZERO;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = buckets.get(&(x + dx, y + dy, z + dz)) else { continue };
+                    for &j in list {
+                        let q = Vec3::from_array(positions[j]);
+                        if q.distance_squared(Vec3::from_array(*p)) > 1e-6 {
+                            continue;
+                        }
+                        if face[i].dot(face[j]) >= crease_cos {
+                            acc += face[j];
+                        }
+                    }
+                }
+            }
+        }
+        normals[i] = acc.normalize_or(face[i]).to_array();
+    }
 }
 
 /// The two axes of a planar UV, and the 3D direction of increasing U. The dropped axis is the normal's strongest one.
@@ -244,7 +371,7 @@ mod tests {
     use super::*;
 
     fn sample() -> RockCarve {
-        RockCarve { seed: 11, lumpiness: 0.2, craters: 4, crater_depth: 0.12, subdiv: 7 }
+        RockCarve { seed: 11, lumpiness: 0.2, craters: 4, crater_depth: 0.12, subdiv: 7, crease: 55.0 }
     }
 
     fn positions(mesh: &Mesh) -> Vec<[f32; 3]> {
@@ -344,5 +471,26 @@ mod tests {
         assert!((500..=2000).contains(&n), "{n}");
         assert_eq!(triangle_count(&build_rock(RockCarve { subdiv: 4, ..sample() }, 0)), 500);
         assert_eq!(triangle_count(&build_rock(RockCarve { subdiv: 9, ..sample() }, 0)), 2000);
+    }
+
+    #[test]
+    fn a_shard_is_a_deterministic_piece_of_its_parent_and_still_fits_the_cube() {
+        let carve = RockCarve { subdiv: 5, ..sample() };
+        let parent = positions(&build_rock(carve, 1));
+        let a = build_shard(carve, 1, 0);
+        let b = build_shard(carve, 1, 0);
+        let other = build_shard(carve, 1, 2);
+        assert_eq!(positions(&a), positions(&b));
+        assert_ne!(positions(&a), positions(&other));
+        assert_ne!(positions(&a), parent, "a slice is not the whole rock");
+        let (min, max) = bounds(&a).unwrap();
+        assert!(min.abs_diff_eq(Vec3::splat(-1.0), 1e-3) && max.abs_diff_eq(Vec3::ONE, 1e-3), "the piece fills its own cube: {min:?} {max:?}");
+        let n = triangle_count(&a);
+        assert!(n > 8 && n <= 2000, "{n}");
+        let Some(VertexAttributeValues::Float32x3(normals)) = a.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
+        for normal in normals {
+            let v = Vec3::from_array(*normal);
+            assert!(v.is_finite() && (v.length() - 1.0).abs() < 1e-3, "{v:?}");
+        }
     }
 }

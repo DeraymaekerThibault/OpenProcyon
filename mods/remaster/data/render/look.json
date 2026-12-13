@@ -858,7 +858,11 @@
       "lumpiness": 0.26,
       "craters": 6,
       "crater_depth": 0.28,
-      "subdiv": 5
+      "subdiv": 5,
+      "crease": 55,
+      "shards": true,
+      "debris": 7,
+      "debris_seconds": 2.5
     }
   },
   "_asteroids_showcase": {
@@ -880,7 +884,11 @@
       "lumpiness": 0.38,
       "craters": 8,
       "crater_depth": 0.34,
-      "subdiv": 5
+      "subdiv": 5,
+      "crease": 65,
+      "shards": true,
+      "debris": 14,
+      "debris_seconds": 4
     }
   },
   "bursts": {
