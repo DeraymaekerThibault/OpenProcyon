@@ -235,6 +235,10 @@ impl Script {
         let owner_counts = !self.named_group(owner) || owner == self.player;
         selects(spec, name, primary, owner, owner_counts, || self.groups.get(&id).is_some_and(|g| g.iter().any(|g| g == spec)))
     }
+    /// The map's `media.json` (its lines, end messages, ship names and journal).
+    pub fn media(&self) -> &Value {
+        &self.media
+    }
     /// Talking-head sprite of the line being spoken: the TWT speech event's FaceTexture (media `face`), if exported.
     pub(in crate::rules) fn face(&self) -> Option<&str> {
         self.media["speech"][self.speaking.as_ref()?.0.as_str()]["face"].as_str()

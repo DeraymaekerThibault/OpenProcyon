@@ -465,6 +465,30 @@ PROVISIONAL: bottom-right corner placement and always-visible closed housing; op
 light and voice-box positions (measured on the art), which side the real game defaults to. Not done: the floating variant, the
 `TalkingHeadLocation` option, per-line portrait expression beyond the data's `face`, moving the gameplay subtitle onto the speech-event bar.
 
+## Mission journal (#913)
+Implemented in `menu/journal.rs` (state, input, sound) and drawn by the retail layout (`content/data/hud/retail.json`, `journal.*`).
+- Content: one journal per mission, `media.json` `journal` (title, pages of text, a spoken line and a picture `Journal_Mission<N>_Shot<K>`)
+  and `mission.json` `journal_music` (mission 13 has no pages). Retail `Screens/Journal Screen.tst` is an in-game menu screen (its
+  `ImplName` is the in-game menu's) with one full-screen 800x600 button (close menu), so the journal is a page of the in-game menu overlay.
+- Opening: the bindable "Show Journal Screen" (retail input name; the retail Control Options screen does not list it, and the default
+  profile binds it to Ctrl+Shift+2). It never opens by itself at mission start. When 'Goto Next Level' won the mission, the end line's
+  10 s open it (the original's timer presses the journal button); a map without a journal shows the Game Summary as before.
+- Exit (the canvas, Esc or the key again): closes it; a journal the end of a mission opened then goes on to the next mission, or the main
+  menu without one (PROVISIONAL: inferred from the exit handler comparing the next level's name, #913).
+- Layout from `hud.hdt`: the picture in `Journal_Picture_Area`, title and text in `Journal_Text_Area` (title at
+  `Journal_Title_Text_OffsetFrom_TextArea`), Prev/Next at their offsets, the glass area's black backdrop, title/text colour
+  (0.678, 0.890, 0.694) and fonts Immi14 / Univers12 (Sans stand-ins); the contents show from `Journal: Start Move Buttons` (0.7) of the
+  1.5 s opening (`Animation Speed: Journal Open/Close`). These points are in the 800x600 canvas (the shot pictures are 261x325 for a
+  260x324 area).
+PROVISIONAL: that the battle is paused under it (inferred from the screen file being an in-game menu screen; not observed); the L key;
+the whole journal fading in over the opening (the edge, glass, title-backdrop and button pieces that the "Journal Display" timings move,
+`Journal_Edge`, `Journal_Glass*`, `Journal_Title`, `Journal_Glass_BottomButtons`, have no texture in the retail install, so they are not
+drawn, nor the ball animation and handles whose place depends on them); no page-turn animation; that a page plays its spoken line when it
+shows and the battle music is held under the journal's; our button labels; the half-black window cover. Not done: the end movie
+(`PlayEndMovie`, mission 12): the engine plays no movies (`movies.md`), so the journal opens directly. Open: the retail install also has
+`BD_GUITextures/Journal_BG_*` tiles, an 800x640 open-book picture whose pages match `Journal_Picture_Area` and `Journal_Text_Area`
+exactly; nothing in `hud.hdt` or the screen file names it, and drawing it needs a new imported picture (a maintainer's call).
+
 ## Island gun towers
 Bases whose WOT places guns (`Base_SmugglersCamp`, `Base_Grant`, ...), and gunless bases with a `vitalToMission` section (`Base_PirateStockade`, whose
 `Camp_wood` gate mission 6 must shoot down), export as `assets/ships/Base_*/` (`tools/export_bases.py`, no hull model; the scenery GLB is drawn) and become `combat::ArmedBase` + `Health` + guns when a rule sets them up. A campaign `Base_*` that no rule sets up (mission 5's Grant and pirate

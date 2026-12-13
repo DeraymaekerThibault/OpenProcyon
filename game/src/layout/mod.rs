@@ -192,6 +192,8 @@ struct Snap {
     players_changeable: bool,
     /// Every live boarding fight, by its boarder: the player's side's share of strength, and whether the player's side boards.
     fights: std::collections::HashMap<Entity, (f32, bool)>,
+    /// The mission's journal, while it is open.
+    journal: crate::menu::journal::Journal,
 }
 
 /// A row of the player list as the layout shows it.
@@ -323,6 +325,7 @@ struct Sources<'w, 's> {
     loading: Option<Res<'w, crate::loading::Loading>>,
     screen: Res<'w, crate::rules::MissionScreen>,
     roster: Option<Res<'w, crate::alliance::Roster>>,
+    journal: Res<'w, crate::menu::journal::Journal>,
 }
 
 #[allow(deprecated)] // Interaction, see pointer.rs
@@ -372,6 +375,9 @@ fn snapshot(src: Sources, gun_buttons: Query<(&crate::panels::GunButton, &Intera
             let attacking = !friendly(fight.target());
             s.fights.insert(boarder, (crate::boarding::friendly_share(&b.strength, &t.strength, !attacking), attacking));
         }
+    }
+    if s.journal != *src.journal {
+        s.journal.clone_from(&src.journal);
     }
     let Ok((e, ship, health, guns, crew, fire, name, ms, dock, board)) = src.player.single() else { return };
     let class = &src.lib.classes[ship.class];
@@ -548,6 +554,10 @@ impl Snap {
             Flag::RowLast => matches!(item, Some(Item::Row(i)) if i + 1 == hl::ship_bar_rows(self.fleet.len())),
             Flag::Formation(f) => self.formation == Some(f),
             Flag::FightAttacking => matches!(item, Some(Item::Fight(e)) if self.fights.get(&e).is_some_and(|f| f.1)),
+            Flag::Journal => self.journal.is_open(),
+            Flag::JournalReady => self.journal.ready(),
+            Flag::JournalHasPrev => self.journal.has_prev(),
+            Flag::JournalHasNext => self.journal.has_next(),
         }
     }
 
@@ -564,6 +574,7 @@ impl Snap {
             (hl::Value::Pulse, _) => self.pulse,
             (hl::Value::EngineLevel, _) => self.engine.index() as f32 / 3.0,
             (hl::Value::MissionFade, _) => self.mission.fade,
+            (hl::Value::JournalOpen, _) => self.journal.opened(),
             (hl::Value::FightShare, Some(Item::Fight(e))) => self.fights.get(&e).map_or(0.0, |f| f.0),
             (hl::Value::GunRecharge, Some(Item::Gun(i))) => self.guns.get(i).map_or(0.0, |g| g.recharge),
             (hl::Value::ItemHealth, Some(Item::Fleet(i))) => self.fleet.get(i).map_or(0.0, |r| r.health),
@@ -594,6 +605,8 @@ impl Snap {
             (hl::Text::MissionEnd, _) => String::new(),
             (hl::Text::BriefingLine, _) => self.mission.briefing.clone().unwrap_or_default(),
             (hl::Text::PlayersCount, _) => self.players.len().to_string(),
+            (hl::Text::JournalTitle, _) => self.journal.title.clone(),
+            (hl::Text::JournalText, _) => self.journal.current().map(|p| p.text.clone()).unwrap_or_default(),
             (hl::Text::ItemFlag, _) => self.player_row(item).map(|p| p.flag.to_string()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Player(_))) => self.player_row(item).map(|p| p.name.clone()).unwrap_or_default(),
             (hl::Text::ItemName, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.name.clone()).unwrap_or_default(),
@@ -621,6 +634,7 @@ impl Snap {
             (Picture::ItemIcon, Some(Item::Gun(i))) => self.guns.get(i).map(|g| g.icon.clone()),
             (Picture::ItemIcon, Some(Item::Fleet(i))) => self.fleet.get(i).map(|r| r.icon.clone()),
             (Picture::MissionPortrait, _) => self.mission.portrait.clone(),
+            (Picture::JournalPicture, _) => self.journal.current().and_then(|p| p.picture.clone()),
             _ => None,
         }
     }
@@ -768,8 +782,9 @@ struct Ctx<'a> {
     assets: &'a AssetServer,
     /// Window px per unit of the widgets being built.
     u: f32,
-    /// Their units are retail reference px (`units: "ref"`), else layout units.
-    refs: bool,
+    /// Units per window height of the widgets being built: layout units, retail reference px (`units: "ref"`) or front-end canvas px
+    /// (`units: "canvas"`).
+    units: f32,
     /// The player's art set.
     skin: &'static str,
     snap: &'a Snap,
@@ -798,11 +813,15 @@ impl Ctx<'_> {
     }
     /// Units per window height.
     fn unit_h(&self) -> f32 {
-        if self.refs { REF_H } else { UNIT_H }
+        self.units
     }
-    /// Units per reference px.
+    /// Retail art px are drawn in units (`@` terms, a sprite's own size): reference px, or on the front-end canvas its own px.
+    fn refs(&self) -> bool {
+        self.units != UNIT_H
+    }
+    /// Units per retail art px: the canvas's art (the journal's) is drawn at its own px, the battle HUD's in reference px.
     fn k(&self) -> f32 {
-        self.unit_h() / REF_H
+        if self.units == hl::CANVAS_H { 1.0 } else { self.unit_h() / REF_H }
     }
     /// A template with `{skin}` and `{item.bank}` read from the tree being built (the snapshot's may be a frame old).
     fn fill(&self, t: &Template, item: Option<Item>) -> String {
@@ -826,8 +845,8 @@ impl Ctx<'_> {
     }
     /// An `at` or `size` in units, its `@` terms read in `skin` (the text bindings in their names filled for `item`).
     fn resolve(&self, p: &Pair, skin: &str, item: Option<Item>) -> [f32; 2] {
-        // The window in reference px, as the retail numbers are.
-        let screen = self.screen * REF_H / self.screen.y.max(1.0);
+        // The window in retail art px, as the retail numbers are.
+        let screen = self.screen * self.unit_h() / self.k() / self.screen.y.max(1.0);
         p.filled(&|e| self.fill(&Template::parse(e, scope(item)).0, item)).resolve(self.k(), &|r| if r == Retail::Screen { Some(screen) } else { retail(skin, r) })
     }
 }
@@ -878,7 +897,7 @@ fn build(
         layout: &loaded.0,
         assets: &assets,
         u: window.height().max(1.0) / UNIT_H,
-        refs: false,
+        units: UNIT_H,
         skin,
         snap: &snap,
         lib: &lib,
@@ -1002,7 +1021,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
     let c = match hl::units_h(w.units.as_deref()) {
         Some(h) if w.units.is_some() && h != c.unit_h() => {
             let u = c.u * c.unit_h() / h;
-            sub = Ctx { u, refs: h == REF_H, parent_h: c.parent_h.map(|p| p * c.u / u), ..c.clone() };
+            sub = Ctx { u, units: h, parent_h: c.parent_h.map(|p| p * c.u / u), ..c.clone() };
             &sub
         }
         _ => c,
@@ -1045,7 +1064,7 @@ fn spawn(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, item: Opt
             None => missing = true,
         }
     }
-    let mut node = node_for(w, at, size, u, in_flow, c.refs);
+    let mut node = node_for(w, at, size, u, in_flow, c.refs());
     if let hl::Padding::Sides(sides) = &w.padding {
         let [top, right, bottom, left] = sides.clone().map(|l| px(c.resolve(&l.as_pair(), skin, item)[1], u));
         node.padding = UiRect { left, right, top, bottom };
@@ -1224,7 +1243,7 @@ fn spawn_repeat(commands: &mut Commands, c: &Ctx, parent: Entity, w: &Widget, in
         let cell = Widget { kind: "panel".into(), anchor: w.anchor.clone(), ..default() };
         let at = places.as_ref().and_then(|p| p.get(i)).map_or(at, |p| [at[0] + p[0], at[1] + p[1]]);
         let flow = in_flow && places.is_none();
-        let mut node = node_for(&cell, at, size, c.u, flow, c.refs);
+        let mut node = node_for(&cell, at, size, c.u, flow, c.refs());
         shape_node(&mut node, &Style::default(), c.u);
         let live = Live {
             base: Style::default(),
@@ -1337,6 +1356,9 @@ fn tag_action(e: &mut EntityCommands, action: Action, item: Option<Item>, banks:
         (Action::Item, Some(Item::Formation(f))) => e.insert(FleetButton::Formation(f)),
         (Action::Item, Some(Item::Player(i))) => e.insert(crate::alliance::RosterName(i)),
         (Action::Alliance, Some(Item::Player(i))) => e.insert(crate::alliance::AllianceIcon(i)),
+        (Action::JournalPrev, _) => e.insert(crate::menu::journal::JournalButton::Prev),
+        (Action::JournalNext, _) => e.insert(crate::menu::journal::JournalButton::Next),
+        (Action::JournalExit, _) => e.insert(crate::menu::journal::JournalButton::Exit),
         // Refused by the file check: a player's action outside a repeat over players.
         (Action::Alliance, _) => e,
         // Refused by the file check: an item action outside a repeat.
@@ -1580,6 +1602,8 @@ struct SpriteArt {
     crop: Option<Vec2>,
     /// `fit: "stretch"`: the art stretched over its box to the pixel (Bevy's `Stretch`), not drawn at its own shape inside it.
     stretch: bool,
+    /// Art px per window height: reference px (`REF_H`), or the front-end canvas's own px (`units: "canvas"`).
+    art_h: f32,
     /// The sprite and cursor state last drawn.
     last: Option<(Option<String>, usize)>,
 }
@@ -1625,6 +1649,7 @@ fn spawn_sprite(
         on: w.on_sprite.as_deref().map(|s| fixed(Source::parse(s, sc).0)),
         states: w.states.unwrap_or(w.kind == "button"),
         stretch: w.fit.as_deref() == Some("stretch"),
+        art_h: c.unit_h() / c.k(),
         idle: w.idle.unwrap_or(true),
         skin,
         item,
@@ -1687,8 +1712,8 @@ fn sprite_art(
     mut q: Query<(&mut SpriteArt, &Live, Option<&Interaction>)>,
     mut images: Query<(&mut ImageNode, &mut Node, &mut Visibility), Without<SpriteArt>>,
 ) {
-    let s = window.height().max(1.0) / REF_H;
     for (mut art, live, interaction) in &mut q {
+        let s = window.height().max(1.0) / art.art_h;
         let pointer = interaction.map_or(0, |i| match crate::pointer::of(i) {
             crate::pointer::Pointer::Off => 0,
             crate::pointer::Pointer::Over => 1,
@@ -2291,7 +2316,7 @@ mod tests {
                 layout: &layout,
                 assets: &assets,
                 u: 0.75,
-                refs: false,
+                units: UNIT_H,
                 skin: "Navy",
                 snap: &snap,
                 lib: &lib,
@@ -2359,7 +2384,7 @@ mod tests {
                 layout,
                 assets: &assets,
                 u: 0.75,
-                refs: false,
+                units: UNIT_H,
                 skin,
                 snap: &snap,
                 lib: &lib,
@@ -2527,7 +2552,7 @@ mod tests {
                 layout: &layout,
                 assets: &assets,
                 u: 720.0 / UNIT_H,
-                refs: false,
+                units: UNIT_H,
                 skin,
                 snap: &snap,
                 lib: &lib,
@@ -2586,7 +2611,7 @@ mod tests {
             layout: &layout,
             assets: &assets,
             u: 720.0 / UNIT_H,
-            refs: false,
+            units: UNIT_H,
             skin: "Navy",
             snap: &snap,
             lib: &lib,
@@ -2814,6 +2839,7 @@ mod tests {
             to: None,
             crop: None,
             stretch: false,
+            art_h: REF_H,
             last: None,
         };
         let snap = Snap::default();
@@ -2850,6 +2876,7 @@ mod tests {
             to: None,
             crop: None,
             stretch: false,
+            art_h: REF_H,
             last: None,
         };
         let shown = |art: &SpriteArt, snap: &Snap| sprite_shown(art, false, 0, snap).0.unwrap();

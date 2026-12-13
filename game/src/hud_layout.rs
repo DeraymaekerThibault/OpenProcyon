@@ -462,7 +462,8 @@ pub struct Widget {
     pub at: Pair,
     pub size: Option<Pair>,
     /// `"ref"`: this widget's and its children's lengths are retail reference px (1/960 of the window height), every edge on a whole
-    /// pixel; `"layout"` (the default) is 1/1080 of the window height.
+    /// pixel; `"canvas"`: the retail front-end screens' 800x600 canvas (1/600 of the window height, retail terms read as its px);
+    /// `"layout"` (the default) is 1/1080 of the window height.
     pub units: Option<String>,
     pub style: Option<StyleRef>,
     #[serde(flatten)]
@@ -844,11 +845,14 @@ impl Len {
 pub const REF_H: f32 = 960.0;
 /// Layout units per window height.
 pub const UNIT_H: f32 = 1080.0;
-/// Widget units per window height under `units` (`ref` or `layout`, the default).
+/// Front-end canvas px per window height (the retail 800x600 screens, such as the journal's).
+pub const CANVAS_H: f32 = 600.0;
+/// Widget units per window height under `units` (`ref`, `canvas` or `layout`, the default).
 pub fn units_h(units: Option<&str>) -> Option<f32> {
     match units {
         None | Some("layout") => Some(UNIT_H),
         Some("ref") => Some(REF_H),
+        Some("canvas") => Some(CANVAS_H),
         Some(_) => None,
     }
 }
@@ -1098,6 +1102,13 @@ pub enum Flag {
     Formation(Formation),
     /// A boarding fight's target is not the player's side: the player's side boards.
     FightAttacking,
+    /// The mission's journal is open (`menu::journal`).
+    Journal,
+    /// The journal's opening has reached its contents (its title, page and buttons show).
+    JournalReady,
+    /// The journal has a page before, or after, the one shown.
+    JournalHasPrev,
+    JournalHasNext,
 }
 
 use Scope as S;
@@ -1164,6 +1175,10 @@ const FLAGS: &[(&str, Flag, &[Scope])] = &[
     ("item.hover", Flag::ItemHover, &[S::Slot, S::Gun]),
     ("item.last", Flag::RowLast, &[S::Row]),
     ("item.attacking", Flag::FightAttacking, &[S::Fight]),
+    ("journal", Flag::Journal, ANY),
+    ("journal.ready", Flag::JournalReady, ANY),
+    ("journal.has_prev", Flag::JournalHasPrev, ANY),
+    ("journal.has_next", Flag::JournalHasNext, ANY),
 ];
 
 /// A condition: `!name` negates, `a & b` needs both, `a | b` either (`&` binds tighter).
@@ -1197,6 +1212,8 @@ pub enum Value {
     MissionFade,
     /// A boarding fight's share of strength on the player's side (`boarding::friendly_share`).
     FightShare,
+    /// How far the journal has opened.
+    JournalOpen,
 }
 const VALUES: &[(&str, Value, &[Scope])] = &[
     ("ship.hull", Value::Hull, ANY),
@@ -1209,6 +1226,7 @@ const VALUES: &[(&str, Value, &[Scope])] = &[
     ("engine.level", Value::EngineLevel, ANY),
     ("mission.fade", Value::MissionFade, ANY),
     ("item.share", Value::FightShare, &[S::Fight]),
+    ("journal.open", Value::JournalOpen, ANY),
 ];
 
 /// A text binding.
@@ -1260,6 +1278,9 @@ pub enum Text {
     PlayersCount,
     /// A player's flag number, for its picture's name (`FrontEnd_Flag_Small_Icon_{item.flag:02}`).
     ItemFlag,
+    /// The journal's title, and the text of its page shown.
+    JournalTitle,
+    JournalText,
 }
 const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("ship.name", Text::ShipName, ANY),
@@ -1287,6 +1308,8 @@ const TEXTS: &[(&str, Text, &[Scope])] = &[
     ("briefing.line", Text::BriefingLine, ANY),
     ("players.count", Text::PlayersCount, ANY),
     ("item.flag", Text::ItemFlag, &[S::Player]),
+    ("journal.title", Text::JournalTitle, ANY),
+    ("journal.text", Text::JournalText, ANY),
 ];
 
 /// A text with bindings in braces: `"Captain of the {ship.name}"`.
@@ -1330,6 +1353,8 @@ pub enum Picture {
     ItemIcon,
     /// The cutscene banner's speaker.
     MissionPortrait,
+    /// The picture of the journal's page shown.
+    JournalPicture,
 }
 const PICTURES: &[(&str, Picture, &[Scope])] = &[
     ("ship.icon", Picture::ShipIcon, ANY),
@@ -1337,6 +1362,7 @@ const PICTURES: &[(&str, Picture, &[Scope])] = &[
     ("head.portrait", Picture::HeadPortrait, ANY),
     ("item.icon", Picture::ItemIcon, &[S::Gun, S::Fleet]),
     ("mission.portrait", Picture::MissionPortrait, ANY),
+    ("journal.picture", Picture::JournalPicture, ANY),
 ];
 
 /// A colour, or a colour binding: `{item.colour}` (a labelled ship's banner colour), `{mission.speech_colour}` (the speech event's
@@ -1374,6 +1400,10 @@ pub enum Action {
     Item,
     /// A player's alliance icon: offer, accept, withdraw or break an alliance (shared `alliance::click`).
     Alliance,
+    /// The journal's buttons (`menu::journal::JournalButton`).
+    JournalPrev,
+    JournalNext,
+    JournalExit,
 }
 const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("pause", Action::Pause, ANY),
@@ -1392,6 +1422,9 @@ const ACTIONS: &[(&str, Action, &[Scope])] = &[
     ("engine_dial", Action::EngineDial, ANY),
     ("item", Action::Item, &[S::Gun, S::Fleet, S::Engine, S::Formation, S::Player]),
     ("alliance", Action::Alliance, &[S::Player]),
+    ("journal.prev", Action::JournalPrev, ANY),
+    ("journal.next", Action::JournalNext, ANY),
+    ("journal.exit", Action::JournalExit, ANY),
 ];
 
 /// The list a `repeat` goes over.
@@ -2181,7 +2214,7 @@ fn sprite_keys(r: &mut Report, key: &dyn Fn(&str) -> JsonPath, w: &Widget, scope
     if let Some(u) = &w.units
         && units_h(Some(u)).is_none()
     {
-        r.error(&key("units"), format!("units '{u}' (ref or layout)"));
+        r.error(&key("units"), format!("units '{u}' (ref, canvas or layout)"));
     }
     let floor = w.floor.as_ref().map(Len::as_pair);
     let strike = w.strike.as_ref().map(|s| s.width.as_pair());
@@ -2913,7 +2946,7 @@ mod tests {
         ]}});
         let found = messages(doc.clone());
         let expected = [
-            "screens.battle[1].units: units 'px' (ref or layout)",
+            "screens.battle[1].units: units 'px' (ref, canvas or layout)",
             "screens.battle[1].skin: skin 'Martian' (player, menu, Navy, Pirate, Procyon)",
             "screens.battle[1].sprite: only an image, a button, a crop gauge or a box's backdrop draws a sprite",
             "screens.battle[2].sprite: a sprite with bindings needs a `size` (its own is not known when the widget is built)",
@@ -2947,6 +2980,7 @@ mod tests {
         assert!(art.contains(&("screens.plate.children[1].min".into(), s("Plate_Center_{faction}"))), "{art:?}");
         assert!(per_faction("Plate_{faction}") && per_faction("Plate") && !per_faction("Plate_{item.bank}_{faction}"));
         assert_eq!(units_h(Some("ref")), Some(REF_H));
+        assert_eq!(units_h(Some("canvas")), Some(CANVAS_H));
         assert_eq!(skin_of(Some("menu"), "Pirate"), "Navy");
         assert_eq!(skin_of(Some("player"), "Pirate"), "Pirate");
         assert_eq!(skin_of(Some("Procyon"), "Pirate"), "Procyon");
@@ -3696,6 +3730,16 @@ mod tests {
         "notice",
         "notice.text",
         "end",
+        "journal",
+        "journal.canvas",
+        "journal.glass",
+        "journal.picture",
+        "journal.title",
+        "journal.text",
+        "journal.prev",
+        "journal.prev.label",
+        "journal.next",
+        "journal.next.label",
         "loading",
         "loading.text",
         "map.background",
@@ -3843,7 +3887,7 @@ mod tests {
         // The other lists name their widgets for their part: `chat.*`, `plate.*`, `menu.*`, `map.*`, `label.*`, `target.*`, `boarding.*`.
         let rest: Vec<String> = ids_of(&retail).into_iter().filter(|id| !battle_ids.contains(id)).collect();
         assert!(
-            rest.iter().all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "loading", "menu.", "map", "label", "target", "boarding"]
+            rest.iter().all(|id| ["chat", "plate", "overlay", "mission", "briefing", "notice", "end", "journal", "loading", "menu.", "map", "label", "target", "boarding"]
                 .iter()
                 .any(|p| id.starts_with(p))),
             "{rest:?}"

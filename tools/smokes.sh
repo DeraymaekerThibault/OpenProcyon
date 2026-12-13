@@ -53,6 +53,7 @@ course|visual|--script course --shot-frame 200 --late-frame 0
 target|visual|--script target --shot-frame 200 --late-frame 0
 damage|visual|--script damage --shot-frame 300 --late-frame 0
 dock|visual|--script dock --shot-frame 600 --late-frame 0
+journal|asserts|--mission 2 --script journal --shot-frame 3000 --late-frame 0
 EOF2
 )
 battles=
