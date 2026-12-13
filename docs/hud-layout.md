@@ -114,7 +114,7 @@ volley pulses to while it waits for its guns (PROVISIONAL, not the original's); 
 **Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
 `menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
 `direct` (the command ship is the one flown), `selected.other` (a ship other than the command ship is selected: the name plate shows), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
-(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `loading` (the battle is loading), `overlay` (the mission rules show a full-screen picture), the mission texts' `mission.speech`, `mission.cutscene`, `mission.portrait` (the cutscene line has a speaker's face), `mission.bars`, `mission.fade`, `mission.hint`, `mission.end` (always off since #939 step 8: a mission ends through the end line and the Game Summary; kept so older layouts load), `briefing` (mission one's opening runs), `briefing.line` (a line of it plays), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
+(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `loading` (the battle is loading), `overlay` (the mission rules show a full-screen picture), the mission texts' `mission.speech` (a line at the docked talking head), `mission.cutscene` (a line while the cutscene bars are up), `mission.top` and `mission.bottom` (a line at the floating talking head at the top left or the bottom right), `mission.portrait` (the floating head's line has a speaker's face), `mission.bars`, `mission.fade`, `mission.hint`, `mission.end` (always off since #939 step 8: a mission ends through the end line and the Game Summary; kept so older layouts load), `briefing` (mission one's opening runs), `briefing.line` (a line of it plays), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
 fully open: `head.open` is 0, or 1), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
@@ -127,7 +127,7 @@ player at this machine), `item.allied` (allied with the local player).
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `faction` (the same as retail names
 write it, `Navy`, `Pirate` or `Procyon`: `"sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}"`; such a name is fixed for the
-art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `overlay.name` (the mission overlay's name, `credit01`: empty without one), `mission.speech` (gameplay speech's line), `mission.cutscene` (a cutscene's line), `mission.hint`, `mission.end` (always empty since #939 step 8; kept so older layouts load), `briefing.line` (the opening's line), `head.name` (the speaker's
+art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `overlay.name` (the mission overlay's name, `credit01`: empty without one), `mission.speech` (gameplay speech's line), `mission.cutscene` (a cutscene's line), `mission.top` and `mission.bottom` (the floating talking heads' lines), `mission.hint`, `mission.end` (always empty since #939 step 8; kept so older layouts load), `briefing.line` (the opening's line), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (in a repeat, braces inside a path are filled once per item; outside one the path follows
@@ -139,7 +139,7 @@ player's). `fleet.rows`, the ship bar's rows (two fleet ships a row, at least on
 `{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
-(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon), `mission.portrait` (the cutscene line's speaker).
+(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon), `mission.portrait` (the floating talking head's speaker).
 
 **Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's ships), `engine_orders` (the four orders),
 `formations` (the six formation buttons), `fleet_rows` (the ship bar's rows: two ships a row, at least one), `players` (the player
@@ -338,8 +338,10 @@ the HUD hidden, and before the player's ship exists. Each widget shows by its ow
 later widget draws over an earlier one). A painted message never takes a click.
 
 Its bindings: the mission texts (shared: `rules::MissionScreen`, kept from the mission's script or a skirmish map's): `mission.bars`,
-`mission.fade` (with the value `mission.fade` for the cover's `opacity`), `mission.cutscene` and `{mission.cutscene}` with
-`mission.portrait` / `{mission.portrait}` (the banner at the top), `briefing`, `briefing.line` and `{briefing.line}` (mission one's
+`mission.fade` (with the value `mission.fade` for the cover's `opacity`), `mission.cutscene` and `{mission.cutscene}` (any line while the
+cutscene bars are up), `mission.top` / `{mission.top}` and `mission.bottom` / `{mission.bottom}` with `mission.portrait` /
+`{mission.portrait}` (the floating talking heads: speech `head` 0 at the top left, `head` 1 at the bottom right in a cutscene; the retail
+file's `mission.banner` and `mission.head_bottom`), `briefing`, `briefing.line` and `{briefing.line}` (mission one's
 opening), `mission.speech` and `{mission.speech}` (gameplay speech, a skirmish map script's included), `mission.hint` and
 `{mission.hint}`, `mission.end` and `{mission.end}`, and the colour binding `{mission.speech_colour}` (the speech event's own text
 colour; gold without one, PROVISIONAL); `overlay` and `{overlay.name}`, the mission rules' full-screen picture (`Open HUD Texture Overlay`: the end credits, the

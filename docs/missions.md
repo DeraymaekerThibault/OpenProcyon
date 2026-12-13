@@ -206,7 +206,8 @@ tender's dock points, a tow, a hull's size or speed) may not be winnable in anot
 | `file` | the sound `<file>.ogg`; the event name when omitted |
 | `face` | the talking-head portrait: the name of a `hud/sprites/TalkingHead_Character_*` folder of the imported assets (`ls assets/hud/sprites`); a name that is no sprite shows no portrait. Your own portraits: `docs/modding.md` "UI art" (PROVISIONAL) |
 | `color` | the subtitle tint, RGBA 0..1; default white |
-| `speaker`, `head` | the retail exporter writes them; the engine ignores them |
+| `head` | which talking head says the line: `0` the floating head at the top left (its start closes the star map); `1` (default) the docked portal on the main bar, or the floating head at the bottom right while the cutscene bars are up |
+| `speaker` | the retail exporter writes it; the engine ignores it |
 | `messages.<ID>` | the text of an `End Game` message (`Winner - ...` / `Loser - Custom Message String ID`) or of `victory_message` / `defeat_message`. An id that is neither here nor a game string (`IDGS_...`) shows the default "Game Won!" / "Game Lost!" line |
 | `ship_names.<ID>` | the display name `Set Ship Name` applies |
 

@@ -350,7 +350,8 @@ pub struct SpeechDoc {
     /// The subtitle tint, RGBA 0..1 (default white).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub color: Option<Numbers>,
-    /// Retail exporter: the head's screen location. Not read.
+    /// Which talking head says the line: 0 the floating head at the top left, 1 (default) the docked portal (the floating head at
+    /// the bottom right while the cutscene bars are up).
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub head: Option<Value>,
     /// Retail exporter: the speaker id. Not read.
