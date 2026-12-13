@@ -565,7 +565,9 @@ pub fn ai(
         // an order's target, which it attacks from its slot (docs/re/fleet-controls.md "attack in formation", #288). PROVISIONAL: whether
         // the original's held follower also picks targets itself is not read; it does not here.
         let in_formation = FleetPilot::is_steering(pilot, order);
-        let steers = !script.is_some_and(|m| m.2) && !in_formation;
+        // The chooser only fills an empty order (#288): a script's path order steers the ship (the helm keeps it to the path) and the
+        // captain only picks its target, which it fires at from the path. An attack order's routine is the chooser's attack.
+        let steers = !script.is_some_and(|m| m.2) && !in_formation && !matches!(order, crate::helm::Order::Path { .. });
         // What it could pick: hostile ships and dragons, and hostile bases. Armed volcano islands fire
         // on everyone but are no base to go for (retail Diablo Strait: the computer came for our ships).
         let island = |b: &combat::ArmedBase| lib.classes[b.class].kind.kind == crate::scenario::SceneryKind::Island;

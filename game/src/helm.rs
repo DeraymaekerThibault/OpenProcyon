@@ -165,7 +165,8 @@ pub struct Helmsman {
 /// or stop. The target itself is the ship's `ship::TargetSlot`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Choice {
-    /// The chooser's routine steers the ship: false under a follow order, whose station the helm keeps instead.
+    /// The chooser's routine steers the ship: false under a follow order, whose station the helm keeps instead, and under a path
+    /// order, which the helm keeps the ship to (the chooser only fills an empty order, #288).
     pub steers: bool,
     /// It holds a target.
     pub target: bool,

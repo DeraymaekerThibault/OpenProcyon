@@ -491,8 +491,10 @@ Static analysis of the original's captain AI, written as rules. Nothing in it de
   player's move ends a script's order. PROVISIONAL: a second attack order on an attacking ship adds its group (and a ram keeps ramming), as
   before; the original's names one target group. A hold ends only a move, course or follow order. The human's course for their command
   ship is an order too (step 2c). One helm system (`helm::steer`) turns the order, or with none the computer captain's choice at its
-  think, into the course, heading goal, engine order and throttle. The captain's choice does not go into the slot: as before, it still
-  attacks from a script's path, which the original's chooser would not override (next step). The dock, tow, grapple and board
+  think, into the course, heading goal, engine order and throttle. The captain's chooser only fills an empty order (step 2e): a ship
+  on a script's path keeps to it whatever it holds as a target, and fires at that target from the path; it no longer breaks off to
+  chase. A path to its end ends its order at the last point (PROVISIONAL: read as the end of the follow-path routine), and the chooser
+  has the ship again at its next think. An attack or ram order's routine is the chooser's attack. The dock, tow, grapple and board
   orders share the slot too (step 2d): starting the routine pushes its order, the routine's end ends it, and a new order ends the
   routine the next time it runs. A dock not yet reached frees its point; a docked ship (or one leaving) releases its point and any
   link to the dockee and sails clear of the dockee on the new order (`Clear`: no collision with it until clear, at most 10 s;
