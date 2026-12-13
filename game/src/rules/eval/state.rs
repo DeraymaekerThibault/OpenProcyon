@@ -167,7 +167,6 @@ pub struct Script {
     /// The TWT's players (the capture conditions credit a captor's allies too).
     pub(in crate::rules) players: Vec<String>,
     pub(in crate::rules) kills: HashMap<(String, bool), u32>,
-    pub hint: String,
     pub(in crate::rules) warned: HashSet<String>,
     /// 'Set Radar Active State': radar contacts shown.
     pub radar: bool,
@@ -235,9 +234,19 @@ impl Script {
         let owner_counts = !self.named_group(owner) || owner == self.player;
         selects(spec, name, primary, owner, owner_counts, || self.groups.get(&id).is_some_and(|g| g.iter().any(|g| g == spec)))
     }
+    /// The map's `media.json` (its lines, end messages, ship names and journal).
+    pub fn media(&self) -> &Value {
+        &self.media
+    }
     /// Talking-head sprite of the line being spoken: the TWT speech event's FaceTexture (media `face`), if exported.
     pub(in crate::rules) fn face(&self) -> Option<&str> {
         self.media["speech"][self.speaking.as_ref()?.0.as_str()]["face"].as_str()
+    }
+    /// Which talking head says the line being spoken: the TWT speech event's location (media `head`): 0 the floating head at the top
+    /// left, 1 the docked portal (a floating head at the bottom right while the cutscene bars are up). Without one: 1 (#913).
+    pub(in crate::rules) fn head(&self) -> u8 {
+        let head = &self.media["speech"][self.speaking.as_ref().map_or("", |s| s.0.as_str())]["head"];
+        if head.as_i64() == Some(0) { 0 } else { 1 }
     }
     /// Subtitle colour (RGBA) of the line being spoken: the TWT speech event's 'Text Color' (media `color`), if exported.
     pub fn speech_colour(&self) -> Option<[f32; 4]> {

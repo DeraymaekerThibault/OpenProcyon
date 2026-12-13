@@ -38,6 +38,7 @@ fleet-primary-m3|asserts|--mission 3 --script fleet-primary --shot-frame 300 --l
 storm-m3|asserts|--mission 3 --script storm-m3 --speed 16 --shot-frame 1050 --late-frame 0
 hunt-m3|asserts|--mission 3 --script hunt-m3 --speed 16 --shot-frame 140 --late-frame 0
 current-m3|asserts|--mission 3 --script current-m3 --shot-frame 90 --late-frame 0
+opening-m4|asserts|--mission 4 --script opening-m4 --speed 16 --shot-frame 3000 --late-frame 0
 lifeboat-m1|asserts|--mission 1 --script lifeboat-m1 --shot-frame 3000 --late-frame 0
 lifeboat-m2|asserts|--mission 2 --script lifeboat-m2 --shot-frame 3000 --late-frame 0
 lifeboat-m2-ladyj|asserts|--mission 2 --script lifeboat-m2-ladyj --shot-frame 3000 --late-frame 0
@@ -53,6 +54,7 @@ course|visual|--script course --shot-frame 200 --late-frame 0
 target|visual|--script target --shot-frame 200 --late-frame 0
 damage|visual|--script damage --shot-frame 300 --late-frame 0
 dock|visual|--script dock --shot-frame 600 --late-frame 0
+journal|asserts|--mission 2 --script journal --shot-frame 3000 --late-frame 0
 EOF2
 )
 battles=

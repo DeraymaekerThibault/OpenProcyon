@@ -306,7 +306,7 @@ pub(super) fn campaign_screen_model(
                 "{} — {} ({}/{})\nNamed crew replace generic hands in these posts; unfilled posts retain generic crew.",
                 ms.name,
                 ROLES[role],
-                assigned.len(),
+                assigned.iter().filter(|c| *c != DEFAULT_CREWMAN).count(),
                 crate::boarding::counts(&class.name)[role]
             );
             rows = crew_rows(points, class, role, assigned);
@@ -352,13 +352,16 @@ pub(super) fn campaign_screen_model(
 /// ones of the ship's race (from the campaign's roster when it has one), by name.
 pub(super) fn crew_rows(points: &CampaignPoints, class: &crate::data::Class, role: usize, assigned: &[String]) -> Vec<(String, Action)> {
     let mut rows = vec![];
-    for id in assigned {
+    // the default hand is no one's to dismiss: a hire takes its seat
+    for id in assigned.iter().filter(|id| *id != DEFAULT_CREWMAN) {
         rows.push((format!("Return {} to reserve", name(id)), Action::Reserve(id.clone())));
     }
     let mut catalogue: Vec<_> = crate::data::roster()
         .iter()
         .filter(|(id, d)| {
-            (d.race.as_deref() == Some(&class.race) || points.outfit.hired.contains(id))
+            *id != DEFAULT_CREWMAN
+                && !is_command_crew(id)
+                && (d.race.as_deref() == Some(&class.race) || points.outfit.hired.contains(id))
                 && d.points.is_some()
                 && (points.offered_crew().is_empty() || points.offered_crew().contains(id) || points.outfit.hired.contains(id))
         })

@@ -57,8 +57,8 @@ explicitly listed below; unsupported ones are logged once (`unsupported ...`) an
   hit counts (by anyone or by a player), group member counts, damage fraction, mission-essential ships, unit flag texture (original group
   membership), group distance, docked.
 - **Actions**: paths (with Find Closest Point, per-ship 35-unit lateral offsets as a stand-in for formations), max throttle (`Ship.cap`), AI stance,
-  owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: full damage, but hits and fires leave the core and every section at least that share of their hit points, so sails, helm and guns survive;
-  1.0 blocks all damage and fires. PROVISIONAL, inferred from the values the campaign uses, e.g. mission 4's towed RLS Bachanalia at 0.1
+  owner changes, visibility (hidden ships cannot be targeted or hit), vulnerability (`Invulnerable Percent` is a hull floor: a hit (a shell, a ram or a fire's burn) that would take the core or a section below that share of its hit points is dropped whole, so no section reaches 0 and sails, helm and guns survive; a fire whose burn is dropped burns on and doubles, and lands whole once the floor is lifted, or lowered far enough for the burn to fit above it (#982, read, not yet checked in play);
+  1.0 blocks all damage and new fires (one already burning burns on). PROVISIONAL, inferred from the values the campaign uses, e.g. mission 4's towed RLS Bachanalia at 0.1
   after an 80% damage action, the player at 0.1 through scripted chases and 0.45 through mission 3's storm),
   flag texture and banner tint, attack orders, Clear all AI commands, Damage by percent, hold position/fire, reset hit counts, alliances (a
   hostility set between players; default: only the pirate schooner is hostile), towing (Providence trails Warrior) / Break Tow (either group may be the tower: missions 4 and 11 name the towed ship first), objective points and
@@ -464,6 +464,33 @@ Findings (original game behaviour + `hud.json`):
 PROVISIONAL: bottom-right corner placement and always-visible closed housing; open/close rate (2.0/s), voice-box cadence (8 fps),
 light and voice-box positions (measured on the art), which side the real game defaults to. Not done: the floating variant, the
 `TalkingHeadLocation` option, per-line portrait expression beyond the data's `face`, moving the gameplay subtitle onto the speech-event bar.
+
+## Mission journal (#913)
+Implemented in `menu/journal.rs` (state, input, sound) and drawn by the retail layout (`content/data/hud/retail.json`, `journal.*`).
+- Content: one journal per mission, `media.json` `journal` (title, pages of text, a spoken line and a picture `Journal_Mission<N>_Shot<K>`)
+  and `mission.json` `journal_music` (mission 13 has no pages). Retail `Screens/Journal Screen.tst` is an in-game menu screen (its
+  `ImplName` is the in-game menu's) with one full-screen 800x600 button (close menu), so the journal is a page of the in-game menu overlay.
+- Opening: the bindable "Show Journal Screen" (retail input name; the retail Control Options screen does not list it, and the default
+  profile binds it to Ctrl+Shift+2). It never opens by itself at mission start. When 'Goto Next Level' won the mission, the end line's
+  10 s open it (#913; also any other human-side win: a custom mission's objectives, the console's `win`); a map without a journal shows the Game Summary as before.
+- Exit (the canvas, Esc or the key again): closes it; a journal the end of a mission opened then goes on to the next mission, or the main
+  menu without one (PROVISIONAL: as #913 plans it, not observed).
+- Layout from `hud.hdt`: the picture in `Journal_Picture_Area`, title and text in `Journal_Text_Area` (title at
+  `Journal_Title_Text_OffsetFrom_TextArea`), Prev/Next at their offsets, the glass area's black backdrop, title/text colour
+  (0.678, 0.890, 0.694) and fonts Immi14 / Univers12 (Sans stand-ins); the contents show from `Journal: Start Move Buttons` (0.7) of the
+  1.5 s opening (`Animation Speed: Journal Open/Close`). These points are in the 800x600 canvas (the shot pictures are 261x325 for a
+  260x324 area).
+PROVISIONAL: that the battle is paused under it (inferred from the screen file being an in-game menu screen; not observed); the L key;
+the whole journal fading in over the opening (the edge, glass, title-backdrop and button pieces that the "Journal Display" timings move,
+`Journal_Edge`, `Journal_Glass*`, `Journal_Title`, `Journal_Glass_BottomButtons`, have no texture in the retail install, so they are not
+drawn, nor the ball animation and handles whose place depends on them); no page-turn animation; that a page plays its spoken line when it
+shows and the battle music is held under the journal's; our button labels; the half-black window cover. Not done: the end movie
+(`PlayEndMovie`, mission 12): the engine plays no movies (`movies.md`), so the journal opens directly.
+- Book backdrop (#913 follow-up, maintainer decision 2026-12-13): the retail install's `BD_GUITextures/Journal_BG_*` tiles form an 800x640
+  open-book picture (its last 40 rows black) whose pages match `Journal_Picture_Area` and `Journal_Text_Area` exactly. The importer
+  stitches it into `menu/journal_bg.png` and the layout draws it at the canvas top left, behind the pages, in place of the black glass box.
+  PROVISIONAL: nothing in `hud.hdt` or the screen file names or places it; on it the title and text are in a dark ink of ours, since
+  `hud.hdt`'s light green on black was made for the glass. Without the picture (an older import) the journal is drawn as before.
 
 ## Island gun towers
 Bases whose WOT places guns (`Base_SmugglersCamp`, `Base_Grant`, ...), and gunless bases with a `vitalToMission` section (`Base_PirateStockade`, whose

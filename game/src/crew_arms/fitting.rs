@@ -65,7 +65,9 @@ impl Outfit {
         if self.location(id) == Some((key, role)) {
             return Err("Already assigned to this post.".into());
         }
-        if self.ships.get(key).map_or(0, |s| s.crew[role].len()) >= capacity as usize {
+        // A hire onto a post the default hand holds takes its seat.
+        let full = self.ships.get(key).map_or(0, |s| s.crew[role].iter().filter(|c| *c != DEFAULT_CREWMAN).count()) >= capacity as usize;
+        if full {
             return Err("This post is full; return a member to reserve first.".into());
         }
         for fit in self.ships.values_mut() {
@@ -73,28 +75,46 @@ impl Outfit {
                 slot.retain(|c| c != id);
             }
         }
-        self.ships.entry(key.into()).or_default().crew[role].push(id.into());
+        let post = &mut self.ships.entry(key.into()).or_default().crew[role];
+        while post.len() >= capacity as usize
+            && let Some(hand) = post.iter().position(|c| c == DEFAULT_CREWMAN)
+        {
+            post.remove(hand);
+        }
+        post.push(id.into());
         Ok(())
     }
 }
 
 /// Campaign: Jim Hawkins captains the command ship and Mister Onyx is its first mate, always (posts by `ROLES` index). Neither serves
-/// on another ship, and a ship that stops being the command ship goes back to its default captain and first mate; other posts and
-/// guns carry over between missions. From play (the retail Crew & Arms screen shows the two fixed on the command ship).
+/// on another ship; other posts and guns carry over between missions (docs/re/crew.md "The campaign command ship's fixed captain and
+/// first mate").
 pub const COMMAND_CREW: [(usize, &str); 2] = [(1, "Crew_Navy_JimHawkins"), (2, "Crew_Navy_Onyx")];
 
+/// The Navy default hand (rating 1 in every skill, worth 0 points): what a slot Jim or Onyx leave holds. Never hired, offered or paid.
+pub const DEFAULT_CREWMAN: &str = "Crew_Navy_ZeroValue";
+
 impl Outfit {
-    /// This outfit with the command crew on the ship `command` names (`ship_key`), alone at their posts, and on no other ship.
+    /// This outfit with the command crew alone at their posts on the ship `command` names (`ship_key`) and on no other ship: every
+    /// slot they leave holds the default hand, and a crewman they replace goes back to the pool unpaid (out of `hired`, his cost lost).
+    /// PROVISIONAL: the rule in docs/re/crew.md (#986), unchecked against play.
     pub fn pinned(&self, command: Option<&str>) -> Outfit {
         let mut out = self.clone();
-        for fit in out.ships.values_mut() {
-            for slot in &mut fit.crew {
-                slot.retain(|c| !is_command_crew(c));
+        for slot in out.ships.values_mut().flat_map(|f| f.crew.iter_mut()).flatten() {
+            if is_command_crew(slot) {
+                *slot = DEFAULT_CREWMAN.into();
             }
         }
+        out.hired.retain(|c| c != DEFAULT_CREWMAN); // a save from before #986 could have recruited him
         let Some(key) = command else { return out };
         for (role, id) in COMMAND_CREW {
-            out.ships.entry(key.into()).or_default().crew[role] = vec![id.into()];
+            let post = std::mem::replace(&mut out.ships.entry(key.into()).or_default().crew[role], vec![id.into()]);
+            for gone in post.iter().filter(|c| *c != DEFAULT_CREWMAN && !is_command_crew(c)) {
+                out.hired.retain(|c| c != gone);
+                for slot in out.ships.values_mut().flat_map(|f| f.crew.iter_mut()) {
+                    slot.retain(|c| c != gone);
+                }
+            }
             if !out.hired.iter().any(|c| c == id) {
                 out.hired.push(id.into());
             }
@@ -309,7 +329,12 @@ pub(super) fn campaign_records(
         // Up to each post's capacity, so a crewman listed past it is not taken as used and can still sit at a later post.
         let crew = std::array::from_fn(|role| {
             fit.map(|f| {
-                f.crew[role].iter().filter(|id| outfit.hired.contains(id) && member(id).is_some() && used.insert((*id).clone())).take(caps[role] as usize).cloned().collect()
+                f.crew[role]
+                    .iter()
+                    .filter(|id| member(id).is_some() && (**id == DEFAULT_CREWMAN || (outfit.hired.contains(id) && used.insert((*id).clone()))))
+                    .take(caps[role] as usize)
+                    .cloned()
+                    .collect()
             })
             .unwrap_or_default()
         });

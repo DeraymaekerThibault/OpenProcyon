@@ -141,8 +141,8 @@ measured bank limit above.
   #950 step 3, the ship-side rows: each spill level rolls afresh on the neighbour's own material, 0.4 of the roll per level, rounded to
   whole hit points (PROVISIONAL: the rounding, and the core bleed of a spilled vital section taking that share rather than another
   roll); the script floor drops a section's share, or a core bleed, whole when it would cross the floor (it no longer clamps), and
-  fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing and puts its fire out,
-  PROVISIONAL; a section burnt to 0 spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
+  fires go through the same routine (`combat::damage::fires`: a burn that would cross the floor does nothing and the fire burns on and
+  doubles, so it lands whole once the floor lifts (or drops low enough for it), #982, read, not yet checked in play; a section burnt to 0 spills); a section with a critical list rolls (1 - E) x the bullet's chance for its material, E the struck ship's engineer factor
   (crew.md; islands and dragons 0), or takes a critical when it reaches 0, one system picked uniformly from the list
   (`HitOutcome::criticals`, which nothing in play reads yet); the destroyed check (`combat::deaths`) skips a ship under a floor (left at core 0, it dies at its first hit after the floor goes, `HeldAtZero`) and only
   marks dead a ship class with no vital section; the rules' Destroy on a ship sets its core to 0 and leaves the rest to that check (the
@@ -234,16 +234,37 @@ Follow-up (waypoint test = clamped linear interpolation):
 - "Arrive" (state 3) is entered when the distance to the last point is <= the stopping-distance helper, or the path is done.
    builds `0.5·f·t²` style terms that cancel (result ~0 up to float rounding), so in practice arrive starts only when the path ends.
   In arrive the throttle ramps 1.0 → 0.1 between 2R and R from the last point while the path is live, and is 0 once it is done; then clamped 0..1.
-- The last point of a `to end` path counts as reached inside 2·R (R = entity →, a per-ship radius; also maxed over groups);
-  intermediate points use a passing (bisector-angle) test instead.
+- The last point of a `to end` path counts as reached inside 2·R (R = the ship's collision-sphere radius, `sphere.radius` in ship.json:
+  Navy Cutter 12, Navy Sloop 8.75, Man-O-War 17); every other point is taken by the crossing test ("Path following" below).
 - Remake: scripted and mission-AI ships on a `to end` path (not looping) take the throttle rule from `ship::path_end`: aligned within
   pi/16 of the current point, full throttle; turned further off, the current speed fraction held (floor 0.1). The arrive ramp (1.0 at 2R
   falling to 0.1 at R) is built, but the stopping-distance helper returns its cancelling result (zero), so arrive starts only when the
-  path ends: the last point is taken inside 2 × `class.radius` (PROVISIONAL stand-in for R) and the throttle goes to 0 (All Stop, the
-  existing drag brakes the ship). Not built: the passing (bisector-angle) test for intermediate points (the remake takes them about
-  3 s of travel early), and any brake on computer-captain explore and attack courses (they are not `to end` paths: the attack routines
-  carry their own measured throttle). A finished remake chase stops the same way (not retail-derived). The human's own move orders still
+  path ends: the last point is taken inside 2R (`class.sphere.1`) and the throttle goes to 0 (All Stop, the existing drag brakes the
+  ship). Not built: any brake on computer-captain explore and attack courses (they are not `to end` paths: the attack routines carry
+  their own measured throttle). A finished remake chase stops the same way (not retail-derived). The human's own move orders still
   coast on (`ship.rs`); the command ship is halted during the opening briefing (`briefing.rs`).
+
+## Path following (#979; unchecked against play)
+For a path of two points or more the follower tests only its current point, once per think:
+- **Every point but the last of a `to end` path, the first included**: reached once the ship is on the far side of the line through the
+  point across the path. At the first and the last point that line is perpendicular to the path's leg there; at a middle point it is the
+  corner's bisector. The distance to the point does not matter. Loop, teleport-loop and back-and-forth paths take their last point this
+  way too. It is the test the belt rocks use (docs/re/asteroids.md "Belt motion in detail").
+- **The last point of a `to end` path**: reached within 2·R of it (R the collision-sphere radius, above).
+- A reached point moves the follower on to the next; at the end of a `to end` path it stops advancing (the throttle: "Path end behaviour").
+  With Find Closest Point off the follower starts at the first point.
+- So a ship that starts just past its path's first point (mission 4's opening: the player's sloop 7.8 units beyond the first point of
+  "player start path", facing along the first leg) takes it at once and sails on, with no circle back to touch it.
+- Not covered: a path of a single point is reached by distance (the remake: within 3 units, PROVISIONAL; the original adds a 10° bearing
+  check under a follower option not traced), and the throttle near and after the last point.
+- Remake: one follower (`ship::reached`) for every ship course (script paths, the human's courses, fleet moves, the captains' explore
+  courses) and for dragons (#951). PROVISIONAL exception: a computer captain's own courses (attack, explore) keep the earlier take (each point but
+  the last within 3 s of travel, the last within 3 units), because the broadside circle measured on the original ("Computer captains")
+  was matched with it (Carrack 45-50 units round an idle Cutter) and grows to 70-110 under the crossing test; the attack routine's courses are to be re-read with
+  the follower. Dragons halt at their goal, so a point also counts within their arrival radius 2, and the last of a path to its end within
+  3 (PROVISIONAL: 2R, about 50 for a dragon, would stop it that far short). Each course the remake gives is a path: a course started past its first point (Find Closest
+  Point) tests its start point as a middle point. It runs every tick rather than once per think (PROVISIONAL; the crossing test does
+  not depend on when it is asked). The collision avoider's detour is no path point: the avoider ends it itself (below).
 
 ## Computer captains (measured, 2026-10)
 Headless retail skirmishes, one computer ship against our idle or fleeing Navy Cutter / Man-O-War, every ship logged at ~30 Hz.

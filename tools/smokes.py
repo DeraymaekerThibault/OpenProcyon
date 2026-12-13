@@ -20,7 +20,7 @@ RELEVANT = re.compile(
 MAP = [
     (
         r"^game/src/(combat/|collision/|ship|scenario)",
-        ["battles", "damage", "target", "course"],
+        ["battles", "damage", "target", "course", "opening-m4"],
     ),
     (r"^game/src/(rules/eval/end|scenario/outcome)", ["victory", "defeat", "battles"]),
     (
@@ -29,6 +29,7 @@ MAP = [
     ),
     (r"^game/src/(docking|boarding)", ["dock", "battles"]),
     (r"^game/src/(classic/|panels|menu|options_menu)", ["pause", "fleet", "mods"]),
+    (r"^game/src/(menu/journal|layout/|hud_layout)|^content/data/hud/", ["journal"]),
     (r"^game/src/(fx/|render/|nebula|cloak)", ["fxtest"]),
     # Wiring: only a real run finds system conflicts, so everything runs.
     (r"^game/src/(lib\.rs|loading|smoke/)|^game/(Cargo|build)", ["all"]),

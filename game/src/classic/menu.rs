@@ -73,6 +73,8 @@ fn build(
         _ if page.is_some() || settings_page.is_some() || mods_page || missions_page => "",
         Screen::Battle if ig.page() == Some(Page::Menu) => "ingamemenu_default",
         Screen::Battle if ig.page() == Some(Page::Summary) => "multiplayer_stats_screen",
+        // The journal is drawn by the HUD layout (`screens.messages`).
+        Screen::Battle if ig.page() == Some(Page::Journal) => return,
         Screen::Battle if ig.page().is_some() => "ingamemenu_load_campaign",
         Screen::Load => "load_campaign_screen",
         Screen::Tutorial => "tutorial_screen",

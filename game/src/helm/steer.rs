@@ -17,8 +17,6 @@ pub struct Memory {
     explore: crate::ship::Explore,
     /// The attack routine's break-off leg, by ship.
     breakoffs: HashMap<Entity, attack::Breakoff>,
-    /// The end of the course a captain last set itself: a course that ends elsewhere is a script's or the player's path.
-    courses: HashMap<Entity, Vec3>,
     /// Persistent ships that keep to their path while they fire at a target, until it is gone.
     latched: HashSet<Entity>,
     /// The think clocks of the human captains' border-zone check (`leash`).
@@ -176,7 +174,7 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
     }
     // A course the captain did not set itself and the ship is still under way on: a script's path or one the player drew. An ended
     // path (no waypoints left) or leftover points of a stopped ship are none.
-    let path = ship.order != EngineOrder::Stop && ship.waypoints.last().is_some_and(|p| mem.courses.get(&e) != Some(p));
+    let path = ship.order != EngineOrder::Stop && ship.waypoints.last().is_some_and(|p| s.helmsman.own_course != Some(*p));
     if !choice.target {
         mem.latched.remove(&e);
     } else if choice.persistent && (path || mem.latched.contains(&e)) {
@@ -196,7 +194,7 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
             if explore(ship, mem)
                 && let Some(p) = ship.waypoints.first()
             {
-                mem.courses.insert(e, *p);
+                s.helmsman.own_course = Some(*p);
             }
         } else if !path {
             (ship.goal, ship.order) = (None, EngineOrder::Stop);
@@ -237,7 +235,7 @@ fn chooser(c: &Chooser, choice: Choice, s: &mut HelmedItem, mem: &mut Memory, ex
         attack::throttle(routine, c.key, c.here, ship.heading, course[0])
     };
     ship.set_course(c.here, course);
-    mem.courses.insert(e, *ship.waypoints.last().unwrap_or(&c.here));
+    s.helmsman.own_course = Some(*ship.waypoints.last().unwrap_or(&c.here));
     (ship.goal, ship.order) = (None, EngineOrder::Emergency);
     s.helmsman.stop_at_end = true;
 }
@@ -327,17 +325,18 @@ fn scripted(s: &mut HelmedItem, lib: &Library, tows: &[(Entity, Entity)], kin: &
     // A ship its captain sends after a target is not at a path end; one on a path order is.
     if helmsman.stop_at_end && order.looping().is_none() && (target.is_none() || path) {
         // Retail path end (docs/re/movement.md): throttle holds the speed fraction while turned off the point, else full; the last point
-        // of the path counts as reached inside 2 x the ship's radius, then the throttle is 0.
-        // PROVISIONAL: `class.radius` stands in for the original's radius field. A finished chase (remake AI) likewise waits for orders.
+        // of the path counts as reached inside 2 x the ship's collision-sphere radius R, then the throttle is 0. A finished chase (remake
+        // AI) likewise waits for orders.
         let class = &lib.classes[ship.class];
+        let r = class.sphere.1;
         if let Some(&wp) = ship.waypoints.first() {
             let last = ship.waypoints.len() == 1;
             let to_last = ship.waypoints.last().map_or(0.0, |p| p.distance(here));
-            if !(last && to_last < 2.0 * class.radius) {
+            if !(last && to_last < 2.0 * r) {
                 let top = crate::ship::max_speed(ship, class, h);
                 let fraction = crate::ship::speed_fraction(ship.speed, top);
                 let error = crate::ship::angdiff(crate::geom::heading_of(wp - here), ship.heading);
-                ship.throttle = Some(crate::ship::path_end::throttle(fraction, error, to_last, class.radius, false));
+                ship.throttle = Some(crate::ship::path_end::throttle(fraction, error, to_last, r, false));
                 return;
             }
         }

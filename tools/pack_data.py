@@ -62,6 +62,7 @@ def pack(assets):
                 "is_lifeboat",
                 "response",
                 "sphere",
+                "render_radius",
             )
             if k in j
         }

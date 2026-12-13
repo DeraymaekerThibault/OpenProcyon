@@ -148,7 +148,6 @@ impl Script {
                 .collect(),
             gun_pending: vec![],
             kills: HashMap::new(),
-            hint: String::new(),
             warned: HashSet::new(),
             radar: true,
             crew_speech: true,

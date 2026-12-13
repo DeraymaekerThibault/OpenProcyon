@@ -59,8 +59,8 @@ Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind)
   = authored `Wind Magnitude` x 1000, wind-damage period. Every nebula has an inside list and a left list. Remake: built from the
   exported `map.json` `nebulae` entry when the battle starts; the rule action itself does nothing at run time.
 - **Centre and radius**: centre = the centre of the polygon's bounding box (x, y) at the nebula's own height; radius = the largest
-  distance of a vertex from it. (The point-set magnitude is only the drawn cloud's size.) PROVISIONAL: the remake puts the centre at
-  height 0, because the nebula object's map position is not exported.
+  distance of a vertex from it. (The point-set magnitude is only the drawn cloud's size.) The nebula's own height is its object's
+  height (`map.json` `pos`, 0 without it); every retail nebula object sits at z = 0 (the World and SinglePlayer `.twt` placements, #976).
 - **Membership**: whenever more than 1.5 s of game time has passed since the last refresh, a nebula rebuilds its inside list from
   ships and from bases/islands only (mines, shells, rocks, dragons and other nebulae are never listed). The previous inside list is
   first copied to the left list and the inside list emptied; an object found inside is appended to the inside list and erased from
@@ -95,11 +95,29 @@ Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind)
   plays its effect at the segment's middle (PROVISIONAL). Not retail: the sheet-lightning flicker and sound inside a storm, kept as
   presentation (cosmetic draws, no battle roll).
 - **Meteors** (meteors on): when more than the authored recharge period has passed (no floor; shipped 0.05 to 4 s), each ship on the
-  inside list takes one draw u and is hit when u < 2 x collision radius / 80 (the WOT modifier); one more draw picks the section (the
-  generator's value as a signed integer, modulo the section count, absolute value), which takes the meteor damage table. A ship of
-  radius 20 is hit one pulse in two; the sloop (8.75) 21.875 %.
-- **Wind damage**: on its own authored period, every ship on the inside list farther than 0.05 x radius from the centre (3-D) has
-  every cloth section hit once with the wind table. No sphere or polygon test beyond list membership.
+  inside list (ships only, not bases) takes one draw u and is hit when u < 2 x R / 80 (the WOT modifier); one more draw picks the
+  section (the generator's value as a signed integer, modulo the section count, absolute value; any section, dead or alive), which
+  takes the meteor damage table of its material through the normal hit routine. A ship of R 20 is hit one pulse in two; the Navy
+  Frigate (R 18.038) 45.1 %: in mission 2's storms (period 0.4 s, a pulse every 13 ticks) about 1.04 hits a second.
+  **R is the ship's render bounding sphere**, not its authored collision sphere (`sphere`) nor the remake's `class.radius`. It is
+  built from the ship scene's mesh layers in scene order: each layer's sphere is its vertices' axis-aligned box (centre = box centre,
+  radius = half the diagonal), moved by the layer node's position minus its pivot (no shipped ship layer is turned); the spheres are
+  merged one at a time: the larger is the base (r_big, c_big), the other (r_small, c_small), d = |c_small - c_big|; if
+  d + r_small > r_big the radius becomes (d + r_small + r_big) / 2 and the centre moves from c_big toward c_small by the growth,
+  otherwise the base is kept. Checked against the original for seven classes (#977): Navy Cutter 16.427, Navy Man-O-War 21.549,
+  Navy Heavy Escort 17.490 (its pivots change the result), Pirate Assault Cutter 19.520, Pirate Barque 15.842, Pirate Schooner
+  10.998, Pirate Gunboat 9.628. By the same rule: Navy Sloop 12.957, Frigate 18.038, Fast Frigate 17.219, Minelayer 20.946, Tender
+  20.210, StarHammer 23.942, Assault Cutter 20.265, Pirate Galleon 19.824, Procyon Frigate 23.259, Procyon Man-O-War 30.915.
+  Remake: the importer writes it as `ship.json` `render_radius` (`tools/export_combat.py` `render_radius`); a mod that leaves it
+  out gets it from its model's mesh nodes in node order (`data::ships::model_render_radius`).
+- **Wind damage**: on its own authored period (the same clock: it fires when more than the period has passed, so a period of 0
+  fires every tick), every ship on the inside list farther than 0.05 x radius from the centre (3-D) has every cloth section hit once
+  with the wind table (only cloth: the table's wood and iron rows are never used). No sphere or polygon test beyond list membership.
+  Checked against the original (#977): at Normal a Man-O-War's sails lose 3 hit points a hit, every 1.023 s (31 ticks) at period
+  1.0 and every tick at period 0. Missions 7 and 8 author their wind storms ("Meteor Storm 1-4") with winds on and period 0, so a
+  200 hit point sail there is gone in about 2 s.
+- **No furl rule**: mission 2's briefing line about furling the sails is flavour. No command furls sails and no weather rule reads
+  throttle or sail state; sails suffer most in a meteor storm only because cloth has the largest meteor table entry.
 - **Wind force** (winds on), each tick, for each listed ship inside the sphere and polygon and beyond 5 % of the radius: the vector to
   the centre is turned about the vertical by 36 (trapping) or 60 degrees, normalised and scaled by the wind strength (authored x 1000,
   shipped 12 to 100), and the nebula object's own velocity divided by the tick (1/30 s) is added (zero for a nebula that does not
@@ -120,8 +138,10 @@ Remake: `game/src/nebula/weather.rs` (lists, slow-down, trapping, weather, wind)
   each tick position += velocity, velocity += -0.003 (first) or -0.005 (second) x the unit vector of the position. Presentation only; not built.
 - **Computer captains**: every nebula object (cloud, storm or meteor) is a sphere obstacle for the collision avoider; a nebula object
   has no collision shape, so it is the default unit bounding sphere: radius 1 around the nebula object's own position (not the polygon
-  centre). Remake: `nebula::avoid_spheres` feeds `ship::flee`; PROVISIONAL: the sphere sits at the polygon's centre (moved with the
-  nebula), as the object's map position is not exported. `Nebula Occlusion` blocks sensors/line of sight through the polygon
+  centre). Remake: `nebula::avoid_spheres` feeds `ship::flee`, the sphere at the `map.json` nebula's `pos` (the object's placement,
+  #976; moved with the nebula); a nebula without `pos` (an older import, a mod) uses the polygon's centre. On most retail nebulae
+  the two points are within about 90 units; on three they are far apart: Border Dispute's Boranaz Nebula (object at the origin,
+  about 1540), Red Rover (about 380) and Storm Front (about 330). `Nebula Occlusion` blocks sensors/line of sight through the polygon
   (`environment.rs`).
 - Damage tables: lightning, wind and meteor strikes use the separate `Terrain_Nebula.wot` potentials exported to `data/nebula.json`,
   applied through the shared damage pipeline. For cloth, wind is 5-7 damage versus lightning's 15-40; for wood, meteors are 5-10.

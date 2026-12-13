@@ -124,7 +124,8 @@ The top-level keys the engine reads. `ships` and `rules` must exist (without one
 | `victory`, `victory_message`, `defeat_message` | engine-added: `"victory": "objectives"` lets the required tasks end the mission. The messages are ids into `media.json` `messages` |
 | `landmarks` | **not read** for a custom mission (only the retail mission 1's opening uses it); keep your coordinates in a notes file |
 | `crew_pool`, `arms_pool` | the crew and guns the mission's Crew and Arms screens offer (`Open Crew and Arms Screens`). Optional |
-| `play_end_movie`, `journal*`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
+| `journal_music` | the music of the mission's journal (`media.json` `journal`). Optional |
+| `play_end_movie`, `journal`, `opening_speech`, `unresolved_*`, `handoff_music` | retail fields no custom mission uses; leave them out |
 
 ### Naming a ship in a rule
 
@@ -206,9 +207,11 @@ tender's dock points, a tow, a hull's size or speed) may not be winnable in anot
 | `file` | the sound `<file>.ogg`; the event name when omitted |
 | `face` | the talking-head portrait: the name of a `hud/sprites/TalkingHead_Character_*` folder of the imported assets (`ls assets/hud/sprites`); a name that is no sprite shows no portrait. Your own portraits: `docs/modding.md` "UI art" (PROVISIONAL) |
 | `color` | the subtitle tint, RGBA 0..1; default white |
-| `speaker`, `head` | the retail exporter writes them; the engine ignores them |
+| `head` | which talking head says the line: `0` the floating head at the top left (its start closes the star map); `1` (default) the docked portal on the main bar, or the floating head at the bottom right while the cutscene bars are up |
+| `speaker` | the retail exporter writes it; the engine ignores it |
 | `messages.<ID>` | the text of an `End Game` message (`Winner - ...` / `Loser - Custom Message String ID`) or of `victory_message` / `defeat_message`. An id that is neither here nor a game string (`IDGS_...`) shows the default "Game Won!" / "Game Lost!" line |
 | `ship_names.<ID>` | the display name `Set Ship Name` applies |
+| `journal` | the mission's journal (#913): `{"title": ..., "pages": [{"text", "speech", "picture"}]}`; `speech` a sound name its page plays, `picture` a hud sprite name (`Journal_Mission<N>_Shot<K>`). The player opens it with Show Journal Screen; when the human players win (`Goto Next Level`, or `"victory": "objectives"`), it opens after the end line and its exit goes on to the next mission (without pages, the Game Summary shows instead). Optional |
 
 **Speech files.** Put each line at `maps/<id>/speech/<file>.ogg` in your mod (Ogg Vorbis). The file is found by its name without
 extension, in any case, among *every* sound under `sound/` and every map's `speech/` folder, so the name must be unique across all

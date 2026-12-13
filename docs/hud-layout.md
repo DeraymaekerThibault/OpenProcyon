@@ -109,12 +109,13 @@ the `item.` names of that list can be used there (each list below says which).
 **Values (0..1)**: `ship.hull`, `ship.crew` (the retail "combat strength" gauge), `ship.sail`, `head.open`; per gun bank
 `item.recharge`; per fleet ship `item.health`; `pulse`: 0..1 and back twice a second of real time, the beat a clicked bank's
 volley pulses to while it waits for its guns (PROVISIONAL, not the original's); `engine.level`: the ordered engine order as 0, 1/3,
-2/3, 1 (Stop, Slow, Full, Emergency), for a frame `by` it; `mission.fade` (not retail: how black `OP Fade` makes the picture).
+2/3, 1 (Stop, Slow, Full, Emergency), for a frame `by` it; `mission.fade` (not retail: how black `OP Fade` makes the picture);
+`journal.open` (how far the mission's journal has opened).
 
 **Conditions** (for `show` and `active`; `!name` negates, `a & b` needs both, `a | b` either; `&` binds tighter): `menu.enemy`,
 `menu.friendly`, `menu.own` (which options menu is open; see "Under the mouse"), `paused`, `cinematic`, `weapons_shown` (the weapon-panel toggle),
 `direct` (the command ship is the one flown), `selected.other` (a ship other than the command ship is selected: the name plate shows), `ships_open`, `commands_open`, `chat_open`, `advanced_movement`, `speed_control`
-(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `loading` (the battle is loading), `overlay` (the mission rules show a full-screen picture), the mission texts' `mission.speech`, `mission.cutscene`, `mission.portrait` (the cutscene line has a speaker's face), `mission.bars`, `mission.fade`, `mission.hint`, `mission.end` (always off since #939 step 8: a mission ends through the end line and the Game Summary; kept so older layouts load), `briefing` (mission one's opening runs), `briefing.line` (a line of it plays), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
+(the game-speed mod is on), `notice` (the battle notice shows), `ended` (the battle is decided: its end line shows), `loading` (the battle is loading), `overlay` (the mission rules show a full-screen picture), the mission texts' `mission.speech` (a line at the docked talking head), `mission.cutscene` (a line while the cutscene bars are up), `mission.top` and `mission.bottom` (a line at the floating talking head at the top left or the bottom right), `mission.portrait` (the floating head's line has a speaker's face), `mission.bars`, `mission.fade`, `mission.hint` (retired by #834: the original has no hint line, so it is always off; kept for format 1), `mission.end` (always off since #939 step 8: a mission ends through the end line and the Game Summary; kept so older layouts load), `briefing` (mission one's opening runs), `briefing.line` (a line of it plays), `head.speaking`, `head.named` (the speaker has a name: not a crew callout), `head.closed`, `head.opened` (the talking head's iris is shut, or
 fully open: `head.open` is 0, or 1), `docking`, `boarding`, `auto_fire`, `radar` (the mission has not switched the radar
 off), `cease_fire` (the fleet holds fire), `engine.<stop|slow|full|emergency>` (the ordered engine order, or one at or below it with `engine.at_least.<order>`);
 per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_range`, `item.armed`, `item.volley`, `item.hover`
@@ -122,12 +123,14 @@ per gun bank `item.ready`, `item.recharging`, `item.destroyed`, `item.out_of_ran
 `item.selected`, `item.docking`, `item.boarding`; per formation `item.active`; `formation.<key>` (the fleet holds that formation:
 `formation.line_abreast`, the keys of `item.key`); per row of the ship bar (`fleet_rows`) `item.last` (the bottom row); `players` (the battle
 has a player list: `alliance::Roster`), `players.changeable` (alliances may change in this battle); per player `item.alive`, `item.local` (the
-player at this machine), `item.allied` (allied with the local player).
+player at this machine), `item.allied` (allied with the local player); `journal` (the mission's journal is open:
+`menu/journal.rs`), `journal.ready` (its opening has reached its contents), `journal.has_prev`, `journal.has_next` (a page before or
+after the one shown), `journal.book` (the journal's book picture `menu/journal_bg.png` is in the assets).
 
 **Text** (anywhere in a text: `"Speed {speed.label}"`): `ship.name`, `ship.class`, `selected.name` (the selected ship's name: the plate's text), `skin` (the
 player's art set in lower case, `navy`, `pirate` or `procyon`: `"src": "hud/bar/{skin}.png"`), `faction` (the same as retail names
 write it, `Navy`, `Pirate` or `Procyon`: `"sprite": "ShipName_HUDComponent_Backdrop_Left_{faction}"`; such a name is fixed for the
-art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `overlay.name` (the mission overlay's name, `credit01`: empty without one), `mission.speech` (gameplay speech's line), `mission.cutscene` (a cutscene's line), `mission.hint`, `mission.end` (always empty since #939 step 8; kept so older layouts load), `briefing.line` (the opening's line), `head.name` (the speaker's
+art set, so an image is sized by it and `--check-mod` looks it up in each set with the set's name filled in), `speed.label` ("2x", "Paused"), `notice.text` (the battle notice), `end.line` (the end line), `overlay.name` (the mission overlay's name, `credit01`: empty without one), `mission.speech` (gameplay speech's line), `mission.cutscene` (a cutscene's line), `mission.top` and `mission.bottom` (the floating talking heads' lines), `mission.hint` (retired by #834: always empty; kept for format 1), `mission.end` (always empty since #939 step 8; kept so older layouts load), `briefing.line` (the opening's line), `head.name` (the speaker's
 name, PROVISIONAL: read off the face picture's name; the retail HUD names nobody); `item.name`
 of a fleet ship or an engine order; `item.key` of an engine order or formation (`full`, `line_abreast`), for picture paths such as
 `"src": "hud/my/formation_{item.key}.png"` (in a repeat, braces inside a path are filled once per item; outside one the path follows
@@ -136,10 +139,14 @@ the game, `"hud/overlay/{overlay.name}.png"`, and draws nothing while a binding 
 `players.count`, the player list's rows, a number for lengths too; per player `item.name` (a computer player's is the retail
 "Computer"), `item.flag` (the flag's number: `"FrontEnd_Flag_Small_Icon_{item.flag:02}"`), and `{item.colour}` as a colour (the
 player's). `fleet.rows`, the ship bar's rows (two fleet ships a row, at least one), a number for lengths: `"{fleet.rows} * @ShipBar_StretchedCenter.h"`.
+`journal.title`, `journal.text` (the journal's title and the text of its page shown), `journal.backdrop` (the path of its book
+picture, empty without one: `"src": "{journal.backdrop}"` draws nothing on an older import), and the colour binding `{journal.ink}`
+(the journal's title and text colour: hud.hdt's green on the black glass, a dark ink of ours on the book, PROVISIONAL).
 `{name:0N}` pads a text with zeros to `N` characters (`N` at most 9).
 
 **Pictures**: `ship.icon` (the command ship's `ShipBar` icon), `ship.outline` (its weapon-panel outline), `head.portrait`
-(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon), `mission.portrait` (the cutscene line's speaker).
+(the speaker's face), `item.icon` (a gun bank's or fleet ship's icon), `mission.portrait` (the floating talking head's speaker),
+`journal.picture` (the picture of the journal's page shown).
 
 **Lists**: `guns` (the command ship's selectable banks), `fleet` (the ship bar's ships), `engine_orders` (the four orders),
 `formations` (the six formation buttons), `fleet_rows` (the ship bar's rows: two ships a row, at least one), `players` (the player
@@ -149,7 +156,9 @@ list's players, in the roster's order).
 ship), `map`, `engine.<order>`, `formation.<key>` (the fleet takes that formation), `engine_dial` (the retail speed dial: the order whose segment is nearest the click in the
 widget's box, PROVISIONAL segment centres from the Navy art in every set), `speed.slower`, `speed.faster`, `attack`, `cease_fire`; `item` on a gun bank (fire or arm it),
 a fleet row (select it), an engine order, a formation or a player (the camera goes to the player's first ship, when the local player
-has none left or is allied with it); `alliance` on a player (ask to change the alliance with it: shared `alliance::click`).
+has none left or is allied with it); `alliance` on a player (ask to change the alliance with it: shared `alliance::click`);
+`journal.prev`, `journal.next`, `journal.exit` (the journal's buttons: turn a page; close it, or after a won mission go on to the
+next one).
 
 ## Retail art
 
@@ -160,7 +169,9 @@ radii, edges, shadows) **reference px**: the retail art's 640x480 pixels, 1/960 
 drawn 1:1 (1 reference px = 1.125 layout units). As in every unit, a box's place and size are rounded to whole pixels the way the
 classic HUD places its sprites, so a sprite lands on the pixels the classic HUD draws it on. Each widget's place is rounded in its
 parent, so a part lands on the classic pixels when it is nested as the classic HUD nests it: the weapon toggle's button is the
-compass's child at the arm's place plus its own offset, not the arm's child. A child may switch back with `"units": "layout"`. A
+compass's child at the arm's place plus its own offset, not the arm's child. A child may switch back with `"units": "layout"`. `"units": "canvas"` is
+the retail front-end screens' 800x600 canvas: 1/600 of the window height, and the retail numbers (`@` terms, a sprite's own size) are
+read as its own px, as those screens' art is drawn (the journal: an `"anchor": "centre"` box of `[800, 600]`). A
 box centred by its anchor (`bottom`, `left`, ...) centres its whole-pixel length and rounds the half pixel down, as the classic HUD
 centred the main bar (in layout units it rounds its offset).
 
@@ -338,10 +349,12 @@ the HUD hidden, and before the player's ship exists. Each widget shows by its ow
 later widget draws over an earlier one). A painted message never takes a click.
 
 Its bindings: the mission texts (shared: `rules::MissionScreen`, kept from the mission's script or a skirmish map's): `mission.bars`,
-`mission.fade` (with the value `mission.fade` for the cover's `opacity`), `mission.cutscene` and `{mission.cutscene}` with
-`mission.portrait` / `{mission.portrait}` (the banner at the top), `briefing`, `briefing.line` and `{briefing.line}` (mission one's
+`mission.fade` (with the value `mission.fade` for the cover's `opacity`), `mission.cutscene` and `{mission.cutscene}` (any line while the
+cutscene bars are up), `mission.top` / `{mission.top}` and `mission.bottom` / `{mission.bottom}` with `mission.portrait` /
+`{mission.portrait}` (the floating talking heads: speech `head` 0 at the top left, `head` 1 at the bottom right in a cutscene; the retail
+file's `mission.banner` and `mission.head_bottom`), `briefing`, `briefing.line` and `{briefing.line}` (mission one's
 opening), `mission.speech` and `{mission.speech}` (gameplay speech, a skirmish map script's included), `mission.hint` and
-`{mission.hint}`, `mission.end` and `{mission.end}`, and the colour binding `{mission.speech_colour}` (the speech event's own text
+`{mission.hint}` (retired by #834: kept for format 1, never set), `mission.end` and `{mission.end}`, and the colour binding `{mission.speech_colour}` (the speech event's own text
 colour; gold without one, PROVISIONAL); `overlay` and `{overlay.name}`, the mission rules' full-screen picture (`Open HUD Texture Overlay`: the end credits, the
 tutorial pages; the retail file draws `hud/overlay/{overlay.name}.png` at its own size, `fit: "none"`); `notice` and `{notice.text}`,
 the network match's line ("Connection lost with Bob.") while it shows (6 s of real time, PROVISIONAL); `ended` and `{end.line}`, the
