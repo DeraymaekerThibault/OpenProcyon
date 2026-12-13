@@ -17,7 +17,7 @@
 //! - `tracers.rs`: streaks of light behind shells in flight (`shaders/tracer.wesl`);
 //! - `beams.rs`: beam guns (a mod feature) as a ribbon of light with a charge-up, a muzzle flare and sparks where it bites (`shaders/beam.wesl`);
 //! - `surfaces.rs`: relief, roughness and metal for the retail models' textured materials (`shaders/surface.wesl`);
-//! - `asteroids.rs`: ordinary rocks stay on the surfaces material; per-rock tint, brightness and scale, texture tiling, shine, glow and rim;
+//! - `asteroids.rs`: ordinary rocks stay on the surfaces material; warm tint, and optional shared procedural meshes (`asteroid_mesh.rs`);
 //! - `sky.rs`: a dome over the baked sky with a near layer of gas that slides against it (`shaders/sky.wesl`);
 //! - `holes.rs`: black holes as a horizon, a bent sky and a spinning accretion disc (`shaders/blackhole.wesl`);
 //! - `nebulae.rs`: nebula clouds and solar storms as churning, glowing gas inside their retail shell (`shaders/nebula.wesl`), or with
@@ -51,6 +51,7 @@ mod holes;
 mod kit;
 mod lights;
 pub(crate) use lights::flicker_noise;
+mod asteroid_mesh;
 mod asteroids;
 mod materials;
 mod nebulae;
@@ -148,8 +149,8 @@ pub struct Look {
     /// Beam guns (a mod feature, `combat/beam.rs`) drawn as light (`beams`, `shaders/beam.wesl`); none = the classic cylinders.
     pub beams: Option<beams::Beams>,
     pub surfaces: Option<surfaces::Surfaces>,
-    /// Ordinary asteroids (`combat::Asteroid`) keep their material. The block tints, brightens and scales the mesh child,
-    /// and can tile the colour texture and add shine, glow and rim. None, or a neutral block: no change.
+    /// Ordinary asteroids (`combat::Asteroid`) keep their material. The block tints and can scale the mesh child, tile the
+    /// colour texture, and add shine, glow and rim. `mesh` replaces the visible mesh with a shared procedural rock. None, or a neutral block: no change.
     pub asteroids: Option<asteroids::Asteroids>,
     pub bursts: Option<bursts::Bursts>,
     /// The retail smoke drawn as soft, lit, curling puffs (`shaders/puff.wesl`); none = the retail sprites.

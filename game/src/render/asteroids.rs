@@ -1,9 +1,10 @@
 //! Not retail: asteroid look of the render profile (`asteroids` block). Ordinary rocks (`combat::Asteroid`) keep the
 //! material they already wear — `surfaces` when that block is on, otherwise the classic standard material — and this block
-//! only changes numbers that path already uses: a per-rock tint and brightness, a mesh-child scale, colour-texture tiling,
-//! a stronger copy of the surfaces bump, and a little specular, emissive and extra rim. Nothing here writes the asteroid
-//! entity's transform, a collider, hit points or a spawn. An absent block, or one whose every strength is neutral, changes
-//! nothing. Armed asteroids are bases, not `Asteroid`, so they are not touched.
+//! only changes numbers that path already uses: a per-rock warm tint and brightness, a mesh-child scale, colour-texture
+//! tiling, a stronger copy of the surfaces bump, and a little specular, emissive and extra rim. `mesh`, when enabled,
+//! replaces each visible mesh child with one of a few shared procedural rocks (`asteroid_mesh.rs`) fitted to that mesh's
+//! bounds. Nothing here writes the asteroid entity's transform, a collider, hit points or a spawn. An absent block, or one
+//! whose every strength is neutral, changes nothing. Armed asteroids are bases, not `Asteroid`, so they are not touched.
 //!
 //! A custom rock shader used to replace this material. It drew about a quarter darker and flatter than Classic, its grain
 //! and seams did not read at the mission 1 camera, and a vertex bulge self-shadowed (the prepass polygon bias is 0 and the
@@ -20,10 +21,10 @@ use super::{Look, num, rgb};
 const SHINE_ROUGHNESS: f32 = 0.45;
 /// How far `shine` of 1 pushes reflectance up.
 const SHINE_REFLECTANCE: f32 = 0.3;
-/// Emissive colour (linear) when the profile names none. Invisible while `glow` is 0.
-const DEFAULT_GLOW: Vec3 = Vec3::new(0.7, 0.88, 1.0);
+/// Emissive colour (linear) when the profile names none. A warm stone, invisible while `glow` is 0.
+const DEFAULT_GLOW: Vec3 = Vec3::new(0.86, 0.74, 0.52);
 /// Extra rim colour (linear) when the profile names none. Mixed into the surfaces rim while `rim` is above 0.
-const DEFAULT_RIM: Vec3 = Vec3::new(0.65, 0.78, 1.0);
+const DEFAULT_RIM: Vec3 = Vec3::new(0.9, 0.78, 0.58);
 
 /// The `asteroids` block. Neutral values leave the worn material's numbers alone.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +32,7 @@ pub struct Asteroids {
     /// Multiplies the material colour. 1 = unchanged. Above 1 lifts the rock so crevice shading does not leave it darker
     /// than the classic white material.
     pub brightness: f32,
-    /// How far each rock's channels may wander around that brightness. 0 = the same multiplier on every rock.
+    /// How far each rock's colour may wander. The wander stays warm: red at or above white, blue below it. 0 = one multiplier.
     pub tint: f32,
     /// Half-range of the mesh child's uniform scale (0.12 = ±12%). 0 = the authored size. The asteroid entity is not scaled.
     pub vary: f32,
@@ -49,12 +50,37 @@ pub struct Asteroids {
     pub rim: f32,
     /// Colour mixed into the surfaces rim in proportion to `rim`.
     pub rim_color: Vec3,
+    /// Procedural stand-in meshes. None, or `enable` false: the authored mesh stays.
+    pub mesh: Option<RockMesh>,
+}
+
+/// Shared procedural rocks. Off unless `enable` is true.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RockMesh {
+    pub enable: bool,
+    /// How many shapes are built once and shared. A rock picks one from `seed` and its map id.
+    pub variants: u32,
+    /// Mixed into every variant, so a profile can shift the whole field.
+    pub seed: u32,
+    /// How far the surface may bulge in or out, as a share of the radius. 0 = a sphere before craters.
+    pub lumpiness: f32,
+    /// Craters stamped into each rock.
+    pub craters: u32,
+    /// How deep those craters cut, as a share of the radius.
+    pub crater_depth: f32,
+    /// Icosphere subdivisions. 4 is 500 triangles, 7 is 1280, 9 is 2000. Clamped to that range.
+    pub subdiv: u32,
 }
 
 impl Asteroids {
-    /// A block that would change a pixel or a mesh-child scale.
+    /// A block that would change a pixel, a mesh-child scale, or the mesh itself.
     pub fn active(&self) -> bool {
-        self.brightness != 1.0 || self.tint > 0.0 || self.vary > 0.0 || self.tile != 1.0 || self.detail != 1.0 || self.shine > 0.0 || self.glow > 0.0 || self.rim > 0.0
+        self.paints() || self.vary > 0.0 || self.mesh.as_ref().is_some_and(|m| m.enable)
+    }
+
+    /// Colour, tiling, relief, specular, emissive or rim. Scale and the mesh swap are separate.
+    fn paints(&self) -> bool {
+        self.brightness != 1.0 || self.tint > 0.0 || self.tile != 1.0 || self.detail != 1.0 || self.shine > 0.0 || self.glow > 0.0 || self.rim > 0.0
     }
 }
 
@@ -70,7 +96,25 @@ pub fn parse(v: &Value) -> Option<Asteroids> {
         glow_color: rgb(&v["glow_color"]).unwrap_or(DEFAULT_GLOW).max(Vec3::ZERO),
         rim: num(&v["rim"], 0.0).clamp(0.0, 1.5),
         rim_color: rgb(&v["rim_color"]).unwrap_or(DEFAULT_RIM).max(Vec3::ZERO),
+        mesh: v["mesh"].is_object().then(|| parse_mesh(&v["mesh"])),
     })
+}
+
+fn count(v: &Value, default: u32, min: u32, max: u32) -> u32 {
+    let n = v.as_u64().or_else(|| v.as_f64().map(|x| x.max(0.0) as u64)).unwrap_or(default as u64);
+    n.clamp(min as u64, max as u64) as u32
+}
+
+fn parse_mesh(v: &Value) -> RockMesh {
+    RockMesh {
+        enable: v["enable"].as_bool().unwrap_or(false),
+        variants: count(&v["variants"], 8, 1, 12),
+        seed: count(&v["seed"], 1, 0, u32::MAX),
+        lumpiness: num(&v["lumpiness"], 0.2).clamp(0.0, 0.45),
+        craters: count(&v["craters"], 4, 0, 8),
+        crater_depth: num(&v["crater_depth"], 0.12).clamp(0.0, 0.35),
+        subdiv: count(&v["subdiv"], 7, 4, 9),
+    }
 }
 
 /// 0..1 from the asteroid entity, so every mesh of one rock shares a tint and a size.
@@ -86,11 +130,11 @@ fn fract(x: f32) -> f32 {
     x - x.floor()
 }
 
-/// Per-channel multiplier. `tint` 0 is `brightness` on every channel, and each channel stays inside
-/// `brightness * (1 ± tint)`.
+/// Per-channel multiplier. `tint` 0 is `brightness` on every channel. Above 0 the rock stays warm-neutral:
+/// red at or above `brightness`, blue below it.
 pub(crate) fn color_scale(brightness: f32, tint: f32, seed: f32) -> Vec3 {
-    let wobble = |salt: f32| 1.0 + tint * (fract(seed * salt) * 2.0 - 1.0);
-    Vec3::new(wobble(17.13), wobble(47.77), wobble(91.31)) * brightness
+    let u = |salt: f32| fract(seed * salt);
+    Vec3::new(1.0 + tint * (0.05 + 0.35 * u(17.13)), 1.0 + tint * (0.15 * (u(47.77) - 0.5)), 1.0 - tint * (0.05 + 0.3 * u(91.31))) * brightness
 }
 
 /// Uniform scale of a mesh child. `vary` 0 is 1, and the result stays inside `1 ± vary`.
@@ -98,12 +142,12 @@ pub(crate) fn scale_factor(vary: f32, seed: f32) -> f32 {
     1.0 + vary * (fract(seed * 13.37) * 2.0 - 1.0)
 }
 
-/// The asteroid this mesh belongs to, and whether `entity` is that physics root (its transform is the collider's).
-fn rock_of(entity: Entity, parents: &Query<&ChildOf>, rocks: &Query<(), With<crate::combat::Asteroid>>) -> Option<(Entity, bool)> {
-    if rocks.contains(entity) {
-        return Some((entity, true));
+/// The asteroid this mesh belongs to: its map id, and whether `entity` is that physics root (its transform is the collider's).
+fn rock_of(entity: Entity, parents: &Query<&ChildOf>, rocks: &Query<&crate::combat::Asteroid>) -> Option<(Entity, i64, bool)> {
+    if let Ok(rock) = rocks.get(entity) {
+        return Some((entity, rock.id, true));
     }
-    parents.iter_ancestors(entity).find(|p| rocks.contains(*p)).map(|root| (root, false))
+    parents.iter_ancestors(entity).find_map(|p| rocks.get(p).ok().map(|rock| (p, rock.id, false)))
 }
 
 fn paintable(mat: &StandardMaterial) -> bool {
@@ -147,9 +191,18 @@ fn scale_child(tf: &mut Transform, vary: f32, seed: f32, physics_root: bool) {
 #[derive(Component)]
 struct RockLook;
 
+/// The shared rocks, built once when the profile turns `mesh` on.
+#[derive(Resource)]
+struct RockLibrary {
+    handles: Vec<Handle<Mesh>>,
+}
+
 pub fn plugin(app: &mut App, look: &Look) {
     if !look.asteroids.as_ref().is_some_and(Asteroids::active) {
         return;
+    }
+    if look.asteroids.as_ref().is_some_and(|a| a.mesh.as_ref().is_some_and(|m| m.enable)) {
+        app.add_systems(Startup, build_library);
     }
     if look.surfaces.is_some() {
         app.add_systems(Update, (style_surfaces, style_classic).chain().after(super::surfaces::surfaces));
@@ -158,26 +211,68 @@ pub fn plugin(app: &mut App, look: &Look) {
     }
 }
 
+fn carve_of(spec: &RockMesh) -> super::asteroid_mesh::RockCarve {
+    super::asteroid_mesh::RockCarve { seed: spec.seed, lumpiness: spec.lumpiness, craters: spec.craters, crater_depth: spec.crater_depth, subdiv: spec.subdiv }
+}
+
+fn build_library(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, look: Res<Look>) {
+    let Some(spec) = look.asteroids.as_ref().and_then(|a| a.mesh.clone()).filter(|m| m.enable) else { return };
+    let carve = carve_of(&spec);
+    let handles = (0..spec.variants).map(|i| meshes.add(super::asteroid_mesh::build_rock(carve, i))).collect();
+    commands.insert_resource(RockLibrary { handles });
+}
+
+fn replace_mesh(
+    commands: &mut Commands,
+    entity: Entity,
+    mesh: &Mesh3d,
+    tf: &mut Transform,
+    physics_root: bool,
+    root: Entity,
+    id: i64,
+    spec: &RockMesh,
+    assets: &Assets<Mesh>,
+    library: &RockLibrary,
+) {
+    if physics_root || library.handles.is_empty() {
+        return;
+    }
+    let Some((min, max)) = assets.get(&mesh.0).and_then(super::asteroid_mesh::bounds) else { return };
+    let index = super::asteroid_mesh::variant(spec.seed, spec.variants, id, root) as usize % library.handles.len();
+    commands.entity(entity).insert(Mesh3d(library.handles[index].clone()));
+    *tf = super::asteroid_mesh::fit(*tf, min, max);
+}
+
 fn style_surfaces(
     mut commands: Commands,
     look: Res<Look>,
-    mut meshes: Query<(Entity, &MeshMaterial3d<SurfaceMaterial>, &mut Transform), (Added<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>)>,
+    mut meshes: Query<(Entity, &MeshMaterial3d<SurfaceMaterial>, &Mesh3d, &mut Transform), (Added<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>)>,
     parents: Query<&ChildOf>,
-    rocks: Query<(), With<crate::combat::Asteroid>>,
+    rocks: Query<&crate::combat::Asteroid>,
     mut materials: ResMut<Assets<SurfaceMaterial>>,
+    mesh_assets: Res<Assets<Mesh>>,
+    library: Option<Res<RockLibrary>>,
 ) {
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
-    for (e, mat, mut tf) in &mut meshes {
-        let Some((root, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
-        let Some(mut styled) = materials.get(&mat.0).cloned() else { continue };
-        if !paintable(&styled.base) {
+    for (e, mat, mesh, mut tf) in &mut meshes {
+        let Some((root, id, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
+        let Some(current) = materials.get(&mat.0).cloned() else { continue };
+        if !paintable(&current.base) {
             continue;
         }
         let seed = seed_of(root);
-        paint_base(&mut styled.base, &rock, seed);
-        paint_extension(&mut styled.extension.u, &rock);
-        let handle = materials.add(styled);
-        commands.entity(e).insert((MeshMaterial3d(handle), RockLook));
+        if rock.paints() {
+            let mut styled = current;
+            paint_base(&mut styled.base, &rock, seed);
+            paint_extension(&mut styled.extension.u, &rock);
+            let handle = materials.add(styled);
+            commands.entity(e).insert((MeshMaterial3d(handle), RockLook));
+        } else {
+            commands.entity(e).insert(RockLook);
+        }
+        if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mesh_assets, library);
+        }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
 }
@@ -186,24 +281,34 @@ fn style_classic(
     mut commands: Commands,
     look: Res<Look>,
     mut meshes: Query<
-        (Entity, &MeshMaterial3d<StandardMaterial>, &mut Transform),
+        (Entity, &MeshMaterial3d<StandardMaterial>, &Mesh3d, &mut Transform),
         (Added<MeshMaterial3d<StandardMaterial>>, Without<MeshMaterial3d<SurfaceMaterial>>, Without<RockLook>),
     >,
     parents: Query<&ChildOf>,
-    rocks: Query<(), With<crate::combat::Asteroid>>,
+    rocks: Query<&crate::combat::Asteroid>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mesh_assets: Res<Assets<Mesh>>,
+    library: Option<Res<RockLibrary>>,
 ) {
     let Some(rock) = look.asteroids.clone().filter(|a| a.active()) else { return };
-    for (e, mat, mut tf) in &mut meshes {
-        let Some((root, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
-        let Some(mut styled) = materials.get(&mat.0).cloned() else { continue };
-        if !paintable(&styled) {
+    for (e, mat, mesh, mut tf) in &mut meshes {
+        let Some((root, id, physics_root)) = rock_of(e, &parents, &rocks) else { continue };
+        let Some(current) = materials.get(&mat.0).cloned() else { continue };
+        if !paintable(&current) {
             continue;
         }
         let seed = seed_of(root);
-        paint_base(&mut styled, &rock, seed);
-        let handle = materials.add(styled);
-        commands.entity(e).insert((MeshMaterial3d(handle), RockLook));
+        if rock.paints() {
+            let mut styled = current;
+            paint_base(&mut styled, &rock, seed);
+            let handle = materials.add(styled);
+            commands.entity(e).insert((MeshMaterial3d(handle), RockLook));
+        } else {
+            commands.entity(e).insert(RockLook);
+        }
+        if let (Some(spec), Some(library)) = (rock.mesh.as_ref().filter(|m| m.enable), library.as_deref()) {
+            replace_mesh(&mut commands, e, mesh, &mut tf, physics_root, root, id, spec, &mesh_assets, library);
+        }
         scale_child(&mut tf, rock.vary, seed, physics_root);
     }
 }
@@ -244,6 +349,8 @@ mod tests {
         assert!(!z.active());
         assert_eq!((z.brightness, z.tint, z.vary, z.tile, z.detail, z.shine, z.glow, z.rim), (1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0));
         assert_eq!((z.glow_color, z.rim_color), (DEFAULT_GLOW, DEFAULT_RIM));
+        assert!(z.mesh.is_none());
+        assert!(!parse(&serde_json::json!({"mesh": {}})).unwrap().active(), "a mesh block left off does not restyle");
         assert!(Look::parse(&serde_json::json!({})).asteroids.is_none());
         assert_eq!(color_scale(1.0, 0.0, 0.4), Vec3::ONE);
         assert_eq!(scale_factor(0.0, 0.4), 1.0);
@@ -261,24 +368,37 @@ mod tests {
         assert_eq!(a.glow_color, Vec3::new(0.2, 0.3, 1.0));
         assert_eq!(a.rim_color, Vec3::new(0.1, 0.2, 0.3));
         assert!(a.active());
-        let dim = color_scale(1.35, 0.14, 0.0);
-        assert!(dim.min_element() + 1e-4 >= 1.35 * (1.0 - 0.14), "tint only darkens a channel by its own amount");
+        let mesh = parse(&serde_json::json!({"mesh": {"enable": true, "variants": 40, "seed": 11, "lumpiness": 9.0, "craters": -1, "crater_depth": 2.0, "subdiv": 80}}))
+            .unwrap()
+            .mesh
+            .unwrap();
+        assert_eq!((mesh.enable, mesh.variants, mesh.seed, mesh.craters, mesh.subdiv), (true, 12, 11, 0, 9));
+        assert!((mesh.lumpiness - 0.45).abs() < 1e-5 && (mesh.crater_depth - 0.35).abs() < 1e-5);
+        for seed in [0.0, 0.2, 0.55, 0.9] {
+            let c = color_scale(1.06, 0.05, seed);
+            assert!(c.x + 1e-4 >= c.z, "warm, not cool: {c:?}");
+        }
+        assert_eq!(color_scale(1.0, 0.0, 0.4), Vec3::ONE);
         assert!((scale_factor(0.12, 0.0) - 0.88).abs() < 1e-5);
         assert_ne!(color_scale(1.2, 0.2, 0.15), color_scale(1.2, 0.2, 0.85), "two rocks do not share a tint");
     }
 
     #[test]
-    fn the_remaster_stays_at_least_as_bright_as_a_white_classic_material() {
+    fn the_remaster_stays_near_classic_brightness_and_turns_procedural_rocks_on() {
         let profile: Value = serde_json::from_str(include_str!("../../../mods/remaster/data/render/look.json")).unwrap();
         let a = parse(&profile["asteroids"]).unwrap();
         let show = parse(&profile["_asteroids_showcase"]).unwrap();
         assert!(a.active() && show.active());
-        assert_eq!((a.brightness, a.tint, a.vary, a.tile, a.detail, a.shine, a.glow, a.rim), (1.35, 0.14, 0.12, 1.8, 1.55, 0.42, 0.035, 0.45));
-        // The remaster rock rule's cavity is 0.23. Brightness covers that darkening, and the tint's darkest channel stays above white.
-        assert!(a.brightness * (1.0 - 0.23) >= 1.0);
-        assert!(a.brightness * (1.0 - a.tint) >= 1.0);
-        assert!(show.brightness > a.brightness && show.tint > a.tint && show.tile > a.tile && show.detail > a.detail && show.rim > a.rim);
-        assert!(show.brightness * (1.0 - show.tint) >= 1.0);
+        assert_eq!((a.brightness, a.tint, a.vary, a.tile, a.detail, a.shine, a.glow, a.rim), (1.06, 0.05, 0.0, 1.25, 1.2, 0.05, 0.0, 0.0));
+        assert!((1.0..=1.1).contains(&a.brightness) && (1.0..=1.1).contains(&show.brightness));
+        assert_eq!(show.glow, 0.0);
+        let mesh = a.mesh.unwrap();
+        let shown = show.mesh.unwrap();
+        assert!(mesh.enable && shown.enable);
+        assert_eq!((mesh.variants, mesh.seed, mesh.subdiv), (8, 11, 7));
+        assert_eq!((mesh.lumpiness, mesh.craters, mesh.crater_depth), (0.2, 4, 0.12));
+        assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
+        assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
     }
 
     #[test]
@@ -374,6 +494,58 @@ mod tests {
         let h = w.get::<MeshMaterial3d<StandardMaterial>>(root).unwrap().0.clone();
         let got = w.resource::<Assets<StandardMaterial>>().get(&h).unwrap().base_color.to_linear().to_vec3();
         assert!(got.abs_diff_eq(Vec3::splat(1.1), 1e-4));
+    }
+
+    #[test]
+    fn a_procedural_rock_replaces_the_child_mesh_and_matches_its_bounds() {
+        let spec = parse(&serde_json::json!({"mesh": {"enable": true, "variants": 4, "seed": 11, "subdiv": 2}})).unwrap().mesh.unwrap();
+        let mut app = app(serde_json::json!({"asteroids": {"mesh": {"enable": true, "variants": 4, "seed": 11, "subdiv": 2}}}));
+        let handles: Vec<_> = {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            (0..spec.variants)
+                .map(|i| {
+                    meshes.add(super::super::asteroid_mesh::build_rock(
+                        super::super::asteroid_mesh::RockCarve {
+                            seed: spec.seed,
+                            lumpiness: spec.lumpiness,
+                            craters: spec.craters,
+                            crater_depth: spec.crater_depth,
+                            subdiv: spec.subdiv,
+                        },
+                        i,
+                    ))
+                })
+                .collect()
+        };
+        app.insert_resource(RockLibrary { handles: handles.clone() });
+        let mat = textured(app.world_mut(), false, AlphaMode::Opaque);
+        let (root, child) = {
+            let w = app.world_mut();
+            let (root, child) = mesh(w, &mat, "rock.tga", true);
+            w.get_mut::<crate::combat::Asteroid>(root).unwrap().id = 7;
+            (root, child)
+        };
+        let original = app.world().get::<Mesh3d>(child).unwrap().0.clone();
+        let (min, max) = super::super::asteroid_mesh::bounds(app.world().resource::<Assets<Mesh>>().get(&original).unwrap()).unwrap();
+        let (body, body_mesh) = {
+            let w = app.world_mut();
+            let mesh = w.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+            let body =
+                w.spawn((crate::combat::Asteroid::new_for_test(), Mesh3d(mesh.clone()), MeshMaterial3d(mat), GltfMaterialName("rock.tga".into()), Transform::default())).id();
+            (body, mesh)
+        };
+        app.update();
+        let w = app.world();
+        assert_eq!(*w.get::<Transform>(root).unwrap(), Transform::default(), "the collider entity is untouched");
+        let swapped = w.get::<Mesh3d>(child).unwrap().0.clone();
+        let index = super::super::asteroid_mesh::variant(spec.seed, spec.variants, 7, root) as usize;
+        assert_eq!(swapped.id(), handles[index].id(), "the variant comes from the shared library");
+        assert_ne!(swapped.id(), original.id());
+        let fitted = super::super::asteroid_mesh::fit(Transform::default(), min, max);
+        assert!(w.get::<Transform>(child).unwrap().translation.abs_diff_eq(fitted.translation, 1e-4));
+        assert!(w.get::<Transform>(child).unwrap().scale.abs_diff_eq(fitted.scale, 1e-4));
+        assert_eq!(w.get::<Mesh3d>(body).unwrap().0, body_mesh, "a mesh on the asteroid entity stays, because that transform is the collider");
+        assert_eq!(*w.get::<Transform>(body).unwrap(), Transform::default());
     }
 
     #[test]

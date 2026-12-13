@@ -841,29 +841,47 @@
     "rim_strength": 0.22
   },
   "asteroids": {
-    "brightness": 1.35,
-    "tint": 0.14,
-    "vary": 0.12,
-    "tile": 1.8,
-    "detail": 1.55,
-    "shine": 0.42,
-    "glow": 0.035,
-    "glow_color": [0.7, 0.88, 1.0],
-    "rim": 0.45,
-    "rim_color": [0.7, 0.84, 1.0]
+    "brightness": 1.06,
+    "tint": 0.05,
+    "vary": 0,
+    "tile": 1.25,
+    "detail": 1.2,
+    "shine": 0.05,
+    "glow": 0,
+    "glow_color": [0.86, 0.74, 0.52],
+    "rim": 0,
+    "rim_color": [0.9, 0.78, 0.58],
+    "mesh": {
+      "enable": true,
+      "variants": 8,
+      "seed": 11,
+      "lumpiness": 0.2,
+      "craters": 4,
+      "crater_depth": 0.12,
+      "subdiv": 7
+    }
   },
   "_asteroids_showcase": {
-    "_note": "Not read. Paste over asteroids to see each tweak at the mission 1 camera (--script asteroid, dist about 95). Rocks stay on the surfaces material; there is no vertex bulge.",
-    "brightness": 1.55,
-    "tint": 0.28,
-    "vary": 0.18,
-    "tile": 2.6,
-    "detail": 1.9,
-    "shine": 0.75,
-    "glow": 0.08,
-    "glow_color": [0.85, 0.95, 1.0],
-    "rim": 0.9,
-    "rim_color": [0.8, 0.9, 1.0]
+    "_note": "Not read. Paste over asteroids to see the rocks at the mission 1 camera (--script asteroid, dist about 95). Lighting stays near Classic. The mesh keys are the ones turned up.",
+    "brightness": 1.1,
+    "tint": 0.1,
+    "vary": 0,
+    "tile": 1.5,
+    "detail": 1.4,
+    "shine": 0.12,
+    "glow": 0,
+    "glow_color": [0.9, 0.78, 0.55],
+    "rim": 0.06,
+    "rim_color": [0.92, 0.8, 0.6],
+    "mesh": {
+      "enable": true,
+      "variants": 8,
+      "seed": 11,
+      "lumpiness": 0.36,
+      "craters": 7,
+      "crater_depth": 0.26,
+      "subdiv": 7
+    }
   },
   "bursts": {
     "impact_materials": [
