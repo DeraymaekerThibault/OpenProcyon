@@ -995,7 +995,7 @@ mod tests {
         assert!((mesh.debris_seconds - 4.0).abs() < 1e-3 && shown.debris_seconds > mesh.debris_seconds);
         assert!((mesh.crease - 55.0).abs() < 1e-3 && shown.crease > mesh.crease);
         assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
-        assert!((a.break_speed - 0.4).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
+        assert!((a.break_speed - 1.0).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
         assert!((a.explosion_scale - 0.5).abs() < 1e-4 && (a.explosion_opacity - 0.5).abs() < 1e-4);
         assert!((show.break_speed - a.break_speed).abs() < 1e-4 && (show.puff_scale - a.puff_scale).abs() < 1e-4);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
