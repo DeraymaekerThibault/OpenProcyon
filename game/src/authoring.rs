@@ -48,6 +48,8 @@
 //!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as `data::derive::Facts`.
 //! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
 //!   model, with nothing written.
+//! - [`effective_banks`] / [`panel_banks`]: each gun mount's bank as the loader gives it (stated, or the weapon-panel slot it derives),
+//!   and the banks the weapon panel shows with their mounts, for a `ship.json` value that may be unsaved; nothing is drawn.
 //! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
 //!   reach a point, ambush on arrival, escort, sink a group) and their expansion into plain rules and tasks.
 //! - [`crew_kind`] / [`CREW_KINDS`] / [`CREW_NODE`]: crew node names, and the kind of a model's crew nodes in `data::derive::Facts`.
@@ -74,6 +76,7 @@ use serde_json::Value;
 
 mod annotate;
 mod art;
+mod banks;
 mod check_mod;
 mod classes;
 mod collision;
@@ -93,6 +96,7 @@ pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use annotate::REF_KINDS;
 pub use art::{GunBank, ShipArt, ship_art};
+pub use banks::{effective_banks, panel_banks};
 pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
 pub use classes::{ClassRole, class_geometry, class_kind, class_role};
 pub use collision::scenery_collision;

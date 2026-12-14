@@ -120,10 +120,17 @@ pub fn lob_solution(lib: &Library, class: &Class, health: &Health, guns: &GunSta
 
 /// Weapon-panel banks as (bank number, first mount); point-defence guns are not shown.
 pub fn banks(lib: &Library, c: &Class) -> Vec<(usize, usize)> {
+    panel_banks(c.mounts.iter().map(|m| (m.bank, lib.guns[&m.gun].point_defense)))
+}
+
+/// The weapon-panel banks of a ship whose mounts, in order, are `(bank, is point defence)`: each bank once, in the order of its first
+/// mount that is not point defence, as (bank number, that mount's index). The one grouping the HUD ([`banks`]) and
+/// `authoring::panel_banks` use.
+pub fn panel_banks(mounts: impl IntoIterator<Item = (usize, bool)>) -> Vec<(usize, usize)> {
     let mut v: Vec<(usize, usize)> = vec![];
-    for (i, m) in c.mounts.iter().enumerate() {
-        if !lib.guns[&m.gun].point_defense && !v.iter().any(|b| b.0 == m.bank) {
-            v.push((m.bank, i));
+    for (i, (bank, point_defense)) in mounts.into_iter().enumerate() {
+        if !point_defense && !v.iter().any(|b| b.0 == bank) {
+            v.push((bank, i));
         }
     }
     v
