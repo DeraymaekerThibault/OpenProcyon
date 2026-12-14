@@ -114,9 +114,44 @@ pub fn rules_file(dir: &Path) -> Option<PathBuf> {
 /// Loads `map.json`, `mission.json` (or a skirmish map's `script.json`) and `media.json` of a map folder and checks its rules, looking
 /// up ships and sounds in the game's own asset folder.
 pub fn check_map(dir: &Path) -> Result<Vec<Problem>, String> {
-    let root = crate::assets_dir();
-    let sound = |f: &str| root.join(crate::audio::sound(f)).is_file();
-    check_map_in(dir, Some((root, &sound)))
+    static GAME: std::sync::OnceLock<MissionLookups> = std::sync::OnceLock::new();
+    let look = GAME.get_or_init(|| MissionLookups::new(crate::assets_dir(), true));
+    check_map_docs(dir, Some((&look.root, &|f: &str| look.has_sound(f)))).map(|(problems, _)| problems)
+}
+
+/// What `--check-mission` looks up besides the rules, in an asset tree `root`: ship classes (`ships/<id>/ship.json`, only when `root`
+/// has a `ships/` folder), sounds (found as the game finds them, `audio::sound`: by name in the sound index, else at
+/// `sound/<name>.ogg`; only when `root` has a `sound/` folder) and pictures in the map's own folder (`maps/<id>/`). Making one scans
+/// the sounds (over a thousand in a retail import): keep it while the tree does not change.
+pub struct MissionLookups {
+    root: PathBuf,
+    /// The sound index's names (lower case); `None` without imported assets, then ships and sounds are not looked up.
+    sounds: Option<std::collections::HashSet<String>>,
+}
+
+impl MissionLookups {
+    /// Lookups in `root`. `imported` false: the tree has no imported assets (a mod's folder alone), so ships and sounds are not
+    /// looked up (anything named would be missing), only pictures, as `--check-mod` does without an import.
+    pub fn new(root: &Path, imported: bool) -> MissionLookups {
+        let sounds = imported.then(|| crate::data::AssetIndex::scan_sounds(root).into_keys().collect());
+        MissionLookups { root: root.to_path_buf(), sounds }
+    }
+
+    fn has_sound(&self, name: &str) -> bool {
+        let name = name.to_lowercase();
+        self.sounds.as_ref().is_some_and(|s| s.contains(&name)) || self.root.join(format!("sound/{name}.ogg")).is_file()
+    }
+}
+
+/// [`check_map`] of the documents of map `id` held in memory (an editor's unsaved ones) instead of read from `maps/<id>/`, with the
+/// lookups of `look`; a ship class in `also_ships` exists too (one not saved yet). `map` or `media` `Value::Null` is a missing file.
+pub fn check_mission_in(look: &MissionLookups, id: &str, mission: &Value, map: &Value, media: &Value, skirmish: bool, also_ships: &[String]) -> Vec<Problem> {
+    let sound = |f: &str| look.has_sound(f);
+    let ship = |c: &str| also_ships.iter().any(|s| s == c);
+    let lookups = look.sounds.is_some().then_some(Look { root: &look.root, sound: &sound, also_ship: &ship });
+    let rules_name = if skirmish { "script.json" } else { "mission.json" };
+    let (map, media) = (Some(map).filter(|m| !m.is_null()), Some(media).filter(|m| !m.is_null()));
+    check_docs(&look.root.join("maps").join(id), id, rules_name, mission, map, media, lookups)
 }
 
 /// `check_map` for a tool that has its own asset tree: `lookups` is the folder ships are looked up in (`ships/<id>/ship.json`, only
@@ -139,28 +174,47 @@ pub fn check_map_docs(dir: &Path, lookups: Option<(&Path, &dyn Fn(&str) -> bool)
     let rules_file = rules_file(dir).ok_or_else(|| format!("no mission.json or script.json in {}", dir.display()))?;
     let mission = crate::data::try_json(&rules_file).ok_or_else(|| format!("{} is not valid JSON", rules_file.display()))?;
     let (map, media) = (crate::data::try_json(&dir.join("map.json")), crate::data::try_json(&dir.join("media.json")));
-    let skirmish = rules_file.ends_with("script.json");
     let (id, rules_name) =
         (dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), rules_file.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
-    let mut problems = check_with(&mission, map.as_ref().unwrap_or(&Value::Null), media.as_ref().unwrap_or(&Value::Null), skirmish);
+    let none = |_: &str| false;
+    let look = lookups.map(|(root, sound)| Look { root, sound, also_ship: &none });
+    let problems = check_docs(dir, &id, &rules_name, &mission, map.as_ref(), media.as_ref(), look);
+    Ok((problems, MapDocs { rules_name, mission, map }))
+}
+
+/// Where [`check_docs`] looks ships and sounds up: the asset tree, the test for a sound by name, and ship classes that exist without a
+/// `ships/<id>/ship.json` there.
+struct Look<'a> {
+    root: &'a Path,
+    sound: &'a dyn Fn(&str) -> bool,
+    also_ship: &'a dyn Fn(&str) -> bool,
+}
+
+/// The one mission check behind `--check-mission`, `--check-mod` and [`check_mission_in`]: the rules of map `id` (its rules file
+/// `rules_name`, `map.json` and `media.json`, `None` when missing) and what they name, pictures looked up in `dir` (`maps/<id>/`).
+fn check_docs(dir: &Path, id: &str, rules_name: &str, mission: &Value, map: Option<&Value>, media: Option<&Value>, lookups: Option<Look>) -> Vec<Problem> {
+    let skirmish = rules_name == "script.json";
+    let (map_v, media_v) = (map.unwrap_or(&Value::Null), media.unwrap_or(&Value::Null));
+    let mut problems = check_with(mission, map_v, media_v, skirmish);
     let note = |level, field: &str, message: &str| Problem::new(level, "(mission)", "files", field, message).with_file(&format!("{id}/{field}"));
     // What the mission points at: skipped without imported assets, since there is nothing to look in.
     let picture = |f: &str| dir.join(f).is_file();
-    let ship = |c: &str| lookups.is_some_and(|(root, _)| root.join("ships").join(c).join("ship.json").is_file());
-    let sound = |f: &str| lookups.is_some_and(|(_, sound)| sound(f));
-    let (ships_dir, sound_dir) = lookups.map_or((false, false), |(root, _)| (root.join("ships").is_dir(), root.join("sound").is_dir()));
-    let look = super::refs::Lookups { ship: ships_dir.then_some(&ship), sound: sound_dir.then_some(&sound), picture: Some(&picture) };
-    problems.extend(super::refs::check_references(&mission, map.as_ref().unwrap_or(&Value::Null), media.as_ref().unwrap_or(&Value::Null), &look));
+    let ship = |c: &str| lookups.as_ref().is_some_and(|l| (l.also_ship)(c) || l.root.join("ships").join(c).join("ship.json").is_file());
+    let sound = |f: &str| lookups.as_ref().is_some_and(|l| (l.sound)(f));
+    let (ships_dir, sound_dir) = lookups.as_ref().map_or((false, false), |l| (l.root.join("ships").is_dir(), l.root.join("sound").is_dir()));
+    let look =
+        super::refs::Lookups { ship: ships_dir.then_some(&ship as &dyn Fn(&str) -> bool), sound: sound_dir.then_some(&sound as &dyn Fn(&str) -> bool), picture: Some(&picture) };
+    problems.extend(super::refs::check_references(mission, map_v, media_v, &look));
     for p in &mut problems {
-        p.file = format!("{id}/{}", if p.field == "backdrop" { "map.json" } else { rules_name.as_str() });
+        p.file = format!("{id}/{}", if p.field == "backdrop" { "map.json" } else { rules_name });
     }
-    if media.is_none() && rules_file.ends_with("mission.json") {
+    if media.is_none() && !skirmish {
         problems.insert(0, note(Level::Warning, "media.json", "missing: speech events, end messages and ship names are not checked"));
     }
     if map.is_none() {
         problems.insert(0, note(Level::Error, "map.json", "missing or not valid JSON; the map cannot be played"));
     }
-    Ok((problems, MapDocs { rules_name, mission, map }))
+    problems
 }
 
 #[cfg(test)]
@@ -206,6 +260,61 @@ mod tests {
         for id in ids {
             let errors: Vec<String> = check_map(&maps.join(&id)).unwrap().iter().filter(|p| p.level == Level::Error).map(ToString::to_string).collect();
             assert!(errors.is_empty(), "{id}: {errors:#?}");
+        }
+    }
+
+    /// `check_mission_in` over documents in memory gives what the file check gives once they are saved, not what is on disk now.
+    #[test]
+    fn documents_in_memory_are_checked_like_the_saved_files() {
+        let root = std::env::temp_dir().join(format!("procyon-docs-{}", std::process::id()));
+        let dir = root.join("maps/m");
+        for d in [dir.clone(), root.join("ships/sloop"), root.join("sound/voice")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(root.join("ships/sloop/ship.json"), "{}").unwrap();
+        std::fs::write(root.join("sound/voice/hail.ogg"), b"x").unwrap();
+        let play = |file: &str| json!({"Type": "Play Music Track", "File Name": file});
+        let on_disk = json!({"players": [], "ships": [{"type": "sloop"}], "rules": [{"name": "R", "conditions": [{"Type": "World Initialize"}], "actions": [play("hail")]}]});
+        let edited = json!({"players": [], "ships": [{"type": "sloop"}, {"type": "frigate"}, {"type": "brig"}],
+            "rules": [{"name": "R", "conditions": [{"Type": "World Initialize"}], "actions": [play("hail"), play("gone"), {"Type": "Nonsense"}]}]});
+        let map = json!({"backdrop": true});
+        std::fs::write(dir.join("mission.json"), on_disk.to_string()).unwrap();
+        std::fs::write(dir.join("map.json"), map.to_string()).unwrap();
+        let look = MissionLookups::new(&root, true);
+        let lines = |p: Vec<Problem>| p.iter().map(|p| format!("{}: {p}", p.file)).collect::<Vec<_>>();
+        let saved = |m: &Value| {
+            std::fs::write(dir.join("mission.json"), m.to_string()).unwrap();
+            lines(check_map_docs(&dir, Some((&root, &|f: &str| look.has_sound(f)))).unwrap().0)
+        };
+        let in_memory = lines(check_mission_in(&look, "m", &edited, &map, &Value::Null, false, &["brig".into()]));
+        assert_ne!(in_memory, saved(&on_disk), "the documents in memory are checked, not the files");
+        let all = lines(check_mission_in(&look, "m", &edited, &map, &Value::Null, false, &[]));
+        assert_eq!(all, saved(&edited));
+        for hit in ["'Nonsense'", "'frigate'", "gone", "backdrop.png", "media.json"] {
+            assert!(in_memory.iter().any(|l| l.contains(hit)), "{hit}: {in_memory:#?}");
+        }
+        assert!(!in_memory.iter().any(|l| l.contains("'brig'") || l.contains("'sloop'") || l.contains("'hail")), "{in_memory:#?}");
+        assert!(all.iter().any(|l| l.contains("'brig'")), "a class not saved yet exists only when named: {all:#?}");
+        assert!(
+            lines(check_mission_in(&MissionLookups::new(&root, false), "m", &edited, &map, &Value::Null, false, &[])).iter().all(|l| !l.contains("frigate") && !l.contains("gone"))
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// On every retail map the in-memory check gives exactly what `--check-mission` gives for the files.
+    #[test]
+    #[ignore = "needs imported assets"]
+    fn the_in_memory_check_agrees_with_check_mission_on_retail() {
+        let maps = crate::assets_dir().join("maps");
+        let look = MissionLookups::new(crate::assets_dir(), true);
+        let lines = |p: Vec<Problem>| p.iter().map(|p| format!("{}: {p}", p.file)).collect::<Vec<_>>();
+        for id in all_ids(&maps) {
+            let dir = maps.join(&id);
+            let rules = rules_file(&dir).unwrap();
+            let read = |f: &Path| crate::data::try_json(f).unwrap_or(Value::Null);
+            let skirmish = rules.ends_with("script.json");
+            let found = check_mission_in(&look, &id, &read(&rules), &read(&dir.join("map.json")), &read(&dir.join("media.json")), skirmish, &[]);
+            assert_eq!(lines(found), lines(check_map(&dir).unwrap()), "{id}");
         }
     }
 

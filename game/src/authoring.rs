@@ -18,6 +18,8 @@
 //! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `data/lights.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map, `data/collision.json` and `data/docks.json` (`--dump-schemas <dir>`).
 //! - [`extensions`]: the engine's additions to the original (the table of docs/modding.md), as data.
 //! - [`check_mission`] / [`known_names`]: the mission checker behind `--check-mission`, on JSON values in memory.
+//! - [`check_mission_in`] with [`MissionLookups`]: `--check-mission` itself on documents in memory: the rules and the ship classes,
+//!   sounds and pictures they name, looked up in an asset tree as the game looks them up.
 //! - [`defined_names`] / [`accepted_names`]: the names a mission defines per kind of rule field, and exactly the names a field of
 //!   that kind accepts (derived from the checker's own test, so a `group` field also offers players and placed ships' groups).
 //! - [`visit_fields`] / [`visit_fields_mut`] / [`split_group`]: every rule field that names something (group, volume, point, point set,
@@ -124,6 +126,9 @@ pub fn mod_string_id(mod_id: &str, key: &str) -> String {
 pub use crate::data::extend_entries;
 pub use crate::modding::{MERGED, MergeRule, ModEntry, ModReport, extends_parent, merge_rule};
 pub use crate::rules::check::{FieldVisit, Finding, JsonPath, Level, Problem, Segment, accepted_names, defined_names, split_group};
+/// [`check_mission`] plus what `--check-mission` looks up (ship classes, sounds, the backdrop picture) in an asset tree, for documents
+/// held in memory: the same findings as `--check-mission` gives for the saved files.
+pub use crate::rules::cli::{MissionLookups, check_mission_in};
 
 /// Calls `f` for every string field of a mission's rules that names something, as the checker reads them: each condition and action of
 /// `rules`, the nested conditions of `OP Any Of` / `OP Not`, and the `complete_when` / `fail_when` lists of `tasks`. A [`FieldVisit`]
@@ -405,7 +410,7 @@ fn strip_required(node: &mut Value) {
 
 /// Checks a mission's rules like `--check-mission`: `mission` is `mission.json` (or a skirmish map's `script.json`, then `skirmish`
 /// is true), `map` and `media` are `map.json` and `media.json` (`Value::Null` when there is none). References to ships, sounds and
-/// pictures are not looked up here (that needs the folders; see `rules::cli::check_map`).
+/// pictures are not looked up here (that needs the folders: [`check_mission_in`]).
 pub fn check_mission(mission: &Value, map: &Value, media: &Value, skirmish: bool) -> Vec<Problem> {
     crate::rules::check::check_with(mission, map, media, skirmish)
 }
