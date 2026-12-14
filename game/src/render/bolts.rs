@@ -270,10 +270,15 @@ impl Bolt {
     }
 
     /// How bright the bolt is at its age: a flicker on a fast fade, with a second stroke a third of the way through.
+    /// Not retail: an interior arc holds its light and fades in the last third. The bolt's quadratic fade starts at once, so a
+    /// short arc would already be dim for most of its life. Width and brightness shares are applied once, in `draw`.
     fn glow(&self, seconds: f32) -> f32 {
         let x = self.age / seconds;
         if !(0.0..1.0).contains(&x) {
             return 0.0;
+        }
+        if self.cloud.is_some() {
+            return if x < 0.65 { 1.0 } else { ((1.0 - x) / 0.35).squared() };
         }
         let stroke = (1.0 - x).squared() * (0.65 + 0.35 * ops::sin(self.age * 90.0).squared()) + 0.6 * ops::exp(-((x - 0.33) / 0.05).squared());
         stroke * if self.hit { 1.0 } else { 0.7 }
@@ -445,6 +450,7 @@ fn draw(
             continue;
         }
         let glow = bolt.glow(bolt.seconds);
+        // width and brightness are shares of the bolt's (1 for a storm bolt). The material still carries the bolt brightness once.
         let half = b.width * bolt.width * b.glow * 0.5;
         ribbon_at(batch, &bolt.main, tf, &mut buf, half, eye, b.color.extend(glow * bolt.brightness).to_array());
         for branch in &bolt.branches {
@@ -607,5 +613,28 @@ mod tests {
         quiet.world_mut().spawn((Cloud::for_tests("SolarStorm", 200.0), GlobalTransform::default()));
         quiet.update();
         assert!(quiet.world().resource::<Live>().bolts.is_empty(), "rate 0 is off");
+    }
+
+    #[test]
+    fn an_arc_holds_its_share_of_the_bolts_brightness_and_starts_undimmed() {
+        let b = parse(&json!({"width": 0.9, "glow": 4.0, "brightness": 2.2, "arcs": {"width": 0.8, "brightness": 1.5, "seconds": 0.2}})).unwrap();
+        let arcs = b.arcs.clone().unwrap();
+        let bolt_half = b.width * 1.0 * b.glow * 0.5;
+        let arc_half = b.width * arcs.width * b.glow * 0.5;
+        assert!((arc_half - bolt_half * 0.8).abs() < 1e-5, "width is a share of the bolt's, applied once");
+        let arc = Bolt {
+            age: 0.0,
+            seconds: arcs.seconds,
+            brightness: arcs.brightness,
+            width: arcs.width,
+            cloud: Some(Entity::PLACEHOLDER),
+            hit: true,
+            ..Bolt::new(&StormFlash { at: Vec3::ZERO, from: Vec3::ZERO, to: Vec3::X * 40.0, hit: true }, &b, 1)
+        };
+        assert_eq!(arc.glow(arcs.seconds), 1.0, "a new arc is not already on the bolt's fade");
+        assert!((arc.glow(arcs.seconds) * arc.brightness - 1.5).abs() < 1e-5, "the brightness share is the only extra scale");
+        assert!(arc.glow(arcs.seconds * 0.5) > 0.9, "it is still bright halfway through a short life");
+        let storm = Bolt::new(&StormFlash { at: Vec3::ZERO, from: Vec3::ZERO, to: Vec3::X * 40.0, hit: true }, &b, 1);
+        assert!(storm.cloud.is_none() && storm.glow(b.seconds) < 1.0, "a storm bolt keeps its own fade");
     }
 }

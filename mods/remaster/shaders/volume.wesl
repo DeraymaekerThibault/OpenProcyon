@@ -284,9 +284,15 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
                 let offset = (from_start - ab * along) / reach;
                 emitted += flash * exp(-dot(offset, offset) * 2.5) * vec3<f32>(0.7, 0.85, 1.0);
             }
-            // hot plasma burning along the edges of the billows; a set filament colour replaces the warm tint of the dense gas
+            // hot plasma burning along the edges of the billows. The gas itself stays color_low / color_high / color_alt.
+            // Not retail: a set filament colour replaces that warm tint only in proportion to the seam mask, and only on this
+            // term. The tails of the seam stay hot, so a pale colour cannot wash the cloud; the core of the seam takes the colour.
+            let seam = max(g.y, 0.0);
             if vol.seam.z > 0.0 {
-                emitted += vol.filament.rgb * vol.storm.y * g.y * edge;
+                let warm = vol.high.rgb * vec3<f32>(1.3, 1.0, 0.7);
+                let core = clamp(seam, 0.0, 1.0);
+                let seam_rgb = mix(warm, vol.filament.rgb, core * core);
+                emitted += seam_rgb * vol.storm.y * seam * edge;
             } else {
                 emitted += vol.high.rgb * vec3<f32>(1.3, 1.0, 0.7) * vol.storm.y * g.y * edge;
             }

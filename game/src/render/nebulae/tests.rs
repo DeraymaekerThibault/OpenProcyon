@@ -257,6 +257,21 @@ fn the_volume_uniform_at_the_defaults_equals_todays() {
     assert_eq!(u.filament.truncate(), Vec3::new(0.6, 0.8, 1.0));
 }
 
+#[test]
+fn filament_colour_stays_in_its_slot_and_leaves_the_gas_colours() {
+    let rule = &parse(&json!({"rules": [{"match": "SolarStorm", "color_low": [0.1, 0.03, 0.02], "color_high": [1.0, 0.42, 0.08], "color_alt": [0.85, 0.15, 0.3], "variation": 0.4, "filament_color": [0.6, 0.8, 1.0]}]})).unwrap().rules[0];
+    let u = rule.volume(&Cloud::for_tests("SolarStorm", 100.0), Vec3::ZERO, &Bolt::default(), SunLight::default());
+    assert_eq!(u.low.truncate(), Vec3::new(0.1, 0.03, 0.02), "thin gas");
+    assert_eq!(u.high.truncate(), Vec3::new(1.0, 0.42, 0.08), "dense gas");
+    assert_eq!(u.alt.truncate(), Vec3::new(0.85, 0.15, 0.3), "the second hue");
+    assert_eq!(u.storm.w, 0.4, "hue variation still drives the gas, not the seam");
+    assert_eq!(u.filament.truncate(), Vec3::new(0.6, 0.8, 1.0));
+    assert_eq!(u.seam.z, 1.0, "the flag only selects the seam colour");
+    assert_ne!(u.low.truncate(), u.filament.truncate());
+    assert_ne!(u.high.truncate(), u.filament.truncate());
+    assert_ne!(u.alt.truncate(), u.filament.truncate());
+}
+
 /// Not retail: the rim fade at `len` (distance from the centre of the unit ellipsoid). The same formula as `edge_of` in
 /// `shaders/volume.wesl`. `wisps` only removes gas, and with `wisps` 0 and `rim` 0.5 it is the fade that shader used to hardcode.
 fn edge_of(len: f32, rim: f32, wisps: f32, n: f32) -> f32 {
