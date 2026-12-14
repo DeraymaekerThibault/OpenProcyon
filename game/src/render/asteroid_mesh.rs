@@ -21,7 +21,7 @@ pub(super) struct RockCarve {
     pub fracture_roughness: f32,
     /// Noise frequency for that displacement. Ignored while `fracture_roughness` is 0.
     pub fracture_scale: f32,
-    /// How much lighter a fresh cap is than the outer rock. 0 leaves the cap the same colour. Not retail.
+    /// Not retail: how much lighter a fresh cap is than the outer rock. 0 leaves the cap the same colour.
     pub fracture_tint: f32,
 }
 

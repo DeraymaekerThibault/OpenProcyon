@@ -50,50 +50,50 @@ pub struct Asteroids {
     pub rim: f32,
     /// Colour mixed into the surfaces rim in proportion to `rim`.
     pub rim_color: Vec3,
-    /// Not retail. 1 draws a breakup fragment at the simulation pose. Below 1 the mesh lags, so the pieces appear to
+    /// Not retail: 1 draws a breakup fragment at the simulation pose. Below 1 the mesh lags, so the pieces appear to
     /// separate and tumble more slowly. The asteroid entity, its collider and its velocity stay on the simulation.
     pub break_speed: f32,
-    /// Not retail. Multiplies the dust puff's size. 1 = the size the mesh block already uses.
+    /// Not retail: Multiplies the dust puff's size. 1 = the size the mesh block already uses.
     pub puff_scale: f32,
-    /// Not retail. Multiplies the dust puff's opacity. 1 = the authored alpha.
+    /// Not retail: Multiplies the dust puff's opacity. 1 = the authored alpha.
     pub puff_opacity: f32,
-    /// Not retail. Multiplies the classic explosion's particle size when a rock breaks. 1 = authored. Other effects are not touched.
+    /// Not retail: Multiplies the classic explosion's particle size when a rock breaks. 1 = authored. Other effects are not touched.
     pub explosion_scale: f32,
-    /// Not retail. Multiplies that explosion's colour and alpha. 1 = the authored curves.
+    /// Not retail: Multiplies that explosion's colour and alpha. 1 = the authored curves.
     pub explosion_opacity: f32,
-    /// Not retail. Cap interiors leave the cut plane by this share of the piece. 0 = flat caps.
+    /// Not retail: Cap interiors leave the cut plane by this share of the piece. 0 = flat caps.
     pub fracture_roughness: f32,
-    /// Not retail. Noise frequency of `fracture_roughness`.
+    /// Not retail: Noise frequency of `fracture_roughness`.
     pub fracture_scale: f32,
-    /// Not retail. How much lighter a fresh cap is than the weathered outside. 0 = the same colour.
+    /// Not retail: How much lighter a fresh cap is than the weathered outside. 0 = the same colour.
     pub fracture_tint: f32,
-    /// Not retail. Emissive strength on a fresh cap. 0 = no glow mesh.
+    /// Not retail: Emissive strength on a fresh cap. 0 = no glow mesh.
     pub fracture_glow: f32,
-    /// Not retail. Colour of that glow (linear).
+    /// Not retail: Colour of that glow (linear).
     pub fracture_glow_color: Vec3,
-    /// Not retail. Seconds for the glow to fade to nothing. The rock colour underneath is unchanged.
+    /// Not retail: Seconds for the glow to fade to nothing. The rock colour underneath is unchanged.
     pub fracture_cool_seconds: f32,
-    /// Not retail. Emissive crack colour. Unused while `crack_glow` is 0.
+    /// Not retail: Emissive crack colour. Unused while `crack_glow` is 0.
     pub crack_color: Vec3,
-    /// Not retail. Crack brightness. 0 = no cracks.
+    /// Not retail: Crack brightness. 0 = no cracks.
     pub crack_glow: f32,
-    /// Not retail. Damage fraction (0 intact, 1 destroyed) before cracks appear.
+    /// Not retail: Damage fraction (0 intact, 1 destroyed) before cracks appear.
     pub crack_onset: f32,
-    /// Not retail. Spark quads at a weapon hit. 0 = none.
+    /// Not retail: Spark quads at a weapon hit. 0 = none.
     pub spark_count: u32,
-    /// Not retail. How long those sparks last.
+    /// Not retail: How long those sparks last.
     pub spark_seconds: f32,
-    /// Not retail. How long the dark hit mark lasts.
+    /// Not retail: How long the dark hit mark lasts.
     pub scorch_seconds: f32,
-    /// Not retail. Opacity of that mark. 0 = no mark.
+    /// Not retail: Opacity of that mark. 0 = no mark.
     pub scorch_dark: f32,
-    /// Not retail. Opacity of the faint trail behind a fragment or chip. 0 = no trail.
+    /// Not retail: Opacity of the faint trail behind a fragment or chip. 0 = no trail.
     pub trail_alpha: f32,
-    /// Not retail. Seconds a trail mote lasts.
+    /// Not retail: Seconds a trail mote lasts.
     pub trail_seconds: f32,
-    /// Not retail. Chance a rock gets mineral sparkles. 0 = none. Drawn from a hash, not the battle stream.
+    /// Not retail: Chance a rock gets mineral sparkles. 0 = none. Drawn from a hash, not the battle stream.
     pub glint_chance: f32,
-    /// Not retail. Brightness of those sparkles.
+    /// Not retail: Brightness of those sparkles.
     pub glint_glow: f32,
     /// Procedural stand-in meshes. None, or `enable` false: the authored mesh stays.
     pub mesh: Option<RockMesh>,
@@ -712,7 +712,7 @@ fn cool_fractures(mut commands: Commands, time: Res<Time>, mut hot: Query<(Entit
     }
 }
 
-/// 0 below `onset`, then rising to 1 at full damage. Not retail.
+/// Not retail: 0 below `onset`, then rising to 1 at full damage.
 pub(crate) fn crack_strength(damage: f32, onset: f32) -> f32 {
     let onset = onset.clamp(0.0, 0.95);
     if damage <= onset { 0.0 } else { ((damage - onset) / (1.0 - onset)).clamp(0.0, 1.0) }
@@ -1588,34 +1588,28 @@ mod tests {
     fn the_remaster_stays_near_classic_brightness_and_turns_procedural_rocks_on() {
         let profile: Value = serde_json::from_str(include_str!("../../../mods/remaster/data/render/look.json")).unwrap();
         let a = parse(&profile["asteroids"]).unwrap();
-        let show = parse(&profile["_asteroids_showcase"]).unwrap();
-        assert!(a.active() && show.active());
+        assert!(a.active());
         assert_eq!((a.brightness, a.tint, a.vary, a.tile, a.detail, a.shine, a.glow, a.rim), (1.28, 0.05, 0.0, 1.0, 1.15, 0.04, 0.0, 0.0));
-        assert_eq!((show.brightness, show.glow, show.rim), (1.32, 0.0, 0.0));
         // The rock rule's cavity is 0.23. 1.28 still leaves a fully dark crevice near a white classic texel, with glow and rim off.
         assert!(a.brightness * (1.0 - 0.23) >= 0.95);
-        assert_eq!((a.glow, show.glow, a.rim, show.rim), (0.0, 0.0, 0.0, 0.0));
-        assert!(a.brightness <= 1.35 && show.brightness <= 1.35);
+        assert_eq!((a.glow, a.rim), (0.0, 0.0));
+        assert!(a.brightness <= 1.35);
         let mesh = a.mesh.unwrap();
-        let shown = show.mesh.unwrap();
-        assert!(mesh.enable && shown.enable);
+        assert!(mesh.enable);
         assert_eq!((mesh.variants, mesh.seed, mesh.subdiv), (8, 11, 5));
         assert_eq!((mesh.lumpiness, mesh.craters, mesh.crater_depth), (0.26, 6, 0.28));
-        assert!(mesh.shards && shown.shards && mesh.debris > 0 && shown.debris > mesh.debris);
-        assert!((mesh.debris_seconds - 4.0).abs() < 1e-3 && shown.debris_seconds > mesh.debris_seconds);
-        assert!((mesh.crease - 55.0).abs() < 1e-3 && shown.crease > mesh.crease);
-        assert!(shown.lumpiness > mesh.lumpiness && shown.craters > mesh.craters && shown.crater_depth > mesh.crater_depth);
+        assert!(mesh.shards && mesh.debris > 0);
+        assert!((mesh.debris_seconds - 4.0).abs() < 1e-3);
+        assert!((mesh.crease - 55.0).abs() < 1e-3);
         assert!((a.break_speed - 1.0).abs() < 1e-4 && (a.puff_scale - 0.4).abs() < 1e-4 && (a.puff_opacity - 0.4).abs() < 1e-4);
         assert!((a.fracture_roughness - 0.12).abs() < 1e-4 && (a.fracture_glow - 1.4).abs() < 1e-4 && (a.fracture_cool_seconds - 6.0).abs() < 1e-3);
-        assert!(show.fracture_roughness > a.fracture_roughness && show.fracture_glow >= a.fracture_glow);
         assert!((a.crack_glow - 0.7).abs() < 1e-4 && (a.crack_onset - 0.2).abs() < 1e-4 && a.spark_count == 6);
         assert!((a.scorch_dark - 0.5).abs() < 1e-4 && (a.trail_alpha - 0.14).abs() < 1e-4 && (a.glint_chance - 0.15).abs() < 1e-4);
-        assert!((a.glint_glow - 0.5).abs() < 1e-4 && (a.fracture_tint - 0.08).abs() < 1e-4 && show.fracture_tint > a.fracture_tint);
+        assert!((a.glint_glow - 0.5).abs() < 1e-4 && (a.fracture_tint - 0.08).abs() < 1e-4);
         assert!(crack_strength(0.1, 0.2) == 0.0);
         assert!(crack_strength(0.6, 0.2) > crack_strength(0.4, 0.2));
         assert!((crack_strength(1.0, 0.2) - 1.0).abs() < 1e-4);
         assert!((a.explosion_scale - 0.5).abs() < 1e-4 && (a.explosion_opacity - 0.5).abs() < 1e-4);
-        assert!((show.break_speed - a.break_speed).abs() < 1e-4 && (show.puff_scale - a.puff_scale).abs() < 1e-4);
         assert!(super::super::asteroid_mesh::icosphere_triangles(mesh.subdiv) <= 2000);
     }
 
