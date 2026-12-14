@@ -189,25 +189,26 @@ pub(super) fn family(gun: &str) -> &str {
     }
     gun
 }
-/// Mount types/race restrictions are authored; comparing bank members' types is the provisional placement rule.
-pub fn bank_compatible(lib: &Library, class: &crate::data::Class, bank: usize, gun: &str) -> bool {
-    let Some(g) = lib.guns.get(gun) else { return false };
-    if g.exclusion.as_deref() == Some(&class.race) || g.point_defense {
+/// Whether the Arms screen lets `gun` replace the stock gun `stock` of a bank on a ship of race `race` (each a name and its entry),
+/// price aside: `gun` is no point-defence gun and not excluded for the race, the stock gun is no point-defence gun, and their
+/// `Mount Type`s are the same text, the stock one not a fixed (`Non-Selectable`) mount. Mount types and race restrictions are
+/// authored; when either gun has no mount type the names must match once a `_Light`, `_Med`, `_Medium` or `_Heavy` ending is
+/// dropped (PROVISIONAL: legacy and mod guns without mount metadata).
+pub fn swaps_for((stock, s): (&str, &crate::data::GunDef), (gun, g): (&str, &crate::data::GunDef), race: &str) -> bool {
+    if g.exclusion.as_deref() == Some(race) || g.point_defense || s.point_defense {
         return false;
     }
+    match (&s.mount_type, &g.mount_type) {
+        (Some(a), Some(b)) => !crate::data::is_fixed_mount(a) && a == b,
+        _ => family(stock) == family(gun),
+    }
+}
+
+/// Whether `gun` fits every mount of `bank` ([`swaps_for`] each mount's stock gun).
+pub fn bank_compatible(lib: &Library, class: &crate::data::Class, bank: usize, gun: &str) -> bool {
+    let Some(g) = lib.guns.get(gun) else { return false };
     let mut mounts = class.mounts.iter().filter(|m| m.bank == bank).peekable();
-    mounts.peek().is_some()
-        && mounts.all(|m| {
-            let original = &lib.guns[&m.gun];
-            if original.point_defense {
-                return false;
-            }
-            match (&original.mount_type, &g.mount_type) {
-                (Some(a), Some(b)) => !crate::data::is_fixed_mount(a) && a == b,
-                // shortcut: legacy/mod guns without mount metadata keep the old family check; export mount types to remove it.
-                _ => family(&m.gun) == family(gun),
-            }
-        })
+    mounts.peek().is_some() && mounts.all(|m| swaps_for((&m.gun, &lib.guns[&m.gun]), (gun, g), &class.race))
 }
 
 pub fn bank_cost(lib: &Library, class: &crate::data::Class, bank: usize, gun: &str) -> Option<u32> {

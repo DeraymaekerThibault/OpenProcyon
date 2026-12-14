@@ -62,6 +62,13 @@
 //!   (`Race::class_name` / `from_class`); `Race::PLAYABLE` are the fleet races.
 //! - [`shown_ship_name`]: the name the menus show for a ship class; [`RETAIL_STRING_PREFIX`] / [`mod_string_id`]: string ids for a
 //!   mod's own texts that no retail id has.
+//! - [`swap_candidates`]: the guns the Arms screen offers in place of a stock gun.
+//! - [`skies`] / [`map_sky`] / [`scene_models`]: the skies and models a map can name, and the sky a map's `sky` draws.
+//! - [`next_dock_label`] / [`dock_number`]: a new dock point's label and the number a label gives; [`game_rot`]: the inverse of
+//!   [`game_rotation`], a rotation as the nine numbers of `rot`.
+//! - [`ref_ids`]: the ids a field marked `x-ref` may name in a root, for a picker.
+//! - [`is_retail_mission`] / [`MOD_FOLDERS`] / [`bundled_mods_dir_for`]: the retail mission ids, the top folders of a mod, and the
+//!   bundled mods folder of a game binary.
 //! - Items of other modules that the editor needs, re-exported so it can import them from here: [`MOD_FORMAT`] /
 //!   [`parse_version`] / [`Installed`] / [`installed`] / [`installed_in`] / [`ONLY_MOD`] (`modding`), [`Equivalence`] (the
 //!   comparison choice of the rule language), [`user_dir`] / [`human_ship`] (`campaign`), [`DEFAULT_SHIP`], [`Imported`] /
@@ -81,6 +88,7 @@ mod collision;
 mod json;
 #[cfg(test)]
 mod keyed_tests;
+mod lists;
 mod rule_report;
 mod scenery_types;
 mod sound;
@@ -97,6 +105,7 @@ pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, unknown_key_find
 pub use classes::{ClassRole, class_geometry, class_kind, class_role};
 pub use collision::scenery_collision;
 pub use json::to_json_string;
+pub use lists::{dock_number, game_rot, map_sky, next_dock_label, ref_ids, scene_models, skies, swap_candidates};
 pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome};
 pub use sound::sound_duration;
 pub use templates::{Expansion, Parameter, Template, expand_template, templates};
@@ -490,11 +499,15 @@ pub use crate::ship::{Formation, formation_slots};
 
 pub use crate::data::crew_nodes::{CREW_KINDS, crew_kind};
 
+/// The folder of the bundled mods (`mods/`) the game binary `bin` reads when started in `cwd`, besides the player's own.
+pub use crate::bundled_mods_dir_for;
+/// Whether a map id is a mission of the retail game (`mission01`..`mission13`, `tutorial`, `basic_tutorial`).
+pub use crate::campaign::is_retail_mission;
 pub use crate::campaign::{human_ship, user_dir};
 /// A model's hit layers and hardpoint nodes in game axes ([`class_geometry`] returns them for a class); [`read_model`] reads them
 /// from a `.glb`'s bytes (`None` when it is no readable model).
 pub use crate::data::derive::{Facts, Layer, Point, read as read_model};
-pub use crate::modding::{Installed, MOD_FORMAT, ONLY_MOD, installed, installed_in, parse_version};
+pub use crate::modding::{Installed, MOD_FOLDERS, MOD_FORMAT, ONLY_MOD, installed, installed_in, parse_version};
 pub use crate::rules::schema::Equivalence;
 pub use crate::setup::{Imported, imported};
 pub use crate::ship::DEFAULT_SHIP;
@@ -1399,6 +1412,31 @@ mod tests {
         let facts: Option<Facts> = read_model(b"not a model");
         assert!(facts.is_none());
         let _: Option<(&Layer, &Point)> = None;
+    }
+
+    #[test]
+    fn retail_ids_mod_folders_and_the_bundled_mods_of_a_binary() {
+        assert!(is_retail_mission("mission01") && is_retail_mission("mission13") && is_retail_mission("tutorial") && is_retail_mission("basic_tutorial"));
+        assert!(!is_retail_mission("mission1") && !is_retail_mission("my_mission") && !is_retail_mission("missionAB"));
+        // content/ is laid over the import like a mod: its folders are mod folders (templates are compiled in, `templates`)
+        let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../content");
+        for e in std::fs::read_dir(content).unwrap().flatten().filter(|e| e.path().is_dir()) {
+            let name = e.file_name().into_string().unwrap();
+            assert!(name == "templates" || MOD_FOLDERS.contains(&name.as_str()), "{name}");
+        }
+        let d = std::env::temp_dir().join(format!("procyon-bundled-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (release, checkout) = (d.join("release"), d.join("checkout"));
+        for dir in [release.join("mods"), checkout.join("mods"), checkout.join("game/target/debug"), checkout.join("content")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(checkout.join("game/Cargo.toml"), "").unwrap();
+        assert_eq!(bundled_mods_dir_for(Some(&release.join("openprocyon")), Some(&checkout)), Some(release.join("mods")), "beside the binary first");
+        let built = checkout.join("game/target/debug/openprocyon");
+        assert_eq!(bundled_mods_dir_for(Some(&built), None), Some(checkout.join("mods")), "else the checkout above the binary");
+        assert_eq!(bundled_mods_dir_for(Some(&d.join("elsewhere/openprocyon")), Some(&checkout.join("game"))), Some(checkout.join("mods")), "or above the working folder");
+        assert_eq!(bundled_mods_dir_for(Some(Path::new("openprocyon")), Some(&release)), Some(release.join("mods")), "a relative binary is in the working folder");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
