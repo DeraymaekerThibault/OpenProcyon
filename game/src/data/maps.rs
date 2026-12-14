@@ -76,9 +76,11 @@ pub struct MapDoc {
     pub assemble: Option<bool>,
     /// A sky name: a retail one (`skybox_22_Layer1`, the `_LayerN` suffix is dropped) or a mod's own sky mesh or HD sky (default `skybox_07`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sky"))]
     pub sky: Option<String>,
     /// The map's music track, the one its world-start `Play Music Track` rule plays. The battle plays it only on a skirmish map without a script; otherwise the rules start the music.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sound"))]
     pub music: Option<String>,
     /// The star map picture: a name (retail) or `true`. Either one turns the picture on; the file is `maps/<id>/backdrop.png`. PROVISIONAL:
     /// the exporter writes the texture name; any other type counts as no backdrop.
@@ -111,9 +113,11 @@ pub struct MapDoc {
     pub islands_make_sounds: Option<bool>,
     /// Retail string ids of the map's name and description, exported but not read (PROVISIONAL: `name` and `description` are the English text).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub name_id: Option<String>,
     /// See `name_id`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub desc_id: Option<String>,
     /// Lobby slots (skirmish). Not used by a custom mission, whose players are in `mission.json`.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -255,6 +259,7 @@ pub struct PlayerDoc {
     pub playable: Option<bool>,
     /// Fleet type: 0 Navy, 2 Pirate, 3 Procyon, 4 open (default 4; other numbers are unverified, PROVISIONAL).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "race"))]
     pub race: Option<u64>,
     /// Banner colour `[r, g, b, a]`, 0..1 (three numbers are enough).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -266,9 +271,11 @@ pub struct PlayerDoc {
 pub struct TeamDoc {
     /// The team's string id (what `Team X Wins` and a script's team rules name).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub name_id: Option<String>,
     /// Fleet type of the team, as a player's `race` (default 4).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "race"))]
     pub race: Option<u64>,
     /// The exporter's "Race Lock" as the game file holds it. Not read by the engine; any JSON value (PROVISIONAL: its type is unverified).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -283,6 +290,7 @@ pub struct MapShipDoc {
     pub id: Option<i64>,
     /// The ship class (a folder of `ships/`); a class that does not exist drops the ship.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "ship_class"))]
     pub kind: Option<String>,
     /// Position, game axes (missing numbers read 0).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -303,9 +311,11 @@ pub struct MapShipDoc {
 pub struct ObjectDoc {
     /// The world object type (`Island_Large01`, `Base_Grant`, `Asteroid_...`, `Terrain_BlackHole...`): keys the dock, collision and crew data.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "scenery_type"))]
     pub kind: Option<String>,
     /// The scenery model: `models/<scene>.glb`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "model"))]
     pub scene: Option<String>,
     /// The world object id: scripts and groups address the object by it; objects without one are not addressable.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -333,6 +343,7 @@ pub struct ObjectDoc {
 pub struct MineDoc {
     /// The bullet that is the mine (`Bullet_StarMine_Med`). An entry without a `type` or an `id` is skipped.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "bullet"))]
     pub kind: Option<String>,
     /// The mine's id: unique; a group can list it.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -473,9 +484,11 @@ pub struct VictoryRuleDoc {
 pub struct VictoryEndDoc {
     /// Message id for the winners (a string starting `IDGS_`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub winner: Option<String>,
     /// Message id for the losers.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub loser: Option<String>,
 }
 
@@ -557,7 +570,7 @@ pub fn schema() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<MapDoc>()).expect("schema is JSON");
     // `extends`, `set` and `unset` are consumed by the overlay merge before the loader reads the map (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-ref": "map", "description": "Not part of the map: the id of the map this file extends. The mod merge lays this file over `maps/<id>/map.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "description": "Not part of the map: with `extends`, JSON pointers (`/objects/0/pos`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),

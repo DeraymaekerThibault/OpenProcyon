@@ -73,9 +73,11 @@ pub struct MissionDoc {
     pub victory: Option<String>,
     /// Engine-added: a `media.json` `messages` id shown on a win.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "message"))]
     pub victory_message: Option<String>,
     /// Engine-added: a `media.json` `messages` id shown on a loss.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "message"))]
     pub defeat_message: Option<String>,
     /// Retail: the scripted opening's four speech cues (mission 1 only); each `{name, text, duration}`.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -103,12 +105,14 @@ pub struct MissionDoc {
     pub play_end_movie: Option<bool>,
     /// Retail: the journal screen's music track.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sound"))]
     pub journal_music: Option<String>,
     /// Retail: the journal screen's entry, `{title_id, pages: [{text_id, speech, picture}]}`.
     #[serde(default, deserialize_with = "crate::data::lenient")]
     pub journal: Option<Value>,
     /// Retail exporter: the music the scripted opening hands over to.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sound"))]
     pub handoff_music: Option<String>,
 }
 
@@ -141,6 +145,7 @@ pub struct MissionShipDoc {
     pub id: Option<i64>,
     /// The ship class (a folder of `ships/`); a class that does not exist drops the ship.
     #[serde(rename = "type", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "ship_class"))]
     pub kind: Option<String>,
     /// The owning player (a name of `players`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -185,6 +190,7 @@ pub struct TaskDoc {
     pub active: Option<bool>,
     /// Retail string id of the text. Not read.
     #[serde(rename = "TextStringID", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "string_id"))]
     pub text_string_id: Option<String>,
     /// Engine-added: conditions, ANDed; when they hold the task is complete.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -343,9 +349,11 @@ pub struct SpeechDoc {
     pub duration: Option<f64>,
     /// The sound `<file>.ogg` (default: the event name).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sound"))]
     pub file: Option<String>,
     /// The talking-head sprite (`TalkingHead_Character_*`).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "sprite"))]
     pub face: Option<String>,
     /// The subtitle tint, RGBA 0..1 (default white).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -366,7 +374,7 @@ fn schema_of<T: JsonSchema>() -> Value {
     let mut v = serde_json::to_value(schemars::SchemaGenerator::default().into_root_schema_for::<T>()).expect("schema is JSON");
     // `extends`, `merge`, `set` and `unset` are consumed by the overlay merge before the loader reads the file (docs/modding.md "Extending a file").
     if let Some(props) = v["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "description": "Not part of the file: the id of the map whose file this one extends. The mod merge lays this file over it before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-ref": "map", "description": "Not part of the file: the id of the map whose file this one extends. The mod merge lays this file over it before the game reads it."}));
         props.insert(
             "merge".into(),
             serde_json::json!({"type": "object", "description": "Not part of the file (PROVISIONAL spelling): with `extends`, lists merged by key, as {\"/rules\": \"name\"}."}),

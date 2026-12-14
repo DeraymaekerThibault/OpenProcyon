@@ -52,20 +52,20 @@ pub(super) struct ShipDoc {
     _schema: Option<String>,
     /// Not retail: the ship folder whose `geometry.json` this ship uses (default: its own folder; a class that `extends` another and has no
     /// `geometry.json` of its own gets its parent's, written here by the merge).
-    #[schemars(title = "Geometry from ship", extend("x-group" = "Advanced"))]
+    #[schemars(title = "Geometry from ship", extend("x-ref" = "ship_class", "x-group" = "Advanced"))]
     geometry: Option<String>,
     /// Not retail: the ship folder whose `model.glb` this ship uses (default: its own folder; a class that `extends` another and has no
     /// `model.glb` of its own gets its parent's, written here by the merge).
-    #[schemars(title = "Model from ship", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Model from ship", extend("x-ref" = "ship_class", "x-group" = "Look and sound"))]
     model: Option<String>,
     /// Name of the scene the ship appears in on the fleet screen; none when absent. With no `model.glb` of its own the ship is drawn
     /// with the model `<scene>.glb` under `models/`, and with no `geometry.json` either it takes its layers and hardpoints from that
     /// model (a base drawn as map scenery).
-    #[schemars(title = "Fleet screen scene", extend("x-group" = "Basics"))]
+    #[schemars(title = "Fleet screen scene", extend("x-ref" = "model", "x-group" = "Basics"))]
     scene: Option<String>,
     /// Race of the hull (empty when absent).
     #[serde(default)]
-    #[schemars(title = "Race", extend("x-group" = "Basics"))]
+    #[schemars(title = "Race", extend("x-ref" = "race", "x-group" = "Basics"))]
     race: String,
     /// Engine type, retail `EngineType`: "Solar Sail" (the default) or "Dark Matter" (the Procyon ironclads). The lookout's line for a
     /// sighted Procyon ship reads it, and a draining nebula never slows a Dark Matter hull.
@@ -103,10 +103,10 @@ pub(super) struct ShipDoc {
     #[schemars(title = "Flags", extend("x-group" = "Look and sound"))]
     flags: Option<Vec<FlagDoc>>,
     /// Effect played when the ship blows up. Default: by race and size.
-    #[schemars(title = "Explosion effect", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Explosion effect", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     explosion_fx: Option<String>,
     /// Engine sound names. Default: by race and size.
-    #[schemars(title = "Engine sounds", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Engine sounds", extend("x-ref" = "sound", "x-group" = "Look and sound"))]
     engine_snd: Option<Vec<Option<String>>>,
     /// Selection ring size (default 0.65).
     #[schemars(title = "Selection ring size", extend("x-group" = "Look and sound"))]
@@ -115,7 +115,7 @@ pub(super) struct ShipDoc {
     #[schemars(title = "Sight range", extend("x-group" = "Combat"))]
     sight: Option<f64>,
     /// Effect played while the ship is repaired. Default: by race and size.
-    #[schemars(title = "Repair effect", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Repair effect", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     repair_fx: Option<String>,
     /// Whether the ship can cloak. Default: `true` only for ids containing `Submersible`.
     #[schemars(title = "Can cloak", extend("x-group" = "Combat"))]
@@ -133,10 +133,10 @@ pub(super) struct ShipDoc {
     crew_posts: Option<HashMap<String, u64>>,
     /// Name shown for the hull: a key of the game's strings. Default (also for a value that is not such a key): the ship id without
     /// `Ship_`, `_` read as spaces.
-    #[schemars(title = "Name", extend("x-group" = "Basics"))]
+    #[schemars(title = "Name", extend("x-ref" = "string_id", "x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
-    #[schemars(title = "Icon", extend("x-group" = "Basics"))]
+    #[schemars(title = "Icon", extend("x-ref" = "sprite", "x-group" = "Basics"))]
     icon: Option<String>,
     /// Number of lifeboats (default 0).
     #[serde(default)]
@@ -382,7 +382,7 @@ struct SectionDoc {
     #[schemars(title = "Debris")]
     debris: Option<DebrisDoc>,
     /// Effect played by the debris.
-    #[schemars(title = "Debris effect")]
+    #[schemars(title = "Debris effect", extend("x-ref" = "effect"))]
     debris_fx: Option<String>,
     /// Layers of the neighbouring sections (empty when absent).
     #[serde(default)]
@@ -400,7 +400,7 @@ fn yes() -> bool {
 #[derive(Deserialize, JsonSchema)]
 struct DestructDoc {
     /// Effect name.
-    #[schemars(title = "Effect")]
+    #[schemars(title = "Effect", extend("x-ref" = "effect"))]
     fx: Option<String>,
     /// Seconds after destruction when the effect starts.
     #[schemars(title = "Start (seconds)")]
@@ -416,7 +416,7 @@ struct DestructDoc {
 #[derive(Deserialize, JsonSchema)]
 struct DebrisDoc {
     /// Debris model name.
-    #[schemars(title = "Model")]
+    #[schemars(title = "Model", extend("x-ref" = "model"))]
     model: String,
     /// Pivot point, ship frame, game axes.
     #[schemars(title = "Pivot")]
@@ -436,7 +436,7 @@ struct MountDoc {
     #[schemars(title = "Firing arc (degrees)")]
     arc_deg: f64,
     /// The gun fitted: a key of `data/weapons/guns.json`.
-    #[schemars(title = "Gun")]
+    #[schemars(title = "Gun", extend("x-ref" = "gun"))]
     gun: String,
     /// Weapon-panel bank (`Bank1`, ...). Default: the nearest weapon-panel slot.
     #[schemars(title = "Weapon bank")]
@@ -461,7 +461,7 @@ struct EngineDoc {
     #[schemars(title = "Rotation")]
     rot: Option<[f64; 3]>,
     /// Exhaust effect.
-    #[schemars(title = "Exhaust effect")]
+    #[schemars(title = "Exhaust effect", extend("x-ref" = "effect"))]
     fx: Option<String>,
 }
 /// One wake emitter.
@@ -472,7 +472,7 @@ struct WakeDoc {
     pos: [f64; 3],
     /// Effect name. Default: by the hull's size (`Wake_Light`, `Wake_Medium`, `Wake_Heavy`), as a wake derived from the model gets;
     /// a ship with no model gets no wake for an entry without one.
-    #[schemars(title = "Effect")]
+    #[schemars(title = "Effect", extend("x-ref" = "effect"))]
     fx: Option<String>,
     /// Retail name of the emitter, as for guns and flags (PROVISIONAL: exported, not read by the engine).
     #[allow(dead_code)]

@@ -91,6 +91,7 @@ mod weapon_users;
 /// listing a model's sections must skip these layers too.
 pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
+pub use annotate::REF_KINDS;
 pub use art::{GunBank, ShipArt, ship_art};
 pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
 pub use classes::{ClassRole, class_geometry, class_kind, class_role};
@@ -292,6 +293,9 @@ pub fn rule_schema() -> Value {
 /// For a form: every key of `ship.json` and its parts, of a gun or bullet entry and of `mod.json` has a short `"title"` on the key
 /// itself; prose a player reads carries `"x-multiline": true`; each key of a ship, gun or bullet names its form section in
 /// `"x-group"`, and the root (the ship's, or `$defs.entry`) lists the sections in order in `"x-groups"` (docs/modding.md "JSON schemas").
+/// A string that names another thing (a ship class, a gun, a sound, a string id, ...) carries `"x-ref"`, one of [`REF_KINDS`], on the
+/// string itself (on a list's `items` or a table's `additionalProperties` for a list or table of names); docs/data-format.md "Fields that
+/// name another thing".
 pub fn schemas() -> Vec<(&'static str, Value)> {
     let mut all = crate::data::schemas();
     annotate::all(&mut all);
@@ -314,7 +318,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
     }
     // `extends`, `set`, `unset` and `merge` are consumed by the overlay merge before the loader reads a ship (docs/modding.md "Extending a file").
     if let Some(props) = all[0].1["properties"].as_object_mut() {
-        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
+        props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "x-ref": "ship_class", "description": "Not part of the ship: the id of the ship this file extends. The mod merge lays this file over `ships/<id>/ship.json` before the game reads it."}));
         props.insert(
             "set".into(),
             serde_json::json!({"type": "object", "x-origin": "engine", "title": "Set values", "x-group": "Advanced", "description": "Not part of the ship: with `extends`, JSON pointers (`/engines/0/fx`) mapped to the value that replaces what the merge left there; reaches inside arrays."}),
@@ -339,7 +343,10 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
             let extends = format!(
                 "Not part of the {what}: the name of another entry of this file. This entry is laid over that one when the game reads the merged table (objects merge key by key, arrays and values replace), so it holds only what differs. The entry's own name still decides its weapon family."
             );
-            props.insert("extends".into(), serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "description": extends}));
+            props.insert(
+                "extends".into(),
+                serde_json::json!({"type": "string", "x-origin": "engine", "title": "Based on", "x-group": "Basics", "x-ref": what, "description": extends}),
+            );
             let set = format!(
                 "Not part of the {what}: with `extends`, JSON pointers inside this entry (`/visual/muzzles/0`) mapped to the value that replaces what the merge left there; reaches inside arrays."
             );
@@ -352,6 +359,9 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
                 serde_json::json!({"type": "array", "items": {"type": "string"}, "x-origin": "engine", "title": "Removed keys", "x-group": "Basics", "description": unset}),
             );
         }
+    }
+    for (_, schema) in &mut all {
+        annotate::sink_refs(schema);
     }
     all
 }
@@ -917,6 +927,106 @@ mod tests {
             }
         }
         find(node).and_then(|r| r.strip_prefix("#/$defs/")).map_or(node, |n| &root["$defs"][n])
+    }
+
+    /// Every `x-ref` (docs/data-format.md "Fields that name another thing") is a kind of [`REF_KINDS`] and sits on a string, every kind
+    /// is used, and each field #932 and #257 step 3 name carries its kind.
+    #[test]
+    fn every_reference_marker_is_a_known_kind_on_a_string() {
+        fn walk(node: &Value, at: String, out: &mut Vec<(String, Value, Value)>) {
+            match node {
+                Value::Object(m) => {
+                    if let Some(kind) = m.get("x-ref") {
+                        let ty = if m.contains_key("$ref") { json!("$ref") } else { m.get("type").cloned().unwrap_or(Value::Null) };
+                        out.push((at.clone(), kind.clone(), ty));
+                    }
+                    m.iter().for_each(|(k, v)| walk(v, format!("{at}/{k}"), out));
+                }
+                Value::Array(items) => items.iter().enumerate().for_each(|(i, v)| walk(v, format!("{at}/{i}"), out)),
+                _ => {}
+            }
+        }
+        let all = schemas();
+        let mut used = std::collections::BTreeSet::new();
+        for (name, schema) in &all {
+            let mut found = vec![];
+            walk(schema, String::new(), &mut found);
+            for (at, kind, ty) in found {
+                let kind = kind.as_str().unwrap_or_else(|| panic!("{name}{at}: x-ref {kind}"));
+                assert!(REF_KINDS.contains(&kind), "{name}{at}: unknown x-ref {kind}");
+                // on the value itself (a name, or `map.json`'s race number; a table of any value: no type), never on a list, a
+                // table or a `$ref`
+                let types: Vec<&Value> = ty.as_array().map_or(vec![&ty], |t| t.iter().collect());
+                assert!(types.iter().all(|t| !["array", "object", "$ref"].contains(&t.as_str().unwrap_or_default())), "{name}{at}: x-ref {kind} on type {ty}");
+                used.insert(kind.to_string());
+            }
+        }
+        let rules = rule_schema();
+        for k in rules["kinds"].as_array().unwrap() {
+            if let Some(kind) = k.get("x-ref") {
+                assert!(REF_KINDS.contains(&kind.as_str().unwrap()), "rule kind {k}");
+                used.insert(kind.as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(used, REF_KINDS.iter().map(|k| k.to_string()).collect(), "a kind no field uses");
+        let rule_ref = |name: &str| rules["kinds"].as_array().unwrap().iter().find(|k| k["name"] == name).unwrap().get("x-ref").cloned();
+        assert_eq!(
+            [rule_ref("message"), rule_ref("speech_event"), rule_ref("ship_name"), rule_ref("group")],
+            [Some(json!("message")), Some(json!("speech")), Some(json!("ship_name")), None]
+        );
+
+        // The marker of a field: `*` steps into a table's values or a list's items.
+        let find = |name: &str| &all.iter().find(|(n, _)| *n == name).unwrap().1;
+        let marker = |file: &str, path: &str| {
+            let root = find(file);
+            let mut node = if matches!(file, "guns.schema.json" | "bullets.schema.json") { &root["$defs"]["entry"] } else { root };
+            for (i, seg) in path.split('.').enumerate() {
+                node = match seg {
+                    "*" => node.get("items").or_else(|| node.get("additionalProperties")).unwrap_or(&Value::Null),
+                    _ if i == 0 => &node["properties"][seg],
+                    _ => &resolve(root, node)["properties"][seg],
+                };
+            }
+            node["x-ref"].as_str().unwrap_or_else(|| panic!("{file} {path}: no x-ref in {node}")).to_string()
+        };
+        let expect = [
+            ("ship.schema.json", "extends", "ship_class"),
+            ("ship.schema.json", "model", "ship_class"),
+            ("ship.schema.json", "geometry", "ship_class"),
+            ("ship.schema.json", "scene", "model"),
+            ("ship.schema.json", "guns.*.gun", "gun"),
+            ("ship.schema.json", "race", "race"),
+            ("ship.schema.json", "display_name", "string_id"),
+            ("ship.schema.json", "engine_snd.*", "sound"),
+            ("ship.schema.json", "sections.*.debris.model", "model"),
+            ("guns.schema.json", "extends", "gun"),
+            ("guns.schema.json", "BulletTypeName_Primary", "bullet"),
+            ("guns.schema.json", "MuzzleFlashEffect", "effect"),
+            ("guns.schema.json", "SoundName", "sound"),
+            ("guns.schema.json", "visual.barrel", "model"),
+            ("bullets.schema.json", "extends", "bullet"),
+            ("bullets.schema.json", "glb", "model"),
+            ("bullets.schema.json", "hit_fx", "effect"),
+            ("bullets.schema.json", "impact_snd.*.*", "sound"),
+            ("bullets.schema.json", "ricochet_snd.*", "sound"),
+            ("map.schema.json", "objects.*.type", "scenery_type"),
+            ("map.schema.json", "objects.*.scene", "model"),
+            ("map.schema.json", "sky", "sky"),
+            ("map.schema.json", "mines.*.type", "bullet"),
+            ("map.schema.json", "players.*.race", "race"),
+            ("map.schema.json", "victory.*.end.winner", "string_id"),
+            ("map.schema.json", "victory.*.end.loser", "string_id"),
+            ("map.schema.json", "extends", "map"),
+            ("mission.schema.json", "victory_message", "message"),
+            ("mission.schema.json", "defeat_message", "message"),
+            ("mission.schema.json", "ships.*.type", "ship_class"),
+            ("script.schema.json", "victory_message", "message"),
+            ("media.schema.json", "speech.*.file", "sound"),
+            ("media.schema.json", "speech.*.face", "sprite"),
+        ];
+        for (file, path, kind) in expect {
+            assert_eq!(marker(file, path), kind, "{file} {path}");
+        }
     }
 
     #[test]
