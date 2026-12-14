@@ -115,7 +115,7 @@ pub fn rules_file(dir: &Path) -> Option<PathBuf> {
 /// up ships and sounds in the game's own asset folder.
 pub fn check_map(dir: &Path) -> Result<Vec<Problem>, String> {
     static GAME: std::sync::OnceLock<MissionLookups> = std::sync::OnceLock::new();
-    let look = GAME.get_or_init(|| MissionLookups::new(crate::assets_dir(), true));
+    let look = GAME.get_or_init(|| MissionLookups { root: crate::assets_dir().to_path_buf(), sounds: Some(crate::audio::sound_index().keys().cloned().collect()) });
     check_map_docs(dir, Some((&look.root, &|f: &str| look.has_sound(f)))).map(|(problems, _)| problems)
 }
 
@@ -138,13 +138,20 @@ impl MissionLookups {
     }
 
     fn has_sound(&self, name: &str) -> bool {
-        let name = name.to_lowercase();
-        self.sounds.as_ref().is_some_and(|s| s.contains(&name)) || self.root.join(format!("sound/{name}.ogg")).is_file()
+        self.sounds.as_ref().is_some_and(|s| has_sound(&self.root, s, name))
     }
 }
 
+/// Whether the sound `name` is found in the asset tree `root` whose sound index has the names `index` (lower case), as the game finds
+/// it (`audio::sound`): by name in the index, else at `sound/<name>.ogg`.
+pub(crate) fn has_sound(root: &Path, index: &std::collections::HashSet<String>, name: &str) -> bool {
+    let name = name.to_lowercase();
+    index.contains(&name) || root.join(format!("sound/{name}.ogg")).is_file()
+}
+
 /// [`check_map`] of the documents of map `id` held in memory (an editor's unsaved ones) instead of read from `maps/<id>/`, with the
-/// lookups of `look`; a ship class in `also_ships` exists too (one not saved yet). `map` or `media` `Value::Null` is a missing file.
+/// lookups of `look`; a ship class in `also_ships` (exact case, as the loader matches a class id) exists too (one not saved yet).
+/// `map` or `media` `Value::Null` is a missing file (a file holding the JSON `null` is the one case the file check differs on).
 pub fn check_mission_in(look: &MissionLookups, id: &str, mission: &Value, map: &Value, media: &Value, skirmish: bool, also_ships: &[String]) -> Vec<Problem> {
     let sound = |f: &str| look.has_sound(f);
     let ship = |c: &str| also_ships.iter().any(|s| s == c);
@@ -287,8 +294,8 @@ mod tests {
             lines(check_map_docs(&dir, Some((&root, &|f: &str| look.has_sound(f)))).unwrap().0)
         };
         let in_memory = lines(check_mission_in(&look, "m", &edited, &map, &Value::Null, false, &["brig".into()]));
-        assert_ne!(in_memory, saved(&on_disk), "the documents in memory are checked, not the files");
         let all = lines(check_mission_in(&look, "m", &edited, &map, &Value::Null, false, &[]));
+        assert_ne!(all, saved(&on_disk), "the documents in memory are checked, not the files");
         assert_eq!(all, saved(&edited));
         for hit in ["'Nonsense'", "'frigate'", "gone", "backdrop.png", "media.json"] {
             assert!(in_memory.iter().any(|l| l.contains(hit)), "{hit}: {in_memory:#?}");

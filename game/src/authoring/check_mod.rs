@@ -854,7 +854,7 @@ impl Checker<'_> {
 /// Everything `--check-mod` says about the map folder `dir` (`maps/<id>` under `root`, which is where ships, sounds and models are looked
 /// up; `sounds`/`models` are `None` without imported assets): the mission checker's findings and the extra warnings.
 fn map_findings(root: &Path, dir: &Path, id: &str, rules_name: &str, sounds: Option<&HashSet<String>>, models: Option<&HashSet<String>>) -> Result<Vec<Finding>, String> {
-    let have_sound = |f: &str| sounds.is_some_and(|s| s.contains(&f.to_lowercase()));
+    let have_sound = |f: &str| sounds.is_some_and(|s| crate::rules::cli::has_sound(root, s, f));
     let lookups: Option<(&Path, &dyn Fn(&str) -> bool)> = sounds.map(|_| (root, &have_sound as &dyn Fn(&str) -> bool));
     let (problems, docs) = crate::rules::cli::check_map_docs(dir, lookups)?;
     let mut out: Vec<Finding> = problems

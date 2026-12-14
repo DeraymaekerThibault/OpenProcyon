@@ -196,10 +196,14 @@ fn ui_sounds(vtime: Res<Time<Virtual>>, mission: Option<Res<crate::rules::Battle
 /// Asset path of a sound by name (case-insensitive, no extension). Files live in `sound/<kind>/` or in a mission's `maps/<id>/speech/`
 /// and are found by scanning once (`data::AssetIndex`), so mods may add sounds anywhere under those folders. Unknown names fall back to `sound/<name>.ogg`.
 pub fn sound(name: &str) -> String {
-    static INDEX: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
-    let index = INDEX.get_or_init(|| crate::data::AssetIndex::scan_sounds(crate::assets_dir()));
     let name = name.to_lowercase();
-    index.get(&name).cloned().unwrap_or_else(|| format!("sound/{name}.ogg"))
+    sound_index().get(&name).cloned().unwrap_or_else(|| format!("sound/{name}.ogg"))
+}
+
+/// The game's sound index (`data::AssetIndex::scan_sounds` of the asset folder), scanned once per run.
+pub(crate) fn sound_index() -> &'static std::collections::HashMap<String, String> {
+    static INDEX: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| crate::data::AssetIndex::scan_sounds(crate::assets_dir()))
 }
 
 /// The share of a sound's max distance inside which it plays at full volume. The original sets every positional sound's
