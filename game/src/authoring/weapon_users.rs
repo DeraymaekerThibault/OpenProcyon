@@ -1,4 +1,4 @@
-//! What references a gun or a bullet (`authoring::weapon_users`): every place of a merged asset tree that names an entry of
+//! What references a gun or a bullet (`authoring::weapon_users_among`): every place of a merged asset tree that names an entry of
 //! `data/weapons/guns.json` or `bullets.json`, read as the loader and the checks read them. Nothing is written.
 
 use std::path::Path;
@@ -50,7 +50,7 @@ pub enum WeaponUseKind {
     ComputerGuns,
 }
 
-/// One place that names a gun or bullet ([`weapon_users`]).
+/// One place that names a gun or bullet ([`weapon_users_among`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WeaponUse {
     pub kind: WeaponUseKind,
@@ -69,21 +69,13 @@ pub struct WeaponUse {
 /// `arms_pool` of each map's `mission.json` / `script.json`, then entries that extend it, then `data/ai/weapons.json`; for a bullet,
 /// the guns that fire it (their `extends` resolved as the loader resolves it), the maps' mines, and the dragons and `OP Place Mines`
 /// actions of their `mission.json` / `script.json`, then entries that extend it. What deleting or renaming the entry would break; empty when nothing
-/// names it. Files are read from `root`; see [`weapon_users_with`] to read some of them from memory (unsaved edits).
-pub fn weapon_users(root: &Path, table: WeaponTable, name: &str) -> Vec<WeaponUse> {
-    weapon_users_with(root, &|_| None, table, name)
-}
-
-/// [`weapon_users`] where `read(rel)` may give a file's contents instead of the one in `root` (`None`: read the file). Like `root`'s
-/// files, the contents must be the merged file (an `extends` diff resolved, a weapons table merged over the lower layers). The ship
-/// classes and maps looked at are still the folders of `root`; see [`weapon_users_among`] to add unsaved new ones.
-pub fn weapon_users_with(root: &Path, read: &dyn Fn(&str) -> Option<Value>, table: WeaponTable, name: &str) -> Vec<WeaponUse> {
-    weapon_users_among(root, read, &[], &[], table, name)
-}
-
-/// [`weapon_users_with`] that also looks at the ship classes `classes` and the maps `maps` (ids), on top of the folders of `root`:
-/// a class or map the tool holds but has not saved yet, whose files `read` gives (`ships/<id>/ship.json`, `maps/<id>/map.json`,
-/// `mission.json`, `script.json`). Ids that are also folders of `root` count once; the order stays sorted by id.
+/// names it.
+///
+/// `read(rel)` may give a file's contents instead of the one in `root` (`None`: read the file); like `root`'s files, the contents
+/// must be the merged file (an `extends` diff resolved, a weapons table merged over the lower layers). The ship classes and maps
+/// looked at are the folders of `root` plus `classes` and `maps` (ids): a class or map the tool holds but has not saved yet, whose
+/// files `read` gives (`ships/<id>/ship.json`, `maps/<id>/map.json`, `mission.json`, `script.json`). Ids that are also folders of
+/// `root` count once; the order stays sorted by id.
 pub fn weapon_users_among(root: &Path, read: &dyn Fn(&str) -> Option<Value>, classes: &[String], maps: &[String], table: WeaponTable, name: &str) -> Vec<WeaponUse> {
     let with = |mut ids: Vec<String>, extra: &[String]| {
         ids.extend(extra.iter().cloned());
@@ -219,7 +211,7 @@ mod tests {
         );
         put("maps/d/script.json", json!({"environment": {"dragons": [{"id": 1}]}}));
         put("maps/e/mission.json", json!({"environment": {"dragon": {"gun": {"bullet": "B"}}, "dragons": [{"id": 1}]}}));
-        let found = |table, name| weapon_users(&root, table, name).into_iter().map(|u| (u.kind, u.owner, u.file, u.pointer)).collect::<Vec<_>>();
+        let found = |table, name| weapon_users_among(&root, &|_| None, &[], &[], table, name).into_iter().map(|u| (u.kind, u.owner, u.file, u.pointer)).collect::<Vec<_>>();
         let s = String::from;
         use WeaponUseKind::*;
         assert_eq!(
@@ -256,8 +248,8 @@ mod tests {
         // unsaved contents win over the folder
         let edited = json!({"guns": {"M9": {"gun": "Z"}}});
         let read = |rel: &str| (rel == "ships/B/ship.json").then(|| edited.clone());
-        assert_eq!(weapon_users_with(&root, &read, WeaponTable::Guns, "Z")[0].pointer, "/guns/M9/gun");
-        assert!(weapon_users_with(&root, &read, WeaponTable::Guns, "H").iter().all(|u| u.owner != "B"));
+        assert_eq!(weapon_users_among(&root, &read, &[], &[], WeaponTable::Guns, "Z")[0].pointer, "/guns/M9/gun");
+        assert!(weapon_users_among(&root, &read, &[], &[], WeaponTable::Guns, "H").iter().all(|u| u.owner != "B"));
         // unsaved new class and map folders count when the caller names them
         let new_ship = json!({"guns": {"M1": {"gun": "Z"}}});
         let new_mission = json!({"arms_pool": ["Z"]});
@@ -266,7 +258,7 @@ mod tests {
             "maps/new/mission.json" => Some(new_mission.clone()),
             _ => None,
         };
-        assert!(weapon_users_with(&root, &read, WeaponTable::Guns, "Z").is_empty(), "not folders of the root");
+        assert!(weapon_users_among(&root, &read, &[], &[], WeaponTable::Guns, "Z").is_empty(), "not folders of the root");
         let among = weapon_users_among(&root, &read, &[s("New"), s("A")], &[s("new")], WeaponTable::Guns, "Z");
         assert_eq!(
             among.into_iter().map(|u| (u.kind, u.owner, u.file)).collect::<Vec<_>>(),
