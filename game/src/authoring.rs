@@ -13,11 +13,10 @@
 //! - [`ship_classes`]: the ship class ids a root offers (what a mission ship's `type` may name); [`mission_files`]: the files of a map
 //!   folder that are its mission's rather than its map's.
 //! - [`rule_schema`]: the mission rule vocabulary as JSON, the same document `--dump-rule-schema` writes.
-//! - [`RuleReport`] / [`rule_report_schema`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
+//! - [`RuleReport`]: the file `--rule-report <file>` writes (what each rule of a mission did in one play), to parse.
 //! - [`sound_duration`]: how long a sound file (Ogg Vorbis) plays, read with the decoder the game plays it with.
 //! - [`schemas`]: JSON Schemas of `ship.json`, `guns.json`, `bullets.json`, `data/crew_nodes.json`, `data/lights.json`, `mod.json`, `maps/<id>/map.json`, `mission.json`, `script.json` and `media.json` of a map, `data/collision.json` and `data/docks.json` (`--dump-schemas <dir>`).
-//! - [`extensions`]: the engine's additions to the original (the table of docs/modding.md), as data.
-//! - [`check_mission`] / [`known_names`]: the mission checker behind `--check-mission`, on JSON values in memory.
+//! - [`check_mission`]: the mission checker behind `--check-mission`, on JSON values in memory.
 //! - [`check_mission_in`] with [`MissionLookups`]: `--check-mission` itself on documents in memory: the rules and the ship classes,
 //!   sounds and pictures they name, looked up in an asset tree as the game looks them up.
 //! - [`defined_names`] / [`accepted_names`]: the names a mission defines per kind of rule field, and exactly the names a field of
@@ -26,14 +25,13 @@
 //!   speech event, rule ...) with its kind and JSON pointer, read or for rewriting; the walk the checker itself runs.
 //! - [`Finding`]: what the checkers find, located by `path` (printed) and `pointer` (a JSON pointer); [`unknown_key_findings`] gives
 //!   the unknown-key warnings of any document with the nearest known key.
-//! - [`extend_entries`]: a gun or bullet entry's `extends` (another entry of the same table) resolved as the loader resolves it.
 //! - [`merge_rule`] / [`extends_parent`] / [`MERGED`]: how a mod file combines with the overlay below it, and what an `extends` file
 //!   is laid over.
 //! - [`keyed_lists`] / [`extend`] / [`merge_keyed`]: which lists of a map or mission file merge by key (and by which field), and the
 //!   whole `extends` merge (keyed lists, `merge`, `$remove`, `set`, `unset`) a mod file gets over its parent.
 //! - [`scenery_transform`] / [`game_rotation`]: a map object's `pos` / `rot` as the world transform the map spawner places it at.
 //! - [`Formation`] / [`formation_slots`]: the fleet formations and their slot offsets in the leader's frame.
-//! - [`game_to_bevy`] / [`bevy_to_game`] / [`mount_rotation`] / [`mount_rot`]: the files' axes and `rot` triples as the loader reads them.
+//! - [`game_to_bevy`] / [`bevy_to_game`] / [`mount_rotation`]: the files' axes and `rot` triples as the loader reads them.
 //! - [`resolved_ship`]: a ship as the loader sees it ([`ResolvedShip`]): speed, thrust, mass, hit points, mounts and every hardpoint
 //!   in game axes, each value with its [`Source`] (a JSON pointer into `ship.json`, a model node, or a fallback rule), serializable.
 //!   It is built from the merged document the loader hands back, so which of `ship.json` and the model wins is decided once.
@@ -45,28 +43,29 @@
 //!   `ship.json` keys, else the class it `extends`, else its name (PROVISIONAL), for a `ship.json` value that may be unsaved.
 //! - [`class_role`] / [`ClassRole`]: whether a ship class is a ship or the class of a base, island, asteroid or wreck (its
 //!   [`class_kind`], then whether the loader draws it with a scenery model); [`class_geometry`]: the hit layers (its
-//!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as `data::derive::Facts`.
-//! - [`ship_art`]: the command-bar icon and weapon-panel outline (PNG bytes) and each gun's bank the engine generates for a ship from a
-//!   model, with nothing written.
+//!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as [`Facts`] (the shape
+//!   [`model_facts`] reads from a model: [`Layer`]s and [`Point`]s).
 //! - [`effective_banks`] / [`panel_banks`]: each gun mount's bank as the loader gives it (stated, or the weapon-panel slot it derives),
 //!   and the banks the weapon panel shows with their mounts, for a `ship.json` value that may be unsaved; nothing is drawn.
-//! - [`templates`] / [`expand_template`] / [`template_schema`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
+//! - [`templates`] / [`expand_template`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
 //!   reach a point, ambush on arrival, escort, sink a group) and their expansion into plain rules and tasks.
-//! - [`crew_kind`] / [`CREW_KINDS`] / [`CREW_NODE`]: crew node names, and the kind of a model's crew nodes in `data::derive::Facts`.
-//! - [`scenery_kind`] / [`SceneryKind`] / [`takes_owner`] / [`may_be_armed`]: what a scenery type is, whether a map object of it takes
-//!   an owner and whether it can be armed, by the name rule alone (what a type with no class gets); [`scenery_types`]: every scenery
+//! - [`crew_kind`] / [`CREW_KINDS`]: crew node names.
+//! - [`SceneryKind`]: what a scenery type is (see [`class_kind`]); [`scenery_types`]: every scenery
 //!   type and scenery class of a folder with what the engine has for it; [`is_armed`]: whether a type is armed, from its class's
 //!   `ship.json` value; [`class_tables`]: the per-class tables, whose entries a class inherits through `extends`.
-//! - [`weapon_users`] / [`weapon_users_with`] / [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns
-//!   firing it, a mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting
-//!   or renaming it breaks.
-//! - [`gun_mount`] / [`GunMount`] / [`mount_class`] / [`is_fixed_mount`] / [`normal_mount_type`]: a gun's mount class and whether the
-//!   Arms screen can swap it.
+//! - [`weapon_users_among`] / [`WeaponUse`] / [`BULLET_KEYS`]: every place that names a gun or bullet (mounts, guns firing it, a
+//!   mission's `arms_pool`, mines, dragons, `OP Place Mines`, entries extending it, `data/ai/weapons.json`): what deleting or renaming
+//!   it breaks.
+//! - [`gun_mount`] / [`GunMount`] / [`is_fixed_mount`]: a gun's mount class and whether the Arms screen can swap it.
 //! - [`lobby_check`] / [`LobbyCheck`]: whether the skirmish lobby lists a map, its rows, and why it cannot start.
 //! - [`Race`]: the fleet types, their `race` numbers in a map (`Race::from_twt` / `twt`) and the ship `race` names
 //!   (`Race::class_name` / `from_class`); `Race::PLAYABLE` are the fleet races.
 //! - [`shown_ship_name`]: the name the menus show for a ship class; [`RETAIL_STRING_PREFIX`] / [`mod_string_id`]: string ids for a
 //!   mod's own texts that no retail id has.
+//! - What a tool needs from the rest of the crate, re-exported so it never reaches past this module: [`MOD_FORMAT`] /
+//!   [`parse_version`] / [`Installed`] / [`installed`] / [`installed_in`] / [`ONLY_MOD`] (`modding`), [`Equivalence`] (the
+//!   comparison choice of the rule language), [`user_dir`] / [`human_ship`] (`campaign`), [`DEFAULT_SHIP`], [`Imported`] /
+//!   [`imported`] (whether a folder holds an import of this engine's version).
 //!
 //! Shared code: no UI and no view imports.
 
@@ -75,12 +74,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 mod annotate;
-mod art;
 mod banks;
 mod check_mod;
 mod classes;
 mod collision;
-mod extensions;
 mod json;
 #[cfg(test)]
 mod keyed_tests;
@@ -95,25 +92,23 @@ mod weapon_users;
 pub use crate::data::derive::is_damage_layer;
 pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
 pub use annotate::REF_KINDS;
-pub use art::{GunBank, ShipArt, ship_art};
-pub use banks::{effective_banks, panel_banks};
-pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, check_mod_with, unknown_key_findings, unknown_keys};
+pub use banks::{GunBank, effective_banks, panel_banks};
+pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, unknown_key_findings, unknown_keys};
 pub use classes::{ClassRole, class_geometry, class_kind, class_role};
 pub use collision::scenery_collision;
-pub use extensions::{Extension, ExtensionKind, extensions};
 pub use json::to_json_string;
-pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome, rule_report_schema};
+pub use rule_report::{RULE_REPORT_VERSION, RuleReport, RuleReportEntry, RuleReportOutcome};
 pub use sound::sound_duration;
-pub use templates::{Expansion, PARAMETER_KINDS, Parameter, Template, expand_template, template_schema, templates};
+pub use templates::{Expansion, Parameter, Template, expand_template, templates};
 
 /// The keys of a gun entry that name a bullet, as the loader reads them.
 pub use crate::data::BULLET_KEYS;
 pub use crate::data::DataError;
-pub use crate::data::{GunMount, gun_mount, is_fixed_mount, mount_class, normal_mount_type};
+pub use crate::data::{GunMount, gun_mount, is_fixed_mount};
 pub use crate::menu::{LobbyCheck, lobby_check, shown_ship_name};
-pub use crate::scenario::{ClassKind, Race, SceneryKind, may_be_armed, scenery_kind, takes_owner};
+pub use crate::scenario::{ClassKind, Race, SceneryKind};
 pub use scenery_types::{SceneryType, is_armed, scenery_types};
-pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users, weapon_users_among, weapon_users_with};
+pub use weapon_users::{WeaponTable, WeaponUse, WeaponUseKind, weapon_users_among};
 
 /// The prefix every retail string id of `menu/strings.json` has. A mod's file is merged into the retail table key by key, so an id
 /// of the mod's own must not start with it (docs/modding.md "Strings and names"); [`mod_string_id`] makes one that does not.
@@ -126,9 +121,6 @@ pub fn mod_string_id(mod_id: &str, key: &str) -> String {
     let part = |t: &str| t.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect::<String>();
     format!("MOD_{}_{}", part(mod_id), part(key))
 }
-/// A gun or bullet entry's `"extends": "<other entry>"`, resolved over the merged table as the loader does; `(entry, why)` for each
-/// entry it cannot resolve (an unknown parent, a circle). [`read_resolved`] and [`resolve_doc`] call it for the files that need it.
-pub use crate::data::extend_entries;
 pub use crate::modding::{MERGED, MergeRule, ModEntry, ModReport, extends_parent, merge_rule};
 pub use crate::rules::check::{FieldVisit, Finding, JsonPath, Level, Problem, Segment, accepted_names, defined_names, split_group};
 /// [`check_mission`] plus what `--check-mission` looks up (ship classes, sounds, the backdrop picture) in an asset tree, for documents
@@ -209,10 +201,10 @@ pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
 
 /// The JSON file `rel` (`/` separators) of `root` as the game loads it: [`read_merged`], then, for the files whose entries may `extends` another entry
 /// of the same file (`guns.json` and `bullets.json` of `data/weapons/`; the loader's own list, `data::ENTRY_EXTENDS`), `$schema`
-/// dropped and every entry's `extends` resolved ([`extend_entries`]). The one call for "what the game reads", so a caller never has to
+/// dropped and every entry's `extends` resolved (`data::extend_entries`). The one call for "what the game reads", so a caller never has to
 /// know which files have entry-level `extends`. An entry that cannot be resolved (an unknown parent, a circle) is left as written
 /// and is no error here, though the game refuses to load the table: the value then shows a table the game will not load. To know,
-/// run [`extend_entries`] on [`read_merged`]'s table (it returns those entries and why), or `--check-mod`. Errors are [`read_merged`]'s.
+/// run `data::extend_entries` on [`read_merged`]'s table (it returns those entries and why), or `--check-mod`. Errors are [`read_merged`]'s.
 pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
     let mut doc = read_merged(root, rel)?;
     if let Some(entries) = doc.as_object_mut() {
@@ -284,7 +276,7 @@ pub fn rule_schema() -> Value {
 /// types the loader reads, so they cannot drift from it. Unknown keys stay allowed, as in the loader. No key is `required`: a mod's
 /// files are merged over a parent (`extends`, or a retail entry) before the loader reads them, so a partial file is valid; the loader's own
 /// validation of the merged result is unchanged. The entry of `guns.json` and `bullets.json` carries `"x-required-new"`, the dotted
-/// fields a NEW entry must set (what the loader needs, derived from the same types; see [`required_new`]); a change to a retail entry
+/// fields a NEW entry must set (what the loader needs, derived from the same types; see `required_new`); a change to a retail entry
 /// needs none. Needs no assets.
 ///
 /// Every property of the ship, guns and bullets schemas carries `"x-origin"`: `"retail"` or `"engine"` (a key the engine adds; the
@@ -374,7 +366,7 @@ pub fn schemas() -> Vec<(&'static str, Value)> {
 /// `data/weapons/guns.json` or `bullets.json` (a file name, or its path); what a new entry must set, since an entry that changes a
 /// retail one needs none; and of a whole `ships/<id>/ship.json` (PROVISIONAL list, `data::SHIP_REQUIRED_NEW`) that extends no existing
 /// ship. Empty for any other file. The list is the `x-required-new` of the published schema.
-pub fn required_new(file: &str) -> Vec<String> {
+pub(crate) fn required_new(file: &str) -> Vec<String> {
     let (name, entry) = match file.rsplit('/').next() {
         Some("guns.json") => ("guns.schema.json", true),
         Some("bullets.json") => ("bullets.schema.json", true),
@@ -445,13 +437,6 @@ pub fn mount_rotation(rot: [f64; 3]) -> bevy::math::Quat {
     crate::data::mount_rotation(rot)
 }
 
-/// The inverse of [`mount_rotation`]: the `rot` triple that gives `rotation` (each angle in radians; one of the triples when there
-/// are several).
-pub fn mount_rot(rotation: bevy::math::Quat) -> [f64; 3] {
-    let (y, x, z) = rotation.to_euler(bevy::math::EulerRot::YXZ);
-    [y as f64, x as f64, -z as f64]
-}
-
 /// The tables keyed by ship class (a map object's `type`): `data/collision.json`, `data/docks.json`, `data/scenery.json`,
 /// `data/crew_nodes.json`, `data/boarding.json`, `data/lights.json`; all of them [`MERGED`]. A class whose `ship.json` `extends`
 /// another and that has no entry of its own in one of them gets the entry of the nearest class up its chain that has one (a `null`
@@ -496,23 +481,23 @@ pub fn merge_keyed(base: &mut Value, ptr: &str, field: &str, entries: &[Value]) 
 
 /// A `rot` of a map object (the nine native matrix values) as the rotation the spawner uses (Bevy axes).
 pub use crate::scenario::game_rotation;
-/// The scene origins of the world object types (the parsed `data/scenery.json` of `root`: the overlay the tool built with
-/// [`overlay_into`], so mods' own types count, or the imported assets), for [`scenery_transform`]. Empty when there is none.
-pub fn load_scenery(root: &Path) -> Value {
-    crate::scenario::load_scenery_in(root)
-}
 /// A map object (`maps/<id>/map.json` `objects` entry: `pos`, `rot`, `type`, optional `scene_origin`) placed in the world: the
-/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (see [`load_scenery`]: each
-/// type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).
+/// transform the map spawner gives it (Bevy axes), from `rotation` (see [`game_rotation`]) and `scenery` (the parsed `data/scenery.json`:
+/// each type's `scene_origin`, the offset of its scene's root node; docs/re/scenery-placement.md).
 pub use crate::scenario::scenery_transform;
 /// The fleet formations and the slot offsets of each, in the leader's frame (Bevy axes); `radii` are the ships' bounding-sphere radii.
 pub use crate::ship::{Formation, formation_slots};
 
 pub use crate::data::crew_nodes::{CREW_KINDS, crew_kind};
-pub use crate::data::derive::CREW_NODE;
 
-/// Every name a group spec of this mission can mean (groups, players, placed ships, environment); see `rules::check::known_names`.
-pub use crate::rules::check::known_names;
+pub use crate::campaign::{human_ship, user_dir};
+/// A model's hit layers and hardpoint nodes in game axes ([`class_geometry`] returns them for a class); [`model_facts`] reads them
+/// from a `.glb`'s bytes (`None` when it is no readable model).
+pub use crate::data::derive::{Facts, Layer, Point, read as model_facts};
+pub use crate::modding::{Installed, MOD_FORMAT, ONLY_MOD, installed, installed_in, parse_version};
+pub use crate::rules::schema::Equivalence;
+pub use crate::setup::{Imported, imported};
+pub use crate::ship::DEFAULT_SHIP;
 
 #[cfg(test)]
 mod tests {
@@ -631,13 +616,6 @@ mod tests {
 
     #[test]
     fn plain_data_answers_for_tools() {
-        // scenery
-        assert_eq!(
-            (scenery_kind("Base_X"), scenery_kind("Island07"), scenery_kind("Asteroid_Big"), scenery_kind("Ship_A_Wrecked")),
-            (SceneryKind::Base, SceneryKind::Island, SceneryKind::Asteroid, SceneryKind::Wreck)
-        );
-        assert!(takes_owner("Base_X") && takes_owner("Asteroid_Big_Armed") && !takes_owner("Asteroid_Big") && !takes_owner("Island_Volcano_X"));
-        assert!(may_be_armed("Island_Volcano_X") && !may_be_armed("Island07") && !may_be_armed("Rock"));
         // gun mounts
         let light = gun_mount(&json!({"Mount Type": "Light   Mount"}));
         assert_eq!((light.mount_type.as_deref(), light.class, light.swappable), (Some("Light Mount"), "Light", true));
@@ -872,17 +850,13 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_report_has_a_schema_and_parses_what_the_game_writes() {
-        let schema = rule_report_schema();
-        assert_eq!(schema["$schema"], "https://json-schema.org/draft/2020-12/schema");
-        assert!(schema["properties"]["rules"].is_object() && schema["properties"]["play_time"].is_object());
+    fn the_rule_report_parses_what_the_game_writes() {
         let text = r#"{"mission": "mission01", "outcome": "victory", "play_time": 61.5, "rules": [
             {"name": "Start", "fired": true, "runs": 1, "first_run": 0.5, "last_run": 0.5, "active": true},
             {"name": "Never", "fired": false, "runs": 0, "active": false}]}"#;
         let report: RuleReport = serde_json::from_str(text).unwrap();
         assert_eq!((report.outcome, report.rules[1].first_run, report.rules[1].active), (RuleReportOutcome::Victory, None, false));
         assert_eq!(report.version, 1, "a report from before the field has the first layout");
-        assert!(schema["properties"]["version"].is_object());
         let written = serde_json::to_value(crate::rules::Script::new(&json!({"players": []}), json!({})).rule_report("m", RuleReportOutcome::Quit)).unwrap();
         assert_eq!(written["version"], RULE_REPORT_VERSION, "the game writes the current layout version");
     }
@@ -1385,7 +1359,6 @@ mod tests {
         });
         let problems = check_mission(&mission, &Value::Null, &Value::Null, false);
         assert!(problems.iter().any(|p| p.level == Level::Error && p.field == "Volume Name" && p.message.contains("unknown volume 'Gate Aera'")), "{problems:#?}");
-        assert!(known_names(&mission).contains("Hero"));
     }
 
     #[test]
@@ -1396,14 +1369,6 @@ mod tests {
         }
         // forward in the files is Bevy -z
         assert_eq!(game_to_bevy([0.0, 1.0, 0.0]), bevy::math::Vec3::NEG_Z);
-        for rot in [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.3, -0.2, 0.1], [-1.2, 0.4, 0.7]] {
-            let q = mount_rotation(rot);
-            let back = mount_rot(q);
-            assert!(mount_rotation(back).angle_between(q) < 1e-5, "{rot:?} -> {back:?}");
-            for k in 0..3 {
-                assert!((back[k] - rot[k]).abs() < 1e-5, "{rot:?} -> {back:?}");
-            }
-        }
         assert_eq!(crew_kind("Crew_Walk_P_0"), Some("Walk"));
         assert_eq!(crew_kind("Crew_Climb_Main_a"), Some("Climb"));
         assert_eq!(crew_kind("Crew_Race_Pirate"), Some("Race"));
@@ -1412,12 +1377,28 @@ mod tests {
     }
 
     #[test]
+    fn what_tools_need_is_reachable_from_here() {
+        // The editor uses these through `authoring` only (#931): a removed re-export breaks this test, not only the editor's build.
+        let _: (u32, &str, &str, [&str; 3]) = (MOD_FORMAT, ONLY_MOD, DEFAULT_SHIP, Equivalence::NAMES);
+        let _: fn(&str) -> Option<[u64; 3]> = parse_version;
+        let _: fn(Option<&Path>) -> Vec<Installed> = installed;
+        let _: fn(&Path, Option<&Path>) -> Vec<Installed> = installed_in;
+        let _: fn() -> Option<PathBuf> = user_dir;
+        let _: fn(&mut Vec<Value>, &Value, Option<&str>) -> i64 = human_ship;
+        let _: fn(&Path, &str) -> Imported = imported;
+        let _: fn(&[u8]) -> Option<Facts> = model_facts;
+        let facts: Option<Facts> = model_facts(b"not a model");
+        assert!(facts.is_none());
+        let _: Option<(&Layer, &Point)> = None;
+    }
+
+    #[test]
     fn a_models_crew_nodes_are_points_of_their_own_kind() {
         use crate::data::derive;
         let node = |name: &str| serde_json::json!({"name": name, "translation": [1.0, 2.0, 3.0]});
         // `point_kind` on single nodes: a crew name wins over the name guesses; an explicit kind wins over both
-        assert_eq!(derive::point_kind(&node("Crew_Work_Engine"), "Crew_Work_Engine").as_deref(), Some(CREW_NODE));
-        assert_eq!(derive::point_kind(&node("Crew_Gun_Mount_1"), "Crew_Gun_Mount_1").as_deref(), Some(CREW_NODE));
+        assert_eq!(derive::point_kind(&node("Crew_Work_Engine"), "Crew_Work_Engine").as_deref(), Some(derive::CREW_NODE));
+        assert_eq!(derive::point_kind(&node("Crew_Gun_Mount_1"), "Crew_Gun_Mount_1").as_deref(), Some(derive::CREW_NODE));
         assert_eq!(derive::point_kind(&node("Engine_1"), "Engine_1").as_deref(), Some("EnginePortPlacement"));
         let tagged = serde_json::json!({"name": "Crew_Walk_A_0", "extras": {"kind": "WakePlacement"}});
         assert_eq!(derive::point_kind(&tagged, "Crew_Walk_A_0").as_deref(), Some("WakePlacement"));

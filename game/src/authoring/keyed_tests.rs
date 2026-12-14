@@ -222,7 +222,7 @@ fn check_mod_reports_misuse_with_file_and_pointer() {
     std::fs::write(m.join("data/a.json"), r#"{"x": 1}"#).unwrap();
     std::fs::write(m.join("data/b.json"), r#"{"extends": "a", "merge": {"/list": "id"}, "list": [{"id": 1, "$remove": true}]}"#).unwrap();
     std::fs::write(m.join("data/c.json"), r#"{"extends": "a", "merge": {"/list": "id"}, "list": [{"n": 1}]}"#).unwrap();
-    let found = check_mod_with(&m, None, &[]);
+    let found = check_mod::check_mod_with(&m, None, &[]);
     let at = |file: &str| found.iter().find(|f| f.file == file).unwrap_or_else(|| panic!("{file}: {found:#?}"));
     let (warn, error) = (at("data/b.json"), at("data/c.json"));
     assert_eq!((warn.level, warn.path.as_str(), warn.pointer.as_str()), (Level::Warning, "list", "/list"), "{warn:?}");

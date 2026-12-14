@@ -3,9 +3,17 @@
 
 use std::path::Path;
 
+use serde::Serialize;
 use serde_json::Value;
 
-use super::GunBank;
+/// The weapon-panel slot a gun mount takes.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct GunBank {
+    /// The mount's label (its key in `guns`).
+    pub name: String,
+    /// Bank number: `BankNN` is NN.
+    pub bank: usize,
+}
 
 /// Each gun mount of the ship class `id` of `root` whose `ship.json` is `ship` (a merged value, or the file as a tool holds it, saved
 /// or not, `extends` and all, resolved as [`super::class_kind`] does), in file order: its label and the bank the loader gives it, the

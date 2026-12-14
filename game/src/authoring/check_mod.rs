@@ -30,7 +30,7 @@ pub fn check_mod(dir: &Path, base: Option<&Path>) -> Vec<Finding> {
 }
 
 /// `check_mod` with the installed mods given (the `requires` of the mod are looked up among them).
-pub fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
+pub(super) fn check_mod_with(dir: &Path, base: Option<&Path>, installed: &[Installed]) -> Vec<Finding> {
     check(dir, base, installed, None)
 }
 
