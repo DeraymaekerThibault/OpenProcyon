@@ -101,7 +101,10 @@ pub fn scenery_types(root: &Path) -> (Vec<SceneryType>, Vec<Finding>) {
             found.entry(id.clone()).or_default();
         }
     }
-    let class = |name: &str| classes.get(name).cloned();
+    // A type spelled in another case than its class folder still finds it where the file system ignores case, as before.
+    let class = |name: &str| {
+        classes.get(name).cloned().or_else(|| crate::modding::is_name(name).then(|| super::read_present(root, &format!("ships/{name}/ship.json")).ok().flatten()).flatten())
+    };
     let has = |rel: &str, name: &str| tables.iter().any(|(r, keys)| *r == rel && keys.contains(name));
     let list = found
         .into_iter()

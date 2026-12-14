@@ -78,7 +78,7 @@
 //! `Result<_, Finding>` (level [`Level::Error`], `file` the file of the tree it is about, empty when none); a checker returns every
 //! [`Finding`] it has; a list read from several files ([`scenery_types`], [`ref_ids`]) returns what reads and a [`Finding`] for each
 //! file that is there but does not read (a missing file is no error). A `Finding` converts into its message (`String::from`), so a
-//! tool's `?` in a function returning `Result<_, String>` keeps working. What only code reads (a missing optional file: `None`) stays
+//! tool's `?` in a function returning `Result<_, String>` keeps working; printed with `{}` it reads `ERROR: <message>`. What only code reads (a missing optional file: `None`) stays
 //! as it is.
 //!
 //! Shared code: no UI and no view imports.
@@ -108,7 +108,7 @@ mod weapon_users;
 /// part of the intact hull: true when the name contains `Damage_`. The one rule the game, `--check-mod` and the ship art use, so a tool
 /// listing a model's sections must skip these layers too.
 pub use crate::data::derive::is_damage_layer;
-pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced, resolved_ship};
+pub use crate::data::resolved::{Hardpoint, HardpointKind, ResolvedMount, ResolvedSection, ResolvedShip, Source, Sourced};
 pub use annotate::REF_KINDS;
 pub use banks::{GunBank, effective_banks, panel_banks};
 pub use check_mod::{CHECK_MOD_VERSION, check_mod, check_mod_in, unknown_key_findings, unknown_keys};
@@ -222,10 +222,11 @@ pub fn overlay_into(base: &Path, mods: &[PathBuf], out: &Path) -> Result<ModRepo
 /// Reads the JSON file `rel` (`data/weapons/guns.json`, `ships/<id>/ship.json`, with `/` separators) of `root`: a folder
 /// [`overlay_into`] built, or the base assets themselves. The game's shared overlay is never touched (unlike `data::map_json`, which
 /// goes through `assets_dir()`). The error is a [`Finding`] about `rel` whose message is the loader's: the file, the mod that provided
-/// it (its own file, not the overlay copy) and serde's line and column. A `rel` that leaves `root` (absolute or with `..`) is refused.
+/// it (its own file, not the overlay copy) and serde's line and column; a missing file is an error too (`root.join(rel).is_file()`
+/// tells it apart). A `rel` that leaves `root` (absolute or with `..`) is refused, as a finding about no file.
 pub fn read_merged(root: &Path, rel: &str) -> Result<Value, Finding> {
     if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return Err(failure(rel, format!("{rel}: the path must stay inside the asset folder")));
+        return Err(failure("", format!("{rel}: the path must stay inside the asset folder")));
     }
     crate::data::load_as(&root.join(rel), None).map_err(|e| failure(rel, e.to_string()))
 }
@@ -266,7 +267,7 @@ pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, Finding> {
 /// pointer that does not exist), or a `rel` that leaves `below`.
 pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, Finding> {
     if Path::new(rel).components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
-        return Err(failure(rel, format!("{rel}: the path must stay inside the asset folder")));
+        return Err(failure("", format!("{rel}: the path must stay inside the asset folder")));
     }
     let mut out = match crate::modding::lay_json(below, rel, Some(doc), &mut vec![]).map_err(|e| failure(rel, e))? {
         Some((laid, _)) => laid,
@@ -276,6 +277,14 @@ pub fn resolve_doc(below: &Path, rel: &str, doc: &Value) -> Result<Value, Findin
         crate::data::resolve_entries(rel, entries);
     }
     Ok(out)
+}
+
+/// The ship class `id` of `root` as the loader sees it ([`ResolvedShip`], see the module notes). The error is a [`Finding`] about
+/// `ships/<id>/ship.json` with the loader's message (an `id` that is not one folder name is refused).
+pub fn resolved_ship(root: &Path, id: &str) -> Result<ResolvedShip, Finding> {
+    let one_folder = matches!(Path::new(id).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]);
+    let file = if one_folder { format!("ships/{id}/ship.json") } else { String::new() };
+    crate::data::resolved::resolved_ship(root, id).map_err(|e| failure(&file, e.to_string()))
 }
 
 /// `maps/<id>/map.json` of `root`, as [`read_merged`] reads it.
@@ -803,7 +812,9 @@ mod tests {
         assert_eq!(crate::data::mod_of(&out.join("ships/S/ship.json")).as_deref(), Some("mymod"));
         // nothing outside the root, and the game's shared overlay was not built
         assert!(read_merged(&out, "../assets/maps/red/map.json").is_err());
-        assert!(read_merged(&out, "/etc/hostname").is_err());
+        assert!(read_merged(&out, "/etc/hostname").is_err_and(|f| f.file.is_empty()), "a refused path is no file of the tree");
+        assert_eq!(resolved_ship(&out, "Nobody").unwrap_err().file, "ships/Nobody/ship.json");
+        assert!(resolved_ship(&out, "../S").unwrap_err().file.is_empty());
         assert!(!base.join("../local").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
