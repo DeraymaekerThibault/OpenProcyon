@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(ids("sky"), ["mine", "nebula", "skybox_05"]);
         assert!(ids("bullet").is_empty() && ids("ship_class").is_empty());
         // a file that is there but does not read is reported; a missing one is not (#931)
-        put("data/weapons/guns.json", "{ broken");
+        put("data/weapons/guns.json", "broken: no JSON");
         let (guns, problems) = ref_ids(&root, "gun").unwrap();
         assert!(guns.is_empty() && problems.len() == 1 && problems[0].file == "data/weapons/guns.json", "{problems:?}");
         assert!(ref_ids(&root, "bullet").unwrap().1.is_empty(), "no bullets.json: nothing to report");

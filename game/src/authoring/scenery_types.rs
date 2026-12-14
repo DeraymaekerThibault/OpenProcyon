@@ -165,7 +165,7 @@ mod tests {
         assert_eq!((base.kind, base.takes_owner, base.armed, base.has_docks, base.uses), (SceneryKind::Base, true, true, true, 1));
         assert_eq!((types[1].kind, types[1].uses, types[1].scenes.len()), (SceneryKind::Island, 0, 0));
         // a file that is there but does not read is reported, and the rest is still listed (#931)
-        std::fs::write(root.join("maps/b/map.json"), "{ not json").unwrap();
+        std::fs::write(root.join("maps/b/map.json"), "not json").unwrap();
         std::fs::write(root.join("data/docks.json"), "[").unwrap();
         put("ships/Rock_Bad/ship.json", json!({}));
         std::fs::write(root.join("ships/Rock_Bad/ship.json"), "nope").unwrap();
