@@ -534,8 +534,8 @@ pub(super) fn chip_dir(i: u32, seed: u32) -> Vec3 {
     direction(i + 80, seed)
 }
 
-/// A soft round alpha stamp for the dust puff. Generated here: no game texture, and a hard quad would read as a card.
-pub(super) fn puff_image() -> Image {
+/// A 32×32 disc. `alpha` sees the radial falloff `(1 - r)` clamped to 0..1 and returns the byte's float, cast the same way both stamps were.
+fn disc_image(rgb: [u8; 3], alpha: impl Fn(f32) -> f32) -> Image {
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     const N: u32 = 32;
     let mut data = vec![0u8; (N * N * 4) as usize];
@@ -543,13 +543,12 @@ pub(super) fn puff_image() -> Image {
         for x in 0..N {
             let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
             let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
-            let fall = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
-            // A wide, nearly opaque centre. The squared falloff from before faded out before it cleared the flash.
+            let t = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
             let i = ((y * N + x) * 4) as usize;
-            data[i] = 210;
-            data[i + 1] = 190;
-            data[i + 2] = 165;
-            data[i + 3] = (fall * 230.0) as u8;
+            data[i] = rgb[0];
+            data[i + 1] = rgb[1];
+            data[i + 2] = rgb[2];
+            data[i + 3] = alpha(t) as u8;
         }
     }
     let mut image = Image::new(
@@ -564,33 +563,18 @@ pub(super) fn puff_image() -> Image {
     image
 }
 
+/// A soft round alpha stamp for the dust puff. Generated here: no game texture, and a hard quad would read as a card.
+/// A wide, nearly opaque centre. The squared falloff from before faded out before it cleared the flash.
+pub(super) fn puff_image() -> Image {
+    disc_image([210, 190, 165], |fall| fall * 230.0)
+}
+
 /// White disc, alpha falling smoothly to 0 at the rim. Linear sampled, so a quad does not read as a diamond.
 pub(super) fn soft_disc() -> Image {
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    const N: u32 = 32;
-    let mut data = vec![0u8; (N * N * 4) as usize];
-    for y in 0..N {
-        for x in 0..N {
-            let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
-            let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
-            let t = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
-            let a = t * t * (3.0 - 2.0 * t);
-            let i = ((y * N + x) * 4) as usize;
-            data[i] = 255;
-            data[i + 1] = 255;
-            data[i + 2] = 255;
-            data[i + 3] = (a * a * 255.0) as u8;
-        }
-    }
-    let mut image = Image::new(
-        Extent3d { width: N, height: N, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::default(),
-    );
-    image.sampler = bevy::image::ImageSampler::linear();
-    image
+    disc_image([255, 255, 255], |t| {
+        let a = t * t * (3.0 - 2.0 * t);
+        a * a * 255.0
+    })
 }
 
 /// One camera-facing quad for the dust puff. Not a collider, and not a faceted sphere.
@@ -602,11 +586,16 @@ pub(super) fn puff_quad() -> Mesh {
         .with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3]))
 }
 
-fn direction(i: u32, seed: u32) -> Vec3 {
-    let z = hash01(i, 1, 0, seed) * 2.0 - 1.0;
+/// Unit direction from two hashes in 0..1: `z` then the angle around it. Callers keep their own hash inputs.
+pub(super) fn sphere_dir(z_hash: f32, theta_hash: f32) -> Vec3 {
+    let z = z_hash * 2.0 - 1.0;
     let ring = (1.0 - z * z).max(0.0).sqrt();
-    let theta = hash01(i, 2, 0, seed) * core::f32::consts::TAU;
+    let theta = theta_hash * core::f32::consts::TAU;
     Vec3::new(ring * ops::cos(theta), ring * ops::sin(theta), z).normalize_or(Vec3::Y)
+}
+
+fn direction(i: u32, seed: u32) -> Vec3 {
+    sphere_dir(hash01(i, 1, 0, seed), hash01(i, 2, 0, seed))
 }
 
 fn fbm(p: Vec3, seed: u32) -> f32 {
@@ -1330,5 +1319,49 @@ mod tests {
             ratios.push(uv_area / world);
         }
         ratios
+    }
+
+    #[test]
+    fn sphere_directions_match_the_old_hash_inputs() {
+        for i in [0, 1, 7, 40, 80] {
+            for seed in [0, 11, 99] {
+                let z = hash01(i, 1, 0, seed) * 2.0 - 1.0;
+                let ring = (1.0 - z * z).max(0.0).sqrt();
+                let theta = hash01(i, 2, 0, seed) * core::f32::consts::TAU;
+                let old = Vec3::new(ring * ops::cos(theta), ring * ops::sin(theta), z).normalize_or(Vec3::Y);
+                assert_eq!(direction(i, seed), old);
+                assert_eq!(sphere_dir(hash01(i, 1, 0, seed), hash01(i, 2, 0, seed)), old);
+            }
+        }
+    }
+
+    #[test]
+    fn the_two_discs_match_the_old_pixel_loops() {
+        let puff = puff_bytes([210, 190, 165], |fall| fall * 230.0);
+        let soft = puff_bytes([255, 255, 255], |t| {
+            let a = t * t * (3.0 - 2.0 * t);
+            a * a * 255.0
+        });
+        assert_eq!(puff_image().data.as_deref(), Some(puff.as_slice()));
+        assert_eq!(soft_disc().data.as_deref(), Some(soft.as_slice()));
+        assert_eq!(puff_image().data.as_ref().map(Vec::len), Some(32 * 32 * 4));
+    }
+
+    fn puff_bytes(rgb: [u8; 3], alpha: impl Fn(f32) -> f32) -> Vec<u8> {
+        const N: u32 = 32;
+        let mut data = vec![0u8; (N * N * 4) as usize];
+        for y in 0..N {
+            for x in 0..N {
+                let u = (x as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+                let v = (y as f32 + 0.5) / N as f32 * 2.0 - 1.0;
+                let t = (1.0 - (u * u + v * v).sqrt()).clamp(0.0, 1.0);
+                let i = ((y * N + x) * 4) as usize;
+                data[i] = rgb[0];
+                data[i + 1] = rgb[1];
+                data[i + 2] = rgb[2];
+                data[i + 3] = alpha(t) as u8;
+            }
+        }
+        data
     }
 }
