@@ -19,9 +19,10 @@ pub struct GunBank {
 /// or not, `extends` and all, resolved as [`super::class_kind`] does), in file order: its label and the bank the loader gives it, the
 /// one its `bank` names, else the weapon-panel slot nearest the gun (`data/ships/derive.rs`, the loader's own code). A `bank` the
 /// loader cannot read a number from counts as bank 0, as in the game (`--check-mod` reports it). Reads the class's model, draws nothing.
-/// Errors are the loader's reading of the value (a mount with no `gun` or `arc_deg`, a key of the wrong type).
-pub fn effective_banks(root: &Path, id: &str, ship: &Value) -> Result<Vec<GunBank>, String> {
-    banks_of(root, id, &super::classes::merged_class(root, id, ship))
+/// Errors (a [`super::Finding`] about `ships/<id>/ship.json`) are the loader's reading of the value (a mount with no `gun` or
+/// `arc_deg`, a key of the wrong type).
+pub fn effective_banks(root: &Path, id: &str, ship: &Value) -> Result<Vec<GunBank>, super::Finding> {
+    banks_of(root, id, &super::classes::merged_class(root, id, ship)).map_err(|e| super::failure(&format!("ships/{id}/ship.json"), e))
 }
 
 fn banks_of(root: &Path, id: &str, merged: &Value) -> Result<Vec<GunBank>, String> {
@@ -33,11 +34,11 @@ fn banks_of(root: &Path, id: &str, merged: &Value) -> Result<Vec<GunBank>, Strin
 /// guns not at all), each with the labels of every mount of the bank, in file order: the mounts a swap of the bank changes. Fixed banks
 /// (torpedoes, mines: a `Non-Selectable` mount type, [`super::is_fixed_mount`]) are listed too, though the Arms screen offers them no
 /// other gun. A mount whose gun `root`'s `data/weapons/guns.json` does not have counts as no point defence. Errors:
-/// [`effective_banks`]'s, and the weapon tables' when they do not load.
-pub fn panel_banks(root: &Path, id: &str, ship: &Value) -> Result<Vec<(usize, Vec<String>)>, String> {
+/// [`effective_banks`]'s, and the weapon tables' when they do not load (about no one file).
+pub fn panel_banks(root: &Path, id: &str, ship: &Value) -> Result<Vec<(usize, Vec<String>)>, super::Finding> {
     let ship = super::classes::merged_class(root, id, ship);
-    let banks = banks_of(root, id, &ship)?;
-    let (guns, _) = crate::data::try_load_weapons(root)?;
+    let banks = banks_of(root, id, &ship).map_err(|e| super::failure(&format!("ships/{id}/ship.json"), e))?;
+    let (guns, _) = crate::data::try_load_weapons(root).map_err(|e| super::failure("", e))?;
     let point_defense = |label: &str| ship["guns"][label]["gun"].as_str().and_then(|g| guns.get(g)).is_some_and(|g| g.point_defense);
     let order = crate::combat::panel_banks(banks.iter().map(|b| (b.bank, point_defense(&b.name))));
     Ok(order.into_iter().map(|(bank, _)| (bank, banks.iter().filter(|b| b.bank == bank).map(|b| b.name.clone()).collect())).collect())

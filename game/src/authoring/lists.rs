@@ -87,10 +87,19 @@ pub fn game_rot(rotation: Quat) -> [f64; 9] {
 /// - `sky`: [`skies`]; `sprite`: the folders of `hud/sprites/`; `ship_icon`: those named `ShipBar_ShipIcon_<art>`, whole;
 /// - `string_id`: the keys of `menu/strings.json`.
 ///
-/// A file that does not read (`guns.json` that does not parse, say) lists nothing; `check_mod` reports why.
-pub fn ref_ids(root: &Path, kind: &str) -> Option<Vec<String>> {
-    let keys = |rel: &str| -> Vec<String> {
-        let doc = super::read_resolved(root, rel).unwrap_or_default();
+/// With the ids, a [`super::Finding`] for each file that is there but does not read (`guns.json` that does not parse, say): its ids
+/// are missing. A missing file or folder lists nothing and is no error.
+pub fn ref_ids(root: &Path, kind: &str) -> Option<(Vec<String>, Vec<super::Finding>)> {
+    let mut problems = vec![];
+    let mut keys = |rel: &str| -> Vec<String> {
+        let doc = match root.join(rel).is_file().then(|| super::read_resolved(root, rel)) {
+            Some(Ok(doc)) => doc,
+            Some(Err(f)) => {
+                problems.push(f);
+                Value::Null
+            }
+            None => Value::Null,
+        };
         doc.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|k| !k.starts_with('$')).collect()
     };
     let entries = |rel: &str| -> Vec<String> { std::fs::read_dir(root.join(rel)).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect() };
@@ -99,7 +108,11 @@ pub fn ref_ids(root: &Path, kind: &str) -> Option<Vec<String>> {
     };
     let mut out = match kind {
         "ship_class" => super::ship_classes(root),
-        "scenery_type" => super::scenery_types(root).into_iter().map(|t| t.name).collect(),
+        "scenery_type" => {
+            let (types, found) = super::scenery_types(root);
+            problems.extend(found);
+            types.into_iter().map(|t| t.name).collect()
+        }
         "map" => folders("maps"),
         "gun" => keys("data/weapons/guns.json"),
         "bullet" => keys("data/weapons/bullets.json"),
@@ -114,7 +127,7 @@ pub fn ref_ids(root: &Path, kind: &str) -> Option<Vec<String>> {
     };
     out.sort();
     out.dedup();
-    Some(out)
+    Some((out, problems))
 }
 
 #[cfg(test)]
@@ -193,7 +206,11 @@ mod tests {
                 ("skybox_09_Layer1".into(), "models/sky/skybox_09_Layer1.glb".into())
             ]
         );
-        let ids = |kind: &str| ref_ids(&root, kind).unwrap();
+        let ids = |kind: &str| {
+            let (ids, problems) = ref_ids(&root, kind).unwrap();
+            assert!(problems.is_empty(), "{kind}: {problems:?}");
+            ids
+        };
         assert_eq!(ids("gun"), ["G", "H"]);
         assert_eq!(ids("effect"), ["Smoke"]);
         assert_eq!(ids("sprite"), ["Face_Jim", "ShipBar_ShipIcon_Cutter"]);
@@ -203,6 +220,11 @@ mod tests {
         assert_eq!(ids("map"), ["red"]);
         assert_eq!(ids("sky"), ["mine", "nebula", "skybox_05"]);
         assert!(ids("bullet").is_empty() && ids("ship_class").is_empty());
+        // a file that is there but does not read is reported; a missing one is not (#931)
+        put("data/weapons/guns.json", "{ broken");
+        let (guns, problems) = ref_ids(&root, "gun").unwrap();
+        assert!(guns.is_empty() && problems.len() == 1 && problems[0].file == "data/weapons/guns.json", "{problems:?}");
+        assert!(ref_ids(&root, "bullet").unwrap().1.is_empty(), "no bullets.json: nothing to report");
         for kind in ["race", "fleet_type", "team", "message", "speech", "ship_name", "nonsense"] {
             assert_eq!(ref_ids(&root, kind), None, "{kind}");
         }

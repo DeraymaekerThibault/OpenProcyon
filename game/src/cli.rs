@@ -244,7 +244,7 @@ fn scenery_collision(model: Option<&String>, out: Option<&String>) -> i32 {
     let entry = match crate::authoring::scenery_collision(&bytes) {
         Ok(v) => v.to_string(),
         Err(e) => {
-            eprintln!("{model}: {e}");
+            eprintln!("{model}: {}", e.message);
             return 1;
         }
     };

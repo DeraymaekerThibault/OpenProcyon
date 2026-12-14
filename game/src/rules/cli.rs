@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::check::{Level, Problem, check_with};
+use super::check::{Finding, Level, Problem, check_with};
 use super::{TraceOptions, schema, set_trace};
 
 /// `--dump-rule-schema [path]`: writes the rule schema as JSON to `path` (stdout without one) and returns the exit status; `None`
@@ -152,7 +152,7 @@ pub(crate) fn has_sound(root: &Path, index: &std::collections::HashSet<String>, 
 /// [`check_map`] of the documents of map `id` held in memory (an editor's unsaved ones) instead of read from `maps/<id>/`, with the
 /// lookups of `look`; a ship class in `also_ships` (exact case, as the loader matches a class id) exists too (one not saved yet).
 /// `map` or `media` `Value::Null` is a missing file (a file holding the JSON `null` is the one case the file check differs on).
-pub fn check_mission_in(look: &MissionLookups, id: &str, mission: &Value, map: &Value, media: &Value, skirmish: bool, also_ships: &[String]) -> Vec<Problem> {
+pub fn check_mission_in(look: &MissionLookups, id: &str, mission: &Value, map: &Value, media: &Value, skirmish: bool, also_ships: &[String]) -> Vec<Finding> {
     let sound = |f: &str| look.has_sound(f);
     let ship = |c: &str| also_ships.iter().any(|s| s == c);
     let lookups = look.sounds.is_some().then_some(Look { root: &look.root, sound: &sound, also_ship: &ship });

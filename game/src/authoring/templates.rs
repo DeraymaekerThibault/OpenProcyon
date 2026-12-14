@@ -107,11 +107,16 @@ pub fn templates() -> Vec<Template> {
 
 /// The template with `params` filled in. `params` maps a parameter name to its value; a parameter left out takes its default.
 /// Errors: a name in `params` the template does not declare, a parameter with neither a value nor a default (or an empty one), a
-/// `number` that is not a number, or a placeholder the template does not declare (a broken file).
+/// `number` that is not a number, or a placeholder the template does not declare (a broken file); each a [`super::Finding`] about
+/// no file.
 ///
 /// A string that is exactly `{name}` of a `number` parameter becomes a JSON number; in any other string each `{name}` is replaced by
 /// the text. Object keys are never changed. A value is inserted as it is: braces in it are not expanded again.
-pub fn expand_template(template: &Template, params: &BTreeMap<String, String>) -> Result<Expansion, String> {
+pub fn expand_template(template: &Template, params: &BTreeMap<String, String>) -> Result<Expansion, super::Finding> {
+    expand(template, params).map_err(|e| super::failure("", e))
+}
+
+fn expand(template: &Template, params: &BTreeMap<String, String>) -> Result<Expansion, String> {
     let declared: BTreeSet<&str> = template.parameters.iter().map(|p| p.name.as_str()).collect();
     if let Some(unknown) = params.keys().find(|k| !declared.contains(k.as_str())) {
         return Err(format!("template '{}' has no parameter '{unknown}'", template.id));
@@ -329,19 +334,19 @@ mod tests {
         let ok = test_params(&t);
         let mut unknown = ok.clone();
         unknown.insert("colour".into(), "red".into());
-        assert!(expand_template(&t, &unknown).unwrap_err().contains("no parameter 'colour'"));
+        assert!(expand_template(&t, &unknown).unwrap_err().message.contains("no parameter 'colour'"));
         let mut missing = ok.clone();
         missing.remove("volume");
-        assert!(expand_template(&t, &missing).unwrap_err().contains("'volume'"));
+        assert!(expand_template(&t, &missing).unwrap_err().message.contains("'volume'"));
         let mut blank = ok;
         blank.insert("group".into(), "  ".into());
         assert!(expand_template(&t, &blank).is_err());
         let f = templates().into_iter().find(|t| t.id == "failsafe").unwrap();
         let mut bad = test_params(&f);
         bad.insert("seconds".into(), "soon".into());
-        assert!(expand_template(&f, &bad).unwrap_err().contains("not a number"));
+        assert!(expand_template(&f, &bad).unwrap_err().message.contains("not a number"));
         let broken = Template { rules: vec![json!({"name": "{nope}"})], ..t };
-        assert!(expand_template(&broken, &test_params(&broken)).unwrap_err().contains("'{nope}'"));
+        assert!(expand_template(&broken, &test_params(&broken)).unwrap_err().message.contains("'{nope}'"));
     }
 
     #[test]
@@ -385,7 +390,7 @@ mod tests {
         for bad in ["inf", "-infinity", "NaN", "1e400", "ten"] {
             let mut params = test_params(&t);
             params.insert(name.clone(), bad.into());
-            let e = expand_template(&t, &params).unwrap_err();
+            let e = expand_template(&t, &params).unwrap_err().message;
             assert!(e.contains("is not a number"), "{bad}: {e}");
         }
     }
