@@ -136,7 +136,7 @@ pub(super) struct ShipDoc {
     #[schemars(title = "Name", extend("x-ref" = "string_id", "x-group" = "Basics"))]
     display_name: Option<String>,
     /// Icon name. Default: named from the ship id.
-    #[schemars(title = "Icon", extend("x-ref" = "sprite", "x-group" = "Basics"))]
+    #[schemars(title = "Icon", extend("x-ref" = "ship_icon", "x-group" = "Basics"))]
     icon: Option<String>,
     /// Number of lifeboats (default 0).
     #[serde(default)]

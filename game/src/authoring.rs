@@ -971,8 +971,8 @@ mod tests {
         assert_eq!(used, REF_KINDS.iter().map(|k| k.to_string()).collect(), "a kind no field uses");
         let rule_ref = |name: &str| rules["kinds"].as_array().unwrap().iter().find(|k| k["name"] == name).unwrap().get("x-ref").cloned();
         assert_eq!(
-            [rule_ref("message"), rule_ref("speech_event"), rule_ref("ship_name"), rule_ref("group")],
-            [Some(json!("message")), Some(json!("speech")), Some(json!("ship_name")), None]
+            [rule_ref("message"), rule_ref("speech_event"), rule_ref("ship_name"), rule_ref("team"), rule_ref("group")],
+            [Some(json!("message")), Some(json!("speech")), Some(json!("ship_name")), Some(json!("team")), None]
         );
 
         // The marker of a field: `*` steps into a table's values or a list's items.
@@ -997,6 +997,7 @@ mod tests {
             ("ship.schema.json", "guns.*.gun", "gun"),
             ("ship.schema.json", "race", "race"),
             ("ship.schema.json", "display_name", "string_id"),
+            ("ship.schema.json", "icon", "ship_icon"),
             ("ship.schema.json", "engine_snd.*", "sound"),
             ("ship.schema.json", "sections.*.debris.model", "model"),
             ("guns.schema.json", "extends", "gun"),
@@ -1013,7 +1014,10 @@ mod tests {
             ("map.schema.json", "objects.*.scene", "model"),
             ("map.schema.json", "sky", "sky"),
             ("map.schema.json", "mines.*.type", "bullet"),
-            ("map.schema.json", "players.*.race", "race"),
+            ("map.schema.json", "players.*.race", "fleet_type"),
+            ("map.schema.json", "nebulae.*.storm.effect", "effect"),
+            ("map.schema.json", "victory.*.winner", "team"),
+            ("mission.schema.json", "tasks.*.team", "team"),
             ("map.schema.json", "victory.*.end.winner", "string_id"),
             ("map.schema.json", "victory.*.end.loser", "string_id"),
             ("map.schema.json", "extends", "map"),

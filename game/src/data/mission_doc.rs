@@ -205,6 +205,7 @@ pub struct TaskDoc {
     pub required: Option<bool>,
     /// Engine-added (skirmish): the team (`name_id`) the task decides for.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "team"))]
     pub team: Option<String>,
 }
 

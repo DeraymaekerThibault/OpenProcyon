@@ -95,8 +95,26 @@ pub fn all(schemas: &mut [(&'static str, Value)]) {
 
 /// The values of `x-ref`, the marker on a string field that names another thing (docs/data-format.md "Fields that name another
 /// thing"): a picker of that kind fits it. Every published schema and the rule schema's kinds use only these.
-pub const REF_KINDS: [&str; 15] =
-    ["ship_class", "scenery_type", "gun", "bullet", "effect", "sound", "model", "sky", "sprite", "race", "string_id", "map", "message", "speech", "ship_name"];
+pub const REF_KINDS: [&str; 18] = [
+    "ship_class",
+    "scenery_type",
+    "gun",
+    "bullet",
+    "effect",
+    "sound",
+    "model",
+    "sky",
+    "sprite",
+    "ship_icon",
+    "race",
+    "fleet_type",
+    "string_id",
+    "map",
+    "team",
+    "message",
+    "speech",
+    "ship_name",
+];
 
 /// Moves an `x-ref` written on a list or a table (a field such as `engine_snd` or `impact_snd`) down to the strings it holds
 /// (`items`, `additionalProperties`), so the marker always sits on the string that names. A table of any value gets

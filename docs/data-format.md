@@ -278,7 +278,7 @@ of thing it names, so a form can offer a picker instead of a free text box (#932
 a table of names (`engine_snd`, `impact_snd`, `ricochet_snd`) it is on the list's `items` or the table's `additionalProperties`. It is
 an annotation only: the loader, the merge and `--check-mod` read the value as before, and a value the picker does not offer (a name a
 later mod adds, an empty value or `None` where the field allows one) stays valid. The rule schema (`--dump-rule-schema`) gives the
-same marker to its kinds `message`, `speech_event` and `ship_name`. The list of kinds is `authoring::REF_KINDS`; a test keeps every
+same marker to its kinds `message`, `speech_event`, `ship_name` and `team`. The list of kinds is `authoring::REF_KINDS`; a test keeps every
 marker in it.
 
 | `x-ref` | Names | Fields |
@@ -287,21 +287,26 @@ marker in it.
 | `scenery_type` | a scenery type, a map object's class (`authoring::scenery_types`) | `map.json` `objects[].type` |
 | `gun` | a key of `data/weapons/guns.json` | `ship.json` `guns.*.gun`; a gun entry's `extends` |
 | `bullet` | a key of `data/weapons/bullets.json` | a gun's `BulletTypeName_Primary` and `_Secondary` (`NoBulletType`: none); a bullet entry's `extends`; `map.json` `mines[].type` |
-| `effect` | an effect: `fx/<name>.json` | `ship.json` `explosion_fx`, `repair_fx`, a section's `destruct.fx` and `debris_fx`, an engine's and a wake's `fx`; a gun's `MuzzleFlashEffect`; a bullet's `hit_fx`, `bullet_fx` |
+| `effect` | an effect: `fx/<name>.json` | `ship.json` `explosion_fx`, `repair_fx`, a section's `destruct.fx` and `debris_fx`, an engine's and a wake's `fx`; a gun's `MuzzleFlashEffect`; a bullet's `hit_fx`, `bullet_fx`; `map.json` a nebula's `cloud`, `storm` and `meteors` `effect` (`EFFECT`: none) |
 | `sound` | a sound: `<name>.ogg` in a sound folder of the game or a mod (for a speech line also `maps/<id>/speech/`) | `ship.json` `engine_snd`; a gun's `SoundName`; a bullet's `impact_snd`, `ricochet_snd`; `map.json` `music`; `mission.json` `journal_music`, `handoff_music`; `media.json` `speech.*.file` |
 | `model` | a model under `models/` (any folder), by its file name; a field whose values end in `.glb` writes the extension | `ship.json` `scene`, a section's `debris.model`; a gun's `visual.base`, `visual.barrel`; a bullet's `glb`; `map.json` `objects[].scene` |
 | `sky` | a sky, as `map.json` `sky` describes it | `map.json` `sky` |
-| `sprite` | a HUD sprite: a folder of `hud/sprites/` | `ship.json` `icon`; `media.json` `speech.*.face` (a talking head) |
-| `race` | a race: `Navy`, `Pirate`, `Procyon`, `Civilian` (empty or `None`: none); in `map.json`, whose `race` is a number, the fleet type (0 Navy, 2 Pirate, 3 Procyon, 4 open) | `ship.json` `race`; a gun's `Exclusion Race`; `map.json` `players[].race`, `teams[].race` |
+| `sprite` | a HUD sprite: a folder of `hud/sprites/` | `media.json` `speech.*.face` (a talking head) |
+| `ship_icon` | a ship's HUD icon: a folder `ShipBar_ShipIcon_<art>` of `hud/sprites/`, written whole; the weapon bar uses `WeaponBar_ShipIcon_<art>` of the same art | `ship.json` `icon` |
+| `race` | a race by name: `Navy`, `Pirate`, `Procyon`, `Civilian` (empty or `None`: none) | `ship.json` `race`; a gun's `Exclusion Race` |
+| `fleet_type` | a fleet type by number: 0 Navy, 2 Pirate, 3 Procyon, 4 open (other numbers unverified, PROVISIONAL) | `map.json` `players[].race`, `teams[].race` |
 | `string_id` | a key of the game's strings (`IDGS_...`, or a mod's own, `authoring::mod_string_id`) | `ship.json` `display_name`; `map.json` `name_id`, `desc_id`, `teams[].name_id`, `victory[].end.winner` and `.loser`; `mission.json` `tasks[].TextStringID` |
 | `map` | a map: a folder of `maps/` | the `extends` of `map.json`, `mission.json`, `script.json`, `media.json` |
+| `team` | a team of the skirmish map: a `teams[].name_id` | `map.json` `victory[].winner`, a victory condition's `Team Name`; `mission.json` (a skirmish `script.json`) `tasks[].team`; the rule kind `team` |
 | `message` | an entry of the mission's `media.json` `messages` | `mission.json` `victory_message`, `defeat_message`; the rule kind `message` |
 | `speech` | an entry of the mission's `media.json` `speech` | the rule kind `speech_event` |
 | `ship_name` | an entry of the mission's `media.json` `ship_names` | the rule kind `ship_name` |
 
 Not marked yet: the untyped blocks of a bullet (`travel_snd`, whose first element is a sound; #257 step 3 types them), the keys of
 the tables keyed by scenery type (`data/collision.json`, `docks.json`, `lights.json`), the rule fields of kind `text` that hold a file
-or effect name, and `map.json` `backdrop` (a switch: the picture is always `maps/<id>/backdrop.png`).
+or effect name, the untyped mission blocks (`journal`, `opening_speech`, the whale and dragon definitions), the names a mission
+defines itself (players, groups: the rule schema's kinds cover them), and `map.json` `backdrop` (a switch: the picture is always
+`maps/<id>/backdrop.png`).
 
 ## Silently ignored
 

@@ -259,7 +259,7 @@ pub struct PlayerDoc {
     pub playable: Option<bool>,
     /// Fleet type: 0 Navy, 2 Pirate, 3 Procyon, 4 open (default 4; other numbers are unverified, PROVISIONAL).
     #[serde(default, deserialize_with = "crate::data::lenient")]
-    #[schemars(extend("x-ref" = "race"))]
+    #[schemars(extend("x-ref" = "fleet_type"))]
     pub race: Option<u64>,
     /// Banner colour `[r, g, b, a]`, 0..1 (three numbers are enough).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -275,7 +275,7 @@ pub struct TeamDoc {
     pub name_id: Option<String>,
     /// Fleet type of the team, as a player's `race` (default 4).
     #[serde(default, deserialize_with = "crate::data::lenient")]
-    #[schemars(extend("x-ref" = "race"))]
+    #[schemars(extend("x-ref" = "fleet_type"))]
     pub race: Option<u64>,
     /// The exporter's "Race Lock" as the game file holds it. Not read by the engine; any JSON value (PROVISIONAL: its type is unverified).
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -401,6 +401,7 @@ pub struct EffectPointDoc {
 pub struct CloudDoc {
     /// The effect (`Nebula`; the exporter writes `EFFECT` for none).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "effect"))]
     pub effect: Option<String>,
     /// One volume per point.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -419,6 +420,7 @@ pub struct CloudDoc {
 pub struct StormDoc {
     /// The effect (`SolarStorm`; `EFFECT` for none).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "effect"))]
     pub effect: Option<String>,
     /// One volume per point.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -447,6 +449,7 @@ pub struct StormDoc {
 pub struct MeteorsDoc {
     /// The effect (`MeteorStorm`; `EFFECT` for none).
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "effect"))]
     pub effect: Option<String>,
     /// One shower per point.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -473,6 +476,7 @@ pub struct VictoryRuleDoc {
     pub conditions: Option<Vec<VictoryConditionDoc>>,
     /// The winning team's `name_id`; none: the survivors when they are one team.
     #[serde(default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "team"))]
     pub winner: Option<String>,
     /// Message ids (`IDGS_...`) shown to the winners and the losers; others are ignored.
     #[serde(default, deserialize_with = "crate::data::lenient")]
@@ -530,6 +534,7 @@ pub struct VictoryConditionDoc {
     pub damage_percent: Option<f64>,
     /// The team of a team condition (a `teams` `name_id`).
     #[serde(rename = "Team Name", default, deserialize_with = "crate::data::lenient")]
+    #[schemars(extend("x-ref" = "team"))]
     pub team_name: Option<String>,
     /// The points of `Team has X points`.
     #[serde(rename = "Points", default, deserialize_with = "crate::data::lenient")]
