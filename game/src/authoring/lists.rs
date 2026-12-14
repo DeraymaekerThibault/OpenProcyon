@@ -8,32 +8,32 @@ use bevy::math::{Mat3, Quat, Vec3};
 use serde_json::Value;
 
 /// The guns of `guns` (the whole `data/weapons/guns.json` as the game reads it: [`super::read_resolved`]) the Arms screen offers in
-/// place of the stock gun `stock` on a ship of race `race` (`ship.json` `race`), in table order: guns with a `Victory Point Cost`
+/// place of the stock gun `stock` on a ship of race `race` (`ship.json` `race`), in table order, the stock gun included: the guns
 /// that pass `crew_arms::swaps_for` (the same `Mount Type`, the stock one not fixed; not point defence; not excluded for the race;
-/// with no mount type, the same name once a `_Light`, `_Med`, `_Medium` or `_Heavy` ending is dropped, PROVISIONAL). The stock gun is
-/// listed when it has a price. Empty when `stock` is not in the table or cannot be swapped. A campaign also offers only the guns
-/// its run has unlocked, which this does not know.
+/// with no mount type, the same name once a `_Light`, `_Med`, `_Medium` or `_Heavy` ending is dropped, PROVISIONAL), what the skirmish
+/// Arms screen lists (a gun without a `Victory Point Cost` costs nothing there). The campaign's screen lists only guns with a price,
+/// and of those only the ones its run has unlocked. Empty when `stock` is not in the table or cannot be swapped; an entry the loader
+/// cannot read is left out.
 pub fn swap_candidates(guns: &Value, stock: &str, race: &str) -> Vec<String> {
     let def = |name: &str, v: &Value| crate::data::gun_from_value(name, v.clone()).ok();
     let Some(s) = guns.get(stock).and_then(|v| def(stock, v)) else { return vec![] };
     let entries = guns.as_object().into_iter().flatten().filter(|(k, _)| !k.starts_with('$'));
     entries
         .filter_map(|(name, v)| Some((name, def(name, v)?)))
-        .filter(|(name, g)| g.points.is_some() && crate::crew_arms::swaps_for((stock, &s), (name, g), race))
+        .filter(|(name, g)| crate::crew_arms::swaps_for((stock, &s), (name, g), race))
         .map(|(name, _)| name.clone())
         .collect()
 }
 
-/// The skies of `root` (an overlay, or the imported assets) a map's `sky` can name, sorted: the sky models `models/sky/<sky>.glb` and
-/// the baked cubes a mod adds, `models/sky/<sky>_cube.png`. The battle draws the sky [`map_sky`] gives.
+/// The skies of `root` (an overlay, or the imported assets) a map's `sky` can name, sorted: the sky models under `models/sky/` (any
+/// depth: the battle finds `<sky>.glb` by its file name, `data::AssetIndex`) and the baked cubes a mod adds, `models/sky/<sky>_cube.png`.
+/// A name with `_Layer` in it is left out: [`map_sky`] cuts it there, so the battle would look for another sky.
 pub fn skies(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(root.join("models/sky"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter_map(|f| f.strip_suffix("_cube.png").or_else(|| f.strip_suffix(".glb")).map(String::from))
-        .collect();
+    let models =
+        crate::data::AssetIndex::scan_models(root).into_iter().filter(|(_, path)| path.starts_with("models/sky/")).filter_map(|(f, _)| f.strip_suffix(".glb").map(String::from));
+    let cubes =
+        std::fs::read_dir(root.join("models/sky")).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()?.strip_suffix("_cube.png").map(String::from));
+    let mut out: Vec<String> = models.chain(cubes).filter(|s| !s.contains("_Layer")).collect();
     out.sort();
     out.dedup();
     out
@@ -62,7 +62,7 @@ pub use crate::docking::dock_number;
 /// than the highest [`dock_number`] the type's points have, so a new point gets a crane clip of its own.
 pub fn next_dock_label(docks: &Value, ty: &str) -> String {
     let labels = docks[ty]["points"].as_array().into_iter().flatten().filter_map(|p| p["label"].as_str());
-    format!("DockPoint{}", labels.map(dock_number).max().unwrap_or(0) + 1)
+    format!("DockPoint{}", labels.map(dock_number).max().unwrap_or(0).saturating_add(1))
 }
 
 /// The inverse of [`super::game_rotation`]: the nine numbers of a map object's `rot` that give `rotation` (Bevy axes). They are the
@@ -86,6 +86,8 @@ pub fn game_rot(rotation: Quat) -> [f64; 9] {
 /// - `model`: [`scene_models`]' names, without `.glb` (a field whose values end in `.glb`, docs/data-format.md, writes the extension);
 /// - `sky`: [`skies`]; `sprite`: the folders of `hud/sprites/`; `ship_icon`: those named `ShipBar_ShipIcon_<art>`, whole;
 /// - `string_id`: the keys of `menu/strings.json`.
+///
+/// A file that does not read (`guns.json` that does not parse, say) lists nothing; `check_mod` reports why.
 pub fn ref_ids(root: &Path, kind: &str) -> Option<Vec<String>> {
     let keys = |rel: &str| -> Vec<String> {
         let doc = super::read_resolved(root, rel).unwrap_or_default();
@@ -145,8 +147,8 @@ mod tests {
             entry.as_object_mut().unwrap().extend(g.as_object().unwrap().clone());
             *g = entry;
         }
-        assert_eq!(swap_candidates(&guns, "Gun_Cannon_Light", "Navy"), ["Gun_Cannon_Light", "Gun_Fire_Light"]);
-        assert_eq!(swap_candidates(&guns, "Gun_Cannon_Light", "Pirate"), ["Gun_Cannon_Light", "Gun_Fire_Light", "Gun_Pirate_Light"]);
+        assert_eq!(swap_candidates(&guns, "Gun_Cannon_Light", "Navy"), ["Gun_Cannon_Light", "Gun_Fire_Light", "Gun_Free_Light"], "priced or not");
+        assert_eq!(swap_candidates(&guns, "Gun_Cannon_Light", "Pirate"), ["Gun_Cannon_Light", "Gun_Fire_Light", "Gun_Free_Light", "Gun_Pirate_Light"]);
         assert!(swap_candidates(&guns, "Gun_Torpedo", "Navy").is_empty(), "a fixed mount cannot be swapped");
         assert!(swap_candidates(&guns, "Gun_PD", "Navy").is_empty(), "point defence is not on the Arms screen");
         assert_eq!(swap_candidates(&guns, "Gun_Old_Med", "Navy"), ["Gun_Old_Med", "Gun_Old_Heavy"], "no mount type: the name family");
@@ -167,6 +169,8 @@ mod tests {
         put("models/sky/skybox_05_cube.png", "x");
         put("models/sky/mine_cube.png", "x");
         put("models/sky/notes.txt", "x");
+        put("models/sky/mod/nebula.glb", "x");
+        put("models/sky/skybox_09_Layer1.glb", "x");
         put("models/scenery/Rock.glb", "x");
         put("models/bases/BaseFort.glb", "x");
         put("fx/Smoke.json", "{}");
@@ -176,7 +180,7 @@ mod tests {
         put("data/weapons/guns.json", r#"{"$schema": "x", "G": {}, "H": {"extends": "G"}}"#);
         put("sound/ui/Click.ogg", "x");
         put("maps/red/map.json", "{}");
-        assert_eq!(skies(&root), ["mine", "skybox_05"]);
+        assert_eq!(skies(&root), ["mine", "nebula", "skybox_05"]);
         assert_eq!(map_sky(&json!({"sky": "skybox_05_Layer1"})), "skybox_05");
         assert_eq!(map_sky(&json!({})), "skybox_07");
         assert_eq!(
@@ -184,7 +188,9 @@ mod tests {
             [
                 ("BaseFort".to_string(), "models/bases/BaseFort.glb".to_string()),
                 ("Rock".into(), "models/scenery/Rock.glb".into()),
-                ("skybox_05".into(), "models/sky/skybox_05.glb".into())
+                ("nebula".into(), "models/sky/mod/nebula.glb".into()),
+                ("skybox_05".into(), "models/sky/skybox_05.glb".into()),
+                ("skybox_09_Layer1".into(), "models/sky/skybox_09_Layer1.glb".into())
             ]
         );
         let ids = |kind: &str| ref_ids(&root, kind).unwrap();
@@ -195,7 +201,7 @@ mod tests {
         assert_eq!(ids("string_id"), ["IDGS_A", "MOD_X_B"]);
         assert_eq!(ids("sound"), ["click"]);
         assert_eq!(ids("map"), ["red"]);
-        assert_eq!(ids("sky"), ["mine", "skybox_05"]);
+        assert_eq!(ids("sky"), ["mine", "nebula", "skybox_05"]);
         assert!(ids("bullet").is_empty() && ids("ship_class").is_empty());
         for kind in ["race", "fleet_type", "team", "message", "speech", "ship_name", "nonsense"] {
             assert_eq!(ref_ids(&root, kind), None, "{kind}");
@@ -211,6 +217,7 @@ mod tests {
         assert_eq!(next_dock_label(&Value::Null, "T"), "DockPoint1");
         assert_eq!(next_dock_label(&json!({"T": {"points": [{"label": "DockPoint1"}, {"label": "Berth7"}, {}]}}), "T"), "DockPoint8");
         assert_eq!((dock_number("DockPoint3"), dock_number("Dock"), dock_number("")), (3, 0, 0));
+        assert_eq!(next_dock_label(&json!({"T": {"points": [{"label": "DockPoint4294967295"}]}}), "T"), "DockPoint4294967295", "no overflow");
     }
 
     #[test]

@@ -1433,9 +1433,9 @@ mod tests {
         std::fs::write(checkout.join("game/Cargo.toml"), "").unwrap();
         assert_eq!(bundled_mods_dir_for(Some(&release.join("openprocyon")), Some(&checkout)), Some(release.join("mods")), "beside the binary first");
         let built = checkout.join("game/target/debug/openprocyon");
-        assert_eq!(bundled_mods_dir_for(Some(&built), Some(&d)), Some(checkout.join("mods")), "else the checkout above the binary");
+        assert_eq!(bundled_mods_dir_for(Some(&built), None), Some(checkout.join("mods")), "else the checkout above the binary");
         assert_eq!(bundled_mods_dir_for(Some(&d.join("elsewhere/openprocyon")), Some(&checkout.join("game"))), Some(checkout.join("mods")), "or above the working folder");
-        assert_eq!(bundled_mods_dir_for(Some(&d.join("elsewhere/openprocyon")), Some(&d)), None);
+        assert_eq!(bundled_mods_dir_for(Some(Path::new("openprocyon")), Some(&release)), Some(release.join("mods")), "a relative binary is in the working folder");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

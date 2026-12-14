@@ -54,10 +54,12 @@ pub fn bundled_mods_dir() -> Option<PathBuf> {
 }
 
 /// [`bundled_mods_dir`] of a game binary `bin` started in `cwd`: `mods/` next to the binary when it is a folder, else `mods/` of the
-/// source checkout found from `cwd`, then from the binary (the nearest folder above with `game/Cargo.toml` and `content/`).
+/// source checkout found from `cwd`, then from the binary (the nearest folder above with `game/Cargo.toml` and `content/`). A relative
+/// `bin` is taken in `cwd`, as the started game would find itself.
 pub fn bundled_mods_dir_for(bin: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
-    let beside_binary = bin.and_then(Path::parent).map(|dir| dir.join("mods"));
-    beside_binary.filter(|dir| dir.is_dir()).or_else(|| checkout_from([cwd, bin]).map(|dir| dir.join("mods")).filter(|d| d.is_dir()))
+    let bin = bin.map(|b| cwd.filter(|_| b.is_relative()).map_or_else(|| b.to_path_buf(), |c| c.join(b)));
+    let beside_binary = bin.as_deref().and_then(Path::parent).map(|dir| dir.join("mods"));
+    beside_binary.filter(|dir| dir.is_dir()).or_else(|| checkout_from([cwd, bin.as_deref()]).map(|dir| dir.join("mods")).filter(|d| d.is_dir()))
 }
 fn content_dir_from(next_to_exe: Option<PathBuf>, checkout: PathBuf) -> PathBuf {
     next_to_exe.filter(|dir| dir.join("fonts").is_dir()).unwrap_or(checkout)
