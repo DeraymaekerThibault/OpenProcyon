@@ -91,7 +91,7 @@ pub(crate) use gametime::set_time_scale;
 pub use gametime::{BATTLE_TICK, MAX_GAME_SPEED, TICK_SECS, clock_seed, fixed_step, set_game_speed, toggle_pause, wants_fixed_step};
 pub(crate) use gametime::{present_mode, set_fixed_step};
 // paths.rs: where assets, content and mods are found.
-pub use paths::{assets_dir, bundled_mods_dir};
+pub use paths::{assets_dir, bundled_mods_dir, bundled_mods_dir_for};
 pub(crate) use paths::{base_assets, checkout_dir, content_dir, find_base_assets, own_overlay, player_assets, set_assets};
 // profile.rs: PROCYON_PROFILE logging.
 pub(crate) use profile::{profile_counts, profiling};

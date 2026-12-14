@@ -1,7 +1,7 @@
 //! Where the game finds its files: the imported assets, `content/`, the bundled mods and the overlay the launch builds.
 
 use crate::{campaign, modding};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 static ASSETS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// Converted assets: `PROCYON_ASSETS`, else `assets/` in the source checkout, else the per-user folder the importer
@@ -26,12 +26,12 @@ pub(crate) fn find_base_assets() -> Option<PathBuf> {
 /// nearest folder holding `game/Cargo.toml` and `content/`, looking up from the working directory, then from the executable
 /// (`make run` and the check scripts start inside the checkout or build into it).
 pub(crate) fn checkout_dir() -> Option<PathBuf> {
-    let cwd = std::env::current_dir().ok();
-    let binary = std::env::current_exe().ok();
-    [cwd, binary]
-        .into_iter()
-        .flatten()
-        .find_map(|start| start.ancestors().find(|dir| dir.join("game/Cargo.toml").is_file() && dir.join("content").is_dir()).map(|dir| dir.to_path_buf()))
+    checkout_from([std::env::current_dir().ok().as_deref(), std::env::current_exe().ok().as_deref()])
+}
+
+/// The nearest folder above the first of `starts` that has one with `game/Cargo.toml` and `content/` (a source checkout).
+fn checkout_from(starts: [Option<&Path>; 2]) -> Option<PathBuf> {
+    starts.into_iter().flatten().find_map(|start| start.ancestors().find(|dir| dir.join("game/Cargo.toml").is_file() && dir.join("content").is_dir()).map(|dir| dir.to_path_buf()))
 }
 
 /// Where the importer puts converted assets by default (see `campaign::user_dir`).
@@ -50,8 +50,14 @@ pub(crate) fn content_dir() -> PathBuf {
 }
 /// The `mods/` that ships with the game: next to the executable in a download, the checkout's under `make run`.
 pub fn bundled_mods_dir() -> Option<PathBuf> {
-    let beside_binary = std::env::current_exe().ok().and_then(|path| path.parent().map(|dir| dir.join("mods")));
-    beside_binary.filter(|dir| dir.is_dir()).or_else(|| checkout_dir().map(|dir| dir.join("mods")).filter(|d| d.is_dir()))
+    bundled_mods_dir_for(std::env::current_exe().ok().as_deref(), std::env::current_dir().ok().as_deref())
+}
+
+/// [`bundled_mods_dir`] of a game binary `bin` started in `cwd`: `mods/` next to the binary when it is a folder, else `mods/` of the
+/// source checkout found from `cwd`, then from the binary (the nearest folder above with `game/Cargo.toml` and `content/`).
+pub fn bundled_mods_dir_for(bin: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
+    let beside_binary = bin.and_then(Path::parent).map(|dir| dir.join("mods"));
+    beside_binary.filter(|dir| dir.is_dir()).or_else(|| checkout_from([cwd, bin]).map(|dir| dir.join("mods")).filter(|d| d.is_dir()))
 }
 fn content_dir_from(next_to_exe: Option<PathBuf>, checkout: PathBuf) -> PathBuf {
     next_to_exe.filter(|dir| dir.join("fonts").is_dir()).unwrap_or(checkout)

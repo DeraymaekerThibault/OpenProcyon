@@ -158,6 +158,12 @@ pub fn ship_docks(id: &str) -> Option<crate::data::scenery_docs::DocksDoc> {
         }
     }
 }
+/// The number of a dock point's `label` (`DockPoint3` -> 3): the digits after its leading non-digits, 0 when they are not a number.
+/// It picks the base's `CRANESnn` clip for a ship docked there.
+pub fn dock_number(label: &str) -> u32 {
+    label.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)
+}
+
 /// `Dockable` for an entity type from `load_docks` (tools/export_docks.py), if it has dock points. Non-ship types (bases,
 /// islands) are always dockable; ships only when they are tenders.
 pub fn dockable_for(docks: &Docks, entity: &str) -> Option<Dockable> {
@@ -168,7 +174,7 @@ pub fn dockable_for(docks: &Docks, entity: &str) -> Option<Dockable> {
         .map(|p| DockPoint { pos: crate::authoring::game_to_bevy(p.pos.unwrap_or_default()), fwd: Quat::from_rotation_y(p.yaw.unwrap_or(0.0) as f32) * Vec3::NEG_Z })
         .collect();
     let enabled = !entity.starts_with("Ship_") || d.tender.unwrap_or(false);
-    let numbers: Vec<u32> = list.iter().map(|p| p.label.as_deref().unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit()).parse().unwrap_or(0)).collect();
+    let numbers: Vec<u32> = list.iter().map(|p| dock_number(p.label.as_deref().unwrap_or(""))).collect();
     let layers = list.iter().map(|p| p.layer.clone()).collect();
     (!points.is_empty()).then(|| Dockable { numbers, layers, ..Dockable::new(points, enabled) })
 }
