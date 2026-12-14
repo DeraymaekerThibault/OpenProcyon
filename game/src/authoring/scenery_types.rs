@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::Finding;
 use crate::scenario::{ClassKind, SceneryKind};
 
 /// One scenery type of a folder, as [`scenery_types`] finds it.
@@ -54,20 +55,27 @@ pub fn is_armed(root: &Path, ty: &str, class: Option<&Value>) -> bool {
 
 /// The scenery types of `root` (an overlay [`super::overlay_into`] built, or the imported assets), sorted by name: every `type` of
 /// the `objects` of its `maps/<id>/map.json` files, every key of the tables of [`super::class_tables`], and every ship class that is
-/// scenery ([`super::class_role`]), so a new class can be placed on a map before any map or table names it. A missing folder or file
-/// only makes the list shorter.
-pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
-    let table = |rel: &str| -> BTreeSet<String> {
-        crate::data::try_json(&root.join(rel))
-            .and_then(|v| v.as_object().map(|o| o.iter().filter(|(k, v)| *k != "$schema" && !v.is_null()).map(|(k, _)| k.clone()).collect()))
-            .unwrap_or_default()
+/// scenery ([`super::class_role`]), so a new class can be placed on a map before any map or table names it. With the list, a
+/// [`Finding`] for each of those files that is there but does not read (its types are missing from the list); a missing folder or
+/// file only makes the list shorter.
+pub fn scenery_types(root: &Path) -> (Vec<SceneryType>, Vec<Finding>) {
+    let mut problems = vec![];
+    let mut read = |rel: &str| {
+        super::read_present(root, rel).unwrap_or_else(|f| {
+            problems.push(f);
+            None
+        })
+    };
+    let mut table = |rel: &str| -> BTreeSet<String> {
+        read(rel).and_then(|v| v.as_object().map(|o| o.iter().filter(|(k, v)| *k != "$schema" && !v.is_null()).map(|(k, _)| k.clone()).collect())).unwrap_or_default()
     };
     let tables: Vec<(&'static str, BTreeSet<String>)> = super::class_tables().iter().map(|rel| (*rel, table(rel))).collect();
     let mut found: BTreeMap<String, (BTreeSet<String>, usize)> = BTreeMap::new();
-    let mut maps: Vec<_> = std::fs::read_dir(root.join("maps")).into_iter().flatten().flatten().map(|e| e.path().join("map.json")).filter(|p| p.is_file()).collect();
+    let mut maps: Vec<String> =
+        std::fs::read_dir(root.join("maps")).into_iter().flatten().flatten().filter_map(|e| Some(format!("maps/{}/map.json", e.file_name().to_str()?))).collect();
     maps.sort();
     for map in maps {
-        let Some(map) = crate::data::try_json(&map) else { continue };
+        let Some(map) = read(&map) else { continue };
         for o in map["objects"].as_array().into_iter().flatten() {
             let Some(ty) = o["type"].as_str().filter(|t| !t.is_empty()) else { continue };
             let entry = found.entry(ty.to_string()).or_default();
@@ -82,14 +90,23 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
             found.entry(name.clone()).or_default();
         }
     }
-    let class = |name: &str| crate::modding::is_name(name).then(|| crate::data::try_json(&root.join("ships").join(name).join("ship.json"))).flatten();
-    for id in crate::data::ship_ids(root) {
-        if class(&id).is_some_and(|ship| matches!(super::class_role(root, &id, &ship), super::ClassRole::Scenery(_))) {
-            found.entry(id).or_default();
+    let mut classes: BTreeMap<String, Value> = BTreeMap::new();
+    for id in crate::data::ship_ids(root).into_iter().filter(|id| crate::modding::is_name(id)) {
+        if let Some(ship) = read(&format!("ships/{id}/ship.json")) {
+            classes.insert(id, ship);
         }
     }
+    for (id, ship) in &classes {
+        if matches!(super::class_role(root, id, ship), super::ClassRole::Scenery(_)) {
+            found.entry(id.clone()).or_default();
+        }
+    }
+    // A type spelled in another case than its class folder still finds it where the file system ignores case, as before.
+    let class = |name: &str| {
+        classes.get(name).cloned().or_else(|| crate::modding::is_name(name).then(|| super::read_present(root, &format!("ships/{name}/ship.json")).ok().flatten()).flatten())
+    };
     let has = |rel: &str, name: &str| tables.iter().any(|(r, keys)| *r == rel && keys.contains(name));
-    found
+    let list = found
         .into_iter()
         .map(|(name, (scenes, uses))| {
             // `extends` resolved once, as `class_role` and `is_armed` resolve it (a root whose files are not merged yet).
@@ -110,7 +127,8 @@ pub fn scenery_types(root: &Path) -> Vec<SceneryType> {
                 name,
             }
         })
-        .collect()
+        .collect();
+    (list, problems)
 }
 
 #[cfg(test)]
@@ -133,7 +151,8 @@ mod tests {
         put("data/docks.json", json!({"Base_Tower": []}));
         put("data/scenery.json", json!({"Rock_A": {"scene_origin": [0, 0, 1]}}));
         put("ships/Base_Tower/ship.json", json!({"guns": {"M": {"gun": "G", "arc_deg": 90}}}));
-        let types = scenery_types(&root);
+        let (types, problems) = scenery_types(&root);
+        assert!(problems.is_empty(), "{problems:?}");
         let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["Base_Tower", "Island_Lone", "Rock_A"]);
         let rock = &types[2];
@@ -145,6 +164,17 @@ mod tests {
         let base = &types[0];
         assert_eq!((base.kind, base.takes_owner, base.armed, base.has_docks, base.uses), (SceneryKind::Base, true, true, true, 1));
         assert_eq!((types[1].kind, types[1].uses, types[1].scenes.len()), (SceneryKind::Island, 0, 0));
+        // a file that is there but does not read is reported, and the rest is still listed (#931)
+        std::fs::write(root.join("maps/b/map.json"), "not json").unwrap();
+        std::fs::write(root.join("data/docks.json"), "[").unwrap();
+        put("ships/Rock_Bad/ship.json", json!({}));
+        std::fs::write(root.join("ships/Rock_Bad/ship.json"), "nope").unwrap();
+        let (types, problems) = scenery_types(&root);
+        let files: Vec<&str> = problems.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(files, ["data/docks.json", "maps/b/map.json", "ships/Rock_Bad/ship.json"]);
+        assert!(problems.iter().all(|f| f.level == crate::rules::check::Level::Error && !f.message.is_empty()), "{problems:?}");
+        let rock = types.iter().find(|t| t.name == "Rock_A").unwrap();
+        assert_eq!((rock.uses, rock.has_docks), (2, false), "map b and the docks table are left out");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
