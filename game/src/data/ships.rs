@@ -438,7 +438,7 @@ struct MountDoc {
     /// The gun fitted: a key of `data/weapons/guns.json`.
     #[schemars(title = "Gun", extend("x-ref" = "gun"))]
     gun: String,
-    /// Weapon-panel bank (`Bank1`, ...). Default: the nearest weapon-panel slot.
+    /// Weapon-panel bank: `Bank` and its number (`Bank00`, `Bank1`, ...). Default: the nearest weapon-panel slot.
     #[schemars(title = "Weapon bank")]
     bank: Option<String>,
     /// The section layer the mount sits on (none when absent).
@@ -657,19 +657,46 @@ pub(crate) fn hit_layers(root: &Path, name: &str, geometry: Option<&str>, facts:
     }
 }
 
+/// The number of a mount's `bank` as the loader reads it: `BankNN` is NN (any leading `Bank`s dropped, so a bare `3` is 3 too);
+/// `None` when no number is left, which the loader takes as bank 0 and `--check-mod` reports.
+pub fn bank_number(bank: &str) -> Option<usize> {
+    bank.trim_start_matches("Bank").parse().ok()
+}
+
+/// Whether a mount's `bank` is written as the format says: `Bank` and digits (`Bank03`).
+pub fn bank_well_formed(bank: &str) -> bool {
+    bank.strip_prefix("Bank").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && bank_number(bank).is_some()
+}
+
+/// The models of ship `name` (`ship_models`: the one drawn, the one its points come from), that model's bytes and facts, and `j`
+/// completed from them (`derive::complete`): what the document leaves out, as the loader fills it in.
+fn complete(root: &Path, name: &str, j: &mut ShipDoc) -> (String, String, Vec<u8>, Option<derive::Facts>) {
+    let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
+    let model_bytes = std::fs::read(root.join(&source)).unwrap_or_default();
+    let facts = derive::read(&model_bytes);
+    if let Some(f) = &facts {
+        derive::complete(j, f, root);
+    }
+    (glb, source, model_bytes, facts)
+}
+
+/// Each gun mount of ship `name` whose (merged) `ship.json` is `doc`, in file order: its label and the bank the loader gives it (the
+/// one it names, else the weapon-panel slot `derive::complete` picks). Reads the model, renders nothing. Errors are the loader's
+/// reading of `doc`.
+pub fn effective_banks(root: &Path, name: &str, doc: &serde_json::Value) -> Result<Vec<(String, usize)>, String> {
+    let mut j = ShipDoc::deserialize(doc).map_err(|e| format!("ships/{name}/ship.json: {e}"))?;
+    complete(root, name, &mut j);
+    Ok(j.guns.iter().map(|(label, m)| (label.clone(), m.bank.as_deref().and_then(bank_number).unwrap_or(0))).collect())
+}
+
 /// The loader. With `guns` it checks each mount's gun and averages their ranges; without it (`authoring::resolved_ship`) it does
 /// neither. Returns what `resolved` needs besides the class.
 pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDef>>) -> Result<(Class, resolved::Parts), String> {
     let path = root.join(format!("ships/{name}/ship.json"));
     let mut j: ShipDoc = read_typed(&path)?;
-    let (glb, source) = ship_models(root, name, j.model.as_deref(), j.geometry.as_deref(), j.scene.as_deref());
+    let (glb, source, model_bytes, facts) = complete(root, name, &mut j);
     let source = &source;
-    let model_bytes = std::fs::read(root.join(source)).unwrap_or_default();
-    let facts = derive::read(&model_bytes);
     let (geometry, geo_context) = hit_layers(root, name, j.geometry.as_deref(), facts.as_ref(), source)?;
-    if let Some(f) = &facts {
-        derive::complete(&mut j, f, root);
-    }
     let context = asset_context(&path);
     let sections = j
         .sections
@@ -718,7 +745,7 @@ pub(super) fn build(root: &Path, name: &str, guns: Option<&HashMap<String, GunDe
                 rot: mount_rotation(rot),
                 arc: (g.arc_deg as f32).to_radians(),
                 gun: g.gun.clone(),
-                bank: g.bank.as_deref().and_then(|b| b.trim_start_matches("Bank").parse().ok()).unwrap_or(0),
+                bank: g.bank.as_deref().and_then(bank_number).unwrap_or(0),
                 parent: g.parent_layer.as_deref().and_then(|l| j.sections.iter().position(|(_, s)| s.layer == l)),
             })
         })
