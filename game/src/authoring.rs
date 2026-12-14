@@ -44,7 +44,7 @@
 //! - [`class_role`] / [`ClassRole`]: whether a ship class is a ship or the class of a base, island, asteroid or wreck (its
 //!   [`class_kind`], then whether the loader draws it with a scenery model); [`class_geometry`]: the hit layers (its
 //!   `geometry.json`, or its model's) and model hardpoints the loader builds a class from, as [`Facts`] (the shape
-//!   [`model_facts`] reads from a model: [`Layer`]s and [`Point`]s).
+//!   [`read_model`] reads from a model: [`Layer`]s and [`Point`]s).
 //! - [`effective_banks`] / [`panel_banks`]: each gun mount's bank as the loader gives it (stated, or the weapon-panel slot it derives),
 //!   and the banks the weapon panel shows with their mounts, for a `ship.json` value that may be unsaved; nothing is drawn.
 //! - [`templates`] / [`expand_template`]: the mission templates of `content/templates/` (dialogue, cutscene, failsafe,
@@ -62,7 +62,7 @@
 //!   (`Race::class_name` / `from_class`); `Race::PLAYABLE` are the fleet races.
 //! - [`shown_ship_name`]: the name the menus show for a ship class; [`RETAIL_STRING_PREFIX`] / [`mod_string_id`]: string ids for a
 //!   mod's own texts that no retail id has.
-//! - What a tool needs from the rest of the crate, re-exported so it never reaches past this module: [`MOD_FORMAT`] /
+//! - Items of other modules that the editor needs, re-exported so it can import them from here: [`MOD_FORMAT`] /
 //!   [`parse_version`] / [`Installed`] / [`installed`] / [`installed_in`] / [`ONLY_MOD`] (`modding`), [`Equivalence`] (the
 //!   comparison choice of the rule language), [`user_dir`] / [`human_ship`] (`campaign`), [`DEFAULT_SHIP`], [`Imported`] /
 //!   [`imported`] (whether a folder holds an import of this engine's version).
@@ -204,7 +204,7 @@ pub fn read_merged(root: &Path, rel: &str) -> Result<Value, DataError> {
 /// dropped and every entry's `extends` resolved (`data::extend_entries`). The one call for "what the game reads", so a caller never has to
 /// know which files have entry-level `extends`. An entry that cannot be resolved (an unknown parent, a circle) is left as written
 /// and is no error here, though the game refuses to load the table: the value then shows a table the game will not load. To know,
-/// run `data::extend_entries` on [`read_merged`]'s table (it returns those entries and why), or `--check-mod`. Errors are [`read_merged`]'s.
+/// run [`check_mod`] (`--check-mod`): it reports each such entry and why. Errors are [`read_merged`]'s.
 pub fn read_resolved(root: &Path, rel: &str) -> Result<Value, DataError> {
     let mut doc = read_merged(root, rel)?;
     if let Some(entries) = doc.as_object_mut() {
@@ -491,9 +491,9 @@ pub use crate::ship::{Formation, formation_slots};
 pub use crate::data::crew_nodes::{CREW_KINDS, crew_kind};
 
 pub use crate::campaign::{human_ship, user_dir};
-/// A model's hit layers and hardpoint nodes in game axes ([`class_geometry`] returns them for a class); [`model_facts`] reads them
+/// A model's hit layers and hardpoint nodes in game axes ([`class_geometry`] returns them for a class); [`read_model`] reads them
 /// from a `.glb`'s bytes (`None` when it is no readable model).
-pub use crate::data::derive::{Facts, Layer, Point, read as model_facts};
+pub use crate::data::derive::{Facts, Layer, Point, read as read_model};
 pub use crate::modding::{Installed, MOD_FORMAT, ONLY_MOD, installed, installed_in, parse_version};
 pub use crate::rules::schema::Equivalence;
 pub use crate::setup::{Imported, imported};
@@ -616,6 +616,14 @@ mod tests {
 
     #[test]
     fn plain_data_answers_for_tools() {
+        // scenery: the name rule a type with no class gets (`ClassKind::by_name`)
+        use crate::scenario::{may_be_armed, scenery_kind, takes_owner};
+        assert_eq!(
+            (scenery_kind("Base_X"), scenery_kind("Island07"), scenery_kind("Asteroid_Big"), scenery_kind("Ship_A_Wrecked")),
+            (SceneryKind::Base, SceneryKind::Island, SceneryKind::Asteroid, SceneryKind::Wreck)
+        );
+        assert!(takes_owner("Base_X") && takes_owner("Asteroid_Big_Armed") && !takes_owner("Asteroid_Big") && !takes_owner("Island_Volcano_X"));
+        assert!(may_be_armed("Island_Volcano_X") && !may_be_armed("Island07") && !may_be_armed("Rock"));
         // gun mounts
         let light = gun_mount(&json!({"Mount Type": "Light   Mount"}));
         assert_eq!((light.mount_type.as_deref(), light.class, light.swappable), (Some("Light Mount"), "Light", true));
@@ -1359,6 +1367,7 @@ mod tests {
         });
         let problems = check_mission(&mission, &Value::Null, &Value::Null, false);
         assert!(problems.iter().any(|p| p.level == Level::Error && p.field == "Volume Name" && p.message.contains("unknown volume 'Gate Aera'")), "{problems:#?}");
+        assert!(crate::rules::check::known_names(&mission).contains("Hero"));
     }
 
     #[test]
@@ -1386,8 +1395,8 @@ mod tests {
         let _: fn() -> Option<PathBuf> = user_dir;
         let _: fn(&mut Vec<Value>, &Value, Option<&str>) -> i64 = human_ship;
         let _: fn(&Path, &str) -> Imported = imported;
-        let _: fn(&[u8]) -> Option<Facts> = model_facts;
-        let facts: Option<Facts> = model_facts(b"not a model");
+        let _: fn(&[u8]) -> Option<Facts> = read_model;
+        let facts: Option<Facts> = read_model(b"not a model");
         assert!(facts.is_none());
         let _: Option<(&Layer, &Point)> = None;
     }
