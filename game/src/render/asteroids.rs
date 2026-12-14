@@ -8,7 +8,7 @@
 //!
 //! A custom rock shader used to replace this material. It drew about a quarter darker and flatter than Classic, its grain
 //! and seams did not read at the mission 1 camera, and a vertex bulge self-shadowed (the prepass polygon bias is 0 and the
-//! sun's sample bias does not cover the slope). That shader is gone. `docs/research/asteroid-look.md`.
+//! sun's sample bias does not cover the slope). That shader is gone.
 
 use bevy::math::Affine2;
 use bevy::prelude::*;

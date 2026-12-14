@@ -25,12 +25,6 @@ wayland-sys = { version = "0.31", features = ["dlopen"] }
 too_many_arguments = "allow"
 type_complexity = "allow"
 
-# Shader validation in `render::shader_check` (tests only). Bevy already builds these; they are not re-exported,
-# so the test names them. Versions match Bevy 0.20's lock (`naga` 30, `wesl` 0.6).
-[dev-dependencies]
-naga = { version = "30.0.1", features = ["wgsl-in"] }
-wesl = "0.6.0"
-
 [lib]
 doctest = false # no doc examples; skips the rustdoc pass on every `cargo test`
 

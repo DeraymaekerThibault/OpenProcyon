@@ -4027,14 +4027,12 @@ version = "0.4.0"
 dependencies = [
  "ab_glyph",
  "bevy",
- "naga",
  "rustls",
  "schemars",
  "serde",
  "serde_json",
  "ureq",
  "wayland-sys",
- "wesl",
 ]
 
 [[package]]
