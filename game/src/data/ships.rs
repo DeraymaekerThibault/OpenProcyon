@@ -657,10 +657,15 @@ pub(crate) fn hit_layers(root: &Path, name: &str, geometry: Option<&str>, facts:
     }
 }
 
-/// The number of a mount's `bank` (`Bank` and its digits: `Bank03` is 3); `None` for anything else, which the loader takes as bank 0
-/// and `--check-mod` reports.
+/// The number of a mount's `bank` as the loader reads it: `BankNN` is NN (any leading `Bank`s dropped, so a bare `3` is 3 too);
+/// `None` when no number is left, which the loader takes as bank 0 and `--check-mod` reports.
 pub fn bank_number(bank: &str) -> Option<usize> {
-    bank.strip_prefix("Bank").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
+    bank.trim_start_matches("Bank").parse().ok()
+}
+
+/// Whether a mount's `bank` is written as the format says: `Bank` and digits (`Bank03`).
+pub fn bank_well_formed(bank: &str) -> bool {
+    bank.strip_prefix("Bank").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) && bank_number(bank).is_some()
 }
 
 /// The models of ship `name` (`ship_models`: the one drawn, the one its points come from), that model's bytes and facts, and `j`

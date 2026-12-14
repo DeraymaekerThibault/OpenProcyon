@@ -777,10 +777,14 @@ impl Checker<'_> {
                 let best = nearest(gun, guns.iter().map(String::as_str)).map(String::from);
                 self.with_hint(Level::Error, file, JsonPath::from("guns").key(label.as_str()).key("gun"), format!("gun '{gun}' is not in data/weapons/guns.json"), best.as_deref());
             }
-            let bank = &g["bank"];
-            if !bank.is_null() && bank.as_str().and_then(crate::data::bank_number).is_none() {
-                let message = format!("{bank} is no bank: write `Bank` and its number, such as \"Bank03\" (the game takes it as bank 0)");
-                self.error(file, JsonPath::from("guns").key(label.as_str()).key("bank"), message);
+            let path = JsonPath::from("guns").key(label.as_str()).key("bank");
+            if !g["bank"].is_null() && !g["bank"].is_string() {
+                self.error(file, path.clone(), format!("{} is no bank: write it as a string, such as \"Bank03\" (the game cannot load the ship)", g["bank"]));
+            } else if let Some(bank) = g["bank"].as_str().filter(|b| !crate::data::bank_well_formed(b)) {
+                match crate::data::bank_number(bank) {
+                    None => self.error(file, path, format!("'{bank}' is no bank: write `Bank` and its number, such as \"Bank03\" (the game takes it as bank 0)")),
+                    Some(n) => self.warn(file, path, format!("'{bank}' is read as bank {n}; write it \"Bank{n:02}\"")),
+                }
             }
             if g["pos"].is_array() && g["rot"].is_array() {
                 continue;
@@ -809,11 +813,12 @@ impl Checker<'_> {
 
     /// A bank whose mounts name different guns: a warning at the first mount whose gun differs from the bank's first. The original
     /// keeps one gun per bank (docs/re/skirmish-setup.md "Arms tab"; unchecked against play), and the Arms screen swaps a whole bank.
-    /// `ship` is the merged file; only banks the mounts name are compared (a derived bank holds one mount).
+    /// `ship` is the merged file; only banks the mounts name are compared (a derived bank holds one mount), read as the loader reads
+    /// them (one it cannot read is bank 0).
     fn mixed_banks(&mut self, file: &str, ship: &Value) {
         let mut first: Vec<(usize, &str, &str)> = vec![];
         for (label, g) in ship["guns"].as_object().into_iter().flatten() {
-            let (Some(bank), Some(gun)) = (g["bank"].as_str().and_then(crate::data::bank_number), g["gun"].as_str()) else { continue };
+            let (Some(bank), Some(gun)) = (g["bank"].as_str().map(|b| crate::data::bank_number(b).unwrap_or(0)), g["gun"].as_str()) else { continue };
             match first.iter().find(|f| f.0 == bank) {
                 None => first.push((bank, label, gun)),
                 Some(&(_, other, stock)) if stock != gun => {
@@ -1342,16 +1347,18 @@ mod tests {
         put_json(&mod_dir, "mod.json", json!({"id": "m"}));
         let at = |gun: &str, bank: Value| json!({"gun": gun, "arc_deg": 30, "pos": [0, 0, 0], "rot": [0, 0, 0], "bank": bank});
         let guns = json!({"Bad": at("G", "B3".into()), "Number": at("G", 3.into()), "Trailing": at("G", "Bank3 ".into()), "Fine": at("G", "Bank03".into()),
-            "Same": at("G", "Bank3".into()), "Other": at("H", "Bank03".into()), "Lone": at("H", "Bank04".into()), "Free": at("H", Value::Null)});
+            "Same": at("G", "Bank3".into()), "Other": at("H", "Bank03".into()), "Lone": at("H", "Bank04".into()), "Free": at("H", Value::Null), "Bare": at("H", "7".into())});
         put_json(&mod_dir, "ships/Ship_Banks/ship.json", new_ship(json!({"guns": guns})));
         let found = check_mod_with(&mod_dir, None, &[]);
         let all = lines(&found).join("\n");
         let ship = "ships/Ship_Banks/ship.json";
-        for bad in ["Bad", "Number", "Trailing"] {
+        for bad in ["Bad", "Trailing"] {
             assert!(has(&found, Level::Error, ship, &format!("guns.{bad}.bank"), "is no bank"), "{bad}: {all}");
         }
+        assert!(has(&found, Level::Warning, ship, "guns.Bare.bank", "'7' is read as bank 7; write it \"Bank07\""), "{all}");
+        assert!(has(&found, Level::Error, ship, "guns.Number.bank", "write it as a string"), "{all}");
         for fine in ["Fine", "Same", "Other", "Lone", "Free"] {
-            assert!(!has(&found, Level::Error, ship, &format!("guns.{fine}.bank"), ""), "{fine}: {all}");
+            assert!(found.iter().all(|f| f.pointer != format!("/guns/{fine}/bank")), "{fine}: {all}");
         }
         // Bank03 and Bank3 are one bank: its first mount has G, so H on `Other` is the one reported
         assert!(has(&found, Level::Warning, ship, "guns.Other.gun", "bank 3 mixes guns: 'H' here, 'G' on 'Fine'"), "{all}");

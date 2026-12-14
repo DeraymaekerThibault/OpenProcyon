@@ -9,23 +9,27 @@ use super::GunBank;
 
 /// Each gun mount of the ship class `id` of `root` whose `ship.json` is `ship` (a merged value, or the file as a tool holds it, saved
 /// or not, `extends` and all, resolved as [`super::class_kind`] does), in file order: its label and the bank the loader gives it, the
-/// one its `bank` names, else the weapon-panel slot nearest the gun (`data/ships/derive.rs`, the loader's own code). A `bank` that
-/// is not `Bank` and digits counts as bank 0, as in the game (`--check-mod` reports it). Reads the class's model, draws nothing.
+/// one its `bank` names, else the weapon-panel slot nearest the gun (`data/ships/derive.rs`, the loader's own code). A `bank` the
+/// loader cannot read a number from counts as bank 0, as in the game (`--check-mod` reports it). Reads the class's model, draws nothing.
 /// Errors are the loader's reading of the value (a mount with no `gun` or `arc_deg`, a key of the wrong type).
 pub fn effective_banks(root: &Path, id: &str, ship: &Value) -> Result<Vec<GunBank>, String> {
-    let ship = super::classes::merged_class(root, id, ship);
-    Ok(crate::data::effective_banks(root, id, &ship)?.into_iter().map(|(name, bank)| GunBank { name, bank }).collect())
+    banks_of(root, id, &super::classes::merged_class(root, id, ship))
 }
 
-/// The banks the weapon panel shows for that ship ([`effective_banks`]), in the HUD's order and by the HUD's own grouping
-/// (`combat::panel_banks`: a bank shows where its first mount that is not point defence comes, banks of only point-defence guns not
-/// at all), each with the labels of every mount of the bank, in file order: what the Arms screen swaps together. A mount whose gun
-/// `root`'s `data/weapons/guns.json` does not have counts as no point defence. Errors: [`effective_banks`]'s, and the weapon
-/// tables' when they do not load.
+fn banks_of(root: &Path, id: &str, merged: &Value) -> Result<Vec<GunBank>, String> {
+    Ok(crate::data::effective_banks(root, id, merged)?.into_iter().map(|(name, bank)| GunBank { name, bank }).collect())
+}
+
+/// The banks the weapon panel and the Arms screen list for that ship ([`effective_banks`]), in the HUD's order and by the HUD's own
+/// grouping (`combat::panel_banks`: a bank shows where its first mount that is not point defence comes, banks of only point-defence
+/// guns not at all), each with the labels of every mount of the bank, in file order: the mounts a swap of the bank changes. Fixed banks
+/// (torpedoes, mines: a `Non-Selectable` mount type, [`super::is_fixed_mount`]) are listed too, though the Arms screen offers them no
+/// other gun. A mount whose gun `root`'s `data/weapons/guns.json` does not have counts as no point defence. Errors:
+/// [`effective_banks`]'s, and the weapon tables' when they do not load.
 pub fn panel_banks(root: &Path, id: &str, ship: &Value) -> Result<Vec<(usize, Vec<String>)>, String> {
-    let banks = effective_banks(root, id, ship)?;
-    let (guns, _) = crate::data::try_load_weapons(root)?;
     let ship = super::classes::merged_class(root, id, ship);
+    let banks = banks_of(root, id, &ship)?;
+    let (guns, _) = crate::data::try_load_weapons(root)?;
     let point_defense = |label: &str| ship["guns"][label]["gun"].as_str().and_then(|g| guns.get(g)).is_some_and(|g| g.point_defense);
     let order = crate::combat::panel_banks(banks.iter().map(|b| (b.bank, point_defense(&b.name))));
     Ok(order.into_iter().map(|(bank, _)| (bank, banks.iter().filter(|b| b.bank == bank).map(|b| b.name.clone()).collect())).collect())
@@ -71,12 +75,12 @@ mod tests {
         let got = effective_banks(&root, "Mod_Ship", &saved).unwrap();
         assert_eq!(got.iter().map(|b| b.bank).collect::<Vec<_>>(), loaded);
         assert_eq!(got, [GunBank { name: "Gun_A".into(), bank: 0 }, GunBank { name: "Named".into(), bank: 5 }]);
-        // an edited value, never saved: a third mount shares bank 5, a point-defence mount gets a bank of its own, a malformed bank is 0
+        // an edited value, never saved: a third mount shares bank 5, a point-defence mount gets a bank of its own, a bank with no number is 0, a bare number is read as the loader reads it
         let edited = json!({"guns": {
             "Gun_A": {"gun": "Gun", "arc_deg": 60, "bank": "Bank5x"},
             "Named": {"gun": "Gun", "arc_deg": 60, "pos": [0, 0, 1], "rot": [0, 0, 0], "bank": "Bank05"},
             "Pd": {"gun": "Lancer", "arc_deg": 60, "pos": [0, 0, 1], "rot": [0, 0, 0], "bank": "Bank07"},
-            "Third": {"gun": "Gun", "arc_deg": 60, "pos": [0, 0, 1], "rot": [0, 0, 0], "bank": "Bank5"}}});
+            "Third": {"gun": "Gun", "arc_deg": 60, "pos": [0, 0, 1], "rot": [0, 0, 0], "bank": "5"}}});
         let got: Vec<(String, usize)> = effective_banks(&root, "Mod_Ship", &edited).unwrap().into_iter().map(|b| (b.name, b.bank)).collect();
         assert_eq!(got, [("Gun_A".into(), 0), ("Named".into(), 5), ("Pd".into(), 7), ("Third".into(), 5)]);
         assert_eq!(panel_banks(&root, "Mod_Ship", &edited).unwrap(), [(0, vec!["Gun_A".to_string()]), (5, vec!["Named".into(), "Third".into()])]);
