@@ -8,6 +8,7 @@
 //!   ship loader (`data/ships.rs`): `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel`, `ship_id`; and from the
 //!   `GUN_FILLS` table next to the gun loader (`data/weapons.rs`): `bullet`. A key so marked drops the `"default": null` schemars
 //!   writes for an optional field: the value is not null, it comes from that source.
+//! - `x-ref` (every schema; set on the field next to the loader's type, see [`REF_KINDS`]): the kind of thing a string names.
 use serde_json::Value;
 
 use crate::data::{ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, Fill, GUN_FILLS, SHIP_FILLS, SHIP_REQUIRED_NEW};
@@ -89,5 +90,53 @@ pub fn all(schemas: &mut [(&'static str, Value)]) {
             "bullets.schema.json" => weapons(schema, &[], &[]),
             _ => {}
         }
+    }
+}
+
+/// The values of `x-ref`, the marker on a string field that names another thing (docs/data-format.md "Fields that name another
+/// thing"): a picker of that kind fits it. Every published schema and the rule schema's kinds use only these.
+pub const REF_KINDS: [&str; 18] = [
+    "ship_class",
+    "scenery_type",
+    "gun",
+    "bullet",
+    "effect",
+    "sound",
+    "model",
+    "sky",
+    "sprite",
+    "ship_icon",
+    "race",
+    "fleet_type",
+    "string_id",
+    "map",
+    "team",
+    "message",
+    "speech",
+    "ship_name",
+];
+
+/// Moves an `x-ref` written on a list or a table (a field such as `engine_snd` or `impact_snd`) down to the strings it holds
+/// (`items`, `additionalProperties`), so the marker always sits on the string that names. A table of any value gets
+/// `additionalProperties: {"x-ref": ...}`, which accepts what `true` did.
+pub fn sink_refs(node: &mut Value) {
+    match node {
+        Value::Object(map) => {
+            if let Some(kind) = map.get("x-ref").cloned() {
+                for key in ["items", "additionalProperties"] {
+                    match map.get_mut(key) {
+                        Some(Value::Bool(true)) => {
+                            map.insert(key.into(), serde_json::json!({"x-ref": kind}));
+                        }
+                        Some(inner @ Value::Object(_)) => inner["x-ref"] = kind.clone(),
+                        _ => continue,
+                    }
+                    map.remove("x-ref");
+                }
+            }
+            map.values_mut().for_each(sink_refs);
+        }
+        Value::Array(items) => items.iter_mut().for_each(sink_refs),
+        _ => {}
     }
 }

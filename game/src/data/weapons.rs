@@ -52,11 +52,11 @@ impl<'de> Deserialize<'de> for Point {
 struct Visual {
     /// Turret base mesh name.
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Base mesh")]
+    #[schemars(title = "Base mesh", extend("x-ref" = "model"))]
     base: Option<String>,
     /// Barrel mesh name.
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Barrel mesh")]
+    #[schemars(title = "Barrel mesh", extend("x-ref" = "model"))]
     barrel: Option<String>,
     /// Barrel pivot, in the base frame.
     #[schemars(title = "Barrel pivot")]
@@ -81,7 +81,7 @@ pub(super) struct GunDoc {
     points: Option<u32>,
     /// `None` or a race that cannot fit this gun.
     #[serde(rename = "Exclusion Race", default, deserialize_with = "lenient")]
-    #[schemars(title = "Excluded race", extend("x-group" = "Basics"))]
+    #[schemars(title = "Excluded race", extend("x-ref" = "race", "x-group" = "Basics"))]
     exclusion: Option<String>,
     /// `true` for a point-defence gun (shoots down torpedoes).
     #[serde(rename = "Is PointDefense Gun", default, deserialize_with = "lenient")]
@@ -153,12 +153,12 @@ pub(super) struct GunDoc {
     gravity: bool,
     /// The shell fired: a key of `data/weapons/bullets.json`.
     #[serde(rename = "BulletTypeName_Primary")]
-    #[schemars(title = "Bullet", extend("x-group" = "Basics"))]
+    #[schemars(title = "Bullet", extend("x-ref" = "bullet", "x-group" = "Basics"))]
     bullet: String,
     /// The second bullet the gun can be switched to (`BulletTypeName_Secondary`): the harpoon guns' grappling harpoon, which carries
     /// the grapple line. A key of `data/weapons/bullets.json`.
     #[serde(rename = "BulletTypeName_Secondary", default, deserialize_with = "lenient")]
-    #[schemars(title = "Second bullet", extend("x-group" = "Basics"))]
+    #[schemars(title = "Second bullet", extend("x-ref" = "bullet", "x-group" = "Basics"))]
     secondary: Option<String>,
     /// Turret meshes: `base`, `barrel`, `pivot` and `muzzles` (points in the gun's frame, game axes).
     #[schemars(title = "Turret model", extend("x-group" = "Look and sound"))]
@@ -181,11 +181,11 @@ pub(super) struct GunDoc {
     pitch_max: f64,
     /// Effect played at the muzzle.
     #[serde(rename = "MuzzleFlashEffect", default, deserialize_with = "lenient")]
-    #[schemars(title = "Muzzle flash", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Muzzle flash", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     muzzle_fx: Option<String>,
     /// Fire sound (a beam gun plays it once as the charge starts).
     #[serde(rename = "SoundName", default, deserialize_with = "lenient")]
-    #[schemars(title = "Fire sound", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Fire sound", extend("x-ref" = "sound", "x-group" = "Look and sound"))]
     sound: Option<String>,
     /// Fire sound volume.
     #[serde(rename = "SoundVolume", default, deserialize_with = "lenient")]
@@ -265,7 +265,7 @@ pub(super) struct BulletDoc {
     physics: Option<serde_json::Map<String, Value>>,
     /// Model of the shell.
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Model", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Model", extend("x-ref" = "model", "x-group" = "Look and sound"))]
     glb: Option<String>,
     /// Seconds the shell flies before it expires.
     #[schemars(title = "Lifetime", extend("x-group" = "Flight"))]
@@ -281,7 +281,7 @@ pub(super) struct BulletDoc {
     #[schemars(title = "Impact sound range", extend("x-group" = "Look and sound"))]
     impact_max: f64,
     /// Impact sounds by material name: a list of sound names each.
-    #[schemars(title = "Impact sounds", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Impact sounds", extend("x-ref" = "sound", "x-group" = "Look and sound"))]
     impact_snd: HashMap<String, Vec<String>>,
     /// Energy net: a ship it hits is slowed for `duration` seconds, its thrust and top speed times (1 - `dissipated`); nets stack. A
     /// missing number is 0.
@@ -290,11 +290,11 @@ pub(super) struct BulletDoc {
     net: Option<serde_json::Map<String, Value>>,
     /// Effect played where the shell hits.
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Hit effect", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Hit effect", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     hit_fx: Option<String>,
     /// Effect carried by the flying shell.
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Flight effect", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Flight effect", extend("x-ref" = "effect", "x-group" = "Look and sound"))]
     bullet_fx: Option<String>,
     /// Kind of projectile.
     #[serde(default, deserialize_with = "lenient")]
@@ -320,7 +320,7 @@ pub(super) struct BulletDoc {
     decal: Option<String>,
     /// Ricochet sound by material: one sound name each (the game plays it at volume 1, heard up to 600; PROVISIONAL range).
     #[serde(default, deserialize_with = "lenient")]
-    #[schemars(title = "Ricochet sounds", extend("x-group" = "Look and sound"))]
+    #[schemars(title = "Ricochet sounds", extend("x-ref" = "sound", "x-group" = "Look and sound"))]
     ricochet_snd: Option<serde_json::Map<String, Value>>,
     /// Damage by material: `[lower, upper, crit chance, fire chance, initial fire strength]`; more numbers are ignored.
     #[schemars(title = "Damage", extend("x-group" = "Basics"))]

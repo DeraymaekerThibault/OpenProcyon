@@ -98,6 +98,18 @@ impl Kind {
     pub fn creatable(self) -> bool {
         matches!(self, Kind::Flag | Kind::Timer | Kind::Counter)
     }
+    /// What a name of this kind picks from that the mission and map schemas also name: the `x-ref` of the published schemas
+    /// (`authoring::REF_KINDS`; `media.json` `messages`, `speech`, `ship_names`, a skirmish map's `teams`). `None` for a kind the rules define themselves
+    /// (groups, volumes, ...) or a plain value.
+    pub fn reference(self) -> Option<&'static str> {
+        match self {
+            Kind::Message => Some("message"),
+            Kind::Speech => Some("speech"),
+            Kind::ShipName => Some("ship_name"),
+            Kind::Team => Some("team"),
+            _ => None,
+        }
+    }
     /// Editor placeholders retail rules carry for "nothing chosen"; they mean unset and are never looked up.
     pub fn placeholders(self) -> &'static [&'static str] {
         match self {
@@ -960,7 +972,8 @@ fn envelope_json(keys: &[EnvelopeKey]) -> Value {
         .collect()
 }
 
-/// The schema as JSON for tools (`--dump-rule-schema`): every Type with its fields, and the kinds with their placeholders.
+/// The schema as JSON for tools (`--dump-rule-schema`): every Type with its fields, and the kinds with their placeholders and, for a
+/// kind that names an entry of `media.json` or a team of the map, its `x-ref` (the marker of the published schemas).
 pub fn to_json() -> Value {
     let field = |f: &Field| {
         let mut v = json!({"name": f.name, "kind": f.kind.name(), "default": f.default, "required": f.required, "used": f.used, "soft": f.soft});
@@ -1011,7 +1024,16 @@ pub fn to_json() -> Value {
         "version": 1,
         "rule": {"keys": envelope_json(RULE_KEYS)},
         "task": {"keys": envelope_json(TASK_KEYS)},
-        "kinds": kinds.iter().map(|k| json!({"name": k.name(), "placeholders": k.placeholders()})).collect::<Vec<_>>(),
+        "kinds": kinds
+            .iter()
+            .map(|k| {
+                let mut v = json!({"name": k.name(), "placeholders": k.placeholders()});
+                if let Some(target) = k.reference() {
+                    v["x-ref"] = target.into();
+                }
+                v
+            })
+            .collect::<Vec<_>>(),
         "types": RULE_TYPES.iter().map(ty).collect::<Vec<_>>(),
     })
 }
