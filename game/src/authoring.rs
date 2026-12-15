@@ -325,7 +325,7 @@ pub fn rule_schema() -> Value {
 /// needs none. Needs no assets.
 ///
 /// Every property of the ship, guns and bullets schemas carries `"x-origin"`: `"retail"` or `"engine"` (a key the engine adds; the
-/// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
+/// `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` / `ENGINE_BULLET_KEYS` keys). A ship key the engine fills in when the file leaves it out carries `"x-default-from"`:
 /// `model`, `race_and_size`, `navy_cutter`, `hull`, `weapon_panel` or `ship_id` (`data::SHIP_FILLS`); so do the nested keys it fills (`guns` `pos`
 /// `rot` `bank` `parent_layer`, `engines` `pos` `rot` `fx` `parent_layer`, `physics` `MinExtents` ...), on their definitions, and the
 /// gun keys of `data::GUN_FILLS` (`Can Be Fired While Cloaked`, `lob_cursor`, `lob_marker`: `bullet`; `icon`, `display_name`: `gun_name`). Every other gun or bullet key the loader tolerates missing
@@ -1214,7 +1214,7 @@ mod tests {
 
     #[test]
     fn schema_annotations_equal_the_engine_constants_and_the_fill_table() {
-        use crate::data::{ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, SHIP_FILLS};
+        use crate::data::{ENGINE_BULLET_KEYS, ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, SHIP_FILLS};
         let all = schemas();
         let (ship, guns, bullets) = (&all[0].1, &all[1].1, &all[2].1);
         let origins = |props: &Value| -> (Vec<String>, Vec<String>) {
@@ -1240,7 +1240,9 @@ mod tests {
         assert_eq!(engine, want, "only `beam` is ours (plus the entry merge's `extends`, `set` and `unset`)");
         assert!(retail.contains(&"MuzzleSpeed".to_string()));
         let (engine, retail) = origins(&bullets["$defs"]["entry"]["properties"]);
-        assert!(engine == ["extends", "set", "unset"] && retail.contains(&"lifetime".to_string()), "every bullet key is retail but the entry merge's: {engine:?}");
+        let mut want: Vec<String> = ENGINE_BULLET_KEYS.iter().map(|s| s.to_string()).chain(["extends", "set", "unset"].map(String::from)).collect();
+        want.sort();
+        assert!(engine == want && retail.contains(&"lifetime".to_string()), "the bullet keys marked engine are ENGINE_BULLET_KEYS and the entry merge's: {engine:?}");
         // x-default-from: exactly the table, at the top level and below it
         let mut seen = 0;
         for (path, fill) in SHIP_FILLS {

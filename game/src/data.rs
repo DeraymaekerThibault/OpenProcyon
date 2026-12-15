@@ -345,6 +345,8 @@ pub const ENGINE_SHIP_KEYS: &[&str] = &["extends", "model", "geometry", "fuel", 
 /// Not retail: the gun keys of `guns.json` the engine adds (`beam`, a beam gun; `icon`, `display_name`, `lob_cursor`, `lob_marker`,
 /// whose defaults come from the gun's name and its bullet, #257). Checked like `ENGINE_SHIP_KEYS`.
 pub const ENGINE_GUN_KEYS: &[&str] = &["beam", "icon", "display_name", "lob_cursor", "lob_marker"];
+/// Not retail: the bullet keys of `bullets.json` the engine adds (`cluster`, a bullet that splits in flight, #257).
+pub const ENGINE_BULLET_KEYS: &[&str] = &["cluster"];
 
 /// Not retail: a beam gun's `beam` block in `guns.json` (for mods). The gun's bullet supplies the damage table (one tick's damage)
 /// and the impact effect; `SoundName` plays once when the charge starts, so one sound can carry the charge and the beam.
@@ -435,7 +437,97 @@ pub struct BulletDef {
     /// The default lob cursor and marker of a gun that fires it (`default_lob_art` of its payload, else what a gravity charge, Nova
     /// or star mortar name gives); with and without a firing solution each.
     pub lob_art: Option<([String; 2], [String; 2])>,
+    /// How it splits in flight, one entry per separation (key `cluster`; without it, a `kind` `NovaMortar` bullet's one retail
+    /// separation, [`Separation::nova`], else none). `combat::shells` sets each off once.
+    pub cluster: Vec<Separation>,
 }
+
+/// One separation of a cluster bullet (`BulletDef::cluster`): where in flight it goes off, the children it spawns and how they fly.
+/// The retail Nova mortar's is [`Separation::nova`]; Not retail: every other value (a bullet's `cluster` key, #257).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Separation {
+    /// The children's bullet (a key of `bullets.json`).
+    pub bullet: String,
+    pub count: u32,
+    /// The spread's angle (radians) and pattern (`combat::lob::spread`).
+    pub angle: f32,
+    pub shape: Spread,
+    /// How far from the parent the children appear, each along its own direction.
+    pub offset: f32,
+    pub at: SplitAt,
+    /// The parent flies on after this separation.
+    pub keep_parent: bool,
+    /// The effect where it separates, and its sound (name, volume, max distance), played once per separation.
+    pub effect: Option<String>,
+    pub sound: Option<(String, f32, f32)>,
+    pub aim: ClusterAim,
+    /// The player may set it off early (#257 step 7; read and not yet used).
+    pub manual: bool,
+}
+
+/// The pattern of a separation's children, `angle` apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Spread {
+    /// The first child straight on, then four at the corners of a square `angle` off in yaw and pitch (the Nova mortar's), the next
+    /// four at twice the angle, ...
+    Square,
+    /// Level, evenly from `angle` to one side to `angle` to the other.
+    Fan,
+    /// The first child straight on, the others evenly round a ring `angle` off.
+    Ring,
+}
+
+/// When a separation goes off.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitAt {
+    /// At the top of the arc: the step the shell starts to fall (the Nova mortar's).
+    Apex,
+    /// Once the shell has flown this many seconds.
+    Time(f32),
+    /// Once the shell is within this distance of its aim point (a shell without one, direct fire, never).
+    Distance(f32),
+}
+
+/// Where a separation's children fly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClusterAim {
+    /// On along the parent's path (the Nova mortar's).
+    Path,
+    /// Straight down, at the parent's speed.
+    Down,
+    /// In a straight line at the firing ship's target, at the parent's speed and with no gravity.
+    Target,
+    /// On an arc to the firing ship's target.
+    Lob,
+}
+
+impl Separation {
+    /// The retail Nova mortar's one separation: at the top of its arc into five `Bullet_NovaMortar_Secondary`, one straight on and
+    /// four turned 0.1 rad either way in yaw and pitch, on along its path, with a flash and the detonation sound. PROVISIONAL: the
+    /// pattern is not rolled with the shell's spin.
+    pub fn nova() -> Self {
+        Separation {
+            bullet: "Bullet_NovaMortar_Secondary".into(),
+            count: 5,
+            angle: 0.1,
+            shape: Spread::Square,
+            offset: 0.0,
+            at: SplitAt::Apex,
+            keep_parent: false,
+            effect: Some(SEPARATION_EFFECT.into()),
+            sound: Some((SEPARATION_SOUND.0.into(), SEPARATION_SOUND.1, SEPARATION_SOUND.2)),
+            aim: ClusterAim::Path,
+            manual: false,
+        }
+    }
+}
+
+/// The original's separation effect and sound (the Nova mortar's): the defaults of a `cluster` entry's `effect` and `sound`.
+pub const SEPARATION_EFFECT: &str = "Lancer_Muzzle_Flash";
+pub const SEPARATION_SOUND: (&str, f32, f32) = ("Weapon_Novamortar_Detonate", 1.0, 900.0);
 #[derive(Clone)]
 pub struct Mount {
     pub pos: Vec3,
@@ -906,6 +998,8 @@ mod legacy {
         ];
         let family = ORDER.into_iter().find(|n| name.contains(n));
         def.mine |= matches!(family, Some("StarMine" | "Mine"));
+        // The Nova mortar's split (the untyped reader had no `cluster` key).
+        def.cluster = if matches!(def.payload, Payload::Nova) { vec![Separation::nova()] } else { vec![] };
         def.lob_art = crate::data::default_lob_art(&def.payload);
         if def.lob_art.is_none() {
             def.lob_art = crate::data::default_lob_art(&match family.unwrap_or_default() {
@@ -952,6 +1046,7 @@ mod legacy {
             torpedo: physics.is_some(),
             mine: b["mine"].is_object(),
             lob_art: None,
+            cluster: vec![],
             net: b["net"].as_object().map(|n| (n["duration"].as_f64().unwrap_or(0.0) as f32, n["dissipated"].as_f64().unwrap_or(0.0) as f32)),
             hit_fx: b["hit_fx"].as_str().map(String::from),
             bullet_fx: b["bullet_fx"].as_str().map(String::from),
@@ -993,7 +1088,12 @@ mod weapons_equivalence {
         }
         for (name, b) in bullets {
             let old = legacy::bullet_def(name, b);
-            assert_eq!(weapons::bullet_from_value(name, b.clone()).unwrap_or_else(|e| panic!("{what}: {e}")), old, "{what}: bullet {name}");
+            let mut new = weapons::bullet_from_value(name, b.clone()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            // `cluster` is a key only the typed reader knows (#257).
+            if b.get("cluster").is_some() {
+                new.cluster = old.cluster.clone();
+            }
+            assert_eq!(new, old, "{what}: bullet {name}");
         }
     }
 
@@ -1021,7 +1121,9 @@ mod weapons_equivalence {
                     seen += 1;
                     crate::modding::merge(&mut v, &over);
                 }
-                v.as_object().unwrap().clone()
+                let mut entries = v.as_object().unwrap().clone();
+                assert_eq!(weapons::extend_entries(&mut entries), vec![], "{file}");
+                entries
             };
             let (g, b) = (merged("guns.json", &guns), merged("bullets.json", &bullets));
             assert_alike(&g, &b, &m.file_name().to_string_lossy());

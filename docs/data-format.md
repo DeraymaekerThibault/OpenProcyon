@@ -213,7 +213,10 @@ showed before (#257), `icon` (a HUD sprite; default from the gun's name), `displ
 without `Gun_`), `lob_cursor` (two HUD sprites) and `lob_marker` (two models; both default from the gun's bullet). A gun or bullet
 entry may also carry the merge keys `extends` (another entry of the same file, laid under this one when the merged table is read),
 `set` and `unset`; they are dropped before the entry is read, like a file's (an optional addition to format 1: without them nothing
-changes). The blocks `beam` (a gun), `blast`, `mine` and `travel_snd` (a bullet) are typed in the schemas (#257): each key has a
+changes). Bullet entries in `data/weapons/bullets.json` are retail apart from one engine key (`ENGINE_BULLET_KEYS`), `cluster`
+(an optional addition to format 1, #257): a list of separations, the shell splitting in flight into other bullets ("Cluster bullets"
+in `docs/modding.md`). Without it a `kind` `NovaMortar` bullet splits as the original's does and any other bullet does not, as
+before. The blocks `beam` (a gun), `blast`, `mine` and `travel_snd` (a bullet) are typed in the schemas (#257): each key has a
 title and a default. Only the schemas change: the loader reads every value as before. Behaviour comes from keys; for an entry with no parent that leaves a key out, the default is the name rule of before
 (PROVISIONAL, `docs/modding.md` "A new weapon"). An entry that `extends` another gets that entry's behaviour, whatever its own name:
 its name-rule defaults (and its `icon`) come from the name at the root of its chain, never its own; its `display_name` stays its own.
@@ -293,9 +296,9 @@ marker in it.
 | `ship_class` | a ship class: a folder of `ships/` | `ship.json` `extends`, `model`, `geometry`; `map.json` `ships[].type`; `mission.json` `ships[].type` |
 | `scenery_type` | a scenery type, a map object's class (`authoring::scenery_types`) | `map.json` `objects[].type` |
 | `gun` | a key of `data/weapons/guns.json` | `ship.json` `guns.*.gun`; a gun entry's `extends` |
-| `bullet` | a key of `data/weapons/bullets.json` | a gun's `BulletTypeName_Primary` and `_Secondary` (`NoBulletType`: none); a bullet entry's `extends`; `map.json` `mines[].type` |
-| `effect` | an effect: `fx/<name>.json` | `ship.json` `explosion_fx`, `repair_fx`, a section's `destruct.fx` and `debris_fx`, an engine's and a wake's `fx`; a gun's `MuzzleFlashEffect`; a bullet's `hit_fx`, `bullet_fx`; `map.json` a nebula's `cloud`, `storm` and `meteors` `effect` (`EFFECT`: none) |
-| `sound` | a sound: `<name>.ogg` in a sound folder of the game or a mod (for a speech line also `maps/<id>/speech/`) | `ship.json` `engine_snd`; a gun's `SoundName`; a bullet's `impact_snd`, `ricochet_snd`, the first value of `travel_snd`; `map.json` `music`; `mission.json` `journal_music`, `handoff_music`; `media.json` `speech.*.file` |
+| `bullet` | a key of `data/weapons/bullets.json` | a gun's `BulletTypeName_Primary` and `_Secondary` (`NoBulletType`: none); a bullet entry's `extends`, a bullet's `cluster[].bullet`; `map.json` `mines[].type` |
+| `effect` | an effect: `fx/<name>.json` | `ship.json` `explosion_fx`, `repair_fx`, a section's `destruct.fx` and `debris_fx`, an engine's and a wake's `fx`; a gun's `MuzzleFlashEffect`; a bullet's `hit_fx`, `bullet_fx`, `cluster[].effect`; `map.json` a nebula's `cloud`, `storm` and `meteors` `effect` (`EFFECT`: none) |
+| `sound` | a sound: `<name>.ogg` in a sound folder of the game or a mod (for a speech line also `maps/<id>/speech/`) | `ship.json` `engine_snd`; a gun's `SoundName`; a bullet's `impact_snd`, `ricochet_snd`, the first value of `travel_snd`, `cluster[].sound`; `map.json` `music`; `mission.json` `journal_music`, `handoff_music`; `media.json` `speech.*.file` |
 | `model` | a model under `models/` (any folder), by its file name; a field whose values end in `.glb` writes the extension | `ship.json` `scene`, a section's `debris.model`; a gun's `visual.base`, `visual.barrel`, `lob_marker`; a bullet's `glb`; `map.json` `objects[].scene` |
 | `sky` | a sky, as `map.json` `sky` describes it | `map.json` `sky` |
 | `sprite` | a HUD sprite: a folder of `hud/sprites/` | `media.json` `speech.*.face` (a talking head); a gun's `icon`, `lob_cursor` |

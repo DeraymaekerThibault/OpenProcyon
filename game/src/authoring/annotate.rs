@@ -1,7 +1,7 @@
 //! The `x-origin` and `x-default-from` annotations of the published ship, gun and bullet schemas (`authoring::schemas`).
 //!
 //! - `x-origin`: `"retail"` (the original has the value; the importer writes it) or `"engine"` (an extension for mods; the keys of
-//!   `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS`, plus `$schema` and `set`, which are no data of the game).
+//!   `ENGINE_SHIP_KEYS` / `ENGINE_GUN_KEYS` / `ENGINE_BULLET_KEYS`, plus `$schema` and `set`, which are no data of the game).
 //! - `x-required-new` (guns and bullets: set in `authoring::schemas`, on the entry; the ship: here, on the schema's root, from
 //!   `SHIP_REQUIRED_NEW`, PROVISIONAL): the fields a NEW entry must set.
 //! - `x-default-from`: where the engine takes the value when the file leaves the key out, from the `SHIP_FILLS` table next to the
@@ -11,7 +11,7 @@
 //! - `x-ref` (every schema; set on the field next to the loader's type, see [`REF_KINDS`]): the kind of thing a string names.
 use serde_json::Value;
 
-use crate::data::{ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, Fill, GUN_FILLS, SHIP_FILLS, SHIP_REQUIRED_NEW};
+use crate::data::{ENGINE_BULLET_KEYS, ENGINE_GUN_KEYS, ENGINE_SHIP_KEYS, Fill, GUN_FILLS, SHIP_FILLS, SHIP_REQUIRED_NEW};
 
 /// Ship keys the schema lists that are not game data: the editor hint and the overlay merge's `set`.
 const FILE_ONLY: [&str; 2] = ["$schema", "set"];
@@ -87,7 +87,7 @@ pub fn all(schemas: &mut [(&'static str, Value)]) {
         match *name {
             "ship.schema.json" => ship(schema),
             "guns.schema.json" => weapons(schema, ENGINE_GUN_KEYS, GUN_FILLS),
-            "bullets.schema.json" => weapons(schema, &[], &[]),
+            "bullets.schema.json" => weapons(schema, ENGINE_BULLET_KEYS, &[]),
             _ => {}
         }
     }

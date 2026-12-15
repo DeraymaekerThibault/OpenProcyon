@@ -56,6 +56,7 @@ pub fn shoot(mut commands: Commands, lib: Res<Library>, fxl: Res<FxLib>, mut msg
                     harmless: false,
                     ricochet: m.ricochet,
                     mine_scan: Default::default(),
+                    split: 0,
                 },
                 Transient,
                 crate::Joining,
@@ -119,13 +120,6 @@ impl GravWell {
     }
 }
 
-/// What a Nova mortar splits into at the top of its arc (`split_nova`).
-pub(super) const NOVA_SECONDARY: &str = "Bullet_NovaMortar_Secondary";
-/// The flash where a Nova mortar splits.
-pub(super) const NOVA_FLASH: &str = "Lancer_Muzzle_Flash";
-/// The sound of a Nova mortar splitting, once per split: name, volume, max distance.
-pub(super) const NOVA_SOUND: (&str, f32, f32) = ("Weapon_Novamortar_Detonate", 1.0, 900.0);
-
 pub fn detonate(
     mut commands: Commands,
     lib: Res<Library>,
@@ -159,18 +153,68 @@ pub fn detonate(
             Payload::Grav { radius, duration, magnitude } => {
                 commands.spawn((GravWell::new(radius, magnitude, duration), Transform::from_translation(d.at), Transient, crate::Scenario, crate::Joining));
             }
-            // A Nova splits in flight (`split_nova`); one that lands or strikes first is just spent.
+            // A Nova splits in flight (its `cluster`, `shells::shells`); one that lands or strikes first is just spent.
             Payload::Nova | Payload::Shell | Payload::Mine { .. } => {}
         }
     }
 }
 
-/// The five secondaries' velocities of a Nova mortar splitting with velocity `v`: one straight on, four turned 0.1 rad either way
-/// about the shell's up and right axes. PROVISIONAL: the pattern is not rolled with the shell's spin.
-pub(super) fn nova_split(v: Vec3) -> [Vec3; 5] {
+/// The children's velocities of a separation `sep` whose children start at velocity `v`: `sep.count` of them in its `shape`,
+/// turned `angle` in yaw and pitch about the axes of `v` (up and right). The Nova mortar's square: one straight on, four turned 0.1
+/// rad either way (PROVISIONAL: not rolled with the shell's spin). Not retail: the fan, the ring and other counts (#257).
+pub(super) fn spread(v: Vec3, sep: &Separation) -> Vec<Vec3> {
     let right = v.cross(Vec3::Y).normalize_or(Vec3::X);
     let up = right.cross(v).normalize_or(Vec3::Y);
-    [(0.0, 0.0), (-0.1, -0.1), (0.1, -0.1), (-0.1, 0.1), (0.1, 0.1)].map(|(yaw, pitch)| Quat::from_axis_angle(up, yaw) * Quat::from_axis_angle(right, pitch) * v)
+    let (n, a) = (sep.count as usize, sep.angle);
+    (0..n)
+        .map(|k| match sep.shape {
+            // Child 0 straight on, then the corners (-,-), (+,-), (-,+), (+,+) of a square of `a`, of `2a`, ...
+            Spread::Square if k > 0 => {
+                let (ring, corner) = ((((k - 1) / 4) + 1) as f32, (k - 1) % 4);
+                let (sx, sy) = ([-1.0, 1.0][corner % 2], [-1.0, 1.0][corner / 2]);
+                (sx * ring * a, sy * ring * a)
+            }
+            Spread::Fan if n > 1 => (a * (2.0 * k as f32 / (n - 1) as f32 - 1.0), 0.0),
+            Spread::Ring if k > 0 => {
+                let turn = std::f32::consts::TAU * (k - 1) as f32 / (n - 1) as f32;
+                (a * ops::cos(turn), a * ops::sin(turn))
+            }
+            _ => (0.0, 0.0),
+        })
+        .map(|(yaw, pitch)| Quat::from_axis_angle(up, yaw) * Quat::from_axis_angle(right, pitch) * v)
+        .collect()
+}
+
+/// Whether separation `sep` goes off this step, for a shell at `p0` aimed at `aim`, of age `age` (before the step), that was
+/// `rising` before this step's gravity and now climbs at `vy`.
+pub(super) fn separates(sep: &Separation, rising: bool, vy: f32, age: f32, p0: Vec3, aim: Option<Vec3>) -> bool {
+    match sep.at {
+        // `rising`: climbing before the step, so a shell fired level never splits at the muzzle.
+        SplitAt::Apex => rising && vy < 0.0,
+        // Not retail: a time of flight, a distance from the aim point (#257).
+        SplitAt::Time(t) => age >= t,
+        SplitAt::Distance(d) => aim.is_some_and(|a| p0.distance(a) <= d),
+    }
+}
+
+/// The children of separation `sep` of a shell at `p0` flying at `v` under `gravity`, aimed at `aim`: each one's start, velocity,
+/// gravity and aim point. `target` is where the firing ship's target is, for the `target` and `lob` aims; without one (or with no
+/// arc that reaches it) they fly on along the path. Not retail: every aim but the path, and the offset (#257). PROVISIONAL: the
+/// lobbed children fly a 45-degree arc.
+pub(super) fn children(sep: &Separation, p0: Vec3, v: Vec3, gravity: f32, aim: Option<Vec3>, target: Option<Vec3>) -> Vec<(Vec3, Vec3, f32, Option<Vec3>)> {
+    let along = (v, gravity, aim);
+    let (base, gravity, aim) = match (sep.aim, target) {
+        (ClusterAim::Path, _) => along,
+        (ClusterAim::Down, _) => (Vec3::NEG_Y * v.length(), gravity, aim),
+        (ClusterAim::Target, Some(t)) => ((t - p0).normalize_or(v.normalize_or_zero()) * v.length(), 0.0, None),
+        // A lob needs gravity (a shell fired straight has none): without it the children fly on.
+        (ClusterAim::Lob, Some(_)) if gravity <= 0.0 => along,
+        (ClusterAim::Lob, Some(t)) => gunnery::lob_velocity(t - p0, std::f32::consts::FRAC_PI_4, gravity).map_or(along, |l| (l, gravity, Some(t))),
+        (ClusterAim::Target | ClusterAim::Lob, None) => along,
+    };
+    // No offset: the children start where the parent is (the Nova mortar's).
+    let start = |w: Vec3| if sep.offset == 0.0 { p0 } else { p0 + w.normalize_or_zero() * sep.offset };
+    spread(base, sep).into_iter().map(|w| (start(w), w, gravity, aim)).collect()
 }
 
 /// The objects that hold damage sections (#950: ships, islands and dragons) as a blast walks them.

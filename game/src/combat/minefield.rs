@@ -188,6 +188,7 @@ pub(super) fn arm(mut commands: Commands, assets: Res<AssetServer>, lib: Res<Lib
                 harmless: false,
                 ricochet: 0.0,
                 mine_scan: Default::default(),
+                split: 0,
             },
             Transient,
         ));
@@ -287,6 +288,7 @@ mod tests {
             harmless: false,
             ricochet: -1000.0,
             mine_scan: Default::default(),
+            split: 0,
         }
     }
 

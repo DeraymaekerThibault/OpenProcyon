@@ -494,6 +494,7 @@ fn bullet(h: &mut H, b: &BulletDef) {
         net,
         torpedo,
         mine,
+        cluster,
         // Looks: the default lob art of a gun that fires it.
         lob_art: _,
         // Looks: the model, effects, sounds and scars.
@@ -530,6 +531,41 @@ fn bullet(h: &mut H, b: &BulletDef) {
     h.opt(net, |h, (d, x)| [*d, *x].into_iter().for_each(|v| h.f(v)));
     h.b(*torpedo);
     h.b(*mine);
+    h.list(cluster, separation);
+}
+
+/// A cluster separation: what it spawns, when and how they fly. Its effect and sound are looks.
+fn separation(h: &mut H, c: &crate::data::Separation) {
+    use crate::data::{ClusterAim, Separation, SplitAt, Spread};
+    let Separation { bullet, count, angle, shape, offset, at, keep_parent, effect: _, sound: _, aim, manual } = c;
+    h.s(bullet);
+    h.u(u64::from(*count));
+    h.f(*angle);
+    h.u(match shape {
+        Spread::Square => 0,
+        Spread::Fan => 1,
+        Spread::Ring => 2,
+    });
+    h.f(*offset);
+    match *at {
+        SplitAt::Apex => h.u(0),
+        SplitAt::Time(t) => {
+            h.u(1);
+            h.f(t);
+        }
+        SplitAt::Distance(d) => {
+            h.u(2);
+            h.f(d);
+        }
+    }
+    h.b(*keep_parent);
+    h.u(match aim {
+        ClusterAim::Path => 0,
+        ClusterAim::Down => 1,
+        ClusterAim::Target => 2,
+        ClusterAim::Lob => 3,
+    });
+    h.b(*manual);
 }
 
 #[cfg(test)]

@@ -46,6 +46,9 @@ pub enum WeaponUseKind {
     RuleMine,
     /// Another entry of the same table `extends` it; `owner` is that entry.
     Extends,
+    /// A bullet splits into it (a `cluster` entry's `bullet`, after `extends` is resolved; a `kind` `NovaMortar` bullet without
+    /// `cluster` splits into the Nova mortar's secondary); `owner` is that bullet.
+    Cluster,
     /// `data/ai/weapons.json` names the gun (`true` lets computer captains fit it, `false` forbids it); `owner` is empty.
     ComputerGuns,
 }
@@ -67,7 +70,7 @@ pub struct WeaponUse {
 /// Every place of `root` (an overlay [`super::overlay_into`] built, or the imported assets) that names the entry `name` of `table`,
 /// in a stable order (classes and maps sorted, a file's entries in the file's order): for a gun, the ship classes' mounts, the
 /// `arms_pool` of each map's `mission.json` / `script.json`, then entries that extend it, then `data/ai/weapons.json`; for a bullet,
-/// the guns that fire it (their `extends` resolved as the loader resolves it), the maps' mines, and the dragons and `OP Place Mines`
+/// the guns that fire it (their `extends` resolved as the loader resolves it), the bullets that split into it, the maps' mines, and the dragons and `OP Place Mines`
 /// actions of their `mission.json` / `script.json`, then entries that extend it. What deleting or renaming the entry would break; empty when nothing
 /// names it.
 ///
@@ -121,6 +124,24 @@ pub fn weapon_users_among(root: &Path, read: &dyn Fn(&str) -> Option<Value>, cla
                         let at = if written[gun.as_str()].get(key).is_some() { at.key(key) } else { at };
                         push(WeaponUseKind::Fires, gun, guns, at);
                     }
+                }
+            }
+            let bullets = WeaponTable::Bullets.rel();
+            let written = doc(bullets);
+            let mut table = written.as_object().cloned().unwrap_or_default();
+            crate::data::resolve_entries(bullets, &mut table);
+            for (bullet, entry) in &table {
+                let at = JsonPath::default().key(bullet.as_str());
+                match entry["cluster"].as_array() {
+                    Some(list) => {
+                        for (i, _) in list.iter().enumerate().filter(|(_, c)| c["bullet"].as_str() == Some(name)) {
+                            // inherited: the entry, since the list is not written in it
+                            let here = written[bullet.as_str()].get("cluster").is_some();
+                            push(WeaponUseKind::Cluster, bullet, bullets, if here { at.clone().key("cluster").index(i).key("bullet") } else { at.clone() });
+                        }
+                    }
+                    None if entry["kind"] == "NovaMortar" && crate::data::Separation::nova().bullet == name => push(WeaponUseKind::Cluster, bullet, bullets, at),
+                    None => {}
                 }
             }
             let place_mines = crate::rules::schema::lookup(crate::rules::schema::Role::Action, "OP Place Mines");
@@ -202,7 +223,10 @@ mod tests {
             "data/weapons/guns.json",
             json!({"$schema": "x", "G": {"BulletTypeName_Primary": "B", "BulletTypeName_Secondary": "Hook"}, "G2": {"extends": "G"}, "H": {"BulletTypeName_Primary": "C"}}),
         );
-        put("data/weapons/bullets.json", json!({"B": {}, "B2": {"extends": "B"}, "Bullet_StarMine_Med": {}}));
+        put(
+            "data/weapons/bullets.json",
+            json!({"B": {}, "B2": {"extends": "B"}, "Bullet_StarMine_Med": {}, "P": {"cluster": [{"bullet": "X"}, {"bullet": "B"}]}, "P2": {"extends": "P"}, "N": {"kind": "NovaMortar"}}),
+        );
         put("data/ai/weapons.json", json!({"G": false}));
         put("maps/m/map.json", json!({"mines": [{"type": "X"}, {"type": "B", "id": 2}]}));
         put(
@@ -231,6 +255,8 @@ mod tests {
             [
                 (Fires, s("G"), guns.clone(), s("/G/BulletTypeName_Primary")),
                 (Fires, s("G2"), guns.clone(), s("/G2")),
+                (Cluster, s("P"), s("data/weapons/bullets.json"), s("/P/cluster/1/bullet")),
+                (Cluster, s("P2"), s("data/weapons/bullets.json"), s("/P2")),
                 (Dragon, s("e"), s("maps/e/mission.json"), s("/environment/dragon/gun/bullet")),
                 (Mine, s("m"), s("maps/m/map.json"), s("/mines/1/type")),
                 (RuleMine, s("m"), s("maps/m/mission.json"), s("/rules/0/actions/0/Bullet")),
@@ -238,6 +264,11 @@ mod tests {
             ]
         );
         assert_eq!(found(WeaponTable::Bullets, "Hook").len(), 2, "the second bullet counts, inherited too");
+        assert_eq!(
+            found(WeaponTable::Bullets, "Bullet_NovaMortar_Secondary"),
+            [(Cluster, s("N"), s("data/weapons/bullets.json"), s("/N"))],
+            "a Nova mortar without `cluster` splits into its secondary"
+        );
         assert_eq!(
             found(WeaponTable::Bullets, crate::dragons::BREATH),
             [(Dragon, s("d"), s("maps/d/script.json"), s("/environment"))],

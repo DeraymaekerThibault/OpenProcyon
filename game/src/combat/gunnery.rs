@@ -960,6 +960,7 @@ pub(super) fn launch_shell(
                 harmless: shot.harmless,
                 ricochet: shot.ricochet,
                 mine_scan: Default::default(),
+                split: 0,
             },
             Transient,
             crate::Joining,
