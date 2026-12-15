@@ -262,7 +262,7 @@ pub struct PlayerCommand {
 
 /// Commands sent this frame and not applied yet.
 #[derive(Resource, Default)]
-pub struct Outbox(Vec<PlayerCommand>);
+pub struct Outbox(pub(crate) Vec<PlayerCommand>);
 
 /// What input systems take to give orders.
 #[derive(bevy::ecs::system::SystemParam)]
