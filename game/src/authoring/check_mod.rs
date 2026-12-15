@@ -397,7 +397,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Every map the mod brings: a skirmish map (no campaign map, no `mission.json`) against what the lobby needs to start it (`menu::lobby_check`),
+    /// Every map the mod brings: a skirmish map (no campaign map, no `mission.json`) against what the lobby needs to start it (`menu::lobby_check_folder`),
     /// and what any `map.json` points at ([`map_index_findings`]); warnings the base game's own map has too are marked inherited.
     fn skirmish_maps(&mut self) {
         let maps = self.dir.join("maps");

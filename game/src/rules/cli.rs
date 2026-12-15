@@ -207,9 +207,9 @@ fn check_docs(dir: &Path, id: &str, rules_name: &str, mission: &Value, map: Opti
     // What the mission points at: skipped without imported assets, since there is nothing to look in.
     let picture = |f: &str| dir.join(f).is_file();
     // The loader's class ids, matched exactly: a `type` that differs only in case drops the ship on every platform, though a
-    // case-insensitive file system would open its `ship.json`.
-    let classes: std::collections::HashSet<String> = lookups.as_ref().map(|l| crate::data::ship_ids(l.root).into_iter().collect()).unwrap_or_default();
-    let ship = |c: &str| lookups.as_ref().is_some_and(|l| (l.also_ship)(c)) || classes.contains(c);
+    // case-insensitive file system would open its `ship.json`. Scanned once, and only when the mission names a ship.
+    let classes = std::cell::OnceCell::<std::collections::HashSet<String>>::new();
+    let ship = |c: &str| lookups.as_ref().is_some_and(|l| (l.also_ship)(c) || classes.get_or_init(|| crate::data::ship_ids(l.root).into_iter().collect()).contains(c));
     let sound = |f: &str| lookups.as_ref().is_some_and(|l| (l.sound)(f));
     let (ships_dir, sound_dir) = lookups.as_ref().map_or((false, false), |l| (l.root.join("ships").is_dir(), l.root.join("sound").is_dir()));
     let look =
